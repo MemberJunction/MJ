@@ -135,10 +135,24 @@ export function ApplySmartDefaultsToAllViewTypes(
   schema: IDatasetSchema,
   sampleRecords?: readonly DisplayRecord[],
 ): IDisplayConfiguration {
-  let next = config;
+  const freshBase = CreateDefaultDisplayConfiguration();
+  let next: IDisplayConfiguration = {
+    ...freshBase,
+    enabledViewTypeIds: config.enabledViewTypeIds ?? freshBase.enabledViewTypeIds,
+    universalSettings: {
+      ...(freshBase.universalSettings ?? {}),
+      searchText: "",
+      sort: [],
+      fieldOverrides: [],
+    },
+  };
   for (const viewType of BUILT_IN_VIEW_TYPE_NAMES) {
-    const base = GetViewTypeConfig(next, viewType);
-    next = ReplaceViewTypeConfig(next, viewType, BuildSmartConfigForViewType(viewType, schema, base, sampleRecords));
+    const descriptorBase = GetViewTypeConfig(freshBase, viewType);
+    next = ReplaceViewTypeConfig(
+      next,
+      viewType,
+      BuildSmartConfigForViewType(viewType, schema, descriptorBase, sampleRecords),
+    );
   }
   return next;
 }

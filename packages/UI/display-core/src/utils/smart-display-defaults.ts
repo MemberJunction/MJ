@@ -97,7 +97,7 @@ export function InferFieldSemanticRole(fieldName: string, dataType: DataFieldTyp
     if (lower === 'lng' || lower === 'lon' || lower === 'long' || lower === 'longitude' || lower.endsWith('_lng') || lower.endsWith('longitude')) return 'longitude';
     if (lower.includes('progress') || lower.includes('percentcomplete') || lower === 'pct') return 'progress';
     if (lower.includes('effort') || lower.includes('hours')) return 'effort';
-    if (['amount', 'revenue', 'price', 'cost', 'budget', 'salary', 'total', 'balance', 'value'].some((p) => lower.includes(p))) return 'currency';
+    if (!/(?:rank|score|index|rating|tier|count)$/.test(lower) && ['amount', 'revenue', 'price', 'cost', 'budget', 'salary', 'total', 'balance', 'value'].some((p) => lower.includes(p))) return 'currency';
   }
   if (dataType === 'date' || dataType === 'datetime') {
     if (lower.includes('baselinestart') || lower.includes('baseline_start')) return 'baseline-start';
@@ -558,25 +558,43 @@ export function BuildSmartDisplayConfigForModality(
   const next: Record<string, unknown> = { ...(existingConfig ?? {}) };
   if (!schema || schema.Fields.length === 0) return next;
   const defaults = ResolveSmartDisplayDefaults(schema, deniedFields, records);
-  const firstReadable = schema.Fields.find(
-    (f) => !f.IsKey && !f.Name.startsWith("__mj_") && f.DataType !== "binary" && !deniedFields?.has(f.Name.toLowerCase()),
-  )?.Name ?? schema.Fields[0]?.Name ?? "ID";
+  const validFields = new Set(
+    schema.Fields.filter((f) => !deniedFields?.has(f.Name.toLowerCase())).map((f) => f.Name.toLowerCase()),
+  );
+  const isValidField = (val: unknown): val is string =>
+    typeof val === "string" && val.trim().length > 0 && validFields.has(val.trim().toLowerCase());
+  const validOrNull = (val: unknown): string | null => (isValidField(val) ? val : null);
+  const firstReadable =
+    schema.Fields.find(
+      (f) => !f.IsKey && !f.Name.startsWith("__mj_") && f.DataType !== "binary" && !deniedFields?.has(f.Name.toLowerCase()),
+    )?.Name ??
+    schema.Fields[0]?.Name ??
+    "ID";
 
   switch (modality) {
     case "Pivot": {
-      const existingRows = Array.isArray(next["rowFields"]) ? (next["rowFields"] as string[]).filter(Boolean) : [];
-      const existingCols = Array.isArray(next["columnFields"]) ? (next["columnFields"] as string[]).filter(Boolean) : [];
-      const existingVals = Array.isArray(next["values"]) ? next["values"] : [];
-      if (existingRows.length === 0 && defaults.PivotRowField) {
-        next["rowFields"] = [defaults.PivotRowField];
+      const existingRows = Array.isArray(next["rowFields"])
+        ? (next["rowFields"] as unknown[]).filter(isValidField)
+        : [];
+      const existingCols = Array.isArray(next["columnFields"])
+        ? (next["columnFields"] as unknown[]).filter(isValidField)
+        : [];
+      const existingVals = Array.isArray(next["values"])
+        ? (next["values"] as Array<{ field?: unknown; op?: unknown }>).filter((v) => v && isValidField(v.field))
+        : [];
+      next["rowFields"] =
+        existingRows.length > 0 ? existingRows : defaults.PivotRowField ? [defaults.PivotRowField] : [];
+      if (existingCols.length > 0) {
+        next["columnFields"] = existingCols;
+      } else if (defaults.PivotColumnField) {
+        const rowSet = new Set((next["rowFields"] as string[]).map((f) => f.toLowerCase()));
+        next["columnFields"] = !rowSet.has(defaults.PivotColumnField.toLowerCase()) ? [defaults.PivotColumnField] : [];
+      } else {
+        next["columnFields"] = [];
       }
-      if (existingCols.length === 0 && defaults.PivotColumnField) {
-        const rowSet = new Set(((next["rowFields"] as string[] | undefined) ?? []).map((f) => f.toLowerCase()));
-        if (!rowSet.has(defaults.PivotColumnField.toLowerCase())) {
-          next["columnFields"] = [defaults.PivotColumnField];
-        }
-      }
-      if (existingVals.length === 0) {
+      if (existingVals.length > 0) {
+        next["values"] = existingVals;
+      } else {
         next["values"] = defaults.PivotMeasureField
           ? [{ field: defaults.PivotMeasureField, op: "sum" }]
           : [{ field: defaults.TitleField ?? firstReadable, op: "count" }];
@@ -587,20 +605,18 @@ export function BuildSmartDisplayConfigForModality(
       return next;
     }
     case "Kanban": {
-      if (!next["groupByField"] && defaults.KanbanGroupByField) {
-        next["groupByField"] = defaults.KanbanGroupByField;
-      }
-      if (!next["titleField"] && defaults.TitleField) {
-        next["titleField"] = defaults.TitleField;
+      next["groupByField"] = validOrNull(next["groupByField"]) ?? defaults.KanbanGroupByField ?? null;
+      next["titleField"] = validOrNull(next["titleField"]) ?? defaults.TitleField ?? null;
+      if (next["subtitleField"] !== undefined && !isValidField(next["subtitleField"])) {
+        next["subtitleField"] = null;
       }
       return next;
     }
     case "Chart": {
-      if (!next["categoryField"] && defaults.ChartCategoryField) {
-        next["categoryField"] = defaults.ChartCategoryField;
-      }
-      if (!next["valueField"] && defaults.ChartMeasureField) {
-        next["valueField"] = defaults.ChartMeasureField;
+      next["categoryField"] = validOrNull(next["categoryField"]) ?? defaults.ChartCategoryField ?? null;
+      next["valueField"] = validOrNull(next["valueField"]) ?? defaults.ChartMeasureField ?? null;
+      if (next["seriesField"] !== undefined && !isValidField(next["seriesField"])) {
+        next["seriesField"] = null;
       }
       if (!next["op"]) {
         next["op"] = next["valueField"] ? "sum" : "count";
@@ -611,64 +627,66 @@ export function BuildSmartDisplayConfigForModality(
       return next;
     }
     case "TagCloud": {
-      if (!next["fieldName"] && defaults.TagCloudField) {
-        next["fieldName"] = defaults.TagCloudField;
-      }
+      next["fieldName"] = validOrNull(next["fieldName"]) ?? defaults.TagCloudField ?? null;
       if (next["maxTags"] === undefined) next["maxTags"] = 32;
       if (next["minFrequency"] === undefined) next["minFrequency"] = 1;
       return next;
     }
     case "Cards": {
-      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
-      if (!next["badgeField"] && defaults.KanbanGroupByField) next["badgeField"] = defaults.KanbanGroupByField;
-      if (!next["metricField"] && defaults.ChartMeasureField) next["metricField"] = defaults.ChartMeasureField;
+      next["titleField"] = validOrNull(next["titleField"]) ?? defaults.TitleField ?? null;
+      next["badgeField"] = validOrNull(next["badgeField"]) ?? defaults.KanbanGroupByField ?? null;
+      next["metricField"] = validOrNull(next["metricField"]) ?? defaults.ChartMeasureField ?? null;
+      if (next["subtitleField"] !== undefined && !isValidField(next["subtitleField"])) {
+        next["subtitleField"] = null;
+      }
+      if (next["descriptionField"] !== undefined && !isValidField(next["descriptionField"])) {
+        next["descriptionField"] = null;
+      }
+      if (next["groupByField"] !== undefined && !isValidField(next["groupByField"])) {
+        next["groupByField"] = null;
+      }
       return next;
     }
     case "Timeline": {
-      if (!next["dateFieldName"] && !next["dateField"] && defaults.StartDateField) {
-        next["dateFieldName"] = defaults.StartDateField;
-      }
-      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
+      const existingDate = validOrNull(next["dateFieldName"]) ?? validOrNull(next["dateField"]);
+      next["dateFieldName"] = existingDate ?? defaults.StartDateField ?? null;
+      next["titleField"] = validOrNull(next["titleField"]) ?? defaults.TitleField ?? null;
       return next;
     }
     case "Gantt": {
-      if (!next["startDateField"] && !next["startField"] && defaults.StartDateField) {
-        next["startDateField"] = defaults.StartDateField;
-      }
-      if (!next["endDateField"] && !next["endField"] && defaults.EndDateField) {
-        next["endDateField"] = defaults.EndDateField;
-      }
-      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
-      if (!next["parentField"] && defaults.ParentKeyField) next["parentField"] = defaults.ParentKeyField;
-      if (!next["dependencyField"] && defaults.DependencyKeyField) next["dependencyField"] = defaults.DependencyKeyField;
-      if (!next["progressField"] && defaults.ProgressField) next["progressField"] = defaults.ProgressField;
+      next["startDateField"] = validOrNull(next["startDateField"]) ?? validOrNull(next["startField"]) ?? defaults.StartDateField ?? null;
+      next["endDateField"] = validOrNull(next["endDateField"]) ?? validOrNull(next["endField"]) ?? defaults.EndDateField ?? null;
+      next["titleField"] = validOrNull(next["titleField"]) ?? defaults.TitleField ?? null;
+      next["parentField"] = validOrNull(next["parentField"]) ?? defaults.ParentKeyField ?? null;
+      next["dependencyField"] = validOrNull(next["dependencyField"]) ?? defaults.DependencyKeyField ?? null;
+      next["progressField"] = validOrNull(next["progressField"]) ?? defaults.ProgressField ?? null;
       return next;
     }
     case "Calendar": {
-      if (!next["startFieldName"] && defaults.StartDateField) next["startFieldName"] = defaults.StartDateField;
-      if (!next["endFieldName"] && defaults.EndDateField) next["endFieldName"] = defaults.EndDateField;
-      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
-      if (!next["colorByField"] && defaults.KanbanGroupByField) next["colorByField"] = defaults.KanbanGroupByField;
+      next["startFieldName"] = validOrNull(next["startFieldName"]) ?? defaults.StartDateField ?? null;
+      next["endFieldName"] = validOrNull(next["endFieldName"]) ?? defaults.EndDateField ?? null;
+      next["titleField"] = validOrNull(next["titleField"]) ?? defaults.TitleField ?? null;
+      next["colorByField"] = validOrNull(next["colorByField"]) ?? defaults.KanbanGroupByField ?? null;
       return next;
     }
     case "Map": {
-      if (!next["latitudeField"] && defaults.LatitudeField) next["latitudeField"] = defaults.LatitudeField;
-      if (!next["longitudeField"] && defaults.LongitudeField) next["longitudeField"] = defaults.LongitudeField;
-      if (!next["labelField"] && defaults.TitleField) next["labelField"] = defaults.TitleField;
-      if (!next["colorByField"] && defaults.KanbanGroupByField) next["colorByField"] = defaults.KanbanGroupByField;
+      next["latitudeField"] = validOrNull(next["latitudeField"]) ?? defaults.LatitudeField ?? null;
+      next["longitudeField"] = validOrNull(next["longitudeField"]) ?? defaults.LongitudeField ?? null;
+      next["labelField"] = validOrNull(next["labelField"]) ?? defaults.TitleField ?? null;
+      next["colorByField"] = validOrNull(next["colorByField"]) ?? defaults.KanbanGroupByField ?? null;
       return next;
     }
     case "Graph": {
-      if (!next["sourceField"] && defaults.SourceKeyField) next["sourceField"] = defaults.SourceKeyField;
-      if (!next["targetField"] && defaults.TargetKeyField) next["targetField"] = defaults.TargetKeyField;
-      if (!next["nodeLabelField"] && defaults.TitleField) next["nodeLabelField"] = defaults.TitleField;
-      if (!next["nodeCategoryField"] && defaults.KanbanGroupByField) next["nodeCategoryField"] = defaults.KanbanGroupByField;
+      next["sourceField"] = validOrNull(next["sourceField"]) ?? defaults.SourceKeyField ?? null;
+      next["targetField"] = validOrNull(next["targetField"]) ?? defaults.TargetKeyField ?? null;
+      next["nodeLabelField"] = validOrNull(next["nodeLabelField"]) ?? defaults.TitleField ?? null;
+      next["nodeCategoryField"] = validOrNull(next["nodeCategoryField"]) ?? defaults.KanbanGroupByField ?? null;
       return next;
     }
     case "Hierarchy": {
-      if (!next["parentField"] && defaults.ParentKeyField) next["parentField"] = defaults.ParentKeyField;
-      if (!next["nameField"] && defaults.TitleField) next["nameField"] = defaults.TitleField;
-      if (!next["colorField"] && defaults.KanbanGroupByField) next["colorField"] = defaults.KanbanGroupByField;
+      next["parentField"] = validOrNull(next["parentField"]) ?? defaults.ParentKeyField ?? null;
+      next["nameField"] = validOrNull(next["nameField"]) ?? defaults.TitleField ?? null;
+      next["colorField"] = validOrNull(next["colorField"]) ?? defaults.KanbanGroupByField ?? null;
       return next;
     }
     default:

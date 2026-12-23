@@ -172,6 +172,9 @@ function formatMetricValue(
   if (format === 'integer') {
     return Math.round(num).toLocaleString('en-US');
   }
+  if (format === 'number') {
+    return num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
   return FieldFormatterEngine.FormatCompactNumber(num, fieldName);
 }
 

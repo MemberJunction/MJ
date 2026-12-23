@@ -152,7 +152,13 @@ export function App(props: AppProps) {
         setQueries(result.Queries);
         setStatus('connected');
 
-        const firstEntity = result.Entities[0]?.Name ?? null;
+        const preferredDefaultEntities = ['MJ: Entities', 'MJ: Queries'];
+        const firstEntity =
+          preferredDefaultEntities
+            .map((name) => result.Entities.find((e) => e.Name === name)?.Name)
+            .find((name): name is string => Boolean(name)) ??
+          result.Entities[0]?.Name ??
+          null;
         const firstQuery = result.Queries[0]?.ID ?? null;
         setSelectedEntityName(firstEntity);
         setSelectedQueryId(firstQuery);

@@ -149,6 +149,7 @@ export class FieldFormatterEngine {
   /** Heuristic check for currency-named columns. */
   public static IsCurrencyFieldName(fieldName: string): boolean {
     const lower = fieldName.toLowerCase();
+    if (/(?:rank|score|index|rating|tier|count)$/.test(lower)) return false;
     return ['amount', 'price', 'cost', 'total', 'revenue', 'value', 'salary', 'budget'].some((p) => lower.includes(p));
   }
 }

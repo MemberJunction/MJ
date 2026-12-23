@@ -93,4 +93,51 @@ describe('display-config-state', () => {
     expect(ParseDisplayConfigurationJson('{"viewTypeConfigs":{}}').Error).toMatch(/array/i);
     expect(ParseDisplayConfigurationJson('{bad json').Error).toBeTruthy();
   });
+
+  it("resets stale modality fields when switching from Entity A (Access Control Rules) to Entity B (MJ: Queries)", () => {
+    const aclSchema: IDatasetSchema = {
+      Name: "MJ: Access Control Rules",
+      DisplayName: "Access Control Rules",
+      KeyFields: ["ID"],
+      Fields: [
+        { Name: "ID", DisplayName: "ID", DataType: "uuid", IsKey: true },
+        { Name: "GranteeType", DisplayName: "Grantee Type", DataType: "string", AllowedValues: ["Role", "User"] },
+        { Name: "CanRead", DisplayName: "Can Read", DataType: "boolean" },
+      ],
+    };
+    const queriesSchema: IDatasetSchema = {
+      Name: "MJ: Queries",
+      DisplayName: "Queries",
+      KeyFields: ["ID"],
+      TitleField: "Name",
+      Fields: [
+        { Name: "ID", DisplayName: "ID", DataType: "uuid", IsKey: true },
+        { Name: "Name", DisplayName: "Name", DataType: "string", SemanticRole: "title" },
+        { Name: "CategoryID", DisplayName: "Category ID", DataType: "uuid", DisplayValueField: "Category" },
+        { Name: "Category", DisplayName: "Category", DataType: "string", SemanticRole: "category" },
+        { Name: "Status", DisplayName: "Status", DataType: "string", SemanticRole: "status", AllowedValues: ["Approved", "Pending"] },
+        { Name: "ExecutionCostRank", DisplayName: "Execution Cost Rank", DataType: "number" },
+      ],
+    };
+    const queryRows: DisplayRecord[] = [
+      { ID: "23F8423E-0001-4000-8000-000000000001", Name: "Server Installed Version History", CategoryID: "17AFCCEC-0000-4000-8000-000000000001", Category: "Admin", Status: "Approved", ExecutionCostRank: 3 },
+      { ID: "23F8423E-0002-4000-8000-000000000002", Name: "AIUsageByModel", CategoryID: "17AFCCEC-0000-4000-8000-000000000002", Category: "AI", Status: "Approved", ExecutionCostRank: 5 },
+      { ID: "23F8423E-0003-4000-8000-000000000003", Name: "Predictive Studio: Schema Column Fingerprint", CategoryID: "17AFCCEC-0000-4000-8000-000000000003", Category: "Predictive Studio", Status: "Pending", ExecutionCostRank: 2 },
+      { ID: "23F8423E-0004-4000-8000-000000000004", Name: "GetConversationArtifactsForAgent", CategoryID: "17AFCCEC-0000-4000-8000-000000000004", Category: "Conversations", Status: "Approved", ExecutionCostRank: 4 },
+      { ID: "23F8423E-0005-4000-8000-000000000005", Name: "AIUsageDaily", CategoryID: "17AFCCEC-0000-4000-8000-000000000002", Category: "AI", Status: "Approved", ExecutionCostRank: 3 },
+      { ID: "23F8423E-0006-4000-8000-000000000006", Name: "Predictive Studio: Lock Agent Session", CategoryID: "17AFCCEC-0000-4000-8000-000000000003", Category: "Predictive Studio", Status: "Approved", ExecutionCostRank: 2 },
+    ];
+
+    let config = ApplySmartDefaultsToAllViewTypes(CreateDefaultDisplayConfiguration(), aclSchema, []);
+    expect(GetViewTypeConfig(config, "Pivot")["rowFields"]).toEqual(["GranteeType"]);
+
+    // Switch to MJ: Queries — zero stale GranteeType / CanRead fields may remain
+    config = ApplySmartDefaultsToAllViewTypes(config, queriesSchema, queryRows);
+    expect(GetViewTypeConfig(config, "Pivot")["rowFields"]).toEqual(["Category"]);
+    expect(GetViewTypeConfig(config, "Pivot")["columnFields"]).toEqual(["Status"]);
+    expect(GetViewTypeConfig(config, "Kanban")["groupByField"]).toBe("Category");
+    expect(GetViewTypeConfig(config, "Kanban")["titleField"]).toBe("Name");
+    expect(GetViewTypeConfig(config, "Cards")["titleField"]).toBe("Name");
+    expect(GetViewTypeConfig(config, "Chart")["categoryField"]).toBe("Category");
+  });
 });

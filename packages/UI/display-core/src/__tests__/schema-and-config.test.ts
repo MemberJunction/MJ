@@ -6,6 +6,8 @@ import {
   ListAvailableViewTypes,
   NormalizeBuiltInViewTypeName,
   BuildSmartDisplayConfigForModality,
+  FieldFormatterEngine,
+  InferFieldSemanticRole,
   ResolveSmartDisplayDefaults,
   ValidateTypedDisplayConfig,
   type IDisplayConfiguration,
@@ -234,5 +236,56 @@ describe('Unified L0 Smart Display Defaults (Phase 4B parity)', () => {
     const defaults = ResolveSmartDisplayDefaults(versionSchema, null, rows);
     expect(defaults.TitleField).toBe('description');
     expect(defaults.TagCloudField).toBe('description');
+  });
+
+  it("never formats *Rank / *Score / *Count fields as currency and drops stale entity fields in BuildSmartDisplayConfigForModality", () => {
+    expect(FieldFormatterEngine.IsCurrencyFieldName("ExecutionCostRank")).toBe(false);
+    expect(FieldFormatterEngine.IsCurrencyFieldName("RiskScore")).toBe(false);
+    expect(FieldFormatterEngine.IsCurrencyFieldName("ItemCount")).toBe(false);
+    expect(FieldFormatterEngine.FormatCompactNumber(3, "ExecutionCostRank")).toBe("3");
+    expect(InferFieldSemanticRole("ExecutionCostRank", "number")).toBeUndefined();
+    expect(FieldFormatterEngine.IsCurrencyFieldName("TotalCost")).toBe(true);
+
+    const queriesSchema: IDatasetSchema = {
+      Name: "MJ: Queries",
+      DisplayName: "Queries",
+      KeyFields: ["ID"],
+      TitleField: "Name",
+      Fields: [
+        { Name: "ID", DisplayName: "ID", DataType: "uuid", IsKey: true },
+        { Name: "Name", DisplayName: "Name", DataType: "string", SemanticRole: "title" },
+        { Name: "CategoryID", DisplayName: "Category ID", DataType: "uuid", DisplayValueField: "Category" },
+        { Name: "Category", DisplayName: "Category", DataType: "string", SemanticRole: "category" },
+        { Name: "Status", DisplayName: "Status", DataType: "string", SemanticRole: "status", AllowedValues: ["Approved", "Pending"] },
+        { Name: "ExecutionCostRank", DisplayName: "Execution Cost Rank", DataType: "number" },
+      ],
+    };
+    const rows: DisplayRecord[] = [
+      { ID: "1", Name: "Q1", CategoryID: "c1", Category: "Admin", Status: "Approved", ExecutionCostRank: 3 },
+      { ID: "2", Name: "Q2", CategoryID: "c2", Category: "AI", Status: "Approved", ExecutionCostRank: 5 },
+      { ID: "3", Name: "Q3", CategoryID: "c3", Category: "Predictive Studio", Status: "Pending", ExecutionCostRank: 2 },
+      { ID: "4", Name: "Q4", CategoryID: "c4", Category: "Conversations", Status: "Approved", ExecutionCostRank: 4 },
+      { ID: "5", Name: "Q5", CategoryID: "c2", Category: "AI", Status: "Approved", ExecutionCostRank: 3 },
+      { ID: "6", Name: "Q6", CategoryID: "c3", Category: "Predictive Studio", Status: "Approved", ExecutionCostRank: 1 },
+    ];
+    const stalePivot = BuildSmartDisplayConfigForModality("Pivot", queriesSchema, rows, {
+      rowFields: ["GranteeType"],
+      columnFields: ["CanRead"],
+      values: [{ field: "GranteeID", op: "count" }],
+    });
+    expect(stalePivot["rowFields"]).toEqual(["Category"]);
+    expect(stalePivot["columnFields"]).toEqual(["Status"]);
+
+    const staleKanban = BuildSmartDisplayConfigForModality("Kanban", queriesSchema, rows, {
+      groupByField: "GranteeType",
+      titleField: "GranteeID",
+    });
+    expect(staleKanban["groupByField"]).toBe("Category");
+    expect(staleKanban["titleField"]).toBe("Name");
+
+    const staleChart = BuildSmartDisplayConfigForModality("Chart", queriesSchema, rows, {
+      categoryField: "GranteeType",
+    });
+    expect(staleChart["categoryField"]).toBe("Category");
   });
 });
