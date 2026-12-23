@@ -27,7 +27,7 @@
     "@memberjunction/global": "6.2.7",
     "@memberjunction/core-entities": "6.2.7",
     "@types/uuid": "^11.0.0",
-    "uuid": "^13.0.0"
+    "uuid": "^13.0.1"
   },
   "repository": {
     "type": "git",
