@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkResolverCoverage } from '../check-graphql-resolver-coverage.mjs';
+import { ClassifyResolverFile } from '../lib/graphql-resolver-coverage-core.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
 const SCRIPT_PATH = join(REPO_ROOT, '.github/scripts/check-graphql-resolver-coverage.mjs');
@@ -28,6 +29,15 @@ describe('check-graphql-resolver-coverage CLI (v2)', () => {
         expect(result.ok).toBe(true);
         expect(result.resolverFileCount).toBe(84);
         expect(result.coveredResolverFileCount).toBe(84);
+        expect(result.inventory).toBeDefined();
+        expect(result.inventory!.generatedCrudCount).toBe(0);
+        expect(result.inventory!.generatedBaseExtensionCount).toBe(7);
+        expect(result.inventory!.handWrittenCount).toBe(77);
+        expect(
+            result.inventory!.generatedCrudCount +
+                result.inventory!.generatedBaseExtensionCount +
+                result.inventory!.handWrittenCount
+        ).toBe(84);
         expect(result.violations).toEqual([]);
 
         const stdout = execFileSync(process.execPath, [SCRIPT_PATH], {
@@ -35,6 +45,7 @@ describe('check-graphql-resolver-coverage CLI (v2)', () => {
             encoding: 'utf8',
         });
         expect(stdout).toContain('84/84 resolver file(s)');
+        expect(stdout).toContain('inventory: 0 generated CRUD, 7 generated-base extension(s), 77 hand-written');
     });
 
     it('fails closed when a new operation is added without a manifest entry', () => {
@@ -247,5 +258,163 @@ describe('check-graphql-resolver-coverage CLI (v2)', () => {
         expect(result.ok).toBe(true);
         expect(result.baseComparisonRef).toBeTruthy();
         expect(result.baseComparisonNote).toContain('skipping shrink-only git diff');
+    });
+
+    it('classifies generated CRUD vs generated-base extension vs hand-written resolvers (P1 #14)', () => {
+        expect(
+            ClassifyResolverFile(
+                'generated',
+                '@Resolver() export class GenResolver {}'
+            )
+        ).toBe('generated-crud');
+        expect(
+            ClassifyResolverFile(
+                'resolvers',
+                '// AUTO GENERATED. Do not edit.\n@Resolver() export class AutoResolver {}'
+            )
+        ).toBe('generated-crud');
+        expect(
+            ClassifyResolverFile(
+                'resolvers',
+                "import { MJUserResolverBase } from '../generated/generated.js';\nexport class UserResolver extends MJUserResolverBase {}"
+            )
+        ).toBe('generated-base-extension');
+        expect(
+            ClassifyResolverFile(
+                'resolvers',
+                "import { ResolverBase } from '../generic/ResolverBase.js';\nexport class CustomResolver extends ResolverBase {}"
+            )
+        ).toBe('hand-written');
+    });
+
+    it('enforces configurable --burn-down-quota and manifest burnDownQuotaPerRelease (P1 #14)', () => {
+        const dir = createTempDir();
+        writeFileSync(
+            join(dir, 'SampleResolver.ts'),
+            `
+            @Resolver()
+            export class SampleResolver {
+                @Query(() => String)
+                OpA(): string { return 'a'; }
+                @Query(() => String)
+                OpB(): string { return 'b'; }
+                @Query(() => String)
+                OpC(): string { return 'c'; }
+            }
+            `,
+            'utf8'
+        );
+        const baseManifestPath = join(dir, 'base.json');
+        writeFileSync(
+            baseManifestPath,
+            JSON.stringify({
+                schemaVersion: 2,
+                resolverDirectories: [dir],
+                resolverFileCount: 1,
+                operationCount: 3,
+                debtBaseline: { maxMissingHappyPath: 3, maxMissingAuthNegative: 3, operations: ['OpA', 'OpB', 'OpC'] },
+                operations: {},
+            }),
+            'utf8'
+        );
+
+        const makeCurrent = (name: string, extra: Record<string, unknown>, coveredOps: string[]): string => {
+            const path = join(dir, name);
+            const debtOps = ['OpA', 'OpB', 'OpC'].filter((o) => !coveredOps.includes(o));
+            const operations: Record<string, unknown> = {};
+            for (const op of ['OpA', 'OpB', 'OpC']) {
+                const covered = coveredOps.includes(op);
+                operations[op] = {
+                    resolverFile: 'SampleResolver.ts',
+                    sourceDir: 'resolvers',
+                    kind: 'Query',
+                    happyPathCovered: covered,
+                    happyPathTestIds: covered ? ['IT-MJ-0351'] : [],
+                    authNegativeCovered: covered,
+                    authNegativeTestIds: covered ? ['IT-MJ-0351'] : [],
+                };
+            }
+            writeFileSync(
+                path,
+                JSON.stringify({
+                    schemaVersion: 2,
+                    resolverDirectories: [dir],
+                    resolverFileCount: 1,
+                    operationCount: 3,
+                    ...extra,
+                    debtBaseline: {
+                        maxMissingHappyPath: debtOps.length,
+                        maxMissingAuthNegative: debtOps.length,
+                        operations: debtOps,
+                    },
+                    operations,
+                }),
+                'utf8'
+            );
+            return path;
+        };
+
+        // Shrink by 1 when quota=2 fails via CLI option.
+        const shrink1Path = makeCurrent('shrink1.json', {}, ['OpA']);
+        const failCli = checkResolverCoverage({
+            resolversPath: dir,
+            manifestPath: shrink1Path,
+            baseManifestPath,
+            burnDownQuota: 2,
+        });
+        expect(failCli.ok).toBe(false);
+        expect(failCli.violations.some((v) => v.code === 'BURN_DOWN_QUOTA_NOT_MET')).toBe(true);
+
+        // Shrink by 2 when quota=2 passes via CLI option.
+        const shrink2Path = makeCurrent('shrink2.json', {}, ['OpA', 'OpB']);
+        const passCli = checkResolverCoverage({
+            resolversPath: dir,
+            manifestPath: shrink2Path,
+            baseManifestPath,
+            burnDownQuota: 2,
+        });
+        expect(passCli.ok).toBe(true);
+
+        // Manifest burnDownQuotaPerRelease=2 fails when shrink is only 1.
+        const manifestQuotaFailPath = makeCurrent('mquota-fail.json', { burnDownQuotaPerRelease: 2 }, ['OpA']);
+        const failManifest = checkResolverCoverage({
+            resolversPath: dir,
+            manifestPath: manifestQuotaFailPath,
+            baseManifestPath,
+        });
+        expect(failManifest.ok).toBe(false);
+        expect(failManifest.violations.some((v) => v.code === 'BURN_DOWN_QUOTA_NOT_MET')).toBe(true);
+
+        // Capped at remaining base count: burning 3->0 satisfies quota=5.
+        const shrinkAllPath = makeCurrent('shrink-all.json', {}, ['OpA', 'OpB', 'OpC']);
+        const passCapped = checkResolverCoverage({
+            resolversPath: dir,
+            manifestPath: shrinkAllPath,
+            baseManifestPath,
+            burnDownQuota: 5,
+        });
+        expect(passCapped.ok).toBe(true);
+
+        // Invalid negative burnDownQuotaPerRelease fails manifest validation.
+        const invalidQuotaPath = makeCurrent('invalid-quota.json', { burnDownQuotaPerRelease: -1 }, ['OpA']);
+        const failInvalid = checkResolverCoverage({
+            resolversPath: dir,
+            manifestPath: invalidQuotaPath,
+            baseManifestPath,
+        });
+        expect(failInvalid.ok).toBe(false);
+        expect(failInvalid.violations.some((v) => v.code === 'INVALID_MANIFEST')).toBe(true);
+
+        // CLI rejects non-numeric --burn-down-quota with exit code 2.
+        let cliExitCode = 0;
+        try {
+            execFileSync(process.execPath, [SCRIPT_PATH, '--burn-down-quota', 'nope'], {
+                cwd: REPO_ROOT,
+                stdio: 'pipe',
+            });
+        } catch (err) {
+            cliExitCode = (err as { status?: number }).status ?? 1;
+        }
+        expect(cliExitCode).toBe(2);
     });
 });
