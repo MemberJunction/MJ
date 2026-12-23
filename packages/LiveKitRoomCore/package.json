@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/livekit-room-core",
   "type": "module",
-  "mjUILayer": "runtime",
+  "mjUILayer": "L1",
   "version": "6.3.0-edge.6",
   "description": "MemberJunction: Framework-agnostic LiveKit room client core. Pure TypeScript wrapper around livekit-client that manages a single room connection — participants, tracks, active speakers, audio levels, device control, and data-channel messages — and surfaces it as observable state. Zero UI dependencies; consumable from any framework (Angular, React, Vue) or plain TS. The MJ-native realtime room UX foundation.",
   "main": "dist/index.js",

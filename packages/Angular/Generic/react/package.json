@@ -69,7 +69,7 @@
     "typescript": "5.9.3",
     "vitest": "^4.0.18"
   },
-  "mjUILayer": "widgets",
+  "mjUILayer": "L3A",
   "peerDependencies": {
     "@angular/common": "^21.2.22",
     "@angular/core": "^21.2.22",

@@ -3,7 +3,7 @@
   "type": "module",
   "version": "6.3.0-edge.6",
   "description": "MemberJunction Guided Tours L0 pure TypeScript runtime — session state machine, pathway compiler, plugin base classes, standard plugins, host contracts, and agent toolkit",
-  "mjUILayer": "runtime",
+  "mjUILayer": "L3",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [

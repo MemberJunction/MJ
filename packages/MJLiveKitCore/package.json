@@ -3,7 +3,7 @@
   "version": "6.3.0-edge.6",
   "description": "Framework-agnostic L0 runtime binding LiveKit rooms to MemberJunction's RealtimeBridge GraphQL surface: token minting, agent room session lifecycle, roster merging, agent catalog resolution, recording controls, and turn-taking state polling. Zero Angular and zero DOM dependencies.",
   "type": "module",
-  "mjUILayer": "runtime",
+  "mjUILayer": "L3",
   "sideEffects": false,
   "license": "BUSL-1.1",
   "main": "./dist/index.js",

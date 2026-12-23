@@ -3,7 +3,7 @@
   "version": "6.3.0-edge.6",
   "description": "Framework-agnostic L0 control security runtime for MemberJunction browser and OS desktop control: 5-tier SupportPermissionLadder, MDM ControlPolicyCascade, time-boxed ControlLeaseManager, SensitiveTargetGuard, and redacted audit logging.",
   "type": "module",
-  "mjUILayer": "runtime",
+  "mjUILayer": "L0",
   "sideEffects": false,
   "license": "BUSL-1.1",
   "main": "./dist/index.js",

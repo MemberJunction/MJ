@@ -3,7 +3,7 @@
   "version": "6.3.0-edge.6",
   "private": true,
   "description": "Minimal non-Explorer Angular reference host demonstrating @memberjunction/ng-tours over custom ITourHost + InlineTourSource.",
-  "mjUILayer": "widgets",
+  "mjUILayer": "L2A",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
