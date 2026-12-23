@@ -46,3 +46,16 @@ Pure `L1A` standalone Angular card gallery wrapping `@memberjunction/display-cor
 | `Tab` | Move to sibling controls inside the card or exit the card collection |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight` | Move focus horizontally across cards in the visual row |
+| `ArrowUp / ArrowDown` | Move focus vertically across visual card rows |
+| `Home / End` | Jump to first or last card in the gallery |
+| `Space` | Toggle card selection (when selection is enabled) |
+| `Enter` | Activate the focused card |
+| `Tab` | Move to sibling controls inside the card or exit the card collection |
+<!-- MJ_KEYBOARD_MAP_END -->

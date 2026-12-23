@@ -48,3 +48,17 @@ Pure `L1A` standalone Angular Gantt chart powered 100% by `@memberjunction/displ
 | `Today / Zoom buttons` | Scroll to today or switch Day / Week / Month / Quarter scale |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Move focus between task rows in the WBS treegrid |
+| `ArrowLeft / ArrowRight` | Collapse/expand summary tasks or move across task cells |
+| `Home / End` | Jump to first or last visible task row |
+| `Enter / E` | Open accessible Task Edit dialog to reschedule, resize, adjust progress, or edit predecessors |
+| `Space` | Toggle task selection |
+| `Escape` | Close task edit dialog or inline editor and restore focus to the task row |
+| `Today / Zoom buttons` | Scroll to today or switch Day / Week / Month / Quarter scale |
+<!-- MJ_KEYBOARD_MAP_END -->

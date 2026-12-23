@@ -46,3 +46,15 @@ Pure `L1A` standalone Angular pivot table wrapping `@memberjunction/display-core
 | `Escape` | Close field reorder dialog and restore focus |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown / ArrowLeft / ArrowRight` | Move focus cell-by-cell across rows and columns |
+| `Home / End` | Jump to first or last cell in the current row |
+| `Enter / Space` | Expand/collapse grouped row headers or drill into aggregate cell |
+| `Reorder fields button` | Open accessible field configuration dialog to move fields between Rows, Columns, and Values |
+| `Escape` | Close field reorder dialog and restore focus |
+<!-- MJ_KEYBOARD_MAP_END -->

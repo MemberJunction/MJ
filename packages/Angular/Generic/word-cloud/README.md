@@ -150,3 +150,15 @@ The component uses `ChangeDetectionStrategy.OnPush` for performance. The layout 
 | `View as table button` | Toggle plain semantic HTML table of tags, weights, and record counts |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight / ArrowUp / ArrowDown` | Move roving focus across tags in deterministic order (weight descending or alphabetical) |
+| `Home / End` | Jump to first or last tag |
+| `Enter / Space` | Select or toggle the focused tag filter |
+| `Escape` | Dismiss tag tooltip without moving focus |
+| `View as table button` | Toggle plain semantic HTML table of tags, weights, and record counts |
+<!-- MJ_KEYBOARD_MAP_END -->

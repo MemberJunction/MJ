@@ -359,14 +359,14 @@ export class MJTimelineController extends BaseDisplayController<
     });
 
     if (projection.RestrictedByFls) {
-      feed.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-tl-alert', role: 'alert' }, 'Timeline date field is restricted.'));
+      feed.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-tl-alert' }, 'Timeline date field is restricted.'));
       shell.appendChild(feed);
       content.appendChild(shell);
       return;
     }
 
     if (projection.TotalItems === 0) {
-      feed.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-tl-empty', role: 'status' }, this.emptyMessage));
+      feed.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-tl-empty' }, this.emptyMessage));
       shell.appendChild(feed);
       content.appendChild(shell);
       return;

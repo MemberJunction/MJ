@@ -570,8 +570,8 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
 
     this.controller = new MJHierarchyController({
       AriaLabel: this.ariaLabel,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.keyboardNavigation,
       EmptyMessage: this.emptyMessage,
@@ -940,8 +940,8 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
       Records: records,
       KeyField: 'ID',
       AriaLabel: this.ariaLabel,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.keyboardNavigation,
       EmptyMessage: this.emptyMessage,

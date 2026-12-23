@@ -179,13 +179,15 @@ mj-timeline {
 
 ## Keyboard Navigation
 
-| Key | Action |
-|-----|--------|
-| Arrow Down/Right | Next event |
-| Arrow Up/Left | Previous event |
-| Enter/Space | Toggle expand/collapse |
-| Escape | Collapse focused event |
-| Home/End | Jump to first/last event |
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Move focus between chronological timeline entries (date announced first) |
+| `PageUp / PageDown` | Jump across multiple timeline entries or period groups |
+| `Home / End` | Jump to earliest or latest visible entry |
+| `Enter / Space` | Activate or toggle expansion of the focused timeline entry |
+| `Load more button` | Load additional entries when lazy-loaded/truncated |
+<!-- MJ_KEYBOARD_MAP_END -->
 
 ## Dependencies
 

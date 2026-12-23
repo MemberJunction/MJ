@@ -221,3 +221,18 @@ Each chart is one tab stop (`role="group"`). Arrow keys move between values, Hom
 | `combo` | `ArrowUp / ArrowDown` | Toggle between bar and line series marks |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight` | Step across data marks within the active series (when click action attached) |
+| `ArrowUp / ArrowDown` | Switch series or step points depending on chart variant |
+| `Home / End` | Jump to first or last mark in the series |
+| `Enter / Space` | Select or drill into the focused data mark |
+| `Escape` | Dismiss active chart tooltip without moving focus |
+| `View as table button` | Toggle plain semantic HTML data table alternative |
+| `Legend buttons` | Toggle individual series visibility (aria-pressed) |
+| `Zoom In / Zoom Out / Reset buttons` | Keyboard zoom and viewport reset controls |
+<!-- MJ_KEYBOARD_MAP_END -->

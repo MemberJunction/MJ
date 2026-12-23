@@ -230,13 +230,13 @@ export class MJWordCloudController extends BaseDisplayController<
     });
 
     if (projection.RestrictedByFls) {
-      wrap.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-wc-alert', role: 'alert' }, 'Tag cloud field is restricted.'));
+      wrap.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-wc-alert' }, 'Tag cloud field is restricted.'));
       content.appendChild(wrap);
       return;
     }
 
     if (projection.Items.length === 0) {
-      wrap.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-wc-empty', role: 'status' }, this.emptyMessage));
+      wrap.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-wc-empty' }, this.emptyMessage));
       content.appendChild(wrap);
       return;
     }
@@ -277,15 +277,29 @@ export class MJWordCloudController extends BaseDisplayController<
     });
     stage.appendChild(tooltip);
 
+    let tooltipHideTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelTooltipHide = (): void => {
+      if (tooltipHideTimer !== null) {
+        clearTimeout(tooltipHideTimer);
+        tooltipHideTimer = null;
+      }
+    };
+    const hideTooltipNow = (): void => {
+      cancelTooltipHide();
+      tooltip.classList.remove('is-visible');
+      tooltip.setAttribute('aria-hidden', 'true');
+    };
+    const scheduleTooltipHide = (): void => {
+      cancelTooltipHide();
+      tooltipHideTimer = setTimeout(hideTooltipNow, 120); // Grace window for hoverable tooltip (WCAG 1.4.13)
+    };
     // Keep tooltip open while hovered (V4)
     this.Listen(tooltip, 'mouseenter', () => {
+      cancelTooltipHide();
       tooltip.classList.add('is-visible');
       tooltip.setAttribute('aria-hidden', 'false');
     });
-    this.Listen(tooltip, 'mouseleave', () => {
-      tooltip.classList.remove('is-visible');
-      tooltip.setAttribute('aria-hidden', 'true');
-    });
+    this.Listen(tooltip, 'mouseleave', scheduleTooltipHide);
 
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-wc-svg',
@@ -367,13 +381,9 @@ export class MJWordCloudController extends BaseDisplayController<
         }
       };
 
-      const hideTooltip = (): void => {
-        tooltip.classList.remove('is-visible');
-        tooltip.setAttribute('aria-hidden', 'true');
-      };
-
       this.Listen(group, 'click', () => this.SelectTag(pt.Tag, pt.Weight, pt.RecordCount));
       this.Listen(group, 'mouseenter', (ev) => {
+        cancelTooltipHide();
         const me = ev as MouseEvent;
         showTooltip(me.clientX, me.clientY);
       });
@@ -381,9 +391,12 @@ export class MJWordCloudController extends BaseDisplayController<
         const me = ev as MouseEvent;
         showTooltip(me.clientX, me.clientY);
       });
-      this.Listen(group, 'mouseleave', hideTooltip);
-      this.Listen(group, 'focus', () => showTooltip());
-      this.Listen(group, 'blur', hideTooltip);
+      this.Listen(group, 'mouseleave', scheduleTooltipHide);
+      this.Listen(group, 'focus', () => {
+        cancelTooltipHide();
+        showTooltip();
+      });
+      this.Listen(group, 'blur', hideTooltipNow);
       this.Listen(group, 'keydown', (ev) => {
         if (!this.keyboardNavigation) return;
         const ke = ev as KeyboardEvent;
@@ -407,7 +420,7 @@ export class MJWordCloudController extends BaseDisplayController<
         } else if (ke.key === 'Escape') {
           if (tooltip.getAttribute('aria-hidden') === 'false') {
             ke.preventDefault();
-            hideTooltip();
+            hideTooltipNow();
           } else if (this.selectedTag !== null) {
             ke.preventDefault();
             this.ClearTagSelection();

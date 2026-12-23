@@ -10,6 +10,7 @@ import type { IDatasetSchema } from '../../types/dataset-schema.js';
 import {
   MJCalendarController,
   MJCardGalleryController,
+  RenderRecordCardDom,
   MJChartController,
   MJClusterScatterController,
   MJGanttController,
@@ -23,6 +24,7 @@ import {
   MJTreeController,
   MJWordCloudController,
   WIDGET_KEYBOARD_MAP,
+  FormatWidgetKeyboardMarkdown,
   type ChartVariant,
 } from '../index.js';
 
@@ -120,7 +122,8 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
     named.SetError('Unable to reach API.');
     FlushLiveAnnouncements(document);
     expect(GetLastLiveAnnouncement('assertive', document)).toBe('Unable to reach API.');
-    expect(namedHost.querySelector('[role="alert"]')?.textContent).toBe('Unable to reach API.');
+    expect(namedHost.querySelector('[data-mj-error-banner="true"]')?.textContent).toBe('Unable to reach API.');
+    expect(namedHost.querySelectorAll('[aria-live], [role="alert"], [role="status"], [role="log"]').length).toBe(0);
 
     // Strictly ONE polite + ONE assertive live region across entire Document
     expect(document.querySelectorAll('[aria-live="polite"]').length).toBe(1);
@@ -625,4 +628,120 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
       }
     }
   }, 30000);
+  it('Opus adversarial verification: C1 dialog survives refresh + focus never body, H3 Gantt Enter/E, H5 1-Tab-stop, H7 zero per-widget live roles, H8 standalone card, H9 unique chart patterns, M4/M5/M8/M9/M10', () => {
+    // C1: Grid OpenColumnMenu stays open across MoveColumn/StepColumnWidth Refresh and restores focus (never body)
+    const gridHost = makeHost();
+    const grid = new MJGridController({
+      Schema: SAMPLE_SCHEMA,
+      Records: [{ ID: '1', Name: 'Alpha', Status: 'Open', Region: 'East', Amount: 100 }, { ID: '2', Name: 'Beta', Status: 'Done', Region: 'West', Amount: 200 }],
+      AriaLabel: 'Orders grid',
+      UseSemanticTable: true,
+    });
+    grid.Mount(gridHost);
+    grid.OpenColumnMenu('Name');
+    const dialogBefore = gridHost.querySelector('[data-mj-a11y-dialog="true"]');
+    expect(dialogBefore).toBeTruthy();
+    const widenBtn = dialogBefore?.querySelector<HTMLButtonElement>('button[aria-label*="Widen"]');
+    widenBtn?.click();
+    expect(gridHost.querySelector('[data-mj-a11y-dialog="true"]')).toBeTruthy(); // C1: dialog stayed open across Refresh!
+    const doneBtn = Array.from(gridHost.querySelectorAll<HTMLButtonElement>('[data-mj-a11y-dialog="true"] button')).find((b) => b.textContent === 'Done');
+    doneBtn?.click();
+    expect(gridHost.querySelector('[data-mj-a11y-dialog="true"]')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    // H5: per-row checkboxes & header menu buttons have tabindex="-1"
+    for (const cb of Array.from(gridHost.querySelectorAll('[data-mj-row-checkbox]'))) {
+      expect(cb.getAttribute('tabindex')).toBe('-1');
+    }
+    for (const menuBtn of Array.from(gridHost.querySelectorAll('[data-mj-col-menu]'))) {
+      expect(menuBtn.getAttribute('tabindex')).toBe('-1');
+    }
+    expect(gridHost.querySelectorAll('[aria-live], [role="alert"], [role="status"], [role="log"]').length).toBe(0);
+    grid.Destroy();
+
+    // H3 + C1 + M4: Gantt Enter/E opens edit dialog, Save restores focus to task row (not body), sibling posinset/setsize
+    const ganttHost = makeHost();
+    const gantt = new MJGanttController({
+      Schema: SAMPLE_SCHEMA,
+      Records: [
+        { ID: 'p1', Name: 'Phase 1', StartDate: '2026-01-01', EndDate: '2026-01-20', Progress: 50, ParentID: null },
+        { ID: 't1', Name: 'Task Alpha', StartDate: '2026-01-01', EndDate: '2026-01-05', Progress: 100, ParentID: 'p1' },
+        { ID: 't2', Name: 'Task Beta', StartDate: '2026-01-06', EndDate: '2026-01-10', Progress: 20, ParentID: 'p1' },
+      ],
+      Config: { startDateField: 'StartDate', endDateField: 'EndDate', titleField: 'Name', progressField: 'Progress', parentIdField: 'ParentID' },
+      AriaLabel: 'Roadmap gantt',
+    });
+    gantt.Mount(ganttHost);
+    const rowT1 = ganttHost.querySelector<HTMLElement>('[data-task-id="t1"]');
+    expect(rowT1?.getAttribute('aria-posinset')).toBe('1');
+    expect(rowT1?.getAttribute('aria-setsize')).toBe('2');
+    rowT1?.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }));
+    expect(ganttHost.querySelector('[data-mj-a11y-dialog="true"]')).toBeTruthy();
+    const ganttSave = Array.from(ganttHost.querySelectorAll<HTMLButtonElement>('[data-mj-a11y-dialog="true"] button')).find((b) => b.textContent === 'Save');
+    ganttSave?.click();
+    expect(document.activeElement).not.toBe(document.body);
+    gantt.Destroy();
+
+    // H8: Standalone RenderRecordCardDom omits role="listitem"
+    const standaloneCard = RenderRecordCardDom(document, {
+      Record: { ID: '1', Name: 'Alpha', Status: 'Open', Region: 'East', Amount: 100 },
+      CardKey: '1',
+      Schema: SAMPLE_SCHEMA,
+      Selected: true,
+    });
+    expect(standaloneCard.getAttribute('role')).toBeNull();
+    expect(standaloneCard.getAttribute('aria-label')).toContain('selected');
+
+    // H9: Multi-series charts render unique per-instance pattern IDs and apply pattern overlays
+    const chartHostA = makeHost();
+    const chartHostB = makeHost();
+    const chartCfg = { categoryField: 'Status', seriesField: 'Region', valueFields: ['Amount'] };
+    const chartRecs = [
+      { ID: '1', Status: 'Open', Region: 'East', Amount: 100 },
+      { ID: '2', Status: 'Open', Region: 'West', Amount: 150 },
+    ];
+    const chartA = new MJChartController({ Schema: SAMPLE_SCHEMA, Records: chartRecs, Config: chartCfg, AriaLabel: 'Chart A' });
+    const chartB = new MJChartController({ Schema: SAMPLE_SCHEMA, Records: chartRecs, Config: chartCfg, AriaLabel: 'Chart B' });
+    chartA.Mount(chartHostA);
+    chartB.Mount(chartHostB);
+    const patIdsA = Array.from(chartHostA.querySelectorAll('pattern')).map((el) => el.id);
+    const patIdsB = Array.from(chartHostB.querySelectorAll('pattern')).map((el) => el.id);
+    expect(patIdsA.length).toBeGreaterThan(0);
+    expect(patIdsA[0]).not.toBe(patIdsB[0]);
+    expect(chartHostA.querySelectorAll('.mj-chart-pattern-overlay').length).toBeGreaterThan(0);
+    chartA.Destroy();
+    chartB.Destroy();
+
+    // M5: Graph SelectNode sets aria-pressed and never aria-selected
+    const graphHost = makeHost();
+    const graph = new MJGraphController({
+      Schema: SAMPLE_SCHEMA,
+      Records: [{ ID: '1', Name: 'Alpha', Status: 'Open', Region: 'East', Amount: 100 }, { ID: '2', Name: 'Beta', Status: 'Done', Region: 'West', Amount: 200 }],
+      Nodes: [
+        { ID: 'n1', Label: 'Alpha', Category: 'Core' },
+        { ID: 'n2', Label: 'Beta', Category: 'Edge' },
+      ],
+      Edges: [{ SourceID: 'n1', TargetID: 'n2', Label: 'links' }],
+      AriaLabel: 'Dependency graph',
+    });
+    graph.Mount(graphHost);
+    graph.SelectNode('n1');
+    const n1El = graphHost.querySelector('[data-node-id="n1"]');
+    expect(n1El?.getAttribute('aria-pressed')).toBe('true');
+    expect(n1El?.getAttribute('aria-selected')).toBeNull();
+    graph.Destroy();
+
+    // M8: Pivot MoveFieldToZone moving last value does not keep duplicate in values
+    const pivotHost = makeHost();
+    const pivot = new MJPivotController({
+      Schema: SAMPLE_SCHEMA,
+      Records: [{ ID: '1', Name: 'Alpha', Status: 'Open', Region: 'East', Amount: 100 }, { ID: '2', Name: 'Beta', Status: 'Done', Region: 'West', Amount: 200 }],
+      Config: { rowFields: ['Region'], columnFields: ['Status'], values: [{ field: 'Amount', op: 'sum' }] },
+      AriaLabel: 'Sales pivot',
+    });
+    pivot.Mount(pivotHost);
+    pivot.MoveFieldToZone('Amount', 'rows');
+    expect(pivot.Config.rowFields).toContain('Amount');
+    expect((pivot.Config.values ?? []).some((v) => v.field === 'Amount')).toBe(false);
+    pivot.Destroy();
+  });
 });

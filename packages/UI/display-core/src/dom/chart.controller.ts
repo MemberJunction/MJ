@@ -21,6 +21,7 @@ import {
   CreateHtmlElement,
   CreateSvgElement,
   FocusElementWithClearance,
+  NextA11yId,
   MoveRovingFocus,
   SetRovingTabIndex,
 } from './dom-a11y.js';
@@ -142,6 +143,8 @@ export class MJChartController extends BaseDisplayController<
   private measuredHeight: number = DEFAULT_HEIGHT;
   private resizeObserver: ResizeObserver | null = null;
   private tooltipElement: HTMLElement | null = null;
+  private tooltipHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly patternPrefix = NextA11yId('chart-pat');
   private currentFocusMarks: Array<HTMLElement | SVGElement> = [];
   private plotHostElement: HTMLElement | null = null;
 
@@ -217,6 +220,7 @@ export class MJChartController extends BaseDisplayController<
   }
 
   protected override CleanupBeforeRender(): void {
+    this.cancelTooltipHide();
     this.tooltipElement = null;
     this.plotHostElement = null;
   }
@@ -283,25 +287,25 @@ export class MJChartController extends BaseDisplayController<
     const defs = CreateSvgElement(doc, 'defs');
     const patterns: ReadonlyArray<{ Id: string; Draw: (pat: SVGPatternElement) => void }> = [
       {
-        Id: 'mj-chart-pat-0',
+        Id: `${this.patternPrefix}-0`,
         Draw: (p) => {
           p.appendChild(CreateSvgElement(doc, 'path', { d: 'M0,8 L8,0', stroke: 'currentColor', 'stroke-width': '1.2', 'stroke-opacity': '0.35' }));
         },
       },
       {
-        Id: 'mj-chart-pat-1',
+        Id: `${this.patternPrefix}-1`,
         Draw: (p) => {
           p.appendChild(CreateSvgElement(doc, 'circle', { cx: '4', cy: '4', r: '1.6', fill: 'currentColor', 'fill-opacity': '0.35' }));
         },
       },
       {
-        Id: 'mj-chart-pat-2',
+        Id: `${this.patternPrefix}-2`,
         Draw: (p) => {
           p.appendChild(CreateSvgElement(doc, 'path', { d: 'M0,4 L8,4 M4,0 L4,8', stroke: 'currentColor', 'stroke-width': '1', 'stroke-opacity': '0.35' }));
         },
       },
       {
-        Id: 'mj-chart-pat-3',
+        Id: `${this.patternPrefix}-3`,
         Draw: (p) => {
           p.appendChild(CreateSvgElement(doc, 'path', { d: 'M0,0 L8,8', stroke: 'currentColor', 'stroke-width': '1.2', 'stroke-opacity': '0.35' }));
         },
@@ -357,7 +361,7 @@ export class MJChartController extends BaseDisplayController<
 
     if (projection.RestrictedByFls) {
       wrap.appendChild(
-        CreateHtmlElement(doc, 'div', { class: 'mj-chart-restricted', role: 'alert' }, 'Chart fields are restricted.'),
+        CreateHtmlElement(doc, 'div', { class: 'mj-chart-restricted' }, 'Chart fields are restricted.'),
       );
       content.appendChild(wrap);
       return;
@@ -398,11 +402,12 @@ export class MJChartController extends BaseDisplayController<
 
     // V4: Keep tooltip open while pointer hovers over tooltip itself
     this.Listen(tooltip, 'mouseenter', () => {
+      this.cancelTooltipHide();
       tooltip.classList.add('visible');
       tooltip.setAttribute('aria-hidden', 'false');
     });
     this.Listen(tooltip, 'mouseleave', () => {
-      this.hideTooltip();
+      this.scheduleTooltipHide();
     });
 
     plotHost.appendChild(svg);
@@ -418,7 +423,7 @@ export class MJChartController extends BaseDisplayController<
       cat,
       ...projection.Series.map((s) => {
         const v = s.Data[idx];
-        return v === null || v === undefined ? '0' : String(v);
+        return v === null || v === undefined ? '—' : String(v);
       }),
     ]);
 
@@ -542,7 +547,7 @@ export class MJChartController extends BaseDisplayController<
       const bandX = xScale(cat) ?? 0;
       let stackAccumulator = 0;
 
-      barSeries.forEach((series) => {
+      barSeries.forEach((series, sIdx) => {
         const rawVal = series.Data[cIdx] ?? 0;
         const val = Math.max(0, rawVal);
         const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[0]!;
@@ -566,6 +571,19 @@ export class MJChartController extends BaseDisplayController<
           .attr('data-series', series.Name)
           .attr('role', 'button')
           .attr('aria-label', `${series.Name}, ${cat}: ${this.formatCompactNumber(rawVal)}`);
+
+        if (barSeries.length > 1) {
+          g.append('rect')
+            .attr('class', 'mj-chart-pattern-overlay')
+            .attr('x', x.toFixed(2))
+            .attr('y', y1.toFixed(2))
+            .attr('width', barW.toFixed(2))
+            .attr('height', barH.toFixed(2))
+            .attr('rx', stacked ? '1' : String(BAR_CORNER_RADIUS))
+            .attr('fill', `url(#${this.patternPrefix}-${sIdx % 4})`)
+            .attr('pointer-events', 'none')
+            .attr('aria-hidden', 'true');
+        }
 
         const node = rectSel.node();
         if (node) {
@@ -1199,7 +1217,7 @@ export class MJChartController extends BaseDisplayController<
     this.Listen(mark, 'click', () => this.SelectPoint(category, seriesName, value));
     this.Listen(mark, 'mouseenter', (ev) => this.showTooltip(category, tooltipRows, ev as MouseEvent));
     this.Listen(mark, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
-    this.Listen(mark, 'mouseleave', () => this.hideTooltip());
+    this.Listen(mark, 'mouseleave', () => this.scheduleTooltipHide());
     this.Listen(mark, 'keydown', (ev) => {
       if (!this.keyboardNavigation) return;
       const ke = ev as KeyboardEvent;
@@ -1223,6 +1241,7 @@ export class MJChartController extends BaseDisplayController<
         FocusElementWithClearance(focusMarks[focusMarks.length - 1]);
       } else if (ke.key === 'Escape') {
         ke.preventDefault();
+        ke.stopPropagation();
         this.hideTooltip();
       }
     });
@@ -1286,7 +1305,23 @@ export class MJChartController extends BaseDisplayController<
     tt.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
   }
 
+  private cancelTooltipHide(): void {
+    if (this.tooltipHideTimer !== null) {
+      clearTimeout(this.tooltipHideTimer);
+      this.tooltipHideTimer = null;
+    }
+  }
+
+  private scheduleTooltipHide(): void {
+    this.cancelTooltipHide();
+    this.tooltipHideTimer = setTimeout(() => {
+      this.tooltipHideTimer = null;
+      this.hideTooltip();
+    }, 120); // Grace window allowing pointer to travel from chart mark into hoverable tooltip (WCAG 1.4.13)
+  }
+
   private hideTooltip(): void {
+    this.cancelTooltipHide();
     if (!this.tooltipElement) return;
     this.tooltipElement.classList.remove('visible');
     this.tooltipElement.setAttribute('aria-hidden', 'true');

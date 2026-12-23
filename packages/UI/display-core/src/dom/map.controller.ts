@@ -463,7 +463,6 @@ export class MJMapController extends BaseDisplayController<
     const rightGroup = CreateHtmlElement(doc, 'div', { class: 'mj-map-toolbar-right' });
     const health = CreateHtmlElement(doc, 'div', {
       class: 'mj-map-info',
-      role: 'status',
       'data-mj-map-health': 'true',
     });
     this.healthEl = health;
@@ -696,12 +695,52 @@ export class MJMapController extends BaseDisplayController<
       iconAnchor: [iconSize[0] / 2, iconSize[1] / 2],
     });
 
-    const marker = L.marker([pin.Lat, pin.Lng], { icon });
+    const marker = L.marker([pin.Lat, pin.Lng], { icon, keyboard: false });
     marker.bindPopup(this.buildPopupElement(doc, pin), { maxWidth: 260 });
     marker.on('click', () => {
       this.SelectPin(pin.Key, pin.Lat, pin.Lng);
     });
     marker.addTo(layer);
+    const markerEl = marker.getElement();
+    const pinBtn = markerEl?.querySelector<HTMLElement>('[data-pin-key]');
+    if (pinBtn) {
+      this.listenDynamic(pinBtn, 'keydown', (ev) => {
+        if (!this.keyboardNavigation) return;
+        const ke = ev as KeyboardEvent;
+        const allPinBtns = Array.from(
+          this.mapHostEl?.querySelectorAll<HTMLElement>('[data-pin-key]') ?? [],
+        );
+        const curIdx = allPinBtns.indexOf(pinBtn);
+        if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          if (allPinBtns.length > 0) {
+            const next = (curIdx + 1) % allPinBtns.length;
+            SetRovingTabIndex(allPinBtns, next);
+            FocusElementWithClearance(allPinBtns[next]);
+          }
+        } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          if (allPinBtns.length > 0) {
+            const prev = (curIdx - 1 + allPinBtns.length) % allPinBtns.length;
+            SetRovingTabIndex(allPinBtns, prev);
+            FocusElementWithClearance(allPinBtns[prev]);
+          }
+        } else if (ke.key === 'Enter' || ke.key === ' ') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          this.SelectPin(pin.Key, pin.Lat, pin.Lng);
+          marker.openPopup();
+        } else if (ke.key === 'Escape') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          marker.closePopup();
+          for (const el of allPinBtns) el.setAttribute('tabindex', '-1');
+          FocusElementWithClearance(this.mapHostEl);
+        }
+      });
+    }
   }
 
   private buildPopupElement(doc: Document, pin: MappedPin): HTMLElement {
@@ -763,7 +802,7 @@ export class MJMapController extends BaseDisplayController<
     );
 
     const markerList = CreateHtmlElement(doc, 'div', {
-      class: 'mj-map-marker-list mj-a11y-sr-only',
+      class: 'mj-map-marker-list mj-a11y-sr-only-focusable',
       role: 'list',
       'aria-label': `${this.ariaLabel} markers`,
       'data-mj-map-marker-list': 'true',

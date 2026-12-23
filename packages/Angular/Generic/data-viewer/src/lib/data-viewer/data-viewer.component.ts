@@ -94,6 +94,7 @@ import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
 })
 export class MJDataViewerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly doc = inject(DOCUMENT, { optional: true });
   private static nextInstanceId = 0;
   private static readonly searchReloadDebounceMs = 250; // 250ms typing debounce before reloading DataSource
@@ -270,8 +271,26 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Input() public ShowSearchBar = true;
   @Input() public AllowViewSwitch = true;
   @Input() public AriaLabel = 'Data viewer';
-  @Input() public AriaLabelledBy?: string;
-  @Input() public Summary?: string;
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+
+  @Input()
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncRendererInputs();
+  }
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+
+  @Input()
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncRendererInputs();
+  }
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
 
@@ -830,18 +849,27 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
 
   private captureActiveItemKey(): string | null {
     const active = this.doc?.activeElement;
-    if (!active || typeof active.closest !== 'function') return null;
+    const hostEl: HTMLElement | null = this.hostRef.nativeElement ?? null;
+    if (!active || !hostEl || !hostEl.contains(active) || typeof active.closest !== 'function') {
+      return null;
+    }
     const keyed = active.closest('[data-mj-item-key]');
-    return keyed?.getAttribute('data-mj-item-key') ?? this.selectedKeys[0] ?? null;
+    if (!keyed || !hostEl.contains(keyed)) return null;
+    return keyed.getAttribute('data-mj-item-key');
   }
 
   private restoreActiveItemKey(key: string | null): void {
-    if (!key || !this.doc) return;
+    if (!key) return;
+    const hostEl: HTMLElement | null = this.hostRef.nativeElement ?? null;
+    if (!hostEl) return;
     const escaped = key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const target = this.doc.querySelector<HTMLElement>(`[data-mj-item-key="${escaped}"]`);
-    if (target && typeof target.focus === 'function') {
-      target.focus();
-    }
+    const tryFocus = (): void => {
+      const target = hostEl.querySelector<HTMLElement>(`[data-mj-item-key="${escaped}"]`);
+      if (target && target.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
+    };
+    Promise.resolve().then(tryFocus);
   }
 
   private announce(message: string): void {

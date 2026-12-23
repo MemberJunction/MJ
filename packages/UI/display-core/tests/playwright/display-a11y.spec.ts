@@ -204,6 +204,7 @@ test('WCAG V2 & F1: forced-colors active preserves visible focus outline and bor
     return { borderWidth: cs.borderTopWidth, outlineStyle: cs.outlineStyle };
   });
   expect(styles.borderWidth).not.toBe('0px');
+  expect(styles.outlineStyle).not.toBe('none');
 });
 
 test('WCAG Part 3 #2: @axe-core/playwright passes with zero violations across widgets in Light and Dark themes', async ({ page }) => {

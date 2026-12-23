@@ -170,9 +170,9 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   /** Sets the real-time path search query (auto-expanding matching ancestors). */
-  public SetSearchQuery(query: string): void {
+  public SetSearchQuery(query: string, fromUserInput: boolean = false): void {
     this.searchQuery = query;
-    this.restoreSearchFocus = true;
+    this.restoreSearchFocus = fromUserInput;
     if (this.IsMounted) this.Refresh();
     if (query.trim().length > 0 && this.lastLayout) {
       const count = this.lastLayout.MatchedNodeIds.length;
@@ -187,10 +187,13 @@ export class MJHierarchyController extends BaseDisplayController<
     if (!node) return;
     const doc = this.rootElement.ownerDocument;
     const allNodes = this.lastLayout.Nodes;
+    let untrackOverlay: (() => void) | null = null;
     const close = OpenAccessibleModalDialog(doc, {
       Title: `Move "${node.Name}" to parent`,
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      RestoreFocus: () => this.FocusItemOrContainer(nodeId),
       RenderBody: (body, dismiss) => {
         const selId = NextA11yId('hc-move-parent');
         const field = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
@@ -226,7 +229,7 @@ export class MJHierarchyController extends BaseDisplayController<
         body.appendChild(footer);
       },
     });
-    this.TrackOverlayCleanup(close);
+    untrackOverlay = this.TrackOverlayCleanup(close);
   }
 
   /** Sets subtree focus root node ID. */
@@ -755,6 +758,7 @@ export class MJHierarchyController extends BaseDisplayController<
       const moveBtn = CreateHtmlElement(doc, 'button', {
         type: 'button',
         class: 'mj-node-action-btn',
+        tabindex: '-1',
         'aria-label': `Move ${node.Name} to another parent`,
         'data-mj-move-to-btn': node.ID,
         title: 'Move to...',
@@ -769,6 +773,7 @@ export class MJHierarchyController extends BaseDisplayController<
     const focusBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
       class: 'mj-node-action-btn',
+      tabindex: '-1',
       'aria-label': `Focus subtree ${node.Name}`,
       title: 'Focus subtree',
     });
@@ -782,6 +787,7 @@ export class MJHierarchyController extends BaseDisplayController<
     const infoBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
       class: 'mj-node-action-btn',
+      tabindex: '-1',
       'aria-label': `Inspect details for ${node.Name}`,
       title: 'Details',
     });
@@ -986,7 +992,39 @@ export class MJHierarchyController extends BaseDisplayController<
     } else if (ev.key === 'ArrowLeft' && node.DirectChildCount > 0 && node.IsExpanded) {
       ev.preventDefault();
       this.ToggleNode(node.ID);
-    } else if (ev.key === 'Enter' || ev.key === ' ') {
+    } else if ((ev.key === 'm' || ev.key === 'M') && this.config.allowDragDropReparent && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      this.OpenMoveNodeDialog(node.ID, nodeEls[idx] ?? null);
+    } else if (ev.key === ' ') {
+      ev.preventDefault();
+      if (this.config.allowDragDropReparent && ev.shiftKey && !this.grabbedNodeId) {
+        this.grabbedNodeId = node.ID;
+        this.RequestFocusKey(node.ID);
+        this.Refresh();
+        this.Announce(`Picked up ${node.Name}. Use Up or Down arrow to choose target parent, Space to drop, Escape to cancel.`);
+      } else if (this.grabbedNodeId) {
+        const movingId = this.grabbedNodeId;
+        this.grabbedNodeId = null;
+        if (!IdsEqual(movingId, node.ID)) {
+          this.RequestFocusKey(movingId);
+          this.ReparentNode(movingId, node.ID);
+        } else {
+          this.RequestFocusKey(movingId);
+          this.Refresh();
+          this.Announce(`Dropped ${node.Name} in place.`);
+        }
+      } else {
+        this.SelectNode(node.ID);
+      }
+    } else if (ev.key === 'Escape' && this.grabbedNodeId) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const canceledId = this.grabbedNodeId;
+      this.grabbedNodeId = null;
+      this.RequestFocusKey(canceledId);
+      this.Refresh();
+      this.Announce('Reparent canceled.');
+    } else if (ev.key === 'Enter') {
       ev.preventDefault();
       this.SelectNode(node.ID);
     }

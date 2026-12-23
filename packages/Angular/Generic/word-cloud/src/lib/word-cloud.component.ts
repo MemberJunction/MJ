@@ -277,8 +277,8 @@ export class MJWordCloudComponent implements AfterViewInit, OnDestroy {
     const hostEl = this.l1HostRef.nativeElement;
     this.controller = new MJWordCloudController({
       AriaLabel: this.ariaLabel,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.keyboardNavigation,
       Config: this.buildControllerConfig(),
@@ -474,8 +474,8 @@ export class MJWordCloudComponent implements AfterViewInit, OnDestroy {
       Records: records,
       Config: this.buildControllerConfig(),
       AriaLabel: this.ariaLabel,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.keyboardNavigation,
     });

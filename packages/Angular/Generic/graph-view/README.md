@@ -127,3 +127,18 @@ Call these directly via `@ViewChild(GraphViewComponent)`:
 | `View as table button` | Toggle plain semantic HTML table of nodes and edges |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Cycle ordered neighbors and incident edges of the active node |
+| `Enter` | Travel along the highlighted edge to the target neighbor node |
+| `Backspace / Alt+ArrowLeft` | Return to the previously visited node in traversal history |
+| `E / ArrowRight` | Expand neighbors of the focused node |
+| `Home / End` | Jump to first or last node in deterministic node order |
+| `Pause / Resume layout button` | Stop or resume force-directed simulation (auto-stopped under prefers-reduced-motion) |
+| `Legend toggle buttons` | Filter node categories (aria-pressed) |
+| `View as table button` | Toggle plain semantic HTML table of nodes and edges |
+<!-- MJ_KEYBOARD_MAP_END -->

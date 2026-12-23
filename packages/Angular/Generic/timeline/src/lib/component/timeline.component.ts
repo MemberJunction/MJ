@@ -391,6 +391,15 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   private _hideTableToggle = false;
 
   @Input()
+  public get AriaLabel(): string {
+    return this._ariaLabel;
+  }
+  public set AriaLabel(value: string | null | undefined) {
+    this._ariaLabel = value ?? 'Timeline';
+    this.syncController();
+  }
+
+  @Input()
   public get AriaLabelledBy(): string | undefined {
     return this._ariaLabelledBy;
   }
@@ -423,8 +432,8 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.controller = new MJTimelineController({
       KeyField: 'ID',
       AriaLabel: this._ariaLabel,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._enableKeyboardNavigation,
       EmptyMessage: this._emptyMessage,
@@ -769,8 +778,8 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
       Records: records,
       KeyField: 'ID',
       AriaLabel: this._ariaLabel,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._enableKeyboardNavigation,
       EmptyMessage: this._emptyMessage,

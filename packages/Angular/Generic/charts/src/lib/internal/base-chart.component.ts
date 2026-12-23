@@ -341,8 +341,8 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
                 showDataLabels: this.showDataLabels,
             },
             AriaLabel: this.AriaLabelText,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
             EmptyMessage: this._emptyMessage,
         });
@@ -363,8 +363,8 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
                 showDataLabels: this.showDataLabels,
             },
             AriaLabel: this.AriaLabelText,
-      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
-      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
       HideTableToggle: this._hideTableToggle,
             EmptyMessage: this._emptyMessage,
         });

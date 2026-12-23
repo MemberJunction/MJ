@@ -321,6 +321,7 @@ export interface AccessibleDialogOptions {
   MountTarget: HTMLElement;
   OpenerElement: HTMLElement | SVGElement | null;
   RenderBody: (body: HTMLElement, close: () => void) => void;
+  RestoreFocus?: () => void;
   OnClose?: () => void;
 }
 
@@ -354,7 +355,11 @@ export function OpenAccessibleModalDialog(doc: Document, options: AccessibleDial
     closed = true;
     backdrop.remove();
     options.OnClose?.();
-    FocusElementWithClearance(options.OpenerElement);
+    if (options.RestoreFocus) {
+      options.RestoreFocus();
+    } else if (options.OpenerElement && options.OpenerElement.isConnected) {
+      FocusElementWithClearance(options.OpenerElement);
+    }
   };
 
   backdrop.addEventListener('click', (ev) => {

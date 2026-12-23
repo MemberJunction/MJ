@@ -278,7 +278,7 @@ describe('Cycle 2 Regression Suite (F-1 through F-10)', () => {
       DeniedFields: ['SourceID'],
     });
     expect(graphHost.textContent).not.toContain(SECRET_SOURCE);
-    expect(graphHost.querySelector('[role="alert"]')).toBeTruthy();
+    expect(graphHost.querySelector('.mj-graph-restricted')).toBeTruthy();
     graph.Destroy();
 
     const gridHost = makeHost();

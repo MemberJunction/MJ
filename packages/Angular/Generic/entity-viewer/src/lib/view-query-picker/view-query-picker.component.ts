@@ -344,6 +344,10 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
   ngOnDestroy(): void {
     this.clearDebounce();
+    if (this.announceTimer) {
+      clearTimeout(this.announceTimer);
+      this.announceTimer = null;
+    }
     this.searchSequence++;
   }
 
@@ -376,7 +380,6 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     return this.GetOptionId(this.ActiveOptionIndex);
   }
 
-  /** Polite live-region text announcing loading state and result counts. */
   /** Issues a debounced polite announcement of result count via the shared singleton announcer (A1). */
   private scheduleLiveAnnouncement(): void {
     if (this.announceTimer) {
@@ -468,6 +471,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
     this.IsLoading = true;
     this.LoadError = null;
+    this.scheduleLiveAnnouncement();
     const seq = ++this.reloadSequence;
     this.cdr.markForCheck();
 
@@ -857,6 +861,9 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
     if (this.ActiveOptionIndex >= this.DisplayedItems.length) {
       this.ActiveOptionIndex = this.DisplayedItems.length > 0 ? 0 : -1;
+    }
+    if (this._isInitialized) {
+      this.scheduleLiveAnnouncement();
     }
     this.cdr.markForCheck();
   }

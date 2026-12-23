@@ -123,6 +123,8 @@ interface FocusSnapshot {
 }
 
 const FOCUS_SUBCONTROL_ATTRS: readonly string[] = [
+  'data-mj-select-all',
+  'data-mj-row-checkbox',
   'data-mj-gantt-toggle',
   'data-mj-expand-btn',
   'data-mj-column-toggle',
@@ -955,9 +957,33 @@ export abstract class BaseDisplayController<
     return 'region';
   }
 
-  /** Tracks an open dialog/popover cleanup callback so Escape / Refresh / Destroy closes it cleanly (K3). */
-  protected TrackOverlayCleanup(closeFn: () => void): void {
+  /** Tracks an open dialog/popover cleanup callback so Destroy closes it cleanly (K3). Returns an untrack disposer. */
+  protected TrackOverlayCleanup(closeFn: () => void): () => void {
     this.activeOverlayCloseFns.push(closeFn);
+    return () => {
+      const idx = this.activeOverlayCloseFns.indexOf(closeFn);
+      if (idx >= 0) this.activeOverlayCloseFns.splice(idx, 1);
+    };
+  }
+
+  /** Restores focus to a re-rendered keyed item (or host container fallback, never body) after dialog Save/Close (C1/F3). */
+  protected FocusItemOrContainer(itemKey?: string | null): void {
+    if (itemKey) {
+      const el = this.itemElements.get(NormalizeIdKey(itemKey));
+      if (el && el.isConnected) {
+        FocusElementWithClearance(el);
+        return;
+      }
+    }
+    const first = this.orderedItemKeys[0] ? this.itemElements.get(NormalizeIdKey(this.orderedItemKeys[0])) : null;
+    if (first && first.isConnected) {
+      FocusElementWithClearance(first);
+      return;
+    }
+    if (this.rootElement && this.rootElement.isConnected) {
+      this.rootElement.setAttribute('tabindex', '-1');
+      FocusElementWithClearance(this.rootElement);
+    }
   }
 
   /** Closes any open controller-owned dialogs or popovers. */
@@ -1125,7 +1151,7 @@ export abstract class BaseDisplayController<
   }
 
   private renderEmptyState(doc: Document, content: HTMLElement): void {
-    const empty = CreateHtmlElement(doc, 'div', { 'data-mj-empty': 'true', role: 'status' });
+    const empty = CreateHtmlElement(doc, 'div', { 'data-mj-empty': 'true' });
     if (this.slots.RenderEmpty) {
       this.slots.RenderEmpty(empty, this.emptyMessage);
     } else {
@@ -1148,7 +1174,6 @@ export abstract class BaseDisplayController<
   }
 
   private clearRenderListenersAndItems(): void {
-    this.CloseActiveOverlays();
     this.detachDomListeners();
     this.itemElements.clear();
     this.orderedItemKeys = [];
@@ -1325,7 +1350,6 @@ export abstract class BaseDisplayController<
     if (!this.errorBannerElement) {
       this.errorBannerElement = CreateHtmlElement(doc, 'div', {
         class: 'mj-display-error-banner',
-        role: 'alert',
         'data-mj-error-banner': 'true',
       });
       this.rootElement.insertBefore(this.errorBannerElement, this.contentElement);

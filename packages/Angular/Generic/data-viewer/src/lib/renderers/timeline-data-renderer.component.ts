@@ -26,7 +26,10 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [Orientation]="Config.orientation ?? 'vertical'"
       [SortOrder]="Config.sortOrder ?? 'desc'"
       [SegmentGrouping]="Config.segmentGrouping ?? 'month'"
-      [attr.aria-label]="AriaLabel"
+      [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
       (BeforeEventClick)="OnBeforeEventClick($event)"
       (AfterEventClick)="OnAfterEventClick($event)">
     </mj-timeline>

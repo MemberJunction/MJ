@@ -48,3 +48,17 @@ Pure `L1A` standalone Angular cluster scatter plot widget powered by `@memberjun
 | `Escape` | Dismiss active point tooltip without moving focus |
 
 <!-- WIDGET_KEYBOARD_MAP:END -->
+
+## Keyboard Navigation
+
+<!-- MJ_KEYBOARD_MAP_START -->
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight` | Step across points within the active cluster |
+| `ArrowUp / ArrowDown / PageUp / PageDown` | Jump to the previous or next cluster group |
+| `Home / End` | Jump to first or last point in the active cluster |
+| `Enter / Space` | Select the focused data point |
+| `Select cluster buttons` | Accessible alternative to pointer lasso selection |
+| `View as table button` | Toggle plain semantic HTML table of points and cluster assignments |
+| `Escape` | Dismiss active point tooltip without moving focus |
+<!-- MJ_KEYBOARD_MAP_END -->
