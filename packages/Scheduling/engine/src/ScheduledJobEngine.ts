@@ -1774,22 +1774,22 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         isScheduledRun: boolean = true
     ): Promise<void> {
         const now = new Date();
-        // Prefer the current live entry when the job was reloaded mid-run (e.g., cron edited on
-        // another server) so the next occurrence is computed from the current schedule instead of
-        // overwriting DB NextRunAt with the stale cron captured at dispatch.
-        const liveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
-        const scheduleSource = liveEntry ?? job;
-        const scheduleChangedMidRun = liveEntry != null && liveEntry !== job && (
-            liveEntry.CronExpression !== job.CronExpression ||
-            liveEntry.Timezone !== job.Timezone
+        // Prefer the current live entry when the job was reloaded mid-run (e.g., cron or time zone
+        // edited on another server) so the next occurrence uses the current schedule instead of
+        // overwriting DB NextRunAt with the stale schedule captured at dispatch.
+        const preWriteLiveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
+        const scheduleSource = preWriteLiveEntry ?? job;
+        const scheduleChangedMidRun = preWriteLiveEntry != null && preWriteLiveEntry !== job && (
+            preWriteLiveEntry.CronExpression !== job.CronExpression ||
+            preWriteLiveEntry.Timezone !== job.Timezone
         );
 
         // Where the NEXT occurrence is measured from depends on the job's missed-run policy.
         // 'RunAll' measures from the occurrence just consumed, so a backlog is walked one step per
         // tick; scheduled runs for other policies advance from max(now, job.NextRunAt) so early
         // dispatch within DUE_TOLERANCE_MS advances past the slot just consumed; manual runs
-        // (ExecuteScheduledJob) and mid-run schedule edits measure from now so the new schedule
-        // takes effect immediately without skipping its next occurrence.
+        // (ExecuteScheduledJob) and mid-run schedule edits measure from now unless the edit already
+        // set a future NextRunAt.
         const advanceFrom = scheduleChangedMidRun
             ? now
             : scheduleSource.MissedRunPolicy === 'RunAll' && job.NextRunAt
@@ -1797,7 +1797,11 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 : isScheduledRun && job.NextRunAt
                     ? new Date(Math.max(now.getTime(), ToEpochMs(job.NextRunAt)))
                     : undefined;
-        const nextRun = CronExpressionHelper.GetNextRunTime(scheduleSource.CronExpression, scheduleSource.Timezone, advanceFrom);
+        const nextRun = scheduleChangedMidRun &&
+            preWriteLiveEntry.NextRunAt &&
+            ToEpochMs(preWriteLiveEntry.NextRunAt) > now.getTime()
+            ? new Date(ToEpochMs(preWriteLiveEntry.NextRunAt))
+            : CronExpressionHelper.GetNextRunTime(scheduleSource.CronExpression, scheduleSource.Timezone, advanceFrom);
 
         // Persist first, then mirror in memory: if the sproc throws, memory must still match the
         // row. An entry advanced in memory only would hide a still-due job from this process —
@@ -1827,9 +1831,11 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // immediately after see the new values without a Load round-trip.
         this.applyRunStatistics(job, success, now, nextRun);
 
-        // ...and the LIVE entry, when it is no longer `job`.
-        if (liveEntry && liveEntry !== job) {
-            this.applyRunStatistics(liveEntry, success, now, nextRun);
+        // Look up the live entry again after the DB write: a concurrent reload may have replaced
+        // ScheduledJobs while the sproc was in flight, leaving the pre-write reference orphaned.
+        const postWriteLiveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
+        if (postWriteLiveEntry && postWriteLiveEntry !== job) {
+            this.applyRunStatistics(postWriteLiveEntry, success, now, nextRun);
         }
 
         // Direct SQL bypasses BaseEntity.Save(), so it skips the save event that

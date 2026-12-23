@@ -267,7 +267,8 @@ const scheduledJobsSchema = z.object({
   /**
    * Fallback interval in milliseconds between database reconcile probes for scheduled jobs written
    * without a pub/sub notification (e.g. when Redis is unavailable or rows are modified via raw SQL).
-   * Default 300000 (5 minutes); 0 disables the reconcile probe.
+   * Default 300000 (5 minutes); 0 disables both the reconcile probe and retrying a failed initial
+   * cross-process pub/sub subscription.
    */
   jobReconcileIntervalMs: z.number().min(0).optional().default(300000),
 });

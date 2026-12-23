@@ -8,15 +8,25 @@
  * scheduling-engine package's own tests.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Subject } from 'rxjs';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
     return { ...actual, RegisterClass: () => (target: unknown) => target };
 });
 
+const mockGlobalMetadataProvider = { current: undefined as unknown };
+
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual };
+    return {
+        ...actual,
+        Metadata: {
+            get Provider() {
+                return mockGlobalMetadataProvider.current;
+            },
+        },
+    };
 });
 
 const NEXT_TICK = new Date('2030-01-01T09:00:00Z');
@@ -46,6 +56,8 @@ vi.mock('@memberjunction/core-entities', () => {
         public SuperSaveResult = true;
         public SuperDeleteResult = true;
         public ProviderToUse: unknown = undefined;
+        public TransactionGroup: { TransactionNotifications$: Subject<{ success: boolean }> } | null = null;
+        public OnSuperSave?: () => void;
         private dirty = new Set<string>();
         public MarkDirty(...names: string[]): void {
             names.forEach(n => this.dirty.add(n));
@@ -55,6 +67,7 @@ vi.mock('@memberjunction/core-entities', () => {
         }
         public async Save(): Promise<boolean> {
             this.SuperSaveCalled = true;
+            this.OnSuperSave?.();
             return this.SuperSaveResult;
         }
         public async Delete(): Promise<boolean> {
@@ -79,10 +92,27 @@ interface MockHooks {
     SuperSaveResult: boolean;
     SuperDeleteResult: boolean;
     ProviderToUse: unknown;
+    TransactionGroup: { TransactionNotifications$: Subject<{ success: boolean }> } | null;
+    OnSuperSave?: () => void;
     MarkDirty(...names: string[]): void;
 }
 
 const OLD_NEXT_RUN = new Date('2029-12-31T04:00:00Z');
+
+function makeSharedStorage() {
+    return {
+        SharedAcrossProcesses: true,
+        IsPubSubEnabled: true,
+        PublishMessageAndWait: vi.fn().mockResolvedValue(1),
+    };
+}
+
+function makeInMemoryStorage() {
+    return {
+        SharedAcrossProcesses: false,
+        IsPubSubEnabled: false,
+    };
+}
 
 function makeJob(): MJScheduledJobEntityServer & MockHooks {
     const job = new MJScheduledJobEntityServer() as MJScheduledJobEntityServer & MockHooks;
@@ -95,6 +125,7 @@ describe('MJScheduledJobEntityServer.Save', () => {
         getNextRunTime.mockClear();
         publishScheduledJobChange.mockClear();
         publishScheduledJobChange.mockResolvedValue(true);
+        mockGlobalMetadataProvider.current = undefined;
     });
 
     it('recomputes NextRunAt when an existing job\'s cron changes', async () => {
@@ -187,7 +218,7 @@ describe('MJScheduledJobEntityServer.Save', () => {
     });
 
     it('publishes cross-process invalidation on every Save (1st, 2nd, and 3rd)', async () => {
-        const storage = { SharedAcrossProcesses: true, IsPubSubEnabled: true };
+        const storage = makeSharedStorage();
         const provider = { LocalStorageProvider: storage };
 
         const job1 = makeJob();
@@ -211,8 +242,47 @@ describe('MJScheduledJobEntityServer.Save', () => {
         expect(publishScheduledJobChange).toHaveBeenNthCalledWith(3, storage, 'save', 'cccccccc-cccc-cccc-cccc-cccccccccccc');
     });
 
+    it('falls back to process-wide Metadata.Provider shared storage when entity provider has in-memory storage (GraphQL per-request provider)', async () => {
+        const sharedStorage = makeSharedStorage();
+        mockGlobalMetadataProvider.current = { LocalStorageProvider: sharedStorage };
+
+        const job = makeJob();
+        job.ID = '12121212-1212-1212-1212-121212121212';
+        job.ProviderToUse = { LocalStorageProvider: makeInMemoryStorage() };
+
+        expect(await job.Save()).toBe(true);
+
+        expect(publishScheduledJobChange).toHaveBeenCalledTimes(1);
+        expect(publishScheduledJobChange).toHaveBeenCalledWith(sharedStorage, 'save', '12121212-1212-1212-1212-121212121212');
+    });
+
+    it('falls back to process-wide Metadata.Provider shared storage when entity provider omits LocalStorageProvider', async () => {
+        const sharedStorage = makeSharedStorage();
+        mockGlobalMetadataProvider.current = { LocalStorageProvider: sharedStorage };
+
+        const job = makeJob();
+        job.ID = '13131313-1313-1313-1313-131313131313';
+        job.ProviderToUse = {};
+
+        expect(await job.Save()).toBe(true);
+
+        expect(publishScheduledJobChange).toHaveBeenCalledTimes(1);
+        expect(publishScheduledJobChange).toHaveBeenCalledWith(sharedStorage, 'save', '13131313-1313-1313-1313-131313131313');
+    });
+
+    it('skips publishing when neither entity provider nor Metadata.Provider has shared pub/sub storage', async () => {
+        mockGlobalMetadataProvider.current = { LocalStorageProvider: makeInMemoryStorage() };
+
+        const job = makeJob();
+        job.ProviderToUse = { LocalStorageProvider: makeInMemoryStorage() };
+
+        expect(await job.Save()).toBe(true);
+
+        expect(publishScheduledJobChange).not.toHaveBeenCalled();
+    });
+
     it('publishes cross-process invalidation on Delete with the pre-delete job ID', async () => {
-        const storage = { SharedAcrossProcesses: true, IsPubSubEnabled: true };
+        const storage = makeSharedStorage();
         const job = makeJob();
         job.ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
         job.ProviderToUse = { LocalStorageProvider: storage };
@@ -225,7 +295,7 @@ describe('MJScheduledJobEntityServer.Save', () => {
     });
 
     it('does not publish cross-process invalidation when Save or Delete returns false', async () => {
-        const storage = { SharedAcrossProcesses: true, IsPubSubEnabled: true };
+        const storage = makeSharedStorage();
         const job = makeJob();
         job.ProviderToUse = { LocalStorageProvider: storage };
         job.SuperSaveResult = false;
@@ -237,28 +307,38 @@ describe('MJScheduledJobEntityServer.Save', () => {
         expect(publishScheduledJobChange).not.toHaveBeenCalled();
     });
 
-    it('defers cross-process publication until transaction commit when inside an entity transaction', async () => {
-        const storage = { SharedAcrossProcesses: true, IsPubSubEnabled: true };
+    it('captures PostCommitToken BEFORE super.Save() and defers publication until ambient transaction commit', async () => {
+        const storage = makeSharedStorage();
+        const callOrder: string[] = [];
         const postCommitCallbacks: Array<() => void | Promise<void>> = [];
+        const activeToken = { Epoch: 1, FrameIds: [1] };
         const provider = {
             LocalStorageProvider: storage,
             TransactionDepth: 1,
-            CapturePostCommitToken: vi.fn(() => 'tx-token-1'),
+            CapturePostCommitToken: vi.fn(() => {
+                callOrder.push('captureToken');
+                return activeToken;
+            }),
             RunAfterCommit: vi.fn((cb: () => void | Promise<void>) => {
+                callOrder.push('runAfterCommit');
                 postCommitCallbacks.push(cb);
             }),
         };
         const job = makeJob();
         job.ID = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
         job.ProviderToUse = provider;
+        job.OnSuperSave = () => callOrder.push('superSave');
 
         expect(await job.Save()).toBe(true);
 
-        // Must NOT publish before commit
+        expect(callOrder).toEqual(['captureToken', 'superSave', 'runAfterCommit']);
+        expect(provider.RunAfterCommit).toHaveBeenCalledWith(
+            expect.any(Function),
+            expect.any(String),
+            activeToken
+        );
         expect(publishScheduledJobChange).not.toHaveBeenCalled();
-        expect(provider.RunAfterCommit).toHaveBeenCalledTimes(1);
 
-        // Once the transaction commits, the callback publishes
         for (const cb of postCommitCallbacks) {
             await cb();
         }
@@ -266,8 +346,76 @@ describe('MJScheduledJobEntityServer.Save', () => {
         expect(publishScheduledJobChange).toHaveBeenCalledWith(storage, 'save', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee');
     });
 
+    it('defers publication inside a TransactionGroup until commit notification and publishes on commit', async () => {
+        const storage = makeSharedStorage();
+        const notifications$ = new Subject<{ success: boolean }>();
+        const job = makeJob();
+        job.ID = 'f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1';
+        job.ProviderToUse = { LocalStorageProvider: storage, TransactionDepth: 0 };
+        job.TransactionGroup = { TransactionNotifications$: notifications$ };
+
+        expect(await job.Save()).toBe(true);
+
+        // Save() only queued the item; must NOT publish before Submit() commits
+        expect(publishScheduledJobChange).not.toHaveBeenCalled();
+
+        notifications$.next({ success: true });
+        await Promise.resolve();
+
+        expect(publishScheduledJobChange).toHaveBeenCalledTimes(1);
+        expect(publishScheduledJobChange).toHaveBeenCalledWith(storage, 'save', 'f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1');
+    });
+
+    it('never publishes when a TransactionGroup rolls back', async () => {
+        const storage = makeSharedStorage();
+        const notifications$ = new Subject<{ success: boolean }>();
+        const job = makeJob();
+        job.ID = 'f2f2f2f2-f2f2-f2f2-f2f2-f2f2f2f2f2f2';
+        job.ProviderToUse = { LocalStorageProvider: storage, TransactionDepth: 0 };
+        job.TransactionGroup = { TransactionNotifications$: notifications$ };
+
+        expect(await job.Save()).toBe(true);
+        expect(publishScheduledJobChange).not.toHaveBeenCalled();
+
+        notifications$.next({ success: false });
+        await Promise.resolve();
+
+        expect(publishScheduledJobChange).not.toHaveBeenCalled();
+    });
+
+    it('defers Delete inside a TransactionGroup until commit with pre-delete ID and skips on rollback', async () => {
+        const storage = makeSharedStorage();
+        const commitNotifications$ = new Subject<{ success: boolean }>();
+        const committedJob = makeJob();
+        committedJob.ID = 'f3f3f3f3-f3f3-f3f3-f3f3-f3f3f3f3f3f3';
+        committedJob.ProviderToUse = { LocalStorageProvider: storage, TransactionDepth: 0 };
+        committedJob.TransactionGroup = { TransactionNotifications$: commitNotifications$ };
+
+        expect(await committedJob.Delete()).toBe(true);
+        expect(publishScheduledJobChange).not.toHaveBeenCalled();
+
+        commitNotifications$.next({ success: true });
+        await Promise.resolve();
+
+        expect(publishScheduledJobChange).toHaveBeenCalledTimes(1);
+        expect(publishScheduledJobChange).toHaveBeenCalledWith(storage, 'delete', 'f3f3f3f3-f3f3-f3f3-f3f3-f3f3f3f3f3f3');
+
+        publishScheduledJobChange.mockClear();
+        const rollbackNotifications$ = new Subject<{ success: boolean }>();
+        const rolledBackJob = makeJob();
+        rolledBackJob.ID = 'f4f4f4f4-f4f4-f4f4-f4f4-f4f4f4f4f4f4';
+        rolledBackJob.ProviderToUse = { LocalStorageProvider: storage, TransactionDepth: 0 };
+        rolledBackJob.TransactionGroup = { TransactionNotifications$: rollbackNotifications$ };
+
+        expect(await rolledBackJob.Delete()).toBe(true);
+        rollbackNotifications$.next({ success: false });
+        await Promise.resolve();
+
+        expect(publishScheduledJobChange).not.toHaveBeenCalled();
+    });
+
     it('still succeeds on Save when cross-process publish rejects', async () => {
-        const storage = { SharedAcrossProcesses: true, IsPubSubEnabled: true };
+        const storage = makeSharedStorage();
         publishScheduledJobChange.mockRejectedValueOnce(new Error('redis down'));
         const job = makeJob();
         job.ProviderToUse = { LocalStorageProvider: storage };

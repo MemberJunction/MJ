@@ -24,6 +24,7 @@ const { pubSubState, dbState, fakeProvider, createInstance } = vi.hoisted(() => 
         sharedAcrossProcesses: true,
         isPubSubEnabled: true,
         subscribeShouldFail: false,
+        subscribeGate: null as null | (() => Promise<void>),
         subscribeCalls: 0,
         unsubscribeCalls: 0,
         published: [] as Array<{ channel: string; payload: string }>,
@@ -39,6 +40,7 @@ const { pubSubState, dbState, fakeProvider, createInstance } = vi.hoisted(() => 
             this.sharedAcrossProcesses = true;
             this.isPubSubEnabled = true;
             this.subscribeShouldFail = false;
+            this.subscribeGate = null;
             this.subscribeCalls = 0;
             this.unsubscribeCalls = 0;
             this.published = [];
@@ -50,6 +52,9 @@ const { pubSubState, dbState, fakeProvider, createInstance } = vi.hoisted(() => 
         get IsPubSubEnabled() { return pubSubState.isPubSubEnabled; },
         async SubscribeToChannel(channel: string, handler: ChannelHandler): Promise<() => void> {
             pubSubState.subscribeCalls++;
+            if (pubSubState.subscribeGate) {
+                await pubSubState.subscribeGate();
+            }
             if (pubSubState.subscribeShouldFail) {
                 throw new Error('Redis subscriber unavailable');
             }
@@ -80,11 +85,13 @@ const { pubSubState, dbState, fakeProvider, createInstance } = vi.hoisted(() => 
         sprocCalls: [] as Array<{ sql: string; params: unknown[] }>,
         configReloads: 0,
         tableUpdatedAt: '2026-12-22T00:00:00.000Z',
+        onStatsUpdate: null as null | (() => Promise<void>),
         reset(): void {
             this.rows = [];
             this.sprocCalls = [];
             this.configReloads = 0;
             this.tableUpdatedAt = '2026-12-22T00:00:00.000Z';
+            this.onStatsUpdate = null;
         },
     };
 
@@ -113,6 +120,9 @@ const { pubSubState, dbState, fakeProvider, createInstance } = vi.hoisted(() => 
                 return [{ Updated: 1 }];
             }
             if (sql.includes('spUpdateScheduledJobStatistics')) {
+                if (dbState.onStatsUpdate) {
+                    await dbState.onStatsUpdate();
+                }
                 const [jobId, success, lastRunAt, nextRunAt] = params;
                 const row = dbState.rows.find(r => r.ID === jobId);
                 if (row) {
@@ -343,6 +353,22 @@ describe('ScheduledJobChangeChannel helpers', () => {
         expect(await PublishScheduledJobChange(fakeProvider.LocalStorageProvider, 'save', 'job-2')).toBe(false);
         expect(pubSubState.published).toHaveLength(1);
     });
+
+    it('returns false after timeoutMs when PublishMessageAndWait hangs (does not stall saves)', async () => {
+        vi.useFakeTimers();
+        try {
+            const hangingStorage = {
+                SharedAcrossProcesses: true,
+                IsPubSubEnabled: true,
+                PublishMessageAndWait: () => new Promise<number>(() => { /* never settles */ }),
+            };
+            const pending = PublishScheduledJobChange(hangingStorage as never, 'save', 'job-hung', 2_000);
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(await pending).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe('SchedulingEngine cross-process invalidation and wake-up (Ticket #5)', () => {
@@ -556,5 +582,163 @@ describe('SchedulingEngine cross-process invalidation and wake-up (Ticket #5)', 
         await engine.ReconcileJobsIfDue(user, Date.now() + 10_000);
         await flushMicrotasks();
         expect(pubSubState.subscribeCalls).toBe(2);
+    });
+
+    it('updates the post-write live entry when a reload replaces ScheduledJobs mid-spUpdateScheduledJobStatistics', async () => {
+        const job1 = makeJob('job-race', {
+            CronExpression: '0 * * * * *',
+            NextRunAt: new Date('2026-12-22T12:00:05.000Z'),
+        });
+        const jobOther = makeJob('job-other', {
+            CronExpression: '0 0 * * * *',
+            NextRunAt: new Date('2026-12-22T13:00:00.000Z'),
+        });
+        dbState.rows = [job1, jobOther];
+
+        let releaseStatsWrite!: () => void;
+        let statsWriteStarted = false;
+        dbState.onStatsUpdate = () => {
+            statsWriteStarted = true;
+            return new Promise<void>(resolve => { releaseStatsWrite = resolve; });
+        };
+
+        await engine.StartPolling(user);
+
+        // At 12:00:05Z job-race runs and pauses inside spUpdateScheduledJobStatistics
+        await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+        expect(statsWriteStarted).toBe(true);
+
+        // While spUpdateScheduledJobStatistics is STILL in flight, a peer edits job-other,
+        // triggering a reload that replaces engine.ScheduledJobs with fresh objects carrying
+        // job-race's OLD NextRunAt (12:00:05Z)!
+        dbState.rows[1] = makeJob('job-other', {
+            CronExpression: '0 */30 * * * *',
+            NextRunAt: new Date('2026-12-22T12:30:00.000Z'),
+        });
+        await pubSubState.deliver(
+            SCHEDULED_JOBS_CHANGED_CHANNEL,
+            FormatScheduledJobChangeMessage(PEER_UUID, 'save', 'job-other')
+        );
+        await flushMicrotasks();
+
+        const replacedLiveEntry = engine.ScheduledJobs.find(j => j.ID === 'job-race')!;
+        expect(replacedLiveEntry.NextRunAt?.toISOString()).toBe('2026-12-22T12:00:05.000Z');
+
+        // Now spUpdateScheduledJobStatistics finishes -> MUST update the REPLACED live entry!
+        releaseStatsWrite();
+        await flushMicrotasks();
+
+        expect(replacedLiveEntry.NextRunAt?.toISOString()).toBe('2026-12-22T12:01:00.000Z');
+        expect(replacedLiveEntry.RunCount).toBe(1);
+    });
+
+    it('uses the updated Timezone when a peer edits only Timezone during a run', async () => {
+        // 0 0 9 * * * in UTC at 12:00:06Z -> next day 09:00Z
+        // 0 0 9 * * * in America/New_York (UTC-5 in Dec) at 12:00:06Z (07:00:06 EST) -> same day 14:00:00Z!
+        const job1 = makeJob('job-tz', {
+            CronExpression: '0 0 9 * * *',
+            Timezone: 'UTC',
+            NextRunAt: new Date('2026-12-22T12:00:05.000Z'),
+        });
+        dbState.rows = [job1];
+
+        let finishExecution!: (res: { Success: boolean }) => void;
+        TestDriver.ExecuteImpl = () => new Promise(resolve => { finishExecution = resolve; });
+
+        await engine.StartPolling(user);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+
+        // Peer edits Timezone to America/New_York mid-run (keeping DB NextRunAt in the past to force recomputation)
+        dbState.rows[0] = makeJob('job-tz', {
+            CronExpression: '0 0 9 * * *',
+            Timezone: 'America/New_York',
+            NextRunAt: new Date('2026-12-22T12:00:05.000Z'),
+        });
+        await pubSubState.deliver(
+            SCHEDULED_JOBS_CHANGED_CHANNEL,
+            FormatScheduledJobChangeMessage(PEER_UUID, 'save', 'job-tz')
+        );
+        await flushMicrotasks();
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        finishExecution({ Success: true });
+        await flushMicrotasks();
+
+        const statsCall = dbState.sprocCalls.find(c => c.sql.includes('spUpdateScheduledJobStatistics'));
+        expect((statsCall!.params[3] as Date).toISOString()).toBe('2026-12-22T14:00:00.000Z');
+    });
+
+    it('preserves a caller-set future NextRunAt saved alongside a mid-run cron edit', async () => {
+        const job1 = makeJob('job-explicit-next', {
+            CronExpression: '*/30 * * * * *',
+            NextRunAt: new Date('2026-12-22T12:00:05.000Z'),
+        });
+        dbState.rows = [job1];
+
+        let finishExecution!: (res: { Success: boolean }) => void;
+        TestDriver.ExecuteImpl = () => new Promise(resolve => { finishExecution = resolve; });
+
+        await engine.StartPolling(user);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+
+        // Peer edits cron AND sets an explicit future NextRunAt = 2026-12-23T00:00:00Z
+        const explicitNext = new Date('2026-12-23T00:00:00.000Z');
+        dbState.rows[0] = makeJob('job-explicit-next', {
+            CronExpression: '0 */10 * * * *',
+            NextRunAt: explicitNext,
+        });
+        await pubSubState.deliver(
+            SCHEDULED_JOBS_CHANGED_CHANNEL,
+            FormatScheduledJobChangeMessage(PEER_UUID, 'save', 'job-explicit-next')
+        );
+        await flushMicrotasks();
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        finishExecution({ Success: true });
+        await flushMicrotasks();
+
+        const statsCall = dbState.sprocCalls.find(c => c.sql.includes('spUpdateScheduledJobStatistics'));
+        expect((statsCall!.params[3] as Date).toISOString()).toBe('2026-12-23T00:00:00.000Z');
+    });
+
+    it('unsubscribes from the cross-process channel on StopPolling({ waitForInflight: true })', async () => {
+        dbState.rows = [makeJob('job-stop', { NextRunAt: new Date(START.getTime() + 60_000) })];
+        await engine.StartPolling(user);
+        expect(pubSubState.subscribeCalls).toBe(1);
+        expect(pubSubState.unsubscribeCalls).toBe(0);
+
+        await engine.StopPolling({ waitForInflight: true });
+        expect(pubSubState.unsubscribeCalls).toBe(1);
+
+        dbState.configReloads = 0;
+        await pubSubState.deliver(
+            SCHEDULED_JOBS_CHANGED_CHANNEL,
+            FormatScheduledJobChangeMessage(PEER_UUID, 'save', 'job-after-stop')
+        );
+        await flushMicrotasks();
+        expect(dbState.configReloads).toBe(0);
+    });
+
+    it('immediately unsubscribes when StopPolling({ waitForInflight: true }) runs while SubscribeToChannel is still pending', async () => {
+        let resolveSubscribe!: () => void;
+        pubSubState.subscribeGate = () => new Promise<void>(resolve => { resolveSubscribe = resolve; });
+        dbState.rows = [makeJob('job-gen', { NextRunAt: new Date(START.getTime() + 60_000) })];
+
+        const startPromise = engine.StartPolling(user);
+        await flushMicrotasks();
+        expect(pubSubState.subscribeCalls).toBe(1);
+
+        // Shut down BEFORE SubscribeToChannel resolves
+        await engine.StopPolling({ waitForInflight: true });
+        expect(pubSubState.unsubscribeCalls).toBe(0);
+
+        // Now SubscribeToChannel resolves -> generation mismatch MUST immediately call unsubscribe()!
+        resolveSubscribe();
+        await startPromise;
+        await flushMicrotasks();
+        expect(pubSubState.unsubscribeCalls).toBe(1);
     });
 });

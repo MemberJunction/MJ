@@ -1,12 +1,20 @@
-import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, ILocalStorageProvider, LogWarning } from '@memberjunction/core';
+import {
+    BaseEntity,
+    EntityDeleteOptions,
+    EntitySaveOptions,
+    ILocalStorageProvider,
+    LogWarning,
+    Metadata,
+    PostCommitToken,
+    TransactionGroupBase,
+} from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJScheduledJobEntity } from '@memberjunction/core-entities';
 import { CronExpressionHelper, PublishScheduledJobChange } from '@memberjunction/scheduling-engine';
+import { CaptureGraphCacheInvalidationToken, IsActivePostCommitToken } from './graphRlsCacheInvalidation';
 
-interface TransactionalPostCommitProvider {
-    TransactionDepth: number;
-    CapturePostCommitToken(): unknown;
-    RunAfterCommit(callback: () => void | Promise<void>, label: string, token: unknown): void;
+interface PostCommitRunner {
+    RunAfterCommit(callback: () => void | Promise<void>, label: string, token?: PostCommitToken): void;
 }
 
 /**
@@ -23,19 +31,23 @@ interface TransactionalPostCommitProvider {
 export class MJScheduledJobEntityServer extends MJScheduledJobEntity {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         this.recomputeNextRunAtIfScheduleChanged();
+        const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
+        const transactionGroup = this.TransactionGroup;
         const saved = await super.Save(options);
         if (saved) {
-            await this.notifyPeersOfChange('save', this.ID);
+            await this.notifyPeersOfChange('save', this.ID, postCommitToken, transactionGroup);
         }
         return saved;
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        // Capture ID before super.Delete() resets the entity via NewRecord().
+        // Capture ID, ambient transaction token, and TransactionGroup before super.Delete() resets the entity.
         const jobId = this.ID;
+        const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
+        const transactionGroup = this.TransactionGroup;
         const deleted = await super.Delete(options);
         if (deleted) {
-            await this.notifyPeersOfChange('delete', jobId);
+            await this.notifyPeersOfChange('delete', jobId, postCommitToken, transactionGroup);
         }
         return deleted;
     }
@@ -62,46 +74,88 @@ export class MJScheduledJobEntityServer extends MJScheduledJobEntity {
 
     /**
      * Announces a scheduled-job save/delete to peer scheduler processes on the shared pub/sub
-     * channel. Inside an open entity transaction, defers publication until commit so rolled-back
-     * writes never notify peers and committed writes are visible when peers reload.
+     * channel strictly after commit. Inside a TransactionGroup or ambient database transaction,
+     * defers publication until commit and skips publication on rollback.
      */
-    private async notifyPeersOfChange(action: 'save' | 'delete', jobId: string | null | undefined): Promise<void> {
+    private async notifyPeersOfChange(
+        action: 'save' | 'delete',
+        jobId: string | null | undefined,
+        postCommitToken?: PostCommitToken,
+        transactionGroup?: Pick<TransactionGroupBase, 'TransactionNotifications$'> | null
+    ): Promise<void> {
         const provider = this.ProviderToUse;
         const storage = this.resolveStorageProvider(provider);
         if (!storage) {
             return;
         }
 
-        if (this.isInsideEntityTransaction(provider)) {
-            const token = provider.CapturePostCommitToken();
-            provider.RunAfterCommit(
-                () => this.publishPeerChangeBestEffort(storage, action, jobId),
-                `ScheduledJob cross-process ${action} notification`,
-                token
-            );
+        const publish = (): Promise<void> => this.publishPeerChangeBestEffort(
+            storage,
+            action,
+            action === 'save' ? (this.ID || jobId) : jobId
+        );
+        const runOrDeferToAmbientTx = (): Promise<void> | void => {
+            if (IsActivePostCommitToken(postCommitToken) && this.isPostCommitRunner(provider)) {
+                provider.RunAfterCommit(
+                    publish,
+                    `ScheduledJob cross-process ${action} notification`,
+                    postCommitToken
+                );
+                return;
+            }
+            return publish();
+        };
+
+        if (transactionGroup?.TransactionNotifications$) {
+            const sub = transactionGroup.TransactionNotifications$.subscribe((notification) => {
+                sub.unsubscribe();
+                if (notification.success) {
+                    const pending = runOrDeferToAmbientTx();
+                    if (pending) {
+                        void pending;
+                    }
+                }
+            });
             return;
         }
 
-        await this.publishPeerChangeBestEffort(storage, action, jobId);
+        const pending = runOrDeferToAmbientTx();
+        if (pending) {
+            await pending;
+        }
     }
 
     private resolveStorageProvider(provider: unknown): ILocalStorageProvider | undefined {
+        const entityStorage = this.extractSharedPubSubStorage(provider);
+        if (entityStorage) {
+            return entityStorage;
+        }
+        return this.extractSharedPubSubStorage(Metadata.Provider); // global-provider-ok: per-request GraphQL providers use in-memory storage; fall back to process-wide shared storage
+    }
+
+    private extractSharedPubSubStorage(provider: unknown): ILocalStorageProvider | undefined {
         if (!provider || typeof provider !== 'object') {
             return undefined;
         }
         const candidate = Reflect.get(provider, 'LocalStorageProvider');
-        return candidate && typeof candidate === 'object' ? (candidate as ILocalStorageProvider) : undefined;
+        if (!candidate || typeof candidate !== 'object') {
+            return undefined;
+        }
+        const storage = candidate as Partial<ILocalStorageProvider>;
+        if (
+            storage.SharedAcrossProcesses !== true ||
+            storage.IsPubSubEnabled !== true ||
+            typeof storage.PublishMessageAndWait !== 'function'
+        ) {
+            return undefined;
+        }
+        return storage as ILocalStorageProvider;
     }
 
-    private isInsideEntityTransaction(candidate: unknown): candidate is TransactionalPostCommitProvider {
-        if (!candidate || typeof candidate !== 'object') {
-            return false;
-        }
-        const depth = Reflect.get(candidate, 'TransactionDepth');
+    private isPostCommitRunner(candidate: unknown): candidate is PostCommitRunner {
         return (
-            typeof depth === 'number' &&
-            depth > 0 &&
-            typeof Reflect.get(candidate, 'CapturePostCommitToken') === 'function' &&
+            candidate != null &&
+            typeof candidate === 'object' &&
             typeof Reflect.get(candidate, 'RunAfterCommit') === 'function'
         );
     }
