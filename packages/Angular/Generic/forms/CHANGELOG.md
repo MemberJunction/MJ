@@ -1,5 +1,15 @@
 # @memberjunction/ng-forms
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

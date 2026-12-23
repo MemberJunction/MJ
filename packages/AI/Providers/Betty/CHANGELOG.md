@@ -1,5 +1,14 @@
 # @memberjunction/ai-betty
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [cd88beb]
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/network-utils@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

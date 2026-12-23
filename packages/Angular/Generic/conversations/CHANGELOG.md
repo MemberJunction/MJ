@@ -1,5 +1,54 @@
 # @memberjunction/ng-conversations
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-agent-client@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/ng-testing@6.2.8
+  - @memberjunction/ng-artifacts@6.2.8
+  - @memberjunction/ng-base-forms@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-code-editor@6.2.8
+  - @memberjunction/ng-composer@6.2.8
+  - @memberjunction/ng-container-directives@6.2.8
+  - @memberjunction/ng-media-player@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-react@6.2.8
+  - @memberjunction/ng-realtime-channels@6.2.8
+  - @memberjunction/ng-resource-permissions@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-task-graph-editor@6.2.8
+  - @memberjunction/ng-tasks@6.2.8
+  - @memberjunction/ng-user-routines@6.2.8
+  - @memberjunction/conversations-runtime@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/realtime-runtime@6.2.8
+  - @memberjunction/ng-forms@6.2.8
+  - @memberjunction/ng-whiteboard@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-realtime-client@6.2.8
+  - @memberjunction/ng-agent-client@6.2.8
+  - @memberjunction/ng-realtime-media@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

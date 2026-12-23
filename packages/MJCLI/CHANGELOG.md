@@ -1,5 +1,53 @@
 # Change Log - @memberjunction/cli
 
+## 6.2.8
+
+### Patch Changes
+
+- 2df9973: Security: `figlet` is raised to `^1.11.3`, which fixes CVE-2026-96780.
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [89644ed]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/record-cloning@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/open-app-engine@6.2.8
+  - @memberjunction/codegen-lib@6.2.8
+  - @memberjunction/db-auto-doc@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/metadata-sync@6.2.8
+  - @memberjunction/ai-cli@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/query-gen@6.2.8
+  - @memberjunction/redis-provider@6.2.8
+  - @memberjunction/testing-cli@6.2.8
+  - @memberjunction/work-queue-engine@6.2.8
+  - @memberjunction/sql-converter@6.2.8
+  - @memberjunction/cli-core@6.2.8
+  - @memberjunction/diagnostics@6.2.8
+  - @memberjunction/config@6.2.8
+  - @memberjunction/dynamic-packages@6.2.8
+  - @memberjunction/installer@6.2.8
+  - @memberjunction/sqlglot-ts@6.2.8
+  - @memberjunction/standards@6.2.8
+  - @memberjunction/work-queue-core@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes
