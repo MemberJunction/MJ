@@ -38,5 +38,5 @@
     "vitest": "^4.0.18",
     "@angular/compiler-cli": "21.2.22"
   },
-  "mjUILayer": "widgets"
+  "mjUILayer": "L3A"
 }

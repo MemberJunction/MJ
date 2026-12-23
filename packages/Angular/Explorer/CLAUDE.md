@@ -62,20 +62,23 @@ this.navigationService.SetAgentClientTools(this, [
 ]);
 ```
 
-## 🚨 Explorer Surfaces Are Layer 3 — Keep Them Thin 🚨
+## 🚨 Explorer Surfaces Are `L4A` — Keep Them Thin (`L5A` for Shells) 🚨
 
-An Explorer surface resolves its data, hands it to a widget, and translates the widget's
-events into `NavigationService` calls and notifications. It holds **no domain logic and no
-markup a widget should own**. If a form's template is 200 lines of table markup, that markup
-belongs in a `Generic/**` (or app widgets) package; if the class computes totals, that math
-belongs in a pure-TS package.
+An Explorer surface (`L4A`) resolves its data, hands it to a widget (`L1A`–`L3A`), and translates
+the widget's events into `NavigationService` calls and notifications. It holds **no domain logic
+and no markup a widget should own**. If a form's template is 200 lines of table markup, that markup
+belongs in a `Generic/**` (or app widgets) package; if the class computes totals, that math belongs
+in a pure-TS package (`L0`–`L3`).
 
-Packages here declare `{ "mjUILayer": "surface" }` and are checked by `mj standards check`,
-which bans `Router` / `ActivatedRoute` / `NavigationEnd` bindings. (`RouterModule` for
-declarative `routerLink` chrome is fine — what breaks the shell is imperative navigation.)
+Surface packages here declare `{ "mjUILayer": "L4A" }` (legacy `"surface"` remains accepted for
+downstream OpenApps) and are checked by `mj standards check`, which bans imperative `Router` /
+`ActivatedRoute` / `NavigationEnd` bindings (`RouterModule` for declarative `routerLink` chrome is
+fine). The navigation/host shell packages (`ng-explorer-app`, `ng-explorer-core`, `ng-shared`,
+`ng-public-host`) declare `{ "mjUILayer": "L5A" }`.
 
-Read **[/guides/UI_LAYERING_GUIDE.md](../../../guides/UI_LAYERING_GUIDE.md)** for the full
-four-layer model and the `Before*`/`After*` event contract that connects the layers.
+Read **[/guides/UI_LAYERING_GUIDE.md](../../../guides/UI_LAYERING_GUIDE.md)** for the full `L0–L5`
+framework-suffix model, `"mjUILayerExports"`, and the `MJCancellableEventArgs` (`Before*`/`After*`)
+event contract (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../../guides/UI_LAYER_MIGRATION_TABLE.md)).
 
 ## Navigation & Routing Guide
 

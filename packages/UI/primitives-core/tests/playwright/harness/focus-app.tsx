@@ -1,5 +1,5 @@
-import { createElement, useEffect } from "react";
-import { createRoot } from "react-dom/client";
+import { createElement, useEffect } from "react"; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./react tracer binding
+import { createRoot } from "react-dom/client"; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./react tracer binding
 import { Badge, Card, CardBody, CardHeader, Row, RowContent, RowLeading, RowTrailing, StatTile, Surface } from "../../../dist/react/index.js";
 
 function FocusHarnessApp() {

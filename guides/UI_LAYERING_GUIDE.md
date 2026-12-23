@@ -4,20 +4,12 @@ How to build MemberJunction UI so that the same component works in MJ Explorer, 
 a standalone Angular app, in someone else's product, and in a test — without a
 fork, without a routing dependency, and without copy-and-paste.
 
-> **TL;DR** — Four layers, two hard boundaries.
-> **L0** pure TS domain logic (no Angular). **L1** presentational widgets (props in,
-> events out, no data access). **L2** composite widgets (may read data through
-> `ProviderToUse`, still no navigation). **L3** MJ Explorer surfaces — entity forms
-> and resource/dashboard components — thin shells that own `NavigationService`.
+> **TL;DR** — Six layers (**L0–L5**) with framework suffixes (**`A`** Angular, **`R`** React / Next.js / Skip, **`RN`** React Native; bare = framework-free TS / Vanilla DOM), and two hard boundaries.
+> **L0** pure headless core (zero framework, zero MJ). **L1** standalone widgets (zero MJ; `L1`, `L1A`, `L1R`, `L1RN`). **L2** MJ-aware generic display layer (source-agnostic; `L2`, `L2A`, `L2R`, `L2RN`). **L3** source-bound & domain composites (Router-free; `L3`, `L3A`, `L3R`, `L3RN`). **L4** thin Explorer / app surfaces (`NavigationService` only; `L4A`, `L4R`). **L5** host apps / shells (owns Router, auth, bootstrap; `L5A`, `L5R`, `L5RN`).
 >
-> **Boundary 1:** nothing at L0–L2 may import `@angular/router` or any Explorer
-> package. **Boundary 2:** nothing at L3 may contain domain logic or presentation
-> a widget should own.
+> **Boundary 1:** nothing at L0–L1 may depend on `@memberjunction/core*` or `core-entities`; nothing below L4 may import `@angular/router` or any Explorer package. **Boundary 2:** nothing at L4 may contain domain logic or presentation a widget should own.
 >
-> Layers talk **downward with `@Input()`** and **upward with `@Output()`**, using the
-> `Before*` / `After*` cancelable event contract. Enforce it with
-> `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)), not with
-> good intentions.
+> Layers talk **downward with props / `@Input()`** and **upward with events / `@Output()`**, using the canonical `L0` `MJCancellableEventArgs` (`Before*` / `After*`) cancelable event contract. Enforce it with `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)) via `"mjUILayer"` and optional per-subpath `"mjUILayerExports"`. See the [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md) for the audited mapping of all 128 MJ packages.
 
 > **New to MJ UI, or deciding how to build something?** Start with
 > [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)).
@@ -51,60 +43,76 @@ MJ app and every app built **on** MJ can follow it.
 
 ---
 
-## 2. The four layers
+## 2. The six layers (`L0`–`L5` framework-suffix taxonomy)
+
+Bare numbers are **framework-free TypeScript / Vanilla DOM** (`L0`, `L1`, `L2`, `L3`). Suffixes denote the framework target: **`A`** (Angular), **`R`** (React / Skip / Next.js), **`RN`** (React Native) — extensible to future targets.
 
 ```
-┌─ L3  MJ Explorer surface                    ← the ONLY layer that may navigate
-│      ├── Entity form:      BaseFormComponent + @RegisterClass('<Entity Name>')
-│      │   (the forms framework itself, ng-base-forms, is L2 and runs in any Angular app;
-│      │    see FORMS_ARCHITECTURE_GUIDE.md)
-│      └── Resource/dashboard: BaseResourceComponent / BaseDashboard
-│      Owns: NavigationService, NotifyLoadComplete(), query-param round-trip,
-│            toasts, tab/deep-link decisions.
+┌─ L5  Host app / shell                       ← owns Router, auth, bootstrap
+│      L5A (Angular): ng-explorer-app, ng-explorer-core, ng-shared, ng-bootstrap, ng-public-host
+│      L5R (React/Vite): react-display-showcase, Skip / Next.js host apps · L5RN: MobileApp
+│
+├─ L4  Explorer / app surface                 ← the ONLY reusable surface layer that may navigate
+│      L4A (Angular): BaseFormComponent + BaseResourceComponent / BaseDashboard
+│      L4R (React):   Thin React / Next.js surface pages
+│      Owns: NavigationService, NotifyLoadComplete(), query-param round-trip, toasts, deep links.
 │      Contains: NO domain logic, NO markup a widget should own. Thin by rule.
-│      Package: <app>-ng            (may depend on @memberjunction/ng-shared)
+│      Packages: packages/Angular/Explorer/** (non-shell), <app>-ng
 │
-├─ L2  Composite widget                       ← assembles L1 into a working thing
-│      Framework-clean Angular. MAY read data — ONLY via ProviderToUse.
-│      Prefers entities and models as inputs; may take a key when loading IS its job.
-│      Emits intent (RecordOpenRequested, SaveRequested), never navigates.
-│      May write through ProviderToUse when owning the session *is* the job
-│      (see §5 — the task-graph debugger is the worked example).
-│      Package: <app>-ng-widgets    (NO ng-shared, NO @angular/router)
+├─ L3  Source-bound & domain composites       ← Router-free; binds User Views, Queries, Forms, domains
+│      L3  (Pure TS): dashboards-core, mj-livekit-core, tours-runtime, viewing-core/datasources
+│      L3A (Angular): ng-entity-viewer, ng-query-viewer, ng-dashboard-viewer, ng-base-forms,
+│                     ng-conversations, ng-react, ng-trees, <app>-ng-widgets (domain composites)
+│      L3R (React):   <UserViewViewer>, <QueryViewer>, ComponentSpec bridge
+│      May read/write through ProviderToUse. Emits intent (*Requested), never navigates.
 │
-├─ L1  Presentational widget                  ← props in, events out, that's all
-│      Zero data access. Zero injected services beyond Angular's own.
-│      Renders what it is given. Testable with a plain object.
-│      Package: <app>-ng-widgets
+├─ L2  MJ-aware generic display layer         ← FIRST MJ layer; source-agnostic (entities/FKs/FLS)
+│      L2  (Pure TS): @memberjunction/viewing-core (schema adapters, ViewTypeRegistryCore)
+│      L2A (Angular): ng-data-viewer, ng-entity-card, ng-hierarchy-tree, ng-map-view, ng-clustering,
+│                     ng-base-types, generic MJ display/infra widgets (no direct persistence)
+│      L2R (React):   <DataViewer> + MJ-aware props.displays
+│      Knows MJ metadata/FLS/FKs — NOT locked to User View or Query persistence.
 │
-└─ L0  Domain runtime                         ← pure TS, no Angular at all
-       Money math, validation, state machines, draft models, remote-op clients.
-       Importable from Node, a test, a worker, a React app.
-       Package: <app>-entities / <app>-engine-base / a *-runtime package
+├─ L1  Standalone widgets                     ← 100% MJ-FREE (zero core*, core-entities, ng-base-*)
+│      L1  (Vanilla DOM): display-core/dom, livekit-room-core
+│      L1A (Angular):     ng-data-grid, ng-card-gallery, ng-kanban, ng-gantt, ng-charts, ng-pivot,
+│                         ng-calendar, ng-timeline, ng-map, ng-cluster-scatter, ng-word-cloud,
+│                         ng-graph-view, ng-tree-view, ng-hierarchy-canvas, ng-pagination,
+│                         ng-filter-builder, ng-ui-components, ng-markdown, ng-html-editor, etc.
+│      L1R / L1RN:        @memberjunction/display-react, ui-primitives-core/{react,react-native,component-spec}
+│      Zero MJ data access. Props in, events out. Usable in any app without MemberJunction.
+│
+└─ L0  Pure headless core                     ← zero framework, zero DOM, zero MJ runtime or global
+       @memberjunction/ui-primitives-core (., ./core, ./catalog),
+       @memberjunction/display-core (., ./events, ./catalog),
+       @memberjunction/graph, @memberjunction/ai-control-security-core
 ```
 
 **The test for which layer a thing belongs in:**
 
 | Ask | If yes |
 |---|---|
-| Would this still be correct with no DOM at all? | **L0** |
-| Can I render it from a hand-written object literal with no network? | **L1** |
-| Does it need to *fetch* something, or coordinate several L1 widgets? | **L2** |
-| Does it decide **where the user goes next**, or plug into Explorer's class factory? | **L3** |
+| Pure math/layout/tokens/events with zero framework, DOM, or MJ deps? | **L0** |
+| Standalone widget renderable from plain objects with zero MemberJunction runtime? | **L1** / **L1A** / **L1R** / **L1RN** |
+| Needs MJ metadata/types/FLS/FKs but stays source-agnostic? | **L2** / **L2A** / **L2R** / **L2RN** |
+| Binds a concrete source (User View, Query, Form) or orchestrates a domain workflow without routing? | **L3** / **L3A** / **L3R** / **L3RN** |
+| Thin Explorer / app page that decides **where the user goes next** via `NavigationService`? | **L4A** / **L4R** |
+| Owns `Router`, authentication, class-registration manifest, or app bootstrap? | **L5A** / **L5R** / **L5RN** |
 
-If a component answers yes to both "renders a lot of markup" and "decides where the
-user goes next", it is two components that haven't been separated yet.
+If a component answers yes to both "renders a lot of markup" and "decides where the user goes next", it is two components that haven't been separated yet.
+
+*(In the historical 4-layer aliases kept for downstream OpenApps: `runtime` ≈ L0/L2/L3 pure TS, `widgets` ≈ L1A/L2A/L3A, `surface` ≈ L4A, `shell` ≈ L5A.)*
 
 ---
 
-## 3. Boundary 1 — no navigation below L3
+## 3. Boundary 1 — zero MJ below L2, no navigation below L4
 
 ### The rule
 
-Nothing in an L0/L1/L2 package may import, inject, or reference:
+Nothing in an **L0/L1** package may depend on `@memberjunction/core*` or `core-entities` (and L0 also forbids `@memberjunction/global`, `@angular/*`, and `react*`). Nothing below **L4** (`L0`–`L3`, across all framework suffixes) may import, inject, or reference:
 
 ```typescript
-// ❌ BANNED below L3
+// ❌ BANNED below L4
 import { Router, ActivatedRoute, NavigationEnd, RouterModule } from '@angular/router';
 import { Location } from '@angular/common';                 // when used to navigate
 import { NavigationService, SharedService, BaseResourceComponent } from '@memberjunction/ng-shared';
@@ -126,8 +134,8 @@ tab that shows one thing while the address bar claims another.
 
 So the rule has two halves, and both matter:
 
-- **Below L3:** no routing of any kind. Emit an event.
-- **At L3:** routing only through `NavigationService`. Never `Router`.
+- **Below L4:** no routing of any kind. Emit an event.
+- **At L4:** routing only through `NavigationService`. Never `Router`.
 
 Full detail: [Navigation & Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md).
 
@@ -136,7 +144,7 @@ Full detail: [Navigation & Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md).
 It says *what the user asked for* and lets the host decide what that means:
 
 ```typescript
-// L2 composite — declares the intent
+// L3A composite — declares the intent
 /** The user asked to open a related record. The host decides how. */
 @Output() RecordOpenRequested = new EventEmitter<AfterRecordOpenRequestedEventArgs>();
 
@@ -148,7 +156,7 @@ protected onLineAccountClick(line: JELineModel): void {
 ```
 
 ```typescript
-// L3 Explorer surface — supplies the meaning
+// L4A Explorer surface — supplies the meaning
 protected async OnRecordOpenRequested(e: AfterRecordOpenRequestedEventArgs): Promise<void> {
     await this.navigationService.OpenEntityRecord(e.EntityName, e.PrimaryKey);
 }
@@ -159,12 +167,12 @@ pushes to an array and asserts. Nothing about the widget changes.
 
 ---
 
-## 4. Boundary 2 — no domain logic at L3
+## 4. Boundary 2 — no domain logic at L4
 
-An L3 surface is allowed to be boring. Its whole job:
+An L4 surface is allowed to be boring. Its whole job:
 
 1. Resolve the record or the data scope it was mounted for.
-2. Hand it to an L2 composite.
+2. Hand it to an L2/L3 composite.
 3. Translate the composite's events into `NavigationService` calls, notifications,
    and saves.
 4. Call `NotifyLoadComplete()` (required for every `BaseResourceComponent` — see
@@ -172,10 +180,10 @@ An L3 surface is allowed to be boring. Its whole job:
 
 If an entity form's `.html` is 200 lines of table markup, that markup belongs to a
 widget. If the form class computes a running balance, that math belongs at L0. The
-smell to watch for: **an L3 class that would need editing to change how something
+smell to watch for: **an L4 class that would need editing to change how something
 looks.**
 
-A healthy L3 entity form:
+A healthy L4A entity form:
 
 ```typescript
 @RegisterClass(BaseFormComponent, 'MJ_BizApps_Accounting: Journal Entries')
@@ -213,10 +221,12 @@ breaks the moment it is embedded somewhere else.
 
 | Layer | Data access |
 |---|---|
-| **L0** | Whatever it is given. Pure functions and clients take a provider/connection as an argument. |
-| **L1** | **None.** If a presentational widget needs data, it needs an `@Input()`. |
-| **L2** | Allowed, but **only** through `BaseAngularComponent`: extend it, and use `this.ProviderToUse`, `RunView.FromMetadataProvider(this.ProviderToUse)`, `this.ProviderToUse.GetEntityObject(...)`. |
-| **L3** | Same provider discipline; additionally owns record loading for the surface. |
+| **L0** | Pure functions only — zero MJ runtime, zero DOM, zero network. |
+| **L1 / L1A / L1R / L1RN** | **None.** Zero MJ runtime; if a standalone widget needs data, it arrives via props / `@Input()`. |
+| **L2 / L2A / L2R** | MJ metadata/FLS/FK intelligence — source-agnostic. Angular reads only via `this.ProviderToUse` (`BaseAngularComponent`). |
+| **L3 / L3A / L3R** | Source-bound & domain composites — allowed via `this.ProviderToUse`, `RunView.FromMetadataProvider(this.ProviderToUse)`, `this.ProviderToUse.GetEntityObject(...)`. |
+| **L4A / L4R** | Same provider discipline; additionally owns record loading and `NavigationService` for the surface. |
+| **L5A / L5R / L5RN** | Shell / host app — owns provider bootstrap, auth, and `Router`. |
 
 **On composite inputs.** Prefer a model or an already-loaded entity — a composite whose input is a
 plain object is testable with an object literal. But a composite whose *job* is "show everything
@@ -227,13 +237,14 @@ What a composite may never do is *navigate* — that is the boundary, not data a
 
 **Session-owning composites may also write.** A composite whose *job* is "drive this session" —
 not "render this model" — may call `this.ProviderToUse.RouteOperation(...)` (or `Save`) so every
-host does not re-implement the same verbs. The L1 pieces it composes stay paint-only. The worked
-example is `<mj-task-graph-debugger>`: the run view is L1; the wrap reads the parent `MJ: Tasks`
-row and owns every `TaskGraph.*` Remote Operation. Hosts pass a parent task id and listen to
-events. That is still L2 — it never decides where the user goes next.
+host does not re-implement the same verbs. The L1/L1A pieces it composes stay paint-only. The worked
+example is `<mj-task-graph-debugger>` (in `ng-task-graph-editor`, `L3A`): the run view stays
+paint-only; the wrap reads the parent `MJ: Tasks` row and owns every `TaskGraph.*` Remote
+Operation. Hosts pass a parent task id and listen to events. That is still L3A — it never decides
+where the user goes next.
 
 ```typescript
-// ✅ L2 composite
+// ✅ L3A composite
 export class JournalEntryDetailComponent extends BaseAngularComponent {
     // inherits @Input() Provider and ProviderToUse
 
@@ -357,10 +368,10 @@ Layers you can't enforce are layers you don't have. The enforcement mechanism is
 **package boundary**, because npm dependencies are checkable and import discipline is not.
 
 ```
-@mj-biz-apps/<app>-entities        L0   pure TS · CodeGen entities · draft models · math
-@mj-biz-apps/<app>-engine-base     L0   pure TS · caches, validation, remote-op clients
-@mj-biz-apps/<app>-ng-widgets      L1+L2  Angular · NO @angular/router · NO ng-shared
-@mj-biz-apps/<app>-ng              L3   Angular · forms + resource components · ng-shared OK
+@mj-biz-apps/<app>-entities        L2/L3  pure TS · CodeGen entities · draft models
+@mj-biz-apps/<app>-engine-base     L2/L3  pure TS · caches, validation, remote-op clients
+@mj-biz-apps/<app>-ng-widgets      L1A/L2A/L3A  Angular · NO @angular/router · NO ng-shared
+@mj-biz-apps/<app>-ng              L4A    Angular · forms + resource components · ng-shared OK
 ```
 
 **Allowed dependencies, by package:**
@@ -399,21 +410,50 @@ gate.
 mj standards check             # every standard this repo has adopted
 ```
 
-A package opts in by declaring its layer in its own `package.json`:
+A package opts in by declaring its canonical layer (and optional `"mjUILayerExports"` for multi-entrypoint packages) in its own `package.json`:
 
 ```jsonc
+// Single-layer package
 {
   "name": "@mj-biz-apps/accounting-ng-widgets",
-  "mjUILayer": "widgets"        // "widgets" (L1+L2) | "surface" (L3) | "runtime" (L0)
+  "mjUILayer": "L3A"            // canonical L0–L5 with optional A/R/RN suffix
+}
+
+// Multi-entrypoint package (e.g. @memberjunction/ui-primitives-core)
+{
+  "name": "@memberjunction/ui-primitives-core",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./core": "L0",
+    "./catalog": "L0",
+    "./angular": "L1A",
+    "./react": "L1R",
+    "./react-native": "L1RN",
+    "./component-spec": "L1R"
+  }
 }
 ```
 
-| Layer value | What the gate checks |
-|---|---|
-| `runtime` | No `@angular/*` imports or dependencies at all. |
-| `widgets` | No `@angular/router`, no `@memberjunction/ng-shared`, no `@memberjunction/ng-explorer-*` — in **source or manifest**. No `Router` / `ActivatedRoute` / `NavigationService` / `SharedService` / `BaseResourceComponent` / `BaseDashboard` symbols. No global `new RunView()` / `new Metadata()` / `new RunQuery()` (use `ProviderToUse`). |
-| `surface` | No `Router` / `ActivatedRoute` / `NavigationEnd` symbols — L3 navigates through `NavigationService` only. Importing `RouterModule` for declarative `routerLink` chrome is allowed; L3 already lives inside an app that has Router configured, and what breaks the shell is *imperative* navigation. |
-| `shell` | Nothing. This is the navigation layer **itself** — `ng-explorer-core`, `ng-explorer-app` and `ng-shared` are what `NavigationService` is implemented on top of, so banning Router there would ban the implementation of the rule. Declaring the layer makes the exception **enumerable** instead of leaving those packages looking un-reviewed. In MJ it is exactly four: `ng-explorer-core`, `ng-explorer-app`, `ng-shared`, `ng-bootstrap` (auth shell + app initialization). A `shell` declaration on anything that is not literally the navigation or bootstrap layer is a rule being avoided, not applied. |
+Canonical values are validated against `/^L([0-5])([A-Z]{0,2})$/`. Legacy four-layer aliases (`runtime`, `widgets`, `surface`, `shell`) remain accepted solely for backward compatibility with downstream OpenApps — all 128 declared MJ packages have been migrated to canonical `L0`–`L5` values (see [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md)).
+
+| Layer value | Level & Target | What the gate checks |
+|---|---|---|
+| `L0` | 0 — Pure TS + CSS | No `@angular/*`, `react`, `react-dom`, `react-native`, `@memberjunction/core*`, `@memberjunction/core-entities`, or `@memberjunction/global`. |
+| `L1` | 1 — Vanilla DOM / TS | No `@angular/*`, `react`, `react-dom`, `react-native`, `@memberjunction/core*`, or `@memberjunction/core-entities`. |
+| `L1A` | 1 — Standalone Angular | No `react*`, `@memberjunction/core*`, `core-entities`, `@memberjunction/ng-base-*`, `@angular/router`, `ng-shared`, `ng-explorer*`, or shell symbols / zero-arg globals. |
+| `L1R` / `L1RN` | 1 — Standalone React / RN | No `@angular/*`, `@memberjunction/core*`, or `@memberjunction/core-entities`. |
+| `L2` | 2 — MJ Generic TS | No `@angular/*`, `react`, `react-dom`, or `react-native`. |
+| `L2A` | 2 — MJ Generic Angular | No `react*`, `@angular/router`, `ng-shared`, `ng-explorer*`, shell symbols, or zero-arg `new RunView()` / `new Metadata()` / `new RunQuery()`. |
+| `L2R` / `L2RN` | 2 — MJ Generic React / RN | No `@angular/*`. |
+| `L3` | 3 — MJ Source/Domain TS | No `@angular/*`, `react`, `react-dom`, or `react-native`. |
+| `L3A` | 3 — MJ Composite Angular | No `@angular/router`, `ng-shared`, `ng-explorer*`, shell symbols (`BaseResourceComponent`, `BaseDashboard`, etc.), or zero-arg `new RunView()` / `new Metadata()` / `new RunQuery()`. |
+| `L3R` / `L3RN` | 3 — MJ Composite React / RN | No `@angular/*`. |
+| `L4A` / `L4R` | 4 — Explorer / App Surface | No imperative `Router` / `ActivatedRoute` / `NavigationEnd` symbols (`NavigationService` only; `RouterModule` for declarative `routerLink` allowed). |
+| `L5A` / `L5R` / `L5RN` | 5 — Host App / Shell | Nothing — this is the navigation, bootstrap, and host layer itself (`ng-explorer-app`, `ng-explorer-core`, `ng-shared`, `ng-bootstrap`, `ng-public-host`, `react-display-showcase`). |
+| `runtime` / `widgets` / `surface` / `shell` | Legacy aliases | Backward-compatible aliases retained for downstream OpenApps (do not use for new MJ packages). |
+
+**Multi-entrypoint `"mjUILayerExports"`**: When present, each key (e.g. `"./angular"`, `"./dom"`, `"./datasources"`) must be `"."` or start with `"./"` (matching `package.json` `"exports"`), and its value must be a valid layer. Source files under a subpath are checked against that subpath's stricter rules, while manifest dependencies are flagged only if forbidden by *all* active layers declared on the package.
 
 Two things keep the gate from crying wolf, because a gate that cries wolf gets switched off:
 
@@ -439,8 +479,7 @@ postdates the repo's `StandardsVersion` is reported as available and does not ru
 lets MJ ship new standards continuously without a repo on an older version waking up to a red
 build it did not ask for.
 
-**In this repo every `packages/Angular/**` package is declared and passing** — 85 of them. Once a
-tree is clean, **lock it**:
+**In this repo every `packages/Angular/**` and `packages/UI/**` package is declared and passing** — 128 packages audited and migrated across `packages/` (see [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md)). Once a tree is clean, **lock it**:
 
 ```jsonc
 "ui-layers": {
@@ -465,13 +504,13 @@ fine; having neither is not.
 
 | Example | Layers | Read it for |
 |---|---|---|
-| [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) | L1–L3 | How `MjEntityFormHostComponent` renders any entity on any surface and **emits `Navigate` instead of routing**. The canonical L2→L3 seam. |
-| [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) | L0–L3 | A pure-TS runtime under an Angular widget, with **adapter interfaces** for the host concerns (notifications, task tracking) the widget must not own. |
-| `packages/Angular/Generic/trees` | L1 | A clean `Before*`/`After*` event module (`events/tree-events.ts`) with tests. |
-| `packages/Angular/Generic/entity-viewer` | L2 | Data-reading widget done right — `ProviderToUse` throughout, grid events as cancelable pairs. |
-| `packages/Angular/Generic/task-graph-editor` | L1 + L2 | Run view is paint-only; `<mj-task-graph-debugger>` is the session-owning wrap (`RouteOperation` + frames) so Explorer Runs and the test harness stay zero-code. |
-| `packages/Angular/Generic/dashboard-viewer` | L2 | Unified 1-Platform / 2-Canvas dashboard viewer (`Card Grid` + `Golden Layout`), all 5 part runtimes (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime via `DriverClass` + `ClassFactory.GetRegistrationAsync`), `<mj-dashboard-part-dialog>` (`PartInputsEditor`), and `<mj-dashboard-properties-dialog>` — zero Router/Explorer coupling. Reusable app dashboard parts (`BaseDashboardPart`) live at L2, read through `ProviderToUse`, emit `NavigationRequested`/`PartEvent`, and register in `MJ: Components` (`metadata/applications/` `relatedEntities["MJ: Components"]`). |
-| `packages/Angular/Explorer/shared` | L3 | `BaseResourceComponent`, `NavigationService`, the query-param round-trip. |
+| [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) | L1A–L4A | How `MjEntityFormHostComponent` renders any entity on any surface and **emits `Navigate` instead of routing**. The canonical L3A→L4A seam. |
+| [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) | L0–L4A | A pure-TS runtime under an `L3A` Angular widget, with **adapter interfaces** for the host concerns (notifications, task tracking) the widget must not own. |
+| `packages/Angular/Generic/trees` | L3A | A clean `Before*`/`After*` event module (`events/tree-events.ts`) with tests (`@memberjunction/ng-trees`). |
+| `packages/Angular/Generic/entity-viewer` | L3A | Data-reading composite done right — `ProviderToUse` throughout, grid events as cancelable pairs. |
+| `packages/Angular/Generic/task-graph-editor` | L3A | Paint-only run view (L1A-style presentation inside the `L3A` package); `<mj-task-graph-debugger>` is the session-owning `L3A` wrap (`RouteOperation` + frames) so Explorer Runs and the test harness stay zero-code. |
+| `packages/Angular/Generic/dashboard-viewer` | L3A | Unified 1-Platform / 2-Canvas dashboard viewer (`Card Grid` + `Golden Layout`), all 5 part runtimes (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime via `DriverClass` + `ClassFactory.GetRegistrationAsync`), `<mj-dashboard-part-dialog>` (`PartInputsEditor`), and `<mj-dashboard-properties-dialog>` — zero Router/Explorer coupling. Reusable app dashboard parts (`BaseDashboardPart`) live at L3A, read through `ProviderToUse`, emit `NavigationRequested`/`PartEvent`, and register in `MJ: Components` (`metadata/applications/` `relatedEntities["MJ: Components"]`). |
+| `packages/Angular/Explorer/shared` | L5A | `BaseResourceComponent`, `NavigationService`, the query-param round-trip. |
 
 ---
 
@@ -486,14 +525,16 @@ reviewable.
    and makes the argument for the rest.
 2. **Push math down to L0.** Balance checks, totals, validation, state transitions.
    Pure functions, unit-tested with object literals, no Angular import.
-3. **Carve the markup into L1 widgets.** One widget per visual concept. Inputs are
+3. **Carve the markup into L1/L1A widgets.** One widget per visual concept. Inputs are
    plain models, not entities, wherever a plain model will do.
-4. **Assemble an L2 composite.** It owns loading (via `ProviderToUse`) and the
-   arrangement. It emits `Before*`/`After*` and `*Requested`. It never navigates.
-5. **Reduce the original component to L3.** It should end up as a template embedding
-   the composite plus a handful of short event handlers. If it doesn't, something in
-   steps 2–4 is unfinished.
-6. **Move L1+L2 into the widgets package** and turn on the gate. Do this last — the
+4. **Assemble an L2A/L3A composite.** Use `L2A` when it stays source-agnostic; use
+   `L3A` when it owns loading (via `ProviderToUse`) and source/domain arrangement.
+   It emits `Before*`/`After*` and `*Requested`. It never navigates.
+5. **Reduce the original component to L4A.** It should end up as a thin Explorer/app
+   surface (such as `BaseResourceComponent` or `BaseDashboard`, both banned below `L4`,
+   or an entity form embedding the composite) plus a handful of short event handlers.
+   If it doesn't, something in steps 2–4 is unfinished.
+6. **Move L1A/L2A/L3A into the widgets package** and turn on the gate. Do this last — the
    gate is what stops the next commit from undoing steps 1–5.
 
 **Do not do this as one big-bang sweep.** One vertical slice, fully migrated with
@@ -534,14 +575,14 @@ custom entity form) inside a per-workspace isolated Chromium session partition
 screen, offline fallback, instant companion overlays (`⌥Space` Quick Summon, Tray Popover,
 Floating Mini-Bar, Pinned Widgets), and tamper-proof security dialogs.
 
-Following the L0–L3 rules above gives every core surface and OpenApp **zero-rewrite
+Following the L0–L5 rules above gives every core surface and OpenApp **zero-rewrite
 compatibility** with MJ Desktop:
 
 | Layer | Desktop responsibility | Required discipline |
 |---|---|---|
 | **L0** (`packages/DesktopApp/src/**`) | Electron main/preload host, workspace registry, origin trust, native menus, OS notifications, deep links, tear-off windows, companion windows | Pure TypeScript — zero Angular imports |
-| **L1 / L2** (`*-ng-widgets`, `@memberjunction/ng-auth-services`, `@memberjunction/ng-notifications`) | Optional desktop capability detection via `DesktopBridgeService` (`IsElectron`) | Feature-detect only (graceful browser no-op); **never** import `electron`, `@angular/router`, or `@memberjunction/ng-shared` |
-| **L3** (Explorer surfaces & OpenApps) | `BaseResourceComponent` / `BaseDashboard` / entity forms, plus `DesktopShellIntegrationService` (`IsDesktopHost`) | Navigate exclusively via `NavigationService`, always call `NotifyLoadComplete()`, and round-trip tab state through query params |
+| **L1A / L2A / L3A** (`*-ng-widgets`, `@memberjunction/ng-auth-services` `L3A`, `@memberjunction/ng-notifications` `L3A`) | Optional desktop capability detection via `DesktopBridgeService` (`IsElectron`) | Feature-detect only (graceful browser no-op); **never** import `electron`, `@angular/router`, or `@memberjunction/ng-shared` |
+| **L4A / L5A** (Explorer surfaces & OpenApps at `L4A`; `ng-explorer-core` shell at `L5A`) | `BaseResourceComponent` / `BaseDashboard` / entity forms (`L4A`), plus `DesktopShellIntegrationService` (`IsDesktopHost`, `L5A`) | Navigate exclusively via `NavigationService`, always call `NotifyLoadComplete()`, and round-trip tab state through query params |
 
 ### Zero-rewrite checklist for Explorer surfaces and OpenApps
 
@@ -568,8 +609,8 @@ compatibility** with MJ Desktop:
    (`-webkit-app-region: drag`, with interactive controls automatically set to `no-drag`).
 5. **Progressive desktop enhancement (zero Electron imports):** Never import `electron` or
    access Electron IPC directly from an OpenApp or widget. Inject `DesktopBridgeService`
-   (L1/L2, from `@memberjunction/ng-auth-services`) or `DesktopShellIntegrationService`
-   (L3, from `@memberjunction/ng-explorer-core`, checking `IsDesktopHost`) when adding
+   (L3A, from `@memberjunction/ng-auth-services`) or `DesktopShellIntegrationService`
+   (L5A, from `@memberjunction/ng-explorer-core`, checking `IsDesktopHost`) when adding
    optional desktop-only enhancements. `DesktopKeychainAuthService` is also available in
    `@memberjunction/ng-auth-services` as an opt-in, tested hook ready for incremental
    per-provider OIDC/PKCE adoption (existing Auth0/MSAL/Okta SDK internals remain unchanged
@@ -585,17 +626,18 @@ compatibility** with MJ Desktop:
 
 ## Related
 
+- [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md) — Dependency-audited mapping of all 128 MJ packages to `L0`–`L5` (`A`/`R`/`RN`) + `mjUILayerExports`
 - [Navigation & Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — why `NavigationService`, never `Router`
-- [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) — the L1–L3 stack for entity forms
-- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — the L0–L3 stack with adapters
-- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — L3 resource components
+- [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) — the L1A–L4A stack for entity forms
+- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — the L0–L4A stack with adapters
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — L4A resource components
 - [Building Apps on MJ](BUILDING_APPS_ON_MJ.md) — the wider app-authoring picture
 - [packages/Angular/CLAUDE.md](../packages/Angular/CLAUDE.md) — multi-provider `@Input() Provider`
-- [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md) — session-owning L2 wrap (`mj-task-graph-debugger`)
+- [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md) — session-owning L3A wrap (`mj-task-graph-debugger`)
 - [packages/Angular/Generic/CLAUDE.md](../packages/Angular/Generic/CLAUDE.md) — the no-Router rule
 - [packages/Angular/Explorer/CLAUDE.md](../packages/Angular/Explorer/CLAUDE.md) — `NotifyLoadComplete`, query params
 - [Building UI on MJ](BUILDING_UI_ON_MJ.md) — Decision guide for extending vs creating UI surfaces
-- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Client tool contracts across L2/L3 Explorer surfaces
-- [MJ Meet Guide](MJ_MEET_GUIDE.md) — Reference L0 → L1 → L2 → L3 conferencing & replay stack
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Client tool contracts across L3A/L4A Explorer surfaces
+- [MJ Meet Guide](MJ_MEET_GUIDE.md) — Reference L1 → L2A → L3 → L3A conferencing & replay stack
 - [Angular Testing Guide](ANGULAR_TESTING_GUIDE.md) — Testing strategy across Generic and Explorer layers
 - [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic design tokens shared across all UI layers

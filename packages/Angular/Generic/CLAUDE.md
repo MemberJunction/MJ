@@ -44,10 +44,12 @@ export class MyGenericComponent {
 
 ## This Rule Is Enforced, Not Just Documented
 
-Packages here declare their layer in their own `package.json` and are checked by the gate:
+Packages here declare their canonical `L0–L5` layer in their own `package.json` and are checked by the gate:
 
 ```jsonc
-{ "mjUILayer": "widgets" }     // L1 + L2 — see guides/UI_LAYERING_GUIDE.md
+{ "mjUILayer": "L1A" }     // standalone Angular (zero MJ core/entities/ng-base-*)
+{ "mjUILayer": "L2A" }     // MJ-aware generic display/infra widget (source-agnostic)
+{ "mjUILayer": "L3A" }     // source-bound / domain composite (Router-free)
 ```
 
 ```bash
@@ -56,22 +58,22 @@ mj standards check --check ui-layers   # just this one
 ```
 
 The check ships in [`@memberjunction/standards`](../../Standards/README.md); this repo's adoption
-lives in `.mj-standards.json`.
+lives in `.mj-standards.json`. (Legacy `"widgets"` remains accepted for downstream OpenApps.)
 
-Beyond Router, the `widgets` layer also bans `@memberjunction/ng-shared` (`SharedService`,
-`BaseResourceComponent`, `NavigationService`) and global-provider construction
-(`new RunView()` / `new Metadata()` — use `this.ProviderToUse`, per
-[../CLAUDE.md](../CLAUDE.md)).
+Beyond Router, `L1A`/`L2A`/`L3A` also ban `@memberjunction/ng-shared` (`SharedService`,
+`BaseResourceComponent`, `NavigationService`), Explorer packages, and global-provider construction
+(`new RunView()` / `new Metadata()` — use `this.ProviderToUse`, per [../CLAUDE.md](../CLAUDE.md)).
+`L1A` additionally bans `@memberjunction/core*`, `core-entities`, and `@memberjunction/ng-base-*`.
 
-**Every package in this tree is declared `"mjUILayer": "widgets"` and passing.** There is no
-"not looked at yet" state left here — `mj standards check` covers all of `packages/Angular/**`,
-and the PR check runs on every PR that touches it. (`FileBrowserResource` lives in L3
-`@memberjunction/ng-explorer-core`, keeping `@memberjunction/ng-file-storage` purely L2 widgets.)
+**Every package in this tree is declared with its audited `L1A`/`L2A`/`L3A` layer and passing**
+(see [UI_LAYER_MIGRATION_TABLE.md](../../../guides/UI_LAYER_MIGRATION_TABLE.md); `@memberjunction/ng-file-storage`
+remains `L4A` while it declares an unused `ng-shared` dependency).
 
-**When you add a package here**, declare `"mjUILayer": "widgets"` in its `package.json` from the
-first commit. A new Generic package without the field is the only way drift gets back in.
+**When you add a package here**, declare the strictest matching canonical layer (`"L1A"`, `"L2A"`,
+or `"L3A"`) in its `package.json` from the first commit.
 
 ## Related Guides
 
-- **[UI Layering Guide](../../../guides/UI_LAYERING_GUIDE.md)** — the four-layer model this rule is one boundary of, plus the `Before*`/`After*` event contract and the enforcement gate.
+- **[UI Layering Guide](../../../guides/UI_LAYERING_GUIDE.md)** — the `L0–L5` framework-suffix model, `mjUILayerExports`, `MJCancellableEventArgs` (`Before*`/`After*`) event contract, and enforcement gate.
+- **[UI Layer Migration Table](../../../guides/UI_LAYER_MIGRATION_TABLE.md)** — audited mapping of all 128 MJ packages.
 - **[Navigation & Routing Guide](../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)** — How navigation, URL sync, and back/forward work in MJ Explorer. Explains why Generic components must not touch Router.

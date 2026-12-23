@@ -76,12 +76,13 @@ There is a known multi-provider migration in flight — many existing Angular co
 
 ## 🚨 CRITICAL: Routing Rules 🚨
 
-> These rules are one boundary of MJ's four-layer UX architecture (L0 runtime → L1 widget →
-> L2 composite → L3 Explorer surface). The full model — including the `Before*`/`After*`
-> cancelable event contract that replaces routing below L3, the per-layer data-access rules,
-> the package split, and the `mj standards check` gate that enforces all of it — is in
-> **[/guides/UI_LAYERING_GUIDE.md](../../guides/UI_LAYERING_GUIDE.md)**. Read it before
-> building new UI here or in any MJ app repo.
+> These rules are one boundary of MJ's `L0–L5` framework-suffix UX architecture (`L0` pure core →
+> `L1`/`L1A`/`L1R`/`L1RN` standalone widgets [zero MJ] → `L2`/`L2A`/`L2R` MJ generic display →
+> `L3`/`L3A`/`L3R` composites [Router-free] → `L4A`/`L4R` Explorer/app surfaces → `L5A`/`L5R`/`L5RN`
+> shells, plus `"mjUILayerExports"` for multi-entrypoint packages). The full model — including the
+> `MJCancellableEventArgs` (`Before*`/`After*`) contract, per-layer data-access rules, and the
+> `mj standards check` gate — is in **[/guides/UI_LAYERING_GUIDE.md](../../guides/UI_LAYERING_GUIDE.md)**
+> (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../guides/UI_LAYER_MIGRATION_TABLE.md)).
 
 ### Generic Components MUST NOT Import Router
 
