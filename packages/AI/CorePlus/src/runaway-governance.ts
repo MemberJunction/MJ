@@ -19,7 +19,7 @@ import type { WhileOperation } from './while-operation';
 import type { AgentResponseForm } from './response-forms';
 import type { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
 import type { AgentTaintedSource } from './agent-types';
-import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
+import { ParseTaskSecurityEnvelope, type TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 
 /** Schema version tag embedded in every persisted {@link RunawayCheckpointState}. */
 export const RUNAWAY_CHECKPOINT_SCHEMA_VERSION = 'mj-runaway-checkpoint/v1' as const;
@@ -1007,6 +1007,78 @@ function parseFastJudgeDiagnosticEntries(raw: RunawayJsonValue | undefined): Fas
     return entries;
 }
 
+function parseCheckpointTaintedSources(
+    raw: RunawayJsonValue | undefined
+): AgentTaintedSource[] | undefined | null {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (!Array.isArray(raw)) {
+        return null;
+    }
+    const sources: AgentTaintedSource[] = [];
+    for (const item of raw) {
+        if (!isRunawayObject(item)) {
+            return null;
+        }
+        const stepNumber = item['stepNumber'];
+        const sourceName = item['sourceName'];
+        const trustLevel = item['trustLevel'];
+        if (
+            typeof stepNumber !== 'number' ||
+            !Number.isFinite(stepNumber) ||
+            typeof sourceName !== 'string' ||
+            sourceName.trim().length === 0 ||
+            (trustLevel !== 'SemiTrusted' && trustLevel !== 'Untrusted')
+        ) {
+            return null;
+        }
+        sources.push({ stepNumber, sourceName, trustLevel });
+    }
+    return sources;
+}
+
+function parseCheckpointSecurityEnvelope(
+    raw: RunawayJsonValue | undefined
+): TaskSecurityEnvelope | undefined | null {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (!isRunawayObject(raw)) {
+        return null;
+    }
+    const parsed = ParseTaskSecurityEnvelope(JSON.stringify(raw));
+    if (parsed.Status !== 'Valid') {
+        return null;
+    }
+    return parsed.Envelope;
+}
+
+function parseCheckpointTrustState(raw: RunawayJsonObject): RunawayCheckpointTrustState | null {
+    const rawUntrustedSender = raw['UntrustedExternalSender'];
+    if (rawUntrustedSender !== undefined && typeof rawUntrustedSender !== 'boolean') {
+        return null;
+    }
+    const rawParentTainted = raw['ParentRunTainted'];
+    if (rawParentTainted !== undefined && typeof rawParentTainted !== 'boolean') {
+        return null;
+    }
+    const securityEnvelope = parseCheckpointSecurityEnvelope(raw['SecurityEnvelope']);
+    if (securityEnvelope === null) {
+        return null;
+    }
+    const taintedSources = parseCheckpointTaintedSources(raw['TaintedSources']);
+    if (taintedSources === null) {
+        return null;
+    }
+    return {
+        ...(rawUntrustedSender === true ? { UntrustedExternalSender: true } : {}),
+        ...(rawParentTainted === true ? { ParentRunTainted: true } : {}),
+        ...(securityEnvelope ? { SecurityEnvelope: securityEnvelope } : {}),
+        ...(taintedSources && taintedSources.length > 0 ? { TaintedSources: taintedSources } : {}),
+    };
+}
+
 /**
  * Validates and hydrates an object into {@link RunawayCheckpointState}.
  */
@@ -1026,7 +1098,8 @@ export function ValidateRunawayCheckpoint(raw: RunawayJsonValue | undefined): Ru
     }
     const ledger = parseCumulativeBudgetLedger(raw['CumulativeLedger']);
     const approval = parseHumanResumeApproval(raw['HumanApproval']);
-    if (!ledger || !approval) {
+    const trustState = parseCheckpointTrustState(raw);
+    if (!ledger || !approval || !trustState) {
         return null;
     }
     const pendingDecision = parsePendingStepDecision(raw['PendingStepDecision']);
@@ -1056,6 +1129,7 @@ export function ValidateRunawayCheckpoint(raw: RunawayJsonValue | undefined): Ru
         Evidence: parsePauseEvidence(raw['Evidence']),
         CumulativeLedger: ledger,
         HumanApproval: approval,
+        ...BuildCheckpointTrustStatePatch(trustState),
     };
 }
 

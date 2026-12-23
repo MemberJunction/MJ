@@ -1282,9 +1282,6 @@ export class UserCache extends BaseSingleton<UserCache> {
     private startFullReload(provider: DatabaseProviderBase, caller: 'Refresh' | 'RefreshNow'): Promise<void> {
       this._refreshInFlight = (async () => {
         try {
-          // A per-user read already in flight took its rows before this read will: let it apply
-          // first, or it would land after this reload and put its older rows back.
-          await this._perUserReloads;
           // A read that resolves to nothing failed as surely as one that throws: reject the same way,
           // so a pending change is put back and retried instead of announced as if it was applied.
           if (!(await this.reloadEveryUser(provider, caller))) {
@@ -1348,6 +1345,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       LogStatusEx({ message: `UserCache: reloading every user (${reason})`, verboseOnly: false });
       const started = Date.now();
       const stamp = await this.readDatabaseStamp(provider);
+      await this.perUserReloadsSettled();
       const before = this.snapshotBeforeReload();
       const readSeq = this._readOrder.BeginRead();
       this._fullReadIssued = true; // from here on, a change committed now may be missing from this snapshot
@@ -1390,7 +1388,13 @@ export class UserCache extends BaseSingleton<UserCache> {
       // A full reload that began before the change committed must not overwrite this one. Waited
       // for here, outside the per-user chain: a full reload waits for that chain, so waiting for a
       // full reload from inside it would wait forever.
-      await this._refreshInFlight?.catch(() => undefined);
+      // A full reload queued behind it reads its users only after this one has applied
+      // ({@link perUserReloadsSettled}), so this does not wait for that one too.
+      let running = this._refreshInFlight;
+      while (running) {
+        await running.catch(() => undefined);
+        running = this._fullReadIssued ? this._refreshInFlight : null;
+      }
       const fallback = await this.serializePerUserReload(() => this.readAndApplyUsers(provider, wanted));
       if (fallback !== undefined) {
         return everyUser(fallback);
@@ -1406,6 +1410,19 @@ export class UserCache extends BaseSingleton<UserCache> {
       const run = this._perUserReloads.then(reload);
       this._perUserReloads = run.then(() => undefined, () => undefined);
       return run;
+    }
+
+    /**
+     * Resolves when no per-user reload is waiting or running, including those that joined during the
+     * wait. A full reload calls this right before its user read, so the two reads never overlap: a
+     * per-user read that overlapped it would put older rows back, or have its removal undone.
+     */
+    private async perUserReloadsSettled(): Promise<void> {
+      let awaited: Promise<void>;
+      do {
+        awaited = this._perUserReloads;
+        await awaited;
+      } while (awaited !== this._perUserReloads);
     }
 
     /**

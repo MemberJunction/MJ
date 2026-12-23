@@ -762,6 +762,8 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     }
     if (this.SurfaceMode === 'main') {
       void this.StateService.Initialize();
+      // Shows a control request that already waits for an answer, for example after a reload of this window
+      void this.ControlBridge.RefreshState();
       this.subscriptions.add(
         this.State$.subscribe((state) => {
           void this.syncCompanionSummary(state);

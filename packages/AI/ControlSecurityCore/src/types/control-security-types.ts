@@ -178,6 +178,7 @@ export type ControlLeaseTransitionReason =
     | 'kill-switch'
     | 'mouse-takeover'
     | 'lease-expired'
+    | 'request-expired'
     | 'mdm-revoked'
     | 'mdm-blocked'
     | 'sensitive-app-guard'
@@ -212,6 +213,7 @@ export interface ControlLease {
     readonly ApprovedDurationMs: number;
     readonly RequestedAtEpochMs: number;
     readonly ApprovedAtEpochMs?: number;
+    /** When a pending request stops waiting for an answer, or when an approved lease runs out. */
     readonly ExpiresAtEpochMs?: number;
     readonly PausedAtEpochMs?: number;
     readonly EndedAtEpochMs?: number;

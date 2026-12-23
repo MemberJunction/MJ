@@ -12,7 +12,7 @@
 
 import * as crypto from 'crypto';
 import { BaseSingleton, EscapeSQLString, MJGlobal, UUIDsEqual } from '@memberjunction/global';
-import { IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
 import {
     IdentityClaimEngine,
     BaseIdentityClaimDriver,
@@ -433,24 +433,13 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
         // provider would let a caller thread one into the entity reads while the CAS silently fell
         // back to the process global, which is the bug this signature exists to make impossible.
         const md = provider;
-        // Read the claim under the system user rather than `contextUser`.
-        //
-        // Authorization for redemption is enforced below: the caller must either own the
-        // claim's email or present a token whose SHA-256 matches the stored hash. That check
-        // IS the boundary — the entity read grant was never doing security work here.
-        //
-        // Loading under `contextUser` also breaks the feature now that UI reads are row-scoped.
-        // The row filter is applied to single-record loads, not just RunView (the provider
-        // appends GetEffectiveRowFilterWhereClause to the primary-key WHERE), so workflow #3
-        // from this entity's migration header — "purchase email differs from the login account
-        // email, a verification token confirms ownership" — could never load the very claim it
-        // exists to redeem. `contextUser` still drives everything else, including the save.
-        // `GetSystemUser()` is typed `UserInfo` but returns undefined when the cache has not been
-        // refreshed (see its own doc comment — callers are expected to guard). Fall back to
-        // `contextUser` so an unpopulated cache degrades to the previous behaviour rather than
-        // passing undefined down into the provider.
-        const readUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-        const claim = await md.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', readUser);
+        // The claim is read and written as the system user. The checks below authorize a redemption:
+        // the caller must own the claim's email or present a token whose SHA-256 matches the stored
+        // hash. The caller's own grants cannot stand in for them, because row level security shows a
+        // user with only the UI role the claims for their own email, and lets them update none.
+        // `GetSystemUser()` returns undefined until the user cache is loaded. The caller is used then.
+        const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+        const claim = await md.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', systemUser);
         const loaded = await claim.Load(claimID);
         if (!loaded) {
             return { Success: false, ErrorMessage: `IdentityClaim not found for ID ${claimID}` };
@@ -460,10 +449,14 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
             return { Success: false, ErrorMessage: `Claim is no longer pending (current status: ${claim.Status})` };
         }
 
-        if (new Date(claim.ExpiresAt).getTime() < Date.now()) {
-            claim.Status = 'Expired';
-            await claim.Save();
-            return { Success: false, ErrorMessage: 'Claim has expired' };
+        if (this.isExpired(claim)) {
+            const expired = await this.transitionClaim(
+                claim,
+                'Expired',
+                (current) => current.Status === 'Pending' && this.isExpired(current),
+                md
+            );
+            return { Success: false, ErrorMessage: expired ? 'Claim has expired' : 'Claim is no longer pending or has expired' };
         }
 
         // Claim type is resolved BEFORE the authorization gate so IsActive and the type's
@@ -501,7 +494,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
                 // authorization check. A redeemer whose email differs from the purchase email
                 // has no read grant on the invite, and scoping this to them would defeat the
                 // token flow rather than protect it.
-                const invite = await md.GetEntityObject<MJMagicLinkInviteEntity>('MJ: Magic Link Invites', readUser);
+                const invite = await md.GetEntityObject<MJMagicLinkInviteEntity>('MJ: Magic Link Invites', systemUser);
                 const inviteLoaded = await invite.Load(claim.MagicLinkInviteID);
                 if (!inviteLoaded) {
                     return { Success: false, ErrorMessage: 'Associated magic link invite could not be verified' };
@@ -543,7 +536,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
         // 3.3 Atomic Compare-And-Swap (CAS) state transition:
         // Sets Status = 'Claimed' iff Status is currently 'Pending' and not expired.
-        const casSuccess = await this.consumeClaimAtomic(claim.ID, contextUser.ID, md, contextUser);
+        const casSuccess = await this.consumeClaimAtomic(claim.ID, contextUser.ID, md, systemUser);
         if (!casSuccess) {
             return {
                 Success: false,
@@ -572,7 +565,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
         // If driver failed, un-consume the claim back to 'Pending' so transient failure doesn't permanently burn the claim
         if (!result.Success) {
-            await this.revertClaimAtomic(claim.ID, md, contextUser);
+            await this.revertClaimAtomic(claim.ID, md, systemUser);
         }
 
         return result;
@@ -605,31 +598,47 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
 
     /**
+     * The database provider behind `md`, or null when `md` does not run on a database.
+     * `allowMetadataUnwrap` lets the default `Metadata` wrapper stand for the process-wide provider.
+     */
+    private resolveSqlProvider(md: IMetadataProvider, allowMetadataUnwrap: boolean): DatabaseProviderBase | null {
+        const provider = allowMetadataUnwrap && md instanceof Metadata
+            ? Metadata.Provider // global-provider-ok: unwraps default Metadata wrapper when caller omitted provider
+            : md;
+        return provider instanceof DatabaseProviderBase ? provider : null;
+    }
+
+    /**
+     * Resolves the schema-qualified IdentityClaim table identifier and dialect flag.
+     */
+    private resolveClaimTableInfo(
+        md: IMetadataProvider,
+        provider: { PlatformKey?: string }
+    ): { isPg: boolean; table: string } {
+        const entityInfo = md.Entities?.find(e => e.Name === 'MJ: Identity Claims');
+        const schemaName = entityInfo?.SchemaName ?? '__mj';
+        const tableName = entityInfo?.BaseTable ?? 'IdentityClaim';
+        const isPg = provider.PlatformKey === 'postgresql';
+        const table = isPg ? `${schemaName}.${tableName}` : `[${schemaName}].[${tableName}]`;
+        return { isPg, table };
+    }
+
+    /**
      * Executes atomic single-use Compare-And-Swap (CAS) state transition on the IdentityClaim record
      * from 'Pending' to 'Claimed'. Returns true iff this execution successfully transitioned the record.
      */
     private async consumeClaimAtomic(claimID: string, userID: string, md: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
         try {
-            // Metadata (schema/table names) and SQL execution MUST come from the same provider.
-            // Previously the schema was resolved off `md` while ExecuteSQL was taken from the
-            // process global — identical objects in a single-provider process, but the moment a
-            // caller threads a provider the statement would be built for one database and run
-            // against another.
-            const provider = md as unknown as { PlatformKey?: string; ExecuteSQL?: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | undefined;
-            if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            const provider = this.resolveSqlProvider(md, false);
+            if (!provider) {
                 LogError('consumeClaimAtomic: provider or ExecuteSQL not available for atomic CAS');
                 return false;
             }
 
-            const entityInfo = md.Entities?.find(e => e.Name === 'MJ: Identity Claims');
-            const schemaName = entityInfo?.SchemaName ?? '__mj';
-            const tableName = entityInfo?.BaseTable ?? 'IdentityClaim';
+            const { isPg, table } = this.resolveClaimTableInfo(md, provider);
 
-            const isPg = provider.PlatformKey === 'postgresql';
-            const table = isPg ? `${schemaName}.${tableName}` : `[${schemaName}].[${tableName}]`;
-            
             const sql = isPg
-                ? `UPDATE ${table} SET "Status" = 'Claimed', "ClaimedAt" = (now() AT TIME ZONE 'utc'), "ClaimedByUserID" = $2 WHERE "ID" = $1 AND "Status" = 'Pending' AND ("ExpiresAt" IS NULL OR "ExpiresAt" > (now() AT TIME ZONE 'utc')) RETURNING "ID";`
+                ? `UPDATE ${table} SET "Status" = 'Claimed', "ClaimedAt" = now(), "ClaimedByUserID" = $2 WHERE "ID" = $1 AND "Status" = 'Pending' AND ("ExpiresAt" IS NULL OR "ExpiresAt" > now()) RETURNING "ID";`
                 : `DECLARE @consumed TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET [Status] = 'Claimed', [ClaimedAt] = SYSUTCDATETIME(), [ClaimedByUserID] = @p1 OUTPUT INSERTED.ID INTO @consumed WHERE [ID] = @p0 AND [Status] = 'Pending' AND ([ExpiresAt] IS NULL OR [ExpiresAt] > SYSUTCDATETIME()); SELECT ID FROM @consumed;`;
 
             const rows = await provider.ExecuteSQL<{ ID: string }>(sql, [claimID, userID], { isMutation: true }, contextUser);
@@ -640,22 +649,65 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
     }
 
     /**
+     * Saves a new status on a claim while holding a lock on its row, so the status `canTransition`
+     * sees is the one the save replaces. The lock and `Save()` both run as the claim's own context user.
+     * Returns true only when this call changed the status.
+     */
+    private async transitionClaim(
+        claim: MJIdentityClaimEntity,
+        newStatus: MJIdentityClaimEntity['Status'],
+        canTransition: (current: MJIdentityClaimEntity) => boolean,
+        md: IMetadataProvider
+    ): Promise<boolean> {
+        const claimID = claim.ID;
+        const provider = this.resolveSqlProvider(md, true);
+        if (!provider?.SupportsEntityTransactions) {
+            LogError(`[IdentityClaimEngineServer] Claim ${claimID} was not set to ${newStatus}: the provider has no SQL transactions`);
+            return false;
+        }
+        try {
+            return await RunInEntityTransaction(provider, async () => {
+                await this.lockClaimRow(claimID, md, provider, claim.ContextCurrentUser);
+                if (!(await claim.Load(claimID)) || !canTransition(claim)) {
+                    return false;
+                }
+                claim.Status = newStatus;
+                if (!(await claim.Save())) {
+                    throw new Error(claim.LatestResult?.CompleteMessage ?? 'unknown error');
+                }
+                return true;
+            });
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`[IdentityClaimEngineServer] Claim ${claimID} was not set to ${newStatus}: ${msg}`);
+            return false;
+        }
+    }
+
+    /** Locks a claim's row until the current transaction ends. */
+    private async lockClaimRow(claimID: string, md: IMetadataProvider, provider: DatabaseProviderBase, contextUser?: UserInfo): Promise<void> {
+        const { isPg, table } = this.resolveClaimTableInfo(md, provider);
+        const sql = isPg
+            ? `SELECT "ID" FROM ${table} WHERE "ID" = $1 FOR UPDATE`
+            : `SELECT [ID] FROM ${table} WITH (UPDLOCK, ROWLOCK) WHERE [ID] = @p0`;
+        await provider.ExecuteSQL<{ ID: string }>(sql, [claimID], { isMutation: false, ignoreLogging: true }, contextUser);
+    }
+
+    private isExpired(claim: MJIdentityClaimEntity): boolean {
+        return Boolean(claim.ExpiresAt) && new Date(claim.ExpiresAt).getTime() < Date.now();
+    }
+
+    /**
      * Reverts an atomically consumed claim from 'Claimed' back to 'Pending' if driver execution fails.
      */
     private async revertClaimAtomic(claimID: string, md: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
         try {
-            // Same single-provider requirement as consumeClaimAtomic above.
-            const provider = md as unknown as { PlatformKey?: string; ExecuteSQL?: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | undefined;
-            if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            const provider = this.resolveSqlProvider(md, false);
+            if (!provider) {
                 return false;
             }
 
-            const entityInfo = md.Entities?.find(e => e.Name === 'MJ: Identity Claims');
-            const schemaName = entityInfo?.SchemaName ?? '__mj';
-            const tableName = entityInfo?.BaseTable ?? 'IdentityClaim';
-
-            const isPg = provider.PlatformKey === 'postgresql';
-            const table = isPg ? `${schemaName}.${tableName}` : `[${schemaName}].[${tableName}]`;
+            const { isPg, table } = this.resolveClaimTableInfo(md, provider);
 
             const sql = isPg
                 ? `UPDATE ${table} SET "Status" = 'Pending', "ClaimedAt" = NULL, "ClaimedByUserID" = NULL WHERE "ID" = $1 AND "Status" = 'Claimed' RETURNING "ID";`
@@ -671,29 +723,30 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
     }
 
     /**
-     * Revokes a pending claim and invokes the driver's OnRevoke lifecycle method.
+     * Revokes a pending or redeemed claim, then invokes the driver's OnRevoke lifecycle method.
+     * @returns true when this call revoked the claim; false when the claim does not exist, is
+     *          already revoked or expired, or could not be saved.
      */
-    public async RevokeClaim(claimID: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        if (!claimID) return;
+    public async RevokeClaim(claimID: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        if (!claimID) return false;
 
         const md = provider ?? this.Provider;
         const claim = await md.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', contextUser);
-        const loaded = await claim.Load(claimID);
-        if (!loaded || claim.Status === 'Revoked') return;
+        if (!(await claim.Load(claimID))) return false;
 
-        claim.Status = 'Revoked';
-        const saved = await claim.Save();
-        if (!saved) {
-            LogError(`[IdentityClaimEngineServer] RevokeClaim failed to save claim ${claimID}: ${claim.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return; // do not run the driver's OnRevoke against a claim that is still live
-        }
+        const revoked = await this.transitionClaim(
+            claim,
+            'Revoked',
+            (current) => current.Status === 'Pending' || current.Status === 'Claimed',
+            md
+        );
+        if (!revoked) return false;
 
         const claimType = this.GetClaimTypeByID(claim.ClaimTypeID);
-        if (claimType) {
-            const driver = this.GetDriverInstance(claimType);
-            if (driver) {
-                await driver.OnRevoke({ Claim: claim, User: contextUser });
-            }
+        const driver = claimType ? this.GetDriverInstance(claimType) : null;
+        if (driver) {
+            await driver.OnRevoke({ Claim: claim, User: contextUser });
         }
+        return true;
     }
 }
