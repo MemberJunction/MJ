@@ -18,13 +18,62 @@
       "weight": 0.4,
       "tier": 1,
       "targets": [
-        { "id": "agent-sage", "name": "Sage", "kind": "agent", "weight": 0.25, "critical": true, "suiteName": "MJ Bench — Sage" },
-        { "id": "agent-research", "name": "Research Agent", "kind": "agent", "weight": 0.15, "critical": true, "suiteName": "MJ Bench — Research Agent" },
-        { "id": "agent-file-research", "name": "File Research Agent", "kind": "agent", "weight": 0.12, "critical": false, "suiteName": "MJ Bench — File Research Agent" },
-        { "id": "agent-kb-research", "name": "Knowledge Base Research Agent", "kind": "agent", "weight": 0.12, "critical": false, "suiteName": "MJ Bench — Knowledge Base Research Agent" },
-        { "id": "agent-web-research", "name": "Web Research Agent", "kind": "agent", "weight": 0.12, "critical": false, "suiteName": "MJ Bench — Web Research Agent" },
-        { "id": "agent-research-report-writer", "name": "Research Report Writer", "kind": "agent", "weight": 0.12, "critical": false, "suiteName": "MJ Bench — Research Report Writer" },
-        { "id": "agent-chief-of-staff", "name": "Chief of Staff", "kind": "agent", "weight": 0.12, "critical": true, "suiteName": "MJ Bench — Chief of Staff" }
+        {
+          "id": "agent-sage",
+          "name": "Sage",
+          "kind": "agent",
+          "weight": 0.25,
+          "critical": true,
+          "suiteName": "MJ Bench — Sage"
+        },
+        {
+          "id": "agent-research",
+          "name": "Research Agent",
+          "kind": "agent",
+          "weight": 0.15,
+          "critical": true,
+          "suiteName": "MJ Bench — Research Agent"
+        },
+        {
+          "id": "agent-file-research",
+          "name": "File Research Agent",
+          "kind": "agent",
+          "weight": 0.12,
+          "critical": false,
+          "suiteName": "MJ Bench — File Research Agent"
+        },
+        {
+          "id": "agent-kb-research",
+          "name": "Knowledge Base Research Agent",
+          "kind": "agent",
+          "weight": 0.12,
+          "critical": false,
+          "suiteName": "MJ Bench — Knowledge Base Research Agent"
+        },
+        {
+          "id": "agent-web-research",
+          "name": "Web Research Agent",
+          "kind": "agent",
+          "weight": 0.12,
+          "critical": false,
+          "suiteName": "MJ Bench — Web Research Agent"
+        },
+        {
+          "id": "agent-research-report-writer",
+          "name": "Research Report Writer",
+          "kind": "agent",
+          "weight": 0.12,
+          "critical": false,
+          "suiteName": "MJ Bench — Research Report Writer"
+        },
+        {
+          "id": "agent-chief-of-staff",
+          "name": "Chief of Staff",
+          "kind": "agent",
+          "weight": 0.12,
+          "critical": true,
+          "suiteName": "MJ Bench — Chief of Staff"
+        }
       ]
     },
     {
@@ -34,16 +83,76 @@
       "weight": 0.25,
       "tier": 2,
       "targets": [
-        { "id": "agent-query-builder", "name": "Query Builder", "kind": "agent", "weight": 0.12, "suiteName": "MJ Bench — Query Builder" },
-        { "id": "agent-codesmith", "name": "Codesmith Agent", "kind": "agent", "weight": 0.12, "suiteName": "MJ Bench — Codesmith Agent" },
-        { "id": "agent-dashboards-expert", "name": "Dashboards Expert", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — Dashboards Expert" },
-        { "id": "agent-actionsmith", "name": "ActionSmith", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — ActionSmith" },
-        { "id": "agent-skillsmith", "name": "SkillSmith", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — SkillSmith" },
-        { "id": "agent-agent-manager", "name": "Agent Manager", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — Agent Manager" },
-        { "id": "agent-database-designer", "name": "Database Designer", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — Database Designer" },
-        { "id": "agent-knowledge", "name": "Knowledge Agent", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — Knowledge Agent" },
-        { "id": "agent-model-development", "name": "Model Development Agent", "kind": "agent", "weight": 0.08, "suiteName": "MJ Bench — Model Development Agent" },
-        { "id": "agent-video-studio", "name": "Video Studio", "kind": "agent", "weight": 0.08, "suiteName": "MJ Bench — Video Studio" }
+        {
+          "id": "agent-query-builder",
+          "name": "Query Builder",
+          "kind": "agent",
+          "weight": 0.12,
+          "suiteName": "MJ Bench — Query Builder"
+        },
+        {
+          "id": "agent-codesmith",
+          "name": "Codesmith Agent",
+          "kind": "agent",
+          "weight": 0.12,
+          "suiteName": "MJ Bench — Codesmith Agent"
+        },
+        {
+          "id": "agent-dashboards-expert",
+          "name": "Dashboards Expert",
+          "kind": "agent",
+          "weight": 0.1,
+          "suiteName": "MJ Bench — Dashboards Expert"
+        },
+        {
+          "id": "agent-actionsmith",
+          "name": "ActionSmith",
+          "kind": "agent",
+          "weight": 0.1,
+          "suiteName": "MJ Bench — ActionSmith"
+        },
+        {
+          "id": "agent-skillsmith",
+          "name": "SkillSmith",
+          "kind": "agent",
+          "weight": 0.1,
+          "suiteName": "MJ Bench — SkillSmith"
+        },
+        {
+          "id": "agent-agent-manager",
+          "name": "Agent Manager",
+          "kind": "agent",
+          "weight": 0.1,
+          "suiteName": "MJ Bench — Agent Manager"
+        },
+        {
+          "id": "agent-database-designer",
+          "name": "Database Designer",
+          "kind": "agent",
+          "weight": 0.1,
+          "suiteName": "MJ Bench — Database Designer"
+        },
+        {
+          "id": "agent-knowledge",
+          "name": "Knowledge Agent",
+          "kind": "agent",
+          "weight": 0.1,
+          "suiteName": "MJ Bench — Knowledge Agent"
+        },
+        {
+          "id": "agent-model-development",
+          "name": "Model Development Agent",
+          "kind": "agent",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Model Development Agent"
+        },
+        {
+          "id": "agent-video-studio",
+          "name": "Video Studio",
+          "kind": "agent",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Video Studio"
+        }
       ]
     },
     {
@@ -53,20 +162,68 @@
       "weight": 0.1,
       "tier": 3,
       "targets": [
-        { "id": "agent-memory-manager", "name": "Memory Manager", "kind": "agent", "weight": 0.12, "suiteName": "MJ Bench — Memory Manager" },
-        { "id": "agent-memory-cleanup", "name": "Memory Cleanup Agent", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — Memory Cleanup Agent" },
-        { "id": "agent-duplicate-resolution", "name": "Duplicate Resolution Agent", "kind": "agent", "weight": 0.12, "suiteName": "MJ Bench — Duplicate Resolution Agent" },
-        { "id": "agent-infographic", "name": "Infographic Agent", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — Infographic Agent" },
-        { "id": "agent-rubric-architect", "name": "Rubric Architect", "kind": "agent", "weight": 0.12, "suiteName": "MJ Bench — Rubric Architect" },
-        { "id": "agent-rubric-evaluation", "name": "Rubric Evaluation Agent", "kind": "agent", "weight": 0.12, "suiteName": "MJ Bench — Rubric Evaluation Agent" },
-        { "id": "agent-realtime-co-agent", "name": "Realtime Co-Agent", "kind": "agent", "weight": 0.11, "suiteName": "MJ Bench — Realtime Co-Agent" },
-        { "id": "agent-user-onboarding-flow", "name": "User Onboarding Flow Agent", "kind": "agent", "weight": 0.1, "suiteName": "MJ Bench — User Onboarding Flow Agent" },
+        {
+          "id": "agent-memory-manager",
+          "name": "Memory Manager",
+          "kind": "agent",
+          "weight": 0.1348,
+          "suiteName": "MJ Bench — Memory Manager"
+        },
+        {
+          "id": "agent-memory-cleanup",
+          "name": "Memory Cleanup Agent",
+          "kind": "agent",
+          "weight": 0.1124,
+          "suiteName": "MJ Bench — Memory Cleanup Agent"
+        },
+        {
+          "id": "agent-duplicate-resolution",
+          "name": "Duplicate Resolution Agent",
+          "kind": "agent",
+          "weight": 0.1348,
+          "suiteName": "MJ Bench — Duplicate Resolution Agent"
+        },
+        {
+          "id": "agent-infographic",
+          "name": "Infographic Agent",
+          "kind": "agent",
+          "weight": 0.1124,
+          "suiteName": "MJ Bench — Infographic Agent"
+        },
+        {
+          "id": "agent-rubric-architect",
+          "name": "Rubric Architect",
+          "kind": "agent",
+          "weight": 0.1348,
+          "suiteName": "MJ Bench — Rubric Architect"
+        },
+        {
+          "id": "agent-rubric-evaluation",
+          "name": "Rubric Evaluation Agent",
+          "kind": "agent",
+          "weight": 0.1348,
+          "suiteName": "MJ Bench — Rubric Evaluation Agent"
+        },
+        {
+          "id": "agent-realtime-co-agent",
+          "name": "Realtime Co-Agent",
+          "kind": "agent",
+          "weight": 0.1236,
+          "suiteName": "MJ Bench — Realtime Co-Agent"
+        },
+        {
+          "id": "agent-user-onboarding-flow",
+          "name": "User Onboarding Flow Agent",
+          "kind": "agent",
+          "weight": 0.1124,
+          "suiteName": "MJ Bench — User Onboarding Flow Agent"
+        },
         {
           "id": "service-eval-architect",
           "name": "Eval Architect",
           "kind": "service",
           "serviceClass": "EvalArchitectOrchestrator",
-          "weight": 0.11,
+          "weight": 0,
           "suiteName": "MJ Bench — Eval Architect",
           "notes": "Service target (EvalArchitectOrchestrator), not an MJ: AI Agents row."
         }
@@ -79,19 +236,97 @@
       "weight": 0.25,
       "tier": 2,
       "targets": [
-        { "id": "prompt-sql-query-writer", "name": "SQL Query Writer", "kind": "prompt", "weight": 0.09, "suiteName": "MJ Bench — SQL Query Writer" },
-        { "id": "prompt-sql-query-fixer", "name": "SQL Query Fixer", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — SQL Query Fixer" },
-        { "id": "prompt-smart-filter-generation", "name": "Smart Filter Generation", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — Smart Filter Generation" },
-        { "id": "prompt-analyze-query-data", "name": "Analyze Query Data", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — Analyze Query Data" },
-        { "id": "prompt-repair-json", "name": "Repair JSON", "kind": "prompt", "weight": 0.07, "suiteName": "MJ Bench — Repair JSON" },
-        { "id": "prompt-graph-concept-extraction", "name": "Graph Concept Extraction", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — Graph Concept Extraction" },
-        { "id": "prompt-graph-concept-resolution", "name": "Graph Concept Resolution", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — Graph Concept Resolution" },
-        { "id": "prompt-summarize-content", "name": "Summarize Content", "kind": "prompt", "weight": 0.07, "suiteName": "MJ Bench — Summarize Content" },
-        { "id": "prompt-summarize-conversation-range", "name": "Summarize Conversation Range", "kind": "prompt", "weight": 0.07, "suiteName": "MJ Bench — Summarize Conversation Range" },
-        { "id": "prompt-notetaker-enhance", "name": "Notetaker: Enhance Meeting Notes", "kind": "prompt", "weight": 0.07, "suiteName": "MJ Bench — Notetaker: Enhance Meeting Notes" },
-        { "id": "prompt-check-sage-intent", "name": "Check Sage Intent", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — Check Sage Intent" },
-        { "id": "prompt-llm-decision", "name": "LLM Decision", "kind": "prompt", "weight": 0.08, "suiteName": "MJ Bench — LLM Decision" },
-        { "id": "prompt-rerank-documents", "name": "Rerank Documents", "kind": "prompt", "weight": 0.07, "suiteName": "MJ Bench — Rerank Documents" }
+        {
+          "id": "prompt-sql-query-writer",
+          "name": "SQL Query Writer",
+          "kind": "prompt",
+          "weight": 0.09,
+          "suiteName": "MJ Bench — SQL Query Writer"
+        },
+        {
+          "id": "prompt-sql-query-fixer",
+          "name": "SQL Query Fixer",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — SQL Query Fixer"
+        },
+        {
+          "id": "prompt-smart-filter-generation",
+          "name": "Smart Filter Generation",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Smart Filter Generation"
+        },
+        {
+          "id": "prompt-analyze-query-data",
+          "name": "Analyze Query Data",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Analyze Query Data"
+        },
+        {
+          "id": "prompt-repair-json",
+          "name": "Repair JSON",
+          "kind": "prompt",
+          "weight": 0.07,
+          "suiteName": "MJ Bench — Repair JSON"
+        },
+        {
+          "id": "prompt-graph-concept-extraction",
+          "name": "Graph Concept Extraction",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Graph Concept Extraction"
+        },
+        {
+          "id": "prompt-graph-concept-resolution",
+          "name": "Graph Concept Resolution",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Graph Concept Resolution"
+        },
+        {
+          "id": "prompt-summarize-content",
+          "name": "Summarize Content",
+          "kind": "prompt",
+          "weight": 0.07,
+          "suiteName": "MJ Bench — Summarize Content"
+        },
+        {
+          "id": "prompt-summarize-conversation-range",
+          "name": "Summarize Conversation Range",
+          "kind": "prompt",
+          "weight": 0.07,
+          "suiteName": "MJ Bench — Summarize Conversation Range"
+        },
+        {
+          "id": "prompt-notetaker-enhance",
+          "name": "Notetaker: Enhance Meeting Notes",
+          "kind": "prompt",
+          "weight": 0.07,
+          "suiteName": "MJ Bench — Notetaker: Enhance Meeting Notes"
+        },
+        {
+          "id": "prompt-check-sage-intent",
+          "name": "Check Sage Intent",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — Check Sage Intent"
+        },
+        {
+          "id": "prompt-llm-decision",
+          "name": "LLM Decision",
+          "kind": "prompt",
+          "weight": 0.08,
+          "suiteName": "MJ Bench — LLM Decision"
+        },
+        {
+          "id": "prompt-rerank-documents",
+          "name": "Rerank Documents",
+          "kind": "prompt",
+          "weight": 0.07,
+          "suiteName": "MJ Bench — Rerank Documents"
+        }
       ]
     }
   ]
