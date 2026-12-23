@@ -526,7 +526,9 @@ describe('ArtifactEmbedFrameComponent (<mj-artifact-embed-frame>)', () => {
   it('P0 #1: ArtifactEmbedFrame projects frozen rows via viewer FLS and fails closed when entity metadata is unresolved', () => {
     const { provider, ordersEntity } = createMockProvider();
     Object.defineProperty(ordersEntity, 'FieldLevelSecurityApplies', { value: true, configurable: true });
+    Object.defineProperty(ordersEntity, 'EffectiveReadFieldSecurityApplies', { value: true, configurable: true });
     ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin']);
+    ordersEntity.GetEffectiveDeniedReadFields = () => new Set(['internalmargin']);
 
     const snap: FrozenBlockSnapshot = {
       FrozenAt: '2026-12-12T10:00:00Z',
@@ -1520,8 +1522,10 @@ describe('Docs, Sheets & Slides Universal Embed Wiring', () => {
         { Name: 'Amount', DisplayNameOrName: 'Amount', Type: 'decimal', IsPrimaryKey: false },
       ],
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: () => new Set<string>(),
+      GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
     const provider = {
       CurrentUser: user,
