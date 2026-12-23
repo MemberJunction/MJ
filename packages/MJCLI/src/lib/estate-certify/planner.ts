@@ -5,7 +5,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { COMPOSE_FILE } from '../regression/docker-helpers.js';
 import type {
   EstateBenchConfig,
   EstateCertPlan,
@@ -77,6 +79,28 @@ export interface BuildEstateCertPlanInput {
   StepTimeoutMs?: number;
   /** Optional max concurrent apps executed per topological level (defaults to 4). */
   Concurrency?: number;
+  /** Optional host MJ monorepo/config root used as cwd for `ui-regression` and fallback for `integration-tests`/`benchmark`. */
+  HostRoot?: string;
+}
+
+/** Walks up from `startDir` looking for the MJ monorepo root (directory containing `docker/regression/docker-compose.test.yml`). */
+export function FindMonorepoRoot(startDir: string = process.cwd()): string | undefined {
+  let dir = path.resolve(startDir);
+  const root = path.parse(dir).root;
+  while (dir !== root) {
+    if (existsSync(path.join(dir, COMPOSE_FILE))) {
+      return dir;
+    }
+    dir = path.dirname(dir);
+  }
+  return undefined;
+}
+
+function resolveHostRoot(explicitHostRoot?: string): string {
+  if (explicitHostRoot) {
+    return path.resolve(explicitHostRoot);
+  }
+  return FindMonorepoRoot(process.cwd()) ?? process.cwd();
 }
 
 /** Validates and normalizes `--concurrency` as a positive integer (>= 1). */
@@ -254,6 +278,7 @@ function buildLayerSteps(
   dialects: readonly EstateDialect[],
   benchConfig: EstateBenchConfig,
   tier: EstateTier,
+  hostRoot: string,
   dialectEnvOverrides?: EstateDagConfig['DialectEnv'],
   defaultStepTimeoutMs?: number,
   defaultKillGraceMs?: number,
@@ -261,7 +286,10 @@ function buildLayerSteps(
   const timeoutMs = layer.StepTimeoutMs ?? defaultStepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
   const configuredKillGraceMs = layer.KillGraceMs ?? defaultKillGraceMs;
   const killGraceField = configuredKillGraceMs !== undefined ? { KillGraceMs: configuredKillGraceMs } : {};
-  const cwdField = layer.RepoDir ? { Cwd: layer.RepoDir } : {};
+  const seedCwdField = layer.RepoDir ? { Cwd: layer.RepoDir } : {};
+  const hasOwnMjConfig = layer.RepoDir ? existsSync(path.join(layer.RepoDir, 'mj.config.cjs')) : false;
+  const testCwdField = { Cwd: layer.RepoDir && hasOwnMjConfig ? layer.RepoDir : hostRoot };
+  const uiCwdField = { Cwd: hostRoot };
   const manifestEnv: Record<string, string> = layer.WorldManifestPath
     ? {
         WORLD_MANIFEST_PATH: layer.WorldManifestPath,
@@ -302,7 +330,7 @@ function buildLayerSteps(
         Args: seedArgs,
         TimeoutMs: timeoutMs,
         ...killGraceField,
-        ...cwdField,
+        ...seedCwdField,
         CommandPreview: formatCommandPreview('node', seedArgs),
         Env: dialectEnv,
       });
@@ -322,7 +350,7 @@ function buildLayerSteps(
         Args: suiteArgs,
         TimeoutMs: timeoutMs,
         ...killGraceField,
-        ...cwdField,
+        ...testCwdField,
         CommandPreview: formatCommandPreview('mj', suiteArgs),
         Env: { ...dialectEnv, MJ_INTEGRATION_TEST: '1' },
       });
@@ -340,7 +368,7 @@ function buildLayerSteps(
         Repetitions: benchConfig.RunsPerTier,
         TimeoutMs: timeoutMs,
         ...killGraceField,
-        ...cwdField,
+        ...testCwdField,
         CommandPreview: formatCommandPreview('mj', benchArgs),
         Env: {
           ...dialectEnv,
@@ -363,7 +391,8 @@ function buildLayerSteps(
     const regressionEnv: Record<string, string> = { ...baseEnv };
     if (layer.WorldManifestPath) {
       const resolvedManifest = path.resolve(layer.WorldManifestPath);
-      regressionEnv.WORLD_MANIFEST_DIR = path.dirname(resolvedManifest);
+      regressionEnv.MJ_WORLD_MANIFEST_PATH = resolvedManifest;
+      // WORLD_MANIFEST_DIR is staged into an isolated per-layer temp dir at execution time (never the repo checkout).
       regressionEnv.WORLD_MANIFEST_PATH = path.posix.join('/app/world-manifest', path.basename(resolvedManifest));
     }
     steps.push({
@@ -376,7 +405,7 @@ function buildLayerSteps(
       TimeoutMs: timeoutMs,
       KillGraceMs:
         layer.KillGraceMs ?? Math.max(defaultKillGraceMs ?? 0, DEFAULT_COMPOSE_KILL_GRACE_MS),
-      ...cwdField,
+      ...uiCwdField,
       CommandPreview: formatCommandPreview('mj', regressionArgs),
       Env: regressionEnv,
     });
@@ -435,6 +464,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
   const benchConfig = BuildBenchConfig(input.Tier, input.BenchEnabled);
   const concurrency = ParseConcurrency(input.Concurrency);
   const generatedAt = input.GeneratedAt ?? new Date().toISOString();
+  const hostRoot = resolveHostRoot(input.HostRoot);
   const selectedLevels = GroupEstateLayersIntoLevels(selected);
 
   const planOneLayer = (layer: EstateLayerConfig, levelIndex: number): EstatePlannedLayer => {
@@ -446,6 +476,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       input.Dialects,
       benchConfig,
       input.Tier,
+      hostRoot,
       input.Dag.DialectEnv,
       input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
       input.Dag.DefaultKillGraceMs,

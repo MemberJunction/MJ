@@ -1,13 +1,14 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { Config } from '@oclif/core';
 import { WORLD_MANIFEST_SCHEMA_VERSION, ValidateWorldManifest, type WorldManifest } from '@memberjunction/testing-engine';
 import {
+  ApplyEstateLayerOverrides,
   BuildBenchConfig,
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
@@ -22,6 +23,7 @@ import {
   DialectToDbPlatform,
   DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
+  FindMonorepoRoot,
   GroupEstateLayersIntoLevels,
   LoadEstateLayerOverrides,
   ParseConcurrency,
@@ -34,6 +36,7 @@ import {
   type EstateStepRunner,
 } from '../lib/estate-certify/index.js';
 import {
+  IsInsideMonorepo,
   RunComposeWaitFor,
   type ComposeWaitForLifecycleHooks,
   type ComposeWaitForRunner,
@@ -236,7 +239,8 @@ describe('mj test estate-certify planner and runner', () => {
 
     const coreUi = plan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!;
     const resolvedCoreManifest = path.resolve('./world-manifest.json');
-    expect(coreUi.Env.WORLD_MANIFEST_DIR).toBe(path.dirname(resolvedCoreManifest));
+    expect(coreUi.Env.WORLD_MANIFEST_DIR).toBeUndefined();
+    expect(coreUi.Env.MJ_WORLD_MANIFEST_PATH).toBe(resolvedCoreManifest);
     expect(coreUi.Env.WORLD_MANIFEST_PATH).toBe('/app/world-manifest/world-manifest.json');
 
     const ordersUi = plan.Layers[2].Steps.find((s) => s.Kind === 'ui-regression')!;
@@ -1719,7 +1723,7 @@ describe('mj test estate-certify planner and runner', () => {
     const alphaSeed = seenSteps.find((s) => s.StepId === 'mj-bizapps-alpha:mssql:world-seed');
     expect(alphaSeed?.Cwd).toBe(path.resolve(alphaDir));
     const betaIt = seenSteps.find((s) => s.StepId === 'mj-bizapps-beta:mssql:integration-tests');
-    expect(betaIt?.Cwd).toBe(path.resolve(betaDir));
+    expect(betaIt?.Cwd).toBe(FindMonorepoRoot(process.cwd()));
 
     // Verify CreateDefaultEstateStepRunner passes step.Cwd to the spawned child process
     const cwdCheckScript = join(dir, 'print-cwd.mjs');
@@ -2093,5 +2097,316 @@ describe('mj test estate-certify planner and runner', () => {
     expect(isoReceipt.OverallStatus).toBe('passed');
     expect(isoMaxDbInFlight).toBe(2);
     expect(isoMaxUiInFlight).toBe(1);
+  });
+
+  it('C3 F-1: sets per-step Cwd by kind (ui-regression inside monorepo, integration/benchmark require mj.config.cjs, world-seed keeps RepoDir)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f1-'));
+    tempDirs.push(dir);
+    const repoWithConfig = join(dir, 'with-config');
+    const repoWithoutConfig = join(dir, 'without-config');
+    await mkdir(repoWithConfig, { recursive: true });
+    await mkdir(repoWithoutConfig, { recursive: true });
+    await writeFile(join(repoWithConfig, 'mj.config.cjs'), 'module.exports = {};\n', 'utf8');
+
+    const expectedHostRoot = FindMonorepoRoot(process.cwd())!;
+    expect(IsInsideMonorepo(expectedHostRoot)).toBe(true);
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: true,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'configured-app',
+            Layer: 0,
+            DependsOn: [],
+            RepoDir: repoWithConfig,
+            WorldSeedScript: './seed.mjs',
+            SuiteNames: ['cfg-it'],
+            BenchmarkSuiteName: 'cfg-bench',
+            RegressionSuiteName: 'cfg-ui',
+          },
+          {
+            AppSlug: 'external-app',
+            Layer: 1,
+            DependsOn: ['configured-app'],
+            RepoDir: repoWithoutConfig,
+            WorldSeedScript: './seed.mjs',
+            SuiteNames: ['ext-it'],
+            BenchmarkSuiteName: 'ext-bench',
+            RegressionSuiteName: 'ext-ui',
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const configured = plan.Layers.find((l) => l.AppSlug === 'configured-app')!;
+    expect(configured.Steps.find((s) => s.Kind === 'world-seed')?.Cwd).toBe(repoWithConfig);
+    expect(configured.Steps.find((s) => s.Kind === 'integration-tests')?.Cwd).toBe(repoWithConfig);
+    expect(configured.Steps.find((s) => s.Kind === 'benchmark')?.Cwd).toBe(repoWithConfig);
+    const cfgUiCwd = configured.Steps.find((s) => s.Kind === 'ui-regression')?.Cwd;
+    expect(cfgUiCwd).toBe(expectedHostRoot);
+    expect(IsInsideMonorepo(cfgUiCwd)).toBe(true);
+
+    const external = plan.Layers.find((l) => l.AppSlug === 'external-app')!;
+    expect(external.Steps.find((s) => s.Kind === 'world-seed')?.Cwd).toBe(repoWithoutConfig);
+    expect(external.Steps.find((s) => s.Kind === 'integration-tests')?.Cwd).toBe(expectedHostRoot);
+    expect(external.Steps.find((s) => s.Kind === 'benchmark')?.Cwd).toBe(expectedHostRoot);
+    const extUiCwd = external.Steps.find((s) => s.Kind === 'ui-regression')?.Cwd;
+    expect(extUiCwd).toBe(expectedHostRoot);
+    expect(IsInsideMonorepo(extUiCwd)).toBe(true);
+  });
+
+  it('C3 F-8: strictly validates --layer-overrides entries, rejects unknown keys/slugs, and resolves relative paths against layer RepoDir', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f8-'));
+    tempDirs.push(dir);
+    const writeJson = async (name: string, payload: unknown): Promise<string> => {
+      const p = join(dir, name);
+      await writeFile(p, JSON.stringify(payload), 'utf8');
+      return p;
+    };
+
+    const nonArraySuites = await writeJson('bad-suites.json', { 'core-mj': { SuiteNames: 'not-an-array' } });
+    await expect(LoadEstateLayerOverrides(nonArraySuites)).rejects.toThrow(/SuiteNames.*array of non-empty strings/);
+
+    const unknownKey = await writeJson('unknown-key.json', { 'core-mj': { BogusField: true } });
+    await expect(LoadEstateLayerOverrides(unknownKey)).rejects.toThrow(/unknown key 'BogusField'/);
+
+    const badBool = await writeJson('bad-bool.json', { 'core-mj': { HasNewCommitsSincePriorEdge: 'yes' } });
+    await expect(LoadEstateLayerOverrides(badBool)).rejects.toThrow(/HasNewCommitsSincePriorEdge.*boolean/);
+
+    const badTimeout = await writeJson('bad-timeout.json', { 'core-mj': { StepTimeoutMs: -5 } });
+    await expect(LoadEstateLayerOverrides(badTimeout)).rejects.toThrow(/StepTimeoutMs.*positive number/);
+
+    const emptySlug = await writeJson('empty-slug.json', { '   ': { SuiteNames: ['s'] } });
+    await expect(LoadEstateLayerOverrides(emptySlug)).rejects.toThrow(/AppSlug key must be a non-empty string/);
+
+    // Reject unknown AppSlug in both BuildOpenAppDagFromManifests and ApplyEstateLayerOverrides
+    expect(() =>
+      BuildOpenAppDagFromManifests(
+        [{ AppSlug: 'app-a', Dependencies: [], RepoDir: join(dir, 'app-a') }],
+        { LayerOverrides: { 'ghost-app': { SuiteNames: ['x'] } } },
+      ),
+    ).toThrow(/Unknown AppSlug 'ghost-app'/);
+
+    expect(() =>
+      ApplyEstateLayerOverrides(
+        { SchemaVersion: 1, Layers: [{ AppSlug: 'core-mj', Layer: 0, DependsOn: [] }] },
+        { 'not-in-dag': { SuiteNames: ['x'] } },
+      ),
+    ).toThrow(/Unknown AppSlug 'not-in-dag'/);
+
+    // Resolve relative RepoDir, WorldSeedScript, and WorldManifestPath against the layer's RepoDir
+    const baseRepoDir = join(dir, 'repos', 'app-a');
+    const relOverridesPath = await writeJson('relative-paths.json', {
+      'app-a': {
+        RepoDir: './packages/host',
+        WorldSeedScript: './scripts/seed.mjs',
+        WorldManifestPath: './manifests/world-manifest.json',
+        SuiteNames: ['app-a-it'],
+      },
+    });
+    const parsedOverrides = await LoadEstateLayerOverrides(relOverridesPath);
+    const dag = BuildOpenAppDagFromManifests(
+      [{ AppSlug: 'app-a', Dependencies: [], RepoDir: baseRepoDir }],
+      { LayerOverrides: parsedOverrides },
+    );
+    const layer = dag.Layers.find((l) => l.AppSlug === 'app-a')!;
+    const expectedRepoDir = path.resolve(baseRepoDir, 'packages/host');
+    expect(layer.RepoDir).toBe(expectedRepoDir);
+    expect(layer.WorldSeedScript).toBe(path.resolve(expectedRepoDir, 'scripts/seed.mjs'));
+    expect(layer.WorldManifestPath).toBe(path.resolve(expectedRepoDir, 'manifests/world-manifest.json'));
+  });
+
+  it('C3 F-9: computes DB lock keys from merged BaseEnv + step.Env and treats unknown DB as conflicting on same platform', async () => {
+    // 1) Two layers omitting DbDatabase inherit the same BaseEnv.DB_DATABASE and must serialize
+    const inheritedPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 2,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'] },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'] },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let inheritedInFlight = 0;
+    let inheritedMaxInFlight = 0;
+    const inheritedReceipt = await ExecuteEstateCertPlan(inheritedPlan, {
+      DryRun: false,
+      BaseEnv: { DB_DATABASE: 'mj_shared_from_env', DB_HOST: 'db.local', DB_PORT: '1433' },
+      StepRunner: async () => {
+        inheritedInFlight += 1;
+        inheritedMaxInFlight = Math.max(inheritedMaxInFlight, inheritedInFlight);
+        await new Promise((r) => setTimeout(r, 25));
+        inheritedInFlight -= 1;
+        return { Status: 'passed', DurationMs: 25 };
+      },
+    });
+    expect(inheritedReceipt.OverallStatus).toBe('passed');
+    expect(inheritedMaxInFlight).toBe(1);
+
+    // 2) Unknown DB on app-a MUST serialize with known DB 'mj_known' on app-b (same platform)
+    const unknownVsKnownPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 2,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'] },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'], DbDatabase: 'mj_known' },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let mixedInFlight = 0;
+    let mixedMaxInFlight = 0;
+    const mixedReceipt = await ExecuteEstateCertPlan(unknownVsKnownPlan, {
+      DryRun: false,
+      BaseEnv: {},
+      StepRunner: async () => {
+        mixedInFlight += 1;
+        mixedMaxInFlight = Math.max(mixedMaxInFlight, mixedInFlight);
+        await new Promise((r) => setTimeout(r, 25));
+        mixedInFlight -= 1;
+        return { Status: 'passed', DurationMs: 25 };
+      },
+    });
+    expect(mixedReceipt.OverallStatus).toBe('passed');
+    expect(mixedMaxInFlight).toBe(1);
+  });
+
+  it('C3 F-10: refuses to delete or overwrite ManifestOutPath when it matches any input manifest (direct or symlink)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f10-'));
+    tempDirs.push(dir);
+    const inputManifestPath = join(dir, 'world-manifest.json');
+    const symlinkPath = join(dir, 'world-manifest-link.json');
+    const content = JSON.stringify(makeLayerManifest('core-mj', [], 'world.core', '11111111-1111-4111-8111-111111111111'));
+    await writeFile(inputManifestPath, content, 'utf8');
+    await symlink(inputManifestPath, symlinkPath);
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'], WorldManifestPath: inputManifestPath },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    for (const outPath of [inputManifestPath, symlinkPath]) {
+      const executed: string[] = [];
+      const receipt = await ExecuteEstateCertPlan(plan, {
+        DryRun: false,
+        ManifestOutPath: outPath,
+        StepRunner: async (step) => {
+          executed.push(step.StepId);
+          return { Status: 'passed', DurationMs: 1 };
+        },
+      });
+      expect(receipt.OverallStatus).toBe('failed');
+      expect(receipt.ManifestError).toMatch(/Refusing to delete or overwrite an input manifest/);
+      expect(executed).toEqual([]);
+      expect(existsSync(inputManifestPath)).toBe(true);
+      expect(await readFile(inputManifestPath, 'utf8')).toBe(content);
+    }
+  });
+
+  it('C3 F-13: copies manifest into an isolated per-layer temp dir for Docker /app/world-manifest mount (never repo checkout or .env)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f13-'));
+    tempDirs.push(dir);
+    const repoDir = join(dir, 'repo-with-secrets');
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(join(repoDir, '.env'), 'DB_PASSWORD=top-secret\n', 'utf8');
+    const coreManifestPath = join(repoDir, 'core-manifest.json');
+    const manifestOutPath = join(repoDir, 'out-manifest.json');
+    await writeFile(
+      coreManifestPath,
+      JSON.stringify(makeLayerManifest('core-mj', [], 'world.core', '11111111-1111-4111-8111-111111111111')),
+      'utf8',
+    );
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            SuiteNames: ['core-it'],
+            RegressionSuiteName: 'core-ui',
+            WorldManifestPath: coreManifestPath,
+          },
+          {
+            AppSlug: 'downstream-no-own-manifest',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            RegressionSuiteName: 'downstream-ui',
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const mountedDirs: Array<{ Slug: string; Dir: string; Entries: string[]; ContainerPath: string }> = [];
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ManifestOutPath: manifestOutPath,
+      StepRunner: async (step) => {
+        if (step.Kind === 'ui-regression') {
+          const mountDir = step.Env.WORLD_MANIFEST_DIR;
+          expect(mountDir).toBeDefined();
+          expect(path.resolve(mountDir)).not.toBe(path.resolve(repoDir));
+          const entries = await readdir(mountDir);
+          mountedDirs.push({
+            Slug: step.AppSlug,
+            Dir: mountDir,
+            Entries: entries,
+            ContainerPath: step.Env.WORLD_MANIFEST_PATH,
+          });
+        }
+        return { Status: 'passed', DurationMs: 1 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    expect(mountedDirs).toHaveLength(2);
+    for (const mount of mountedDirs) {
+      expect(mount.Entries).toEqual(['world-manifest.json']);
+      expect(mount.Entries).not.toContain('.env');
+      expect(mount.ContainerPath).toBe('/app/world-manifest/world-manifest.json');
+      // Temp mount dir is cleaned up after execution
+      expect(existsSync(mount.Dir)).toBe(false);
+    }
+    expect(mountedDirs[0].Dir).not.toBe(mountedDirs[1].Dir);
   });
 });

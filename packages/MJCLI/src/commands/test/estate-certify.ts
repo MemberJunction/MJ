@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
+  ApplyEstateLayerOverrides,
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
   CreateDefaultEstateStepRunner,
@@ -86,22 +87,6 @@ function resolveLayerCurrentShas(
       }
       const repoSha = ResolveGitCommit('HEAD', (args) => git(args, layer.RepoDir));
       return { ...layer, CurrentSha: repoSha };
-    }),
-  };
-}
-
-function applyLayerOverrides(
-  dag: EstateDagConfig,
-  overrides: Readonly<Record<string, Partial<EstateLayerConfig>>>,
-): EstateDagConfig {
-  return {
-    ...dag,
-    Layers: dag.Layers.map((layer) => {
-      const override = overrides[layer.AppSlug];
-      if (!override) {
-        return layer;
-      }
-      return { ...layer, ...override, AppSlug: layer.AppSlug };
     }),
   };
 }
@@ -207,11 +192,11 @@ export default class TestEstateCertify extends Command {
       : undefined;
     const rawDag = flags['dag-config']
       ? (layerOverrides
-          ? applyLayerOverrides(await LoadEstateDagConfig(flags['dag-config']), layerOverrides)
+          ? ApplyEstateLayerOverrides(await LoadEstateDagConfig(flags['dag-config']), layerOverrides)
           : await LoadEstateDagConfig(flags['dag-config']))
       : flags['repos-dir']
         ? await DiscoverOpenAppDagFromRepos({ ReposDir: flags['repos-dir'], LayerOverrides: layerOverrides })
-        : (layerOverrides ? applyLayerOverrides(DEFAULT_ESTATE_DAG, layerOverrides) : DEFAULT_ESTATE_DAG);
+        : (layerOverrides ? ApplyEstateLayerOverrides(DEFAULT_ESTATE_DAG, layerOverrides) : DEFAULT_ESTATE_DAG);
     const selectedApps = flags.apps ? flags.apps.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
     const dryRun = flags['dry-run'];
     const git = this.createGitRunner();

@@ -8,9 +8,9 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, posix as posixPath, resolve } from 'node:path';
+import { dirname, join, posix as posixPath, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable } from 'node:stream';
 import {
@@ -26,6 +26,7 @@ import {
   BuildEstateCertReceipt,
   DEFAULT_COMPOSE_KILL_GRACE_MS,
   DEFAULT_ESTATE_CONCURRENCY,
+  DialectToDbPlatform,
   ESTATE_CERT_SCHEMA_VERSION,
   ParseConcurrency,
 } from './planner.js';
@@ -97,6 +98,8 @@ export interface ExecuteEstateCertPlanOptions {
   LayerManifestPaths?: Readonly<Record<string, string>>;
   /** Optional override for max concurrent apps executed within a topological level. */
   Concurrency?: number;
+  /** Base environment merged under each step's `Env` when computing DB lock keys (defaults to `process.env`). */
+  BaseEnv?: NodeJS.ProcessEnv;
 }
 
 const DEFAULT_CLI_BIN_PATH = resolve(
@@ -539,24 +542,109 @@ class AsyncMutex {
   }
 }
 
+interface DbTargetKey {
+  Platform?: string;
+  Host?: string;
+  Port?: string;
+  Database?: string;
+}
+
+function normalizeOptionalEnv(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.toLowerCase() : undefined;
+}
+
+function resolveDbLockKey(step: EstatePlannedStep, baseEnv: NodeJS.ProcessEnv): DbTargetKey {
+  const effectiveEnv: NodeJS.ProcessEnv = { ...baseEnv, ...step.Env };
+  const rawPlatform = effectiveEnv.DB_PLATFORM ?? (step.Dialect ? DialectToDbPlatform(step.Dialect) : undefined);
+  const platform = normalizeOptionalEnv(rawPlatform);
+  const isPg = platform === 'postgresql';
+  const host = normalizeOptionalEnv(effectiveEnv.DB_HOST ?? (isPg ? effectiveEnv.PG_HOST : undefined));
+  const port = normalizeOptionalEnv(effectiveEnv.DB_PORT ?? (isPg ? effectiveEnv.PG_PORT : undefined));
+  const database = normalizeOptionalEnv(effectiveEnv.DB_DATABASE ?? (isPg ? effectiveEnv.PG_DATABASE : undefined));
+  return { Platform: platform, Host: host, Port: port, Database: database };
+}
+
+function dbTargetsConflict(a: DbTargetKey, b: DbTargetKey): boolean {
+  if (a.Platform && b.Platform && a.Platform !== b.Platform) {
+    return false;
+  }
+  // An unknown database could target any database on the platform (e.g. via mj.config.cjs).
+  if (!a.Database || !b.Database) {
+    return true;
+  }
+  if (a.Host && b.Host && a.Host !== b.Host) {
+    return false;
+  }
+  if (a.Port && b.Port && a.Port !== b.Port) {
+    return false;
+  }
+  return a.Database === b.Database;
+}
+
+class DbLockManager {
+  private readonly active: DbTargetKey[] = [];
+  private readonly queue: { Key: DbTargetKey; Resolve: () => void }[] = [];
+
+  public async Run<T>(key: DbTargetKey, fn: () => Promise<T>): Promise<T> {
+    await this.acquire(key);
+    try {
+      return await fn();
+    } finally {
+      this.release(key);
+    }
+  }
+
+  private acquire(key: DbTargetKey): Promise<void> {
+    const blocked =
+      this.active.some((activeKey) => dbTargetsConflict(activeKey, key)) ||
+      this.queue.some((waiter) => dbTargetsConflict(waiter.Key, key));
+    if (!blocked) {
+      this.active.push(key);
+      return Promise.resolve();
+    }
+    return new Promise<void>((res) => {
+      this.queue.push({ Key: key, Resolve: res });
+    });
+  }
+
+  private release(key: DbTargetKey): void {
+    const idx = this.active.indexOf(key);
+    if (idx !== -1) {
+      this.active.splice(idx, 1);
+    }
+    const stillWaiting: { Key: DbTargetKey; Resolve: () => void }[] = [];
+    for (const waiter of this.queue) {
+      const blocked =
+        this.active.some((activeKey) => dbTargetsConflict(activeKey, waiter.Key)) ||
+        stillWaiting.some((earlier) => dbTargetsConflict(earlier.Key, waiter.Key));
+      if (!blocked) {
+        this.active.push(waiter.Key);
+        waiter.Resolve();
+      } else {
+        stillWaiting.push(waiter);
+      }
+    }
+    this.queue.length = 0;
+    this.queue.push(...stillWaiting);
+  }
+}
+
 interface ResourceLocks {
   UiRegression: AsyncMutex;
-  DbByKey: Map<string, AsyncMutex>;
+  Db: DbLockManager;
+  BaseEnv: NodeJS.ProcessEnv;
 }
 
-function createResourceLocks(): ResourceLocks {
+function createResourceLocks(baseEnv: NodeJS.ProcessEnv): ResourceLocks {
   return {
     UiRegression: new AsyncMutex(),
-    DbByKey: new Map<string, AsyncMutex>(),
+    Db: new DbLockManager(),
+    BaseEnv: baseEnv,
   };
-}
-
-function resolveDbLockKey(step: EstatePlannedStep): string {
-  const host = step.Env.DB_HOST ?? step.Env.PG_HOST ?? 'default-host';
-  const port = step.Env.DB_PORT ?? step.Env.PG_PORT ?? 'default-port';
-  const dbName = step.Env.DB_DATABASE ?? step.Env.PG_DATABASE ?? 'default-db';
-  const platform = step.Env.DB_PLATFORM ?? step.Dialect ?? 'default-platform';
-  return `${platform}|${host}|${port}|${dbName}`;
 }
 
 function runWithResourceLock<T>(
@@ -568,24 +656,36 @@ function runWithResourceLock<T>(
     // docker/regression/docker-compose.test.yml uses fixed project `mj-regression` and host ports 11433/14000/4200
     return locks.UiRegression.Run(fn);
   }
-  const dbKey = resolveDbLockKey(step);
-  let mutex = locks.DbByKey.get(dbKey);
-  if (!mutex) {
-    mutex = new AsyncMutex();
-    locks.DbByKey.set(dbKey, mutex);
-  }
-  // Concurrent layers sharing one database serialize; layers with distinct DB_DATABASE targets run in parallel
-  return mutex.Run(fn);
+  const dbKey = resolveDbLockKey(step, locks.BaseEnv);
+  // Concurrent layers sharing a DB (or with unknown DB on same platform) serialize; known distinct DBs run in parallel
+  return locks.Db.Run(dbKey, fn);
 }
 
 function sanitizeSlugForPath(appSlug: string): string {
   return appSlug.replace(/[^a-zA-Z0-9._-]+/g, '_');
 }
 
-function attachManifestFileEnv(
+async function stageIsolatedUiManifestDir(
+  manifestFilePath: string,
+  runTempDir: string,
+  appSlug: string,
+): Promise<{ Dir: string; ContainerPath: string }> {
+  const resolved = resolve(manifestFilePath);
+  const isolatedDir = join(runTempDir, 'ui-mounts', sanitizeSlugForPath(appSlug));
+  await mkdir(isolatedDir, { recursive: true });
+  const fileName = 'world-manifest.json';
+  await copyFile(resolved, join(isolatedDir, fileName));
+  return {
+    Dir: isolatedDir,
+    ContainerPath: posixPath.join('/app/world-manifest', fileName),
+  };
+}
+
+async function attachManifestFileEnv(
   step: EstatePlannedStep,
   manifestFilePath: string | undefined,
-): EstatePlannedStep {
+  runTempDir: string | undefined,
+): Promise<EstatePlannedStep> {
   if (!manifestFilePath) {
     return step;
   }
@@ -596,13 +696,55 @@ function attachManifestFileEnv(
     MJ_WORLD_MANIFEST_PATH: resolved,
   };
   if (step.Kind === 'ui-regression') {
-    nextEnv.WORLD_MANIFEST_DIR = dirname(resolved);
-    nextEnv.WORLD_MANIFEST_PATH = posixPath.join('/app/world-manifest', basename(resolved));
+    if (!runTempDir) {
+      throw new Error(`Cannot mount world manifest for ui-regression step '${step.StepId}' without an isolated temp directory`);
+    }
+    // Copy ONLY the manifest into a dedicated per-layer temp dir so Docker never mounts a repo checkout or .env
+    const staged = await stageIsolatedUiManifestDir(resolved, runTempDir, step.AppSlug);
+    nextEnv.WORLD_MANIFEST_DIR = staged.Dir;
+    nextEnv.WORLD_MANIFEST_PATH = staged.ContainerPath;
   }
   return {
     ...step,
     Env: nextEnv,
   };
+}
+
+async function canonicalizePathForComparison(filePath: string): Promise<string> {
+  const abs = resolve(filePath);
+  try {
+    return await realpath(abs);
+  } catch {
+    return abs;
+  }
+}
+
+async function findManifestOutInputCollision(
+  plan: EstateCertPlan,
+  options: ExecuteEstateCertPlanOptions,
+): Promise<string | undefined> {
+  if (!options.ManifestOutPath) {
+    return undefined;
+  }
+  const resolvedOut = resolve(options.ManifestOutPath);
+  const canonicalOut = await canonicalizePathForComparison(options.ManifestOutPath);
+  for (const layer of plan.Layers) {
+    const candidates = [
+      layer.WorldManifestPath,
+      options.LayerManifestPaths?.[layer.AppSlug],
+    ].filter((p): p is string => Boolean(p));
+    for (const inputPath of candidates) {
+      const resolvedInput = resolve(inputPath);
+      const canonicalInput = await canonicalizePathForComparison(inputPath);
+      if (resolvedOut === resolvedInput || canonicalOut === canonicalInput) {
+        return (
+          `ManifestOutPath '${options.ManifestOutPath}' matches input manifest '${inputPath}' ` +
+          `for layer '${layer.AppSlug}'. Refusing to delete or overwrite an input manifest.`
+        );
+      }
+    }
+  }
+  return undefined;
 }
 
 async function prepareLayerManifestFile(
@@ -715,7 +857,7 @@ async function executeSingleLayer(
     }
 
     try {
-      const preparedStep = attachManifestFileEnv(step, layerManifestFilePath);
+      const preparedStep = await attachManifestFileEnv(step, layerManifestFilePath, runTempDir);
       const stepRunner = options.StepRunner;
       const res = await runWithResourceLock(preparedStep, locks, () =>
         stepRunner(preparedStep, context),
@@ -823,7 +965,22 @@ export async function ExecuteEstateCertPlan(
   let composedUpstreamManifest: WorldManifest | undefined;
   let upstreamManifestPath: string | undefined;
   let runTempDir: string | undefined;
-  const locks = createResourceLocks();
+  const locks = createResourceLocks(options.BaseEnv ?? process.env);
+
+  const collisionError = await findManifestOutInputCollision(plan, options);
+  if (collisionError) {
+    const failedReceipt = BuildEstateCertReceipt(
+      plan,
+      [],
+      computeUiRegressionStatus([], options.DryRun),
+      'failed',
+      collisionError,
+    );
+    if (options.ReceiptOutPath) {
+      await writeJsonFile(options.ReceiptOutPath, failedReceipt);
+    }
+    return failedReceipt;
+  }
 
   if (!options.DryRun && options.ManifestOutPath) {
     // Clear any stale manifest from an earlier run so a failed run never leaves stale UUIDs behind

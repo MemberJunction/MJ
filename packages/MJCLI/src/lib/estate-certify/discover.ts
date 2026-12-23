@@ -72,6 +72,22 @@ export interface DiscoverOpenAppDagOptions {
 const APP_MANIFEST_FILENAME = 'mj-app.json';
 const CORE_MJ_SLUG = 'core-mj';
 
+const ALLOWED_LAYER_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  'Repo',
+  'RepoDir',
+  'DbDatabase',
+  'LastEdgeTag',
+  'CurrentSha',
+  'HasNewCommitsSincePriorEdge',
+  'SuiteNames',
+  'WorldSeedScript',
+  'WorldManifestPath',
+  'BenchmarkSuiteName',
+  'RegressionSuiteName',
+  'StepTimeoutMs',
+  'KillGraceMs',
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -80,13 +96,15 @@ function parseOptionalNonEmptyString(
   obj: Record<string, unknown>,
   key: string,
   sourcePath: string,
+  sectionLabel = 'OpenApp manifest',
+  fieldPrefix = 'certification.',
 ): string | undefined {
   const value = obj[key];
   if (value === undefined || value === null) {
     return undefined;
   }
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification.${key}' must be a non-empty string`);
+    throw new Error(`Invalid ${sectionLabel} '${sourcePath}': '${fieldPrefix}${key}' must be a non-empty string`);
   }
   return value.trim();
 }
@@ -95,31 +113,56 @@ function parseOptionalPositiveNumber(
   obj: Record<string, unknown>,
   key: string,
   sourcePath: string,
+  sectionLabel = 'OpenApp manifest',
+  fieldPrefix = 'certification.',
 ): number | undefined {
   const value = obj[key];
   if (value === undefined || value === null) {
     return undefined;
   }
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification.${key}' must be a positive number`);
+    throw new Error(`Invalid ${sectionLabel} '${sourcePath}': '${fieldPrefix}${key}' must be a positive number`);
   }
   return value;
 }
 
-function parseOptionalSuiteNames(
+function parseOptionalBoolean(
   obj: Record<string, unknown>,
+  key: string,
   sourcePath: string,
-): string[] | undefined {
-  const value = obj.suiteNames;
+  sectionLabel: string,
+  fieldPrefix = '',
+): boolean | undefined {
+  const value = obj[key];
   if (value === undefined || value === null) {
     return undefined;
   }
-  if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string' && entry.trim().length > 0)) {
+  if (typeof value !== 'boolean') {
+    throw new Error(`Invalid ${sectionLabel} '${sourcePath}': '${fieldPrefix}${key}' must be a boolean`);
+  }
+  return value;
+}
+
+function parseOptionalStringArray(
+  obj: Record<string, unknown>,
+  key: string,
+  sourcePath: string,
+  sectionLabel = 'OpenApp manifest',
+  fieldPrefix = 'certification.',
+): string[] | undefined {
+  const value = obj[key];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(value) ||
+    !value.every((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+  ) {
     throw new Error(
-      `Invalid OpenApp manifest '${sourcePath}': 'certification.suiteNames' must be an array of non-empty strings`,
+      `Invalid ${sectionLabel} '${sourcePath}': '${fieldPrefix}${key}' must be an array of non-empty strings`,
     );
   }
-  return value.map((entry) => (entry as string).trim());
+  return value.map((entry) => entry.trim());
 }
 
 function parseCertificationBlock(
@@ -132,7 +175,7 @@ function parseCertificationBlock(
   if (!isPlainObject(raw)) {
     throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification' must be a JSON object`);
   }
-  const suiteNames = parseOptionalSuiteNames(raw, sourcePath);
+  const suiteNames = parseOptionalStringArray(raw, 'suiteNames', sourcePath);
   const worldSeedScript = parseOptionalNonEmptyString(raw, 'worldSeedScript', sourcePath);
   const worldManifestPath = parseOptionalNonEmptyString(raw, 'worldManifestPath', sourcePath);
   const benchmarkSuiteName = parseOptionalNonEmptyString(raw, 'benchmarkSuiteName', sourcePath);
@@ -151,6 +194,109 @@ function parseCertificationBlock(
     ...(dbDatabase ? { DbDatabase: dbDatabase } : {}),
     ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
     ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
+  };
+}
+
+function parseLayerOverrideEntry(
+  raw: Record<string, unknown>,
+  slug: string,
+  sourcePath: string,
+): Partial<EstateLayerConfig> {
+  const sectionLabel = 'layer overrides file';
+  const fieldPrefix = `${slug}.`;
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_LAYER_OVERRIDE_KEYS.has(key)) {
+      throw new Error(
+        `Invalid ${sectionLabel} '${sourcePath}': unknown key '${key}' in entry for '${slug}'`,
+      );
+    }
+  }
+  const repo = parseOptionalNonEmptyString(raw, 'Repo', sourcePath, sectionLabel, fieldPrefix);
+  const repoDir = parseOptionalNonEmptyString(raw, 'RepoDir', sourcePath, sectionLabel, fieldPrefix);
+  const dbDatabase = parseOptionalNonEmptyString(raw, 'DbDatabase', sourcePath, sectionLabel, fieldPrefix);
+  const lastEdgeTag = parseOptionalNonEmptyString(raw, 'LastEdgeTag', sourcePath, sectionLabel, fieldPrefix);
+  const currentSha = parseOptionalNonEmptyString(raw, 'CurrentSha', sourcePath, sectionLabel, fieldPrefix);
+  const hasNewCommits = parseOptionalBoolean(raw, 'HasNewCommitsSincePriorEdge', sourcePath, sectionLabel, fieldPrefix);
+  const suiteNames = parseOptionalStringArray(raw, 'SuiteNames', sourcePath, sectionLabel, fieldPrefix);
+  const worldSeedScript = parseOptionalNonEmptyString(raw, 'WorldSeedScript', sourcePath, sectionLabel, fieldPrefix);
+  const worldManifestPath = parseOptionalNonEmptyString(raw, 'WorldManifestPath', sourcePath, sectionLabel, fieldPrefix);
+  const benchmarkSuiteName = parseOptionalNonEmptyString(raw, 'BenchmarkSuiteName', sourcePath, sectionLabel, fieldPrefix);
+  const regressionSuiteName = parseOptionalNonEmptyString(raw, 'RegressionSuiteName', sourcePath, sectionLabel, fieldPrefix);
+  const stepTimeoutMs = parseOptionalPositiveNumber(raw, 'StepTimeoutMs', sourcePath, sectionLabel, fieldPrefix);
+  const killGraceMs = parseOptionalPositiveNumber(raw, 'KillGraceMs', sourcePath, sectionLabel, fieldPrefix);
+  return {
+    ...(repo !== undefined ? { Repo: repo } : {}),
+    ...(repoDir !== undefined ? { RepoDir: repoDir } : {}),
+    ...(dbDatabase !== undefined ? { DbDatabase: dbDatabase } : {}),
+    ...(lastEdgeTag !== undefined ? { LastEdgeTag: lastEdgeTag } : {}),
+    ...(currentSha !== undefined ? { CurrentSha: currentSha } : {}),
+    ...(hasNewCommits !== undefined ? { HasNewCommitsSincePriorEdge: hasNewCommits } : {}),
+    ...(suiteNames !== undefined ? { SuiteNames: suiteNames } : {}),
+    ...(worldSeedScript !== undefined ? { WorldSeedScript: worldSeedScript } : {}),
+    ...(worldManifestPath !== undefined ? { WorldManifestPath: worldManifestPath } : {}),
+    ...(benchmarkSuiteName !== undefined ? { BenchmarkSuiteName: benchmarkSuiteName } : {}),
+    ...(regressionSuiteName !== undefined ? { RegressionSuiteName: regressionSuiteName } : {}),
+    ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
+    ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
+  };
+}
+
+function mergeLayerWithOverride(
+  baseLayer: EstateLayerConfig,
+  override: Partial<EstateLayerConfig> | undefined,
+): EstateLayerConfig {
+  if (!override) {
+    return baseLayer;
+  }
+  const effectiveRepoDir = override.RepoDir !== undefined
+    ? (path.isAbsolute(override.RepoDir)
+        ? override.RepoDir
+        : path.resolve(baseLayer.RepoDir ?? process.cwd(), override.RepoDir))
+    : baseLayer.RepoDir;
+  const resolvedOverrideSeed = override.WorldSeedScript !== undefined
+    ? resolvePathFromRepo(override.WorldSeedScript, effectiveRepoDir)
+    : undefined;
+  const resolvedOverrideManifest = override.WorldManifestPath !== undefined
+    ? resolvePathFromRepo(override.WorldManifestPath, effectiveRepoDir)
+    : undefined;
+  return {
+    ...baseLayer,
+    ...override,
+    AppSlug: baseLayer.AppSlug,
+    ...(effectiveRepoDir !== undefined ? { RepoDir: effectiveRepoDir } : {}),
+    ...(resolvedOverrideSeed !== undefined ? { WorldSeedScript: resolvedOverrideSeed } : {}),
+    ...(resolvedOverrideManifest !== undefined ? { WorldManifestPath: resolvedOverrideManifest } : {}),
+  };
+}
+
+function assertOverrideSlugsExist(
+  knownSlugs: ReadonlySet<string>,
+  overrides: Readonly<Record<string, Partial<EstateLayerConfig>>> | undefined,
+): void {
+  if (!overrides) {
+    return;
+  }
+  for (const slug of Object.keys(overrides)) {
+    if (!knownSlugs.has(slug)) {
+      throw new Error(`Unknown AppSlug '${slug}' in layer overrides (not present in estate DAG)`);
+    }
+  }
+}
+
+/**
+ * Applies validated per-app overrides to an {@link EstateDagConfig}, rejecting any
+ * override targeting an `AppSlug` not present in the DAG and resolving relative
+ * `RepoDir`, `WorldSeedScript`, and `WorldManifestPath` against each layer's `RepoDir`.
+ */
+export function ApplyEstateLayerOverrides(
+  dag: EstateDagConfig,
+  overrides: Readonly<Record<string, Partial<EstateLayerConfig>>>,
+): EstateDagConfig {
+  const knownSlugs = new Set(dag.Layers.map((layer) => layer.AppSlug));
+  assertOverrideSlugsExist(knownSlugs, overrides);
+  return {
+    ...dag,
+    Layers: dag.Layers.map((layer) => mergeLayerWithOverride(layer, overrides[layer.AppSlug])),
   };
 }
 
@@ -231,10 +377,13 @@ export async function LoadEstateLayerOverrides(
   }
   const overrides: Record<string, Partial<EstateLayerConfig>> = {};
   for (const [slug, entry] of Object.entries(parsed)) {
+    if (slug.trim().length === 0) {
+      throw new Error(`Invalid layer overrides file '${filePath}': AppSlug key must be a non-empty string`);
+    }
     if (!isPlainObject(entry)) {
       throw new Error(`Invalid layer overrides file '${filePath}': entry for '${slug}' must be a JSON object`);
     }
-    overrides[slug] = entry as Partial<EstateLayerConfig>;
+    overrides[slug] = parseLayerOverrideEntry(entry, slug, filePath);
   }
   return overrides;
 }
@@ -242,7 +391,7 @@ export async function LoadEstateLayerOverrides(
 /**
  * Builds a level-annotated {@link EstateDagConfig} from parsed OpenApp manifests,
  * anchoring `core-mj` at Level 0 and assigning every zero-BizApp-dep app to Level 1.
- * Rejects duplicate app slugs, unknown dependencies, and cycles.
+ * Rejects duplicate app slugs, unknown override slugs, unknown dependencies, and cycles.
  */
 export function BuildOpenAppDagFromManifests(
   manifests: readonly DiscoveredOpenAppManifest[],
@@ -251,8 +400,7 @@ export function BuildOpenAppDagFromManifests(
   const coreOverride = options.LayerOverrides?.[CORE_MJ_SLUG];
   const baseCore = options.CoreMjLayer ?? DEFAULT_ESTATE_DAG.Layers[0];
   const coreLayer: EstateLayerConfig = {
-    ...baseCore,
-    ...coreOverride,
+    ...mergeLayerWithOverride(baseCore, coreOverride),
     AppSlug: CORE_MJ_SLUG,
     Layer: 0,
     DependsOn: [],
@@ -279,15 +427,12 @@ export function BuildOpenAppDagFromManifests(
     const resolvedWorldManifest =
       resolvePathFromRepo(cert?.WorldManifestPath, manifest.RepoDir) ?? defaultWorldManifestPath;
     const resolvedSeedScript = resolvePathFromRepo(cert?.WorldSeedScript, manifest.RepoDir);
-    const resolvedOverrideRepoDir = override?.RepoDir
-      ? path.resolve(override.RepoDir)
-      : (manifest.RepoDir ? path.resolve(manifest.RepoDir) : undefined);
-
-    preliminary.push({
+    const baseLayer: EstateLayerConfig = {
       AppSlug: manifest.AppSlug,
       Layer: 1,
       DependsOn: deps,
       ...(manifest.Repo ? { Repo: manifest.Repo } : {}),
+      ...(manifest.RepoDir ? { RepoDir: path.resolve(manifest.RepoDir) } : {}),
       ...(cert?.SuiteNames ? { SuiteNames: [...cert.SuiteNames] } : {}),
       ...(resolvedSeedScript ? { WorldSeedScript: resolvedSeedScript } : {}),
       ...(cert?.BenchmarkSuiteName ? { BenchmarkSuiteName: cert.BenchmarkSuiteName } : {}),
@@ -297,12 +442,12 @@ export function BuildOpenAppDagFromManifests(
       ...(cert?.StepTimeoutMs !== undefined ? { StepTimeoutMs: cert.StepTimeoutMs } : {}),
       ...(cert?.KillGraceMs !== undefined ? { KillGraceMs: cert.KillGraceMs } : {}),
       ...(resolvedWorldManifest ? { WorldManifestPath: resolvedWorldManifest } : {}),
-      ...override,
-      ...(resolvedOverrideRepoDir ? { RepoDir: resolvedOverrideRepoDir } : {}),
-      // Keep AppSlug consistent with manifest key even if override supplies partial metadata
-      ...(override ? { AppSlug: manifest.AppSlug } : {}),
-    });
+    };
+
+    preliminary.push(mergeLayerWithOverride(baseLayer, override));
   }
+
+  assertOverrideSlugsExist(seen, options.LayerOverrides);
 
   // Validate dependencies & compute true topological levels via Kahn wave BFS
   const levels = GroupEstateLayersIntoLevels(preliminary);

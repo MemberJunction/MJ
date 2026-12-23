@@ -164,14 +164,26 @@ function validateRecordAlias(
         return true;
     }
     const target = records[entry.AliasOf];
-    if (isRecord(target) && isNonEmptyString(entry.Entity) && isNonEmptyString(entry.Id)) {
-        const sameEntity = target.Entity === entry.Entity;
-        const sameId = typeof target.Id === 'string' && UUIDsEqual(target.Id, entry.Id);
-        if (!sameEntity || !sameId) {
+    if (isRecord(target)) {
+        if (target.AliasOf !== undefined) {
             errors.push(
-                `${prefix}.AliasOf target '${entry.AliasOf}' does not match entity/ID ` +
-                `(expected ${entry.Entity}(${entry.Id}), found ${String(target.Entity)}(${String(target.Id)}))`
+                `${prefix}.AliasOf target '${entry.AliasOf}' must be a canonical record (cannot itself declare AliasOf)`
             );
+        }
+        if (target.Scratch === true) {
+            errors.push(
+                `${prefix}.AliasOf target '${entry.AliasOf}' must be a canonical record (cannot reference a Scratch record)`
+            );
+        }
+        if (isNonEmptyString(entry.Entity) && isNonEmptyString(entry.Id)) {
+            const sameEntity = target.Entity === entry.Entity;
+            const sameId = typeof target.Id === 'string' && UUIDsEqual(target.Id, entry.Id);
+            if (!sameEntity || !sameId) {
+                errors.push(
+                    `${prefix}.AliasOf target '${entry.AliasOf}' does not match entity/ID ` +
+                    `(expected ${entry.Entity}(${entry.Id}), found ${String(target.Entity)}(${String(target.Id)}))`
+                );
+            }
         }
     }
     return true;

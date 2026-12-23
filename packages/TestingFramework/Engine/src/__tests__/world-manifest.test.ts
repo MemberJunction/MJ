@@ -250,6 +250,60 @@ describe('WorldManifest schema, composition, variable resolution, and IO', () =>
             expect(badAliasResult.Errors.some(e => e.includes('cannot reference itself'))).toBe(true);
             expect(badAliasResult.Errors.some(e => e.includes('missing record'))).toBe(true);
             expect(badAliasResult.Errors.some(e => e.includes('does not match entity/ID'))).toBe(true);
+
+            // F-11: Reject mutual AliasOf cycles, alias chains, and AliasOf targeting Scratch records
+            const aliasCycleAndScratchManifest = makeCoreManifest({
+                Records: {
+                    'world.mj.queries.canonical': {
+                        Entity: 'MJ: Queries',
+                        Id: ID_QUERY,
+                        AppSlug: 'core-mj',
+                    },
+                    'world.mj.queries.chainMid': {
+                        Entity: 'MJ: Queries',
+                        Id: ID_QUERY,
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.canonical',
+                    },
+                    'world.mj.queries.chainLeaf': {
+                        Entity: 'MJ: Queries',
+                        Id: ID_QUERY,
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.chainMid',
+                    },
+                    'world.mj.queries.cycleA': {
+                        Entity: 'MJ: Queries',
+                        Id: '88888888-8888-4888-8888-888888888888',
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.cycleB',
+                    },
+                    'world.mj.queries.cycleB': {
+                        Entity: 'MJ: Queries',
+                        Id: '88888888-8888-4888-8888-888888888888',
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.cycleA',
+                    },
+                    'world.mj.queries.scratchTarget': {
+                        Entity: 'MJ: Queries',
+                        Id: 'scratch-id-1',
+                        AppSlug: 'core-mj',
+                        Scratch: true,
+                    },
+                    'world.mj.queries.aliasToScratch': {
+                        Entity: 'MJ: Queries',
+                        Id: 'scratch-id-1',
+                        AppSlug: 'core-mj',
+                        Scratch: true,
+                        AliasOf: 'world.mj.queries.scratchTarget',
+                    },
+                },
+            });
+            const cycleResult = ValidateWorldManifest(aliasCycleAndScratchManifest);
+            expect(cycleResult.Valid).toBe(false);
+            expect(cycleResult.Errors.some(e => e.includes('world.mj.queries.chainLeaf.AliasOf') && e.includes('cannot itself declare AliasOf'))).toBe(true);
+            expect(cycleResult.Errors.some(e => e.includes('world.mj.queries.cycleA.AliasOf') && e.includes('cannot itself declare AliasOf'))).toBe(true);
+            expect(cycleResult.Errors.some(e => e.includes('world.mj.queries.cycleB.AliasOf') && e.includes('cannot itself declare AliasOf'))).toBe(true);
+            expect(cycleResult.Errors.some(e => e.includes('world.mj.queries.aliasToScratch.AliasOf') && e.includes('cannot reference a Scratch record'))).toBe(true);
         });
     });
 
