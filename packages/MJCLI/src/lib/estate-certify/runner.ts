@@ -28,6 +28,7 @@ import {
   DEFAULT_ESTATE_CONCURRENCY,
   DialectToDbPlatform,
   ESTATE_CERT_SCHEMA_VERSION,
+  FULL_GIT_SHA_PATTERN,
   ParseConcurrency,
 } from './planner.js';
 import type {
@@ -432,6 +433,37 @@ function buildEmptyLayerManifest(plan: EstateCertPlan, layer: EstatePlannedLayer
   };
 }
 
+function assertLayerManifestMatches(
+  manifest: WorldManifest,
+  layer: EstatePlannedLayer,
+  manifestPath: string,
+): void {
+  if (manifest.Layer.AppSlug !== layer.AppSlug) {
+    throw new Error(
+      `World manifest '${manifestPath}' for layer '${layer.AppSlug}' has mismatched Layer.AppSlug '${manifest.Layer.AppSlug}' (expected '${layer.AppSlug}').`,
+    );
+  }
+  if (!FULL_GIT_SHA_PATTERN.test(manifest.Layer.GitSha)) {
+    throw new Error(
+      `World manifest '${manifestPath}' for layer '${layer.AppSlug}' has invalid Layer.GitSha '${manifest.Layer.GitSha}' (expected a 40-hex commit SHA).`,
+    );
+  }
+  if (manifest.Layer.GitSha.toLowerCase() !== layer.GitSha.toLowerCase()) {
+    throw new Error(
+      `World manifest '${manifestPath}' for layer '${layer.AppSlug}' has mismatched Layer.GitSha '${manifest.Layer.GitSha}' (expected '${layer.GitSha}').`,
+    );
+  }
+}
+
+async function loadAndVerifyLayerManifest(
+  manifestPath: string,
+  layer: EstatePlannedLayer,
+): Promise<WorldManifest> {
+  const manifest = await LoadWorldManifestFile(manifestPath);
+  assertLayerManifestMatches(manifest, layer, manifestPath);
+  return manifest;
+}
+
 async function composeManifestFromPlan(
   plan: EstateCertPlan,
   layerManifestPaths?: Readonly<Record<string, string>>,
@@ -459,7 +491,7 @@ async function composeManifestFromPlan(
   for (const layer of plan.Layers) {
     const manifestPath = layerManifestPaths?.[layer.AppSlug] ?? layer.WorldManifestPath;
     if (manifestPath) {
-      manifests.push(await LoadWorldManifestFile(manifestPath));
+      manifests.push(await loadAndVerifyLayerManifest(manifestPath, layer));
     } else {
       manifests.push(buildEmptyLayerManifest(plan, layer));
     }
@@ -759,13 +791,29 @@ async function prepareLayerManifestFile(
   if (!hasOwnFile) {
     return upstreamManifestPath;
   }
-  const ownManifest = await LoadWorldManifestFile(ownManifestPath);
+  const ownManifest = await loadAndVerifyLayerManifest(ownManifestPath, layer);
   const composed = upstreamManifest
     ? ComposeWorldManifests([upstreamManifest, ownManifest])
     : ownManifest;
   const perLayerFile = join(runTempDir, 'layers', sanitizeSlugForPath(layer.AppSlug), 'world-manifest.json');
   await WriteWorldManifestFile(perLayerFile, composed);
   return perLayerFile;
+}
+
+function makeStepResult(
+  step: EstatePlannedStep,
+  status: EstateStepResult['Status'],
+  durationMs: number,
+  error?: string,
+): EstateStepResult {
+  return {
+    StepId: step.StepId,
+    Kind: step.Kind,
+    Dialect: step.Dialect,
+    Status: status,
+    DurationMs: durationMs,
+    ...(error !== undefined ? { Error: error, ErrorMessage: error } : {}),
+  };
 }
 
 async function executeSingleLayer(
@@ -793,40 +841,20 @@ async function executeSingleLayer(
 
   for (const step of layer.Steps) {
     if (options.DryRun) {
-      stepResults.push({
-        StepId: step.StepId,
-        Kind: step.Kind,
-        Dialect: step.Dialect,
-        Status: 'planned',
-        DurationMs: 0,
-      });
+      stepResults.push(makeStepResult(step, 'planned', 0));
       continue;
     }
 
     if (!options.StepRunner) {
       layerFailed = true;
       layerPassed = false;
-      stepResults.push({
-        StepId: step.StepId,
-        Kind: step.Kind,
-        Dialect: step.Dialect,
-        Status: 'skipped',
-        DurationMs: 0,
-        ErrorMessage: 'No StepRunner configured for non-dry-run execution',
-      });
+      stepResults.push(makeStepResult(step, 'skipped', 0, 'No StepRunner configured for non-dry-run execution'));
       continue;
     }
 
     if (priorFailed || layerFailed) {
       layerPassed = false;
-      stepResults.push({
-        StepId: step.StepId,
-        Kind: step.Kind,
-        Dialect: step.Dialect,
-        Status: 'skipped',
-        DurationMs: 0,
-        ErrorMessage: manifestError ?? 'Skipped due to earlier failure',
-      });
+      stepResults.push(makeStepResult(step, 'skipped', 0, manifestError ?? 'Skipped due to earlier failure'));
       continue;
     }
 
@@ -844,14 +872,7 @@ async function executeSingleLayer(
         manifestError = error instanceof Error ? error.message : String(error);
         layerFailed = true;
         layerPassed = false;
-        stepResults.push({
-          StepId: step.StepId,
-          Kind: step.Kind,
-          Dialect: step.Dialect,
-          Status: 'failed',
-          DurationMs: 0,
-          ErrorMessage: manifestError,
-        });
+        stepResults.push(makeStepResult(step, 'failed', 0, manifestError));
         continue;
       }
     }
@@ -862,34 +883,29 @@ async function executeSingleLayer(
       const res = await runWithResourceLock(preparedStep, locks, () =>
         stepRunner(preparedStep, context),
       );
-      stepResults.push({
-        StepId: step.StepId,
-        Kind: step.Kind,
-        Dialect: step.Dialect,
-        Status: res.Status,
-        DurationMs: res.DurationMs,
-        ErrorMessage: res.ErrorMessage,
-      });
       if (res.Status !== 'passed') {
         layerPassed = false;
         if (res.Status === 'failed') {
           layerFailed = true;
         }
+        stepResults.push(makeStepResult(step, res.Status, res.DurationMs, res.ErrorMessage));
       } else if (step.Kind === 'world-seed') {
-        // Re-compose per-layer manifest before subsequent steps so newly seeded keys are visible
+        // Re-verify & re-compose per-layer manifest immediately after world-seed so mismatches fail the layer loudly
+        const ownManifestPath = options.LayerManifestPaths?.[layer.AppSlug] ?? layer.WorldManifestPath;
+        if (ownManifestPath && existsSync(ownManifestPath)) {
+          await loadAndVerifyLayerManifest(ownManifestPath, layer);
+        }
         layerManifestPrepared = false;
+        stepResults.push(makeStepResult(step, res.Status, res.DurationMs, res.ErrorMessage));
+      } else {
+        stepResults.push(makeStepResult(step, res.Status, res.DurationMs, res.ErrorMessage));
       }
     } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      manifestError = manifestError ?? (errMsg.includes('World manifest') ? errMsg : undefined);
       layerFailed = true;
       layerPassed = false;
-      stepResults.push({
-        StepId: step.StepId,
-        Kind: step.Kind,
-        Dialect: step.Dialect,
-        Status: 'failed',
-        DurationMs: 0,
-        ErrorMessage: error instanceof Error ? error.message : String(error),
-      });
+      stepResults.push(makeStepResult(step, 'failed', 0, errMsg));
     }
   }
 
@@ -898,6 +914,7 @@ async function executeSingleLayer(
       AppSlug: layer.AppSlug,
       Layer: layer.Layer,
       GitSha: layer.GitSha,
+      ...(layer.CleanTree !== undefined ? { CleanTree: layer.CleanTree } : {}),
       HasNewCommitsSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
       ReleaseAction: layer.ReleaseAction,
       TestAction: layer.TestAction,
@@ -920,7 +937,11 @@ async function composeLevelManifestBarrier(
   const manifests: WorldManifest[] = upstreamManifest ? [upstreamManifest] : [];
   for (const layer of levelLayers) {
     const manifestPath = layerManifestPaths?.[layer.AppSlug] ?? layer.WorldManifestPath;
-    manifests.push(manifestPath ? await LoadWorldManifestFile(manifestPath) : buildEmptyLayerManifest(plan, layer));
+    manifests.push(
+      manifestPath
+        ? await loadAndVerifyLayerManifest(manifestPath, layer)
+        : buildEmptyLayerManifest(plan, layer),
+    );
   }
   const composed = ComposeWorldManifests(manifests);
   await WriteWorldManifestFile(manifestOutPath, composed);

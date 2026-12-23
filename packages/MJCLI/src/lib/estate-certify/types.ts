@@ -27,12 +27,22 @@ export interface EstateLayerConfig {
   Repo?: string;
   /** Optional absolute path to the cloned repository directory (used as step cwd and per-repo git SHA/diff). */
   RepoDir?: string;
-  /** Optional isolated database name (`DB_DATABASE`) enabling parallel DB-mutating steps across same-level layers. */
+  /** Optional isolated database name (`DB_DATABASE` / `PG_DATABASE`) enabling parallel DB-mutating steps across same-level layers. */
   DbDatabase?: string;
+  /** Optional relative or absolute metadata directory pushed via `mj sync push --dir <dir> --ci` (defaults to `'metadata'`). */
+  MetadataDir?: string;
+  /** Optional additional test metadata directories pushed via `mj sync push --dir <dir> --ci` before `codegen` and `rls-reconcile`. */
+  TestMetadataDirs?: string[];
+  /** Optional OpenApp install source passed to `mj app install <source> --non-interactive` for layers with `AppSlug !== 'core-mj'`. */
+  AppInstallSource?: string;
+  /** Optional migration directory passed to `mj migrate --dir <dir>`. */
+  MigrationsDir?: string;
   /** Optional git tag of the prior edge release for change detection. */
   LastEdgeTag?: string;
   /** Optional resolved commit SHA for this layer. */
   CurrentSha?: string;
+  /** Whether this layer's git working tree was verified clean (including untracked files). */
+  CleanTree?: boolean;
   /** Explicit flag indicating new commits since prior edge tag (overrides git diff). */
   HasNewCommitsSincePriorEdge?: boolean;
   /** Integration test suites executed for this layer. */
@@ -61,6 +71,10 @@ export interface EstateDagConfig {
   DefaultStepTimeoutMs?: number;
   /** Optional default kill/teardown grace period in milliseconds between SIGTERM and SIGKILL. */
   DefaultKillGraceMs?: number;
+  /** When true, derive distinct `DB_DATABASE`/`PG_DATABASE` names per layer when `DbDatabase` is unset. */
+  IsolateLayerDatabases?: boolean;
+  /** Subdirectories skipped during `--repos-dir` discovery (e.g. missing `mj-app.json` or broken symlinks). */
+  SkippedDirectories?: string[];
 }
 
 /** Benchmark execution configuration derived from `--bench` and `--tier`. */
@@ -70,8 +84,17 @@ export interface EstateBenchConfig {
   RunsPerTier: number;
 }
 
-/** Kind of step executed within a planned estate layer. */
-export type EstateStepKind = 'world-seed' | 'integration-tests' | 'benchmark' | 'ui-regression';
+/** Kind of step executed within a planned estate layer (canonical provisioning + verification order). */
+export type EstateStepKind =
+  | 'migrate'
+  | 'sync-push'
+  | 'codegen'
+  | 'app-install'
+  | 'rls-reconcile'
+  | 'world-seed'
+  | 'integration-tests'
+  | 'benchmark'
+  | 'ui-regression';
 
 /** Single deterministic step in an estate certification layer plan. */
 export interface EstatePlannedStep {
@@ -102,6 +125,8 @@ export interface EstatePlannedLayer {
   Layer: number;
   DependsOn: string[];
   GitSha: string;
+  /** Whether this layer's git working tree was verified clean (including untracked files). */
+  CleanTree?: boolean;
   HasNewCommitsSincePriorEdge: boolean;
   ReleaseAction: EstateReleaseAction;
   TestAction: EstateTestAction;
@@ -127,6 +152,12 @@ export interface EstateCertPlan {
   BenchRunsPerTier: number;
   /** Maximum number of independent apps executed concurrently within a topological level. */
   Concurrency: number;
+  /** True when `--skip-provision` bypassed per-layer DB provisioning steps. */
+  SkipProvision?: boolean;
+  /** True when `--layer-overrides` was supplied as an escape hatch. */
+  UsedLayerOverrides?: boolean;
+  /** Sorted AppSlugs modified via `--layer-overrides`. */
+  OverriddenLayers?: string[];
   GeneratedAt: string;
   /** Flattened layers in deterministic topological order (backward-compatible view of `Levels`). */
   Layers: EstatePlannedLayer[];
@@ -141,6 +172,8 @@ export interface EstateStepResult {
   Dialect?: EstateDialect;
   Status: 'passed' | 'failed' | 'skipped' | 'planned';
   DurationMs: number;
+  /** Canonical error message recorded when the step fails or is skipped with a reason. */
+  Error?: string;
   ErrorMessage?: string;
 }
 
@@ -149,6 +182,8 @@ export interface EstateLayerReceipt {
   AppSlug: string;
   Layer: number;
   GitSha: string;
+  /** Whether this layer's git working tree was verified clean (including untracked files). */
+  CleanTree?: boolean;
   HasNewCommitsSincePriorEdge: boolean;
   ReleaseAction: EstateReleaseAction;
   TestAction: EstateTestAction;
@@ -166,6 +201,12 @@ export interface EstateCertReceipt {
   OverallStatus: 'passed' | 'failed' | 'planned';
   /** Maximum number of independent apps permitted concurrently within a topological level. */
   Concurrency: number;
+  /** Explicit flag indicating `--skip-provision` was used (false for clean-room certification). */
+  ProvisioningSkipped: boolean;
+  /** Explicit escape-hatch flag indicating `--layer-overrides` was supplied. */
+  UsedLayerOverrides: boolean;
+  /** Sorted list of AppSlugs overridden via `--layer-overrides`. */
+  OverriddenLayers: string[];
   /** Flattened layer receipts in deterministic topological order. */
   Layers: EstateLayerReceipt[];
   /** Layer receipts grouped by true topological execution level. */

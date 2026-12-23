@@ -20,9 +20,11 @@ import {
   DEFAULT_ESTATE_DAG,
   DEFAULT_KILL_GRACE_MS,
   DEFAULT_STEP_TIMEOUT_MS,
+  DeriveLayerDbDatabase,
   DialectToDbPlatform,
   DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
+  FULL_GIT_SHA_PATTERN,
   FindMonorepoRoot,
   GroupEstateLayersIntoLevels,
   LoadEstateLayerOverrides,
@@ -43,9 +45,14 @@ import {
 } from '../lib/regression/docker-helpers.js';
 import TestEstateCertify, {
   ResolveGitCommit,
+  VerifyLayerRepositories,
   VerifyRefAndWorkingTree,
   type GitRunner,
 } from '../commands/test/estate-certify.js';
+
+const TEST_SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const TEST_SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const TEST_SHA_C = 'cccccccccccccccccccccccccccccccccccccccc';
 
 const MULTI_LAYER_DAG: EstateDagConfig = {
   SchemaVersion: 1,
@@ -87,13 +94,19 @@ const MULTI_LAYER_DAG: EstateDagConfig = {
   ],
 };
 
-function makeLayerManifest(appSlug: string, dependsOn: string[], recordKey: string, recordId: string): WorldManifest {
+function makeLayerManifest(
+  appSlug: string,
+  dependsOn: string[],
+  recordKey: string,
+  recordId: string,
+  gitSha: string = TEST_SHA_A,
+): WorldManifest {
   return {
     SchemaVersion: WORLD_MANIFEST_SCHEMA_VERSION,
     Layer: {
       AppSlug: appSlug,
       Version: '6.3.0-edge.7',
-      GitSha: 'abc1234',
+      GitSha: gitSha,
       HasNewCommitsSincePriorEdge: true,
       DependsOn: dependsOn,
     },
@@ -367,7 +380,7 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -388,6 +401,9 @@ describe('mj test estate-certify planner and runner', () => {
     });
     const r2 = await ExecuteEstateCertPlan(plan, { DryRun: true });
     expect(r1.OverallStatus).toBe('planned');
+    expect(r1.ProvisioningSkipped).toBe(false);
+    expect(r1.UsedLayerOverrides).toBe(false);
+    expect(r1.OverriddenLayers).toEqual([]);
     expect(r1.ReceiptHash).toBe(r2.ReceiptHash);
     expect(r1.ReceiptHash).toMatch(/^[a-f0-9]{64}$/);
 
@@ -482,10 +498,11 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
+      SkipProvision: true,
       Dag: MULTI_LAYER_DAG,
       SelectedApps: ['bizapps-common'],
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -505,8 +522,12 @@ describe('mj test estate-certify planner and runner', () => {
     });
 
     expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.ProvisioningSkipped).toBe(true);
     expect(executed).toEqual(['core-mj:mssql:integration-tests']);
     expect(receipt.Layers[1].StepResults.every((s) => s.Status === 'skipped')).toBe(true);
+    const failedStep = receipt.Layers[0].StepResults.find((s) => s.StepId === 'core-mj:mssql:integration-tests')!;
+    expect(failedStep.Error).toBe('IT failure');
+    expect(failedStep.ErrorMessage).toBe('IT failure');
 
     const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
     expect(diskReceipt.OverallStatus).toBe('failed');
@@ -1155,6 +1176,7 @@ describe('mj test estate-certify planner and runner', () => {
     tempDirs.push(dir);
     const config = await Config.load();
 
+    const statusCalls: string[][] = [];
     const makeGit = (headSha: string, refMap: Record<string, string>, dirty = ''): GitRunner => (args) => {
       if (args[0] === 'rev-parse') {
         const target = args[2].replace(/\^\{commit\}$/, '');
@@ -1168,22 +1190,29 @@ describe('mj test estate-certify planner and runner', () => {
         return resolved;
       }
       if (args[0] === 'status') {
+        statusCalls.push([...args]);
         return dirty;
       }
       return '';
     };
 
-    expect(() => ResolveGitCommit('no-such-ref', makeGit('aaa', {}))).toThrow(/Unable to resolve git ref 'no-such-ref'/);
-    expect(VerifyRefAndWorkingTree('v1.0', true, makeGit('aaa', { 'v1.0': 'bbb' }, ' M src/a.ts'))).toEqual({ GitSha: 'bbb' });
-    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit('aaa', { 'v1.0': 'bbb' })).ErrorMessage).toContain('does not match HEAD');
-    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit('aaa', { 'v1.0': 'aaa' }, ' M src/a.ts')).ErrorMessage).toContain('not clean');
-    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit('aaa', { 'v1.0': 'aaa' })).ErrorMessage).toBeUndefined();
+    expect(() => ResolveGitCommit('no-such-ref', makeGit(TEST_SHA_A, {}))).toThrow(/Unable to resolve git ref 'no-such-ref'/);
+    expect(VerifyRefAndWorkingTree('v1.0', true, makeGit(TEST_SHA_A, { 'v1.0': TEST_SHA_B }, ' M src/a.ts'))).toEqual({
+      GitSha: TEST_SHA_B,
+      CleanTree: false,
+    });
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit(TEST_SHA_A, { 'v1.0': TEST_SHA_B })).ErrorMessage).toContain('does not match HEAD');
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit(TEST_SHA_A, { 'v1.0': TEST_SHA_A }, ' M src/a.ts')).ErrorMessage).toContain('not clean');
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit(TEST_SHA_A, { 'v1.0': TEST_SHA_A }, '?? src/new.test.ts')).ErrorMessage).toContain('not clean');
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit(TEST_SHA_A, { 'v1.0': TEST_SHA_A })).ErrorMessage).toBeUndefined();
+    expect(statusCalls.every((args) => !args.includes('--untracked-files=no'))).toBe(true);
 
     // CLI writes failed receipt for unknown ref, mismatched ref, and dirty tree
     for (const testCase of [
-      { name: 'unknown', ref: 'does-not-exist', git: makeGit('aaa', {}), expectedError: 'Unable to resolve git ref' },
-      { name: 'mismatch', ref: 'other-ref', git: makeGit('aaa', { 'other-ref': 'bbb' }), expectedError: 'does not match HEAD' },
-      { name: 'dirty', ref: 'HEAD', git: makeGit('aaa', { HEAD: 'aaa' }, ' M dirty.ts'), expectedError: 'not clean' },
+      { name: 'unknown', ref: 'does-not-exist', git: makeGit(TEST_SHA_A, {}), expectedError: 'Unable to resolve git ref' },
+      { name: 'mismatch', ref: 'other-ref', git: makeGit(TEST_SHA_A, { 'other-ref': TEST_SHA_B }), expectedError: 'does not match HEAD' },
+      { name: 'dirty', ref: 'HEAD', git: makeGit(TEST_SHA_A, { HEAD: TEST_SHA_A }, ' M dirty.ts'), expectedError: 'not clean' },
+      { name: 'untracked', ref: 'HEAD', git: makeGit(TEST_SHA_A, { HEAD: TEST_SHA_A }, '?? metadata/new.json'), expectedError: 'not clean' },
     ]) {
       class TestGitCmd extends TestEstateCertify {
         protected override createGitRunner(): GitRunner {
@@ -1337,10 +1366,11 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
+      SkipProvision: true,
       Dag: parallelDag,
       Concurrency: 2,
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -1484,7 +1514,7 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -1596,18 +1626,7 @@ describe('mj test estate-certify planner and runner', () => {
       return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
     };
 
-    // alpha: unchanged since v1.0.0 tag
-    const alphaSha = initRepo(alphaDir, 'alpha base');
-    execFileSync('git', ['tag', 'v1.0.0'], { cwd: alphaDir, stdio: 'ignore' });
-
-    // beta: has new commit since v1.0.0 tag
-    initRepo(betaDir, 'beta base');
-    execFileSync('git', ['tag', 'v1.0.0'], { cwd: betaDir, stdio: 'ignore' });
-    execFileSync('git', ['commit', '--allow-empty', '-m', 'beta feature'], { cwd: betaDir, stdio: 'ignore' });
-    const betaSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: betaDir, encoding: 'utf8' }).trim();
-    expect(alphaSha).not.toBe(betaSha);
-
-    // alpha declares certification inline in mj-app.json
+    // alpha: unchanged since v1.0.0 tag (commit mj-app.json so working tree is clean)
     await writeFile(
       join(alphaDir, 'mj-app.json'),
       JSON.stringify({
@@ -1622,7 +1641,14 @@ describe('mj test estate-certify planner and runner', () => {
       }),
       'utf8',
     );
-    // beta omits certification in mj-app.json and relies on --layer-overrides
+    const alphaSha = initRepo(alphaDir, 'alpha base');
+    execFileSync('git', ['add', 'mj-app.json'], { cwd: alphaDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add alpha manifest'], { cwd: alphaDir, stdio: 'ignore' });
+    execFileSync('git', ['tag', 'v1.0.0'], { cwd: alphaDir, stdio: 'ignore' });
+    const alphaHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: alphaDir, encoding: 'utf8' }).trim();
+    expect(alphaHeadSha).not.toBe(alphaSha);
+
+    // beta: has new commit since v1.0.0 tag (commit mj-app.json so working tree is clean)
     await writeFile(
       join(betaDir, 'mj-app.json'),
       JSON.stringify({
@@ -1634,6 +1660,13 @@ describe('mj test estate-certify planner and runner', () => {
       }),
       'utf8',
     );
+    initRepo(betaDir, 'beta base');
+    execFileSync('git', ['add', 'mj-app.json'], { cwd: betaDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add beta manifest'], { cwd: betaDir, stdio: 'ignore' });
+    execFileSync('git', ['tag', 'v1.0.0'], { cwd: betaDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'beta feature'], { cwd: betaDir, stdio: 'ignore' });
+    const betaSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: betaDir, encoding: 'utf8' }).trim();
+    expect(alphaHeadSha).not.toBe(betaSha);
     const overridesPath = join(dir, 'layer-overrides.json');
     await writeFile(
       overridesPath,
@@ -1649,7 +1682,7 @@ describe('mj test estate-certify planner and runner', () => {
     const loadedOverrides = await LoadEstateLayerOverrides(overridesPath);
     expect(loadedOverrides['mj-bizapps-beta'].SuiteNames).toEqual(['beta-it']);
 
-    // Planner fails closed when a selected layer plans zero executable steps
+    // Planner fails closed when a selected layer plans zero executable steps (with --skip-provision)
     expect(() =>
       BuildEstateCertPlan({
         Ref: 'HEAD',
@@ -1657,6 +1690,7 @@ describe('mj test estate-certify planner and runner', () => {
         Tier: 'edge',
         Dialects: ['mssql'],
         BenchEnabled: false,
+        SkipProvision: true,
         Dag: {
           SchemaVersion: 1,
           Layers: [
@@ -1711,14 +1745,19 @@ describe('mj test estate-certify planner and runner', () => {
     expect(receipt.OverallStatus).toBe('passed');
     const alphaReceipt = receipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'mj-bizapps-alpha');
     const betaReceipt = receipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'mj-bizapps-beta');
-    expect(alphaReceipt.GitSha).toBe(alphaSha);
+    expect(alphaReceipt.GitSha).toBe(alphaHeadSha);
+    expect(alphaReceipt.CleanTree).toBe(true);
     expect(alphaReceipt.ReleaseAction).toBe('skip-release');
     expect(alphaReceipt.TestAction).toBe('run-full-tests');
     expect(alphaReceipt.Status).toBe('passed');
     expect(betaReceipt.GitSha).toBe(betaSha);
+    expect(betaReceipt.CleanTree).toBe(true);
     expect(betaReceipt.ReleaseAction).toBe('release');
     expect(betaReceipt.TestAction).toBe('run-full-tests');
     expect(betaReceipt.Status).toBe('passed');
+    expect(receipt.UsedLayerOverrides).toBe(true);
+    expect(receipt.OverriddenLayers).toEqual(['mj-bizapps-beta']);
+    expect(receipt.ProvisioningSkipped).toBe(false);
 
     const alphaSeed = seenSteps.find((s) => s.StepId === 'mj-bizapps-alpha:mssql:world-seed');
     expect(alphaSeed?.Cwd).toBe(path.resolve(alphaDir));
@@ -1764,7 +1803,7 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -1821,7 +1860,7 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -1891,10 +1930,11 @@ describe('mj test estate-certify planner and runner', () => {
     // Case 1: Level 0 StepRunner returns 'skipped'
     const skipPlan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
+      SkipProvision: true,
       Dag: {
         SchemaVersion: 1,
         Layers: [
@@ -1955,7 +1995,7 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -2351,7 +2391,7 @@ describe('mj test estate-certify planner and runner', () => {
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -2408,5 +2448,495 @@ describe('mj test estate-certify planner and runner', () => {
       expect(existsSync(mount.Dir)).toBe(false);
     }
     expect(mountedDirs[0].Dir).not.toBe(mountedDirs[1].Dir);
+  });
+
+  it('P0 #1: emits canonical per-layer, per-dialect provisioning order with rls-reconcile after sync-push/app-install, isolated DB env, and explicit --skip-provision flag', async () => {
+    expect(Object.keys(TestEstateCertify.flags)).toEqual(
+      expect.arrayContaining(['skip-provision', 'isolate-dbs']),
+    );
+    expect(DeriveLayerDbDatabase('mj-bizapps-orders')).toBe('mj_cert_mj_bizapps_orders');
+    expect(DeriveLayerDbDatabase('mj-bizapps-orders', 'MJ_Base')).toBe('mj_base_mj_bizapps_orders');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql', 'postgres'],
+      BenchEnabled: true,
+      IsolateLayerDatabases: true,
+      Dag: {
+        SchemaVersion: 1,
+        DialectEnv: {
+          postgres: { DB_DATABASE: 'pg_base', PG_DATABASE: 'pg_base' },
+        },
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            MetadataDir: 'metadata',
+            TestMetadataDirs: ['tests/metadata'],
+            WorldSeedScript: './seed-core.mjs',
+            SuiteNames: ['core-it'],
+            BenchmarkSuiteName: 'core-bench',
+            RegressionSuiteName: 'core-ui',
+          },
+          {
+            AppSlug: 'bizapps-orders',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            DbDatabase: 'custom_orders_db',
+            MigrationsDir: './migrations',
+            MetadataDir: 'metadata',
+            TestMetadataDirs: ['metadata-test-a', 'metadata-test-b'],
+            AppInstallSource: './repos/bizapps-orders',
+            WorldSeedScript: './seed-orders.mjs',
+            SuiteNames: ['orders-it'],
+            BenchmarkSuiteName: 'orders-bench',
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const coreMssqlKinds = plan.Layers[0].Steps.filter((s) => s.Dialect === 'mssql').map((s) => s.Kind);
+    expect(coreMssqlKinds).toEqual([
+      'migrate',
+      'sync-push',
+      'sync-push',
+      'codegen',
+      'rls-reconcile',
+      'world-seed',
+      'integration-tests',
+      'benchmark',
+    ]);
+    // core-mj must NOT emit app-install
+    expect(plan.Layers[0].Steps.some((s) => s.Kind === 'app-install')).toBe(false);
+    // core-mj derives isolated DB_DATABASE / PG_DATABASE per dialect
+    const corePgMigrate = plan.Layers[0].Steps.find((s) => s.Dialect === 'postgres' && s.Kind === 'migrate')!;
+    expect(corePgMigrate.Env.DB_DATABASE).toBe('pg_base_core_mj');
+    expect(corePgMigrate.Env.PG_DATABASE).toBe('pg_base_core_mj');
+    const coreCodegen = plan.Layers[0].Steps.find((s) => s.Dialect === 'mssql' && s.Kind === 'codegen')!;
+    expect(coreCodegen.Args).toEqual(['codegen', '--skipfiles']);
+    const coreTestSync = plan.Layers[0].Steps.find((s) => s.StepId === 'core-mj:mssql:sync-push-test-1')!;
+    expect(coreTestSync.Args).toEqual(['sync', 'push', '--dir', 'tests/metadata', '--ci']);
+
+    // OpenApp layer emits app-install BEFORE rls-reconcile and AFTER codegen/sync-push
+    const ordersPgSteps = plan.Layers[1].Steps.filter((s) => s.Dialect === 'postgres');
+    expect(ordersPgSteps.map((s) => s.Kind)).toEqual([
+      'migrate',
+      'sync-push',
+      'sync-push',
+      'sync-push',
+      'codegen',
+      'app-install',
+      'rls-reconcile',
+      'world-seed',
+      'integration-tests',
+      'benchmark',
+    ]);
+    const ordersMigrate = ordersPgSteps[0];
+    expect(ordersMigrate.Args).toEqual(['migrate', '--dir', './migrations']);
+    expect(ordersMigrate.Env.DB_DATABASE).toBe('custom_orders_db');
+    expect(ordersMigrate.Env.PG_DATABASE).toBe('custom_orders_db');
+    const ordersAppInstall = ordersPgSteps.find((s) => s.Kind === 'app-install')!;
+    expect(ordersAppInstall.Args).toEqual(['app', 'install', './repos/bizapps-orders', '--non-interactive']);
+    const ordersRls = ordersPgSteps.find((s) => s.Kind === 'rls-reconcile')!;
+    expect(ordersRls.Args).toEqual(['rls', 'reconcile']);
+
+    const syncIdx = ordersPgSteps.findIndex((s) => s.Kind === 'sync-push');
+    const appInstallIdx = ordersPgSteps.findIndex((s) => s.Kind === 'app-install');
+    const rlsIdx = ordersPgSteps.findIndex((s) => s.Kind === 'rls-reconcile');
+    expect(rlsIdx).toBeGreaterThan(syncIdx);
+    expect(rlsIdx).toBeGreaterThan(appInstallIdx);
+
+    // Receipt records StepId, Kind, Dialect, Status, DurationMs, optional Error, and ProvisioningSkipped
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      StepRunner: async (step) =>
+        step.StepId === 'core-mj:mssql:rls-reconcile'
+          ? { Status: 'failed', DurationMs: 17, ErrorMessage: 'RLS policy compile error' }
+          : { Status: 'passed', DurationMs: 5 },
+    });
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.ProvisioningSkipped).toBe(false);
+    const rlsResult = receipt.Layers[0].StepResults.find((s) => s.StepId === 'core-mj:mssql:rls-reconcile')!;
+    expect(rlsResult).toMatchObject({
+      StepId: 'core-mj:mssql:rls-reconcile',
+      Kind: 'rls-reconcile',
+      Dialect: 'mssql',
+      Status: 'failed',
+      DurationMs: 17,
+      Error: 'RLS policy compile error',
+    });
+
+    // --skip-provision omits provisioning stages AND explicitly marks ProvisioningSkipped: true
+    const skippedPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      SkipProvision: true,
+      Dag: DEFAULT_ESTATE_DAG,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(skippedPlan.Layers[0].Steps.map((s) => s.Kind)).toEqual(['integration-tests', 'ui-regression']);
+    const skippedReceipt = await ExecuteEstateCertPlan(skippedPlan, {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
+    });
+    expect(skippedReceipt.OverallStatus).toBe('passed');
+    expect(skippedReceipt.ProvisioningSkipped).toBe(true);
+  });
+
+  it('P0 #2: follows directory symlinks, records broken symlinks/skipped dirs, and fails closed on zero discovered manifests', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-p0-2-'));
+    tempDirs.push(dir);
+    const realAppDir = join(dir, 'external', 'mj-bizapps-symlinked');
+    await mkdir(realAppDir, { recursive: true });
+    await writeFile(
+      join(realAppDir, 'mj-app.json'),
+      JSON.stringify({ name: 'mj-bizapps-symlinked' }),
+      'utf8',
+    );
+    const regularFile = join(dir, 'external', 'not-a-dir.txt');
+    await writeFile(regularFile, 'hello', 'utf8');
+
+    const reposDir = join(dir, 'repos');
+    await mkdir(reposDir, { recursive: true });
+    await mkdir(join(reposDir, 'no-manifest-dir'), { recursive: true });
+    await symlink(realAppDir, join(reposDir, 'mj-bizapps-symlinked'));
+    await symlink(join(dir, 'does-not-exist'), join(reposDir, 'broken-link'));
+    await symlink(regularFile, join(reposDir, 'file-link'));
+
+    const warnings: string[] = [];
+    const dag = await DiscoverOpenAppDagFromRepos({
+      ReposDir: reposDir,
+      OnWarning: (msg) => warnings.push(msg),
+    });
+    expect(dag.Layers.map((l) => l.AppSlug)).toEqual(['core-mj', 'mj-bizapps-symlinked']);
+    expect(warnings.some((w) => w.includes('broken-link'))).toBe(true);
+    expect(dag.SkippedDirectories).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('broken-link'),
+        expect.stringContaining('file-link'),
+        expect.stringContaining('no-manifest-dir'),
+      ]),
+    );
+
+    // Zero discovered manifests MUST fail closed (never emit core-mj-only DAG)
+    const emptyReposDir = join(dir, 'empty-repos');
+    await mkdir(join(emptyReposDir, 'plain-dir'), { recursive: true });
+    await symlink(join(dir, 'missing-target'), join(emptyReposDir, 'dangling'));
+    await expect(
+      DiscoverOpenAppDagFromRepos({ ReposDir: emptyReposDir, OnWarning: () => undefined }),
+    ).rejects.toThrow(/No 'mj-app\.json' manifests discovered.*dangling.*plain-dir/);
+  });
+
+  it('P0 #3: enforces clean working tree (including untracked files) and exact 40-hex HEAD SHA per selected layer', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-p0-3-'));
+    tempDirs.push(dir);
+    const layerRepo = join(dir, 'mj-bizapps-orders');
+    await mkdir(layerRepo, { recursive: true });
+    execFileSync('git', ['init'], { cwd: layerRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@mj.test'], { cwd: layerRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: layerRepo, stdio: 'ignore' });
+    await writeFile(
+      join(layerRepo, 'mj-app.json'),
+      JSON.stringify({ name: 'mj-bizapps-orders', certification: { suiteNames: ['orders-it'] } }),
+      'utf8',
+    );
+    execFileSync('git', ['add', 'mj-app.json'], { cwd: layerRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init orders'], { cwd: layerRepo, stdio: 'ignore' });
+    const realHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: layerRepo, encoding: 'utf8' }).trim();
+    expect(FULL_GIT_SHA_PATTERN.test(realHeadSha)).toBe(true);
+
+    // 1) Explicit CurrentSha mismatch fails naming the offending layer
+    const dagConfigMismatch = join(dir, 'dag-mismatch.json');
+    await writeFile(
+      dagConfigMismatch,
+      JSON.stringify({
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'bizapps-orders',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            RepoDir: layerRepo,
+            CurrentSha: TEST_SHA_C,
+            SuiteNames: ['orders-it'],
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const makeHostCleanGit = (): GitRunner => (args, cwd) => {
+      if (cwd) {
+        return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+      }
+      if (args[0] === 'rev-parse') {
+        return TEST_SHA_A;
+      }
+      return '';
+    };
+
+    const config = await Config.load();
+    class MockHostCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return makeHostCleanGit();
+      }
+      protected override createStepRunner(): EstateStepRunner {
+        return async () => ({ Status: 'passed', DurationMs: 1 });
+      }
+    }
+
+    const mismatchReceiptPath = join(dir, 'mismatch-receipt.json');
+    const mismatchCmd = new MockHostCmd(
+      ['--ref=HEAD', `--dag-config=${dagConfigMismatch}`, `--receipt-out=${mismatchReceiptPath}`],
+      config,
+    );
+    vi.spyOn(mismatchCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(mismatchCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(mismatchCmd.run()).rejects.toThrow('EXIT_1');
+    const mismatchReceipt = JSON.parse(await readFile(mismatchReceiptPath, 'utf8'));
+    expect(mismatchReceipt.OverallStatus).toBe('failed');
+    expect(mismatchReceipt.VerificationError).toContain('bizapps-orders');
+    expect(mismatchReceipt.VerificationError).toContain(TEST_SHA_C);
+    expect(mismatchReceipt.VerificationError).toContain(realHeadSha);
+
+    // 2) Untracked test file inside layer RepoDir fails closed and records CleanTree: false
+    await writeFile(join(layerRepo, 'untracked.test.ts'), 'export {};\n', 'utf8');
+    const dirtyDagConfig = join(dir, 'dag-dirty.json');
+    await writeFile(
+      dirtyDagConfig,
+      JSON.stringify({
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'bizapps-orders',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            RepoDir: layerRepo,
+            SuiteNames: ['orders-it'],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const dirtyReceiptPath = join(dir, 'dirty-receipt.json');
+    const dirtyCmd = new MockHostCmd(
+      ['--ref=HEAD', `--dag-config=${dirtyDagConfig}`, `--receipt-out=${dirtyReceiptPath}`],
+      config,
+    );
+    vi.spyOn(dirtyCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(dirtyCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(dirtyCmd.run()).rejects.toThrow('EXIT_1');
+    const dirtyReceipt = JSON.parse(await readFile(dirtyReceiptPath, 'utf8'));
+    expect(dirtyReceipt.OverallStatus).toBe('failed');
+    expect(dirtyReceipt.VerificationError).toContain('bizapps-orders');
+    expect(dirtyReceipt.VerificationError).toContain('untracked.test.ts');
+    const offendingLayer = dirtyReceipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'bizapps-orders');
+    expect(offendingLayer.CleanTree).toBe(false);
+    expect(offendingLayer.GitSha).toBe(realHeadSha);
+
+    // 3) Direct VerifyLayerRepositories rejects non-40-hex explicit CurrentSha
+    const shortShaResult = VerifyLayerRepositories(
+      {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'bizapps-orders', Layer: 0, DependsOn: [], RepoDir: layerRepo, CurrentSha: 'abc1234' },
+        ],
+      },
+      undefined,
+      TEST_SHA_A,
+      true,
+      false,
+      makeHostCleanGit(),
+    );
+    expect(shortShaResult.ErrorMessage).toContain('bizapps-orders');
+    expect(shortShaResult.ErrorMessage).toContain('40-hex');
+  });
+
+  it('P0 #4b & F-2: rejects manifest AppSlug mismatch, non-40-hex GitSha, and GitSha mismatch, and exits 1 when dry-run receipt fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-p0-4b-'));
+    tempDirs.push(dir);
+    const id = '44444444-4444-4444-8444-444444444444';
+
+    const makeCasePlan = (manifestPath: string) =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: true,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'], WorldManifestPath: manifestPath },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      });
+
+    // 1) AppSlug mismatch
+    const wrongSlugPath = join(dir, 'wrong-slug.json');
+    await writeFile(wrongSlugPath, JSON.stringify(makeLayerManifest('other-app', [], 'world.core', id, TEST_SHA_A)), 'utf8');
+    const wrongSlugReceipt = await ExecuteEstateCertPlan(makeCasePlan(wrongSlugPath), {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
+    });
+    expect(wrongSlugReceipt.OverallStatus).toBe('failed');
+    expect(wrongSlugReceipt.ManifestError).toMatch(/mismatched Layer\.AppSlug 'other-app'.*expected 'core-mj'/);
+
+    // 2) Short/invalid GitSha
+    const shortShaPath = join(dir, 'short-sha.json');
+    await writeFile(shortShaPath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.core', id, 'abc1234')), 'utf8');
+    const shortShaReceipt = await ExecuteEstateCertPlan(makeCasePlan(shortShaPath), {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
+    });
+    expect(shortShaReceipt.OverallStatus).toBe('failed');
+    expect(shortShaReceipt.ManifestError).toMatch(/invalid Layer\.GitSha 'abc1234'/);
+
+    // 3) Valid 40-hex GitSha mismatch
+    const wrongShaPath = join(dir, 'wrong-sha.json');
+    await writeFile(wrongShaPath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.core', id, TEST_SHA_B)), 'utf8');
+    const wrongShaReceipt = await ExecuteEstateCertPlan(makeCasePlan(wrongShaPath), {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
+    });
+    expect(wrongShaReceipt.OverallStatus).toBe('failed');
+    expect(wrongShaReceipt.ManifestError).toMatch(new RegExp(`mismatched Layer\\.GitSha '${TEST_SHA_B}'.*expected '${TEST_SHA_A}'`));
+
+    // 4) Dynamic world-seed manifest with mismatched GitSha fails the layer loudly immediately after world-seed
+    const seedOutPath = join(dir, 'seed-out.json');
+    const seedPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      SkipProvision: true,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            WorldSeedScript: './seed.mjs',
+            WorldManifestPath: seedOutPath,
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const seedReceipt = await ExecuteEstateCertPlan(seedPlan, {
+      DryRun: false,
+      StepRunner: async () => {
+        await writeFile(seedOutPath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.seed', id, TEST_SHA_B)), 'utf8');
+        return { Status: 'passed', DurationMs: 2 };
+      },
+    });
+    expect(seedReceipt.OverallStatus).toBe('failed');
+    expect(seedReceipt.Layers[0].Status).toBe('failed');
+    expect(seedReceipt.ManifestError).toMatch(/mismatched Layer\.GitSha/);
+
+    // 5) F-2: Dry-run CLI with failed manifest verification exits 1
+    const dryDagPath = join(dir, 'dry-dag.json');
+    const dryManifestOut = join(dir, 'dry-out.json');
+    const dryReceiptOut = join(dir, 'dry-receipt.json');
+    await writeFile(
+      dryDagPath,
+      JSON.stringify({
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'], WorldManifestPath: wrongSlugPath },
+        ],
+      }),
+      'utf8',
+    );
+    const config = await Config.load();
+    class DryGitCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return (args) => (args[0] === 'rev-parse' ? TEST_SHA_A : '');
+      }
+    }
+    const dryCmd = new DryGitCmd(
+      [
+        '--ref=HEAD',
+        '--dry-run',
+        `--dag-config=${dryDagPath}`,
+        `--manifest-out=${dryManifestOut}`,
+        `--receipt-out=${dryReceiptOut}`,
+      ],
+      config,
+    );
+    vi.spyOn(dryCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(dryCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(dryCmd.run()).rejects.toThrow('EXIT_1');
+    const dryReceipt = JSON.parse(await readFile(dryReceiptOut, 'utf8'));
+    expect(dryReceipt.OverallStatus).toBe('failed');
+  });
+
+  it('P0 #5b: flags --layer-overrides escape hatch inside release-cert-receipt.json on both normal and failed-verification runs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-p0-5b-'));
+    tempDirs.push(dir);
+    const overridesPath = join(dir, 'overrides.json');
+    await writeFile(
+      overridesPath,
+      JSON.stringify({
+        'core-mj': { SuiteNames: ['custom-core-it'] },
+      }),
+      'utf8',
+    );
+    const receiptPath = join(dir, 'overrides-receipt.json');
+    const config = await Config.load();
+    class CleanGitCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return (args) => (args[0] === 'rev-parse' ? TEST_SHA_A : '');
+      }
+    }
+    const cmd = new CleanGitCmd(
+      ['--ref=HEAD', '--dry-run', `--layer-overrides=${overridesPath}`, `--receipt-out=${receiptPath}`],
+      config,
+    );
+    vi.spyOn(cmd, 'log').mockImplementation(() => undefined);
+    await cmd.run();
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(receipt.UsedLayerOverrides).toBe(true);
+    expect(receipt.OverriddenLayers).toEqual(['core-mj']);
+
+    // Also flagged when verification fails before execution
+    const failReceiptPath = join(dir, 'overrides-fail-receipt.json');
+    class DirtyGitCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return (args) => (args[0] === 'rev-parse' ? TEST_SHA_A : ' M dirty.ts');
+      }
+    }
+    const failCmd = new DirtyGitCmd(
+      ['--ref=HEAD', `--layer-overrides=${overridesPath}`, `--receipt-out=${failReceiptPath}`],
+      config,
+    );
+    vi.spyOn(failCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(failCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(failCmd.run()).rejects.toThrow('EXIT_1');
+    const failReceipt = JSON.parse(await readFile(failReceiptPath, 'utf8'));
+    expect(failReceipt.OverallStatus).toBe('failed');
+    expect(failReceipt.UsedLayerOverrides).toBe(true);
+    expect(failReceipt.OverriddenLayers).toEqual(['core-mj']);
   });
 });

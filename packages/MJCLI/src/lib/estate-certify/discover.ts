@@ -6,7 +6,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_ESTATE_DAG, ESTATE_CERT_SCHEMA_VERSION, GroupEstateLayersIntoLevels } from './planner.js';
 import type { EstateDagConfig, EstateLayerConfig } from './types.js';
@@ -67,6 +67,8 @@ export interface DiscoverOpenAppDagOptions {
   DefaultStepTimeoutMs?: number;
   /** Optional default kill/teardown grace period forwarded onto the emitted DAG config. */
   DefaultKillGraceMs?: number;
+  /** Optional warning callback invoked when scanning skips a broken symlink or invalid entry. */
+  OnWarning?: (message: string) => void;
 }
 
 const APP_MANIFEST_FILENAME = 'mj-app.json';
@@ -76,6 +78,10 @@ const ALLOWED_LAYER_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'Repo',
   'RepoDir',
   'DbDatabase',
+  'MetadataDir',
+  'TestMetadataDirs',
+  'AppInstallSource',
+  'MigrationsDir',
   'LastEdgeTag',
   'CurrentSha',
   'HasNewCommitsSincePriorEdge',
@@ -214,6 +220,10 @@ function parseLayerOverrideEntry(
   const repo = parseOptionalNonEmptyString(raw, 'Repo', sourcePath, sectionLabel, fieldPrefix);
   const repoDir = parseOptionalNonEmptyString(raw, 'RepoDir', sourcePath, sectionLabel, fieldPrefix);
   const dbDatabase = parseOptionalNonEmptyString(raw, 'DbDatabase', sourcePath, sectionLabel, fieldPrefix);
+  const metadataDir = parseOptionalNonEmptyString(raw, 'MetadataDir', sourcePath, sectionLabel, fieldPrefix);
+  const testMetadataDirs = parseOptionalStringArray(raw, 'TestMetadataDirs', sourcePath, sectionLabel, fieldPrefix);
+  const appInstallSource = parseOptionalNonEmptyString(raw, 'AppInstallSource', sourcePath, sectionLabel, fieldPrefix);
+  const migrationsDir = parseOptionalNonEmptyString(raw, 'MigrationsDir', sourcePath, sectionLabel, fieldPrefix);
   const lastEdgeTag = parseOptionalNonEmptyString(raw, 'LastEdgeTag', sourcePath, sectionLabel, fieldPrefix);
   const currentSha = parseOptionalNonEmptyString(raw, 'CurrentSha', sourcePath, sectionLabel, fieldPrefix);
   const hasNewCommits = parseOptionalBoolean(raw, 'HasNewCommitsSincePriorEdge', sourcePath, sectionLabel, fieldPrefix);
@@ -228,6 +238,10 @@ function parseLayerOverrideEntry(
     ...(repo !== undefined ? { Repo: repo } : {}),
     ...(repoDir !== undefined ? { RepoDir: repoDir } : {}),
     ...(dbDatabase !== undefined ? { DbDatabase: dbDatabase } : {}),
+    ...(metadataDir !== undefined ? { MetadataDir: metadataDir } : {}),
+    ...(testMetadataDirs !== undefined ? { TestMetadataDirs: testMetadataDirs } : {}),
+    ...(appInstallSource !== undefined ? { AppInstallSource: appInstallSource } : {}),
+    ...(migrationsDir !== undefined ? { MigrationsDir: migrationsDir } : {}),
     ...(lastEdgeTag !== undefined ? { LastEdgeTag: lastEdgeTag } : {}),
     ...(currentSha !== undefined ? { CurrentSha: currentSha } : {}),
     ...(hasNewCommits !== undefined ? { HasNewCommitsSincePriorEdge: hasNewCommits } : {}),
@@ -470,19 +484,58 @@ export function BuildOpenAppDagFromManifests(
   };
 }
 
-async function resolveRepoDirectories(options: DiscoverOpenAppDagOptions): Promise<{ Dir: string; Explicit: boolean }[]> {
+interface ResolvedRepoCandidates {
+  Candidates: { Dir: string; Name: string; Explicit: boolean }[];
+  SkippedDirectories: string[];
+}
+
+async function resolveRepoDirectories(options: DiscoverOpenAppDagOptions): Promise<ResolvedRepoCandidates> {
   if (options.RepoPaths) {
-    return options.RepoPaths.map((dir) => ({ Dir: path.resolve(dir), Explicit: true }));
+    return {
+      Candidates: options.RepoPaths.map((dir) => {
+        const resolved = path.resolve(dir);
+        return { Dir: resolved, Name: path.basename(resolved), Explicit: true };
+      }),
+      SkippedDirectories: [],
+    };
   }
   if (!options.ReposDir) {
     throw new Error('DiscoverOpenAppDagFromRepos requires either ReposDir or RepoPaths');
   }
   const root = path.resolve(options.ReposDir);
-  const entries = await readdir(root, { withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isDirectory())
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((entry) => ({ Dir: path.join(root, entry.name), Explicit: false }));
+  const entries = (await readdir(root, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+  const candidates: { Dir: string; Name: string; Explicit: boolean }[] = [];
+  const skippedDirectories: string[] = [];
+
+  for (const entry of entries) {
+    const fullPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      candidates.push({ Dir: fullPath, Name: entry.name, Explicit: false });
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      try {
+        const targetStat = await stat(fullPath);
+        if (targetStat.isDirectory()) {
+          candidates.push({ Dir: fullPath, Name: entry.name, Explicit: false });
+        } else {
+          skippedDirectories.push(`${entry.name} (symlink target is not a directory)`);
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        const reason = code ?? (error instanceof Error ? error.message : String(error));
+        const msg = `Skipping broken symlink '${fullPath}' during DAG discovery: ${reason}`;
+        if (options.OnWarning) {
+          options.OnWarning(msg);
+        } else {
+          console.warn(msg);
+        }
+        skippedDirectories.push(`${entry.name} (broken symlink: ${reason})`);
+      }
+    }
+  }
+
+  return { Candidates: candidates, SkippedDirectories: skippedDirectories };
 }
 
 /**
@@ -493,7 +546,7 @@ async function resolveRepoDirectories(options: DiscoverOpenAppDagOptions): Promi
 export async function DiscoverOpenAppDagFromRepos(
   options: DiscoverOpenAppDagOptions,
 ): Promise<EstateDagConfig> {
-  const candidates = await resolveRepoDirectories(options);
+  const { Candidates: candidates, SkippedDirectories: skippedDirectories } = await resolveRepoDirectories(options);
   const manifests: DiscoveredOpenAppManifest[] = [];
 
   for (const candidate of candidates) {
@@ -502,15 +555,29 @@ export async function DiscoverOpenAppDagFromRepos(
       if (candidate.Explicit) {
         throw new Error(`Explicit repo directory '${candidate.Dir}' is missing '${APP_MANIFEST_FILENAME}'`);
       }
+      skippedDirectories.push(`${candidate.Name} (missing ${APP_MANIFEST_FILENAME})`);
       continue;
     }
     const rawJson = await readFile(manifestPath, 'utf8');
     const parsed = ParseOpenAppManifestJson(rawJson, manifestPath, candidate.Dir);
     if (parsed.AppSlug === CORE_MJ_SLUG) {
+      skippedDirectories.push(`${candidate.Name} (reserved ${CORE_MJ_SLUG} slug)`);
       continue;
     }
     manifests.push(parsed);
   }
 
-  return BuildOpenAppDagFromManifests(manifests, options);
+  if (options.ReposDir && manifests.length === 0) {
+    const skippedSummary = skippedDirectories.length > 0 ? skippedDirectories.join(', ') : '(none)';
+    throw new Error(
+      `No '${APP_MANIFEST_FILENAME}' manifests discovered in '${path.resolve(options.ReposDir)}'. ` +
+      `Skipped subdirectories: ${skippedSummary}. Refusing to emit a ${CORE_MJ_SLUG}-only DAG.`,
+    );
+  }
+
+  const dag = BuildOpenAppDagFromManifests(manifests, options);
+  return {
+    ...dag,
+    SkippedDirectories: skippedDirectories,
+  };
 }

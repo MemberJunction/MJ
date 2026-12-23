@@ -28,8 +28,22 @@ export const EDGE_BENCH_RUNS = 2; // Locked Edge tier bench sample count
 /** Benchmark repetition count for LTS tier (`k=3`). */
 export const LTS_BENCH_RUNS = 3; // Locked LTS tier bench sample count
 
+/** Exact 40-character hexadecimal git commit SHA pattern. */
+export const FULL_GIT_SHA_PATTERN = /^[0-9a-fA-F]{40}$/;
+
 const VALID_DIALECTS: ReadonlySet<string> = new Set<EstateDialect>(['mssql', 'postgres']);
 const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
+const CORE_MJ_APP_SLUG = 'core-mj';
+const DEFAULT_METADATA_DIR = 'metadata';
+
+/** Derives a SQL-safe isolated database name for a layer when parallel DB isolation is enabled. */
+export function DeriveLayerDbDatabase(appSlug: string, baseDatabase?: string): string {
+  const sanitized = appSlug.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const prefix = baseDatabase && baseDatabase.trim().length > 0
+    ? baseDatabase.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+$/g, '')
+    : 'mj_cert';
+  return `${prefix}_${sanitized || 'layer'}`;
+}
 
 /** Default per-step timeout when neither layer nor DAG config specifies one (60 minutes). */
 export const DEFAULT_STEP_TIMEOUT_MS = 60 * 60 * 1000; // 60m fallback prevents hung certification steps
@@ -81,6 +95,14 @@ export interface BuildEstateCertPlanInput {
   Concurrency?: number;
   /** Optional host MJ monorepo/config root used as cwd for `ui-regression` and fallback for `integration-tests`/`benchmark`. */
   HostRoot?: string;
+  /** When true, skips per-layer provisioning steps (`migrate`, `sync-push`, `codegen`, `app-install`, `rls-reconcile`). Defaults to `false`. */
+  SkipProvision?: boolean;
+  /** When true, derives distinct `DB_DATABASE`/`PG_DATABASE` names per layer when `DbDatabase` is unset. */
+  IsolateLayerDatabases?: boolean;
+  /** Records whether `--layer-overrides` was supplied as an escape hatch. */
+  UsedLayerOverrides?: boolean;
+  /** AppSlugs overridden via `--layer-overrides`. */
+  OverriddenLayers?: readonly string[];
 }
 
 /** Walks up from `startDir` looking for the MJ monorepo root (directory containing `docker/regression/docker-compose.test.yml`). */
@@ -235,7 +257,8 @@ export function SortEstateLayers(layers: readonly EstateLayerConfig[]): EstateLa
   return GroupEstateLayersIntoLevels(layers).flat();
 }
 
-function selectWithUpstreamDependencies(
+/** Selects the requested app slugs along with all transitive upstream dependencies. */
+export function SelectEstateLayersWithUpstream(
   ordered: readonly EstateLayerConfig[],
   selectedApps: readonly string[] | undefined,
 ): EstateLayerConfig[] {
@@ -273,12 +296,123 @@ function formatCommandPreview(command: string, args: readonly string[]): string 
   return [command, ...args].map(quote).join(' ');
 }
 
+interface ProvisioningStepOptions {
+  Layer: EstateLayerConfig;
+  Dialect: EstateDialect;
+  TimeoutMs: number;
+  KillGraceField: { KillGraceMs?: number };
+  CwdField: { Cwd: string };
+  DialectEnv: Record<string, string>;
+}
+
+function buildMjPlannedStep(
+  stepId: string,
+  kind: EstatePlannedStep['Kind'],
+  args: string[],
+  opts: ProvisioningStepOptions,
+  envOverrides?: Record<string, string>,
+): EstatePlannedStep {
+  return {
+    StepId: stepId,
+    Kind: kind,
+    AppSlug: opts.Layer.AppSlug,
+    Dialect: opts.Dialect,
+    NoTeardown: true,
+    Command: 'mj',
+    Args: args,
+    TimeoutMs: opts.TimeoutMs,
+    ...opts.KillGraceField,
+    ...opts.CwdField,
+    CommandPreview: formatCommandPreview('mj', args),
+    Env: envOverrides ? { ...opts.DialectEnv, ...envOverrides } : opts.DialectEnv,
+  };
+}
+
+function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedStep[] {
+  const { Layer: layer, Dialect: dialect } = opts;
+  const steps: EstatePlannedStep[] = [];
+
+  // 1. migrate (per-dialect)
+  const migrateArgs = layer.MigrationsDir
+    ? ['migrate', '--dir', layer.MigrationsDir]
+    : ['migrate'];
+  steps.push(buildMjPlannedStep(`${layer.AppSlug}:${dialect}:migrate`, 'migrate', migrateArgs, opts));
+
+  // 2. sync-push (primary metadata dir + optional test metadata dirs)
+  const metadataDir = layer.MetadataDir ?? DEFAULT_METADATA_DIR;
+  steps.push(
+    buildMjPlannedStep(
+      `${layer.AppSlug}:${dialect}:sync-push`,
+      'sync-push',
+      ['sync', 'push', '--dir', metadataDir, '--ci'],
+      opts,
+    ),
+  );
+  const testMetadataDirs = layer.TestMetadataDirs ?? [];
+  for (let i = 0; i < testMetadataDirs.length; i += 1) {
+    steps.push(
+      buildMjPlannedStep(
+        `${layer.AppSlug}:${dialect}:sync-push-test-${i + 1}`,
+        'sync-push',
+        ['sync', 'push', '--dir', testMetadataDirs[i], '--ci'],
+        opts,
+      ),
+    );
+  }
+
+  // 3. codegen (DB-only --skipfiles on fresh bootstrap)
+  steps.push(
+    buildMjPlannedStep(`${layer.AppSlug}:${dialect}:codegen`, 'codegen', ['codegen', '--skipfiles'], opts),
+  );
+
+  // 4. app-install (OpenApp / BizApp layers only)
+  if (layer.AppSlug !== CORE_MJ_APP_SLUG) {
+    const installSource = layer.AppInstallSource ?? layer.RepoDir ?? layer.Repo ?? layer.AppSlug;
+    steps.push(
+      buildMjPlannedStep(
+        `${layer.AppSlug}:${dialect}:app-install`,
+        'app-install',
+        ['app', 'install', installSource, '--non-interactive'],
+        opts,
+      ),
+    );
+  }
+
+  // 5. rls-reconcile (explicitly AFTER sync-push and app-install so new RLS roles compile into native SQL policies)
+  steps.push(
+    buildMjPlannedStep(`${layer.AppSlug}:${dialect}:rls-reconcile`, 'rls-reconcile', ['rls', 'reconcile'], opts),
+  );
+
+  return steps;
+}
+
+function buildDialectDbEnv(
+  layer: EstateLayerConfig,
+  dialect: EstateDialect,
+  dialectOverrides: Record<string, string>,
+  isolateLayerDatabases: boolean,
+): Record<string, string> {
+  const baseDb = dialect === 'postgres'
+    ? (dialectOverrides.PG_DATABASE ?? dialectOverrides.DB_DATABASE)
+    : dialectOverrides.DB_DATABASE;
+  const resolvedDb = layer.DbDatabase
+    ?? (isolateLayerDatabases ? DeriveLayerDbDatabase(layer.AppSlug, baseDb) : undefined);
+  if (!resolvedDb) {
+    return {};
+  }
+  return dialect === 'postgres'
+    ? { DB_DATABASE: resolvedDb, PG_DATABASE: resolvedDb }
+    : { DB_DATABASE: resolvedDb };
+}
+
 function buildLayerSteps(
   layer: EstateLayerConfig,
   dialects: readonly EstateDialect[],
   benchConfig: EstateBenchConfig,
   tier: EstateTier,
   hostRoot: string,
+  skipProvision: boolean,
+  isolateLayerDatabases: boolean,
   dialectEnvOverrides?: EstateDagConfig['DialectEnv'],
   defaultStepTimeoutMs?: number,
   defaultKillGraceMs?: number,
@@ -296,12 +430,14 @@ function buildLayerSteps(
         MJ_WORLD_MANIFEST_PATH: layer.WorldManifestPath,
       }
     : {};
+  const derivedLayerDb = layer.DbDatabase
+    ?? (isolateLayerDatabases ? DeriveLayerDbDatabase(layer.AppSlug) : undefined);
   const baseEnv: Record<string, string> = {
     MJ_ESTATE_CERTIFICATION: '1',
     MJ_IT_NO_TEARDOWN: '1',
     MJ_ESTATE_LAYER: layer.AppSlug,
     MJ_ESTATE_TIER: tier,
-    ...(layer.DbDatabase ? { DB_DATABASE: layer.DbDatabase } : {}),
+    ...(derivedLayerDb ? { DB_DATABASE: derivedLayerDb } : {}),
     ...manifestEnv,
   };
   const steps: EstatePlannedStep[] = [];
@@ -313,11 +449,29 @@ function buildLayerSteps(
 
   for (const dialect of dialects) {
     const dbPlatform = DialectToDbPlatform(dialect);
+    const perDialectOverrides = dialectEnvOverrides?.[dialect] ?? {};
+    const dialectDbEnv = buildDialectDbEnv(layer, dialect, perDialectOverrides, isolateLayerDatabases);
     const dialectEnv: Record<string, string> = {
       ...baseEnv,
       DB_PLATFORM: dbPlatform,
-      ...(dialectEnvOverrides?.[dialect] ?? {}),
+      ...perDialectOverrides,
+      ...dialectDbEnv,
     };
+    const stepOpts: ProvisioningStepOptions = {
+      Layer: layer,
+      Dialect: dialect,
+      TimeoutMs: timeoutMs,
+      KillGraceField: killGraceField,
+      CwdField: testCwdField,
+      DialectEnv: dialectEnv,
+    };
+
+    // 1..5: Canonical clean-room provisioning stages (unless explicitly bypassed via --skip-provision)
+    if (!skipProvision) {
+      steps.push(...buildProvisioningSteps(stepOpts));
+    }
+
+    // 6. world-seed
     if (layer.WorldSeedScript) {
       const seedArgs = [layer.WorldSeedScript];
       steps.push({
@@ -335,49 +489,44 @@ function buildLayerSteps(
         Env: dialectEnv,
       });
     }
+
+    // 7. integration-tests
     for (let i = 0; i < suiteNames.length; i += 1) {
       const suiteName = suiteNames[i];
       const suiteArgs = ['test', 'suite', '--name', suiteName, '--format', 'json'];
-      steps.push({
-        StepId: i === 0
-          ? `${layer.AppSlug}:${dialect}:integration-tests`
-          : `${layer.AppSlug}:${dialect}:integration-tests-${i + 1}`,
-        Kind: 'integration-tests',
-        AppSlug: layer.AppSlug,
-        Dialect: dialect,
-        NoTeardown: true,
-        Command: 'mj',
-        Args: suiteArgs,
-        TimeoutMs: timeoutMs,
-        ...killGraceField,
-        ...testCwdField,
-        CommandPreview: formatCommandPreview('mj', suiteArgs),
-        Env: { ...dialectEnv, MJ_INTEGRATION_TEST: '1' },
-      });
+      steps.push(
+        buildMjPlannedStep(
+          i === 0
+            ? `${layer.AppSlug}:${dialect}:integration-tests`
+            : `${layer.AppSlug}:${dialect}:integration-tests-${i + 1}`,
+          'integration-tests',
+          suiteArgs,
+          stepOpts,
+          { MJ_INTEGRATION_TEST: '1' },
+        ),
+      );
     }
+
+    // 8. benchmark (when --bench)
     if (benchConfig.Enabled && benchSuite) {
       const benchArgs = ['test', 'benchmark', '--suite', benchSuite, '--db-engine', dbPlatform, '--format', 'json'];
       steps.push({
-        StepId: `${layer.AppSlug}:${dialect}:benchmark`,
-        Kind: 'benchmark',
-        AppSlug: layer.AppSlug,
-        Dialect: dialect,
-        NoTeardown: true,
-        Command: 'mj',
-        Args: benchArgs,
+        ...buildMjPlannedStep(
+          `${layer.AppSlug}:${dialect}:benchmark`,
+          'benchmark',
+          benchArgs,
+          stepOpts,
+          {
+            MJ_INTEGRATION_TEST: '1',
+            MJ_BENCH_RUNS: String(benchConfig.RunsPerTier),
+          },
+        ),
         Repetitions: benchConfig.RunsPerTier,
-        TimeoutMs: timeoutMs,
-        ...killGraceField,
-        ...testCwdField,
-        CommandPreview: formatCommandPreview('mj', benchArgs),
-        Env: {
-          ...dialectEnv,
-          MJ_INTEGRATION_TEST: '1',
-          MJ_BENCH_RUNS: String(benchConfig.RunsPerTier),
-        },
       });
     }
   }
+
+  // 9. ui-regression (when enabled)
   if (regressionSuite) {
     const regressionArgs = [
       'test',
@@ -455,7 +604,7 @@ export function RedactPlanSecrets(plan: EstateCertPlan): EstateCertPlan {
  */
 export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCertPlan {
   const ordered = SortEstateLayers(input.Dag.Layers);
-  const selected = selectWithUpstreamDependencies(ordered, input.SelectedApps);
+  const selected = SelectEstateLayersWithUpstream(ordered, input.SelectedApps);
   if (input.BenchEnabled && !selected.some((layer) => Boolean(layer.BenchmarkSuiteName?.trim()))) {
     throw new Error(
       '--bench was requested, but none of the selected estate DAG layers define a BenchmarkSuiteName',
@@ -465,6 +614,10 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
   const concurrency = ParseConcurrency(input.Concurrency);
   const generatedAt = input.GeneratedAt ?? new Date().toISOString();
   const hostRoot = resolveHostRoot(input.HostRoot);
+  const skipProvision = Boolean(input.SkipProvision);
+  const isolateLayerDatabases = Boolean(input.IsolateLayerDatabases ?? input.Dag.IsolateLayerDatabases);
+  const usedLayerOverrides = Boolean(input.UsedLayerOverrides);
+  const overriddenLayers = [...new Set(input.OverriddenLayers ?? [])].sort();
   const selectedLevels = GroupEstateLayersIntoLevels(selected);
 
   const planOneLayer = (layer: EstateLayerConfig, levelIndex: number): EstatePlannedLayer => {
@@ -477,6 +630,8 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       benchConfig,
       input.Tier,
       hostRoot,
+      skipProvision,
+      isolateLayerDatabases,
       input.Dag.DialectEnv,
       input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
       input.Dag.DefaultKillGraceMs,
@@ -493,6 +648,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       Layer: levelIndex,
       DependsOn: [...layer.DependsOn],
       GitSha: layer.CurrentSha ?? input.GitSha,
+      ...(layer.CleanTree !== undefined ? { CleanTree: layer.CleanTree } : {}),
       HasNewCommitsSincePriorEdge: hasChanges,
       ReleaseAction: hasChanges ? 'release' : 'skip-release',
       TestAction: 'run-full-tests',
@@ -520,6 +676,9 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
     BenchEnabled: input.BenchEnabled,
     BenchRunsPerTier: benchConfig.RunsPerTier,
     Concurrency: concurrency,
+    SkipProvision: skipProvision,
+    UsedLayerOverrides: usedLayerOverrides,
+    OverriddenLayers: overriddenLayers,
     GeneratedAt: generatedAt,
     Layers: plannedLayers,
     Levels: plannedLevels,
@@ -568,6 +727,9 @@ export function BuildEstateCertReceipt(
     Dialects: [...plan.Dialects],
     OverallStatus: overallStatus,
     Concurrency: plan.Concurrency ?? DEFAULT_ESTATE_CONCURRENCY,
+    ProvisioningSkipped: Boolean(plan.SkipProvision),
+    UsedLayerOverrides: Boolean(plan.UsedLayerOverrides),
+    OverriddenLayers: [...new Set(plan.OverriddenLayers ?? [])].sort(),
     Layers: layerReceipts,
     Levels: levelReceipts,
     BenchEnabled: plan.BenchEnabled,
