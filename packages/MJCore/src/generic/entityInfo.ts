@@ -3586,6 +3586,9 @@ export class EntityInfo extends BaseInfo {
                         if (parsed['AutoEnsureOnSave'] !== undefined && parsed['AutoEnsureOnSave'] !== null) {
                             config.AutoEnsureOnSave = this.parseSubtypeSelectorBooleanFlag(parsed, 'AutoEnsureOnSave');
                         }
+                        if (parsed['RequireResolvedSubtype'] !== undefined && parsed['RequireResolvedSubtype'] !== null) {
+                            config.RequireResolvedSubtype = this.parseSubtypeSelectorBooleanFlag(parsed, 'RequireResolvedSubtype');
+                        }
                         if (parsed['OnSubtypeChange'] !== undefined && parsed['OnSubtypeChange'] !== null) {
                             config.OnSubtypeChange = this.parseSubtypeSelectorChangeBehavior(parsed);
                         }

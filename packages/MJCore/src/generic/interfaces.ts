@@ -293,6 +293,20 @@ export class PotentialDuplicateResponse {
 }
 
 /**
+ * Result returned by {@link IEntityDataProvider.FindISAChildEntity}.
+ *
+ * When a child record exists and the caller can read it, `ChildEntityName` names that child entity.
+ * When a child record exists in the database for a parent the caller can read, but the caller is
+ * not permitted to read the child, `ChildAccessDenied` is `true` and `ChildEntityName` is empty
+ * so the restricted subtype name is not disclosed while letting the caller stop cleanly instead
+ * of mistaking the record for a bare parent.
+ */
+export interface ISAChildDiscoveryResult {
+    ChildEntityName: string;
+    ChildAccessDenied?: boolean;
+}
+
+/**
  * Interface for entity data providers.
  * Defines core CRUD operations and record change tracking.
  * Implementations handle database-specific operations for entity persistence.
@@ -300,7 +314,7 @@ export class PotentialDuplicateResponse {
 export interface IEntityDataProvider {
     Config(configData: ProviderConfigDataBase): Promise<boolean>
 
-    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{}>
+    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{} | null>
 
     Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions) : Promise<{}>
 
@@ -312,14 +326,18 @@ export interface IEntityDataProvider {
      * Discovers which IS-A child entity, if any, has a record with the given primary key.
      * Used by BaseEntity.InitializeChildEntity() after loading a record to find the
      * most-derived child type. Implementations should execute a single UNION ALL query
-     * across all child entity tables for efficiency.
+     * across all child entity base views for efficiency.
      *
      * @param entityInfo The parent entity's EntityInfo (to find its child entity types)
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user for server-side operations
-     * @returns The child entity name if found, or null if no child record exists
+     * @returns The child entity discovery result if found (or access-denied), or null if no child record exists
      */
-    FindISAChildEntity?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string } | null>;
+    FindISAChildEntity?(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<ISAChildDiscoveryResult | null>;
 
     /**
      * Discovers ALL IS-A child entities that have records with the given primary key.
@@ -327,11 +345,15 @@ export interface IEntityDataProvider {
      * children can coexist. Same UNION ALL query as FindISAChildEntity, but returns all matches.
      *
      * @param entityInfo The parent entity's EntityInfo (to find its child entity types)
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user for server-side operations
      * @returns Array of child entity names found (empty if none)
      */
-    FindISAChildEntities?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string }[]>;
+    FindISAChildEntities?(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<ISAChildDiscoveryResult[]>;
 
     /**
      * Batch-discovers IS-A child entity types for multiple parent primary keys in a single
@@ -589,10 +611,17 @@ export class EntityDeleteOptions {
 
     /**
      * When true, this entity is being deleted as part of an IS-A parent chain
-     * initiated by a child entity. The child deletes itself first (FK constraint),
-     * then cascades deletion to its parent.
+     * initiated by a required-subtype child entity. The child deletes itself first (FK constraint),
+     * then cascades deletion up to its parent.
      */
     IsParentEntityDelete?: boolean = false;
+
+    /**
+     * When true, this child entity is being deleted as part of a downward IS-A cascade
+     * initiated by its parent entity. The child deletes its own subtree downward and does not
+     * cascade back up to its parent. Server-side / in-process only.
+     */
+    IsChildCascadeDelete?: boolean = false;
 
     /**
      * Cycle guard for the delete graph. Delete-path counterpart of
