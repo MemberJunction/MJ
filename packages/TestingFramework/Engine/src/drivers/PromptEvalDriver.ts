@@ -164,10 +164,15 @@ export class PromptEvalDriver extends BaseTestDriver {
 
         const passedChecks = oracleResults.filter((r) => r.passed).length;
         const resolvedModel = result.promptRun?.Model?.trim() || result.modelInfo?.modelName?.trim();
+        // Only persist TargetLogID when AIPromptRun was actually saved to __mj.AIPromptRun
+        // (avoids storing orphaned client-only UUIDs that break Run Tape inspection).
+        const persistedPromptRunId = result.promptRun?.IsSaved && result.promptRun.ID
+            ? result.promptRun.ID
+            : '';
         return {
             targetType: 'AI Prompt',
-            targetLogEntityId: this.getPromptRunsEntityId() ?? undefined,
-            targetLogId: result.promptRun?.ID ?? '',
+            targetLogEntityId: persistedPromptRunId ? (this.getPromptRunsEntityId() ?? undefined) : undefined,
+            targetLogId: persistedPromptRunId,
             status: this.determineStatus(oracleResults),
             score: this.calculateScore(oracleResults, config.scoringWeights),
             oracleResults,

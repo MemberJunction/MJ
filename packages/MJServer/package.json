@@ -68,6 +68,10 @@
       "types": "./dist/operations/GetCanaryReportOperation.d.ts",
       "default": "./dist/operations/GetCanaryReportOperation.js"
     },
+    "./get-benchmark-leaderboard-operation": {
+      "types": "./dist/operations/GetBenchmarkLeaderboardOperation.d.ts",
+      "default": "./dist/operations/GetBenchmarkLeaderboardOperation.js"
+    },
     "./ai-experiment-scoring-service": {
       "types": "./dist/services/AIExperimentScoringService.d.ts",
       "default": "./dist/services/AIExperimentScoringService.js"

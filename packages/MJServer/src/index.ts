@@ -387,6 +387,10 @@ export {
     type CanaryLosingRunItem,
 } from './operations/GetCanaryReportOperation.js';
 export {
+    TestingGetBenchmarkLeaderboardOperation,
+    LoadGetBenchmarkLeaderboardOperation,
+} from './operations/GetBenchmarkLeaderboardOperation.js';
+export {
     AI_EXPERIMENT_ENQUEUE_SCORE_OP,
     AI_EXPERIMENT_CLAIM_SCORE_OP,
     AI_EXPERIMENT_RECORD_SCORE_OP,
@@ -528,6 +532,7 @@ import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
 import { LoadCanaryOperations } from './operations/CanaryOperations.js';
 import { LoadGetCanaryReportOperation } from './operations/GetCanaryReportOperation.js';
+import { LoadGetBenchmarkLeaderboardOperation } from './operations/GetBenchmarkLeaderboardOperation.js';
 import { LoadAIExperimentScoring, StartAIExperimentScoreReconciler } from './services/AIExperimentScoringService.js';
 import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
@@ -548,6 +553,7 @@ LoadToursServer();
 LoadMessagingAppOperations();
 LoadCanaryOperations();
 LoadGetCanaryReportOperation();
+LoadGetBenchmarkLeaderboardOperation();
 LoadAIExperimentScoring();
 InstallAIExperimentRuntime();
 MessagingAppServerContext.Instance.Configure({

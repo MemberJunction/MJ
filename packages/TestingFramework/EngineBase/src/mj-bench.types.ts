@@ -199,3 +199,31 @@ export interface BenchmarkComparison {
   failureReasons: string[];
   passed: boolean;
 }
+
+/** Remote operation key for loading benchmark definitions, leaderboards, and trend history. */
+export const TESTING_GET_BENCHMARK_LEADERBOARD_KEY = 'Testing.GetBenchmarkLeaderboard' as const;
+
+/** Metadata summary of an available benchmark definition (repo-shipped or live DB). */
+export interface BenchmarkDefinitionSummary {
+  Id: string;
+  Name: string;
+  Version: string;
+  Description: string;
+  Source: 'repository' | 'database';
+  PillarCount: number;
+  TargetCount: number;
+}
+
+/** Input payload for `Testing.GetBenchmarkLeaderboard`. */
+export interface GetBenchmarkLeaderboardInput {
+  BenchmarkId?: string | null;
+}
+
+/** Output payload for `Testing.GetBenchmarkLeaderboard`. */
+export interface GetBenchmarkLeaderboardOutput {
+  Definitions: BenchmarkDefinitionSummary[];
+  ActiveBenchmarkId: string;
+  Leaderboard: Leaderboard | null;
+  History: LeaderboardHistory | null;
+  Source: 'artifact' | 'live-db' | 'none';
+}

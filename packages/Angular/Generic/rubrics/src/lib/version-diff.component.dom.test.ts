@@ -13,7 +13,7 @@ describe('RubricVersionDiffComponent (DOM)', () => {
 
     it('names the draft when there is no published base', () => {
         const host = render(component => { component.Draft = Draft(); });
-        expect(host.querySelector('h2')?.textContent).toContain('This version');
+        expect(host.querySelector('h2')?.textContent).toContain('Rubric Version');
         expect(host.textContent).toContain('Weight 1');
         expect(host.querySelectorAll('.diff-side').length).toBe(1);
     });
@@ -67,5 +67,23 @@ describe('RubricVersionDiffComponent (DOM)', () => {
         });
         expect(host.textContent).toContain('Removed in draft');
         expect(host.textContent).toContain('Good is not on the draft');
+    });
+    it('hides Rubric version diff eyebrow when Base is null and shows Rubric Version · version', async () => {
+        const draft: RubricVersionSnapshot = {
+            versionId: 'v-1',
+            majorVersion: 1,
+            minorVersion: 0,
+            patchVersion: 0,
+            nodes: [],
+            scales: [],
+            bands: [],
+        };
+        const fixture = TestBed.createComponent(RubricVersionDiffComponent);
+        fixture.componentInstance.Base = null;
+        fixture.componentInstance.Draft = draft;
+        fixture.detectChanges();
+        const text = fixture.nativeElement.textContent as string;
+        expect(text).toContain('Rubric Version · 1.0.0');
+        expect(text.toLowerCase()).not.toContain('rubric version diff');
     });
 });

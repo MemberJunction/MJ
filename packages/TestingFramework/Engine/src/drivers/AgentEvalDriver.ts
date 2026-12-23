@@ -417,10 +417,11 @@ export class AgentEvalDriver extends BaseTestDriver {
             );
 
             // Build result
+            const persistedAgentRunId = finalAgentRun.IsSaved === false ? '' : (finalAgentRun.ID ?? '');
             const result: DriverExecutionResult = {
                 targetType: 'AI Agent',
-                targetLogEntityId: this.getAIAgentRunsEntityId(context.provider) || undefined,
-                targetLogId: finalAgentRun.ID,
+                targetLogEntityId: persistedAgentRunId ? (this.getAIAgentRunsEntityId(context.provider) || undefined) : undefined,
+                targetLogId: persistedAgentRunId,
                 status,
                 score,
                 oracleResults,
