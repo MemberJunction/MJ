@@ -1943,8 +1943,7 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (9 classes)
-// @memberjunction/testing-engine (5 classes)
+// @memberjunction/testing-engine (10 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
@@ -3695,11 +3694,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RubricCalibrationTestDriver,
     TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
-    TestingInspectEvidenceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TestingInspectEvidenceServerOperation,
     TestingPreviewPromotionServerOperation,
     DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
