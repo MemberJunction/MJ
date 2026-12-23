@@ -1,0 +1,18 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import '@memberjunction/ui-primitives-core/styles/tokens.css';
+import '@memberjunction/display-core/display-tokens.css';
+import '@memberjunction/display-react/display-react.css';
+import './styles/app.css';
+import { App } from './components/App.js';
+
+const rootElement = document.getElementById('root');
+if (!rootElement) {
+  throw new Error('Root element "#root" not found in index.html.');
+}
+
+createRoot(rootElement).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
