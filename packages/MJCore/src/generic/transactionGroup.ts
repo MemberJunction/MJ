@@ -346,7 +346,9 @@ export abstract class TransactionGroupBase {
      * @param entity 
      */
     public RegisterPreprocessing(entity: BaseEntity): void {
-        this.assertAcceptingEnrollment('RegisterPreprocessing');
+        if (!(this._status === 'In Progress' && this._waitingForPreprocessing)) {
+            this.assertAcceptingEnrollment('RegisterPreprocessing');
+        }
         const existingEntry = this._preprocessingItems.find((i) => i.entity === entity);
         if (!existingEntry) {
             let resolveFn!: () => void;

@@ -415,6 +415,7 @@ class InMemoryISAProvider extends TestMetadataProvider {
     public FailLoadOnEntity: string | null = null;
     public NextAutoId = 42;
     public ObservedDisjointFilters: string[] = [];
+    public ObservedDisjointLookups: Array<{ entity: string; pk: string }> = [];
     public ObservedSavedPKs = new Map<string, unknown[]>();
     public DeleteCalls: Array<{ entity: string; id: string }> = [];
     public LockedParents: Array<{ entity: string; pk: string }> = [];
@@ -594,6 +595,7 @@ class InMemoryISAProvider extends TestMetadataProvider {
 
     public FindISAChildEntities?: (entityInfo: EntityInfo, recordPKValue: string) => Promise<{ ChildEntityName: string }[]> =
         async (entityInfo: EntityInfo, recordPKValue: string) => {
+            this.ObservedDisjointLookups.push({ entity: entityInfo.Name, pk: String(recordPKValue) });
             const id = String(recordPKValue).toLowerCase();
             const found: { ChildEntityName: string }[] = [];
             for (const child of entityInfo.ChildEntities) {
@@ -791,8 +793,24 @@ describe('BaseEntity IS-A hierarchy fixes (PR B)', () => {
         expect(saved).toBe(true);
         expect(child.Get('ID')).toBe(77);
         expect(child.PrimaryKey.Values()).toBe('77');
-        expect(provider.ObservedDisjointFilters).toContain("ID = '77'");
+        expect(provider.ObservedDisjointLookups).toContainEqual({ entity: 'AutoParents', pk: '77' });
         expect(provider.ObservedSavedPKs.get('AutoChildren')).toEqual([77]);
+
+        // Also verify Tier 2 RunViews fallback receives the mirrored DB-generated PK when FindISAChildEntities/FindISAChildEntity are absent
+        const fallbackProvider = await setupProvider();
+        fallbackProvider.NextAutoId = 78;
+        fallbackProvider.FindISAChildEntities = undefined;
+        (fallbackProvider as unknown as { FindISAChildEntity?: unknown }).FindISAChildEntity = undefined;
+
+        const child2 = await fallbackProvider.GetEntityObject<BaseEntity>('AutoChildren', user);
+        child2.NewRecord();
+        child2.Set('Title', 'Auto Parent Title 2');
+        child2.Set('Detail', 'Auto Child Detail 2');
+
+        expect(await child2.Save()).toBe(true);
+        expect(child2.Get('ID')).toBe(78);
+        expect(fallbackProvider.ObservedDisjointFilters).toContain("ID = '78'");
+        expect(fallbackProvider.ObservedSavedPKs.get('AutoChildren')).toEqual([78]);
     });
 
     // ISA-007
