@@ -14,13 +14,16 @@ export interface SkipGateTest {
 }
 
 /**
- * Judge a suite run's integration skips. Each test's expected check Ids come from the bundles its
- * Configuration selects, so a registered check that never reported is caught as well.
+ * Judge a suite or single-test run's integration skips. Each test's expected check Ids come from
+ * the bundles its Configuration selects, so a registered check that never reported is caught as well.
  *
- * @param result the suite result from `TestEngine.RunSuite`
+ * @param result the suite result from `TestEngine.RunSuite` (or `{ testResults }` from `TestEngine.RunTest`)
  * @param tests the engine's loaded Tests, used to read each result's Configuration
  */
-export function EvaluateSuiteSkipGate(result: TestSuiteRunResult, tests: readonly SkipGateTest[]): SkipGateReport {
+export function EvaluateSuiteSkipGate(
+    result: Pick<TestSuiteRunResult, 'testResults'>,
+    tests: readonly SkipGateTest[],
+): SkipGateReport {
     const configByTestId = new Map(tests.map(t => [NormalizeUUID(t.ID), t.Configuration] as const));
     const expected: ExpectedChecksByTest = new Map(
         result.testResults.map(r => [r.testId, ExpectedCheckIds(configByTestId.get(NormalizeUUID(r.testId)))] as const)
