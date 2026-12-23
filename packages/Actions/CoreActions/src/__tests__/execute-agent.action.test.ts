@@ -290,6 +290,7 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
             Params: [
                 { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
                 { Name: 'ConversationDetailID', Type: 'Input', Value: 'DETAIL-1' },
+                { Name: 'PersistArtifacts', Type: 'Input', Value: true },
             ] as Param[],
             ContextUser: { ID: 'u-1' },
         };
@@ -344,7 +345,10 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
         ]);
     });
 
-    it('skips ProcessAgentArtifacts when PersistArtifacts is false', async () => {
+    it.each([
+        ['false', [{ Name: 'PersistArtifacts', Type: 'Input', Value: false }]],
+        ['not given', []],
+    ])('saves no artifact when PersistArtifacts is %s', async (_label, persistParam) => {
         processAgentArtifactsMock.mockReset();
         runAgentMock.mockResolvedValue({
             success: true,
@@ -355,7 +359,7 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
         const params = {
             Params: [
                 { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
-                { Name: 'PersistArtifacts', Type: 'Input', Value: false },
+                ...persistParam,
             ] as Param[],
             ContextUser: { ID: 'u-1' },
         };

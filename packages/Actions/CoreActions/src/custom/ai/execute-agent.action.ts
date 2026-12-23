@@ -70,7 +70,7 @@ export class ExecuteAgentAction extends BaseAction {
             const conversationDetailId = this.getStringParam(params, 'conversationdetailid');
             const lastRunId = this.getStringParam(params, 'lastrunid');
             const maxExecutionTimeMs = this.getNumericParam(params, 'maxexecutiontimems');
-            const persistArtifacts = this.getBooleanParam(params, 'persistartifacts', true);
+            const persistArtifacts = this.getBooleanParam(params, 'persistartifacts', false);
 
             const runner = new AgentRunner();
             // Never TrustReservedRunData: Data is caller- or model-authored (see the class doc).

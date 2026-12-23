@@ -11,6 +11,7 @@ import {
 import {
     DashboardEngine,
     MJDashboardEntityExtended,
+    QueryEngine,
     type DashboardUserPermissions,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine, type OpenResourceCommand } from '@memberjunction/ai-core-plus';
@@ -186,6 +187,22 @@ function getOutput(params: RunActionParams, name: string): unknown {
     return found?.Value;
 }
 
+/** Makes the query engine hold these queries; `canRun` is what `UserCanRun` answers for the caller. */
+function mockQueryEngine(queries: Array<{ ID: string; canRun: boolean }>): void {
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue({
+        Config: vi.fn(async () => undefined),
+        Queries: queries.map((q) => ({ ID: q.ID, UserCanRun: () => ({ canRun: q.canRun, deniedEntities: [] }) })),
+    } as unknown as QueryEngine);
+}
+
+/** Answers a view like the database does: the rows whose name has the searched text, in name order, cut at the row limit. */
+function answerFromRows<T extends { Name: string }>(rows: readonly T[], rvParams: RunViewParams): { Success: boolean; Results: T[] } {
+    const needle = /LIKE '%(.*?)%'/i.exec(String(rvParams.ExtraFilter ?? ''))?.[1]?.toLowerCase();
+    const matches = rows.filter((r) => !needle || r.Name.toLowerCase().includes(needle)).sort((a, b) => a.Name.localeCompare(b.Name));
+    const limit = rvParams.IgnoreMaxRows ? matches.length : (rvParams.MaxRows ?? matches.length);
+    return { Success: true, Results: matches.slice(0, limit) };
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const runAction = (action: any, params: RunActionParams): Promise<ActionResultSimple> => action.InternalRunAction(params);
 
@@ -194,6 +211,7 @@ describe('Dashboard CoreActions', () => {
 
     beforeEach(() => {
         runViewMock.mockReset();
+        mockQueryEngine([{ ID: QUERY_ID_1, canRun: true }]);
         vi.spyOn(AgentUserPolicyEngine.Instance, 'IsActiveExecutingAgentReadOnly').mockReturnValue(false);
         permsSpy = vi.spyOn(DashboardEngine.Instance, 'GetDashboardPermissions').mockImplementation(
             (dashboardId: string, userId: string): DashboardUserPermissions => ({
@@ -521,6 +539,36 @@ describe('Dashboard CoreActions', () => {
             expect(result.ResultCode).toBe('UNSUPPORTED_DASHBOARD_TYPE');
             expect(existing.Save).not.toHaveBeenCalled();
         });
+
+        it.each([
+            ['cut-off JSON', '{"layoutMode":"golden-layout","layout":{"root":'],
+            ['JSON that is not an object', '["keep me"]'],
+        ])('renames a dashboard and keeps a stored layout it cannot read: %s', async (_label, stored) => {
+            const existing = createMockDashboardEntity({ ID: DASHBOARD_ID_1, Name: 'Old', UIConfigDetails: stored });
+            const params = makeParams({ DashboardID: DASHBOARD_ID_1, Name: 'New' }, { provider: makeProvider({ entityFactory: () => existing }) });
+
+            const result = await runAction(new UpdateDashboardAction(), params);
+
+            expect(result.Success, result.Message).toBe(true);
+            expect(existing.Name).toBe('New');
+            expect(existing.UIConfigDetails).toBe(stored);
+        });
+
+        it.each([
+            ['AddPanels', { AddPanels: [{ PanelID: 'p', Title: 'P', PartType: 'Query', Config: { queryId: QUERY_ID_1 } }] }],
+            ['Settings', { Settings: { theme: 'dark' } }],
+        ])('refuses %s on a stored layout it cannot read', async (_label, change) => {
+            const stored = '{"layout":{"root":';
+            const existing = createMockDashboardEntity({ ID: DASHBOARD_ID_1, UIConfigDetails: stored });
+            const params = makeParams({ DashboardID: DASHBOARD_ID_1, ...change }, { provider: makeProvider({ entityFactory: () => existing }) });
+
+            const result = await runAction(new UpdateDashboardAction(), params);
+
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('UNREADABLE_LAYOUT');
+            expect(existing.UIConfigDetails).toBe(stored);
+            expect(existing.Save).not.toHaveBeenCalled();
+        });
     });
 
     describe('Get Dashboard & List Dashboards', () => {
@@ -586,6 +634,53 @@ describe('Dashboard CoreActions', () => {
     });
 
     describe('Search Dashboard Sources', () => {
+        it.each([
+            ['view', 'MJ: User Views', { Entity: '' }],
+            ['query', 'MJ: Queries', {}],
+            ['component', 'MJ: Components', {}],
+        ])('finds a %s that sorts after hundreds of others by name', async (kind, entityName, extra) => {
+            const rows = Array.from({ length: 300 }, (_, i) => ({ ID: `other-${i}`, Name: `Alpha ${i}`, ...extra }));
+            rows.push({ ID: QUERY_ID_1, Name: 'Zebra Totals', ...extra });
+            runViewMock.mockImplementation(async (rvParams: RunViewParams) =>
+                rvParams.EntityName === entityName ? answerFromRows(rows, rvParams) : { Success: true, Results: [] }
+            );
+            const params = makeParams({ Query: 'zebra', Kinds: [kind] }, { provider: makeProvider() });
+
+            await runAction(new SearchDashboardSourcesAction(), params);
+
+            expect((getOutput(params, 'Results') as Array<{ name: string }>).map((r) => r.name)).toEqual(['Zebra Totals']);
+        });
+
+        it.each([
+            ['artifact', 'MJ: Artifacts'],
+            ['view', 'MJ: User Views'],
+            ['query', 'MJ: Queries'],
+            ['component', 'MJ: Components'],
+        ])('searches %s sources for the typed text, not as a pattern', async (kind, entityName) => {
+            runViewMock.mockResolvedValue({ Success: true, Results: [] });
+            const params = makeParams({ Query: "50%_[x]!'s", Kinds: [kind] }, { provider: makeProvider() });
+
+            await runAction(new SearchDashboardSourcesAction(), params);
+
+            const sent = runViewMock.mock.calls.map((c) => c[0] as RunViewParams).find((p) => p.EntityName === entityName);
+            expect(sent?.ExtraFilter).toContain("LIKE '%50!%!_![x]!!''s%' ESCAPE '!'");
+        });
+
+        it('lists only the queries that the user may run', async () => {
+            const rows = [
+                { ID: QUERY_ID_1, Name: 'Revenue Open' },
+                { ID: 'q-denied', Name: 'Revenue Restricted' },
+                { ID: 'q-unknown', Name: 'Revenue Unknown' },
+            ];
+            mockQueryEngine([{ ID: QUERY_ID_1.toUpperCase(), canRun: true }, { ID: 'q-denied', canRun: false }]);
+            runViewMock.mockResolvedValue({ Success: true, Results: rows });
+            const params = makeParams({ Query: 'revenue', Kinds: ['query'] }, { provider: makeProvider() });
+
+            await runAction(new SearchDashboardSourcesAction(), params);
+
+            expect((getOutput(params, 'Results') as Array<{ name: string }>).map((r) => r.name)).toEqual(['Revenue Open']);
+        });
+
         it('searches artifacts, views, queries, entities, and components with ranked suggestedConfig', async () => {
             runViewMock.mockImplementation(async (rvParams: RunViewParams) => {
                 if (rvParams.EntityName === 'MJ: Artifacts') {
@@ -708,6 +803,64 @@ describe('Dashboard CoreActions', () => {
             expect(parsed.Panels.map((p) => p.Id)).toEqual(['c1', 'c3']);
             expect(parsed.Panels[0].Title).toBe('Primary Chart');
             expect(parsed.Panels[0].ColSpan).toBe(8);
+        });
+
+        /** Runs one update on a grid with cards a and b in row one and c in row two; returns the cards in order. */
+        async function updateGrid(change: Record<string, unknown>) {
+            const board = createMockDashboardEntity({ ID: DASHBOARD_ID_2 });
+            const provider = makeProvider({ entityFactory: () => board });
+            const card = (PanelID: string, Title: string, ColSpan: number) => ({
+                PanelID, Title, PartType: 'Query', Config: { queryId: QUERY_ID_1 }, ColSpan,
+            });
+            await runAction(new CreateDashboardAction(), makeParams(
+                { Name: 'Grid', LayoutMode: 'card-grid', Panels: [card('a', 'First', 6), card('b', 'Second', 6), card('c', 'Third', 12)] },
+                { provider }
+            ));
+            const before = board.UIConfigDetails;
+            const result = await runAction(new UpdateDashboardAction(), makeParams({ DashboardID: DASHBOARD_ID_2, ...change }, { provider }));
+            const placements = (JSON.parse(board.UIConfigDetails) as {
+                cardGrid: { globalLayout: { placements: Array<{ placementId: string; order: number; colSpan: number; startNewRow?: boolean }> } };
+            }).cardGrid.globalLayout.placements;
+            return { result, unchanged: board.UIConfigDetails === before, cards: [...placements].sort((x, y) => x.order - y.order) };
+        }
+
+        it.each([
+            ['to the end', { panelId: 'a', position: { placement: 'end' } }, ['b', 'c', 'a']],
+            ['above a card', { panelId: 'c', position: { relativeTo: 'a', placement: 'above' } }, ['c', 'a', 'b']],
+            ['below a card, by title', { panelId: 'First', position: { relativeTo: 'Third', placement: 'below' } }, ['b', 'c', 'a']],
+            ['left of a card', { panelId: 'b', position: { relativeTo: 'a', placement: 'left' } }, ['b', 'a', 'c']],
+        ])('moves a card %s', async (_label, move, expected) => {
+            const { result, cards } = await updateGrid({ MovePanels: [move] });
+            expect(result.Success, result.Message).toBe(true);
+            expect(cards.map((c) => c.placementId)).toEqual(expected);
+        });
+
+        it('makes a card fit in the row of the card it moves beside', async () => {
+            const { cards } = await updateGrid({ MovePanels: [{ panelId: 'a', position: { relativeTo: 'c', placement: 'right' } }] });
+            expect(cards.map((c) => [c.placementId, c.colSpan])).toEqual([['b', 6], ['c', 6], ['a', 6]]);
+            expect(cards.map((c) => c.startNewRow === true)).toEqual([false, true, false]);
+        });
+
+        it('sets the card width from widthPct', async () => {
+            const { result, cards } = await updateGrid({ ResizePanels: [{ panelId: 'a', widthPct: 75 }] });
+            expect(result.Success, result.Message).toBe(true);
+            expect(cards[0].colSpan).toBe(9);
+        });
+
+        it.each([
+            ['a move of an unknown panel', { MovePanels: [{ panelId: 'nope', position: { placement: 'end' } }] }, /'nope' was not found/],
+            ['a move next to an unknown panel', { MovePanels: [{ panelId: 'a', position: { relativeTo: 'nope', placement: 'left' } }] }, /'nope' was not found/],
+            ['a move next to itself', { MovePanels: [{ panelId: 'a', position: { relativeTo: 'a', placement: 'left' } }] }, /itself/],
+            ['a move with no position', { MovePanels: [{ panelId: 'a' }] }, /requires position/],
+            ['a move into a tab', { MovePanels: [{ panelId: 'a', position: { relativeTo: 'b', placement: 'tab' } }] }, /tab/],
+            ['a resize of an unknown panel', { ResizePanels: [{ panelId: 'nope', widthPct: 50 }] }, /'nope' was not found/],
+            ['a resize by heightPct', { ResizePanels: [{ panelId: 'a', heightPct: 50 }] }, /heightPx/],
+            ['a resize with no size', { ResizePanels: [{ panelId: 'a' }] }, /widthPct/],
+        ])('refuses %s', async (_label, change, message) => {
+            const { result, unchanged } = await updateGrid(change);
+            expect(result.Success).toBe(false);
+            expect(result.Message).toMatch(message);
+            expect(unchanged).toBe(true);
         });
     });
 

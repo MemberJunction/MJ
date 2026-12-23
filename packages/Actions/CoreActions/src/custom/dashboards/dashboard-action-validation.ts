@@ -1,5 +1,9 @@
 import type { OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import {
+    CARD_GRID_MIN_COL_SPAN,
+    ComputeReorderedPlacementIds,
+    ComputeRowRebalanceColSpans,
+    ComputeStartNewRowForDrop,
     CreateDefaultDashboardConfig,
     CreateDefaultGoldenLayoutConfig,
     DEFAULT_CARD_GRID_COL_SPAN,
@@ -18,7 +22,9 @@ import {
     RemovePanelFromLayout,
     ResizePanel,
     SimplifyLayout,
+    SnapColSpanFromRatio,
     ValidateCardGridLayout,
+    type CardGridDropRowIntent,
     type CardGridLayoutConfig,
     type CardGridPlacement,
     type CardGridPlacementConfig,
@@ -770,6 +776,16 @@ function toCardGridPlacement(panel: NormalizedDashboardPanel, index: number, max
     };
 }
 
+/** Whether a stored `UIConfigDetails` has content that is not a JSON object, so its layout cannot be read. */
+export function IsUnreadableDashboardConfig(rawJson: string | null | undefined): boolean {
+    if (!rawJson?.trim()) return false;
+    try {
+        return !isPlainObject(JSON.parse(rawJson));
+    } catch {
+        return true;
+    }
+}
+
 /** Parses an existing dashboard's `UIConfigDetails` JSON into a safe `DashboardConfig` object. */
 export function ParseRawDashboardConfigObject(rawJson: string | null | undefined): DashboardConfig {
     if (!rawJson || !rawJson.trim()) {
@@ -815,6 +831,8 @@ function applyCardGridUpdates(
         AddPanels?: readonly NormalizedDashboardPanel[];
         RemovePanelIDs?: readonly string[];
         UpdatePanels?: readonly DashboardPanelUpdateInput[];
+        MovePanels?: readonly DashboardPanelMoveInput[];
+        ResizePanels?: readonly DashboardPanelResizeInput[];
     }
 ): { ok: true; config: DashboardConfig } | { ok: false; error: string } {
     const baseGrid = existing.cardGrid ?? {
@@ -839,6 +857,20 @@ function applyCardGridUpdates(
             return { ok: false, error: `Panel '${removeKey}' was not found on this Card Grid dashboard.` };
         }
         placements.splice(idx, 1);
+    }
+
+    for (const add of mutations.AddPanels ?? []) {
+        if (placements.some((p) => p.placementId.toLowerCase() === add.Id.toLowerCase())) {
+            return { ok: false, error: `PanelID '${add.Id}' already exists on this dashboard.` };
+        }
+        placements.push(toCardGridPlacement(add, placements.length, columns));
+    }
+
+    const arrangeError =
+        moveCardGridPlacements(placements, mutations.MovePanels ?? [], columns) ??
+        resizeCardGridPlacements(placements, mutations.ResizePanels ?? [], columns);
+    if (arrangeError) {
+        return { ok: false, error: arrangeError };
     }
 
     for (const upd of mutations.UpdatePanels ?? []) {
@@ -889,13 +921,6 @@ function applyCardGridUpdates(
         }
     }
 
-    for (const add of mutations.AddPanels ?? []) {
-        if (placements.some((p) => p.placementId.toLowerCase() === add.Id.toLowerCase())) {
-            return { ok: false, error: `PanelID '${add.Id}' already exists on this dashboard.` };
-        }
-        placements.push(toCardGridPlacement(add, placements.length, columns));
-    }
-
     const nextGrid: CardGridLayoutConfig = {
         ...baseGrid,
         columns,
@@ -923,6 +948,119 @@ function applyCardGridUpdates(
             cardGrid: nextGrid,
         },
     };
+}
+
+/** Finds a card by its ID, or by its title when only one card has that title. */
+function findCardGridPlacement(placements: readonly CardGridPlacement[], key: string): CardGridPlacement | null {
+    const trimmed = key.trim();
+    const byId = placements.find((p) => p.placementId === trimmed);
+    if (byId) return byId;
+    const byTitle = placements.filter((p) => (p.title ?? '').trim().toLowerCase() === trimmed.toLowerCase());
+    return byTitle.length === 1 ? byTitle[0] : null;
+}
+
+/** Moves cards in place, in the given order. Returns an error message, or null when every move is applied. */
+function moveCardGridPlacements(
+    placements: CardGridPlacement[],
+    moves: readonly DashboardPanelMoveInput[],
+    columns: number
+): string | null {
+    for (const mv of moves) {
+        const key = (mv.panelId ?? mv.PanelID ?? '').trim();
+        const card = findCardGridPlacement(placements, key);
+        if (!card) return `Panel '${key}' was not found for MovePanels.`;
+        const position = ParsePanelPosition(mv.position ?? mv.Position);
+        if ('error' in position) return position.error;
+        if (!position.value) return `MovePanels for '${key}' requires position.`;
+        if (position.value.placement === 'end') {
+            reorderCard(placements, card, placements.length);
+            continue;
+        }
+        const { relativeTo, placement } = position.value;
+        if (placement === 'tab') return `MovePanels for '${key}': a Card Grid has no tabs. Use left, right, above, below or end.`;
+        const target = findCardGridPlacement(placements, relativeTo);
+        if (!target) return `MovePanels relativeTo '${relativeTo}' was not found.`;
+        if (target === card) return `MovePanels cannot place '${key}' relative to itself.`;
+        moveCardNextTo(placements, card, target, placement, columns);
+    }
+    return null;
+}
+
+/** Puts a card in the target's row (left, right) or in its own row (above, below, or when the target's row is full). */
+function moveCardNextTo(
+    placements: CardGridPlacement[],
+    card: CardGridPlacement,
+    target: CardGridPlacement,
+    placement: Exclude<PanelPlacement, 'tab'>,
+    columns: number
+): void {
+    const position = placement === 'left' || placement === 'above' ? 'before' : 'after';
+    let rowIntent: CardGridDropRowIntent = position === 'before' ? 'new-row-before' : 'new-row-after';
+    const others = sortCards(placements).filter((p) => p !== card);
+    if (placement === 'left' || placement === 'right') {
+        const rows = splitCardsIntoRows(others, columns);
+        const row = rows.find((r) => r.includes(target)) ?? [target];
+        const fit = ComputeRowRebalanceColSpans(row, card.placementId, card.colSpan, columns, Math.min(CARD_GRID_MIN_COL_SPAN, columns));
+        if (fit.CanFit) {
+            rowIntent = 'beside';
+            for (const r of rows.slice(1)) r[0].startNewRow = true;
+            for (const p of [...row, card]) p.colSpan = fit.ColSpanOverrides[p.placementId] ?? p.colSpan;
+        }
+    }
+
+    const orderedIds = reorderCard(placements, card, others.indexOf(target) + (position === 'after' ? 1 : 0));
+    const current = Object.fromEntries(placements.map((p) => [p.placementId, p.startNewRow === true]));
+    const next = ComputeStartNewRowForDrop(orderedIds, card.placementId, rowIntent, current, target.placementId, position);
+    for (const p of placements) p.startNewRow = next[p.placementId] || undefined;
+}
+
+/** The cards in display order. */
+function sortCards(placements: readonly CardGridPlacement[]): CardGridPlacement[] {
+    return [...placements].sort((a, b) => a.order - b.order);
+}
+
+/** Splits ordered cards into the rows that the grid shows. */
+function splitCardsIntoRows(ordered: readonly CardGridPlacement[], columns: number): CardGridPlacement[][] {
+    const rows: CardGridPlacement[][] = [];
+    let used = 0;
+    for (const card of ordered) {
+        if (rows.length === 0 || card.startNewRow === true || used + card.colSpan > columns) {
+            rows.push([]);
+            used = 0;
+        }
+        rows[rows.length - 1].push(card);
+        used += card.colSpan;
+    }
+    return rows;
+}
+
+/** Gives a card the index among the other cards, renumbers all cards, and returns the new ID order. */
+function reorderCard(placements: readonly CardGridPlacement[], card: CardGridPlacement, index: number): string[] {
+    const orderedIds = ComputeReorderedPlacementIds(sortCards(placements).map((p) => p.placementId), card.placementId, index);
+    for (const p of placements) p.order = orderedIds.indexOf(p.placementId);
+    return orderedIds;
+}
+
+/** Sets card widths in place from `widthPct`. Returns an error message, or null when every resize is applied. */
+function resizeCardGridPlacements(
+    placements: readonly CardGridPlacement[],
+    resizes: readonly DashboardPanelResizeInput[],
+    columns: number
+): string | null {
+    for (const rs of resizes) {
+        const key = (rs.panelId ?? rs.PanelID ?? '').trim();
+        const card = findCardGridPlacement(placements, key);
+        if (!card) return `Panel '${key}' was not found for ResizePanels.`;
+        if ((rs.heightPct ?? rs.HeightPct) !== undefined) {
+            return `ResizePanels for '${key}': a Card Grid height is in pixels. Use UpdatePanels with heightPx.`;
+        }
+        const widthPct = rs.widthPct ?? rs.WidthPct;
+        if (typeof widthPct !== 'number' || !Number.isFinite(widthPct)) {
+            return `ResizePanels for '${key}' requires a numeric widthPct.`;
+        }
+        card.colSpan = SnapColSpanFromRatio(widthPct / 100, columns);
+    }
+    return null;
 }
 
 function applyGoldenLayoutUpdates(

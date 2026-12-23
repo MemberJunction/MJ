@@ -15,7 +15,7 @@
 import { LogError, LogStatus, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentRunEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentEntityExtended, type ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessageRole } from '@memberjunction/ai';
@@ -26,6 +26,12 @@ import { TaskGraphEnvelopeRunParams } from './TaskGraphAgentRunner.js';
 
 /** How many per-task lines a posted summary shows before collapsing the rest into a count. */
 const MAX_LISTED_TASKS = 20;
+
+/** Longest part of the original user request sent to the reinvoked agent; it is a reminder of the goal, not the full history. */
+const MAX_REQUEST_CHARS = 1500;
+
+/** The columns read to find the user request behind a graph. */
+type RequestMessageRow = Pick<MJConversationDetailEntity, 'ID' | 'ParentID' | 'Role' | 'Sequence' | 'Message'>;
 
 /**
  * Delivers a finished graph's outcome — as a conversation message, or by starting the submitting
@@ -257,7 +263,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             const enrichedParams = await this.enrichTasksWithOutputs(params, provider);
             const renderedContinuationMessage = this.renderMessage(enrichedParams);
             const originalUserRequest = origin?.ConversationID
-                ? await this.lookupOriginalUserRequest(origin.ConversationID, origin.BranchID, provider)
+                ? await this.lookupOriginalUserRequest(origin.OriginDetail, provider)
                 : null;
             const requestContextSection = originalUserRequest
                 ? `Original user request:\n${originalUserRequest}\n\n`
@@ -599,43 +605,59 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
     }
 
     /**
-     * Looks up the most recent user message on the originating conversation branch so a reinvoked
-     * agent remembers the original user goal when executing follow-up actions.
+     * The text of the user message that started the graph: the nearest user message up the origin's
+     * reply chain, or else the last user message before that chain on the same branch.
      */
     private async lookupOriginalUserRequest(
-        conversationId: string,
-        branchId: string | null,
+        origin: MJConversationDetailEntityExtended,
         provider: IMetadataProvider,
     ): Promise<string | null> {
         try {
-            const safeConvId = conversationId.replace(/'/g, "''");
-            const branchPredicate = branchId
-                ? `BranchID='${branchId.replace(/'/g, "''")}'`
-                : `BranchID IS NULL`;
-            const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<{ ID: string; Role?: string | null; Message?: string | null }>(
-                {
-                    EntityName: 'MJ: Conversation Details',
-                    ExtraFilter: `ConversationID='${safeConvId}' AND ${branchPredicate} AND Role='User' AND (HiddenToUser = 0 OR HiddenToUser IS NULL)`,
-                    Fields: ['ID', 'Role', 'Message'],
-                    OrderBy: '__mj_CreatedAt DESC',
-                    MaxRows: 1,
-                    SkipTotalRowCount: true,
-                    ResultType: 'simple',
-                    BypassCache: true,
-                },
-                this.contextUser,
-            );
-            if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
-                const msg = res.Results[0]?.Message?.trim();
-                if (msg) {
-                    return msg.length > 1500 ? `${msg.slice(0, 1500)}…` : msg;
-                }
+            const visible = `ConversationID='${EscapeSQLString(origin.ConversationID)}' AND (HiddenToUser = 0 OR HiddenToUser IS NULL)`;
+            const visited = new UUIDSet([origin.ID]);
+            let sequence = origin.Sequence;
+            let parentId = origin.ParentID;
+            while (parentId && !visited.Has(parentId)) {
+                visited.Add(parentId);
+                const parent = await this.findMessage(`${visible} AND ID='${EscapeSQLString(parentId)}'`, provider);
+                if (!parent) break;
+                if (parent.Role?.trim().toLowerCase() === 'user') return this.requestText(parent);
+                sequence = parent.Sequence;
+                parentId = parent.ParentID;
             }
+            if (!Number.isInteger(sequence)) return null;
+            const branch = origin.BranchID ? `BranchID='${EscapeSQLString(origin.BranchID)}'` : 'BranchID IS NULL';
+            const last = await this.findMessage(`${visible} AND ${branch} AND Role='User' AND Sequence <= ${sequence}`, provider);
+            return last ? this.requestText(last) : null;
         } catch {
             // Optional context lookup; proceed without it on lightweight providers.
+            return null;
         }
-        return null;
+    }
+
+    /** The last conversation message that matches the filter. */
+    private async findMessage(filter: string, provider: IMetadataProvider): Promise<RequestMessageRow | null> {
+        const res = await RunView.FromMetadataProvider(provider).RunView<RequestMessageRow>(
+            {
+                EntityName: 'MJ: Conversation Details',
+                ExtraFilter: filter,
+                Fields: ['ID', 'ParentID', 'Role', 'Sequence', 'Message'],
+                OrderBy: 'Sequence DESC, __mj_CreatedAt DESC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            this.contextUser,
+        );
+        return res.Success ? (res.Results?.[0] ?? null) : null;
+    }
+
+    /** The message text, shortened to {@link MAX_REQUEST_CHARS}; null when it is empty. */
+    private requestText(row: RequestMessageRow): string | null {
+        const text = row.Message?.trim();
+        if (!text) return null;
+        return text.length > MAX_REQUEST_CHARS ? `${text.slice(0, MAX_REQUEST_CHARS)}…` : text;
     }
 
     /**

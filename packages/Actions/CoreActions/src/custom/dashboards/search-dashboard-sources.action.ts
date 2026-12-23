@@ -1,7 +1,8 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { QueryEngine } from '@memberjunction/core-entities';
+import { EscapeSQLString, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { BaseDashboardAction } from './base-dashboard.action';
 import {
     ArtifactTypeFitsDashboard,
@@ -45,6 +46,8 @@ interface ComponentRow {
 const DEFAULT_LIMIT = 10;
 /** Upper bound per source category to avoid oversized RunView queries and prompt token bloat. */
 const MAX_LIMIT = 25;
+/** Newest artifacts read when there is no search text. */
+const RECENT_ARTIFACT_ROWS = 100;
 
 /**
  * Searches artifacts, saved views, approved queries, readable entities, and published components
@@ -115,29 +118,24 @@ export class SearchDashboardSourcesAction extends BaseDashboardAction {
             case 'artifact':
                 return this.fetchArtifacts(query, rv, contextUser);
             case 'view':
-                return this.fetchViews(rv, provider, contextUser);
+                return this.fetchViews(query, rv, provider, contextUser);
             case 'query':
-                return this.fetchQueries(rv, contextUser);
+                return this.fetchQueries(query, rv, provider, contextUser);
             case 'entity':
                 return this.fetchEntities(provider, contextUser);
             case 'component':
-                return this.fetchComponents(rv, contextUser);
+                return this.fetchComponents(query, rv, contextUser);
         }
     }
 
     private async fetchArtifacts(query: string, rv: RunView, contextUser: UserInfo): Promise<DashboardSourceSearchItem[]> {
-        const safeUser = contextUser.ID.replace(/'/g, "''");
-        const safeQuery = query.replace(/'/g, "''");
-        const textFilter = safeQuery
-            ? ` AND (Name LIKE '%${safeQuery}%' OR Description LIKE '%${safeQuery}%')`
-            : '';
         const res = await rv.RunView<ArtifactRow>(
             {
                 EntityName: 'MJ: Artifacts',
-                ExtraFilter: `UserID = '${safeUser}'${textFilter}`,
+                ExtraFilter: withTextFilter(`UserID = '${EscapeSQLString(contextUser.ID)}'`, query),
                 Fields: ['ID', 'Name', 'Description', 'Type'],
                 OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: 100,
+                ...(query ? { IgnoreMaxRows: true } : { MaxRows: RECENT_ARTIFACT_ROWS }),
                 ResultType: 'simple',
             },
             contextUser
@@ -155,18 +153,18 @@ export class SearchDashboardSourcesAction extends BaseDashboardAction {
     }
 
     private async fetchViews(
+        query: string,
         rv: RunView,
         provider: IMetadataProvider,
         contextUser: UserInfo
     ): Promise<DashboardSourceSearchItem[]> {
-        const safeUser = contextUser.ID.replace(/'/g, "''");
         const res = await rv.RunView<ViewRow>(
             {
                 EntityName: 'MJ: User Views',
-                ExtraFilter: `UserID = '${safeUser}' OR IsShared = 1`,
+                ExtraFilter: withTextFilter(`(UserID = '${EscapeSQLString(contextUser.ID)}' OR IsShared = 1)`, query),
                 Fields: ['ID', 'Name', 'Description', 'Entity', 'EntityID'],
                 OrderBy: 'Name ASC',
-                MaxRows: 200,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             contextUser
@@ -198,20 +196,27 @@ export class SearchDashboardSourcesAction extends BaseDashboardAction {
         return items;
     }
 
-    private async fetchQueries(rv: RunView, contextUser: UserInfo): Promise<DashboardSourceSearchItem[]> {
+    /** Approved queries that the user may run. */
+    private async fetchQueries(
+        query: string,
+        rv: RunView,
+        provider: IMetadataProvider,
+        contextUser: UserInfo
+    ): Promise<DashboardSourceSearchItem[]> {
         const res = await rv.RunView<QueryRow>(
             {
                 EntityName: 'MJ: Queries',
-                ExtraFilter: `Status = 'Approved'`,
+                ExtraFilter: withTextFilter(`Status = 'Approved'`, query),
                 Fields: ['ID', 'Name', 'Description', 'Category'],
                 OrderBy: 'Name ASC',
-                MaxRows: 200,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             contextUser
         );
         if (!res.Success) return [];
-        return (res.Results ?? []).map((q) => ({
+        const runnable = await this.loadRunnableQueryIDs(provider, contextUser);
+        return (res.Results ?? []).filter((q) => runnable.Has(q.ID)).map((q) => ({
             kind: 'query',
             id: q.ID,
             name: q.Name,
@@ -220,6 +225,18 @@ export class SearchDashboardSourcesAction extends BaseDashboardAction {
             fitsDashboard: true,
             suggestedConfig: { type: 'Query', queryId: q.ID },
         }));
+    }
+
+    /** The IDs of the queries that the user may run; empty when the query metadata cannot be loaded. */
+    private async loadRunnableQueryIDs(provider: IMetadataProvider, contextUser: UserInfo): Promise<UUIDSet> {
+        const engine = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+        try {
+            await engine.Config(false, contextUser, provider);
+            return new UUIDSet(engine.Queries.filter((q) => q.UserCanRun(contextUser).canRun).map((q) => q.ID));
+        } catch (err) {
+            LogError(`Search Dashboard Sources: query permissions could not be checked: ${err instanceof Error ? err.message : String(err)}`);
+            return new UUIDSet();
+        }
     }
 
     private fetchEntities(provider: IMetadataProvider, contextUser: UserInfo): DashboardSourceSearchItem[] {
@@ -240,14 +257,14 @@ export class SearchDashboardSourcesAction extends BaseDashboardAction {
         return items;
     }
 
-    private async fetchComponents(rv: RunView, contextUser: UserInfo): Promise<DashboardSourceSearchItem[]> {
+    private async fetchComponents(query: string, rv: RunView, contextUser: UserInfo): Promise<DashboardSourceSearchItem[]> {
         const res = await rv.RunView<ComponentRow>(
             {
                 EntityName: 'MJ: Components',
-                ExtraFilter: `Status = 'Published'`,
+                ExtraFilter: withTextFilter(`Status = 'Published'`, query),
                 Fields: ['ID', 'Name', 'Namespace', 'Version', 'Description'],
                 OrderBy: 'Name ASC',
-                MaxRows: 100,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             contextUser
@@ -268,6 +285,14 @@ export class SearchDashboardSourcesAction extends BaseDashboardAction {
             },
         }));
     }
+}
+
+/** Adds to `baseFilter` that the name or description contains `text`, ignoring case. */
+function withTextFilter(baseFilter: string, text: string): string {
+    if (!text) return baseFilter;
+    const pattern = EscapeSQLString(text.toLowerCase().replace(/[!%_[]/g, '!$&'));
+    const contains = (column: string) => `LOWER(${column}) LIKE '%${pattern}%' ESCAPE '!'`;
+    return `${baseFilter} AND (${contains('Name')} OR ${contains('Description')})`;
 }
 
 function parseKinds(raw: unknown): { ok: true; kinds: DashboardSourceKind[] } | { ok: false; error: string } {

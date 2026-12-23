@@ -8,6 +8,7 @@ import {
     BuildDashboardNavigationOutputs,
     NormalizeDashboardSettings,
     NormalizeLayoutMode,
+    IsUnreadableDashboardConfig,
     ParseRawDashboardConfigObject,
     SummarizeDashboardConfigJson,
     ValidateAndNormalizePanels,
@@ -89,6 +90,18 @@ export class UpdateDashboardAction extends BaseDashboardAction {
                 Success: false,
                 ResultCode: 'CONFLICTING_PARAMETERS',
                 Message: 'Specify either Panels (full replacement) or incremental operations (AddPanels/RemovePanelIDs/UpdatePanels/MovePanels/ResizePanels), not both.',
+                Params: params.Params,
+            };
+        }
+
+        const rawSettingsParam = this.GetRawParam(params, 'Settings');
+        const hasSettings = rawSettingsParam !== undefined && rawSettingsParam !== null && rawSettingsParam !== '';
+        const changesConfig = hasFullReplace || hasIncremental || hasSettings;
+        if (changesConfig && !hasFullReplace && IsUnreadableDashboardConfig(dashboard.UIConfigDetails)) {
+            return {
+                Success: false,
+                ResultCode: 'UNREADABLE_LAYOUT',
+                Message: `The stored layout of dashboard '${dashboard.Name}' cannot be read, so it was not changed. Send Panels to replace the whole layout.`,
                 Params: params.Params,
             };
         }
@@ -217,7 +230,7 @@ export class UpdateDashboardAction extends BaseDashboardAction {
                     : null
                 : dashboard.CategoryID;
 
-        const writeFields: string[] = ['UIConfigDetails'];
+        const writeFields: string[] = changesConfig ? ['UIConfigDetails'] : [];
         if (nextName !== dashboard.Name) writeFields.push('Name');
         if (nextDescription !== dashboard.Description) writeFields.push('Description');
         if (nextCategoryId !== dashboard.CategoryID) writeFields.push('CategoryID');
@@ -246,7 +259,7 @@ export class UpdateDashboardAction extends BaseDashboardAction {
         dashboard.Name = nextName;
         dashboard.Description = nextDescription;
         dashboard.CategoryID = nextCategoryId;
-        dashboard.UIConfigDetails = JSON.stringify(nextConfig);
+        if (changesConfig) dashboard.UIConfigDetails = JSON.stringify(nextConfig);
 
         const saved = await dashboard.Save();
         if (!saved) {

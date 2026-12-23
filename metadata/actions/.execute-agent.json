@@ -224,7 +224,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "When true (default), persists payload/file artifacts produced by the invoked agent and returns ArtifactID, ArtifactVersionNumber, and CreatedArtifacts. Pass false to skip artifact persistence.",
+            "Description": "When true, saves the payload and file artifacts that the invoked agent produced and returns ArtifactID, ArtifactVersionNumber, and CreatedArtifacts. Default false: nothing is saved.",
             "IsRequired": false
           },
           "primaryKey": {

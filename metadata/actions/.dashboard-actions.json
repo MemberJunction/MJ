@@ -558,7 +558,7 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "Golden Layout panel moves: { panelId, position: { relativeTo, placement } | { placement: 'end' } }.",
+            "Description": "Panel moves: { panelId, position: { relativeTo, placement } | { placement: 'end' } }. placement is left, right, above, below, or tab (tab: Golden Layout only).",
             "IsRequired": false
           },
           "primaryKey": {
@@ -576,7 +576,7 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "Golden Layout panel resizes: { panelId, widthPct?, heightPct? } (5-95).",
+            "Description": "Panel resizes: { panelId, widthPct?, heightPct? }. Golden Layout: 5-95. Card Grid: widthPct only, up to 100, set to the nearest column span; for height use UpdatePanels with heightPx.",
             "IsRequired": false
           },
           "primaryKey": {
