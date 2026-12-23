@@ -8,9 +8,9 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, posix as posixPath, resolve } from 'node:path';
+import { dirname, isAbsolute, join, posix as posixPath, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable } from 'node:stream';
 import {
@@ -112,6 +112,8 @@ const DEFAULT_CLI_BIN_PATH = resolve(
 const STDERR_TAIL_MAX_BYTES = 16 * 1024; // 16 KiB stderr tail retained for receipt diagnostics
 const CODEGEN_SQL_OUTPUT_DIR_PREFIX = 'mj-estate-codegen-sql-';
 const SYNC_PUSH_TEMP_DIR_PREFIX = 'mj-estate-sync-';
+const SYNC_CONFIG_FILENAME = '.mj-sync.json';
+const ENCLOSING_ROOT_MARKERS: readonly string[] = ['package.json', 'mj-app.json', '.git'];
 export const DEFAULT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
 const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGINT: 130, // POSIX 128 + SIGINT(2)
@@ -387,6 +389,195 @@ async function prepareCodegenIsolatedArgs(args: readonly string[]): Promise<Isol
   };
 }
 
+function isStrictRelativeSubpath(relPath: string): boolean {
+  return (
+    relPath.length > 0 &&
+    relPath !== '.' &&
+    relPath !== '..' &&
+    !relPath.startsWith(`..${sep}`) &&
+    !isAbsolute(relPath)
+  );
+}
+
+function isSameOrInsidePath(targetPath: string, containerPath: string): boolean {
+  const rel = relative(containerPath, targetPath);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function findEnclosingHostRoot(realSourceDir: string): string {
+  const parentDir = dirname(realSourceDir);
+  if (parentDir === realSourceDir) {
+    return realSourceDir;
+  }
+  let cursor = parentDir;
+  while (true) {
+    if (ENCLOSING_ROOT_MARKERS.some((marker) => existsSync(join(cursor, marker)))) {
+      return cursor;
+    }
+    const next = dirname(cursor);
+    if (next === cursor) {
+      return parentDir;
+    }
+    cursor = next;
+  }
+}
+
+async function resolveSyncHostRoot(
+  realSourceDir: string,
+  baseCwd: string,
+): Promise<{ HostRoot: string; RelDir: string }> {
+  let realStepCwd: string | undefined;
+  try {
+    realStepCwd = await realpath(baseCwd);
+  } catch {
+    realStepCwd = undefined;
+  }
+  if (realStepCwd) {
+    const relFromCwd = relative(realStepCwd, realSourceDir);
+    if (relFromCwd === '') {
+      throw new Error(
+        `Cannot isolate sync-push --dir '${realSourceDir}': directory equals working directory '${realStepCwd}'.`,
+      );
+    }
+    if (isStrictRelativeSubpath(relFromCwd)) {
+      return { HostRoot: realStepCwd, RelDir: relFromCwd };
+    }
+  }
+  const enclosingRoot = findEnclosingHostRoot(realSourceDir);
+  const relFromRoot = relative(enclosingRoot, realSourceDir);
+  if (!isStrictRelativeSubpath(relFromRoot)) {
+    throw new Error(
+      `Cannot isolate sync-push --dir '${realSourceDir}': could not derive a strict relative path from host root '${enclosingRoot}'.`,
+    );
+  }
+  return { HostRoot: enclosingRoot, RelDir: relFromRoot };
+}
+
+async function mirrorAncestorLevel(
+  realDir: string,
+  stagedDir: string,
+  excludedSegment: string,
+): Promise<void> {
+  const entries = await readdir(realDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === excludedSegment) {
+      continue;
+    }
+    const realEntryPath = join(realDir, entry.name);
+    const stagedEntryPath = join(stagedDir, entry.name);
+    if (entry.name === SYNC_CONFIG_FILENAME) {
+      try {
+        const entryStat = await stat(realEntryPath);
+        if (entryStat.isFile()) {
+          await copyFile(realEntryPath, stagedEntryPath);
+          continue;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          continue;
+        }
+        throw error;
+      }
+    }
+    const symlinkType = process.platform === 'win32' && entry.isDirectory() ? 'junction' : undefined;
+    await symlink(realEntryPath, stagedEntryPath, symlinkType);
+  }
+}
+
+async function mirrorAncestorsToStagedDir(
+  hostRoot: string,
+  tempRoot: string,
+  relDir: string,
+): Promise<string> {
+  const segments = relDir.split(sep).filter((segment) => segment.length > 0);
+  let currentReal = hostRoot;
+  let currentStaged = tempRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    await mirrorAncestorLevel(currentReal, currentStaged, segment);
+    if (i < segments.length - 1) {
+      currentReal = join(currentReal, segment);
+      currentStaged = join(currentStaged, segment);
+      await mkdir(currentStaged, { recursive: true });
+    }
+  }
+  return join(tempRoot, relDir);
+}
+
+async function sanitizeStagedSymlink(
+  entryPath: string,
+  realStagedDir: string,
+  realSourceDir: string,
+  realHostRoot: string,
+  activeDirTargets: Set<string>,
+): Promise<void> {
+  const rawTarget = await readlink(entryPath);
+  let resolvedTarget: string;
+  try {
+    resolvedTarget = await realpath(entryPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      const lexicalTarget = resolve(dirname(entryPath), rawTarget);
+      if (isSameOrInsidePath(lexicalTarget, realStagedDir)) {
+        return;
+      }
+      throw new Error(
+        `Refusing to keep dangling symlink '${entryPath}' -> '${rawTarget}' escaping staged directory '${realStagedDir}'.`,
+      );
+    }
+    throw error;
+  }
+
+  if (isSameOrInsidePath(resolvedTarget, realStagedDir)) {
+    return;
+  }
+
+  if (!isSameOrInsidePath(resolvedTarget, realSourceDir) && !isSameOrInsidePath(resolvedTarget, realHostRoot)) {
+    throw new Error(
+      `Refusing to keep symlink '${entryPath}' -> '${rawTarget}' resolving outside source root '${realHostRoot}' ('${resolvedTarget}').`,
+    );
+  }
+
+  const targetStat = await stat(resolvedTarget);
+  if (targetStat.isDirectory() && activeDirTargets.has(resolvedTarget)) {
+    throw new Error(
+      `Refusing to materialize cyclic directory symlink '${entryPath}' -> '${resolvedTarget}'.`,
+    );
+  }
+
+  await unlink(entryPath);
+  if (targetStat.isDirectory()) {
+    await cp(resolvedTarget, entryPath, { recursive: true, verbatimSymlinks: true, force: true });
+    activeDirTargets.add(resolvedTarget);
+    try {
+      await sanitizeStagedSymlinks(entryPath, realStagedDir, realSourceDir, realHostRoot, activeDirTargets);
+    } finally {
+      activeDirTargets.delete(resolvedTarget);
+    }
+    return;
+  }
+  await copyFile(resolvedTarget, entryPath);
+}
+
+async function sanitizeStagedSymlinks(
+  dirPath: string,
+  realStagedDir: string,
+  realSourceDir: string,
+  realHostRoot: string,
+  activeDirTargets: Set<string>,
+): Promise<void> {
+  const entries = await readdir(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const entryPath = join(dirPath, entry.name);
+    if (entry.isSymbolicLink()) {
+      await sanitizeStagedSymlink(entryPath, realStagedDir, realSourceDir, realHostRoot, activeDirTargets);
+    } else if (entry.isDirectory()) {
+      await sanitizeStagedSymlinks(entryPath, realStagedDir, realSourceDir, realHostRoot, activeDirTargets);
+    }
+  }
+}
+
 async function prepareSyncPushIsolatedArgs(
   args: readonly string[],
   baseCwd: string,
@@ -398,25 +589,37 @@ async function prepareSyncPushIsolatedArgs(
   if (dirFlag.Value.trim().length === 0) {
     throw new Error('Cannot isolate sync-push step: --dir flag value is empty.');
   }
-  const sourceDir = resolve(baseCwd, dirFlag.Value);
+  const requestedDir = resolve(baseCwd, dirFlag.Value);
+  let realSourceDir: string;
   let sourceStat: Awaited<ReturnType<typeof stat>>;
   try {
-    sourceStat = await stat(sourceDir);
+    realSourceDir = await realpath(requestedDir);
+    sourceStat = await stat(realSourceDir);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Cannot isolate sync-push --dir '${sourceDir}': ${message}`);
+    throw new Error(`Cannot isolate sync-push --dir '${requestedDir}': ${message}`);
   }
   if (!sourceStat.isDirectory()) {
-    throw new Error(`Cannot isolate sync-push --dir '${sourceDir}': path is not a directory.`);
+    throw new Error(`Cannot isolate sync-push --dir '${requestedDir}': path is not a directory.`);
   }
+  const { HostRoot, RelDir } = await resolveSyncHostRoot(realSourceDir, baseCwd);
   const tempRoot = await mkdtemp(join(tmpdir(), SYNC_PUSH_TEMP_DIR_PREFIX));
-  const stagedDir = join(tempRoot, basename(sourceDir));
+  let stagedDir: string;
   try {
-    await cp(sourceDir, stagedDir, { recursive: true, verbatimSymlinks: true, force: true });
+    stagedDir = await mirrorAncestorsToStagedDir(HostRoot, tempRoot, RelDir);
+    await cp(realSourceDir, stagedDir, { recursive: true, verbatimSymlinks: true, force: true });
+    const realStagedDir = await realpath(stagedDir);
+    await sanitizeStagedSymlinks(
+      realStagedDir,
+      realStagedDir,
+      realSourceDir,
+      HostRoot,
+      new Set<string>([realSourceDir]),
+    );
   } catch (error) {
     await rm(tempRoot, { recursive: true, force: true });
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to copy sync-push --dir '${sourceDir}' to isolated temp dir: ${message}`);
+    throw new Error(`Failed to stage sync-push --dir '${realSourceDir}' to isolated temp dir: ${message}`);
   }
   const nextArgs = [...args];
   if (dirFlag.Form === 'separate') {

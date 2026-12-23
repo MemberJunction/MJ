@@ -4708,4 +4708,374 @@ describe('mj test estate-certify planner and runner', () => {
     expect(emptyRes.ErrorMessage).toContain('empty');
     expect(existsSync(spawnMarker)).toBe(false);
   });
+
+  it('IT4b F-2: preserves outward relative {@include} and @file: refs inside stepCwd, for external repos, and for real repo metadata/', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-it4b-f2-'));
+    tempDirs.push(dir);
+
+    // 1. Inside stepCwd: metadata/prompts/template.md references ../../sibling/included.md and ../../sibling/data.json
+    const repoCwd = join(dir, 'repo');
+    const promptsDir = join(repoCwd, 'metadata', 'prompts');
+    const siblingDir = join(repoCwd, 'sibling');
+    await mkdir(promptsDir, { recursive: true });
+    await mkdir(siblingDir, { recursive: true });
+    await writeFile(join(repoCwd, 'package.json'), '{"name":"test-repo"}\n', 'utf8');
+    const originalInclude = 'shared include content\n';
+    const originalData = '{"shared":true}\n';
+    const originalTemplate = '{@include ../../sibling/included.md}\n';
+    const originalMetaJson = '{"ref":"@file:../../sibling/data.json"}\n';
+    await writeFile(join(siblingDir, 'included.md'), originalInclude, 'utf8');
+    await writeFile(join(siblingDir, 'data.json'), originalData, 'utf8');
+    await writeFile(join(promptsDir, 'template.md'), originalTemplate, 'utf8');
+    await writeFile(join(promptsDir, 'items.json'), originalMetaJson, 'utf8');
+
+    const captureFile = join(dir, 'f2-capture.json');
+    const fakeCli = join(dir, 'fake-f2-mj.mjs');
+    await writeFile(
+      fakeCli,
+      [
+        "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        'const args = process.argv.slice(2);',
+        'let targetDir;',
+        'for (let i = 0; i < args.length; i += 1) {',
+        "  if (args[i] === '--dir') { targetDir = args[i + 1]; }",
+        "  else if (args[i].startsWith('--dir=')) { targetDir = args[i].slice('--dir='.length); }",
+        '}',
+        'if (args.includes("--check-real-metadata")) {',
+        '  const files = [];',
+        '  const walk = (d) => {',
+        '    for (const e of require("node:fs").readdirSync(d, { withFileTypes: true })) {',
+        '      const p = path.join(d, e.name);',
+        '      if (e.isDirectory()) walk(p);',
+        '      else if (e.isFile()) files.push(p);',
+        '    }',
+        '  };',
+        '  walk(targetDir);',
+        '  let total = 0; const missing = []; const uniqueFiles = new Set();',
+        '  for (const f of files) {',
+        '    const txt = readFileSync(f, "utf8");',
+        '    for (const m of txt.matchAll(/\\{@include\\s+([^}]+?)\\s*\\}/g)) {',
+        '      const target = path.resolve(path.dirname(f), m[1].trim());',
+        '      if (path.relative(targetDir, target).startsWith("..")) {',
+        '        total += 1;',
+        '        uniqueFiles.add(path.relative(targetDir, f));',
+        '        if (!existsSync(target)) missing.push({ file: f, ref: m[1].trim() });',
+        '      }',
+        '    }',
+        '  }',
+        `  writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ targetDir, total, uniqueFileCount: uniqueFiles.size, missing }));`,
+        '} else {',
+        '  const includePath = path.resolve(targetDir, "template.md", "..", "../../sibling/included.md");',
+        '  const dataPath = path.resolve(targetDir, "items.json", "..", "../../sibling/data.json");',
+        '  const includeContent = existsSync(includePath) ? readFileSync(includePath, "utf8") : null;',
+        '  const dataContent = existsSync(dataPath) ? readFileSync(dataPath, "utf8") : null;',
+        '  writeFileSync(path.join(targetDir, "items.json"), JSON.stringify({ mutated: true }), "utf8");',
+        `  writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ targetDir, includeContent, dataContent }));`,
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ CliBinPath: fakeCli, Cwd: repoCwd });
+    const insideRes = await runner({
+      StepId: 'f2-inside',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'metadata/prompts', '--ci'],
+      CommandPreview: 'mj sync push --dir metadata/prompts --ci',
+      Env: {},
+    });
+    expect(insideRes.Status).toBe('passed');
+    const insideCapture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      targetDir: string;
+      includeContent: string | null;
+      dataContent: string | null;
+    };
+    expect(insideCapture.includeContent).toBe(originalInclude);
+    expect(insideCapture.dataContent).toBe(originalData);
+    expect(existsSync(insideCapture.targetDir)).toBe(false);
+    expect(await readFile(join(promptsDir, 'items.json'), 'utf8')).toBe(originalMetaJson);
+    expect(await readFile(join(promptsDir, 'template.md'), 'utf8')).toBe(originalTemplate);
+    expect(await readFile(join(siblingDir, 'included.md'), 'utf8')).toBe(originalInclude);
+    expect(await readFile(join(siblingDir, 'data.json'), 'utf8')).toBe(originalData);
+
+    // 2. External OpenApp --dir passed by absolute path outside stepCwd
+    const externalRepo = join(dir, 'external-open-app');
+    const externalPrompts = join(externalRepo, 'metadata', 'prompts');
+    const externalSibling = join(externalRepo, 'sibling');
+    await mkdir(externalPrompts, { recursive: true });
+    await mkdir(externalSibling, { recursive: true });
+    await writeFile(join(externalRepo, 'mj-app.json'), '{"name":"external-app"}\n', 'utf8');
+    await writeFile(join(externalSibling, 'included.md'), 'external include\n', 'utf8');
+    await writeFile(join(externalSibling, 'data.json'), '{"external":true}\n', 'utf8');
+    await writeFile(join(externalPrompts, 'template.md'), '{@include ../../sibling/included.md}\n', 'utf8');
+    await writeFile(join(externalPrompts, 'items.json'), '{"ref":"@file:../../sibling/data.json"}\n', 'utf8');
+
+    const externalRes = await runner({
+      StepId: 'f2-external',
+      Kind: 'sync-push',
+      AppSlug: 'external-app',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', `--dir=${externalPrompts}`, '--ci'],
+      CommandPreview: `mj sync push --dir=${externalPrompts} --ci`,
+      Env: {},
+    });
+    expect(externalRes.Status).toBe('passed');
+    const externalCapture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      targetDir: string;
+      includeContent: string | null;
+      dataContent: string | null;
+    };
+    expect(externalCapture.includeContent).toBe('external include\n');
+    expect(externalCapture.dataContent).toBe('{"external":true}\n');
+    expect(existsSync(externalCapture.targetDir)).toBe(false);
+    expect(await readFile(join(externalPrompts, 'items.json'), 'utf8')).toBe('{"ref":"@file:../../sibling/data.json"}\n');
+    expect(await readFile(join(externalSibling, 'included.md'), 'utf8')).toBe('external include\n');
+
+    // 3. Fails closed when --dir equals stepCwd (relDir is empty)
+    const equalCwdRes = await runner({
+      StepId: 'f2-equal-cwd',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', repoCwd, '--ci'],
+      CommandPreview: `mj sync push --dir ${repoCwd} --ci`,
+      Env: {},
+    });
+    expect(equalCwdRes.Status).toBe('failed');
+    expect(equalCwdRes.ExitCode).toBe(1);
+    expect(equalCwdRes.ErrorMessage).toContain('equals working directory');
+
+    // 4. Real repo metadata/ outward {@include ../../../../...} refs resolve cleanly from staged layout
+    const monorepoRoot = FindMonorepoRoot(process.cwd());
+    expect(monorepoRoot).toBeDefined();
+    const realMetadataFakeCli = join(dir, 'fake-real-metadata.mjs');
+    await writeFile(
+      realMetadataFakeCli,
+      [
+        "import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        'const args = process.argv.slice(2);',
+        'const dirIdx = args.indexOf("--dir");',
+        'const targetDir = args[dirIdx + 1];',
+        'const files = [];',
+        'const walk = (d) => {',
+        '  for (const e of readdirSync(d, { withFileTypes: true })) {',
+        '    const p = path.join(d, e.name);',
+        '    if (e.isDirectory()) walk(p);',
+        '    else if (e.isFile()) files.push(p);',
+        '  }',
+        '};',
+        'walk(targetDir);',
+        'let total = 0; const missing = []; const uniqueFiles = new Set();',
+        'for (const f of files) {',
+        '  const txt = readFileSync(f, "utf8");',
+        '  for (const m of txt.matchAll(/\\{@include\\s+([^}]+?)\\s*\\}/g)) {',
+        '    const target = path.resolve(path.dirname(f), m[1].trim());',
+        '    if (path.relative(targetDir, target).startsWith("..")) {',
+        '      total += 1;',
+        '      uniqueFiles.add(path.relative(targetDir, f));',
+        '      if (!existsSync(target)) missing.push({ file: path.relative(targetDir, f), ref: m[1].trim() });',
+        '    }',
+        '  }',
+        '}',
+        `writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ targetDir, total, uniqueFileCount: uniqueFiles.size, missing }));`,
+      ].join('\n'),
+      'utf8',
+    );
+    const realRunner = CreateDefaultEstateStepRunner({ CliBinPath: realMetadataFakeCli, Cwd: monorepoRoot });
+    const realRes = await realRunner({
+      StepId: 'f2-real-metadata',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'metadata', '--ci'],
+      CommandPreview: 'mj sync push --dir metadata --ci',
+      Env: {},
+    });
+    expect(realRes.Status).toBe('passed');
+    const realCapture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      targetDir: string;
+      total: number;
+      uniqueFileCount: number;
+      missing: Array<{ file: string; ref: string }>;
+    };
+    expect(realCapture.total).toBeGreaterThanOrEqual(21);
+    expect(realCapture.uniqueFileCount).toBeGreaterThanOrEqual(6);
+    expect(realCapture.missing).toEqual([]);
+    expect(existsSync(realCapture.targetDir)).toBe(false);
+  });
+
+  it('IT4b F-3: prevents symlink write-through via symlinked --dir, absolute internal symlinks, and rejects escaping/dangling symlinks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-it4b-f3-'));
+    tempDirs.push(dir);
+    const repoCwd = join(dir, 'repo');
+    const realMetadataDir = join(repoCwd, 'real-metadata');
+    const nestedDir = join(realMetadataDir, 'nested');
+    const linkedMetadataDir = join(repoCwd, 'metadata-link');
+    const outsideDir = join(dir, 'outside-secret');
+    await mkdir(nestedDir, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+
+    const originalJson = '{"name":"original"}\n';
+    const originalNested = 'original nested\n';
+    await writeFile(join(realMetadataDir, 'items.json'), originalJson, 'utf8');
+    await writeFile(join(nestedDir, 'note.md'), originalNested, 'utf8');
+    await writeFile(join(outsideDir, 'secret.txt'), 'secret\n', 'utf8');
+    // Symlinked --dir pointing at realMetadataDir
+    await symlink(realMetadataDir, linkedMetadataDir);
+    // Absolute symlink inside realMetadataDir pointing back to a file & directory inside realMetadataDir
+    await symlink(join(realMetadataDir, 'items.json'), join(realMetadataDir, 'abs-items-link.json'));
+    await symlink(nestedDir, join(realMetadataDir, 'abs-nested-link'));
+
+    const captureFile = join(dir, 'f3-capture.json');
+    const spawnMarker = join(dir, 'f3-spawn-marker');
+    const fakeCli = join(dir, 'fake-f3-mj.mjs');
+    await writeFile(
+      fakeCli,
+      [
+        "import { lstatSync, writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        `writeFileSync(${JSON.stringify(spawnMarker)}, 'ran');`,
+        'const args = process.argv.slice(2);',
+        'const targetDir = args[args.indexOf("--dir") + 1];',
+        'const dirIsSymlink = lstatSync(targetDir).isSymbolicLink();',
+        'const absFileIsSymlink = lstatSync(path.join(targetDir, "abs-items-link.json")).isSymbolicLink();',
+        'const absDirIsSymlink = lstatSync(path.join(targetDir, "abs-nested-link")).isSymbolicLink();',
+        'writeFileSync(path.join(targetDir, "items.json"), "{\\"mutated\\":true}\\n", "utf8");',
+        'writeFileSync(path.join(targetDir, "abs-items-link.json"), "{\\"mutated_link\\":true}\\n", "utf8");',
+        'writeFileSync(path.join(targetDir, "abs-nested-link", "note.md"), "mutated nested\\n", "utf8");',
+        `writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ targetDir, dirIsSymlink, absFileIsSymlink, absDirIsSymlink }));`,
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ CliBinPath: fakeCli, Cwd: repoCwd });
+    const symlinkDirRes = await runner({
+      StepId: 'f3-symlink-dir',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'metadata-link', '--ci'],
+      CommandPreview: 'mj sync push --dir metadata-link --ci',
+      Env: {},
+    });
+    expect(symlinkDirRes.Status).toBe('passed');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      targetDir: string;
+      dirIsSymlink: boolean;
+      absFileIsSymlink: boolean;
+      absDirIsSymlink: boolean;
+    };
+    expect(capture.dirIsSymlink).toBe(false);
+    expect(capture.absFileIsSymlink).toBe(false);
+    expect(capture.absDirIsSymlink).toBe(false);
+    expect(existsSync(capture.targetDir)).toBe(false);
+    expect(await readFile(join(realMetadataDir, 'items.json'), 'utf8')).toBe(originalJson);
+    expect(await readFile(join(nestedDir, 'note.md'), 'utf8')).toBe(originalNested);
+
+    // Fails closed on symlink escaping outside HostRoot (never spawns mj)
+    await rm(spawnMarker, { force: true });
+    await symlink(join(outsideDir, 'secret.txt'), join(realMetadataDir, 'escape-link.txt'));
+    const escapeRes = await runner({
+      StepId: 'f3-escape',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'real-metadata', '--ci'],
+      CommandPreview: 'mj sync push --dir real-metadata --ci',
+      Env: {},
+    });
+    expect(escapeRes.Status).toBe('failed');
+    expect(escapeRes.ExitCode).toBe(1);
+    expect(escapeRes.ErrorMessage).toContain('resolving outside source root');
+    expect(existsSync(spawnMarker)).toBe(false);
+    await rm(join(realMetadataDir, 'escape-link.txt'), { force: true });
+
+    // Fails closed on dangling symlink escaping staged directory (never spawns mj)
+    await symlink(join(outsideDir, 'missing.txt'), join(realMetadataDir, 'dangling-escape.txt'));
+    const danglingRes = await runner({
+      StepId: 'f3-dangling-escape',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'real-metadata', '--ci'],
+      CommandPreview: 'mj sync push --dir real-metadata --ci',
+      Env: {},
+    });
+    expect(danglingRes.Status).toBe('failed');
+    expect(danglingRes.ExitCode).toBe(1);
+    expect(danglingRes.ErrorMessage).toContain('dangling symlink');
+    expect(existsSync(spawnMarker)).toBe(false);
+  });
+
+  it('IT4b F-4: copies ancestor .mj-sync.json when --dir is nested below a sync root so parent config is present and isolated', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-it4b-f4-'));
+    tempDirs.push(dir);
+    const repoCwd = join(dir, 'repo');
+    const metadataRoot = join(repoCwd, 'metadata');
+    const agentsDir = join(metadataRoot, 'ai-agents');
+    await mkdir(agentsDir, { recursive: true });
+
+    const originalParentConfig = '{"version":"1.0.0","directoryOrder":["ai-agents"]}\n';
+    const originalChildConfig = '{"entity":"MJ: AI Agents"}\n';
+    const parentConfigPath = join(metadataRoot, '.mj-sync.json');
+    const childConfigPath = join(agentsDir, '.mj-sync.json');
+    await writeFile(parentConfigPath, originalParentConfig, 'utf8');
+    await writeFile(childConfigPath, originalChildConfig, 'utf8');
+
+    const captureFile = join(dir, 'f4-capture.json');
+    const fakeCli = join(dir, 'fake-f4-mj.mjs');
+    await writeFile(
+      fakeCli,
+      [
+        "import { lstatSync, readFileSync, writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        'const args = process.argv.slice(2);',
+        'const targetDir = args[args.indexOf("--dir") + 1];',
+        'const stagedParentConfigPath = path.join(path.dirname(targetDir), ".mj-sync.json");',
+        'const parentStat = lstatSync(stagedParentConfigPath);',
+        'const parentContent = readFileSync(stagedParentConfigPath, "utf8");',
+        'writeFileSync(stagedParentConfigPath, "{\\"mutated\\":true}\\n", "utf8");',
+        `writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ targetDir, stagedParentConfigPath, isSymlink: parentStat.isSymbolicLink(), isFile: parentStat.isFile(), parentContent }));`,
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ CliBinPath: fakeCli, Cwd: repoCwd });
+    const res = await runner({
+      StepId: 'f4-parent-config',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'metadata/ai-agents', '--ci'],
+      CommandPreview: 'mj sync push --dir metadata/ai-agents --ci',
+      Env: {},
+    });
+    expect(res.Status).toBe('passed');
+    const capture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      targetDir: string;
+      stagedParentConfigPath: string;
+      isSymlink: boolean;
+      isFile: boolean;
+      parentContent: string;
+    };
+    expect(capture.isFile).toBe(true);
+    expect(capture.isSymlink).toBe(false);
+    expect(capture.parentContent).toBe(originalParentConfig);
+    expect(existsSync(capture.targetDir)).toBe(false);
+    expect(existsSync(capture.stagedParentConfigPath)).toBe(false);
+    expect(await readFile(parentConfigPath, 'utf8')).toBe(originalParentConfig);
+    expect(await readFile(childConfigPath, 'utf8')).toBe(originalChildConfig);
+  });
 });

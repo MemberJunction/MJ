@@ -438,7 +438,10 @@ Key contracts:
   passed (explicitly recorded as `ProvisioningSkipped: true` in the receipt), each layer emits the
   canonical clean-room provisioning stages **from the host root cwd**: `migrate`, `sync-push`
   (primary metadata dir + optional `TestMetadataDirs`, defaulting `core-mj` to include
-  `metadata-optional/integration-test`), `codegen --skipfiles`, `app-install` (non-core layers),
+  `metadata-optional/integration-test`, run against an isolated staged copy that mirrors ancestor
+  directories for outward relative `{@include}`/`@file:` references and copies ancestor
+  `.mj-sync.json` files so source repos are never mutated), `codegen --skipfiles --skip-commands --no-ai`
+  (with an isolated temp `--sql-output-dir` unless supplied by the caller), `app-install` (non-core layers),
   and `rls-reconcile`. Discovery defaults `MigrationsDir` from `mj-app.json`'s `migrations.directory`
   when `certification.migrationsDir` is omitted; if an app layer has no `migrate` step, `app-install`
   always runs **before** `sync-push` so the app schema and tables exist first. For PostgreSQL,
