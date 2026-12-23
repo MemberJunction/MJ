@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { RunView, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, SafeJSONParse, UUIDSet } from '@memberjunction/global';
 import {
     BuildBenchmarkConfigSlug,
     BuildBenchmarkRunRelativePath,
@@ -1998,13 +1998,11 @@ export class MJBenchCommand {
         }
 
         const activeRows = (res.Results ?? []).filter((row) => row.IsActive !== false);
-        const byLookup = new Map<string, AIModelRow[]>();
+        const byLookup = new Map<string, Map<string, AIModelRow>>();
         const registerKey = (key: string, row: AIModelRow): void => {
-            const list = byLookup.get(key) ?? [];
-            if (!list.some((existing) => existing.ID.toLowerCase() === row.ID.toLowerCase())) {
-                list.push(row);
-            }
-            byLookup.set(key, list);
+            const bucket = byLookup.get(key) ?? new Map<string, AIModelRow>();
+            bucket.set(NormalizeUUID(row.ID), row);
+            byLookup.set(key, bucket);
         };
         for (const row of activeRows) {
             registerKey(row.Name.trim().toLowerCase(), row);
@@ -2016,7 +2014,7 @@ export class MJBenchCommand {
         const resolved: AIModelRow[] = [];
         const missing: string[] = [];
         for (const query of modelNamesOrApiNames) {
-            const matches = byLookup.get(query.trim().toLowerCase()) ?? [];
+            const matches = [...(byLookup.get(query.trim().toLowerCase())?.values() ?? [])];
             if (matches.length === 0) {
                 missing.push(query);
             } else if (matches.length > 1) {
