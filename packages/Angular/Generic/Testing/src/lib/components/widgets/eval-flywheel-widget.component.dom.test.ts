@@ -92,7 +92,9 @@ describe('EvalFlywheelWidgetComponent (DOM)', () => {
 
     const topology = fixture.nativeElement.querySelector('[data-testid="eval-flywheel-topology"]');
     expect(topology).not.toBeNull();
-    expect(topology.textContent).toContain('Loop Integrity: 64%');
+    expect(topology.textContent).toContain('Pipeline Summary:');
+    expect(topology.textContent).not.toContain('Loop Integrity:');
+    expect(fixture.nativeElement.textContent).not.toContain('Executive Loop View');
     expect(topology.textContent).toContain('SRM');
     expect(fixture.nativeElement.querySelectorAll('.fw-node').length).toBe(5);
     expect(setSettingDebouncedSpy).toHaveBeenCalledWith(
@@ -168,7 +170,7 @@ describe('EvalFlywheelWidgetComponent (DOM)', () => {
     expect(text).toContain('Unknown');
     expect(text).not.toContain('Eligible');
     expect(text).toContain('Unavailable');
-    expect(text).toContain('No Verified Data');
+    expect(text).not.toContain('Loop Integrity:');
   });
 
   it('does not override host-supplied TopologyExpanded with persisted widget preference (PR-10)', () => {
@@ -208,5 +210,28 @@ describe('EvalFlywheelWidgetComponent (DOM)', () => {
     expect(content).toContain('No Data');
     expect(content).not.toContain('Aligned');
     expect(content).not.toContain('trials: 1');
+  });
+  it('omits unconfigured stages when HideUnconfiguredStages is true', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.HideUnconfiguredStages = true;
+    comp.Metrics = {
+      TotalRuns: 10,
+      FailedRuns: 1,
+      PendingProposals: null,
+      OpenConflicts: 0,
+      CalibrationSampleCount: 5,
+      CanaryStatus: null,
+    };
+    fixture.detectChanges();
+
+    const keys = comp.ResolvedStages.map((st) => st.Key);
+    expect(keys).not.toContain('synthesize');
+    expect(keys).not.toContain('deploy');
+    expect(fixture.nativeElement.textContent).not.toContain('Unavailable');
+    expect(fixture.nativeElement.textContent).toContain('Pipeline Details');
   });
 });

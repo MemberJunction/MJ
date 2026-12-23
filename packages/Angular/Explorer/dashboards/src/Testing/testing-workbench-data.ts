@@ -838,6 +838,7 @@ export async function LoadTestingWorkbenchSnapshot(
     }, provider.CurrentUser),
     rv.RunView<SuiteRunRow>({
       EntityName: 'MJ: Test Suite Runs',
+      ExtraFilter: options?.SuiteId ? `SuiteID='${EscapeSQLString(options.SuiteId)}'` : undefined,
       Fields: ['ID', 'SuiteID', 'Suite', 'Status', 'StartedAt', 'TotalTests', 'PassedTests', 'TotalCostUSD', 'TotalDurationSeconds', 'GitCommit', 'AgentVersion', 'Tags', 'Configuration'],
       OrderBy: 'StartedAt DESC',
       ResultType: 'simple',

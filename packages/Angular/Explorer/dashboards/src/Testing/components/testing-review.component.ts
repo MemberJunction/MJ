@@ -310,6 +310,7 @@ interface ReviewFormState {
       }
 
       <!-- Calibration Insights -->
+      @if (CurrentView !== 'judges' && Metrics && Metrics.humanReviewedCount > 0) {
       <div class="calibration-section">
         <h3>
           <i class="fa-solid fa-scale-balanced"></i>
@@ -343,6 +344,7 @@ interface ReviewFormState {
           </div>
         </div>
       </div>
+      }
 
       <!-- Judges & Calibration View -->
       @if (CurrentView === 'judges') {

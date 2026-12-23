@@ -1,4 +1,4 @@
-<section class="fw-bar" aria-label="Closed-loop evaluation flywheel">
+<section class="fw-bar" aria-label="Evaluation pipeline">
   <div class="fw-pills-row">
     @for (stage of ResolvedStages; track TrackStage($index, stage); let last = $last) {
       <button
@@ -42,9 +42,9 @@
           aria-hidden="true"></i>
         <span>
           @if (TopologyExpanded) {
-            Hide Topology
+            Hide Details
           } @else {
-            Executive Loop View ({{ ComputedIntegrity !== null ? ComputedIntegrity + '%' : '—' }})
+            Pipeline Details
           }
         </span>
       </button>
@@ -55,17 +55,9 @@
     <div class="fw-topology" data-testid="eval-flywheel-topology">
       <div class="fw-topology-header">
         <p class="fw-narrative">
-          <strong>Closed-Loop Executive Narrative:</strong>
+          <strong>Pipeline Summary:</strong>
           {{ ExecutiveNarrative }}
         </p>
-        <span
-          class="fw-integrity-badge"
-          [class.fw-integrity-badge--ok]="ComputedIntegrity !== null && ComputedIntegrity >= 85"
-          [class.fw-integrity-badge--warn]="ComputedIntegrity !== null && ComputedIntegrity >= 60 && ComputedIntegrity < 85"
-          [class.fw-integrity-badge--err]="ComputedIntegrity !== null && ComputedIntegrity < 60"
-          [class.fw-integrity-badge--unknown]="ComputedIntegrity === null">
-          Loop Integrity: {{ ComputedIntegrity !== null ? ComputedIntegrity + '%' : 'No Verified Data' }}
-        </span>
       </div>
 
       <div class="fw-topology-grid">

@@ -187,6 +187,8 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
 
   /** When true, clicking a stage pill emits `StageSelected`. */
   @Input() ShowToggleButton = true;
+  /** When true, omits stages with 'unknown' health (e.g. unconfigured Eval Architect) so no dead pills appear. */
+  @Input() HideUnconfiguredStages = false;
 
   /** Emitted when the user selects any flywheel stage pill or topology node. */
   @Output() StageSelected = new EventEmitter<EvalFlywheelStageKey>();
@@ -200,10 +202,13 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
 
   /** Effective stages rendered in both pill bar and topology grid. */
   public get ResolvedStages(): readonly EvalFlywheelStage[] {
-    if (this._stages.length > 0) {
-      return this._stages;
+    const stages = this._stages.length > 0
+      ? this._stages
+      : this.buildDefaultStages(this._metrics);
+    if (!this.HideUnconfiguredStages) {
+      return stages;
     }
-    return this.buildDefaultStages(this._metrics);
+    return stages.filter((st) => st.Health !== 'unknown');
   }
 
   /** Loop Integrity score (0..100) derived from known stage health, or null when no stage is verified. */

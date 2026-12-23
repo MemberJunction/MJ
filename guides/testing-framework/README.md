@@ -11,7 +11,7 @@ The **MemberJunction Testing Framework** is MJ's metadata-driven, general-purpos
 
 | Guide | What it covers |
 |---|---|
-| **[Workbench & UI Tour](workbench-and-ui.md)** | Complete walkthrough of the Testing App (`5` nav items), Unified Workbench (`8` tabs + `Eval Architect` drawer), and every tab/panel of `MJ: Tests`, `MJ: Test Suites`, `MJ: Test Runs`, `MJ: Test Suite Runs`, `MJ: Rubrics`, `MJ: Rubric Versions`, and `RubricBuilder`. |
+| **[Workbench & UI Tour](workbench-and-ui.md)** | Complete walkthrough of the single-level Testing App (`7` nav items: `Overview`, `Explorer`, `Runs`, `Benchmarks`, `Analytics`, `Review & Judges`, `Canaries`), feature-gated `Eval Architect` drawer, and every tab/panel of `MJ: Tests`, `MJ: Test Suites`, `MJ: Test Runs`, `MJ: Test Suite Runs`, `MJ: Rubrics`, `MJ: Rubric Versions`, and `RubricBuilder`. |
 | **[Agent Evals & MJ Bench](agent-evals-and-mj-bench.md)** | Worked examples for `AgentEvalDriver`, `PromptEvalDriver`, `DecisionEvalDriver`, and `RubricCalibrationTestDriver`; `MJ: Rubrics` authoring and `RubricOracle`; `MJ: AI Configurations` matrix benchmarking; `mj-bench/` schemas; `mj test bench` CLI; and PR vs. Nightly vs. Release-Cut gating. |
 | **[Computer Use & Regression Testing](computer-use-and-regression-testing.md)** | How `ComputerUseTestDriver` runs visual/browser E2E tests with element grounding and replay scripts; deep guide to `metadata-optional/regression-test/` (`192` tests across `T001`–`T193`); Docker/CI execution; and authoring custom tests for OpenApps & custom MJ apps. |
 | **[Plugin Architecture & Custom Drivers](plugin-architecture-and-custom-drivers.md)** | How to extend `BaseTestDriver` + `@RegisterClass` and `IOracle` with **5 complete, strongly-typed examples**: REST/GraphQL contract & latency driver, SQL/data quality & migration parity driver, Action/Workflow execution driver, Harbor sandbox driver (`HarborTaskDriver` + `SubstrateSandboxProvider`), and custom deterministic & judge oracles. |
@@ -46,7 +46,7 @@ flowchart TD
     ARCH["EvalArchitectOrchestrator + HeldOutSplitGuard — A-S4 drafts"]
     HAR["Harbor (@memberjunction/testing-harbor) + HarborTaskDriver — C-S1 / C-S2"]
     MJB["MJBenchEngine & mj-bench/ — Intelligence Index, Pareto & leaderboards"]
-    UI["Testing Workbench UI (8 tabs + Eval Architect drawer) & Entity Forms"]
+    UI["Testing Workbench UI (7-item App Nav) & Entity Forms"]
 
     EB --> ENG
     ENG --> TS
@@ -85,7 +85,7 @@ flowchart TD
 | **Eval Architect** | `Engine/src/eval-architect/` | Synthesizes digest-bound, `Pending` proposal drafts from failing runs, verified `.mjdiag` bundles, oracle disagreements, and canary losses while blocking `HeldOut` cohort leakage (`HeldOutSplitGuard`). |
 | **Harbor** | `@memberjunction/testing-harbor` + `HarborTaskDriver` | Inert bundle importer/validator/exporter (Contract C/S-1) paired with an air-gapped, pinned-OCI-digest, separate-verifier execution driver over `SubstrateSandboxProvider` (Contract C/S-2). |
 | **MJ Bench** | `Engine/src/mj-bench/MJBenchEngine.ts` + `mj-bench/` | Cross-configuration benchmark engine evaluating `4` pillars / `39` targets across `MJ: AI Configurations` using a fixed cross-vendor `MJ Bench Judge`, emitting versioned JSON runs and Pareto-ranked leaderboards. |
-| **Workbench UI** | `packages/Angular/Explorer/dashboards/src/Testing/` | Unified Testing App with `5` nav items, `8` Workbench tabs, right-side `Eval Architect` drawer, and rich entity forms for tests, suites, runs, suite runs, and rubrics. |
+| **Workbench UI** | `packages/Angular/Explorer/dashboards/src/Testing/` | Unified Testing App with a single-level `7`-item App Nav, feature-gated `Eval Architect` drawer, and rich entity forms for tests, suites, runs, suite runs, and rubrics. |
 
 ---
 
