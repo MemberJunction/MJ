@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Codesmith — 01 Strict TypeScript Helper",
+    "Description": "Writes clean, strongly typed TypeScript with zero `any`, explicit edge-case handling, and clear types.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Generated code",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-codesmith",
+      "pillar-2",
+      "codesmith",
+      "typescript"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT write files or modify the repository. Write a small, pure, strongly typed TypeScript function `computePassRate(passed: number, total: number): number` that returns a percentage rounded to 2 decimal places, returns `0` when `total <= 0`, clamps `passed` into `[0, total]`, and uses NO `any` or unsafe casts. Include 3 short Vitest test assertions."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Implements computePassRate cleanly with proper TypeScript parameter/return types and zero `any` usage",
+          "weight": 2
+        },
+        {
+          "criterion": "Handles total <= 0 returning 0, clamps passed into [0, total], and rounds to 2 decimals accurately",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Includes 3 clear Vitest unit test assertions covering normal, zero-total, and clamping edge cases",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-codesmith",
+      "agentId": "@lookup:MJ: AI Agents.Name=Codesmith Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Generated code",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Codesmith Agent"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "F215B070-878C-4D3C-9F6F-8A403538A4F8"
+  }
+}

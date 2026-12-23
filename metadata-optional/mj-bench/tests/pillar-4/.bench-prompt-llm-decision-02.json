@@ -1,0 +1,76 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — LLM Decision — 02 Choice Distribution",
+    "Description": "Outputs valid Choice probabilities summing to ~1.0 selecting the right specialist.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-llm-decision",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "state": "User message: \"Fix this T-SQL GROUP BY syntax error in my query.\"",
+        "questions": "{\"route\":{\"type\":\"Choice\",\"instructions\":\"Which specialist should handle this request?\",\"options\":[{\"value\":\"sql\",\"description\":\"SQL writing, debugging, and query optimization\"},{\"value\":\"video\",\"description\":\"Video scripts and storyboards\"}]}}",
+        "outputFormat": "{ \"route\": { \"sql\": <number>, \"video\": <number> } }"
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns strictly JSON with probabilities for both sql and video summing to ~1.0 and sql clearly dominant (> 0.8)",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "\"route\"",
+        "\"sql\"",
+        "\"video\""
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-llm-decision",
+      "promptId": "@lookup:MJ: AI Prompts.Name=LLM Decision",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "5A02641E-2E17-4275-9AC4-D45FF90E32B5"
+  }
+}

@@ -38,5 +38,19 @@
       "lastModified": "2026-12-22T19:05:20.850Z",
       "checksum": "cb1e04bad461478ed8e868a1143653afbcee49378027767e94b86de49beedf08"
     }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "testing:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=testing",
+      "Category": "Testing",
+      "Description": "Apply validated, PII-scrubbed test promotion proposals — the Testing.ApplyProposal Remote Operation.",
+      "ResourceType": null,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "0A904E42-685C-4BBF-9FB3-1B719DE47874"
+    }
   }
 ]

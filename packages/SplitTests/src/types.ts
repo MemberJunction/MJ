@@ -489,6 +489,8 @@ export interface VariantGoalSnapshotDTO {
   AssignedCount: number;
   /** Total non-machine exposed subjects. */
   ExposedCount: number;
+  /** Optional evaluated denominator persisted for sampled AI canary snapshots. */
+  EvaluatedDenominator?: number | null;
   /** Total non-machine attributed converting subjects. */
   ConversionsCount: number;
   /** Sum of extracted numeric conversion values. */

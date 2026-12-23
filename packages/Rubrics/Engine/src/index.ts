@@ -1,7 +1,7 @@
 export { CreateRubricDraftAction, EvaluateRecordAgainstRubricAction, GetRubricAction, GetRubricConsensusAction, GetRubricSubjectAction, SubmitHumanRubricAction } from './actions.js';
 export { AgentRunContent, ConversationContent, FallbackContent, PromptRunContent, RubricContentRegistry, TestRunContent, type RubricContentProvider, type RubricSubjectContent } from './content.js';
 export { DeterministicRubricEvaluator, type DeterministicRule } from './DeterministicRubricEvaluator.js';
-export { RubricEngine, type EvaluateParams, type EvaluateRecordInput, type EvaluateRecordResult, type RubricEvaluationRecord, type RubricEvaluationStore, type RubricRecords } from './RubricEngine.js';
+export { RubricEngine, RubricPostCommitError, type EvaluateParams, type EvaluateRecordInput, type EvaluateRecordResult, type RubricEvaluationRecord, type RubricEvaluationStore, type RubricRecords } from './RubricEngine.js';
 export { ProviderDecisionService, ProviderPromptService, ProviderRubricEngine, RegisterRubricAgentRunner } from './providerRecords.js';
 export { GetAgreement, GetConsensus, GetDiagnostics, KrippendorffAlpha, QuadraticKappa } from './statistics.js';
 export {

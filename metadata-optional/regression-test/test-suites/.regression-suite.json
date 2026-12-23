@@ -2770,33 +2770,54 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
+<<<<<<< HEAD
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0194 - Rubrics App Catalog Navigation",
+=======
+          "TestID": "@lookup:MJ: Tests.Name=T191 - Integrated Testing Workbench Overview and Layout",
+>>>>>>> fc581c63b3
           "Sequence": 191,
           "Status": "Active"
         },
         "primaryKey": {
+<<<<<<< HEAD
           "ID": "1D9659DE-B7E1-4E60-8C0C-3D672A0DAF09"
+=======
+          "ID": "9BBE70A0-A302-4A60-B78C-D0F968A52E8E"
+>>>>>>> fc581c63b3
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
+<<<<<<< HEAD
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0195 - Notetaker App Studio Entry",
+=======
+          "TestID": "@lookup:MJ: Tests.Name=T192 - Testing Workbench Matrix Canaries Calibration and Harbor",
+>>>>>>> fc581c63b3
           "Sequence": 192,
           "Status": "Active"
         },
         "primaryKey": {
+<<<<<<< HEAD
           "ID": "49F24692-081C-42E9-AFF2-3E667F74C8B3"
+=======
+          "ID": "87BD7ED2-7E4F-4D9E-83CE-2563267FD6BC"
+>>>>>>> fc581c63b3
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
+<<<<<<< HEAD
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0196 - Web Studio App Navigation",
+=======
+          "TestID": "@lookup:MJ: Tests.Name=T193 - Revised Test and Test Suite Forms with Rubrics",
+>>>>>>> fc581c63b3
           "Sequence": 193,
           "Status": "Active"
         },
         "primaryKey": {
+<<<<<<< HEAD
           "ID": "8A95BEE4-7D84-489E-96A3-40F619025DAB"
         }
       },
@@ -3106,6 +3127,9 @@
         },
         "primaryKey": {
           "ID": "72E1A14B-9BD8-4EBD-9398-9BDABCCF3B80"
+=======
+          "ID": "6F4D3D2F-63E2-438D-8A05-B82FCEBAC39D"
+>>>>>>> fc581c63b3
         }
       }
     ]

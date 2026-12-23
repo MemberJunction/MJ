@@ -51,6 +51,18 @@ export interface PlaywrightTestConfiguration {
     Grep?: string;
     /** Optional Playwright reporter override (defaults to `'json'`). */
     Reporter?: string;
+    /** When false, any non-allowlisted skipped test fails the run. Defaults to false in strict/certification/LTS mode. */
+    AllowSkipped?: boolean;
+    /** Exact full spec titles (`suite > ... > spec`) allowed to be skipped. */
+    AllowedSkippedTitles?: readonly string[];
+    /** When true, enforces strict mode (disallows unallowlisted skips and defaults MaxFlakyTests to 0). */
+    RequireAllExecuted?: boolean;
+    /** When true, enables certification mode (disallows unallowlisted skips and defaults MaxFlakyTests to 0). */
+    CertificationMode?: boolean;
+    /** Optional release tier; `'lts'` activates strict certification mode. */
+    Tier?: string;
+    /** Maximum allowed flaky tests (passed on retry) before failing the run. Defaults to 0 (fail closed). */
+    MaxFlakyTests?: number;
 }
 
 /** Raw JSON wire shape accepted in `MJTestEntity.Configuration` (camelCase or PascalCase). */
@@ -75,6 +87,18 @@ interface RawPlaywrightTestConfig {
     Grep?: string;
     reporter?: string;
     Reporter?: string;
+    allowSkipped?: boolean;
+    AllowSkipped?: boolean;
+    allowedSkippedTitles?: readonly string[];
+    AllowedSkippedTitles?: readonly string[];
+    requireAllExecuted?: boolean;
+    RequireAllExecuted?: boolean;
+    certificationMode?: boolean;
+    CertificationMode?: boolean;
+    tier?: string;
+    Tier?: string;
+    maxFlakyTests?: number;
+    MaxFlakyTests?: number;
     maxExecutionTime?: number;
 }
 
@@ -114,10 +138,17 @@ export type PlaywrightManifestLoader = (filePath: string) => Promise<WorldManife
 
 /** Parsed summary of a Playwright JSON report. */
 export interface ParsedPlaywrightReport {
+    /** Count of cleanly passed tests (excludes skipped and flaky retries). */
     Passed: number;
     Failed: number;
     Skipped: number;
     Flaky: number;
+    /** Explicit alias for flaky retry count (matches {@link Flaky}). */
+    FlakyCount: number;
+    /** Full spec titles (`suite > ... > spec`) that were skipped. */
+    SkippedTitles: string[];
+    /** Full spec titles (`suite > ... > spec`) that were flaky (passed on retry). */
+    FlakyTitles: string[];
     DurationMs: number;
     OracleResults: OracleResult[];
     Outputs: TestRunOutputItem[];
@@ -171,6 +202,7 @@ interface PlaywrightJsonReport {
 
 const PLAYWRIGHT_MAX_BUFFER_BYTES = 20 * 1024 * 1024; // 20 MiB buffer for large Playwright JSON reports
 const PLAYWRIGHT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
+const DEFAULT_MAX_FLAKY_TESTS = 0; // Fail closed on flaky retries unless MaxFlakyTests is explicitly configured
 const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
     SIGINT: 130, // POSIX 128 + SIGINT(2)
     SIGTERM: 143, // POSIX 128 + SIGTERM(15)
@@ -468,6 +500,12 @@ function normalizeConfig(raw: RawPlaywrightTestConfig): PlaywrightTestConfigurat
         TimeoutMs: raw.TimeoutMs ?? raw.timeoutMs ?? raw.maxExecutionTime,
         Grep: raw.Grep ?? raw.grep,
         Reporter: raw.Reporter ?? raw.reporter ?? DEFAULT_PLAYWRIGHT_REPORTER,
+        AllowSkipped: raw.AllowSkipped ?? raw.allowSkipped,
+        AllowedSkippedTitles: raw.AllowedSkippedTitles ?? raw.allowedSkippedTitles,
+        RequireAllExecuted: raw.RequireAllExecuted ?? raw.requireAllExecuted,
+        CertificationMode: raw.CertificationMode ?? raw.certificationMode,
+        Tier: raw.Tier ?? raw.tier,
+        MaxFlakyTests: raw.MaxFlakyTests ?? raw.maxFlakyTests,
     };
 }
 
@@ -537,32 +575,38 @@ function visitSuite(
             const rawStatus = testCase.status ?? lastResult?.status ?? (spec.ok ? 'expected' : 'unexpected');
             const isFlaky = rawStatus === 'flaky';
             const isSkipped = rawStatus === 'skipped';
-            const passed = rawStatus === 'expected' || rawStatus === 'passed' || isFlaky;
+            const isCleanPass = rawStatus === 'expected' || rawStatus === 'passed';
+            const retryCount = Math.max(0, results.length - 1);
 
             if (isSkipped) {
                 acc.Skipped += 1;
+                acc.SkippedTitles.push(specTitle);
             } else if (isFlaky) {
                 acc.Flaky += 1;
-                acc.Passed += 1;
-            } else if (passed) {
+                acc.FlakyCount += 1;
+                acc.FlakyTitles.push(specTitle);
+            } else if (isCleanPass) {
                 acc.Passed += 1;
             } else {
                 acc.Failed += 1;
             }
 
-            const errMessage = passed ? undefined : extractResultErrorMessage(lastResult);
+            const errMessage = isCleanPass || isFlaky ? undefined : extractResultErrorMessage(lastResult);
             acc.OracleResults.push({
                 oracleType: `playwright:${specTitle}`,
-                passed: passed || isSkipped,
-                score: isSkipped ? 0 : (passed ? 1 : 0),
+                passed: isCleanPass,
+                score: isCleanPass ? 1 : 0,
                 message: isSkipped
                     ? `Skipped: ${specTitle}`
-                    : (errMessage ?? `${isFlaky ? 'Flaky (passed on retry)' : 'Passed'}: ${specTitle}`),
+                    : (isFlaky
+                        ? `Flaky (passed on retry after ${retryCount} ${retryCount === 1 ? 'retry' : 'retries'}): ${specTitle}`
+                        : (errMessage ?? `Passed: ${specTitle}`)),
                 details: {
                     File: spec.file ?? suite.file,
                     Project: testCase.projectName,
                     DurationMs: lastResult?.duration ?? 0,
                     Flaky: isFlaky,
+                    RetryCount: retryCount,
                     Skipped: isSkipped,
                     Attachments: attachmentPaths,
                 },
@@ -604,6 +648,9 @@ export function ParsePlaywrightJsonReport(stdout: string): ParsedPlaywrightRepor
         Failed: 0,
         Skipped: 0,
         Flaky: 0,
+        FlakyCount: 0,
+        SkippedTitles: [],
+        FlakyTitles: [],
         DurationMs: typeof parsed.stats?.duration === 'number' ? Math.round(parsed.stats.duration) : 0,
         OracleResults: [],
         Outputs: [],
@@ -616,6 +663,7 @@ export function ParsePlaywrightJsonReport(stdout: string): ParsedPlaywrightRepor
         report.Failed = parsed.stats.unexpected ?? 0;
         report.Skipped = parsed.stats.skipped ?? 0;
         report.Flaky = parsed.stats.flaky ?? 0;
+        report.FlakyCount = report.Flaky;
     }
     return report;
 }
@@ -656,6 +704,39 @@ export function BuildPlaywrightArgs(
     return args;
 }
 
+function pushConfigError(errors: ValidationError[], field: string, message: string): void {
+    errors.push({ category: 'configuration', message, field });
+}
+
+function validatePlaywrightConfig(config: PlaywrightTestConfiguration): ValidationError[] {
+    const errors: ValidationError[] = [];
+    if (!config.SpecPath) {
+        pushConfigError(errors, 'Configuration.specPath', 'PlaywrightTestDriver requires Configuration.specPath');
+    }
+    if (config.TimeoutMs !== undefined && (typeof config.TimeoutMs !== 'number' || !Number.isFinite(config.TimeoutMs) || config.TimeoutMs <= 0)) {
+        pushConfigError(errors, 'Configuration.timeoutMs', 'Configuration.timeoutMs must be a positive number');
+    }
+    if (config.AllowSkipped !== undefined && typeof config.AllowSkipped !== 'boolean') {
+        pushConfigError(errors, 'Configuration.allowSkipped', 'Configuration.allowSkipped must be a boolean');
+    }
+    if (config.AllowedSkippedTitles !== undefined && (!Array.isArray(config.AllowedSkippedTitles) || !config.AllowedSkippedTitles.every((t) => typeof t === 'string'))) {
+        pushConfigError(errors, 'Configuration.allowedSkippedTitles', 'Configuration.allowedSkippedTitles must be an array of strings');
+    }
+    if (config.RequireAllExecuted !== undefined && typeof config.RequireAllExecuted !== 'boolean') {
+        pushConfigError(errors, 'Configuration.requireAllExecuted', 'Configuration.requireAllExecuted must be a boolean');
+    }
+    if (config.CertificationMode !== undefined && typeof config.CertificationMode !== 'boolean') {
+        pushConfigError(errors, 'Configuration.certificationMode', 'Configuration.certificationMode must be a boolean');
+    }
+    if (config.Tier !== undefined && typeof config.Tier !== 'string') {
+        pushConfigError(errors, 'Configuration.tier', 'Configuration.tier must be a string');
+    }
+    if (config.MaxFlakyTests !== undefined && (typeof config.MaxFlakyTests !== 'number' || !Number.isInteger(config.MaxFlakyTests) || config.MaxFlakyTests < 0)) {
+        pushConfigError(errors, 'Configuration.maxFlakyTests', 'Configuration.maxFlakyTests must be a non-negative integer');
+    }
+    return errors;
+}
+
 /**
  * Driver that executes existing Playwright specs (`*.spec.ts` / `*.spec.mjs`) and
  * maps the structured JSON report back into MemberJunction `DriverExecutionResult`.
@@ -694,21 +775,7 @@ export class PlaywrightTestDriver extends BaseTestDriver {
         }
         try {
             const config = normalizeConfig(this.parseConfig<RawPlaywrightTestConfig>(test));
-            const errors: ValidationError[] = [...base.errors];
-            if (!config.SpecPath) {
-                errors.push({
-                    category: 'configuration',
-                    message: 'PlaywrightTestDriver requires Configuration.specPath',
-                    field: 'Configuration.specPath',
-                });
-            }
-            if (config.TimeoutMs !== undefined && (typeof config.TimeoutMs !== 'number' || config.TimeoutMs <= 0)) {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.timeoutMs must be a positive number',
-                    field: 'Configuration.timeoutMs',
-                });
-            }
+            const errors: ValidationError[] = [...base.errors, ...validatePlaywrightConfig(config)];
             return { valid: errors.length === 0, errors, warnings: base.warnings };
         } catch (error) {
             return {
@@ -733,8 +800,15 @@ export class PlaywrightTestDriver extends BaseTestDriver {
             return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', (error as Error).message);
         }
 
-        if (!config.SpecPath) {
-            return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', 'PlaywrightTestDriver requires specPath');
+        const configErrors = validatePlaywrightConfig(config);
+        if (configErrors.length > 0) {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Error',
+                'invalid-config',
+                configErrors.map((e) => e.message).join('; '),
+            );
         }
 
         const resolved = await this.resolveVariables(config);
@@ -865,33 +939,137 @@ export class PlaywrightTestDriver extends BaseTestDriver {
             );
         }
 
-        const executedCount = report.Passed + report.Failed;
-        const status: DriverExecutionResult['status'] =
-            report.Failed > 0 || (proc.ExitCode !== null && proc.ExitCode !== 0)
-                ? 'Failed'
-                : (executedCount === 0 && report.Skipped > 0)
-                    ? 'Skipped'
-                    : 'Passed';
+        const outcome = this.evaluateReportOutcome(context, config, report, proc);
 
         return {
             targetType: PLAYWRIGHT_TARGET_TYPE,
             targetLogId: context.testRun.ID,
-            status,
-            score: executedCount === 0 ? 0 : report.Passed / executedCount,
+            status: outcome.Status,
+            score: outcome.ExecutedCount === 0 ? 0 : report.Passed / outcome.ExecutedCount,
             oracleResults: report.OracleResults,
             passedChecks: report.Passed,
             failedChecks: report.Failed,
-            totalChecks: executedCount,
+            totalChecks: outcome.ExecutedCount,
             skippedChecks: report.Skipped,
             durationMs: report.DurationMs > 0 ? report.DurationMs : elapsedMs,
             outputs: report.Outputs,
-            failureClass: status === 'Failed' ? 'assertion' : undefined,
+            failureClass: outcome.FailureClass,
             actualOutput: {
                 specPath: config.SpecPath,
-                flakyCount: report.Flaky,
+                flakyCount: report.FlakyCount,
+                FlakyCount: report.FlakyCount,
+                flakyTitles: report.FlakyTitles,
+                unallowlistedSkippedCount: outcome.UnallowlistedSkippedCount,
+                unallowlistedSkippedTitles: outcome.UnallowlistedSkippedTitles,
                 exitCode: proc.ExitCode,
             },
-            errorMessage: status === 'Failed' ? (proc.Stderr.trim() || undefined) : undefined,
+            errorMessage: outcome.ErrorMessage,
+        };
+    }
+
+    private isStrictMode(context: DriverExecutionContext, config: PlaywrightTestConfiguration): boolean {
+        const suiteTier = context.suiteContext?.tier;
+        return (
+            config.RequireAllExecuted === true ||
+            config.CertificationMode === true ||
+            (typeof config.Tier === 'string' && config.Tier.toLowerCase() === 'lts') ||
+            context.suiteContext?.certificationMode === true ||
+            (typeof suiteTier === 'string' && suiteTier.toLowerCase() === 'lts') ||
+            process.env.MJ_ESTATE_CERTIFICATION === '1'
+        );
+    }
+
+    private evaluateReportOutcome(
+        context: DriverExecutionContext,
+        config: PlaywrightTestConfiguration,
+        report: ParsedPlaywrightReport,
+        proc: PlaywrightProcessResult,
+    ): {
+        Status: DriverExecutionResult['status'];
+        ExecutedCount: number;
+        FailureClass: string | undefined;
+        ErrorMessage: string | undefined;
+        UnallowlistedSkippedCount: number;
+        UnallowlistedSkippedTitles: string[];
+    } {
+        const executedCount = report.Passed + report.Failed + report.FlakyCount;
+        const strictMode = this.isStrictMode(context, config);
+        const allowUnallowlistedSkipped = config.AllowSkipped ?? !strictMode;
+        const maxFlakyTests = config.MaxFlakyTests ?? DEFAULT_MAX_FLAKY_TESTS;
+
+        const allowedTitles = new Set((config.AllowedSkippedTitles ?? []).map((t) => t.trim()).filter(Boolean));
+        const unallowlistedSkippedTitles = report.SkippedTitles.filter((title) => !allowedTitles.has(title));
+        const unnamedSkippedCount = Math.max(0, report.Skipped - report.SkippedTitles.length);
+        const unallowlistedSkippedCount = unallowlistedSkippedTitles.length + unnamedSkippedCount;
+
+        if (report.Failed > 0 || (proc.ExitCode !== null && proc.ExitCode !== 0)) {
+            return {
+                Status: 'Failed',
+                ExecutedCount: executedCount,
+                FailureClass: 'assertion',
+                ErrorMessage: proc.Stderr.trim() || undefined,
+                UnallowlistedSkippedCount: unallowlistedSkippedCount,
+                UnallowlistedSkippedTitles: unallowlistedSkippedTitles,
+            };
+        }
+
+        if (executedCount === 0 && report.Skipped === 0) {
+            return {
+                Status: 'Failed',
+                ExecutedCount: executedCount,
+                FailureClass: 'empty-run',
+                ErrorMessage: `Playwright reported 0 executed and 0 skipped tests for '${config.SpecPath}' (check --grep filter or spec path)`,
+                UnallowlistedSkippedCount: unallowlistedSkippedCount,
+                UnallowlistedSkippedTitles: unallowlistedSkippedTitles,
+            };
+        }
+
+        if (unallowlistedSkippedCount > 0 && !allowUnallowlistedSkipped) {
+            const detail = unallowlistedSkippedTitles.length > 0
+                ? `: ${unallowlistedSkippedTitles.join(', ')}`
+                : '';
+            return {
+                Status: 'Failed',
+                ExecutedCount: executedCount,
+                FailureClass: 'unallowlisted-skip',
+                ErrorMessage: `Playwright reported ${unallowlistedSkippedCount} unallowlisted skipped ${unallowlistedSkippedCount === 1 ? 'test' : 'tests'}${detail}`,
+                UnallowlistedSkippedCount: unallowlistedSkippedCount,
+                UnallowlistedSkippedTitles: unallowlistedSkippedTitles,
+            };
+        }
+
+        if (report.FlakyCount > maxFlakyTests) {
+            const detail = report.FlakyTitles.length > 0
+                ? `: ${report.FlakyTitles.join(', ')}`
+                : '';
+            return {
+                Status: 'Failed',
+                ExecutedCount: executedCount,
+                FailureClass: 'flaky-limit-exceeded',
+                ErrorMessage: `Playwright reported ${report.FlakyCount} flaky ${report.FlakyCount === 1 ? 'test' : 'tests'} (max allowed: ${maxFlakyTests})${detail}`,
+                UnallowlistedSkippedCount: unallowlistedSkippedCount,
+                UnallowlistedSkippedTitles: unallowlistedSkippedTitles,
+            };
+        }
+
+        if (executedCount === 0 && report.Skipped > 0) {
+            return {
+                Status: 'Skipped',
+                ExecutedCount: executedCount,
+                FailureClass: undefined,
+                ErrorMessage: undefined,
+                UnallowlistedSkippedCount: unallowlistedSkippedCount,
+                UnallowlistedSkippedTitles: unallowlistedSkippedTitles,
+            };
+        }
+
+        return {
+            Status: 'Passed',
+            ExecutedCount: executedCount,
+            FailureClass: undefined,
+            ErrorMessage: undefined,
+            UnallowlistedSkippedCount: unallowlistedSkippedCount,
+            UnallowlistedSkippedTitles: unallowlistedSkippedTitles,
         };
     }
 

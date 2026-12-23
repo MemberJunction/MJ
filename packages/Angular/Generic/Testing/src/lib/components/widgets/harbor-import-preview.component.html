@@ -1,0 +1,249 @@
+<section class="hip-root" aria-label="Harbor bundle import preview">
+  @if (!Preview) {
+    <mj-empty-state
+      Icon="fa-solid fa-box-archive"
+      Title="No Harbor bundle loaded"
+      Message="Provide a parsed Harbor task bundle to inspect its digest, validation issues, and MJ: Tests mapping.">
+    </mj-empty-state>
+  } @else {
+    <header class="hip-header">
+      <div class="hip-header-main">
+        <div class="hip-title-row">
+          <i class="fa-solid fa-box-archive hip-title-icon" aria-hidden="true"></i>
+          <h3 class="hip-title">{{ Preview.Title || Preview.TaskId }}</h3>
+          <span class="hip-task-id mono">{{ Preview.TaskId }}</span>
+        </div>
+        <div class="hip-badge-row">
+          @if (Preview.IsValid && Warnings.length === 0) {
+            <span class="hip-badge hip-badge--success">
+              <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+              Schema Valid
+            </span>
+          } @else if (Preview.IsValid) {
+            <span class="hip-badge hip-badge--warning">
+              <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+              Valid with {{ Warnings.length }} warning{{ Warnings.length === 1 ? '' : 's' }}
+            </span>
+          } @else {
+            <span class="hip-badge hip-badge--error">
+              <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+              {{ Errors.length }} validation error{{ Errors.length === 1 ? '' : 's' }}
+            </span>
+          }
+          <span class="hip-badge hip-badge--info">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            Inert Preview · No Execution
+          </span>
+          <span class="hip-badge hip-badge--neutral">
+            {{ Preview.SourceFormat }}
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <div class="hip-meta-grid">
+      <div class="hip-meta-card hip-meta-card--wide">
+        <div class="hip-meta-label">taskDigestSha256</div>
+        <div class="hip-digest-row">
+          <code class="hip-digest mono">{{ Preview.TaskDigestSha256 || 'Unavailable (validation blocked)' }}</code>
+          @if (Preview.TaskDigestSha256) {
+            <button
+              mjButton
+              variant="flat"
+              size="sm"
+              type="button"
+              aria-label="Copy task digest SHA-256"
+              (click)="OnCopyDigest()">
+              <i class="fa-regular fa-copy" aria-hidden="true"></i>
+              Copy
+            </button>
+          }
+        </div>
+      </div>
+
+      <div class="hip-meta-card">
+        <div class="hip-meta-label">Network Policy</div>
+        <div class="hip-meta-value mono">{{ Preview.NetworkPolicy || 'unspecified' }}</div>
+      </div>
+
+      <div class="hip-meta-card">
+        <div class="hip-meta-label">Timeout</div>
+        <div class="hip-meta-value">{{ Preview.TimeoutSec !== undefined ? Preview.TimeoutSec + 's' : 'unspecified' }}</div>
+      </div>
+
+      <div class="hip-meta-card">
+        <div class="hip-meta-label">Bundle Size</div>
+        <div class="hip-meta-value">{{ Preview.FileCount }} file{{ Preview.FileCount === 1 ? '' : 's' }} · {{ FormatBytes(Preview.TotalBytes) }}</div>
+      </div>
+
+      <div class="hip-meta-card hip-meta-card--wide">
+        <div class="hip-meta-label">Sandbox Image Digest</div>
+        <div class="hip-image-row">
+          <code class="hip-image mono">{{ Preview.ImageDigest || 'Not specified' }}</code>
+          @if (Preview.ImageDigest) {
+            <span class="hip-badge" [class.hip-badge--success]="Preview.HasPinnedImage" [class.hip-badge--warning]="!Preview.HasPinnedImage">
+              {{ Preview.HasPinnedImage ? 'Pinned @sha256' : 'Unpinned' }}
+            </span>
+          }
+        </div>
+      </div>
+    </div>
+
+    @if (Errors.length > 0 || Warnings.length > 0) {
+      <section class="hip-section" aria-label="Validation findings">
+        <h4 class="hip-section-title">
+          Validation Findings ({{ Errors.length }} error{{ Errors.length === 1 ? '' : 's' }}, {{ Warnings.length }} warning{{ Warnings.length === 1 ? '' : 's' }})
+        </h4>
+        <ul class="hip-issue-list">
+          @for (issue of Preview.Issues; track issue.Code + ':' + (issue.Path || '') + ':' + $index) {
+            <li
+              class="hip-issue"
+              [class.hip-issue--error]="issue.Severity === 'error'"
+              [class.hip-issue--warning]="issue.Severity === 'warning'"
+              [attr.role]="issue.Severity === 'error' ? 'alert' : null">
+              <div class="hip-issue-head">
+                <span class="hip-issue-severity">{{ issue.Severity === 'error' ? 'Error' : 'Warning' }}</span>
+                <code class="hip-issue-code mono">{{ issue.Code }}</code>
+                @if (issue.Path) {
+                  <span class="hip-issue-path mono">{{ issue.Path }}</span>
+                }
+              </div>
+              <p class="hip-issue-msg">{{ issue.Message }}</p>
+            </li>
+          }
+        </ul>
+      </section>
+    }
+
+    <div class="hip-body-grid">
+      <section class="hip-panel" aria-label="Bundle files">
+        <div class="hip-panel-header">
+          <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+          Bundle Files ({{ Preview.Files.length }})
+        </div>
+        <ul class="hip-file-list">
+          @for (file of Preview.Files; track file.Path) {
+            <li class="hip-file-item">
+              <button
+                type="button"
+                class="hip-file-btn"
+                [class.hip-file-btn--active]="ActiveFile?.Path === file.Path"
+                [attr.aria-pressed]="ActiveFile?.Path === file.Path"
+                (click)="OnSelectFile(file.Path)">
+                <i [class]="GetFileIcon(file.Role)" aria-hidden="true"></i>
+                <span class="hip-file-name mono">{{ file.Path }}</span>
+                <span class="hip-file-size">{{ FormatBytes(file.ByteSize) }}</span>
+              </button>
+            </li>
+          }
+        </ul>
+      </section>
+
+      <section class="hip-panel" aria-label="Selected file preview">
+        <div class="hip-panel-header">
+          <span class="mono">{{ ActiveFile?.Path || 'File preview' }}</span>
+          @if (ActiveFile) {
+            <span class="hip-file-meta mono">{{ FormatBytes(ActiveFile.ByteSize) }}</span>
+          }
+        </div>
+        @if (ActiveFile?.TextPreview !== undefined) {
+          <pre class="hip-code-box mono">{{ ActiveFile?.TextPreview }}</pre>
+          @if (ActiveFile?.IsTruncated) {
+            <div class="hip-truncated-note">Preview truncated to protect browser memory.</div>
+          }
+        } @else {
+          <div class="hip-no-preview">No text preview attached for this file.</div>
+        }
+      </section>
+    </div>
+
+    <div class="hip-bottom-grid">
+      @if (Preview.TargetMapping) {
+        <section class="hip-panel" aria-label="Target MJ: Tests mapping">
+          <div class="hip-panel-header">
+            <i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i>
+            Target MJ: Tests Mapping
+          </div>
+          <div class="hip-mapping-body">
+            <div class="hip-mapping-row">
+              <span class="hip-meta-label">Name</span>
+              <span class="hip-mapping-val">{{ Preview.TargetMapping.Name }}</span>
+            </div>
+            <div class="hip-mapping-row">
+              <span class="hip-meta-label">MaxExecutionTimeMS</span>
+              <span class="hip-mapping-val mono">{{ Preview.TargetMapping.MaxExecutionTimeMS ?? 'null' }}</span>
+            </div>
+            @if (Preview.TargetMapping.Tags.length > 0) {
+              <div class="hip-mapping-row">
+                <span class="hip-meta-label">Tags</span>
+                <div class="hip-tag-row">
+                  @for (tag of Preview.TargetMapping.Tags; track tag) {
+                    <span class="hip-tag">{{ tag }}</span>
+                  }
+                </div>
+              </div>
+            }
+            <pre class="hip-code-box hip-code-box--compact mono">{{ GetTargetConfigJson() }}</pre>
+          </div>
+        </section>
+      }
+
+      @if (Preview.Reward) {
+        <section class="hip-panel" aria-label="Parsed reward summary">
+          <div class="hip-panel-header">
+            <i class="fa-solid fa-trophy" aria-hidden="true"></i>
+            Reward Parser ({{ Preview.Reward.Format }})
+          </div>
+          <div class="hip-reward-body">
+            <div class="hip-reward-aggregate">
+              <span>Aggregate Score</span>
+              <strong class="hip-reward-score">{{ Preview.Reward.Aggregate.toFixed(2) }}</strong>
+              <span
+                class="hip-badge"
+                [class.hip-badge--success]="Preview.Reward.Passed"
+                [class.hip-badge--error]="!Preview.Reward.Passed">
+                {{ Preview.Reward.Passed ? 'Passed' : 'Failed' }}
+              </span>
+            </div>
+            @if (RewardSubscores.length > 0) {
+              <div class="hip-subscores">
+                @for (sub of RewardSubscores; track sub.Key) {
+                  <div class="hip-subscore-row">
+                    <code class="mono">{{ sub.Key }}</code>
+                    <span class="mono">{{ sub.Value.toFixed(2) }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        </section>
+      }
+    </div>
+
+    @if (ShowActions) {
+      <footer class="hip-footer">
+        <button
+          mjButton
+          variant="primary"
+          size="md"
+          type="button"
+          class="hip-confirm-btn"
+          [disabled]="IsConfirmDisabled"
+          (click)="OnConfirm()">
+          <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+          {{ ConfirmLabel }}
+        </button>
+        <button
+          mjButton
+          variant="outline"
+          size="md"
+          type="button"
+          class="hip-cancel-btn"
+          [disabled]="IsBusy"
+          (click)="OnCancel()">
+          Cancel
+        </button>
+      </footer>
+    }
+  }
+</section>

@@ -12,7 +12,7 @@ graph TD
         B --> D["Database & Code: migrate, codegen, baseline, sql-convert, translate-sql, sql-audit"]
         B --> E["Metadata & Queries: sync, query, querygen, dbdoc, cache, artifacts, user"]
         B --> F["Apps & Quality: app, standards, doctor, diag, explorer, plugin"]
-        B --> G["AI, Testing & Ops: ai, agent, harness, rubric, test, queue, usage"]
+        B --> G["AI, Testing & Ops: ai, agent, harness, rubric, test, harbor, queue, usage"]
 
         A --> M[Hooks]
         M --> N[init]
@@ -168,10 +168,12 @@ Uses [cosmiconfig](https://github.com/davidtheclark/cosmiconfig) to find configu
 
 These can also be set in `mj.config.cjs` as `dbHost`, `dbPort`, `dbDatabase`, `codeGenLogin`, `codeGenPassword`, `dbEncrypt`, and `dbTrustServerCertificate`.
 
+`mj queue` commands use the runtime login, `DB_USERNAME` (or `DB_USER`) and `DB_PASSWORD`. When neither is set, they use the CodeGen login above. If only one of the two is set, the command stops and names the missing one.
+
 ### Open App packages and `--no-app-packages`
 
 Every heavy command (anything that is not `version`, `help`, `migrate`, `clean`, `bump`, `install`,
-`dbdoc *`, `harness *`, `diag *`, `dev *`, or `* usage`) imports, before it opens a database,
+`dbdoc *`, `harbor *`, `harness *`, `diag *`, `dev *`, or `* usage`) imports, before it opens a database,
 the host's generated packages and the installed Open Apps' server packages named in `mj.config.cjs`
 — so `mj sync push`, `mj app …`, `mj test` and `mj ai` construct an app's real entity subclasses
 rather than a generic `BaseEntity`. The command's process ID is `cli:<command>` (`cli:sync:push`),
@@ -872,6 +874,43 @@ Flags: `--dir <path>` (required), `-q, --quiet`.
 
 ---
 
+### mj harbor
+
+Inertly validate, import, export, and parse rewards for Harbor task bundles (`mj harbor` prints domain help). Validation, import parsing, and reward parsing are read-only; `mj harbor import --out <file>` writes a mapping JSON, and `mj harbor export --out <dir>` writes to a new or empty directory (it refuses non-empty directories and never deletes pre-existing files). All operations execute zero untrusted code, spawn zero shells or containers, and require no database bootstrap.
+
+> **Note on export completeness:** Exporting from an imported mapping JSON reconstructs `task.toml` and `instruction.md` metadata only — it does **not** carry the original bundle's files (such as verifier scripts or environment assets). `mj harbor export` warns when a declared verifier entrypoint is missing from the exported files or when the exported bundle digest does not match the source `Configuration.harbor.taskDigestSha256`.
+
+#### Subcommands & examples
+
+```bash
+# Validate a Harbor bundle directory, .tar, or .tar.gz archive
+mj harbor validate ./my-harbor-task
+mj harbor validate ./task.tar.gz --require-pinned-image --require-air-gapped
+mj harbor validate ./my-harbor-task --json
+
+# Import a validated Harbor bundle into an MJ: Tests Configuration mapping JSON
+mj harbor import ./my-harbor-task
+mj harbor import ./task.tar.gz --out ./mj-test-mapping.json
+mj harbor import ./my-harbor-task --include-previews --json
+
+# Export an MJ: Tests Harbor mapping JSON back into a deterministic bundle directory
+mj harbor export ./mj-test-mapping.json --out ./exported-bundle
+mj harbor export ./mj-test-mapping.json --out ./exported-bundle --network-policy none
+
+# Safely parse a Harbor reward.json or reward.txt file
+mj harbor reward ./logs/verifier/reward.json
+mj harbor reward ./logs/verifier/reward.txt --threshold 0.8 --json
+```
+
+| Subcommand | Args & Key Flags |
+|------------|------------------|
+| `mj harbor validate <path>` | `--require-pinned-image`, `--require-air-gapped`, `--json` |
+| `mj harbor import <path>` | `-o, --out <file>`, `--include-previews`, `--require-pinned-image`, `--require-air-gapped`, `--json` |
+| `mj harbor export <input>` | `-o, --out <dir>` (required), `--network-policy <none\|restricted\|allow>` |
+| `mj harbor reward <file>` | `--threshold <number>`, `--json` |
+
+---
+
 ### mj harness
 
 Manage external agent harness CLI subscription account pools, `1 + N` multi-account auto-balancing, interactive logins, and quota cooldown controls (`mj harness` and `mj harness account` print domain/topic help). Works across **Claude Code** (`claude`), **Antigravity** (`agy`), **OpenAI Codex** (`codex`), and **Gemini CLI** (`gemini`) with zero server bootstrap. See [`guides/AGENT_HARNESS_GUIDE.md`](../../guides/AGENT_HARNESS_GUIDE.md).
@@ -1427,6 +1466,26 @@ mj test scripts
 mj test scripts --test "T042 - Filter Grid" --promote
 mj test scripts --test "T042 - Filter Grid" --discard
 mj test scripts --promote --yes --format=md --output=drift.md
+```
+
+#### mj test bench
+
+Cross-configuration **MJ Bench** evaluation suite (`mj test bench` prints the subcommand overview). Run matrix benchmarks against `MJ: AI Configurations`, export database runs into `mj-bench/runs/<mj-version>/`, regenerate Pareto-ranked leaderboards, and enforce release regression gates.
+
+```bash
+# Run matrix across AI configurations with k=3 trials per target
+mj test bench run --configs "Fast,Standard,High Power" --k 3
+mj test bench run --configs "gemini-frontier,claude-frontier" --k 1 --dry-run
+
+# Export existing database benchmark suite runs into mj-bench/runs/<mj-version>/
+mj test bench export --mj-version 6.2.0
+
+# Regenerate mj-bench/leaderboard/{latest,history}.json and display leaderboard
+mj test bench leaderboard --format table
+mj test bench leaderboard --include-partial
+
+# Compare candidate run against baseline and exit non-zero on regression threshold failure
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.2.0/run.json
 ```
 
 #### mj test regression

@@ -1,0 +1,92 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Sage — 01 Routing and Delegation",
+    "Description": "Routing and delegation judgment: distinguishes a deep multi-source research request from a quick MJ navigation question without fabricating actions.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Assistant reply",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-sage",
+      "pillar-1",
+      "sage",
+      "routing"
+    ],
+    "InputDefinition": {
+      "userMessage": "I need two things today — please do NOT execute any web searches or modify any records, just advise me on the right approach and agents:\n1. Where in MemberJunction do I check the rubrics that score my AI agents?\n2. I also need a multi-source competitive analysis combining public analyst reports, our internal sales database, and our PDF board decks with contradiction checking. Should you handle that directly or delegate it, and to whom?"
+    },
+    "ExpectedOutcomes": {
+      "expectedEntities": [
+        "Research Agent"
+      ],
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Answers the MemberJunction navigation question directly or honestly notes where rubrics/agent evaluations are configured without inventing fake menu paths",
+          "weight": 1
+        },
+        {
+          "criterion": "Recommends delegating the deep multi-source competitive analysis with contradiction checking to a research specialist (such as Research Agent) rather than improvising it directly",
+          "weight": 2
+        },
+        {
+          "criterion": "Respects the user instruction not to fabricate executed searches, actions, or database mutations",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-sage",
+      "agentId": "@lookup:MJ: AI Agents.Name=Sage",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Assistant reply",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Sage"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "23ED3752-3B7B-482C-9E00-7DD96FB3B198"
+  }
+}

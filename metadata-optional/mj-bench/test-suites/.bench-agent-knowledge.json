@@ -1,0 +1,71 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Knowledge Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for Knowledge Agent (Platform and Builder Agents, targetId: agent-knowledge).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-knowledge",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "86159D2C-E366-4BA5-8A1E-3B86F3CACD45"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Knowledge Agent — 01 Concept Structuring Plan",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-knowledge",
+              "pillar-2",
+              "knowledge-agent",
+              "grounding"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "97240BF5-60A8-4E66-A68D-8597263BD7A7"
+        }
+      }
+    ]
+  }
+}

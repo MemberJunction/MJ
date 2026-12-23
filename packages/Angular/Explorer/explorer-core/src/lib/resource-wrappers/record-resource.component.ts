@@ -5,7 +5,7 @@ import { BaseResourceComponent, FormatEntityRecordDisplayTitle } from '@memberju
 import { WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { Metadata, CompositeKey, EntityInfo, IMetadataProvider, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
+import { Metadata, CompositeKey, EntityInfo, IMetadataProvider, IsNewEntityRecordUrlId, LogError, RunView } from '@memberjunction/core';
 import { FormModeFromQueryParams, FormModeQueryParams, IsRecordTabOwner, ReconcileFormMode } from './record-form-mode';
 import {
     BuildRecordCommentDeepLink,
@@ -281,10 +281,48 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
 
         const pk: CompositeKey = EntityRecordResource.GetPrimaryKey(data, this.ProviderToUse);
         if (pk.HasValue) {
+            if (e.Name === 'MJ: Rubric Versions') {
+                const versionTitle = await this.loadRubricVersionDisplayTitle(pk);
+                if (versionTitle) {
+                    return versionTitle;
+                }
+            }
             const name = await md.GetEntityRecordName(data.Configuration.Entity, pk);
             return FormatEntityRecordDisplayTitle(e, data.Configuration.Entity, pk, name);
         } else {
             return `New ${e.DisplayNameOrName} Record`;
+        }
+    }
+
+    private async loadRubricVersionDisplayTitle(pk: CompositeKey): Promise<string | null> {
+        try {
+            const id = pk.KeyValuePairs[0]?.Value;
+            if (!id) {
+                return null;
+            }
+            const escaped = String(id).replace(/'/g, "''");
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const res = await rv.RunView<{
+                Rubric?: string | null;
+                MajorVersion?: number | null;
+                MinorVersion?: number | null;
+                PatchVersion?: number | null;
+            }>({
+                EntityName: 'MJ: Rubric Versions',
+                Fields: ['Rubric', 'MajorVersion', 'MinorVersion', 'PatchVersion'],
+                ExtraFilter: `ID='${escaped}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            });
+            const row = res.Success ? res.Results?.[0] : undefined;
+            if (!row) {
+                return null;
+            }
+            const rubricName = (row.Rubric ?? 'Rubric').trim() || 'Rubric';
+            const ver = `v${row.MajorVersion ?? 0}.${row.MinorVersion ?? 0}.${row.PatchVersion ?? 0}`;
+            return `${rubricName} ${ver}`;
+        } catch {
+            return null;
         }
     }
 

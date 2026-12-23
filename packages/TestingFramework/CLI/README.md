@@ -1,185 +1,190 @@
 # @memberjunction/testing-cli
 
-Command-line interface for the MemberJunction Testing Framework. Provides commands for running tests, managing suites, viewing history, comparing runs, generating reports, and validating configurations.
+Command-line implementation layer for the MemberJunction Testing Framework. Powers the `mj test`, `mj harbor`, and `mj rubric` command groups exposed through `@memberjunction/cli` (`mj`).
+
+> **Full Guides:** [Testing Framework Guide](../../../guides/testing-framework/README.md) · [Agent Evals & MJ Bench](../../../guides/testing-framework/agent-evals-and-mj-bench.md) · [Computer Use & Regression Testing](../../../guides/testing-framework/computer-use-and-regression-testing.md) · [Reusable Performance Benchmarking](../testing-integration/docs/perf-benchmarking-guide.md)  
+> **Related Packages:** [TestingFramework Root](../README.md) · [`Engine`](../Engine/README.md) · [`EngineBase`](../EngineBase/README.md) · [`Harbor`](../Harbor/README.md) · [`testing-integration`](../testing-integration/README.md)
+
+---
 
 ## Architecture
 
 ```mermaid
-graph TD
+flowchart TD
+    MJ["mj CLI (@memberjunction/cli)"]
     subgraph "@memberjunction/testing-cli"
-        A[CLI Entry Point] --> B[Commands]
-        B --> C[run]
-        B --> D[suite]
-        B --> E[list]
-        B --> F[history]
-        B --> G[compare]
-        B --> H[report]
-        B --> I[validate]
-
-        A --> J[Utilities]
-        J --> K[Config Loader]
-        J --> L[Output Formatter]
-        J --> M[Spinner Manager]
-        J --> N[Variable Parser]
-
-        A --> O[MJ Provider]
+        CORE["Core Commands: run, suite, list, validate, history, compare, report"]
+        RUB["Rubric Commands: promote-criteria, mj rubric"]
+        CU["Browser Replay: scripts, mj test regression"]
+        BENCH["Benchmarking: mj test benchmark (perf), mj test bench (MJ Bench)"]
+        HAR["Harbor Interop: mj harbor (validate, import, export, reward)"]
+        UTILS["Utilities: ConfigLoader, OutputFormatter, VariableParser, check-module-loader, oracle-module-loader, MJProvider"]
     end
 
-    subgraph "Engine Layer"
-        P["@memberjunction/testing-engine<br/>(Execution)"]
-        Q["@memberjunction/testing-engine-base<br/>(Metadata)"]
-    end
-
-    C --> P
-    D --> P
-    E --> Q
-    F --> Q
-    G --> Q
-    I --> P
-
-    style A fill:#2d6a9f,stroke:#1a4971,color:#fff
-    style C fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style D fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style E fill:#7c5295,stroke:#563a6b,color:#fff
-    style F fill:#7c5295,stroke:#563a6b,color:#fff
-    style G fill:#b8762f,stroke:#8a5722,color:#fff
-    style H fill:#b8762f,stroke:#8a5722,color:#fff
-    style I fill:#7c5295,stroke:#563a6b,color:#fff
-    style O fill:#2d6a9f,stroke:#1a4971,color:#fff
+    MJ --> CORE
+    MJ --> RUB
+    MJ --> CU
+    MJ --> BENCH
+    MJ --> HAR
+    CORE --> ENG["@memberjunction/testing-engine"]
+    BENCH --> ENG
+    BENCH --> INT["@memberjunction/testing-integration"]
+    HAR --> HARPKG["@memberjunction/testing-harbor"]
+    RUB --> RUBPKG["@memberjunction/rubrics"]
 ```
 
-## Overview
+---
 
-This package provides the CLI layer on top of the MemberJunction Testing Engine. It is designed to be used both standalone and as an integrated part of the `mj test` command group in the MemberJunction CLI.
+## Command Reference
 
-**Available commands:**
+### 1. Core Test Execution (`mj test`)
 
-| Command | Description |
-|---------|-------------|
-| `run` | Execute a single test by ID or name |
-| `suite` | Execute a test suite with parallel/sequential control |
-| `list` | List available tests, suites, and types |
-| `history` | View execution history for tests or suites |
-| `compare` | Compare results across multiple test runs |
-| `report` | Generate execution reports |
-| `validate` | Validate test or suite configurations without executing |
+| Command | Class Export | Purpose |
+|---|---|---|
+| `mj test run [testId]` | `RunCommand` | Execute a single test by ID or `--name`. |
+| `mj test suite [suiteId]` | `SuiteCommand` | Execute a test suite sequentially, in parallel, or across shards. |
+| `mj test list` | `ListCommand` | List available tests, suites (`--suites`), or test types (`--types`). |
+| `mj test validate [testId]` | `ValidateCommand` | Validate test definitions without executing (`--all`, `--type`, `--save-report`). |
+| `mj test history` | `HistoryCommand` | View historical test run records (`--test`, `--recent`, `--from`, `--status`). |
+| `mj test compare [runId1] [runId2]` | `CompareCommand` | Compare two runs (DB or `--from-json` files) for regression detection. |
+| `mj test report <runId>` | `ReportCommand` | Print the per-criterion rubric breakdown for a completed test run. |
+| `mj test promote-criteria <test>` | `PromoteCriteriaCommand` | Copy a test's inline judge criteria into a Draft `MJ: Rubric` and set `Test.RubricID` (does not publish). |
+| `mj test scripts` | `ScriptsCommand` | Inspect, `--promote`, or `--discard` pending Computer Use replay scripts (`--test`, `--yes`). |
 
-## Installation
-
-```bash
-npm install @memberjunction/testing-cli
-```
-
-## Commands
-
-### run -- Execute a Test
+#### Key Flags & Examples
 
 ```bash
-# Run by test name
-mj test run --name "Agent Summarization Test"
+# Single test execution
+mj test run --name "Sage - Executive Brief Synthesis" \
+  --var AIConfiguration="Standard" \
+  --rubric "MJ Bench - Flagship Agent Quality@1.0.0" \
+  --oracles-module ./dist/my-oracles.js \
+  --verbose
 
-# Run by test ID
-mj test run --id "test-guid"
-
-# With variables
-mj test run --name "My Test" --var AIConfiguration=gpt-4o --var Temperature=0.3
-
-# Verbose output
-mj test run --name "My Test" --verbose
-
-# Dry run (validate only)
+# Dry-run validation without executing target systems
 mj test run --name "My Test" --dry-run
-```
+mj test validate --all
 
-### suite -- Execute a Suite
+# Suite execution with parallelism, sharding, flakiness checks, or transport filters
+mj test suite --name "Integration Tests — Deterministic" --transport client --verbose
+mj test suite --name "My Suite" --parallel --max-parallel 4 --delay 250
+mj test suite --name "My Suite" --shard 1/3 --test "Test A" --exclude-test "Test B"
+mj test suite --name "My Suite" --flaky-check 3 --checks-module @memberjunction/integration-test-suite
 
-```bash
-# Run a suite
-mj test suite --name "Regression Suite"
-
-# Parallel execution
-mj test suite --name "Suite" --parallel --max-parallel 5
-
-# Stop on first failure
-mj test suite --name "Suite" --fail-fast
-
-# Run specific sequence range
-mj test suite --name "Suite" --sequence-start 3 --sequence-end 7
-```
-
-### list -- List Tests and Suites
-
-```bash
-# List all tests
-mj test list
-
-# List test suites
+# Inspect history, compare runs, or print rubric breakdown
 mj test list --suites
-
-# List test types
 mj test list --types
+mj test history --test "My Test" --recent 10 --status Failed
+mj test compare <runId1> <runId2> --diff-only
+mj test compare --from-json prev/results.json --from-json curr/results.json --diff-only
+mj test report <runId>
+
+# Promote inline judge criteria or Computer Use replay scripts
+mj test promote-criteria "My Agent Test"
+mj test scripts --test "T001 - Login Smoke"
+mj test scripts --promote --test "T001 - Login Smoke" --yes
 ```
 
-### history -- View History
+---
+
+### 2. Cross-Configuration AI Benchmarking (`mj test bench`)
+
+Powered by `MJBenchCommand` and [`MJBenchEngine`](../Engine/README.md):
+
+| Command | Key Flags | Purpose |
+|---|---|---|
+| `mj test bench run` | `--configs`, `--k`, `--definition`, `--output-dir`, `--dry-run`, `--timeout-ms`, `--max-cost-usd`, `--suite-prefix`, `--judge-config`, `--skip-export`, `--skip-leaderboard`, `--manifest`, `--mj-version`, `--git-sha` | Execute an MJ Bench matrix run across one or more `MJ: AI Configurations`. |
+| `mj test bench export` | `--definition`, `--output-dir`, `--mj-version`, `--suite-run-id`, `--skip-leaderboard`, `--force` | Export completed database `MJ: Test Suite Runs` to `mj-bench/runs/<mj-version>/`. |
+| `mj test bench leaderboard` | `--output-dir`, `--format` (`table` \| `json`), `--include-partial` | Regenerate `mj-bench/leaderboard/{latest,history}.json` and render the ranked leaderboard. |
+| `mj test bench compare` | `--baseline` *(required)*, `--candidate` *(required)*, `--definition`, `--config-slug`, `--format` (`text` \| `json`) | Compare a candidate run against a baseline/leaderboard and exit non-zero on threshold breach. |
 
 ```bash
-# View test run history
-mj test history --name "My Test"
-
-# View suite run history
-mj test history --suite "My Suite"
+mj test bench run --configs "Fast,Standard,High Power" --k 3 --dry-run
+mj test bench leaderboard --format table
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.2.0/run.json
 ```
 
-### compare -- Compare Runs
+---
+
+### 3. Calibrated Performance Benchmarking (`mj test benchmark`)
+
+Powered by `BenchmarkCommand` and [`@memberjunction/testing-integration`](../testing-integration/README.md) (`ProviderCallProfiler` + `CaptureMachineProfile` + `PerfBaselineStore`):
 
 ```bash
-# Compare two test runs
-mj test compare --run1 "run-id-1" --run2 "run-id-2"
+# Run a performance benchmark suite and compare against the matching MachineProfileKey baseline
+mj test benchmark --suite "Perf Benchmark Suite" --artifacts-dir ./benchmark-artifacts
+
+# Update baselines.json for the current machine fingerprint
+mj test benchmark --suite "Perf Benchmark Suite" --update-baseline --baseline-file ./benchmark-logs/baselines.json
+
+# Fail CI on calibrated WARN latency regressions
+mj test benchmark --test "IT - RunView Cold Path" --strict-timing --history-file ./benchmark-logs/history.jsonl
 ```
 
-### validate -- Validate Configuration
+Flags: `--suite` (`-s`), `--test` (`-t`), `--compare` / `--no-compare`, `--update-baseline`, `--baseline-file`, `--history-file`, `--artifacts-dir`, `--strict-timing`, `--commit`, `--db-engine`, `--db-host-type`, `--skip-db-calibration`, `--environment`.
+
+---
+
+### 4. Harbor Task Bundle Interop (`mj harbor`)
+
+Harbor commands live at the **top-level `mj harbor` namespace** (not `mj test harbor`) and are backed by `HarborCommand` + [`@memberjunction/testing-harbor`](../Harbor/README.md) with **zero code or container execution**:
 
 ```bash
-# Validate a test
-mj test validate --name "My Test"
+# Validate a directory, .tar, or .tar.gz Harbor task bundle
+mj harbor validate ./my-task --require-pinned-image --require-air-gapped --json
 
-# Validate a suite
-mj test validate --suite "My Suite"
+# Import a Harbor bundle into an MJ: Tests Configuration mapping JSON
+mj harbor import ./my-task --out ./mapped-test.json --include-previews --require-pinned-image --require-air-gapped --json
+
+# Export a mapping JSON into a clean directory (refuses non-empty directories)
+mj harbor export ./mapped-test.json --out ./exported-bundle --network-policy none
+
+# Parse and threshold-check a verifier reward.json or reward.txt file
+mj harbor reward ./logs/verifier/reward.json --threshold 1 --json
 ```
 
-## Configuration
+---
 
-The CLI uses `cosmiconfig` to load configuration from:
+### 5. Browser Regression (`mj test regression`) & Rubrics (`mj rubric`)
 
-- `.mjtestrc`
-- `.mjtestrc.json`
-- `mj.config.cjs` (in the `testing` section)
+- **Browser Regression (`mj test regression`):** `up`, `down`, `build`, `compare`, `export`, `gen-forms`, `init`, `new`, `remote` — see **[Computer Use & Regression Testing](../../../guides/testing-framework/computer-use-and-regression-testing.md)** for full Docker stack and test-scaffolding workflows.
+- **Rubrics (`mj rubric`):** `list`, `show`, `diff`, `validate`, `evaluate` (implemented via `RubricCommands` and [`@memberjunction/rubrics`](../../Rubrics/Engine/README.md)).
 
-Configuration includes database connection settings for the MJ Provider.
+---
 
-## Utilities
+## Configuration & Plugin Module Loading
 
-| Utility | Description |
-|---------|-------------|
-| `ConfigLoader` | Loads CLI configuration via cosmiconfig |
-| `OutputFormatter` | Formats test results for terminal display with chalk |
-| `SpinnerManager` | Manages ora spinners for long-running operations |
-| `VariableParser` | Parses `--var key=value` CLI arguments into typed variables |
-| `MJProvider` | Initializes the MemberJunction SQL Server data provider |
+The CLI loads configuration via `cosmiconfig` from `.mjtestrc`, `.mjtestrc.json`, or the `testing` section of `mj.config.cjs`:
 
-## Dependencies
+```javascript
+// mj.config.cjs
+module.exports = {
+    testing: {
+        // Integration check bundles registered on IntegrationCheckRegistry before runs
+        checkModules: ['@memberjunction/integration-test-suite'],
+    },
+};
+```
 
-| Package | Purpose |
-|---------|---------|
-| `@memberjunction/testing-engine` | Test execution engine |
-| `@memberjunction/testing-engine-base` | Metadata and types |
-| `@memberjunction/core` | Core MJ functionality |
-| `@memberjunction/core-entities` | Entity types |
-| `@memberjunction/sqlserver-dataprovider` | Database connectivity |
-| `@oclif/core` | CLI framework |
-| `chalk` | Terminal styling |
-| `ora-classic` | Terminal spinners |
-| `cosmiconfig` | Configuration loading |
+- **Custom check bundles:** configure `testing.checkModules` in `mj.config.cjs` or pass `--checks-module <specifier>` on `mj test run` / `mj test suite`.
+- **Custom oracles:** pass `--oracles-module <path>` on `mj test run` / `mj test suite` (`LoadOraclesModule` loads every exported `IOracle` class or instance).
+- **Instrumented cache mode:** set `MJ_INTEGRATION_TEST=1` when running integration suites so `InstallInstrumentedCacheFirst` claims `LocalCacheManager` before provider initialization.
+
+---
+
+## Programmatic Exports
+
+`@memberjunction/testing-cli` exports all command classes (`RunCommand`, `SuiteCommand`, `ListCommand`, `ValidateCommand`, `ReportCommand`, `HistoryCommand`, `CompareCommand`, `ScriptsCommand`, `PromoteCriteriaCommand`, `RubricCommands`, `HarborCommand`, `BenchmarkCommand`, `MJBenchCommand`) along with helper utilities (`LoadOraclesModule`, `LoadCheckModules`, `ConfigLoader`, `OutputFormatter`, `SpinnerManager`, `VariableParser`, and `MJBench` formatting/comparison helpers).
+
+---
+
+## Build & Test
+
+```bash
+cd packages/TestingFramework/CLI
+pnpm run build
+pnpm test
+```
 
 ## License
 

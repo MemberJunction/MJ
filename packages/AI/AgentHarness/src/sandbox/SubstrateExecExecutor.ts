@@ -30,8 +30,9 @@ export interface SubstrateExecExecutorOptions {
  *   synchronously after `Run()` returns and close `Stdin` via `.end()`. Writes attempted after the
  *   HTTP request has already been dispatched fail explicitly with an error rather than being silently dropped.
  * - **Transport integrity:** Requires exactly one valid final `{"type":"exit","code":<int>}` frame.
- *   Empty response bodies, truncated streams, malformed NDJSON frames, duplicate exit frames, or any
- *   trailing content after `exit` are treated as transport failures (`ExitCode` resolves to `null`).
+ *   Non-OK HTTP responses, empty response bodies, truncated streams, malformed NDJSON frames,
+ *   duplicate exit frames, or any trailing content after `exit` are treated as transport failures
+ *   (`ExitCode` resolves to `null`).
  */
 export class SubstrateExecExecutor implements SandboxExecutor {
     private readonly routerBaseUrl: string;
@@ -96,7 +97,7 @@ export class SubstrateExecExecutor implements SandboxExecutor {
                     stderrQueue.push(
                         `Substrate exec failed (${response.status} ${response.statusText}): ${text}`,
                     );
-                    finalExitCode = 1;
+                    finalExitCode = null;
                     return;
                 }
 

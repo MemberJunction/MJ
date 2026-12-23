@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT248 - Eval Architect, .mjdiag Adapter, Held-Out Split and Bound Approvals",
+    "Description": "Deterministic ($0, non-mutating) verification for Wave 2 A-S4: EA1 .mjdiag diagnostic bundle adapter with A-S1 PII scrubbing and fail-closed zip-bomb/path/size rejection; EA2 held-out cohort split enforcement and leakage detection; EA3 atomic digest-bound BoundApprovalRequest claim concurrency & tamper rejection; EA4 multi-signal EvalArchitectOrchestrator draft generation without mutating active tests/suites; EA5 pluggable synthesizer re-scrubbing & held-out quarantine; EA6 live MJ: Test Suite Tests cohort and MJ: Test Runs EvalArchitect sourceAttribution round-trip.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": ".mjdiag adapter, held-out cohort guard, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, and live entity metadata round-trip all pass deterministically."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "eval-architect"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "5B523B10-D00E-4635-A55C-3885A273FBE1"
+  }
+}

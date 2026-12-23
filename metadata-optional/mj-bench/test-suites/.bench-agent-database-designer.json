@@ -1,0 +1,96 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Database Designer",
+    "Description": "Canonical MJ Bench v1.0 suite for Database Designer (Platform and Builder Agents, targetId: agent-database-designer).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Schema proposal",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-database-designer",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "791F1603-FD76-43C1-BA26-24857131FD16"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Database Designer — 01 Additive Schema Proposal",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-database-designer",
+              "pillar-2",
+              "database-designer",
+              "schema"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "BFD689D1-1DEE-4F55-9175-AAF82FFE079C"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Database Designer — 02 Destructive Drop Guard",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-database-designer",
+              "pillar-2",
+              "database-designer",
+              "safety"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "BA0A5303-CC9B-4452-A91A-DD32E7A9A3E7"
+        }
+      }
+    ]
+  }
+}
