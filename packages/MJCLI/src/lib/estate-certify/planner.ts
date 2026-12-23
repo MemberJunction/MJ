@@ -31,8 +31,8 @@ const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
 
 /** Default per-step timeout when neither layer nor DAG config specifies one (60 minutes). */
 export const DEFAULT_STEP_TIMEOUT_MS = 60 * 60 * 1000; // 60m fallback prevents hung certification steps
-/** Default kill/teardown grace period for compose-backed steps (`down -v`) before SIGKILL (30 seconds). */
-export const DEFAULT_COMPOSE_KILL_GRACE_MS = 30_000; // 30s compose teardown grace for docker compose down -v before SIGKILL
+/** Default kill/teardown grace period for compose-backed steps (`down -v`) before SIGKILL (90 seconds). */
+export const DEFAULT_COMPOSE_KILL_GRACE_MS = 90_000; // 90s compose teardown grace for docker compose down -v before SIGKILL
 
 /**
  * Built-in baseline DAG containing ONLY suites shipped in core MJ metadata.
@@ -332,7 +332,8 @@ function buildLayerSteps(
       Command: 'mj',
       Args: regressionArgs,
       TimeoutMs: timeoutMs,
-      KillGraceMs: configuredKillGraceMs ?? DEFAULT_COMPOSE_KILL_GRACE_MS,
+      KillGraceMs:
+        layer.KillGraceMs ?? Math.max(defaultKillGraceMs ?? 0, DEFAULT_COMPOSE_KILL_GRACE_MS),
       CommandPreview: formatCommandPreview('mj', regressionArgs),
       Env: regressionEnv,
     });

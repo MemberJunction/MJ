@@ -78,11 +78,11 @@ export interface EstatePlannedStep {
   NoTeardown: boolean;
   /** Executable binary or token (`'mj'` resolves to the workspace CLI via `node`). */
   Command: string;
-  /** Argument vector passed directly to `execFile` (zero shell interpolation). */
+  /** Argument vector passed directly to `spawn` (zero shell interpolation, process-group termination). */
   Args: string[];
   /** Optional repetition count (e.g., `k=2`/`k=3` for tiered benchmarks). */
   Repetitions?: number;
-  /** Optional execution timeout in milliseconds passed to `execFile`. */
+  /** Optional execution timeout in milliseconds enforced via `spawn` process-group termination. */
   TimeoutMs?: number;
   /** Optional grace period in milliseconds between SIGTERM and SIGKILL on timeout or parent signal. */
   KillGraceMs?: number;

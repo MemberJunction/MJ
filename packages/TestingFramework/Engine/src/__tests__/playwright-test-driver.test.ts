@@ -13,6 +13,7 @@ import {
     PlaywrightTestDriver,
     RunPlaywrightSubprocess,
     type PlaywrightProcessResult,
+    type PlaywrightSignalHooks,
 } from '../drivers/PlaywrightTestDriver';
 import type { DriverExecutionContext, IOracle } from '../types';
 import { WORLD_MANIFEST_SCHEMA_VERSION, type WorldManifest } from '../world-manifest';
@@ -282,6 +283,179 @@ describe('PlaywrightTestDriver', () => {
         expect(unparsable.failureClass).toBe('infra-error');
         expect(unparsable.errorMessage).toContain('Unable to parse Playwright JSON output');
     });
+
+    it('parses valid passing JSON report even when stderr contains ENOENT, and only applies stderr missing-binary regex when no report and exit code !== 0', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 1, unexpected: 0, skipped: 0, flaky: 0, duration: 250 },
+                suites: [{
+                    title: 'Smoke',
+                    specs: [{
+                        title: 'handles noisy stderr',
+                        ok: true,
+                        tests: [{ status: 'expected', results: [{ status: 'passed', duration: 250 }] }],
+                    }],
+                }],
+            }),
+            Stderr: 'console warning: ENOENT: no such file or directory, open optional-cache.json',
+        }));
+        const passing = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
+        expect(passing.status).toBe('Passed');
+        expect(passing.passedChecks).toBe(1);
+        expect(passing.failedChecks).toBe(0);
+
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: 'no json here',
+            Stderr: 'ENOENT: harmless warning',
+        }));
+        const exit0NoReport = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
+        expect(exit0NoReport.status).toBe('Error');
+        expect(exit0NoReport.failureClass).toBe('infra-error');
+
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 1,
+            Stdout: '',
+            Stderr: 'ENOENT: spawn failed',
+        }));
+        const exit1NoReport = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
+        expect(exit1NoReport.status).toBe('Failed');
+        expect(exit1NoReport.failureClass).toBe('missing-binary');
+    });
+
+    it('RunPlaywrightSubprocess forwards SIGINT/SIGTERM to child group, waits for close, removes handlers, and re-raises', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'mj-pw-sigfwd-'));
+        tempDirs.push(dir);
+
+        // Normal exit cleans up signal listeners without re-raising
+        const noopScript = join(dir, 'noop.mjs');
+        await writeFile(noopScript, 'process.exit(0);\n', 'utf8');
+        const noopListeners = new Map<NodeJS.Signals, () => void>();
+        const noopHooks: PlaywrightSignalHooks = {
+            On: vi.fn((sig, handler) => {
+                noopListeners.set(sig, handler);
+            }),
+            Off: vi.fn((sig) => {
+                noopListeners.delete(sig);
+            }),
+            Reraise: vi.fn(),
+        };
+        const noopRes = await RunPlaywrightSubprocess(process.execPath, [noopScript], {
+            Env: { ...process.env },
+            TimeoutMs: 5_000,
+            SignalHooks: noopHooks,
+        });
+        expect(noopRes.ExitCode).toBe(0);
+        expect(noopListeners.size).toBe(0);
+        expect(noopHooks.Reraise).not.toHaveBeenCalled();
+
+        // Graceful SIGTERM teardown drains stderr before re-raising
+        const readyFile = join(dir, 'pw-ready');
+        const markerFile = join(dir, 'pw-teardown-done');
+        const gracefulScript = join(dir, 'pw-graceful.mjs');
+        await writeFile(
+            gracefulScript,
+            [
+                "import { writeFileSync } from 'node:fs';",
+                "process.on('SIGTERM', () => {",
+                '  setTimeout(() => {',
+                "    process.stderr.write('pw-graceful-complete\\n');",
+                `    writeFileSync(${JSON.stringify(markerFile)}, 'done');`,
+                '    process.exit(0);',
+                '  }, 400);',
+                '});',
+                `writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+                'setInterval(() => {}, 1000);',
+            ].join('\n'),
+            'utf8',
+        );
+
+        const listeners = new Map<NodeJS.Signals, () => void>();
+        const events: string[] = [];
+        const hooks: PlaywrightSignalHooks = {
+            On: vi.fn((sig, handler) => {
+                listeners.set(sig, handler);
+            }),
+            Off: vi.fn((sig) => {
+                listeners.delete(sig);
+            }),
+            Reraise: vi.fn((sig) => {
+                events.push(`reraise:${sig}:marker=${existsSync(markerFile)}`);
+            }),
+        };
+        const runPromise = RunPlaywrightSubprocess(process.execPath, [gracefulScript], {
+            Env: { ...process.env },
+            TimeoutMs: 10_000,
+            KillGraceMs: 5_000,
+            SignalHooks: hooks,
+        });
+
+        const deadline = Date.now() + 5_000;
+        while (!existsSync(readyFile) && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(existsSync(readyFile)).toBe(true);
+
+        listeners.get('SIGTERM')!();
+        expect(listeners.has('SIGTERM')).toBe(true);
+        expect(hooks.Reraise).not.toHaveBeenCalled();
+
+        const res = await runPromise;
+        expect(res.ExitCode).toBe(143);
+        expect(res.Stderr).toContain('pw-graceful-complete');
+        expect(existsSync(markerFile)).toBe(true);
+        expect(hooks.Reraise).toHaveBeenCalledTimes(1);
+        expect(hooks.Reraise).toHaveBeenCalledWith('SIGTERM');
+        expect(events).toEqual(['reraise:SIGTERM:marker=true']);
+        expect(listeners.size).toBe(0);
+
+        // Child ignoring SIGTERM gets escalated to SIGKILL after KillGraceMs and handlers are removed
+        const stubbornReady = join(dir, 'pw-stubborn-ready');
+        const stubbornScript = join(dir, 'pw-stubborn.mjs');
+        await writeFile(
+            stubbornScript,
+            [
+                "import { writeFileSync } from 'node:fs';",
+                "process.on('SIGTERM', () => {});",
+                `writeFileSync(${JSON.stringify(stubbornReady)}, 'ready');`,
+                'setInterval(() => {}, 1000);',
+            ].join('\n'),
+            'utf8',
+        );
+
+        const stubbornListeners = new Map<NodeJS.Signals, () => void>();
+        const stubbornHooks: PlaywrightSignalHooks = {
+            On: vi.fn((sig, handler) => {
+                stubbornListeners.set(sig, handler);
+            }),
+            Off: vi.fn((sig) => {
+                stubbornListeners.delete(sig);
+            }),
+            Reraise: vi.fn(),
+        };
+        const stubbornPromise = RunPlaywrightSubprocess(process.execPath, [stubbornScript], {
+            Env: { ...process.env },
+            TimeoutMs: 10_000,
+            KillGraceMs: 250,
+            SignalHooks: stubbornHooks,
+        });
+
+        const stubbornDeadline = Date.now() + 5_000;
+        while (!existsSync(stubbornReady) && Date.now() < stubbornDeadline) {
+            await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(existsSync(stubbornReady)).toBe(true);
+
+        stubbornListeners.get('SIGTERM')!();
+        const stubbornRes = await stubbornPromise;
+        expect(stubbornRes.ExitCode).toBe(143);
+        expect(stubbornHooks.Reraise).toHaveBeenCalledTimes(1);
+        expect(stubbornHooks.Reraise).toHaveBeenCalledWith('SIGTERM');
+        expect(stubbornListeners.size).toBe(0);
+    }, 15_000);
 
     it('classifies ERR_CHILD_PROCESS_STDIO_MAXBUFFER before timeout and kills detached process group on timeout', async () => {
         const driver = new PlaywrightTestDriver();

@@ -271,7 +271,7 @@ describe('mj test estate-certify planner and runner', () => {
     expect(defaultIt.Env.MJ_INTEGRATION_TEST).toBe('1');
     expect(defaultIt.TimeoutMs).toBe(DEFAULT_STEP_TIMEOUT_MS);
     const defaultUi = defaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!;
-    expect(defaultUi.KillGraceMs).toBeGreaterThanOrEqual(30_000);
+    expect(defaultUi.KillGraceMs).toBe(90_000);
     expect(defaultUi.KillGraceMs).toBe(DEFAULT_COMPOSE_KILL_GRACE_MS);
     expect(defaultUi.Args).toEqual([
       'test',
@@ -290,6 +290,48 @@ describe('mj test estate-certify planner and runner', () => {
     expect(ParseDialects('mssql')).toEqual(['mssql']);
     expect(ParseDialects('mssql, postgres, mssql')).toEqual(['mssql', 'postgres']);
     expect(() => ParseDialects('oracle')).toThrow(/Unsupported dialect/);
+  });
+
+  it('uses Math.max(DefaultKillGraceMs, DEFAULT_COMPOSE_KILL_GRACE_MS) for ui-regression unless overridden on the layer', () => {
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBe(90_000);
+
+    const lowerDefaultPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: { ...DEFAULT_ESTATE_DAG, DefaultKillGraceMs: 5_000 },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(lowerDefaultPlan.Layers[0].Steps.find((s) => s.Kind === 'integration-tests')!.KillGraceMs).toBe(5_000);
+    expect(lowerDefaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!.KillGraceMs).toBe(90_000);
+
+    const higherDefaultPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: { ...DEFAULT_ESTATE_DAG, DefaultKillGraceMs: 120_000 },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(higherDefaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!.KillGraceMs).toBe(120_000);
+
+    const layerOverridePlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        DefaultKillGraceMs: 120_000,
+        Layers: [{ ...DEFAULT_ESTATE_DAG.Layers[0], KillGraceMs: 15_000 }],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(layerOverridePlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!.KillGraceMs).toBe(15_000);
   });
 
   it('produces deterministic SHA-256 receipt hashes and composes validated world-manifest.json in dry-run mode', async () => {
@@ -821,8 +863,100 @@ describe('mj test estate-certify planner and runner', () => {
     expect(listeners.size).toBe(0);
   }, 10_000);
 
+  it('CreateDefaultEstateStepRunner does not re-signal process group during timeout grace window and finishes teardown before re-raising', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-timeout-sig-'));
+    tempDirs.push(dir);
+    const sigFile = join(dir, 'received-signals.log');
+    const markerFile = join(dir, 'timeout-teardown-done');
+    const childScript = join(dir, 'timeout-then-parent-sig.mjs');
+    await writeFile(
+      childScript,
+      [
+        "import { appendFileSync, writeFileSync } from 'node:fs';",
+        'let tearingDown = false;',
+        'const record = (sig) => {',
+        `  appendFileSync(${JSON.stringify(sigFile)}, sig + '\\n');`,
+        '  if (tearingDown) return;',
+        '  tearingDown = true;',
+        '  setTimeout(() => {',
+        "    process.stderr.write('timeout-grace-drained\\n');",
+        `    writeFileSync(${JSON.stringify(markerFile)}, 'drained');`,
+        '    process.exit(0);',
+        '  }, 600);',
+        '};',
+        "process.on('SIGTERM', () => record('SIGTERM'));",
+        "process.on('SIGINT', () => record('SIGINT'));",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const listeners = new Map<NodeJS.Signals, () => void>();
+    const events: string[] = [];
+    let capturedStderr = '';
+    const stderrSink = new Writable({
+      write(chunk, _enc, cb) {
+        capturedStderr += chunk.toString();
+        cb();
+      },
+    });
+    const signalHooks: EstateSignalHooks = {
+      On: vi.fn((sig, handler) => {
+        listeners.set(sig, handler);
+      }),
+      Off: vi.fn((sig) => {
+        listeners.delete(sig);
+      }),
+      Reraise: vi.fn((sig) => {
+        events.push(`reraise:${sig}:marker=${existsSync(markerFile)}:stderr=${capturedStderr.includes('timeout-grace-drained')}`);
+      }),
+    };
+
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      Stderr: stderrSink,
+      KillGraceMs: 5_000,
+      TeardownGraceMs: 5_000,
+      SignalHooks: signalHooks,
+    });
+    const runPromise = runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [childScript],
+      TimeoutMs: 250,
+      CommandPreview: 'node timeout-then-parent-sig.mjs',
+      Env: {},
+    });
+
+    // Wait until timeout has fired and delivered the first SIGTERM to the child
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(sigFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(existsSync(sigFile)).toBe(true);
+
+    // Send parent SIGINT during the timeout grace window: must NOT re-signal the group
+    listeners.get('SIGINT')!();
+    expect(signalHooks.Reraise).not.toHaveBeenCalled();
+
+    const outcome = await runPromise;
+    expect(outcome.Status).toBe('failed');
+    expect(outcome.ExitCode).toBe(130);
+    const signals = (await readFile(sigFile, 'utf8')).trim().split('\n').filter(Boolean);
+    expect(signals).toEqual(['SIGTERM']);
+    expect(existsSync(markerFile)).toBe(true);
+    expect(capturedStderr).toContain('timeout-grace-drained');
+    expect(signalHooks.Reraise).toHaveBeenCalledTimes(1);
+    expect(signalHooks.Reraise).toHaveBeenCalledWith('SIGINT');
+    expect(events).toEqual(['reraise:SIGINT:marker=true:stderr=true']);
+    expect(listeners.size).toBe(0);
+  }, 15_000);
+
   it('ui-regression steps use compose-sized kill grace exceeding the short default grace on timeout', async () => {
-    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBeGreaterThanOrEqual(30_000);
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBe(90_000);
     expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBeGreaterThan(DEFAULT_KILL_GRACE_MS);
 
     const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-compose-grace-'));

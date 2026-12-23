@@ -78,6 +78,13 @@ interface RawPlaywrightTestConfig {
     maxExecutionTime?: number;
 }
 
+/** Signal listener and re-raise hooks used by {@link RunPlaywrightSubprocess} (injectable in unit tests). */
+export interface PlaywrightSignalHooks {
+    On: (signal: NodeJS.Signals, listener: () => void) => void;
+    Off: (signal: NodeJS.Signals, listener: () => void) => void;
+    Reraise: (signal: NodeJS.Signals) => void;
+}
+
 /** Outcome of running a subprocess without shell interpolation. */
 export interface PlaywrightProcessResult {
     ExitCode: number | null;
@@ -164,6 +171,28 @@ interface PlaywrightJsonReport {
 
 const PLAYWRIGHT_MAX_BUFFER_BYTES = 20 * 1024 * 1024; // 20 MiB buffer for large Playwright JSON reports
 const PLAYWRIGHT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
+const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
+    SIGINT: 130, // POSIX 128 + SIGINT(2)
+    SIGTERM: 143, // POSIX 128 + SIGTERM(15)
+};
+
+function createDefaultSignalHooks(): PlaywrightSignalHooks {
+    return {
+        On: (signal, listener) => {
+            process.on(signal, listener);
+        },
+        Off: (signal, listener) => {
+            process.off(signal, listener);
+        },
+        Reraise: (signal) => {
+            try {
+                process.kill(process.pid, signal);
+            } catch {
+                // Process is already exiting.
+            }
+        },
+    };
+}
 
 function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
     if (pid === undefined) {
@@ -184,7 +213,7 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void
     }
 }
 
-/** Spawns a Playwright subprocess detached and kills its process group on timeout or stdio overflow. */
+/** Spawns a Playwright subprocess detached and kills its process group on timeout, parent signal, or stdio overflow. */
 export function RunPlaywrightSubprocess(
     command: string,
     args: readonly string[],
@@ -194,10 +223,12 @@ export function RunPlaywrightSubprocess(
         Cwd?: string;
         MaxBufferBytes?: number;
         KillGraceMs?: number;
+        SignalHooks?: PlaywrightSignalHooks;
     },
 ): Promise<PlaywrightProcessResult> {
     const maxBufferBytes = options.MaxBufferBytes ?? PLAYWRIGHT_MAX_BUFFER_BYTES;
     const killGraceMs = options.KillGraceMs ?? PLAYWRIGHT_KILL_GRACE_MS;
+    const signalHooks = options.SignalHooks ?? createDefaultSignalHooks();
 
     return new Promise((resolve) => {
         const child = spawn(command, [...args], {
@@ -213,9 +244,21 @@ export function RunPlaywrightSubprocess(
         let stderrBytes = 0;
         let timedOut = false;
         let maxBufferStream: 'stdout' | 'stderr' | undefined;
+        let pendingSignal: NodeJS.Signals | undefined;
+        let reRaised = false;
         let settled = false;
         let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
         let killGraceTimer: ReturnType<typeof setTimeout> | undefined;
+        let teardownGraceTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const forwardedSignals: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
+        const signalHandlers = new Map<NodeJS.Signals, () => void>();
+        const cleanupSignalHandlers = (): void => {
+            for (const [sig, handler] of signalHandlers) {
+                signalHooks.Off(sig, handler);
+            }
+            signalHandlers.clear();
+        };
 
         const clearTimers = (): void => {
             if (timeoutTimer) {
@@ -226,6 +269,21 @@ export function RunPlaywrightSubprocess(
                 clearTimeout(killGraceTimer);
                 killGraceTimer = undefined;
             }
+            if (teardownGraceTimer) {
+                clearTimeout(teardownGraceTimer);
+                teardownGraceTimer = undefined;
+            }
+        };
+
+        const finalizeSignalTeardown = (): void => {
+            if (reRaised || !pendingSignal) {
+                return;
+            }
+            reRaised = true;
+            const sig = pendingSignal;
+            clearTimers();
+            cleanupSignalHandlers();
+            signalHooks.Reraise(sig);
         };
 
         const terminateGroup = (): void => {
@@ -244,8 +302,44 @@ export function RunPlaywrightSubprocess(
             }
             settled = true;
             clearTimers();
+            if (pendingSignal) {
+                resolve(result);
+                finalizeSignalTeardown();
+                return;
+            }
+            cleanupSignalHandlers();
             resolve(result);
         };
+
+        const onParentSignal = (sig: NodeJS.Signals): void => {
+            if (pendingSignal) {
+                return;
+            }
+            pendingSignal = sig;
+            if (timeoutTimer) {
+                clearTimeout(timeoutTimer);
+                timeoutTimer = undefined;
+            }
+            if (killGraceTimer) {
+                clearTimeout(killGraceTimer);
+                killGraceTimer = undefined;
+            }
+            if (!timedOut && !maxBufferStream) {
+                killProcessGroup(child.pid, sig);
+            }
+            // Wait for child 'close' up to killGraceMs, then escalate to SIGKILL and re-raise.
+            teardownGraceTimer = setTimeout(() => {
+                killProcessGroup(child.pid, 'SIGKILL');
+                finalizeSignalTeardown();
+            }, killGraceMs);
+        };
+        for (const sig of forwardedSignals) {
+            const handler = (): void => {
+                onParentSignal(sig);
+            };
+            signalHandlers.set(sig, handler);
+            signalHooks.On(sig, handler);
+        }
 
         const appendChunk = (
             chunk: Buffer | string,
@@ -323,6 +417,21 @@ export function RunPlaywrightSubprocess(
                 });
                 return;
             }
+            if (pendingSignal) {
+                const fallbackCode = SIGNAL_EXIT_CODES[pendingSignal] ?? 143;
+                const exitCode = code && code !== 0 ? code : fallbackCode;
+                const tail = stderr.trim();
+                finish({
+                    ExitCode: exitCode,
+                    Stdout: stdout,
+                    Stderr: stderr,
+                    TimedOut: false,
+                    ErrorMessage: tail
+                        ? `Playwright subprocess interrupted by ${pendingSignal}: ${tail}`
+                        : `Playwright subprocess interrupted by ${pendingSignal}`,
+                });
+                return;
+            }
             if (timedOut) {
                 killProcessGroup(child.pid, 'SIGKILL');
                 finish({
@@ -362,10 +471,7 @@ function normalizeConfig(raw: RawPlaywrightTestConfig): PlaywrightTestConfigurat
     };
 }
 
-function isMissingBinaryResult(proc: PlaywrightProcessResult): boolean {
-    if (proc.ErrorCode === 'ENOENT') {
-        return true;
-    }
+function isMissingBinaryStderr(proc: PlaywrightProcessResult): boolean {
     const combined = `${proc.Stderr}\n${proc.ErrorMessage ?? ''}`;
     return /Executable doesn't exist|command not found|not found: playwright|npx canceled due to missing packages|could not determine executable to run|cannot find package ['"]playwright['"]|ENOENT/i.test(combined);
 }
@@ -617,7 +723,7 @@ export class PlaywrightTestDriver extends BaseTestDriver {
         }
     }
 
-    /** Execute the configured Playwright spec safely via `execFile` and parse its JSON report. */
+    /** Execute the configured Playwright spec safely via `spawn` with process-group termination and parse its JSON report. */
     public override async Execute(context: DriverExecutionContext): Promise<DriverExecutionResult> {
         const startedAt = Date.now();
         let config: PlaywrightTestConfiguration;
@@ -728,7 +834,7 @@ export class PlaywrightTestDriver extends BaseTestDriver {
                 `Playwright spec '${config.SpecPath}' timed out after ${timeoutMs}ms`
             );
         }
-        if (isMissingBinaryResult(proc)) {
+        if (proc.ErrorCode === 'ENOENT') {
             return this.buildFailureResult(
                 context,
                 startedAt,
@@ -740,6 +846,15 @@ export class PlaywrightTestDriver extends BaseTestDriver {
 
         const report = ParsePlaywrightJsonReport(proc.Stdout);
         if (!report) {
+            if (proc.ExitCode !== 0 && isMissingBinaryStderr(proc)) {
+                return this.buildFailureResult(
+                    context,
+                    startedAt,
+                    'Failed',
+                    'missing-binary',
+                    `Playwright binary or browser unavailable: ${proc.ErrorMessage ?? proc.Stderr.trim()}`
+                );
+            }
             const detail = proc.Stderr.trim() || proc.ErrorMessage || `exit code ${String(proc.ExitCode)}`;
             return this.buildFailureResult(
                 context,

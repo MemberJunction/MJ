@@ -247,7 +247,9 @@ function runSpawnedStep(
         clearTimeout(killGraceTimer);
         killGraceTimer = undefined;
       }
-      killProcessGroup(child.pid, sig);
+      if (!timedOut) {
+        killProcessGroup(child.pid, sig);
+      }
       // Keep the parent alive draining child stdout/stderr until 'close' or teardown grace expires.
       teardownGraceTimer = setTimeout(() => {
         killProcessGroup(child.pid, 'SIGKILL');
