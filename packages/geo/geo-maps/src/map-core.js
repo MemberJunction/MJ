@@ -988,7 +988,9 @@ var MapCore = (function () {
             }
         }
 
-        if (unmatchedRecords.length > 0) {
+        // Only render a fallback circle for unmatched records when no country/state regions matched;
+        // averaging globally scattered unmatched points (e.g., coastal offsets) otherwise plots a stray grey dot in the ocean.
+        if (unmatchedRecords.length > 0 && countryIds.length === 0 && stateIds.length === 0) {
             renderCircleFallback(layer, 'Unmatched', unmatchedRecords, UNMATCHED_COLOR, config);
         }
 

@@ -189,7 +189,7 @@ const MAX_AUTO_EXPANDED_ROWS = 10; // Caps defaultExpandedDepth auto-expansion t
 const MAX_AUTO_EXPAND_DEPTH = 1; // Limits defaultExpandedDepth to 1 level to avoid multiplicative query fan-out
 const EXPANDER_COLUMN_WIDTH_PX = 44; // Compact pinned-left chevron expander column width
 const EXPANDER_COLUMN_ID = '__mjExpand';
-const MIN_COLUMN_WIDTH_PX = 80;
+const MIN_COLUMN_WIDTH_PX = 80; // Floor column width so header labels and sort icons remain legible during resize/auto-fit
 const COLUMN_WIDTH_STEP_PX = 24; // Accessible column width stepper increment (K4/K5)
 
 function buildDetailRegionId(rowKey: string): string {

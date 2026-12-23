@@ -8,13 +8,14 @@
  */
 
 import * as L from 'leaflet';
-import MapCoreImport, {
-  type GeoResolver,
-  type MapEngine,
-  type MarkerClickEvent,
-  type MoveEndEvent,
-  type RegionClickEvent,
-  type RenderCompleteEvent,
+import * as MapCoreImport from '@memberjunction/geo-maps';
+import type {
+  GeoResolver,
+  MapEngine,
+  MarkerClickEvent,
+  MoveEndEvent,
+  RegionClickEvent,
+  RenderCompleteEvent,
 } from '@memberjunction/geo-maps';
 import { IdsEqual } from '../utils/id-compare.util.js';
 import { SpatialFilterEngine } from '../engines/spatial-filter.engine.js';
@@ -1195,6 +1196,7 @@ export class MJMapController extends BaseDisplayController<
       const lat = Number(rawLat);
       const lng = Number(rawLng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      if (lat === 0 && lng === 0) return;
       if (!ignoreBounds && this.boundsFilter && !SpatialFilterEngine.PointInBoundingBox({ Lat: lat, Lng: lng }, this.boundsFilter)) {
         return;
       }

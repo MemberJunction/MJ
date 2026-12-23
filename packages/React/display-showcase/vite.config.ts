@@ -18,8 +18,11 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: true,
     target: 'es2022',
+    commonjsOptions: {
+      include: [/geo-maps/, /node_modules/],
+    },
   },
   optimizeDeps: {
-    include: ['react', 'react-dom'],
+    include: ['react', 'react-dom', '@memberjunction/geo-maps'],
   },
 });
