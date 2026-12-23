@@ -22,6 +22,7 @@ import {
     BuildNodePredicates,
     DEFAULT_WORLD_CLAIM_LEASE_MS,
     MergePoolRegistration,
+    NormalizeIdForKey,
     ResolveClaimOptions,
     ResolveGraphOrder,
     ValidateCanonicalRegistration,
@@ -123,7 +124,15 @@ function nextPlaceholder(dialect: SqlDialect, params: SqlClaimParameterValue[], 
 }
 
 function toPredicateParamString(value: Exclude<WorldClaimScalarValue, null>): string {
-    return String(value);
+    return typeof value === 'string' ? NormalizeIdForKey(value) : String(value);
+}
+
+function normalizeFieldMap(fields: WorldClaimFieldMap): WorldClaimFieldMap {
+    const normalized: WorldClaimFieldMap = {};
+    for (const [key, value] of Object.entries(fields)) {
+        normalized[key] = typeof value === 'string' ? NormalizeIdForKey(value) : value;
+    }
+    return normalized;
 }
 
 function appendPredicateClauses(
@@ -163,7 +172,7 @@ function appendExcludedKeyClause(
     if (!excludedKeys || excludedKeys.length === 0) {
         return;
     }
-    const placeholders = excludedKeys.map((pk) => nextPlaceholder(dialect, params, pk));
+    const placeholders = excludedKeys.map((pk) => nextPlaceholder(dialect, params, NormalizeIdForKey(pk)));
     const col = dialect === 'sqlserver' ? 'PrimaryKeyID' : '"PrimaryKeyID"';
     clauses.push(`${col} NOT IN (${placeholders.join(', ')})`);
 }
@@ -541,9 +550,9 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
         const updated = ApplyTerminalTransition(existing, entityName, primaryKeyId, claimToken, nextStatus, updatedFields);
         const params: SqlClaimParameterValue[] = [];
         const statusParam = nextPlaceholder(this.dialect, params, nextStatus);
-        const fieldsParam = nextPlaceholder(this.dialect, params, JSON.stringify(updated.Fields));
+        const fieldsParam = nextPlaceholder(this.dialect, params, JSON.stringify(normalizeFieldMap(updated.Fields)));
         const entityParam = nextPlaceholder(this.dialect, params, entityName);
-        const pkParam = nextPlaceholder(this.dialect, params, primaryKeyId);
+        const pkParam = nextPlaceholder(this.dialect, params, NormalizeIdForKey(primaryKeyId));
         const tokenParam = nextPlaceholder(this.dialect, params, claimToken);
 
         const sql = this.dialect === 'sqlserver'
@@ -581,8 +590,8 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
         return {
             Params: params,
             EntityParam: nextPlaceholder(this.dialect, params, record.EntityName),
-            PkParam: nextPlaceholder(this.dialect, params, record.PrimaryKeyID),
-            FieldsParam: nextPlaceholder(this.dialect, params, JSON.stringify(record.Fields)),
+            PkParam: nextPlaceholder(this.dialect, params, NormalizeIdForKey(record.PrimaryKeyID)),
+            FieldsParam: nextPlaceholder(this.dialect, params, JSON.stringify(normalizeFieldMap(record.Fields))),
             StatusParam: nextPlaceholder(this.dialect, params, record.Status),
             ReadOnlyParam: nextPlaceholder(
                 this.dialect,
@@ -639,7 +648,7 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
     ): Promise<WorldClaimRecord | undefined> {
         const params: SqlClaimParameterValue[] = [];
         const entityParam = nextPlaceholder(this.dialect, params, entityName);
-        const pkParam = nextPlaceholder(this.dialect, params, primaryKeyId);
+        const pkParam = nextPlaceholder(this.dialect, params, NormalizeIdForKey(primaryKeyId));
         const sql = this.dialect === 'sqlserver'
             ? `SELECT EntityName, PrimaryKeyID, FieldsJson, Status, CanonicalReadOnly, ClaimedBy, ClaimToken, ClaimedAt, LeaseExpiresAt\n` +
               `FROM ${this.quotedTable} WHERE EntityName = ${entityParam} AND PrimaryKeyID = ${pkParam};`

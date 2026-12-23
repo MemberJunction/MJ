@@ -884,5 +884,195 @@ describe('World fixture claiming', () => {
                 expect(raceFake.Calls.some((c) => c.Sql.startsWith('INSERT'))).toBe(true);
             }
         });
+
+        it('normalizes UUID primary keys, fields, predicates, and excluded keys for case-sensitive SQL stores (F-1)', async () => {
+            const lowerUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+            const upperUuid = lowerUuid.toUpperCase();
+            const childLowerUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+            const childUpperUuid = childLowerUuid.toUpperCase();
+            const parentUpperUuid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+            const parentLowerUuid = parentUpperUuid.toLowerCase();
+
+            // Verify BuildClaimSql normalizes UUID predicates and ExcludedPrimaryKeys while preserving non-UUID case
+            for (const dialect of ['postgresql', 'sqlserver'] as const) {
+                const built = BuildClaimSql({
+                    Dialect: dialect,
+                    EntityName: 'CRM: Orders',
+                    Predicates: { AccountID: upperUuid, Status: 'Open', Code: 'Mixed-Case-Key' },
+                    OwnerId: 'sql-owner',
+                    ClaimToken: 'tok-sql',
+                    ClaimedAtIso: '2026-12-23T12:00:00.000Z',
+                    LeaseExpiresAtIso: '2026-12-23T12:05:00.000Z',
+                    ExcludedPrimaryKeys: [childUpperUuid, 'NonUuid-Mixed'],
+                });
+                expect(built.Parameters).toContain(lowerUuid);
+                expect(built.Parameters).not.toContain(upperUuid);
+                expect(built.Parameters).toContain('Open');
+                expect(built.Parameters).toContain('Mixed-Case-Key');
+                expect(built.Parameters).toContain(childLowerUuid);
+                expect(built.Parameters).not.toContain(childUpperUuid);
+                expect(built.Parameters).toContain('NonUuid-Mixed');
+            }
+
+            // Case-sensitive fake PostgreSQL table matching VARCHAR PKs and JSONB ->> values exactly
+            const createCaseSensitivePgExecutor = () => {
+                const rows = new Map<string, SqlClaimRow>();
+                const keyOf = (entity: string, pk: string): string => `${entity}\0${pk}`;
+                let beforeFirstInsert: (() => void) | undefined;
+
+                const exec = createFakeSqlExecutor((sql, params) => {
+                    if (sql.startsWith('SELECT "EntityName"')) {
+                        const row = rows.get(keyOf(String(params[0]), String(params[1])));
+                        return row ? [{ ...row }] : [];
+                    }
+                    if (sql.startsWith('INSERT INTO')) {
+                        if (beforeFirstInsert) {
+                            const hook = beforeFirstInsert;
+                            beforeFirstInsert = undefined;
+                            hook();
+                        }
+                        const entity = String(params[0]);
+                        const pk = String(params[1]);
+                        const k = keyOf(entity, pk);
+                        if (rows.has(k)) {
+                            return [];
+                        }
+                        const row: SqlClaimRow = {
+                            EntityName: entity,
+                            PrimaryKeyID: pk,
+                            FieldsJson: String(params[2]),
+                            Status: String(params[3]) as SqlClaimRow['Status'],
+                            CanonicalReadOnly: params[4] === true || params[4] === 1,
+                            ClaimedBy: params[5] === null ? null : String(params[5]),
+                            ClaimToken: params[6] === null ? null : String(params[6]),
+                            ClaimedAt: params[7] === null ? null : String(params[7]),
+                            LeaseExpiresAt: params[8] === null ? null : String(params[8]),
+                        };
+                        rows.set(k, row);
+                        return [{ PrimaryKeyID: pk }];
+                    }
+                    if (sql.includes('FOR UPDATE SKIP LOCKED')) {
+                        const entity = String(params[0]);
+                        const owner = String(params[params.length - 3]);
+                        const token = String(params[params.length - 2]);
+                        const claimedAt = String(params[params.length - 1]);
+                        const fkMatch = sql.includes('->> $3');
+                        const fkField = fkMatch ? String(params[2]) : undefined;
+                        const fkValue = fkMatch ? String(params[3]) : undefined;
+                        for (const row of rows.values()) {
+                            if (row.EntityName !== entity || row.CanonicalReadOnly) {
+                                continue;
+                            }
+                            if (row.Status !== 'available' && row.Status !== 'released') {
+                                continue;
+                            }
+                            if (fkField !== undefined) {
+                                const parsed = JSON.parse(String(row.FieldsJson)) as Record<string, string | number | boolean | null>;
+                                if (parsed[fkField] !== fkValue) {
+                                    continue;
+                                }
+                            }
+                            row.Status = 'claimed';
+                            row.ClaimedBy = owner;
+                            row.ClaimToken = token;
+                            row.ClaimedAt = claimedAt;
+                            row.LeaseExpiresAt = claimedAt;
+                            return [{ ...row }];
+                        }
+                        return [];
+                    }
+                    if (sql.startsWith('UPDATE "__mj_test_world_claim"') && sql.includes('RETURNING "PrimaryKeyID"')) {
+                        const status = String(params[0]) as SqlClaimRow['Status'];
+                        const fieldsJson = String(params[1]);
+                        const entity = String(params[2]);
+                        const pk = String(params[3]);
+                        const token = String(params[4]);
+                        const row = rows.get(keyOf(entity, pk));
+                        if (!row || row.CanonicalReadOnly || row.Status !== 'claimed' || row.ClaimToken !== token) {
+                            return [];
+                        }
+                        row.Status = status;
+                        row.FieldsJson = fieldsJson;
+                        row.ClaimedBy = null;
+                        row.ClaimToken = null;
+                        row.ClaimedAt = null;
+                        row.LeaseExpiresAt = null;
+                        return [{ PrimaryKeyID: pk }];
+                    }
+                    return [];
+                }, true);
+
+                return {
+                    Executor: exec.Executor,
+                    Rows: rows,
+                    SetBeforeFirstInsert(fn: () => void): void {
+                        beforeFirstInsert = fn;
+                    },
+                };
+            };
+
+            // Direct conflict: lowercase mutable followed by uppercase canonical must throw and leave 1 row
+            const direct = createCaseSensitivePgExecutor();
+            const directStore = new SqlFixtureClaimStore({ Dialect: 'postgresql', Executor: direct.Executor });
+            await directStore.RegisterPoolRecord(makeRecord('CRM: Accounts', lowerUuid, { ParentID: parentUpperUuid }));
+            await expect(
+                directStore.RegisterPoolRecord(
+                    makeRecord('CRM: Accounts', upperUuid, { ParentID: parentUpperUuid }, { CanonicalReadOnly: true })
+                )
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+            expect(direct.Rows.size).toBe(1);
+            expect((await directStore.GetRecord('CRM: Accounts', upperUuid))?.CanonicalReadOnly).toBe(false);
+
+            // Two mutable registrations differing only in UUID case collapse to 1 row
+            await directStore.RegisterPoolRecord(makeRecord('CRM: Accounts', upperUuid, { ParentID: parentLowerUuid }));
+            expect(direct.Rows.size).toBe(1);
+
+            // ClaimGraph matches uppercase child FK against lowercase parent PK
+            await directStore.RegisterPoolRecord(
+                makeRecord('CRM: Orders', childUpperUuid, { AccountID: upperUuid })
+            );
+            const graph = await directStore.ClaimGraph([
+                { Alias: 'account', EntityName: 'CRM: Accounts', Predicates: { ParentID: parentLowerUuid } },
+                {
+                    Alias: 'order',
+                    EntityName: 'CRM: Orders',
+                    Predicates: {},
+                    ParentAlias: 'account',
+                    ForeignKeyField: 'AccountID',
+                },
+            ]);
+            expect(graph.account.Record.PrimaryKeyID).toBe(lowerUuid);
+            expect(graph.order.Record.PrimaryKeyID).toBe(childLowerUuid);
+
+            // Transition using uppercase PK and uppercase UUID updated field normalizes both
+            await directStore.MarkMutated('CRM: Accounts', upperUuid, graph.account.ClaimToken, { ParentID: parentUpperUuid });
+            const mutated = await directStore.GetRecord('CRM: Accounts', upperUuid);
+            expect(mutated?.Status).toBe('mutated');
+            expect(mutated?.Fields.ParentID).toBe(parentLowerUuid);
+
+            // Lost insert race: concurrent writer inserts lowercase mutable row before uppercase canonical INSERT runs
+            const race = createCaseSensitivePgExecutor();
+            const raceStore = new SqlFixtureClaimStore({ Dialect: 'postgresql', Executor: race.Executor });
+            race.SetBeforeFirstInsert(() => {
+                race.Rows.set(`CRM: Accounts\0${lowerUuid}`, {
+                    EntityName: 'CRM: Accounts',
+                    PrimaryKeyID: lowerUuid,
+                    FieldsJson: JSON.stringify({ Status: 'Active' }),
+                    Status: 'available',
+                    CanonicalReadOnly: false,
+                    ClaimedBy: null,
+                    ClaimToken: null,
+                    ClaimedAt: null,
+                    LeaseExpiresAt: null,
+                });
+            });
+            await expect(
+                raceStore.RegisterPoolRecord(
+                    makeRecord('CRM: Accounts', upperUuid, { Status: 'Active' }, { CanonicalReadOnly: true })
+                )
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+            expect(race.Rows.size).toBe(1);
+            expect(race.Rows.get(`CRM: Accounts\0${lowerUuid}`)?.CanonicalReadOnly).toBe(false);
+        });
     });
 });
