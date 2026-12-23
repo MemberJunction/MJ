@@ -100,6 +100,12 @@ export function ClientToolOwnersMatch(expectedOwner: string | null | undefined, 
     return UUIDsEqual(expectedOwner, callerOwner);
 }
 
+/** Internal combined session record so owner and tools share LRU recency, TTL, and eviction. */
+interface SessionEntry {
+    OwnerKey: string;
+    Tools: ClientToolMetadata[];
+}
+
 /**
  * Singleton that manages pending client tool requests.
  * BaseAgent publishes a request and awaits the Promise.
@@ -116,20 +122,12 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     public static readonly MAX_TOOLS_PER_SESSION = CODE_FALLBACK_LIMITS.Tuning.MaxToolsPerSession;
 
     /**
-     * Enriched tool definitions per session (from client decoration). Keyed by a caller-supplied
-     * session ID and written from a GraphQL mutation, so it is bounded by size and age rather than
-     * relying on `ClearSession`.
+     * Authenticated owner key and enriched tool definitions per session (from client decoration).
+     * Keyed by a caller-supplied session ID and written from a GraphQL mutation, so it is stored
+     * in a single bounded LRU+TTL cache. Keeping owner and tools in one entry guarantees they
+     * share recency, TTL, and eviction, preventing an ownerless-but-existing session.
      */
-    private sessionTools = new MJLruCache<string, ClientToolMetadata[]>({
-        maxSize: LimitsConfigResolver.Resolve().Limits.Tuning.MaxClientToolSessions,
-        ttlMs: ClientToolRequestManager.SESSION_TTL_MS,
-    });
-
-    /**
-     * Authenticated owner user ID per session (bound on first write or tool request).
-     * Shares the same size and idle TTL bounds as `sessionTools`.
-     */
-    private sessionOwners = new MJLruCache<string, string>({
+    private sessions = new MJLruCache<string, SessionEntry>({
         maxSize: LimitsConfigResolver.Resolve().Limits.Tuning.MaxClientToolSessions,
         ttlMs: ClientToolRequestManager.SESSION_TTL_MS,
     });
@@ -176,8 +174,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
             };
         }
 
-        const existingOwner = this.sessionOwners.Get(sessionID);
-        if (existingOwner && (!ownerUserID || !ClientToolOwnersMatch(existingOwner, ownerUserID))) {
+        const existingEntry = this.sessions.Get(sessionID);
+        if (existingEntry && (!ownerUserID || !ClientToolOwnersMatch(existingEntry.OwnerKey, ownerUserID))) {
             LogError(`ClientToolRequestManager: rejected RequestClientTool "${toolName}" for session ${sessionID} — owned by another user`);
             return {
                 RequestID: requestID,
@@ -185,17 +183,9 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 ErrorMessage: `Client tool "${toolName}" rejected: session is owned by another user`,
             };
         }
-        if (!existingOwner && this.sessionTools.Has(sessionID)) {
-            LogError(`ClientToolRequestManager: rejected RequestClientTool "${toolName}" for session ${sessionID} — existing session has no recorded owner`);
-            return {
-                RequestID: requestID,
-                Success: false,
-                ErrorMessage: `Client tool "${toolName}" rejected: session owner is unknown`,
-            };
-        }
-        const effectiveOwner = existingOwner ?? ownerUserID;
-        if (ownerUserID && !existingOwner) {
-            this.sessionOwners.Set(sessionID, ownerUserID);
+        const effectiveOwner = existingEntry?.OwnerKey ?? ownerUserID;
+        if (ownerUserID && !existingEntry) {
+            this.sessions.Set(sessionID, { OwnerKey: ownerUserID, Tools: [] });
         }
 
         return new Promise<ClientToolResponse>((resolve) => {
@@ -262,44 +252,39 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
 
     /** Return the owner user ID bound to a session, if known. */
     public GetSessionOwner(sessionID: string): string | undefined {
-        return this.sessionOwners.Get(sessionID);
+        return this.sessions.Get(sessionID)?.OwnerKey;
     }
 
     /**
      * Store enriched tool definitions for a session.
      * Requires a non-empty `ownerUserID` (fails closed otherwise), binds the session owner on
-     * first write for a brand-new session, and rejects conflicting writes from a different user
-     * or writes targeting an existing session whose owner record is missing.
+     * first write for a brand-new session, and rejects conflicting writes from a different user.
      */
     public SetSessionTools(sessionID: string, tools: ClientToolMetadata[], ownerUserID?: string): boolean {
         if (!ownerUserID || !ownerUserID.trim()) {
             LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — missing ownerUserID`);
             return false;
         }
-        const existingOwner = this.sessionOwners.Get(sessionID);
-        if (existingOwner) {
-            if (!ClientToolOwnersMatch(existingOwner, ownerUserID)) {
-                LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — owned by another user`);
-                return false;
-            }
-        } else if (this.sessionTools.Has(sessionID)) {
-            LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — existing session has no recorded owner`);
+        const existingEntry = this.sessions.Get(sessionID);
+        if (existingEntry && !ClientToolOwnersMatch(existingEntry.OwnerKey, ownerUserID)) {
+            LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — owned by another user`);
             return false;
         }
-        this.sessionOwners.Set(sessionID, ownerUserID);
-        this.sessionTools.Set(sessionID, tools.slice(0, ClientToolRequestManager.MAX_TOOLS_PER_SESSION));
+        this.sessions.Set(sessionID, {
+            OwnerKey: existingEntry?.OwnerKey ?? ownerUserID,
+            Tools: tools.slice(0, ClientToolRequestManager.MAX_TOOLS_PER_SESSION),
+        });
         return true;
     }
 
     /** Get enriched tool definitions for prompt injection */
     public GetSessionTools(sessionID: string): ClientToolMetadata[] {
-        return this.sessionTools.Get(sessionID) ?? [];
+        return this.sessions.Get(sessionID)?.Tools ?? [];
     }
 
     /** Clean up when session ends */
     public ClearSession(sessionID: string): void {
-        this.sessionTools.Delete(sessionID);
-        this.sessionOwners.Delete(sessionID);
+        this.sessions.Delete(sessionID);
     }
 
     /** Get the number of pending requests (useful for testing/monitoring) */

@@ -367,43 +367,104 @@ describe('ClientToolRequestManager', () => {
             vi.useRealTimers();
         });
 
-        it('fails closed in SetSessionTools when ownerUserID is missing or existing session owner is lost', () => {
+        it('fails closed in SetSessionTools when ownerUserID is missing or blank', () => {
             const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
-            const toolB = [{ Name: 'B', Description: 'B', InputSchema: {} }];
 
             expect(manager.SetSessionTools('session-no-owner', toolA)).toBe(false);
             expect(manager.SetSessionTools('session-no-owner', toolA, '   ')).toBe(false);
             expect(manager.GetSessionTools('session-no-owner')).toEqual([]);
-
-            // Simulate an existing session whose owner record was lost/expired.
-            expect(manager.SetSessionTools('session-lost-owner', toolA, owner)).toBe(true);
-            (manager as unknown as { sessionOwners: { Delete: (key: string) => void } }).sessionOwners.Delete('session-lost-owner');
-            expect(manager.GetSessionOwner('session-lost-owner')).toBeUndefined();
-
-            expect(manager.SetSessionTools('session-lost-owner', toolB, attacker)).toBe(false);
-            expect(manager.GetSessionTools('session-lost-owner')).toEqual(toolA);
-            manager.ClearSession('session-lost-owner');
+            expect(manager.GetSessionOwner('session-no-owner')).toBeUndefined();
         });
 
-        it('fails closed in RequestClientTool when an existing session is owned or has lost its owner', async () => {
+        it('fails closed in RequestClientTool when an existing session is owned and ownerUserID is missing', async () => {
             const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
-            expect(manager.SetSessionTools('session-ownerless-req', toolA, owner)).toBe(true);
+            expect(manager.SetSessionTools('session-owned-no-caller', toolA, owner)).toBe(true);
 
             const noOwnerResult = await manager.RequestClientTool(
                 'req-no-owner', 'A', {},
-                'session-ownerless-req', 'run-no-owner', 5000
+                'session-owned-no-caller', 'run-no-owner', 5000
             );
             expect(noOwnerResult.Success).toBe(false);
             expect(noOwnerResult.ErrorMessage).toContain('owned by another user');
+            expect(mockPublish).not.toHaveBeenCalled();
+            manager.ClearSession('session-owned-no-caller');
+        });
 
-            (manager as unknown as { sessionOwners: { Delete: (key: string) => void } }).sessionOwners.Delete('session-ownerless-req');
-            const lostOwnerResult = await manager.RequestClientTool(
-                'req-lost-owner', 'A', {},
-                'session-ownerless-req', 'run-lost-owner', 5000, undefined, attacker
+        it('keeps owner and tools bound together when GetSessionTools is interleaved with >MaxClientToolSessions registrations', async () => {
+            const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
+            const toolB = [{ Name: 'B', Description: 'B', InputSchema: {} }];
+            const max = (ClientToolRequestManager as unknown as { MAX_SESSIONS: number }).MAX_SESSIONS;
+
+            expect(manager.SetSessionTools('session-active-lru', toolA, owner)).toBe(true);
+
+            // Flood past MaxClientToolSessions while actively reading tools from the victim session.
+            for (let i = 0; i < max + 50; i++) {
+                expect(manager.SetSessionTools(`flood-${i}`, toolB, attacker)).toBe(true);
+                expect(manager.GetSessionTools('session-active-lru')).toEqual(toolA);
+            }
+
+            // Owner must still be intact alongside tools (no LRU drift or ownerless session).
+            expect(manager.GetSessionOwner('session-active-lru')).toBe(owner);
+            expect(manager.GetSessionTools('session-active-lru')).toEqual(toolA);
+
+            // Real owner can still update tools and issue client tool requests.
+            expect(manager.SetSessionTools('session-active-lru', toolB, owner)).toBe(true);
+            expect(manager.GetSessionTools('session-active-lru')).toEqual(toolB);
+
+            const ownerPromise = manager.RequestClientTool(
+                'req-active-owner', 'B', {},
+                'session-active-lru', 'run-active-owner', 5000, undefined, owner
             );
-            expect(lostOwnerResult.Success).toBe(false);
-            expect(lostOwnerResult.ErrorMessage).toContain('owner is unknown');
-            manager.ClearSession('session-ownerless-req');
+            expect(mockPublish).toHaveBeenCalledTimes(1);
+            expect(manager.ReceiveResponse({ RequestID: 'req-active-owner', Success: true, Result: 'ok' }, owner)).toBe(true);
+            expect((await ownerPromise).Success).toBe(true);
+
+            // Another user is still rejected by both SetSessionTools and RequestClientTool.
+            mockPublish.mockClear();
+            expect(manager.SetSessionTools('session-active-lru', toolA, attacker)).toBe(false);
+            expect(manager.GetSessionTools('session-active-lru')).toEqual(toolB);
+
+            const attackerResult = await manager.RequestClientTool(
+                'req-active-attacker', 'A', {},
+                'session-active-lru', 'run-active-attacker', 5000, undefined, attacker
+            );
+            expect(attackerResult.Success).toBe(false);
+            expect(attackerResult.ErrorMessage).toContain('owned by another user');
+            expect(mockPublish).not.toHaveBeenCalled();
+
+            manager.ClearSession('session-active-lru');
+        });
+
+        it('evicts owner and tools atomically on LRU overflow so an inactive session can be re-registered cleanly', () => {
+            const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
+            const toolB = [{ Name: 'B', Description: 'B', InputSchema: {} }];
+            const max = (ClientToolRequestManager as unknown as { MAX_SESSIONS: number }).MAX_SESSIONS;
+
+            expect(manager.SetSessionTools('session-idle-evict', toolA, owner)).toBe(true);
+            for (let i = 0; i < max + 5; i++) {
+                expect(manager.SetSessionTools(`evict-flood-${i}`, toolB, attacker)).toBe(true);
+            }
+
+            expect(manager.GetSessionTools('session-idle-evict')).toEqual([]);
+            expect(manager.GetSessionOwner('session-idle-evict')).toBeUndefined();
+            expect(manager.SetSessionTools('session-idle-evict', toolB, owner)).toBe(true);
+            expect(manager.GetSessionOwner('session-idle-evict')).toBe(owner);
+            expect(manager.GetSessionTools('session-idle-evict')).toEqual(toolB);
+            manager.ClearSession('session-idle-evict');
+        });
+
+        it('binds a session entry with empty Tools when RequestClientTool runs on a brand-new session', async () => {
+            const promise = manager.RequestClientTool(
+                'req-fresh-bind', 'FreshTool', {},
+                'session-fresh-bind', 'run-fresh', 5000, undefined, owner
+            );
+            expect(manager.GetSessionOwner('session-fresh-bind')).toBe(owner);
+            expect(manager.GetSessionTools('session-fresh-bind')).toEqual([]);
+
+            expect(manager.SetSessionTools('session-fresh-bind', [{ Name: 'X', Description: 'd', InputSchema: {} }], attacker)).toBe(false);
+            expect(manager.ReceiveResponse({ RequestID: 'req-fresh-bind', Success: true, Result: 'done' }, owner)).toBe(true);
+            expect((await promise).Success).toBe(true);
+            manager.ClearSession('session-fresh-bind');
         });
     });
 });
