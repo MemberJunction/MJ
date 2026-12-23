@@ -3,13 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BenchmarkDefinition, BenchmarkRunArtifact } from '@memberjunction/testing-engine-base';
+import { vi } from 'vitest';
 import {
     BuildBenchmarkConfigSlug,
     BuildBenchmarkRunRelativePath,
     CompareBenchmarkRuns,
     ComputeBenchmarkIndices,
     ComputeParetoFrontier,
+    DEFAULT_MAX_CRITICAL_DROP_POINTS,
     ExportBenchmarkRun,
+    ExtractMJBenchTargetId,
     FindBaselineInLeaderboard,
     MJBenchEngine,
     RegenerateLeaderboards,
@@ -17,7 +20,11 @@ import {
 } from '../mj-bench';
 import { BuildBenchmarkContextExtras } from '../engine/TestEngine';
 import { BaseTestDriver } from '../drivers/BaseTestDriver';
+import { AgentEvalDriver } from '../drivers/AgentEvalDriver';
+import { BuildDecisionEvalParams, BuildDiscoveryDecisionParams } from '../drivers/DecisionEvalDriver';
+import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJTestEntity } from '@memberjunction/core-entities';
+import type { UserInfo } from '@memberjunction/core';
 import type { DriverExecutionContext, DriverExecutionResult } from '../types';
 
 class TimeoutProbeDriver extends BaseTestDriver {
@@ -155,17 +162,38 @@ describe('MJBenchEngine', () => {
         expect(result.pillarScores[1].intelligenceIndex).toBe(50);
     });
 
-    it('normalizes config slugs and builds canonical relative paths', () => {
+    it('normalizes config slugs, disambiguates run filenames with runId8, and refuses mismatched overwrites', () => {
         expect(BuildBenchmarkConfigSlug('MJ Bench: Gemini Frontier')).toBe('gemini-frontier');
         expect(BuildBenchmarkConfigSlug('High Power')).toBe('high-power');
-        expect(
-            BuildBenchmarkRunRelativePath({
-                mjVersion: '6.2.0',
-                runDate: '2026-12-22T18:30:00Z',
-                configSlug: 'MJ Bench: Claude Frontier',
-                gitSha: '1234567890abcdef',
-            }),
-        ).toBe('mj-bench/runs/6.2.0/2026-12-22_claude-frontier_1234567.json');
+        const pathA = BuildBenchmarkRunRelativePath({
+            mjVersion: '6.2.0',
+            runDate: '2026-12-22T18:30:00Z',
+            configSlug: 'MJ Bench: Claude Frontier',
+            gitSha: '1234567890abcdef',
+            benchmarkRunId: 'mjb-run-alpha',
+        });
+        const pathB = BuildBenchmarkRunRelativePath({
+            mjVersion: '6.2.0',
+            runDate: '2026-12-22T18:30:00Z',
+            configSlug: 'MJ Bench: Claude Frontier',
+            gitSha: '1234567890abcdef',
+            benchmarkRunId: 'mjb-run-beta',
+        });
+        expect(pathA).toMatch(/^mj-bench\/runs\/6\.2\.0\/2026-12-22_claude-frontier_1234567_[a-f0-9]{8}\.json$/);
+        expect(pathB).toMatch(/^mj-bench\/runs\/6\.2\.0\/2026-12-22_claude-frontier_1234567_[a-f0-9]{8}\.json$/);
+        expect(pathA).not.toBe(pathB);
+
+        const repoRoot = createTempRepo();
+        const artA = makeArtifact({ benchmarkRunId: 'mjb-run-alpha' });
+        const exported = ExportBenchmarkRun(repoRoot, artA);
+        // Re-exporting the same benchmarkRunId is idempotent
+        expect(() => ExportBenchmarkRun(repoRoot, artA)).not.toThrow();
+        // Tampering existing file with a different benchmarkRunId must fail
+        fs.writeFileSync(
+            exported.absolutePath,
+            JSON.stringify({ ...artA, benchmarkRunId: 'different-run-id' }, null, 2),
+        );
+        expect(() => ExportBenchmarkRun(repoRoot, artA)).toThrow(/Refusing to overwrite/i);
     });
 
     it('computes multi-layer Pareto frontier ranks correctly', () => {
@@ -298,7 +326,16 @@ describe('MJBenchEngine', () => {
         expect(missingResult.failureReasons.some((r) => r.includes('missing required'))).toBe(true);
     });
 
-    it('verifies resolved models against declared MJ Bench config models', () => {
+    it('verifies resolved models against declared MJ Bench config models and leaves unconfigured undefined', () => {
+        expect(
+            VerifyBenchmarkConfigMatch({
+                aiConfigurationName: 'Empty Config',
+                primaryModels: [],
+                fallbackModels: [],
+                resolvedModels: [],
+            }),
+        ).toEqual({ verified: undefined, warnings: [] });
+
         expect(
             VerifyBenchmarkConfigMatch({
                 aiConfigurationName: 'MJ Bench: Claude Frontier',
@@ -323,6 +360,152 @@ describe('MJBenchEngine', () => {
         expect(missing.verified).toBe(false);
     });
 
+    it('enforces configMatchVerified === false, status partial, and incomplete targets in compare and leaderboard', () => {
+        const repoRoot = createTempRepo();
+        const baseline = makeArtifact({ benchmarkRunId: 'run-base-ok', configMatchVerified: true, status: 'complete' });
+        const unverifiedMismatch = makeArtifact({
+            benchmarkRunId: 'run-mismatch',
+            configSlug: 'mismatch-cfg',
+            configMatchVerified: false,
+            status: 'complete',
+        });
+        const unconfigured = makeArtifact({
+            benchmarkRunId: 'run-unconfigured',
+            configSlug: 'unconfigured-cfg',
+            status: 'complete',
+        });
+        const partialCand = makeArtifact({
+            benchmarkRunId: 'run-partial-cand',
+            status: 'partial',
+            targetScores: baseline.targetScores.map((t, i) => (i === 0 ? { ...t, incomplete: true } : t)),
+            incompleteTargets: [baseline.targetScores[0].targetId],
+        });
+
+        const mismatchCompare = CompareBenchmarkRuns(baseline, unverifiedMismatch, {
+            maxHeadlineDropPoints: 3,
+            failOnTier1Critical: true,
+        });
+        expect(mismatchCompare.passed).toBe(false);
+        expect(mismatchCompare.failureReasons.some((r) => r.includes('configMatchVerified is false'))).toBe(true);
+
+        const partialCompare = CompareBenchmarkRuns(baseline, partialCand, {
+            maxHeadlineDropPoints: 3,
+            failOnTier1Critical: true,
+        });
+        expect(partialCompare.passed).toBe(false);
+        expect(partialCompare.failureReasons.some((r) => r.includes("status 'partial'"))).toBe(true);
+        expect(partialCompare.failureReasons.some((r) => r.includes('incomplete target'))).toBe(true);
+
+        ExportBenchmarkRun(repoRoot, baseline);
+        ExportBenchmarkRun(repoRoot, unverifiedMismatch);
+        ExportBenchmarkRun(repoRoot, unconfigured);
+        const defaultBoard = RegenerateLeaderboards(repoRoot);
+        expect(defaultBoard.latest.entries.map((e) => e.configSlug).sort()).toEqual(['standard', 'unconfigured-cfg']);
+        const withUnverified = RegenerateLeaderboards(repoRoot, undefined, { includeUnverified: true });
+        expect(withUnverified.latest.entries).toHaveLength(3);
+    });
+
+    it('extracts explicit MJ Bench target IDs from Configuration JSON and Tags', () => {
+        expect(ExtractMJBenchTargetId(JSON.stringify({ mjBenchTargetId: 'agent-sage' }), null)).toBe('agent-sage');
+        expect(ExtractMJBenchTargetId(null, JSON.stringify(['smoke', 'mj-bench:prompt-repair-json']))).toBe(
+            'prompt-repair-json',
+        );
+        expect(ExtractMJBenchTargetId(null, 'smoke, mj-bench:agent-research')).toBe('agent-research');
+        expect(ExtractMJBenchTargetId('{}', '["unrelated"]')).toBeUndefined();
+    });
+
+    it('threads aiConfigurationId into DecisionEvalDriver param builders', () => {
+        const prompt = { ID: 'p-1', Name: 'Default Decision' } as unknown as MJAIPromptEntityExtended;
+        const user = { ID: 'u-1', Name: 'Eval User' } as unknown as UserInfo;
+        const routingParams = BuildDecisionEvalParams(
+            { decision: 'routing', stateLayout: 'prose', oracles: [{ type: 'exact-match', weight: 1 }] },
+            {
+                Message: 'hello',
+                ContinuityAgentId: 'a-1',
+                Participants: [
+                    { Agent: { ID: 'a-1', Name: 'Agent A', Description: 'A' }, LastReply: 'Hi from A' },
+                    { Agent: { ID: 'a-2', Name: 'Agent B', Description: 'B' }, LastReply: 'Hi from B' },
+                ],
+                ConversationManager: null,
+                RecentTurns: ['User: hi'],
+                ArtifactVersions: [],
+                AllowedAgentIDs: null,
+            },
+            prompt,
+            { contextUser: user, options: { aiConfigurationId: 'cfg-dec-1' } },
+            15_000,
+        );
+        expect(routingParams.configurationId).toBe('cfg-dec-1');
+        expect(routingParams.timeoutMS).toBe(15_000);
+
+        const discoveryParams = BuildDiscoveryDecisionParams(
+            { decision: 'agent-discovery', baseline: false, oracles: [{ type: 'exact-match', weight: 1 }] },
+            'Find me a dashboard',
+            [
+                { ID: 'a-1', Name: 'Dashboards Expert', Description: 'Builds dashboards' },
+                { ID: 'a-2', Name: 'Sage', Description: 'General assistant' },
+            ],
+            prompt,
+            { contextUser: user, options: { aiConfigurationId: 'cfg-disc-2' } },
+            20_000,
+        );
+        expect(discoveryParams.configurationId).toBe('cfg-disc-2');
+        expect(discoveryParams.timeoutMS).toBe(20_000);
+    });
+
+    it('recursively walks Sub-Agent steps with cycle guard and excludes Compaction in AgentEvalDriver', async () => {
+        const driver = new AgentEvalDriver();
+        const user = { ID: 'u-1', Name: 'Eval' } as unknown as UserInfo;
+        const queries: string[] = [];
+        const mockProvider = {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                queries.push(`${params.EntityName}:${params.ExtraFilter ?? ''}`);
+                if (params.EntityName === 'MJ: AI Agent Run Steps') {
+                    if (params.ExtraFilter?.includes("'run-root'")) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { StepType: 'Prompt', TargetLogID: 'pr-root' },
+                                { StepType: 'Sub-Agent', TargetLogID: 'run-child' },
+                            ],
+                        };
+                    }
+                    if (params.ExtraFilter?.includes("'run-child'")) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { StepType: 'Prompt', TargetLogID: 'pr-child' },
+                                { StepType: 'Sub-Agent', TargetLogID: 'run-root' }, // cycle!
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                if (params.EntityName === 'MJ: AI Prompt Runs') {
+                    return {
+                        Success: true,
+                        Results: [{ Model: 'Claude Opus 5.5' }, { Model: 'Claude Fable 5.2' }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        };
+
+        const models = await (
+            driver as unknown as {
+                collectResolvedModelsFromAgentRuns: (
+                    ids: readonly string[],
+                    contextUser: UserInfo,
+                    provider: unknown,
+                ) => Promise<string[]>;
+            }
+        ).collectResolvedModelsFromAgentRuns(['run-root'], user, mockProvider);
+
+        expect(models).toEqual(['Claude Opus 5.5', 'Claude Fable 5.2']);
+        expect(queries.some((q) => q.includes('Compaction'))).toBe(false);
+        expect(queries.filter((q) => q.startsWith('MJ: AI Agent Run Steps:'))).toHaveLength(2);
+    });
+
     it('prioritizes runtime configOverride.maxExecutionTimeMs in BaseTestDriver.getEffectiveTimeout', () => {
         const driver = new TimeoutProbeDriver();
         const test = { MaxExecutionTimeMS: 15_000 } as unknown as MJTestEntity;
@@ -331,16 +514,23 @@ describe('MJBenchEngine', () => {
         expect(driver.ResolveTimeout(test, undefined, undefined)).toBe(15_000);
     });
 
-    it('enforces maxHeadlineDropPoints and failOnTier1Critical thresholds', () => {
+    it('enforces maxHeadlineDropPoints, maxCriticalDropPoints, and failOnTier1Critical thresholds', () => {
+        expect(DEFAULT_MAX_CRITICAL_DROP_POINTS).toBe(2.0);
         const baseline = makeArtifact({ benchmarkRunId: 'run-baseline' });
         const headlineDrop = makeArtifact({
             benchmarkRunId: 'run-headline-drop',
             indices: { ...baseline.indices, intelligenceIndex: baseline.indices.intelligenceIndex - 4.5 },
         });
+        const criticalNoise = makeArtifact({
+            benchmarkRunId: 'run-crit-noise',
+            targetScores: baseline.targetScores.map((t) =>
+                t.targetId === 'agent-sage' ? { ...t, score: t.score - 1.5 } : t,
+            ),
+        });
         const criticalRegress = makeArtifact({
             benchmarkRunId: 'run-crit-regress',
             targetScores: baseline.targetScores.map((t) =>
-                t.targetId === 'agent-sage' ? { ...t, score: t.score - 2 } : t,
+                t.targetId === 'agent-sage' ? { ...t, score: t.score - 2.5 } : t,
             ),
         });
         const minorPass = makeArtifact({
@@ -355,13 +545,29 @@ describe('MJBenchEngine', () => {
         expect(dropResult.passed).toBe(false);
         expect(dropResult.headlineDeltaPoints).toBe(-4.5);
 
+        const noiseResult = CompareBenchmarkRuns(baseline, criticalNoise, {
+            maxHeadlineDropPoints: 3,
+            maxCriticalDropPoints: 2,
+            failOnTier1Critical: true,
+        });
+        expect(noiseResult.passed).toBe(true);
+        expect(noiseResult.tier1CriticalRegressions).toHaveLength(0);
+
         const critResult = CompareBenchmarkRuns(baseline, criticalRegress, {
             maxHeadlineDropPoints: 3,
             failOnTier1Critical: true,
         });
         expect(critResult.passed).toBe(false);
+        expect(critResult.maxCriticalDropPoints).toBe(2.0);
         expect(critResult.tier1CriticalRegressions).toHaveLength(1);
         expect(critResult.tier1CriticalRegressions[0].targetId).toBe('agent-sage');
+
+        const strictZero = CompareBenchmarkRuns(baseline, criticalNoise, {
+            maxHeadlineDropPoints: 3,
+            maxCriticalDropPoints: 0,
+            failOnTier1Critical: true,
+        });
+        expect(strictZero.passed).toBe(false);
 
         const passResult = CompareBenchmarkRuns(baseline, minorPass, {
             maxHeadlineDropPoints: 3,

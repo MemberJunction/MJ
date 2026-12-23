@@ -219,6 +219,34 @@
   border-color: var(--mj-status-success-border);
 }
 
+.mjb-verify-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.mjb-verify-badge--verified {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border-color: var(--mj-status-success-border);
+}
+
+.mjb-verify-badge--mismatch {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+  border-color: var(--mj-status-error-border);
+}
+
+.mjb-verify-badge--unverified {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-color: var(--mj-status-warning-border);
+}
+
 .mjb-kind-pill {
   padding: 2px 6px;
   border-radius: 4px;

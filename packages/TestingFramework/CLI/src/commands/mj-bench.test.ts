@@ -11,6 +11,7 @@ import {
     FormatLeaderboardTable,
     LoadComparableRun,
     MatchBenchmarkTarget,
+    MatchBenchmarkTargetWithSource,
     MJBenchCommand,
     ParseBenchConfigList,
     ResolveBenchRepoRoot,
@@ -229,6 +230,66 @@ describe('MJBenchCommand & helpers', () => {
         const incomplete = BuildTargetScoresFromSuiteResults(def, suiteResults, 3);
         expect(incomplete.targetScores[0].incomplete).toBe(true);
         expect(incomplete.incompleteTargets).toEqual(['agent-sage']);
+        expect(incomplete.nameFallbackWarnings.length).toBeGreaterThan(0);
+    });
+
+    it('marks a target incomplete when all of its trials are skipped and favors explicit target IDs', () => {
+        const def = makeDefinition();
+        const result = BuildTargetScoresFromSuiteResults(
+            def,
+            [
+                {
+                    suiteRunId: 'sr-skip',
+                    suiteId: 's-skip',
+                    suiteName: 'Custom Suite',
+                    status: 'Completed',
+                    passedTests: 0,
+                    failedTests: 0,
+                    skippedTests: 1,
+                    totalTests: 1,
+                    averageScore: 0,
+                    durationMs: 0,
+                    totalCost: 0,
+                    startedAt: new Date(),
+                    completedAt: new Date(),
+                    testResults: [
+                        {
+                            testRunId: 'tr-skip',
+                            testId: 't-skip',
+                            testName: 'Opaque Test Title',
+                            mjBenchTargetId: 'agent-sage',
+                            status: 'Skipped',
+                            score: 0,
+                            passedChecks: 0,
+                            failedChecks: 0,
+                            totalChecks: 0,
+                            oracleResults: [],
+                            targetType: 'Agent',
+                            targetLogId: '',
+                            durationMs: 0,
+                            totalCost: 0,
+                            startedAt: new Date(),
+                            completedAt: new Date(),
+                        },
+                    ],
+                },
+            ],
+            1,
+        );
+
+        expect(result.incompleteTargets).toEqual(['agent-sage']);
+        expect(result.targetScores).toHaveLength(1);
+        expect(result.targetScores[0].trialsExecuted).toBe(0);
+        expect(result.targetScores[0].incomplete).toBe(true);
+        expect(result.nameFallbackWarnings).toEqual([]);
+
+        const explicitMatch = MatchBenchmarkTargetWithSource(
+            'Opaque Title',
+            '',
+            [{ id: 'agent-sage', name: 'Sage', kind: 'agent', weight: 1 }],
+            'agent-sage',
+        );
+        expect(explicitMatch?.source).toBe('explicit-id');
     });
 
     it('prints dry-run plan without hitting the database', async () => {

@@ -8,6 +8,7 @@ export type BenchmarkTargetKind = 'agent' | 'prompt' | 'service';
 
 export interface BenchmarkThresholds {
   MaxHeadlineDropPoints: number;
+  MaxCriticalDropPoints?: number;
   FailOnTier1Critical: boolean;
 }
 
@@ -40,6 +41,7 @@ export interface BenchmarkDefinition {
   judgeConfigName: string;
   thresholds: {
     maxHeadlineDropPoints: number;
+    maxCriticalDropPoints?: number;
     failOnTier1Critical: boolean;
   };
   pillars: BenchmarkPillarDefinition[];
@@ -111,6 +113,8 @@ export interface BenchmarkRunArtifact {
   aiConfigurationName: string;
   judgeConfigName: string;
   resolvedModels?: string[];
+  resolvedJudgeModels?: string[];
+  judgeModelWarnings?: string[];
   configMatchVerified?: boolean;
   configMatchWarnings?: string[];
   status?: 'complete' | 'partial';
@@ -186,6 +190,7 @@ export interface BenchmarkComparison {
   candidateIntelligenceIndex: number;
   headlineDeltaPoints: number;
   maxHeadlineDropPoints: number;
+  maxCriticalDropPoints?: number;
   failOnTier1Critical: boolean;
   tier1CriticalRegressions: BenchmarkTargetDelta[];
   missingTargets?: string[];

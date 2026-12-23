@@ -188,7 +188,8 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
 
   public get DataSourceLabel(): string {
     if (this._leaderboardPayload && this._leaderboardPayload.entries.length > 0) {
-      return `mj-bench leaderboard v${this._leaderboardPayload.version}`;
+      const suffix = this._historyPayload && this._historyPayload.entries.length > 0 ? ' + history' : '';
+      return `mj-bench leaderboard v${this._leaderboardPayload.version}${suffix}`;
     }
     if (this.LiveDbRuns.length > 0) {
       return 'Live DB runs · not yet exported';
@@ -261,16 +262,37 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
 
   public ApplyJsonPayload(): void {
     this.JsonParseError = null;
-    const parsed = SafeJSONParse<Leaderboard>(this.JsonDraft);
+    const parsed = SafeJSONParse<Leaderboard | LeaderboardHistory>(this.JsonDraft);
     if (!parsed || !Array.isArray(parsed.entries)) {
-      this.JsonParseError = 'Invalid JSON: expected an MJ Bench leaderboard object with an "entries" array.';
+      this.JsonParseError =
+        'Invalid JSON: expected an MJ Bench leaderboard or history object with an "entries" array.';
       this.cdr.markForCheck();
       return;
     }
-    this._leaderboardPayload = parsed;
+    if (this.isHistoryPayload(parsed)) {
+      this._historyPayload = parsed;
+      this._leaderboardPayload = {
+        ...parsed,
+        entries: this.selectLatestEntriesByConfig(parsed.entries),
+      };
+    } else {
+      this._leaderboardPayload = parsed;
+    }
     this.recomputeViewModels();
     this.JsonLoaderOpen = false;
     this.cdr.markForCheck();
+  }
+
+  public ConfigVerificationLabel(verified: boolean | undefined): string {
+    if (verified === true) return 'Verified';
+    if (verified === false) return 'Config Mismatch';
+    return 'Unverified';
+  }
+
+  public ConfigVerificationBadgeClass(verified: boolean | undefined): string {
+    if (verified === true) return 'mjb-verify-badge mjb-verify-badge--verified';
+    if (verified === false) return 'mjb-verify-badge mjb-verify-badge--mismatch';
+    return 'mjb-verify-badge mjb-verify-badge--unverified';
   }
 
   public HeatCellStyle(score: number | null): Record<string, string> {
@@ -377,9 +399,43 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
     this.PillarOptions = [...map.entries()].map(([Id, Name]) => ({ Id, Name }));
   }
 
+  private isHistoryPayload(payload: Leaderboard | LeaderboardHistory): boolean {
+    if (payload.entries.length <= 1) return false;
+    const slugs = new Set<string>();
+    const versions = new Set<string>();
+    for (const entry of payload.entries) {
+      if (slugs.has(entry.configSlug)) return true;
+      slugs.add(entry.configSlug);
+      versions.add(entry.mjVersion);
+    }
+    return versions.size > 1;
+  }
+
+  private selectLatestEntriesByConfig(entries: readonly LeaderboardEntry[]): LeaderboardEntry[] {
+    const bySlug = new Map<string, LeaderboardEntry>();
+    for (const entry of entries) {
+      const existing = bySlug.get(entry.configSlug);
+      if (!existing) {
+        bySlug.set(entry.configSlug, entry);
+        continue;
+      }
+      const verCmp = compareSemver(entry.mjVersion, existing.mjVersion);
+      if (verCmp > 0 || (verCmp === 0 && entry.runDate.localeCompare(existing.runDate) >= 0)) {
+        bySlug.set(entry.configSlug, entry);
+      }
+    }
+    return [...bySlug.values()].sort((a, b) => a.rank - b.rank);
+  }
+
   private recomputeHeatmap(): void {
-    const entries = this.EffectiveEntries;
-    this.HeatmapConfigs = entries.map((e) => ({ Slug: e.configSlug, Name: e.aiConfigurationName }));
+    const entries = this.selectLatestEntriesByConfig(this.EffectiveEntries);
+    const configMap = new Map<string, { Slug: string; Name: string }>();
+    for (const entry of entries) {
+      if (!configMap.has(entry.configSlug)) {
+        configMap.set(entry.configSlug, { Slug: entry.configSlug, Name: entry.aiConfigurationName });
+      }
+    }
+    this.HeatmapConfigs = [...configMap.values()];
 
     const rowMap = new Map<string, MJBenchHeatmapRow>();
     for (const entry of entries) {

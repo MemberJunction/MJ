@@ -145,7 +145,14 @@ export class LLMJudgeOracle implements IOracle {
             const evidence: (string | undefined)[] = [];
             for (const answer of answers) evidence[answer.index] = answer.rationale;
             const report = InlineOracleResult(texts, scored, evidence);
-            report.details = { ...(report.details as object), llmModel: config.model || 'default', llmCost: result.Cost ?? undefined, llmPromptRunId: result.PromptRunID ?? undefined, judgePrompt: judgeName };
+            report.details = {
+                ...(report.details as object),
+                llmModel: config.model || 'default',
+                ...(requestedModel ? { pinnedModelOverride: true } : {}),
+                llmCost: result.Cost ?? undefined,
+                llmPromptRunId: result.PromptRunID ?? undefined,
+                judgePrompt: judgeName,
+            };
             return report;
 
         } catch (error) {

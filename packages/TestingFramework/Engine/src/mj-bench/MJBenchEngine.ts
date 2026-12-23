@@ -4,8 +4,10 @@
  * @module @memberjunction/testing-engine
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { SafeJSONParse } from '@memberjunction/global';
 import type {
     BenchmarkComparison,
     BenchmarkConfigsIndex,
@@ -27,6 +29,9 @@ export const MJ_BENCH_DIR_NAME = 'mj-bench';
 /** Default schema version written into MJ Bench run artifacts and leaderboards. */
 export const MJ_BENCH_SCHEMA_VERSION = '1.0.0';
 
+/** Default per-target drop tolerance (in points) for Tier-1 critical targets to absorb live LLM judge variance. */
+export const DEFAULT_MAX_CRITICAL_DROP_POINTS = 2.0; // Matches typical live LLM judge variance on 0..100 scale
+
 /** Scale multiplier converting 0..100 Intelligence Index into cost-normalized Value Score. */
 const VALUE_COST_LOG_SCALE = 10; // Stretches sub-dollar costs ($0.10..$1.00) cleanly inside log10(1 + cost * 10)
 
@@ -46,7 +51,10 @@ const COVERAGE_ROUNDING_FACTOR = 10_000; // Matches 0.0001 precision for coverag
 const COVERAGE_EPSILON = 1e-6; // Prevents IEEE-754 rounding drift from falsely flagging 100% coverage as partial
 
 /** Number of git SHA characters embedded in canonical run filenames. */
-const GIT_SHA_SHORT_LENGTH = 7; // Matches `<YYYY-MM-DD>_<config-slug>_<git-sha7>.json` contract
+const GIT_SHA_SHORT_LENGTH = 7; // Matches `<YYYY-MM-DD>_<config-slug>_<git-sha7>_<runId8>.json` contract
+
+/** Number of hex characters of the benchmarkRunId hash embedded in canonical run filenames. */
+const RUN_ID_SHORT_LENGTH = 8; // Prevents same-day/same-commit artifact overwrites across separate runs
 
 /** Input target score prior to pillar/composite aggregation. */
 export interface TargetScoreInput {
@@ -82,6 +90,8 @@ export interface ComputedBenchmarkScores {
 export interface RegenerateLeaderboardsOptions {
     /** Include partial (incomplete-coverage) runs in `latest.json` ranking. Defaults to `false`. */
     includePartial?: boolean;
+    /** Include runs whose `configMatchVerified === false` in `latest.json` ranking. Defaults to `false`. */
+    includeUnverified?: boolean;
 }
 
 /** Options accepted by {@link CompareBenchmarkRuns}. */
@@ -92,13 +102,15 @@ export interface CompareBenchmarkRunsOptions {
 
 /** Result of verifying that executed prompt-run models match an AI configuration's declared models. */
 export interface ConfigMatchVerificationResult {
-    verified: boolean;
+    /** `true` when verified against declared models, `false` on mismatch/missing evidence, `undefined` when config declares no models. */
+    verified: boolean | undefined;
     warnings: string[];
 }
 
 /** Threshold input accepted by {@link CompareBenchmarkRuns}. */
 export interface BenchmarkThresholdInput {
     maxHeadlineDropPoints: number;
+    maxCriticalDropPoints?: number;
     failOnTier1Critical: boolean;
 }
 
@@ -140,8 +152,43 @@ export function BuildBenchmarkConfigSlug(nameOrSlug: string): string {
 }
 
 /**
+ * Extracts an explicit MJ Bench target ID from a test's `Configuration` JSON
+ * (`mjBenchTargetId`) or `Tags` (`mj-bench:<targetId>`).
+ */
+export function ExtractMJBenchTargetId(configuration?: string | null, tags?: string | null): string | undefined {
+    if (configuration && configuration.trim()) {
+        const parsed = SafeJSONParse<{ mjBenchTargetId?: unknown }>(configuration);
+        if (typeof parsed?.mjBenchTargetId === 'string' && parsed.mjBenchTargetId.trim()) {
+            return parsed.mjBenchTargetId.trim();
+        }
+    }
+    if (tags && tags.trim()) {
+        const trimmed = tags.trim();
+        const tagList: string[] = [];
+        if (trimmed.startsWith('[')) {
+            const parsedTags = SafeJSONParse<unknown>(trimmed);
+            if (Array.isArray(parsedTags)) {
+                for (const item of parsedTags) {
+                    if (typeof item === 'string') tagList.push(item);
+                }
+            }
+        } else {
+            tagList.push(...trimmed.split(/[,\s]+/));
+        }
+        for (const tag of tagList) {
+            const match = /^mj-bench:(.+)$/i.exec(tag.trim());
+            if (match?.[1]?.trim()) {
+                return match[1].trim();
+            }
+        }
+    }
+    return undefined;
+}
+
+/**
  * Verifies that executed model names observed in `MJ: AI Prompt Runs` match the
  * models declared by an AI configuration (`MJBench.PrimaryModels` / `MJBench.FallbackModels`).
+ * Returns `verified: undefined` when the configuration declares no models.
  */
 export function VerifyBenchmarkConfigMatch(input: {
     aiConfigurationName: string;
@@ -153,7 +200,7 @@ export function VerifyBenchmarkConfigMatch(input: {
     const fallback = (input.fallbackModels ?? []).map(m => m.trim()).filter(Boolean);
     const allowedList = [...primary, ...fallback];
     if (allowedList.length === 0) {
-        return { verified: true, warnings: [] };
+        return { verified: undefined, warnings: [] };
     }
 
     const resolved = (input.resolvedModels ?? []).map(m => m.trim()).filter(Boolean);
@@ -405,14 +452,21 @@ function isDominatedByAny<T extends { intelligenceIndex: number; totalCostUsd: n
 
 /**
  * Formats the canonical relative path for a benchmark run artifact:
- * `mj-bench/runs/<mjVersion>/<YYYY-MM-DD>_<config-slug>_<git-sha7>.json`.
+ * `mj-bench/runs/<mjVersion>/<YYYY-MM-DD>_<config-slug>_<git-sha7>_<runId8>.json`.
  */
-export function BuildBenchmarkRunRelativePath(artifact: Pick<BenchmarkRunArtifact, 'mjVersion' | 'runDate' | 'configSlug' | 'gitSha'>): string {
+export function BuildBenchmarkRunRelativePath(
+    artifact: Pick<BenchmarkRunArtifact, 'mjVersion' | 'runDate' | 'configSlug' | 'gitSha' | 'benchmarkRunId'>,
+): string {
     const safeVersion = sanitizePathSegment(artifact.mjVersion, '0.0.0');
     const datePart = artifact.runDate.slice(0, 10).replace(/[^0-9-]/g, '') || '1970-01-01';
     const slug = BuildBenchmarkConfigSlug(artifact.configSlug);
     const sha7 = artifact.gitSha.trim().toLowerCase().replace(/[^a-f0-9]/g, '').slice(0, GIT_SHA_SHORT_LENGTH) || '0000000';
-    return path.posix.join(MJ_BENCH_DIR_NAME, 'runs', safeVersion, `${datePart}_${slug}_${sha7}.json`);
+    const runId8 = crypto
+        .createHash('sha256')
+        .update((artifact.benchmarkRunId || `${datePart}-${slug}-${sha7}`).trim())
+        .digest('hex')
+        .slice(0, RUN_ID_SHORT_LENGTH);
+    return path.posix.join(MJ_BENCH_DIR_NAME, 'runs', safeVersion, `${datePart}_${slug}_${sha7}_${runId8}.json`);
 }
 
 function sanitizePathSegment(value: string, fallback: string): string {
@@ -423,10 +477,19 @@ function sanitizePathSegment(value: string, fallback: string): string {
 /**
  * Atomically writes a benchmark run JSON artifact under `mj-bench/runs/<mjVersion>/`
  * via temp-file + rename so readers never observe partially written JSON.
+ * Refuses to overwrite an existing artifact whose `benchmarkRunId` differs.
  */
 export function ExportBenchmarkRun(repoRoot: string, artifact: BenchmarkRunArtifact): ExportBenchmarkRunResult {
     const relativePath = BuildBenchmarkRunRelativePath(artifact);
     const absolutePath = path.join(repoRoot, relativePath);
+    if (fs.existsSync(absolutePath)) {
+        const existing = SafeJSONParse<{ benchmarkRunId?: string }>(fs.readFileSync(absolutePath, 'utf8'));
+        if (existing?.benchmarkRunId && existing.benchmarkRunId !== artifact.benchmarkRunId) {
+            throw new Error(
+                `Refusing to overwrite existing benchmark artifact '${relativePath}' (existing benchmarkRunId='${existing.benchmarkRunId}', incoming='${artifact.benchmarkRunId}').`,
+            );
+        }
+    }
     writeJsonAtomic(absolutePath, {
         $schema: '../../schema/benchmark-run.schema.json',
         ...artifact,
@@ -482,11 +545,14 @@ export function RegenerateLeaderboards(
     }));
 
     const includePartial = options?.includePartial === true;
+    const includeUnverified = options?.includeUnverified === true;
     const timestamp = generatedAt ?? new Date().toISOString();
     const sortedByDate = [...loaded].sort((a, b) => a.artifact.runDate.localeCompare(b.artifact.runDate));
-    const latestPool = includePartial
-        ? sortedByDate
-        : sortedByDate.filter((item) => !isPartialArtifact(item.artifact));
+    const latestPool = sortedByDate.filter((item) => {
+        if (!includePartial && isPartialArtifact(item.artifact)) return false;
+        if (!includeUnverified && item.artifact.configMatchVerified === false) return false;
+        return true;
+    });
     const latestMjVersion = latestPool.length > 0
         ? findLatestMjVersion(latestPool.map((x) => x.artifact.mjVersion))
         : null;
@@ -652,6 +718,12 @@ export function CompareBenchmarkRuns(
         'maxHeadlineDropPoints' in thresholds
             ? thresholds.maxHeadlineDropPoints
             : thresholds.MaxHeadlineDropPoints;
+    const maxCriticalDropPoints =
+        ('maxCriticalDropPoints' in thresholds
+            ? thresholds.maxCriticalDropPoints
+            : 'MaxCriticalDropPoints' in thresholds
+              ? thresholds.MaxCriticalDropPoints
+              : undefined) ?? DEFAULT_MAX_CRITICAL_DROP_POINTS;
     const failOnTier1Critical =
         'failOnTier1Critical' in thresholds
             ? thresholds.failOnTier1Critical
@@ -708,12 +780,40 @@ export function CompareBenchmarkRuns(
             passKDeltaPoints: roundTo(candTarget.passK - baseTarget.passK, TWO_DECIMAL_FACTOR),
         };
         perTargetDeltas.push(delta);
-        if (delta.critical && delta.deltaPoints < 0) {
+        if (delta.critical && delta.deltaPoints < -maxCriticalDropPoints) {
             tier1CriticalRegressions.push(delta);
         }
     }
 
     const failureReasons: string[] = [];
+    if (candidate.configMatchVerified === false) {
+        failureReasons.push(
+            `Candidate run failed config-match verification (configMatchVerified is false); executed models did not match declared configuration.`,
+        );
+    }
+    if (candidate.status === 'partial') {
+        failureReasons.push(
+            `Candidate run has status 'partial' and cannot pass release regression gating.`,
+        );
+    }
+    const incompleteIdSet = new Set<string>();
+    for (const target of candidate.targetScores) {
+        if (target.incomplete) {
+            incompleteIdSet.add(target.targetId);
+        }
+    }
+    if ('incompleteTargets' in candidate && Array.isArray(candidate.incompleteTargets)) {
+        for (const targetId of candidate.incompleteTargets) {
+            if (targetId?.trim()) {
+                incompleteIdSet.add(targetId.trim());
+            }
+        }
+    }
+    if (incompleteIdSet.size > 0) {
+        failureReasons.push(
+            `Candidate run has incomplete target(s): ${[...incompleteIdSet].join(', ')}.`,
+        );
+    }
     if (missingTargetLabels.length > 0) {
         failureReasons.push(
             `Candidate run is missing required baseline/critical target(s): ${missingTargetLabels.join(', ')}.`,
@@ -726,7 +826,9 @@ export function CompareBenchmarkRuns(
     }
     if (failOnTier1Critical && tier1CriticalRegressions.length > 0) {
         const names = tier1CriticalRegressions.map((r) => `${r.targetName} (${r.deltaPoints.toFixed(2)} pts)`).join(', ');
-        failureReasons.push(`Tier-1 critical target regressions detected: ${names}.`);
+        failureReasons.push(
+            `Tier-1 critical target regressions detected (exceeds maxCriticalDropPoints=${maxCriticalDropPoints}): ${names}.`,
+        );
     }
 
     return {
@@ -736,6 +838,7 @@ export function CompareBenchmarkRuns(
         candidateIntelligenceIndex: candidateIntel,
         headlineDeltaPoints,
         maxHeadlineDropPoints,
+        maxCriticalDropPoints,
         failOnTier1Critical,
         tier1CriticalRegressions,
         missingTargets: [...missingTargetIds],

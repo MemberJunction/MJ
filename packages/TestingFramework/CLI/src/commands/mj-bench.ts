@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { RunView, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDSet } from '@memberjunction/global';
 import {
     BuildBenchmarkConfigSlug,
     CompareBenchmarkRuns,
     ComputeBenchmarkIndices,
     ExportBenchmarkRun,
+    ExtractMJBenchTargetId,
     FindBaselineInLeaderboard,
     LoadBenchmarkConfigsIndex,
     LoadBenchmarkDefinition,
@@ -88,11 +89,21 @@ export interface MJBenchCompareOptions {
     Format?: 'text' | 'json';
 }
 
+/** How a test run was matched to a benchmark definition target. */
+export type BenchmarkTargetMatchSource = 'explicit-id' | 'suite-name' | 'name-exact' | 'name-boundary';
+
+/** Structured match result from {@link MatchBenchmarkTargetWithSource}. */
+export interface BenchmarkTargetMatch {
+    target: BenchmarkTargetDefinition;
+    source: BenchmarkTargetMatchSource;
+}
+
 /** Structured result of mapping test suite results onto benchmark definition targets. */
 export interface BuildTargetScoresResult {
     targetScores: TargetScoreInput[];
     unmatchedTests: string[];
     incompleteTargets: string[];
+    nameFallbackWarnings: string[];
 }
 
 interface AIConfigRow {
@@ -126,6 +137,17 @@ interface TestRunRow {
     DurationSeconds: number | null;
     CostUSD: number | null;
     TargetType: string | null;
+}
+
+interface TestMetadataRow {
+    ID: string;
+    Configuration: string | null;
+    Tags: string | null;
+}
+
+interface JudgeTelemetryResult {
+    resolvedJudgeModels: string[];
+    judgeModelWarnings: string[];
 }
 
 interface TrialRecord {
@@ -257,6 +279,53 @@ export function DeriveKTrialCount(suiteResults: readonly TestSuiteRunResult[]): 
 }
 
 /**
+ * Resolves a test run result to a benchmark target with strict priority and reports how it matched:
+ * 1. Explicit `targetId` match (`'explicit-id'`)
+ * 2. Exact normalized `target.suiteName` match (`'suite-name'`)
+ * 3. Exact normalized `target.name` or `target.id` match (`'name-exact'`)
+ * 4. Longest word-boundary match across all targets (`'name-boundary'`)
+ */
+export function MatchBenchmarkTargetWithSource(
+    testName: string,
+    suiteName: string,
+    targets: readonly BenchmarkTargetDefinition[],
+    explicitTargetId?: string,
+): BenchmarkTargetMatch | undefined {
+    const normalizedExplicit = explicitTargetId?.trim().toLowerCase();
+    if (normalizedExplicit) {
+        const byId = targets.find((t) => t.id.trim().toLowerCase() === normalizedExplicit);
+        if (byId) return { target: byId, source: 'explicit-id' };
+    }
+
+    const normalizedSuite = suiteName.trim().toLowerCase();
+    if (normalizedSuite) {
+        const bySuite = targets.find((t) => t.suiteName && t.suiteName.trim().toLowerCase() === normalizedSuite);
+        if (bySuite) return { target: bySuite, source: 'suite-name' };
+    }
+
+    const normalizedTest = testName.trim().toLowerCase();
+    if (!normalizedTest) return undefined;
+
+    const exact = targets.find(
+        (t) =>
+            t.id.trim().toLowerCase() === normalizedTest ||
+            t.name.trim().toLowerCase() === normalizedTest,
+    );
+    if (exact) return { target: exact, source: 'name-exact' };
+
+    let best: BenchmarkTargetDefinition | undefined;
+    let bestLength = 0;
+    for (const target of targets) {
+        const candidateName = target.name.trim().toLowerCase();
+        if (candidateName.length > bestLength && matchesWordBoundary(normalizedTest, candidateName)) {
+            best = target;
+            bestLength = candidateName.length;
+        }
+    }
+    return best ? { target: best, source: 'name-boundary' } : undefined;
+}
+
+/**
  * Resolves a test run result to a benchmark target with strict priority:
  * 1. Explicit `targetId` or `target.suiteName` match (exact normalized)
  * 2. Exact normalized `target.name` or `target.id` match
@@ -269,45 +338,14 @@ export function MatchBenchmarkTarget(
     targets: readonly BenchmarkTargetDefinition[],
     explicitTargetId?: string,
 ): BenchmarkTargetDefinition | undefined {
-    const normalizedExplicit = explicitTargetId?.trim().toLowerCase();
-    if (normalizedExplicit) {
-        const byId = targets.find((t) => t.id.trim().toLowerCase() === normalizedExplicit);
-        if (byId) return byId;
-    }
-
-    const normalizedSuite = suiteName.trim().toLowerCase();
-    if (normalizedSuite) {
-        const bySuite = targets.find((t) => t.suiteName && t.suiteName.trim().toLowerCase() === normalizedSuite);
-        if (bySuite) return bySuite;
-    }
-
-    const normalizedTest = testName.trim().toLowerCase();
-    if (!normalizedTest) return undefined;
-
-    const exact = targets.find(
-        (t) =>
-            t.id.trim().toLowerCase() === normalizedTest ||
-            t.name.trim().toLowerCase() === normalizedTest,
-    );
-    if (exact) return exact;
-
-    let best: BenchmarkTargetDefinition | undefined;
-    let bestLength = 0;
-    for (const target of targets) {
-        const candidateName = target.name.trim().toLowerCase();
-        if (candidateName.length > bestLength && matchesWordBoundary(normalizedTest, candidateName)) {
-            best = target;
-            bestLength = candidateName.length;
-        }
-    }
-    return best;
+    return MatchBenchmarkTargetWithSource(testName, suiteName, targets, explicitTargetId)?.target;
 }
 
 /**
  * Maps suite run results into normalized per-target scores aligned with the benchmark definition.
- * Computes `pass^k` per test (requiring `k` executed non-skipped trials; marking a target
- * `incomplete` if any test ran fewer than `k` non-skipped trials) and averages across the
- * target's tests. Also reports unmatched test names.
+ * Registers each test key before skipping skipped trials so an all-skipped test marks its target
+ * `incomplete`. Computes `pass^k` per test (requiring `k` executed non-skipped trials) and emits
+ * warnings whenever falling back to name matching instead of explicit target IDs or suite names.
  */
 export function BuildTargetScoresFromSuiteResults(
     definition: BenchmarkDefinition,
@@ -316,21 +354,40 @@ export function BuildTargetScoresFromSuiteResults(
 ): BuildTargetScoresResult {
     const k = Math.max(1, Math.floor(requiredK));
     const allTargets = definition.pillars.flatMap((p) => p.targets);
+    const targetTestKeys = new Map<string, Set<string>>();
     const grouped = new Map<string, TrialRecord[]>();
     const unmatchedSet = new Set<string>();
+    const fallbackWarningSet = new Set<string>();
 
     for (const suite of suiteResults) {
         for (const tr of suite.testResults) {
-            if (tr.status === 'Skipped') continue;
-            const matchedTarget = MatchBenchmarkTarget(tr.testName, suite.suiteName, allTargets);
-            if (!matchedTarget) {
-                if (tr.testName.trim()) {
+            const match = MatchBenchmarkTargetWithSource(
+                tr.testName,
+                suite.suiteName,
+                allTargets,
+                tr.mjBenchTargetId,
+            );
+            if (!match) {
+                if (tr.status !== 'Skipped' && tr.testName.trim()) {
                     unmatchedSet.add(tr.testName.trim());
                 }
                 continue;
             }
-            const list = grouped.get(matchedTarget.id) ?? [];
+            const matchedTarget = match.target;
+            if (match.source === 'name-exact' || match.source === 'name-boundary') {
+                fallbackWarningSet.add(
+                    `Test '${tr.testName}' matched target '${matchedTarget.id}' via ${match.source} fallback; set Configuration.mjBenchTargetId, Tag 'mj-bench:${matchedTarget.id}', or canonical suiteName.`,
+                );
+            }
+
             const testKey = tr.testId?.trim() || tr.testName.trim().toLowerCase();
+            const registeredKeys = targetTestKeys.get(matchedTarget.id) ?? new Set<string>();
+            registeredKeys.add(testKey);
+            targetTestKeys.set(matchedTarget.id, registeredKeys);
+
+            if (tr.status === 'Skipped') continue;
+
+            const list = grouped.get(matchedTarget.id) ?? [];
             list.push({
                 testKey,
                 score: tr.score * 100,
@@ -346,9 +403,8 @@ export function BuildTargetScoresFromSuiteResults(
     const targetScores: TargetScoreInput[] = [];
     const incompleteTargets: string[] = [];
 
-    for (const [targetId, trials] of grouped) {
-        if (trials.length === 0) continue;
-
+    for (const [targetId, registeredKeys] of targetTestKeys) {
+        const trials = grouped.get(targetId) ?? [];
         const byTest = new Map<string, TrialRecord[]>();
         for (const trial of trials) {
             const list = byTest.get(trial.testKey) ?? [];
@@ -358,7 +414,8 @@ export function BuildTargetScoresFromSuiteResults(
 
         let incomplete = false;
         const perTestPassK: number[] = [];
-        for (const testTrials of byTest.values()) {
+        for (const testKey of registeredKeys) {
+            const testTrials = byTest.get(testKey) ?? [];
             if (testTrials.length < k) {
                 incomplete = true;
                 perTestPassK.push(0);
@@ -371,7 +428,7 @@ export function BuildTargetScoresFromSuiteResults(
             incompleteTargets.push(targetId);
         }
 
-        const avgScore = trials.reduce((acc, t) => acc + t.score, 0) / trials.length;
+        const avgScore = trials.length > 0 ? trials.reduce((acc, t) => acc + t.score, 0) / trials.length : 0;
         const avgPassK = perTestPassK.length > 0
             ? perTestPassK.reduce((acc, v) => acc + v, 0) / perTestPassK.length
             : 0;
@@ -396,6 +453,7 @@ export function BuildTargetScoresFromSuiteResults(
         targetScores,
         unmatchedTests: [...unmatchedSet].sort((a, b) => a.localeCompare(b)),
         incompleteTargets,
+        nameFallbackWarnings: [...fallbackWarningSet].sort((a, b) => a.localeCompare(b)),
     };
 }
 
@@ -445,7 +503,7 @@ export function FormatComparisonReport(comparison: BenchmarkComparison): string 
         `  Baseline:  ${comparison.baselineLabel} (${comparison.baselineIntelligenceIndex.toFixed(2)})`,
         `  Candidate: ${comparison.candidateLabel} (${comparison.candidateIntelligenceIndex.toFixed(2)})`,
         `  Delta:     ${sign}${comparison.headlineDeltaPoints.toFixed(2)} pts (max drop: ${comparison.maxHeadlineDropPoints} pts)`,
-        `  Tier-1 Critical Regressions: ${comparison.tier1CriticalRegressions.length}`,
+        `  Tier-1 Critical Regressions: ${comparison.tier1CriticalRegressions.length}${comparison.maxCriticalDropPoints !== undefined ? ` (tolerance: ${comparison.maxCriticalDropPoints} pts)` : ''}`,
     ];
     if (comparison.missingTargets && comparison.missingTargets.length > 0) {
         lines.push(`  Missing Targets: ${comparison.missingTargets.join(', ')}`);
@@ -596,11 +654,18 @@ export class MJBenchCommand {
                         fallbackModels: declared?.fallbackModels,
                         resolvedModels,
                     });
+                    const judgeTelemetry = await this.collectJudgeTelemetry(suiteResults, user);
 
-                    if (!verification.verified) {
+                    if (verification.verified === false) {
                         for (const warning of verification.warnings) {
                             console.warn(`[MJ Bench WARNING] ${warning}`);
                         }
+                    }
+                    for (const warning of judgeTelemetry.judgeModelWarnings) {
+                        console.warn(`[MJ Bench WARNING] ${warning}`);
+                    }
+                    for (const warning of mapped.nameFallbackWarnings) {
+                        console.warn(`[MJ Bench WARNING] ${warning}`);
                     }
                     if (mapped.unmatchedTests.length > 0) {
                         console.warn(
@@ -608,6 +673,7 @@ export class MJBenchCommand {
                         );
                     }
 
+                    const anyTruncated = suiteResults.some((s) => s.truncated === true);
                     const incompleteTargets = [...new Set([...mapped.incompleteTargets, ...computed.incompleteTargets])];
                     const artifact: BenchmarkRunArtifact = {
                         schemaVersion: MJ_BENCH_SCHEMA_VERSION,
@@ -619,11 +685,17 @@ export class MJBenchCommand {
                         configSlug: BuildBenchmarkConfigSlug(cfg.Name),
                         aiConfigurationId: cfg.ID,
                         aiConfigurationName: cfg.Name,
-                        judgeConfigName: judgeConfig?.Name ?? definition.judgeConfigName,
+                        judgeConfigName: judgeConfig.Name,
                         ...(resolvedModels.length > 0 ? { resolvedModels } : {}),
-                        configMatchVerified: verification.verified,
+                        ...(judgeTelemetry.resolvedJudgeModels.length > 0
+                            ? { resolvedJudgeModels: judgeTelemetry.resolvedJudgeModels }
+                            : {}),
+                        ...(judgeTelemetry.judgeModelWarnings.length > 0
+                            ? { judgeModelWarnings: judgeTelemetry.judgeModelWarnings }
+                            : {}),
+                        ...(typeof verification.verified === 'boolean' ? { configMatchVerified: verification.verified } : {}),
                         ...(verification.warnings.length > 0 ? { configMatchWarnings: verification.warnings } : {}),
-                        status: incompleteTargets.length === 0 ? computed.status : 'partial',
+                        status: incompleteTargets.length === 0 && !anyTruncated ? computed.status : 'partial',
                         coverageRatio: computed.coverageRatio,
                         ...(mapped.unmatchedTests.length > 0 ? { unmatchedTests: mapped.unmatchedTests } : {}),
                         ...(incompleteTargets.length > 0 ? { incompleteTargets } : {}),
@@ -725,11 +797,15 @@ export class MJBenchCommand {
                 );
                 if (!testRunsRes.Success || testRunsRes.Results.length === 0) continue;
 
+                const testIds = [...new Set(testRunsRes.Results.map((r) => r.TestID?.trim()).filter((id): id is string => Boolean(id)))];
+                const testMetaById = await this.loadTestMetadataById(testIds, user);
+
                 const syntheticSuite: TestSuiteRunResult = {
                     suiteRunId: suiteRun.ID,
                     suiteId: suiteRun.SuiteID,
                     suiteName: suiteRun.Suite ?? '',
-                    status: 'Completed',
+                    status: suiteRun.Status === 'Cancelled' ? 'Cancelled' : 'Completed',
+                    ...(suiteRun.Status === 'Cancelled' ? { truncated: true, truncationReason: 'abort' as const } : {}),
                     passedTests: testRunsRes.Results.filter((r) => r.Status === 'Passed').length,
                     failedTests: testRunsRes.Results.filter((r) => r.Status !== 'Passed' && r.Status !== 'Skipped').length,
                     totalTests: testRunsRes.Results.length,
@@ -738,23 +814,28 @@ export class MJBenchCommand {
                     totalCost: 0,
                     startedAt: new Date(suiteRun.StartedAt ?? Date.now()),
                     completedAt: new Date(suiteRun.StartedAt ?? Date.now()),
-                    testResults: testRunsRes.Results.map((r) => ({
-                        testRunId: r.ID,
-                        testId: r.TestID ?? r.ID,
-                        testName: r.Test ?? '',
-                        status: (r.Status as TestSuiteRunResult['testResults'][number]['status']) ?? 'Failed',
-                        score: r.Score ?? 0,
-                        passedChecks: r.Status === 'Passed' ? 1 : 0,
-                        failedChecks: r.Status === 'Passed' ? 0 : 1,
-                        totalChecks: 1,
-                        oracleResults: [],
-                        targetType: r.TargetType ?? '',
-                        targetLogId: r.ID,
-                        durationMs: (r.DurationSeconds ?? 0) * 1000,
-                        totalCost: r.CostUSD ?? 0,
-                        startedAt: new Date(suiteRun.StartedAt ?? Date.now()),
-                        completedAt: new Date(suiteRun.StartedAt ?? Date.now()),
-                    })),
+                    testResults: testRunsRes.Results.map((r) => {
+                        const meta = r.TestID ? testMetaById.get(r.TestID.toLowerCase()) : undefined;
+                        const mjBenchTargetId = meta ? ExtractMJBenchTargetId(meta.Configuration, meta.Tags) : undefined;
+                        return {
+                            testRunId: r.ID,
+                            testId: r.TestID ?? r.ID,
+                            testName: r.Test ?? '',
+                            status: (r.Status as TestSuiteRunResult['testResults'][number]['status']) ?? 'Failed',
+                            score: r.Score ?? 0,
+                            passedChecks: r.Status === 'Passed' ? 1 : 0,
+                            failedChecks: r.Status === 'Passed' ? 0 : 1,
+                            totalChecks: 1,
+                            oracleResults: [],
+                            targetType: r.TargetType ?? '',
+                            targetLogId: r.ID,
+                            durationMs: (r.DurationSeconds ?? 0) * 1000,
+                            totalCost: r.CostUSD ?? 0,
+                            startedAt: new Date(suiteRun.StartedAt ?? Date.now()),
+                            completedAt: new Date(suiteRun.StartedAt ?? Date.now()),
+                            ...(mjBenchTargetId ? { mjBenchTargetId } : {}),
+                        };
+                    }),
                 };
 
                 const runIdKey = ctx.benchmarkRunId ?? suiteRun.ID;
@@ -803,6 +884,10 @@ export class MJBenchCommand {
                     fallbackModels: declared?.fallbackModels,
                     resolvedModels,
                 });
+                for (const warning of mapped.nameFallbackWarnings) {
+                    console.warn(`[MJ Bench WARNING] ${warning}`);
+                }
+                const anyTruncated = group.suites.some((s) => s.truncated === true);
                 const incompleteTargets = [...new Set([...mapped.incompleteTargets, ...computed.incompleteTargets])];
 
                 const artifact: BenchmarkRunArtifact = {
@@ -817,9 +902,9 @@ export class MJBenchCommand {
                     aiConfigurationName: group.aiConfigurationName,
                     judgeConfigName: group.judgeConfigName,
                     ...(resolvedModels.length > 0 ? { resolvedModels } : {}),
-                    configMatchVerified: verification.verified,
+                    ...(typeof verification.verified === 'boolean' ? { configMatchVerified: verification.verified } : {}),
                     ...(verification.warnings.length > 0 ? { configMatchWarnings: verification.warnings } : {}),
-                    status: incompleteTargets.length === 0 ? computed.status : 'partial',
+                    status: incompleteTargets.length === 0 && !anyTruncated ? computed.status : 'partial',
                     coverageRatio: computed.coverageRatio,
                     ...(mapped.unmatchedTests.length > 0 ? { unmatchedTests: mapped.unmatchedTests } : {}),
                     ...(incompleteTargets.length > 0 ? { incompleteTargets } : {}),
@@ -910,9 +995,11 @@ export class MJBenchCommand {
         explicitJudgeName: string | undefined,
         defaultJudgeName: string,
         user: UserInfo,
-    ): Promise<AIConfigRow | null> {
+    ): Promise<AIConfigRow> {
         const nameToLookup = explicitJudgeName?.trim() || defaultJudgeName.trim();
-        if (!nameToLookup) return null;
+        if (!nameToLookup) {
+            throw new Error('No judge configuration name specified via --judge-config or benchmark definition judgeConfigName.');
+        }
 
         const provider = GetMJProvider();
         const rv = RunView.FromMetadataProvider(provider);
@@ -931,13 +1018,106 @@ export class MJBenchCommand {
         }
         const row = res.Results?.[0] ?? null;
         if (!row) {
-            if (explicitJudgeName?.trim()) {
-                throw new Error(`Judge configuration '${explicitJudgeName.trim()}' not found in MJ: AI Configurations.`);
-            }
-            console.warn(`[MJ Bench WARNING] Default judge configuration '${nameToLookup}' not found in MJ: AI Configurations; judges will use prompt defaults.`);
-            return null;
+            throw new Error(`Judge configuration '${nameToLookup}' not found in MJ: AI Configurations.`);
         }
         return row;
+    }
+
+    private async collectJudgeTelemetry(
+        suiteResults: readonly TestSuiteRunResult[],
+        user: UserInfo,
+    ): Promise<JudgeTelemetryResult> {
+        const judgeModels = new Set<string>();
+        const warnings = new Set<string>();
+        const promptRunIds = new UUIDSet();
+
+        for (const suite of suiteResults) {
+            for (const tr of suite.testResults) {
+                for (const oracle of tr.oracleResults ?? []) {
+                    if (oracle.oracleType !== 'llm-judge' && oracle.oracleType !== 'decision-judge' && oracle.oracleType !== 'rubric') {
+                        continue;
+                    }
+                    const details = (oracle.details ?? {}) as Record<string, unknown>;
+                    const llmPromptRunId = typeof details['llmPromptRunId'] === 'string' ? details['llmPromptRunId'].trim() : '';
+                    const decisionRunId = typeof details['decisionRunId'] === 'string' ? details['decisionRunId'].trim() : '';
+                    if (llmPromptRunId) promptRunIds.Add(llmPromptRunId);
+                    if (decisionRunId) promptRunIds.Add(decisionRunId);
+
+                    const decisionModel = typeof details['decisionModel'] === 'string' ? details['decisionModel'].trim() : '';
+                    if (decisionModel) judgeModels.add(decisionModel);
+
+                    const llmModel = typeof details['llmModel'] === 'string' ? details['llmModel'].trim() : '';
+                    if (llmModel && llmModel.toLowerCase() !== 'default') {
+                        judgeModels.add(llmModel);
+                        if (details['pinnedModelOverride'] === true || oracle.oracleType === 'llm-judge') {
+                            warnings.add(
+                                `Oracle '${oracle.oracleType}' in test '${tr.testName}' pinned hardcoded model '${llmModel}', overriding the configured MJ Bench judge.`,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if (promptRunIds.Size > 0) {
+            try {
+                const provider = GetMJProvider();
+                const rv = RunView.FromMetadataProvider(provider);
+                const quoted = [...promptRunIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                const res = await rv.RunView<{ Model: string | null }>(
+                    {
+                        EntityName: 'MJ: AI Prompt Runs',
+                        Fields: ['Model'],
+                        ExtraFilter: `ID IN (${quoted})`,
+                        ResultType: 'simple',
+                    },
+                    user,
+                );
+                if (res.Success) {
+                    for (const row of res.Results ?? []) {
+                        if (row.Model?.trim()) {
+                            judgeModels.add(row.Model.trim());
+                        }
+                    }
+                }
+            } catch {
+                // Best-effort lookup of resolved judge model names from prompt runs
+            }
+        }
+
+        return {
+            resolvedJudgeModels: [...judgeModels].sort((a, b) => a.localeCompare(b)),
+            judgeModelWarnings: [...warnings].sort((a, b) => a.localeCompare(b)),
+        };
+    }
+
+    private async loadTestMetadataById(
+        testIds: readonly string[],
+        user: UserInfo,
+    ): Promise<Map<string, TestMetadataRow>> {
+        const map = new Map<string, TestMetadataRow>();
+        if (testIds.length === 0) return map;
+        try {
+            const provider = GetMJProvider();
+            const rv = RunView.FromMetadataProvider(provider);
+            const quoted = testIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            const res = await rv.RunView<TestMetadataRow>(
+                {
+                    EntityName: 'MJ: Tests',
+                    Fields: ['ID', 'Configuration', 'Tags'],
+                    ExtraFilter: `ID IN (${quoted})`,
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            if (!res.Success) return map;
+            for (const row of res.Results ?? []) {
+                map.set(row.ID.toLowerCase(), row);
+            }
+        } catch {
+            // Best-effort lookup for explicit target IDs during export
+        }
+        return map;
     }
 
     private async loadDeclaredModelsByConfig(

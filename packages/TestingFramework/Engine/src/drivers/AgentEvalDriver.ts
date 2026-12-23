@@ -4,7 +4,7 @@
  */
 
 import { UserInfo, Metadata, EntityInfo, IMetadataProvider, RunView } from '@memberjunction/core';
-import { EscapeSQLString, MJLruCache, RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, MJLruCache, RegisterClass, SafeJSONParse, UUIDSet } from '@memberjunction/global';
 import { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessage } from '@memberjunction/ai';
@@ -1312,38 +1312,66 @@ export class AgentEvalDriver extends BaseTestDriver {
      * @private
      */
     /**
-     * Collects unique executed model names for the given agent runs by walking
-     * `MJ: AI Agent Run Steps` (`StepType IN ('Prompt', 'Compaction', 'Tool')`) to
-     * `MJ: AI Prompt Runs`. Best-effort so unit-test mocks without RunView stay safe.
+     * Collects unique executed model names for the given agent runs by recursively walking
+     * `MJ: AI Agent Run Steps` (`StepType IN ('Prompt', 'Tool', 'Sub-Agent')`) across child
+     * sub-agent runs (with a visited-ID cycle guard) and resolving `MJ: AI Prompt Runs.Model`.
+     * Compaction steps are excluded from config-match verification because cross-turn compaction
+     * may invoke its prompt without the candidate `configurationId`.
+     * Best-effort so unit-test mocks without RunView stay safe.
      */
     private async collectResolvedModelsFromAgentRuns(
         agentRunIds: readonly string[],
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<string[]> {
-        const cleanIds = agentRunIds.map(id => id?.trim()).filter((id): id is string => Boolean(id));
-        if (cleanIds.length === 0) return [];
+        const initialIds = agentRunIds.map(id => id?.trim()).filter((id): id is string => Boolean(id));
+        if (initialIds.length === 0) return [];
         const viewProvider = provider ?? this.Provider;
         if (!viewProvider || typeof (viewProvider as { RunView?: unknown }).RunView !== 'function') {
             return [];
         }
         try {
             const rv = RunView.FromMetadataProvider(viewProvider);
-            const inList = cleanIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
-            const stepsRes = await rv.RunView<{ StepType: string | null; TargetLogID: string | null }>({
-                EntityName: 'MJ: AI Agent Run Steps',
-                Fields: ['StepType', 'TargetLogID'],
-                ExtraFilter: `AgentRunID IN (${inList}) AND StepType IN ('Prompt', 'Compaction', 'Tool')`,
-                ResultType: 'simple',
-            }, contextUser);
-            if (!stepsRes.Success || !stepsRes.Results?.length) return [];
+            const visitedAgentRunIds = new UUIDSet();
+            const promptRunIds = new UUIDSet();
+            let frontier: string[] = [];
+            for (const id of initialIds) {
+                if (!visitedAgentRunIds.Has(id)) {
+                    visitedAgentRunIds.Add(id);
+                    frontier.push(id);
+                }
+            }
 
-            const promptRunIds = [...new Set(
-                stepsRes.Results.map(s => s.TargetLogID?.trim()).filter((id): id is string => Boolean(id))
-            )];
-            if (promptRunIds.length === 0) return [];
+            while (frontier.length > 0) {
+                const inList = frontier.map(id => `'${EscapeSQLString(id)}'`).join(',');
+                const stepsRes = await rv.RunView<{ StepType: string | null; TargetLogID: string | null }>({
+                    EntityName: 'MJ: AI Agent Run Steps',
+                    Fields: ['StepType', 'TargetLogID'],
+                    ExtraFilter: `AgentRunID IN (${inList}) AND StepType IN ('Prompt', 'Tool', 'Sub-Agent')`,
+                    ResultType: 'simple',
+                }, contextUser);
+                if (!stepsRes.Success || !stepsRes.Results?.length) break;
 
-            const prInList = promptRunIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+                const nextFrontier: string[] = [];
+                for (const step of stepsRes.Results) {
+                    const targetLogId = step.TargetLogID?.trim();
+                    if (!targetLogId) continue;
+                    if (step.StepType === 'Sub-Agent') {
+                        if (!visitedAgentRunIds.Has(targetLogId)) {
+                            visitedAgentRunIds.Add(targetLogId);
+                            nextFrontier.push(targetLogId);
+                        }
+                    } else {
+                        promptRunIds.Add(targetLogId);
+                    }
+                }
+                frontier = nextFrontier;
+            }
+
+            const promptIdList = [...promptRunIds];
+            if (promptIdList.length === 0) return [];
+
+            const prInList = promptIdList.map(id => `'${EscapeSQLString(id)}'`).join(',');
             const prRes = await rv.RunView<{ Model: string | null }>({
                 EntityName: 'MJ: AI Prompt Runs',
                 Fields: ['Model'],

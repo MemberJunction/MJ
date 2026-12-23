@@ -29,6 +29,7 @@
       "required": ["maxHeadlineDropPoints", "failOnTier1Critical"],
       "properties": {
         "maxHeadlineDropPoints": { "type": "number", "minimum": 0 },
+        "maxCriticalDropPoints": { "type": "number", "minimum": 0 },
         "failOnTier1Critical": { "type": "boolean" }
       }
     },

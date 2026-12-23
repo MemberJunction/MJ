@@ -517,6 +517,12 @@ export interface TestRunResult {
    * Actual model names/IDs observed from executed `MJ: AI Prompt Runs` for this test run.
    */
   resolvedModels?: string[];
+
+  /**
+   * Explicit MJ Bench target ID resolved from `Test.Configuration.mjBenchTargetId`
+   * or a `mj-bench:<targetId>` entry in `Test.Tags`.
+   */
+  mjBenchTargetId?: string;
 }
 
 /**

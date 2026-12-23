@@ -1475,6 +1475,7 @@ mj test bench export --mj-version 6.2.0
 
 # Regenerate mj-bench/leaderboard/{latest,history}.json and display leaderboard
 mj test bench leaderboard --format table
+mj test bench leaderboard --include-partial
 
 # Compare candidate run against baseline and exit non-zero on regression threshold failure
 mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.2.0/run.json

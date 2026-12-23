@@ -81,11 +81,15 @@ describe('mj test bench CLI commands', () => {
       latestMjVersion: null,
       entries: [],
     });
-    const cmd = new TestBenchLeaderboard(['--format', 'json'], makeConfig());
+    const cmd = new TestBenchLeaderboard(['--format', 'json', '--include-partial'], makeConfig());
 
     await cmd.run();
 
-    expect(lbSpy).toHaveBeenCalledWith({ OutputDir: undefined, Format: 'json' });
+    expect(lbSpy).toHaveBeenCalledWith({
+      OutputDir: undefined,
+      Format: 'json',
+      IncludePartial: true,
+    });
   });
 
   it('exits non-zero when mj test bench compare fails regression thresholds', async () => {

@@ -24,6 +24,7 @@ import {
     MJTestRubricEntity
 } from '@memberjunction/core-entities';
 import { BaseSingleton, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { ExtractMJBenchTargetId } from '../mj-bench/MJBenchEngine';
 import {
     ProjectParallelParentCost,
     TestEngineBase,
@@ -1963,6 +1964,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
             if (driverResult.resolvedModels && driverResult.resolvedModels.length > 0) {
                 result.resolvedModels = [...driverResult.resolvedModels];
+            }
+            const mjBenchTargetId = ExtractMJBenchTargetId(test.Configuration, test.Tags);
+            if (mjBenchTargetId) {
+                result.mjBenchTargetId = mjBenchTargetId;
             }
             if (trialMetadata) {
                 result.trial = trialMetadata;

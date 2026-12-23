@@ -6,6 +6,7 @@ export default class TestBenchLeaderboard extends Command {
   static examples = [
     '<%= config.bin %> <%= command.id %>',
     '<%= config.bin %> <%= command.id %> --format json',
+    '<%= config.bin %> <%= command.id %> --include-partial',
   ];
 
   static flags = {
@@ -18,6 +19,10 @@ export default class TestBenchLeaderboard extends Command {
       options: ['table', 'json'],
       default: 'table',
     }),
+    'include-partial': Flags.boolean({
+      description: 'Include partial (incomplete-coverage) runs in latest.json ranking',
+      default: false,
+    }),
   };
 
   async run(): Promise<void> {
@@ -29,6 +34,7 @@ export default class TestBenchLeaderboard extends Command {
       cmd.Leaderboard({
         OutputDir: flags['output-dir'],
         Format: flags.format as 'table' | 'json',
+        IncludePartial: flags['include-partial'],
       });
     } catch (error) {
       this.error(error as Error);

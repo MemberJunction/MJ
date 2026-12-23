@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://memberjunction.org/schemas/mj-bench/benchmark-run.schema.json",
   "title": "MJ Bench Run Artifact",
-  "description": "Immutable benchmark run artifact stored under mj-bench/runs/<mj-version>/<YYYY-MM-DD>_<config-slug>_<git-sha7>.json.",
+  "description": "Immutable benchmark run artifact stored under mj-bench/runs/<mj-version>/<YYYY-MM-DD>_<config-slug>_<git-sha7>_<runId8>.json.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -33,6 +33,14 @@
     "aiConfigurationName": { "type": "string", "minLength": 1 },
     "judgeConfigName": { "type": "string", "minLength": 1 },
     "resolvedModels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "resolvedJudgeModels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "judgeModelWarnings": {
       "type": "array",
       "items": { "type": "string" }
     },

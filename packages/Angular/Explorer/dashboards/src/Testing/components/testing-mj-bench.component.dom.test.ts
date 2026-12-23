@@ -234,6 +234,58 @@ describe('TestingMJBenchComponent (DOM) & pixel regression guards', () => {
     expect(fixture.componentInstance.TrendVersions).toEqual(['6.1.0', '6.2.0', '6.10.0']);
   });
 
+  it('shows configMatchVerified badges for mismatch, unverified, and verified runs', () => {
+    TestBed.configureTestingModule({
+      declarations: [TestingMJBenchComponent],
+      imports: [CommonModule, FormsModule, StubLoading, StubEmptyState, StubAlert, StubMJButton],
+    });
+    const fixture = TestBed.createComponent(TestingMJBenchComponent);
+    const lb = makeLeaderboard();
+    lb.entries[0] = { ...lb.entries[0], configMatchVerified: false };
+    lb.entries[1] = { ...lb.entries[1], configMatchVerified: undefined };
+    lb.entries.push({
+      ...lb.entries[0],
+      rank: 3,
+      benchmarkRunId: 'run-verified',
+      configSlug: 'claude-frontier',
+      aiConfigurationName: 'MJ Bench: Claude Frontier',
+      configMatchVerified: true,
+    });
+    fixture.componentInstance.LeaderboardPayload = lb;
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="mj-bench-verify-gemini-frontier"]')?.textContent?.trim(),
+    ).toBe('Config Mismatch');
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="mj-bench-verify-fast"]')?.textContent?.trim(),
+    ).toBe('Unverified');
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="mj-bench-verify-claude-frontier"]')?.textContent?.trim(),
+    ).toBe('Verified');
+  });
+
+  it('loads history.json into HistoryPayload and deduplicates heatmap configuration columns', () => {
+    TestBed.configureTestingModule({
+      declarations: [TestingMJBenchComponent],
+      imports: [CommonModule, FormsModule, StubLoading, StubEmptyState, StubAlert, StubMJButton],
+    });
+    const fixture = TestBed.createComponent(TestingMJBenchComponent);
+    const history = makeHistory();
+    fixture.componentInstance.JsonDraft = JSON.stringify(history);
+    fixture.componentInstance.ApplyJsonPayload();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.TrendVersions).toEqual(['6.1.0', '6.2.0']);
+    expect(fixture.componentInstance.HeatmapConfigs.map((c) => c.Slug).sort()).toEqual(['fast', 'gemini-frontier']);
+    expect(fixture.componentInstance.DataSourceLabel).toContain('+ history');
+
+    // Even if duplicate configSlug entries are passed straight via [LeaderboardPayload], columns stay unique
+    fixture.componentInstance.LeaderboardPayload = history;
+    fixture.detectChanges();
+    expect(fixture.componentInstance.HeatmapConfigs.map((c) => c.Slug).sort()).toEqual(['fast', 'gemini-frontier']);
+  });
+
   it('preserves CSS pixel fixes for Eval Architect drawer clearance and Runs Evaluation pill clipping', () => {
     const drawerCss = fs.readFileSync(
       path.resolve(__dirname, '../testing-dashboard.component.css'),

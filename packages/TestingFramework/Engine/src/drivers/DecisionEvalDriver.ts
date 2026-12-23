@@ -47,7 +47,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { BaseTestDriver } from './BaseTestDriver';
 import { PinnedDecisionRunner } from './PinnedDecisionRunner';
-import { DriverExecutionContext, DriverExecutionResult, OracleInput, OracleResult, ValidationResult } from '../types';
+import { DriverExecutionContext, DriverExecutionResult, OracleInput, OracleResult, TestRunOptions, ValidationResult } from '../types';
 import { OraclesWithNamedRubric } from '../oracles/rubric-resolution.js';
 import { MapPointToRoutingInput, type DecisionEvalAgentCatalog } from '../decision-eval/point-mapping';
 import { DiscoveryDecisionState } from '../decision-eval/discovery-mapping';
@@ -359,7 +359,14 @@ export class DecisionEvalDriver extends BaseTestDriver {
         if (!prompt) {
             throw new Error('No decision prompt was loaded for a decision cell');
         }
-        const params = BuildDiscoveryDecisionParams(config, request, optionSet.Options, prompt, context, this.getEffectiveTimeout(context.test));
+        const params = BuildDiscoveryDecisionParams(
+            config,
+            request,
+            optionSet.Options,
+            prompt,
+            context,
+            this.getEffectiveTimeout(context.test, undefined, context.options.configOverride),
+        );
         const runner = this.CreateRunner(IsFailoverAllowed(config));
         const callStarted = Date.now();
         const result = await runner.ExecuteDecision(params);
@@ -415,7 +422,13 @@ export class DecisionEvalDriver extends BaseTestDriver {
         prompt: MJAIPromptEntityExtended,
         context: DriverExecutionContext
     ): Promise<DecisionEvalCall> {
-        const params = BuildDecisionEvalParams(config, input, prompt, context, this.getEffectiveTimeout(context.test));
+        const params = BuildDecisionEvalParams(
+            config,
+            input,
+            prompt,
+            context,
+            this.getEffectiveTimeout(context.test, undefined, context.options.configOverride),
+        );
         const runner = this.CreateRunner(IsFailoverAllowed(config));
         const callStarted = Date.now();
         const result = await runner.ExecuteDecision(params);
@@ -481,6 +494,10 @@ export class DecisionEvalDriver extends BaseTestDriver {
         }
         const gating = oracleResults.filter(r => !r.advisory);
         const passed = gating.filter(r => r.passed).length;
+        const resolvedModel =
+            result?.promptRun?.Model?.trim() ||
+            result?.modelInfo?.modelName?.trim() ||
+            result?.DecisionResult?.ResolvedModel?.trim();
         return {
             ...this.targetLink(result),
             status: gating.length === 0 ? 'Skipped' : gating.every(r => r.passed) ? 'Passed' : 'Failed',
@@ -494,7 +511,8 @@ export class DecisionEvalDriver extends BaseTestDriver {
             expectedOutput: test.Expected,
             actualOutput: actual,
             totalCost: actual.CostUSD ?? 0,
-            durationMs: Date.now() - startedAt
+            durationMs: Date.now() - startedAt,
+            ...(resolvedModel ? { resolvedModels: [resolvedModel] } : {}),
         };
     }
 
@@ -587,7 +605,7 @@ export function BuildDecisionEvalParams(
     config: DecisionEvalConfig,
     input: RoutingDecisionInput,
     prompt: MJAIPromptEntityExtended,
-    context: Pick<DriverExecutionContext, 'contextUser'>,
+    context: Pick<DriverExecutionContext, 'contextUser'> & { options?: Pick<TestRunOptions, 'aiConfigurationId'> },
     timeoutMS: number
 ): AIDecisionParams {
     const params = new AIDecisionParams();
@@ -597,6 +615,9 @@ export function BuildDecisionEvalParams(
     params.State = config.stateLayout === 'structured' ? BuildRoutingStateStructured(input) : BuildRoutingState(input);
     params.Questions = BuildRoutingQuestions(input);
     params.timeoutMS = timeoutMS;
+    if (context.options?.aiConfigurationId) {
+        params.configurationId = context.options.aiConfigurationId;
+    }
     if (config.modelId || config.vendorId) {
         params.override = { modelId: config.modelId ?? undefined, vendorId: config.vendorId ?? undefined };
     }
@@ -741,7 +762,7 @@ export function BuildDiscoveryDecisionParams(
     state: string,
     options: ReadonlyArray<DecisionDiscoveryOption>,
     prompt: MJAIPromptEntityExtended,
-    context: Pick<DriverExecutionContext, 'contextUser'>,
+    context: Pick<DriverExecutionContext, 'contextUser'> & { options?: Pick<TestRunOptions, 'aiConfigurationId'> },
     timeoutMS: number
 ): AIDecisionParams {
     const params = new AIDecisionParams();
@@ -751,6 +772,9 @@ export function BuildDiscoveryDecisionParams(
     params.State = state;
     params.Questions = BuildDecisionDiscoveryQuestions(options);
     params.timeoutMS = timeoutMS;
+    if (context.options?.aiConfigurationId) {
+        params.configurationId = context.options.aiConfigurationId;
+    }
     if (config.modelId || config.vendorId) {
         params.override = { modelId: config.modelId ?? undefined, vendorId: config.vendorId ?? undefined };
     }

@@ -27,7 +27,7 @@
       <textarea
         class="mjb-json-input"
         rows="4"
-        placeholder="Paste contents of mj-bench/leaderboard/latest.json here..."
+        placeholder="Paste contents of mj-bench/leaderboard/latest.json or history.json here..."
         [(ngModel)]="JsonDraft">
       </textarea>
       <div class="mjb-loader-actions">
@@ -124,6 +124,7 @@
               <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('latencyP95Ms')">p95 <i [class]="SortIcon('latencyP95Ms')"></i></button></th>
               <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('totalCostUsd')">Cost <i [class]="SortIcon('totalCostUsd')"></i></button></th>
               <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('valueScore')">Value <i [class]="SortIcon('valueScore')"></i></button></th>
+              <th>Model Match</th>
               <th>Pareto</th>
             </tr>
           </thead>
@@ -139,6 +140,13 @@
                 <td class="mjb-num">{{ FormatLatency(entry.latencyP95Ms) }}</td>
                 <td class="mjb-num">{{ FormatCost(entry.totalCostUsd) }}</td>
                 <td class="mjb-num">{{ entry.valueScore.toFixed(1) }}</td>
+                <td>
+                  <span
+                    [class]="ConfigVerificationBadgeClass(entry.configMatchVerified)"
+                    [attr.data-testid]="'mj-bench-verify-' + entry.configSlug">
+                    {{ ConfigVerificationLabel(entry.configMatchVerified) }}
+                  </span>
+                </td>
                 <td>
                   <span class="mjb-pareto-badge" [class.mjb-pareto-badge--optimal]="entry.paretoOptimal">
                     {{ entry.paretoOptimal ? 'Optimal' : 'Rank ' + entry.paretoRank }}
