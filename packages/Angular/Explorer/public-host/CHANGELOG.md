@@ -1,5 +1,14 @@
 # @memberjunction/ng-public-host
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- 7724bcc: Support bare-root (`/`) hostname-to-public-page routing in `TryStartPublicPage` and `StartExplorer` via optional `HostnameRoutes` and `HasCachedSession` options. On a routed hostname, `PublicPageContext.StartSignIn()` opens `/?signin=1` so sign-in never loops back to `/p/<slug>`, OAuth callbacks are left at the root, and a route's optional `AppPath` sends a `?signin=1` or cached-session root visit to that Explorer path.
+- Updated dependencies [7724bcc]
+  - @memberjunction/public-pages-core@6.3.0-edge.7
+  - @memberjunction/theme-engine@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

@@ -1,5 +1,103 @@
 # @memberjunction/generic-database-provider
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- e6e8007: Add multi-tenant Canon extension seams:
+  - Add `ReplacesAppLayerRoleFilter` on `ServerSecurityPredicateOptions` (`@memberjunction/core`) and support it in `GenericDatabaseProvider.shouldSkipAppLayerRoleRLS()` (`@memberjunction/generic-database-provider`) so trusted `PreRunView` security hooks enforcing a non-trivial SQL predicate can replace allow-listed stock app-layer `ReadRLSFilter`s when native DB RLS is off on the entity (failing closed on trivial predicates, non-allowlisted custom role filters, active native DB RLS, materialized targets, and always keeping API-key row filters).
+  - Export `GRAPH_PERMISSION_PROVIDER_KEY`, `GetGraphPermissionProvider()` (with runtime `instanceof GraphPermissionProvider` guard), and `HasCustomGraphPermissionProvider()` in `@memberjunction/core-entities`, route all 16 `GraphPermissionProvider` instantiations across `MJCoreEntities`, `MJCoreEntitiesServer`, `CoreActions`, and `ContentPipeline` through `ClassFactory`, and bypass the 3 stock RLS-equivalence fast-paths in `GraphEngine` and `CanonGraphEngine` whenever a custom `GraphPermissionProvider` is registered so host `PreRunView` security hooks always run.
+  - Export all 5 stock Graph Read-RLS filter ID constants (`UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID`, `UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID`) and frozen `GRAPH_SUBSUMED_READ_RLS_FILTER_IDS` in `@memberjunction/core-entities`.
+  - Support opt-in dynamic multi-tenant graph narrowing on non-global scopes (`ScopeConfig.graphIdDimension` requiring `trust: 'ServerDerived'` / `restricts: true` in `SearchContextConfig`, `ScopeConfig.tenantScopedGraphs` / `includeGlobalGraphs`, and `ScopeConfig.graphEntityNames`) in `SearchEngine` and `GraphSearchProvider` with fail-closed defaults, `ExplainScope` diagnostics, and strict intersection against governed `MJ: Search Scope Graphs` rows.
+  - Pass graph IDs (instead of non-unique graph names) from `CanonContextResolver` to `ResolveConceptsSemantic`, support optional `ExplicitCitedConceptIDs` in `RecordCitedCanonConcepts` (strictly intersected with `InjectedConcepts`), and scope `RunCanonRetrospectiveProposals` (with `SkippedContextItemBatchCount`) and `CanonScorecard` (`LoadGraphContextItemMetrics`) context-item queries in SQL using deduplicated 200-ID batched `[GraphConceptID] IN (...)` `RunViews` calls.
+
+- 931edf2: Record credential usage for callers who may not edit credentials (#7920). `LastUsedAt`, `LastValidatedAt`, the credential access audit row, MCP tool execution logs and feature cache hit counts are now saved as the MJ system user instead of the caller, and a failed credential stamp is attempted at most once per interval instead of on every read. Adds `StampRecordAsSystem` and `WellKnownUserSource.GetSystemUserOr` to `@memberjunction/core`. The system user is now also found when the caller passes `new Metadata()` as the provider.
+- e75317f: Fix `EntityField.Dirty` for boolean/`bit` fields so transitions between `null`/`undefined` and `false` (in either direction) are reported as dirty instead of normalizing nullish values to `false`. This ensures `BaseEntity.Save()` persists clearing or setting a nullable boolean field while keeping `null`/`undefined` equivalent and existing truthy/falsy representations (`true`/`1`, `false`/`0`) clean.
+
+  Also restrict null-to-false boolean normalization in `ClientOldValueToFieldValue` and `StoredValueForComparison` (`@memberjunction/generic-database-provider`) to non-nullable boolean fields (`!field.AllowsNull`) so optimistic concurrency checks preserve all three states (`null`, `false`, `true`) for nullable booleans and detect concurrent clears as conflicts.
+
+- f3daadc: Remove the duplicate `PropagateRecordChangesToSiblings` call from `GenericDatabaseProvider.OnSaveCompleted` so overlapping-subtype record changes are propagated once via `DatabaseProviderBase.OnSaveCompleted` while preserving parallel non-ambient geocoding and ambient-transaction `RunAfterCommit` deferral.
+- f1a0831: Add three opt-in multi-tenant options to User Impersonation ("View As User...") while keeping all defaults unchanged:
+  1. **Server-side actor-to-target eligibility policy (`BaseImpersonationTargetPolicy`)**: ClassFactory-registered hook consulted strictly after Layer 3 checks across `MJListImpersonatableUsers`, `MJStartUserImpersonation`, and per-request validation in `context.ts`. Can only narrow, never widen; fails closed with `Denied` audit logging.
+  2. **Operator RLS ceiling intersection (`scopeMode: 'target' | 'targetWithinActor'`)**: Default `'target'`. When `'targetWithinActor'` (configured globally or tightened per operator via `ResolveScopeMode`), `EntityInfo.GetEffectiveRowFilterWhereClause` intersects target RLS with the operator's own RLS clause (`(<target>) AND (<actor>)`), disables target-only native RLS skips, and isolates cache fingerprints by `(actor, target, scopeMode)`.
+  3. **Additive blocked entities & private conversation blocking**: `additionalBlockedEntities` unions additively with MJ's built-in forbidden entity list and API-key deny patterns, and `blockUnanchoredConversations` (default `false`) blocks even the target's own unanchored 1:1 `MJ: Conversations` and `MJ: Conversation Details`.
+
+- 3668d44: On PostgreSQL, a composed query (`{{query:"Category/Name"}}`) now writes each dependency's CTE as `AS NOT MATERIALIZED (`. PostgreSQL computes a CTE read more than once in full and stores it without indexes, so a saved query referenced twice (for example in a `LATERAL` join and an `EXISTS` filter) used to scan its whole table and ignore the outer query's filters. It now plans like a subquery and uses the table's indexes. A dependency that caps its rows anywhere (`LIMIT`, `OFFSET`, `FETCH`) and is read more than once, counting reads through the dependencies that wrap it, is written `AS MATERIALIZED` instead, so every read sees the same rows when its `ORDER BY` has ties; read once, it stays inline. A dependency's own CTEs and the outer query's CTEs are unchanged, and SQL Server output is byte-for-byte the same. The new `DialectGrammar.InlineCTEKeyword` and `DialectGrammar.MaterializeCTEKeyword` facets hold the keywords (`'NOT MATERIALIZED'` and `'MATERIALIZED'` on PostgreSQL, `null` elsewhere).
+- 29987c6: Handle four PostgreSQL constructs in `StrictFragmentValidator.ValidateReadOnlyStatement` and report clearer refusal reasons (#7602):
+  - Quote bare `dual`-prefixed identifiers in PostgreSQL table positions so `node-sql-parser` does not read them as Oracle `DUAL`.
+  - Rewrite SQL-standard `SUBSTRING(x FROM ... [FOR ...])` forms to comma arguments so columns and subqueries are still walked.
+  - Parenthesize unparenthesized nested `JOIN ... JOIN ... ON ... ON` clauses and walk `type: 'tables'` FROM groups in `CollectReads`.
+  - Exclude only `AS`-introduced aliases/types (when `AS` is not dot-qualified) and dot-qualified identifier parts from PostgreSQL CTE quoting-ambiguity checks so quoted column aliases (e.g. `AS "A"`) no longer shadow CTE names while ambiguous table references still fail closed.
+  - Prefix strict validator refusal reasons with their refusal kind and include line/column (and unexpected token when reported) on `Unparseable` failures.
+  - Propagate `StrictValidationResult.Reason` in `ClientClauseScreen.safeReadsOf` and `ResolverBase.strictReadOnlyStatementReads` while keeping the nested-write refusal and generic fallback when `Reason` is absent or empty.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [29987c6]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/aiengine@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/sql-dialect@6.3.0-edge.7
+  - @memberjunction/sql-parser@6.3.0-edge.7
+  - @memberjunction/encryption@6.3.0-edge.7
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/queue@6.3.0-edge.7
+  - @memberjunction/query-processor@6.3.0-edge.7
+  - @memberjunction/geo-core@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes
