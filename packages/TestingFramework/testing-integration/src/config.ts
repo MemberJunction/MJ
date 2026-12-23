@@ -98,6 +98,27 @@ export async function LoadDbConfig(): Promise<DbConfig> {
     };
 }
 
+/**
+ * Two minutes, the same as CodeGen. The first compile of a large query can take longer than the
+ * driver's own 15 second default on a busy CI machine. A statement that hangs still fails as its
+ * own check, before the 5 minute limit of the whole test.
+ */
+const DEFAULT_TEST_REQUEST_TIMEOUT_MS = 120_000;
+
+/**
+ * Resolves the request timeout, in milliseconds, of the SQL Server pools that `mj test` and the
+ * integration bootstrap open. MJ_TEST_REQUEST_TIMEOUT overrides the default, and 0 removes the limit.
+ */
+export function LoadTestRequestTimeout(): number {
+    const raw = process.env.MJ_TEST_REQUEST_TIMEOUT;
+    if (raw === undefined || raw.trim() === '') return DEFAULT_TEST_REQUEST_TIMEOUT_MS;
+    const timeoutMs = Number(raw);
+    if (Number.isInteger(timeoutMs) && timeoutMs >= 0) return timeoutMs;
+    throw new Error(
+        `Invalid MJ_TEST_REQUEST_TIMEOUT value '${raw}'. Must be a whole number of milliseconds (0 = no limit).`
+    );
+}
+
 export interface ClientConfig {
     Url: string;
     WsUrl: string;

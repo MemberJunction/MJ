@@ -157,6 +157,8 @@ The CLI uses `cosmiconfig` to load configuration from:
 
 Configuration includes database connection settings for the MJ Provider.
 
+The environment variable `MJ_TEST_REQUEST_TIMEOUT` sets how long one SQL Server statement may run, in milliseconds. The default is `120000`, and `0` means no limit.
+
 ## Utilities
 
 | Utility | Description |

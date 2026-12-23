@@ -24,7 +24,7 @@ import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-p
 import { UserCache, GetServerPrincipal, GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { ArmRLSStampingCensus, IsRLSStampingCensusEnabled } from './rls-census';
 import { InstrumentedLocalStorageProvider } from './instrumented-cache';
-import { LoadEnv, LoadDbConfig } from './config';
+import { LoadEnv, LoadDbConfig, LoadTestRequestTimeout } from './config';
 import type { DbConfig } from './config';
 import {
     AssertOwnsProcess,
@@ -115,6 +115,7 @@ async function setupSqlServerProvider(
         user: db.User,
         password: db.Password,
         database: db.Database,
+        requestTimeout: LoadTestRequestTimeout(),
         options: { encrypt: false, trustServerCertificate: true }
     }).connect();
 
