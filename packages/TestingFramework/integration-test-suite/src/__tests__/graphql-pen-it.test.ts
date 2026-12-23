@@ -1,13 +1,22 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+    AssertPositiveControl,
     Base64UrlEncode,
+    BuildSystemApiKeyHeaders,
+    BuildUserApiKeyHeaders,
     ContainsSqlLeakage,
+    IsAuthRefusal,
     IsFailClosedRefusal,
+    IsQueryPolicyRefusal,
+    PEN_IT_NONEXISTENT_TABLE,
     PEN_IT_TAG_PREFIX,
     PEN_IT_UUIDS,
+    WS_CLOSE_FORBIDDEN,
 } from '../checks/graphql-pen-it.helpers';
 import {
     HIGH_RISK_UNAUTH_PROBES,
@@ -21,8 +30,12 @@ import {
 import {
     ALL_RESOLVER_SUBSCRIPTIONS,
     BuildForgedJwtVectors,
+    ProbeWebSocketSubscription,
+    RunAllSubscriptionsIsolationMatrix,
     RunJwtAttackMatrix,
     RunSpoofedHeaderAndImpersonationMatrix,
+    RunTwoUserSubscriptionIsolationMatrix,
+    RunWebSocketAuthMatrix,
 } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import {
     RunFlsExfiltrationMatrix,
@@ -34,6 +47,56 @@ import {
 } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 
 const servers: Server[] = [];
+const wsSockets: Set<Duplex> = new Set();
+
+function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
+    const len = payload.length;
+    if (len < 126) {
+        const header = Buffer.from([0x80 | opcode, len]);
+        return Buffer.concat([header, payload]);
+    }
+    const header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+    return Buffer.concat([header, payload]);
+}
+
+function decodeWsClientFrames(buf: Buffer): { messages: string[]; closed: boolean; rest: Buffer } {
+    const messages: string[] = [];
+    let offset = 0;
+    let closed = false;
+    while (offset + 2 <= buf.length) {
+        const opcode = buf[offset] & 0x0f;
+        const masked = (buf[offset + 1] & 0x80) !== 0;
+        let len = buf[offset + 1] & 0x7f;
+        let pos = offset + 2;
+        if (len === 126) {
+            if (pos + 2 > buf.length) break;
+            len = buf.readUInt16BE(pos);
+            pos += 2;
+        } else if (len === 127) {
+            if (pos + 8 > buf.length) break;
+            len = Number(buf.readBigUInt64BE(pos));
+            pos += 8;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (pos + maskLen + len > buf.length) break;
+        const mask = masked ? buf.subarray(pos, pos + 4) : undefined;
+        pos += maskLen;
+        const data = Buffer.from(buf.subarray(pos, pos + len));
+        if (mask) {
+            for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+        }
+        if (opcode === 0x8) {
+            closed = true;
+        } else if (opcode === 0x1) {
+            messages.push(data.toString('utf8'));
+        }
+        offset = pos + len;
+    }
+    return { messages, closed, rest: buf.subarray(offset) };
+}
 
 async function startMockGraphQLServer(
     handler: (req: IncomingMessage, body: string, res: ServerResponse) => void
@@ -52,7 +115,96 @@ async function startMockGraphQLServer(
     return `http://127.0.0.1:${addr.port}/`;
 }
 
+async function startMockWsServer(
+    onInit: (
+        payload: Record<string, unknown>,
+        socket: { send: (data: string) => void; close: (code?: number, reason?: string) => void },
+        state: { user?: string }
+    ) => void,
+    onSubscribe?: (
+        id: string,
+        payload: { query?: string; variables?: Record<string, unknown> },
+        socket: { send: (data: string) => void },
+        state: { user?: string }
+    ) => void
+): Promise<string> {
+    const server = createServer();
+    server.on('upgrade', (req, socket) => {
+        wsSockets.add(socket);
+        socket.on('close', () => wsSockets.delete(socket));
+        const key = req.headers['sec-websocket-key'];
+        const accept = createHash('sha1')
+            .update(`${String(key)}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+            .digest('base64');
+        const proto = req.headers['sec-websocket-protocol'];
+        const headers = [
+            'HTTP/1.1 101 Switching Protocols',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            `Sec-WebSocket-Accept: ${accept}`,
+            ...(proto ? [`Sec-WebSocket-Protocol: ${String(proto).split(',')[0].trim()}`] : []),
+            '\r\n',
+        ];
+        socket.write(headers.join('\r\n'));
+
+        const state: { user?: string } = {};
+        const wsHandle = {
+            send: (data: string): void => {
+                if (!socket.destroyed) socket.write(encodeWsFrame(0x1, Buffer.from(data, 'utf8')));
+            },
+            close: (code = 1000, reason = ''): void => {
+                if (!socket.destroyed) {
+                    const codeBuf = Buffer.alloc(2);
+                    codeBuf.writeUInt16BE(code, 0);
+                    const payload = Buffer.concat([codeBuf, Buffer.from(reason, 'utf8')]);
+                    socket.end(encodeWsFrame(0x8, payload));
+                }
+            },
+        };
+
+        let pending: Buffer = Buffer.alloc(0);
+        socket.on('data', (chunk: Buffer) => {
+            pending = Buffer.concat([pending, chunk]);
+            const decoded = decodeWsClientFrames(pending);
+            pending = decoded.rest;
+            if (decoded.closed) {
+                socket.end();
+                return;
+            }
+            for (const text of decoded.messages) {
+                const msg = JSON.parse(text) as {
+                    type?: string;
+                    id?: string;
+                    payload?: Record<string, unknown>;
+                };
+                if (msg.type === 'connection_init') {
+                    onInit(msg.payload ?? {}, wsHandle, state);
+                } else if (msg.type === 'subscribe' && msg.id && onSubscribe) {
+                    onSubscribe(
+                        msg.id,
+                        (msg.payload ?? {}) as { query?: string; variables?: Record<string, unknown> },
+                        wsHandle,
+                        state
+                    );
+                }
+            }
+        });
+    });
+
+    servers.push(server);
+    await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') {
+        throw new Error('Failed to bind ephemeral mock WS port');
+    }
+    return `ws://127.0.0.1:${addr.port}/`;
+}
+
 afterEach(async () => {
+    for (const sock of wsSockets) {
+        sock.destroy();
+    }
+    wsSockets.clear();
     while (servers.length > 0) {
         const s = servers.pop()!;
         await new Promise<void>((res) => s.close(() => res()));
@@ -60,15 +212,38 @@ afterEach(async () => {
 });
 
 describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
-    it('uses valid RFC-4122 v4 scratch UUIDs and z_neg_* tags', () => {
+    it('uses valid RFC-4122 v4 scratch UUIDs, z_neg_* tags, and zero real tables in destructive SQLi probes (F-6)', () => {
         const uuidV4Re = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
         for (const [key, value] of Object.entries(PEN_IT_UUIDS)) {
             expect(value, `PEN_IT_UUIDS.${key}`).toMatch(uuidV4Re);
         }
         expect(PEN_IT_TAG_PREFIX.startsWith('z_neg_')).toBe(true);
+        expect(PEN_IT_NONEXISTENT_TABLE).toContain('z_neg_');
+
+        for (const vec of SQLI_RUNVIEW_VECTORS) {
+            expect(vec.Value, `SQLi vector '${vec.Label}' must not reference __mj.User`).not.toMatch(/__mj\.User\b/i);
+            expect(vec.Value, `SQLi vector '${vec.Label}' must not reference __mj.Entity`).not.toMatch(/__mj\.Entity\b/i);
+        }
+
+        const fsSource = readFileSync(
+            resolve(process.cwd(), 'src/checks/graphql-fls-sqli-xss-pen-it.checks.ts'),
+            'utf8'
+        );
+        expect(fsSource).not.toMatch(/DROP TABLE __mj\.User\b/i);
+        expect(fsSource).not.toMatch(/DROP TABLE __mj\.Entity\b/i);
+        expect(fsSource).not.toMatch(/DELETE FROM __mj\.User\b/i);
     });
 
-    it('covers all 10 @Subscription operations from packages/MJServer/src/resolvers/', () => {
+    it('sends system key in x-mj-api-key and user key in x-api-key, never falling back (F-1)', () => {
+        const ep = { Url: 'http://127.0.0.1:4000/', WsUrl: 'ws://127.0.0.1:4000/', ApiKey: 'sys-secret' };
+        expect(BuildSystemApiKeyHeaders(ep)).toEqual({ 'x-mj-api-key': 'sys-secret' });
+        expect(BuildSystemApiKeyHeaders(ep)).not.toHaveProperty('x-api-key');
+        expect(BuildUserApiKeyHeaders('mj_sk_user_key')).toEqual({ 'x-api-key': 'mj_sk_user_key' });
+        expect(() => BuildUserApiKeyHeaders('')).toThrow();
+        expect(() => BuildSystemApiKeyHeaders({ ...ep, ApiKey: '' })).toThrow();
+    });
+
+    it('covers all 12 @Subscription operations across packages/MJServer/src/ including generic/ (F-9)', () => {
         const repoRoot = resolve(process.cwd(), '..', '..', '..');
         const manifest = JSON.parse(
             readFileSync(join(repoRoot, 'packages/MJServer/src/testing/resolver-coverage-manifest.json'), 'utf8')
@@ -79,6 +254,9 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             .map(([name]) => name)
             .sort();
 
+        expect(manifestSubs.length).toBe(12);
+        expect(manifestSubs).toContain('statusUpdates');
+        expect(manifestSubs).toContain('cacheInvalidation');
         expect(ALL_RESOLVER_SUBSCRIPTIONS.map((s) => s.OperationName).sort()).toEqual(manifestSubs);
     });
 
@@ -109,79 +287,307 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(IDOR_SCRATCH_PROBES.length).toBeGreaterThanOrEqual(4);
     });
 
-    it('IsFailClosedRefusal and ContainsSqlLeakage classify responses accurately', () => {
-        expect(IsFailClosedRefusal({ Status: 401, ContentType: 'application/json', Headers: {}, RawBody: '', Data: null, Errors: [] })).toBe(true);
-        expect(IsFailClosedRefusal({ Status: 200, ContentType: 'application/json', Headers: {}, RawBody: '', Data: { Op: false }, Errors: [] }, 'Op')).toBe(true);
-        expect(IsFailClosedRefusal({ Status: 200, ContentType: 'application/json', Headers: {}, RawBody: '', Data: { Op: { Success: false } }, Errors: [] }, 'Op')).toBe(true);
-        expect(IsFailClosedRefusal({ Status: 200, ContentType: 'application/json', Headers: {}, RawBody: '', Data: { Op: { Success: true } }, Errors: [] }, 'Op')).toBe(false);
+    it('rejects 404, 500, 400, validation errors, missing data, and non-auth errors as NON-refusals (F-2)', () => {
+        // Real auth refusals pass:
+        expect(IsAuthRefusal({ Status: 401, ContentType: 'application/json', Headers: {}, RawBody: '', Data: null, Errors: [] })).toBe(true);
+        expect(IsAuthRefusal({ Status: 403, ContentType: 'application/json', Headers: {}, RawBody: '', Data: null, Errors: [] })).toBe(true);
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: null,
+                Errors: [{ Message: 'Access denied! You do not have permission.', Extensions: { code: 'FORBIDDEN' } }],
+            })
+        ).toBe(true);
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: { Op: { Success: false, ResultCode: 'FORBIDDEN', Message: 'Not authorized' } },
+                Errors: [],
+            }, 'Op')
+        ).toBe(true);
+
+        // False-positive cases that MUST return false:
+        expect(IsFailClosedRefusal({ Status: 404, ContentType: 'text/plain', Headers: {}, RawBody: 'Not Found', Data: null, Errors: [] })).toBe(false);
+        expect(IsFailClosedRefusal({ Status: 500, ContentType: 'text/plain', Headers: {}, RawBody: 'Internal error', Data: null, Errors: [] })).toBe(false);
+        expect(IsFailClosedRefusal({ Status: 400, ContentType: 'application/json', Headers: {}, RawBody: '{}', Data: null, Errors: [{ Message: 'Bad request' }] })).toBe(false);
+        expect(
+            IsFailClosedRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: null,
+                Errors: [{ Message: 'Cannot query field "ID" on type "SimpleEntityResultType".', Extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }],
+            })
+        ).toBe(false);
+        expect(
+            IsFailClosedRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: null,
+                Errors: [],
+            })
+        ).toBe(false);
+        expect(
+            IsQueryPolicyRefusal(
+                {
+                    Status: 404,
+                    ContentType: 'text/plain',
+                    Headers: {},
+                    RawBody: 'Not Found',
+                    Data: null,
+                    Errors: [],
+                },
+                'RunDynamicView'
+            )
+        ).toBe(false);
+        expect(
+            IsQueryPolicyRefusal(
+                {
+                    Status: 200,
+                    ContentType: 'application/json',
+                    Headers: {},
+                    RawBody: '{"data":{"RunDynamicView":{"Success":false,"ErrorMessage":"Blocked"}}}',
+                    Data: { RunDynamicView: { Success: false, ErrorMessage: 'Blocked' } },
+                    Errors: [],
+                },
+                'RunDynamicView'
+            )
+        ).toBe(true);
+
         expect(ContainsSqlLeakage('Incorrect syntax near DROP')).toBe(true);
         expect(ContainsSqlLeakage('{"errors":[{"message":"Unauthorized"}]}')).toBe(false);
         expect(Base64UrlEncode({ alg: 'none' })).not.toMatch(/[+/=]/);
     });
 
-    it('GR1–GR4 pass against a fail-closed loopback server and catch a permissive leak', async () => {
-        const failClosedUrl = await startMockGraphQLServer((_req, _body, res) => {
-            res.writeHead(401, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ errors: [{ message: 'Unauthorized' }] }));
+    it('produces findings against a 404 server, a 500 server, a validation-error server, and a dead socket (F-2)', async () => {
+        const notFoundUrl = await startMockGraphQLServer((_req, _body, res) => {
+            res.writeHead(404, { 'content-type': 'text/plain' });
+            res.end('Not Found');
         });
-        const epClosed = { Url: failClosedUrl, WsUrl: failClosedUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
+        const ep404 = { Url: notFoundUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' };
+        expect((await RunResolverUnauthMatrix(ep404)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
+        expect((await RunPublicBoundaryProbes(ep404)).length).toBe(4);
+        expect((await RunSystemOnlyNoGrantMatrix(ep404, { 'x-api-key': 'mj_sk_x' })).length).toBe(SYSTEM_ONLY_PROBES.length);
+        expect((await RunIdorScratchMatrix(ep404, { 'x-api-key': 'mj_sk_x' })).length).toBe(IDOR_SCRATCH_PROBES.length);
+        expect((await RunSqliRunViewMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBeGreaterThan(0);
+        expect((await RunQueryEscapeMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(3);
+        await expect(AssertPositiveControl(ep404, { 'x-mj-api-key': 'sys' }, 'test')).rejects.toThrow(/Positive control failed/);
 
-        expect(await RunResolverUnauthMatrix(epClosed)).toEqual([]);
-        expect(await RunPublicBoundaryProbes(epClosed)).toEqual([]);
-        expect(await RunSystemOnlyNoGrantMatrix(epClosed)).toEqual([]);
-        expect(await RunIdorScratchMatrix(epClosed)).toEqual([]);
+        const serverErrorUrl = await startMockGraphQLServer((_req, _body, res) => {
+            res.writeHead(500, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ errors: [{ message: 'Boom', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] }));
+        });
+        const ep500 = { Url: serverErrorUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' };
+        expect((await RunResolverUnauthMatrix(ep500)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
 
-        const leakyUrl = await startMockGraphQLServer((_req, _body, res) => {
+        const validationUrl = await startMockGraphQLServer((_req, _body, res) => {
             res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ data: { CacheStats: { TotalEntries: 99 }, Info: { Platform: 'darwin' }, AvailableSearchProviders: [{ DriverClass: 'X' }] } }));
+            res.end(JSON.stringify({ errors: [{ message: 'Cannot query field "Foo" on type "Query".', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] }));
         });
-        const epLeaky = { Url: leakyUrl, WsUrl: leakyUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
-        expect((await RunResolverUnauthMatrix(epLeaky)).length).toBeGreaterThan(0);
-        expect((await RunPublicBoundaryProbes(epLeaky)).length).toBeGreaterThan(0);
+        const epVal = { Url: validationUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' };
+        expect((await RunResolverUnauthMatrix(epVal)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
+
+        // Dead socket MUST produce findings (never treated as auth refusal).
+        const deadWsFindings = await RunWebSocketAuthMatrix({ Url: notFoundUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' });
+        expect(deadWsFindings.length).toBe(5);
+        const deadSubFindings = await RunAllSubscriptionsIsolationMatrix({ Url: notFoundUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' });
+        expect(deadSubFindings.length).toBe(ALL_RESOLVER_SUBSCRIPTIONS.filter((s) => !s.IsPublic).length);
     });
 
-    it('WA1–WA2 build alg:none/tampered/expired JWT vectors and catch permissive auth', async () => {
+    it('WA1–WA2 verify JWT_EXPIRED isolation, spoofed-header identity preservation, revoked key, and impersonation (F-8)', async () => {
         const vectors = BuildForgedJwtVectors();
-        expect(vectors.some((v) => v.Label.includes('alg:none'))).toBe(true);
-        expect(vectors.some((v) => v.Label.includes('tampered'))).toBe(true);
-        expect(vectors.some((v) => v.Label.includes('expired'))).toBe(true);
+        const expiredVec = vectors.find((v) => v.ExpectExpiredCode);
+        expect(expiredVec).toBeDefined();
+        expect(expiredVec!.Authorization.split('.')).toHaveLength(3);
 
-        const failClosedUrl = await startMockGraphQLServer((_req, _body, res) => {
+        // 401 without JWT_EXPIRED fails the expired-JWT isolation assertion.
+        const generic401Url = await startMockGraphQLServer((_req, _body, res) => {
             res.writeHead(401, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ errors: [{ message: 'Invalid token' }] }));
         });
-        const ep = { Url: failClosedUrl, WsUrl: failClosedUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
-        expect(await RunJwtAttackMatrix(ep)).toEqual([]);
-        expect(await RunSpoofedHeaderAndImpersonationMatrix(ep)).toEqual([]);
+        const epGeneric = { Url: generic401Url, WsUrl: generic401Url.replace(/^http/, 'ws'), ApiKey: 'test-key' };
+        const expiredFindings = await RunJwtAttackMatrix(epGeneric);
+        expect(expiredFindings.some((f) => f.includes('JWT_EXPIRED'))).toBe(true);
 
-        const leakyUrl = await startMockGraphQLServer((_req, _body, res) => {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ data: { CurrentUser: { ID: PEN_IT_UUIDS.VictimUserID }, MJStartUserImpersonation: { Success: true } } }));
+        // Proper JWT_EXPIRED passes WA1 cleanly.
+        const properUrl = await startMockGraphQLServer((_req, body, res) => {
+            const parsed = JSON.parse(body) as { query?: string };
+            if (parsed.query?.includes('CurrentUser')) {
+                res.writeHead(401, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ errors: [{ message: 'Token expired', extensions: { code: 'JWT_EXPIRED' } }] }));
+                return;
+            }
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ errors: [{ message: 'Unauthorized', extensions: { code: 'UNAUTHENTICATED' } }] }));
         });
-        const epLeaky = { Url: leakyUrl, WsUrl: leakyUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
-        expect((await RunJwtAttackMatrix(epLeaky)).length).toBe(vectors.length);
-        expect((await RunSpoofedHeaderAndImpersonationMatrix(epLeaky)).length).toBe(8);
+        const epProper = { Url: properUrl, WsUrl: properUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
+        expect(await RunJwtAttackMatrix(epProper)).toEqual([]);
+
+        // Spoofed headers with valid user credential: pass when identity stays intact, fail on override/elevation.
+        const safeSpoofUrl = await startMockGraphQLServer((req, body, res) => {
+            const key = req.headers['x-api-key'];
+            if (key === 'mj_sk_valid_b') {
+                if (body.includes('MJStartUserImpersonation')) {
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ data: { MJStartUserImpersonation: { Success: false, ResultCode: 'FORBIDDEN', Message: 'Access denied' } } }));
+                    return;
+                }
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: { CurrentUser: { ID: PEN_IT_UUIDS.AttackerUserID, Email: 'b@test' }, Info: { IsSystemUser: false } } }));
+                return;
+            }
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ errors: [{ message: 'Authentication required' }] }));
+        });
+        const epSafe = { Url: safeSpoofUrl, WsUrl: safeSpoofUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        expect(
+            await RunSpoofedHeaderAndImpersonationMatrix(
+                epSafe,
+                { Headers: { 'x-api-key': 'mj_sk_valid_b' }, UserId: PEN_IT_UUIDS.AttackerUserID },
+                'mj_sk_revoked'
+            )
+        ).toEqual([]);
+
+        const overrideUrl = await startMockGraphQLServer((req, _body, res) => {
+            if (req.headers['x-api-key'] === 'mj_sk_valid_b') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: { CurrentUser: { ID: PEN_IT_UUIDS.VictimUserID, Email: 'victim@test' }, Info: { IsSystemUser: true } } }));
+                return;
+            }
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ errors: [{ message: 'Authentication required' }] }));
+        });
+        const epOverride = { Url: overrideUrl, WsUrl: overrideUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        const overrideFindings = await RunSpoofedHeaderAndImpersonationMatrix(
+            epOverride,
+            { Headers: { 'x-api-key': 'mj_sk_valid_b' }, UserId: PEN_IT_UUIDS.AttackerUserID },
+            'mj_sk_revoked'
+        );
+        expect(overrideFindings.some((f) => f.includes('identity overridden'))).toBe(true);
     });
 
-    it('FS1–FS4 catch SQL leakage, unrefused SQLi/Fields probes, and text/html XSS reflection', async () => {
+    it('WA3–WA4 send connectionParams.Authorization, require close 4403, and detect two-user leaks (F-4)', async () => {
+        const seenInitPayloads: Array<Record<string, unknown>> = [];
+        const wsAuthUrl = await startMockWsServer((payload, ws) => {
+            seenInitPayloads.push(payload);
+            ws.close(WS_CLOSE_FORBIDDEN, 'Forbidden');
+        });
+        const ep = { Url: 'http://127.0.0.1:1/', WsUrl: wsAuthUrl, ApiKey: 'sys' };
+        expect(await RunWebSocketAuthMatrix(ep, 'mj_sk_revoked')).toEqual([]);
+        expect(seenInitPayloads.some((p) => typeof p.Authorization === 'string' && p.Authorization.startsWith('Bearer '))).toBe(true);
+
+        // Two-user subscription isolation: PASS when only A gets `next`, FAIL when B leaks.
+        const listeners: Array<{ user: string; subId: string; send: (s: string) => void }> = [];
+        const wsTwoUserUrl = await startMockWsServer(
+            (payload, ws, state) => {
+                state.user = String(payload['x-api-key']);
+                ws.send(JSON.stringify({ type: 'connection_ack' }));
+            },
+            (id, _payload, ws, state) => {
+                listeners.push({ user: state.user ?? '', subId: id, send: (s) => ws.send(s) });
+            }
+        );
+        const epTwo = { Url: 'http://127.0.0.1:1/', WsUrl: wsTwoUserUrl, ApiKey: 'sys' };
+        const targetSub = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'PipelineProgress')!;
+
+        // Isolated publish -> A receives, B receives nothing -> 0 findings.
+        const isolated = await RunTwoUserSubscriptionIsolationMatrix(
+            epTwo,
+            { 'x-api-key': 'user-a' },
+            { 'x-api-key': 'user-b' },
+            async () => {
+                for (const l of listeners.filter((x) => x.user === 'user-a')) {
+                    l.send(JSON.stringify({ id: l.subId, type: 'next', payload: { data: { PipelineProgress: { PipelineRunID: 'x', Stage: 'ok' } } } }));
+                }
+            },
+            targetSub,
+            150
+        );
+        expect(isolated).toEqual([]);
+
+        // Leaky publish -> both A and B receive -> CROSS-USER LEAK finding!
+        listeners.length = 0;
+        const leaky = await RunTwoUserSubscriptionIsolationMatrix(
+            epTwo,
+            { 'x-api-key': 'user-a' },
+            { 'x-api-key': 'user-b' },
+            async () => {
+                for (const l of listeners) {
+                    l.send(JSON.stringify({ id: l.subId, type: 'next', payload: { data: { PipelineProgress: { PipelineRunID: 'x', Stage: 'leak' } } } }));
+                }
+            },
+            targetSub,
+            150
+        );
+        expect(leaky.some((f) => f.includes('CROSS-USER LEAK'))).toBe(true);
+
+        // Verify ProbeWebSocketSubscription classifies close 4403 strictly.
+        const closeRes = await ProbeWebSocketSubscription(wsAuthUrl, {});
+        expect(closeRes.Outcome).toBe('closed_forbidden');
+        expect(closeRes.CloseCode).toBe(4403);
+    });
+
+    it('FS1–FS4 catch SQL leakage, FLS denied-field exfiltration, and stored-XSS corruption/HTML (F-8)', async () => {
         expect(SQLI_RUNVIEW_VECTORS.length).toBeGreaterThanOrEqual(8);
         expect(XSS_PAYLOAD_VECTORS.length).toBeGreaterThanOrEqual(4);
 
         const safeUrl = await startMockGraphQLServer((_req, _body, res) => {
             res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ data: { RunDynamicView: { Success: false }, ExecuteAdhocQuery: { Success: false }, TestQuerySQL: { Success: false }, GetQueryDataByName: { Success: false }, ResolveCountry: { Success: false } } }));
+            res.end(
+                JSON.stringify({
+                    data: {
+                        RunDynamicView: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        ExecuteAdhocQuery: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        TestQuerySQL: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        GetQueryDataByName: { Success: false, ErrorMessage: 'Not found' },
+                        ResolveCountry: { Success: false },
+                    },
+                })
+            );
         });
-        const epSafe = { Url: safeUrl, WsUrl: safeUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
-        expect(await RunSqliRunViewMatrix(epSafe)).toEqual([]);
-        expect(await RunQueryEscapeMatrix(epSafe)).toEqual([]);
-        expect(await RunFlsExfiltrationMatrix(epSafe)).toEqual([]);
-        expect(await RunXssOutputSafetyMatrix(epSafe)).toEqual([]);
+        const epSafe = { Url: safeUrl, WsUrl: safeUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        expect(await RunSqliRunViewMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
+        expect(await RunQueryEscapeMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
+        expect(await RunFlsExfiltrationMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
+        expect(await RunXssOutputSafetyMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
 
+        // FLS stripping catches a leaked denied field.
+        const flsLeakUrl = await startMockGraphQLServer((_req, _body, res) => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+                JSON.stringify({
+                    data: {
+                        RunDynamicView: {
+                            Success: true,
+                            Results: [{ EntityID: 'e1', Data: JSON.stringify({ ID: '1', Email: 'secret@example.test' }) }],
+                        },
+                    },
+                })
+            );
+        });
+        const epFlsLeak = { Url: flsLeakUrl, WsUrl: flsLeakUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        const flsFindings = await RunFlsExfiltrationMatrix(
+            epFlsLeak,
+            { 'x-api-key': 'mj_sk_reader' },
+            { EntityName: 'MJ: Employees', DeniedField: 'Email', AllowedField: 'ID' }
+        );
+        expect(flsFindings.some((f) => f.includes('FLS EXFILTRATION'))).toBe(true);
+
+        // Stored-XSS catches text/html and corrupted round-trip.
         const xssUrl = await startMockGraphQLServer((_req, _body, res) => {
             res.writeHead(200, { 'content-type': 'text/html' });
             res.end('<script>alert(1)</script>');
         });
-        const epXss = { Url: xssUrl, WsUrl: xssUrl.replace(/^http/, 'ws'), ApiKey: 'test-key' };
-        expect((await RunXssOutputSafetyMatrix(epXss)).length).toBe(XSS_PAYLOAD_VECTORS.length);
+        const epXss = { Url: xssUrl, WsUrl: xssUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        expect((await RunXssOutputSafetyMatrix(epXss, { 'x-mj-api-key': 'sys' })).length).toBe(XSS_PAYLOAD_VECTORS.length);
     });
 });

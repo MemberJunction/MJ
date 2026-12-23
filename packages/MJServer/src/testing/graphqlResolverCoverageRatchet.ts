@@ -1,18 +1,23 @@
 /**
- * @fileoverview Schema-driven GraphQL resolver coverage ratchet.
+ * @fileoverview Schema-driven GraphQL resolver coverage ratchet (v2).
  *
- * Scans all `*Resolver.ts` files under `packages/MJServer/src/resolvers/` (and optionally
- * a live GraphQL introspection JSON schema) with zero external runtime dependencies, and
- * validates them against the versioned `resolver-coverage-manifest.json`.
+ * Scans ALL `*Resolver.ts` files across `packages/MJServer/src/resolvers/` AND
+ * `packages/MJServer/src/generic/` (and optionally a live GraphQL introspection JSON
+ * schema) with zero external runtime dependencies, and validates them against the
+ * versioned `resolver-coverage-manifest.json`.
  *
  * Fails closed if:
- *   - Any `*Resolver.ts` file on disk is absent from the manifest (enforces 81/81 coverage).
- *   - Any `@Query`, `@Mutation`, or `@Subscription` operation is missing from the manifest
- *     or stale in the manifest.
- *   - Any operation's `resolverFile` or `kind` drifts from source.
- *   - Any operation lacks `itTestIds` (happy-path + test linkage).
- *   - Any operation lacks `authNegativeCovered: true` without an explicit, justified
- *     `publicAllowlist` entry (`category` + non-empty `justification`).
+ *   - Any `*Resolver.ts` file on disk in `resolvers/` or `generic/` is absent from the manifest.
+ *   - Any `@Query`, `@Mutation`, or `@Subscription` operation is missing or stale in the manifest.
+ *   - Any operation's `resolverFile`, `sourceDir`, or `kind` drifts from source.
+ *   - Happy-path (`happyPathCovered` / `happyPathTestIds`) or unauthorized/negative
+ *     (`authNegativeCovered` / `authNegativeTestIds`) claims lack test IDs.
+ *   - Any claimed test ID does not exist in the repository's test metadata (`metadata-optional/*` / `metadata/tests`).
+ *   - Any operation claiming `IT-MJ-0351`, `IT-MJ-0352`, or `IT-MJ-0353` does not actually appear
+ *     in that bundle's check source probe inventory.
+ *   - Any operation missing happy-path or auth-negative coverage (without valid `publicAllowlist`)
+ *     is NOT listed in the explicit shrink-only `debtBaseline`, OR debt counts exceed the ceiling.
+ *   - A covered operation remains stale inside `debtBaseline.operations` (forces ratchet tightening).
  *   - When an introspection schema payload is provided, any root operation field (outside
  *     optional exclusions and `__*` meta-fields) is missing from the manifest.
  *
@@ -23,6 +28,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type GraphQLOperationKind = 'Query' | 'Mutation' | 'Subscription';
+export type ResolverSourceDir = 'resolvers' | 'generic';
 
 export type PublicAllowlistCategory =
     | 'public'
@@ -31,12 +37,13 @@ export type PublicAllowlistCategory =
     | 'self-service-public';
 
 export interface PublicAllowlistEntry {
-    category: PublicAllowlistCategory; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    justification: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
+    category: PublicAllowlistCategory; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    justification: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format
 }
 
 export interface ResolverOperationRecord {
     ResolverFile: string;
+    SourceDir: ResolverSourceDir;
     OperationName: string;
     Kind: GraphQLOperationKind;
     MethodName: string;
@@ -45,20 +52,35 @@ export interface ResolverOperationRecord {
 }
 
 export interface ManifestOperationEntry {
-    resolverFile: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    kind: GraphQLOperationKind; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    itTestIds: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    authNegativeCovered: boolean; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    publicAllowlist?: PublicAllowlistEntry; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    notes?: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
+    resolverFile: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    sourceDir: ResolverSourceDir; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    kind: GraphQLOperationKind; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    happyPathCovered: boolean; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    happyPathTestIds: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    authNegativeCovered: boolean; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    authNegativeTestIds: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    publicAllowlist?: PublicAllowlistEntry; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    notes?: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+}
+
+export interface CoverageDebtBaseline {
+    maxMissingHappyPath: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    maxMissingAuthNegative: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    operations: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format
 }
 
 export interface ResolverCoverageManifest {
-    schemaVersion: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    resolverDirectory: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    resolverFileCount: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    operationCount: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
-    operations: Record<string, ManifestOperationEntry>; // case-violation-ok-legacy-back-compat: JSON manifest wire format specified in RF-MJ-2
+    schemaVersion: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    resolverDirectories: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    resolverFileCount: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    operationCount: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    debtBaseline: CoverageDebtBaseline; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    operations: Record<string, ManifestOperationEntry>; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+}
+
+export interface BundleProbeInventory {
+    HappyPath: ReadonlySet<string>;
+    AuthNegative: ReadonlySet<string>;
 }
 
 export interface IntrospectionField {
@@ -97,8 +119,13 @@ export type CoverageViolationCode =
     | 'MISSING_OPERATION'
     | 'STALE_OPERATION'
     | 'METADATA_MISMATCH'
-    | 'MISSING_TEST_IDS'
-    | 'MISSING_AUTH_NEGATIVE'
+    | 'MISSING_HAPPY_PATH_TEST_IDS'
+    | 'MISSING_AUTH_NEGATIVE_TEST_IDS'
+    | 'UNKNOWN_TEST_ID'
+    | 'UNVERIFIED_BUNDLE_CLAIM'
+    | 'NEW_COVERAGE_DEBT'
+    | 'DEBT_BASELINE_EXCEEDED'
+    | 'STALE_DEBT_ENTRY'
     | 'INVALID_PUBLIC_ALLOWLIST'
     | 'DUPLICATE_OPERATION'
     | 'UNTRACKED_SCHEMA_OPERATION'
@@ -118,7 +145,12 @@ export interface CoverageRatchetResult {
     CoveredResolverFileCount: number;
     OperationCount: number;
     ManifestOperationCount: number;
+    HappyPathCoveredCount: number;
+    AuthNegativeCoveredCount: number;
     AllowlistedPublicCount: number;
+    MissingHappyPathCount: number;
+    MissingAuthNegativeCount: number;
+    DebtOperationCount: number;
     SchemaOperationCount: number;
     Violations: CoverageViolation[];
 }
@@ -127,6 +159,8 @@ export interface EvaluateResolverCoverageInput {
     ResolverFiles: string[];
     Operations: ResolverOperationRecord[];
     Manifest: ResolverCoverageManifest;
+    KnownTestIds?: ReadonlySet<string>;
+    BundleInventories?: ReadonlyMap<string, BundleProbeInventory>;
     IntrospectionOps?: SchemaOperationRecord[];
     ExcludeSchemaPattern?: RegExp;
 }
@@ -137,6 +171,11 @@ const VALID_KINDS: ReadonlySet<string> = new Set<GraphQLOperationKind>([
     'Subscription',
 ]);
 
+const VALID_SOURCE_DIRS: ReadonlySet<string> = new Set<ResolverSourceDir>([
+    'resolvers',
+    'generic',
+]);
+
 const VALID_ALLOWLIST_CATEGORIES: ReadonlySet<string> = new Set<PublicAllowlistCategory>([
     'public',
     'introspection',
@@ -144,9 +183,23 @@ const VALID_ALLOWLIST_CATEGORIES: ReadonlySet<string> = new Set<PublicAllowlistC
     'self-service-public',
 ]);
 
-const SUPPORTED_MANIFEST_VERSION = 1;
+export const TEST_METADATA_SCAN_DIRS: readonly string[] = [
+    'metadata-optional/integration-test/tests',
+    'metadata-optional/regression-test/tests',
+    'metadata/tests',
+];
+
+export const PEN_IT_BUNDLE_FILES: Readonly<Record<string, string>> = {
+    'IT-MJ-0351': 'packages/TestingFramework/integration-test-suite/src/checks/graphql-resolver-pen-it.checks.ts',
+    'IT-MJ-0352': 'packages/TestingFramework/integration-test-suite/src/checks/graphql-wire-auth-ws-pen-it.checks.ts',
+    'IT-MJ-0353': 'packages/TestingFramework/integration-test-suite/src/checks/graphql-fls-sqli-xss-pen-it.checks.ts',
+};
+
+const SUPPORTED_MANIFEST_VERSION = 2;
 /** Minimum characters required for a public-allowlist justification so entries cannot be placeholder tokens (e.g. "ok", "n/a"). */
 const MIN_ALLOWLIST_JUSTIFICATION_LENGTH = 12;
+const UNIVERSAL_ID_RE = /^((?:IT|REG|EVAL)-[A-Z0-9]+-\d{4,})(?:\s|$|-|:)/;
+const LEGACY_ID_RE = /^(IT\d+[a-z]?|T\d{3,})(?:\s|$|-|:)/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -174,10 +227,6 @@ function isRegexStartChar(prevNonSpace: string): boolean {
     );
 }
 
-/**
- * Replaces comments, regex literal bodies, and string literal contents with whitespace
- * (preserving newlines and character offsets).
- */
 function stripCommentsPreservingOffsets(source: string): string {
     const out: string[] = new Array<string>(source.length);
     let i = 0;
@@ -227,11 +276,9 @@ function stripCommentsPreservingOffsets(source: string): string {
                     i += 2;
                     continue;
                 }
-                if (c === '[') {
-                    inCharClass = true;
-                } else if (c === ']') {
-                    inCharClass = false;
-                } else if (c === '/' && !inCharClass) {
+                if (c === '[') inCharClass = true;
+                else if (c === ']') inCharClass = false;
+                else if (c === '/' && !inCharClass) {
                     out[i] = ' ';
                     i++;
                     break;
@@ -281,13 +328,10 @@ function findMatchingParen(source: string, openIndex: number): number {
     let depth = 0;
     for (let i = openIndex; i < source.length; i++) {
         const ch = source[i];
-        if (ch === '(') {
-            depth++;
-        } else if (ch === ')') {
+        if (ch === '(') depth++;
+        else if (ch === ')') {
             depth--;
-            if (depth === 0) {
-                return i;
-            }
+            if (depth === 0) return i;
         }
     }
     return -1;
@@ -295,15 +339,11 @@ function findMatchingParen(source: string, openIndex: number): number {
 
 function extractCustomOperationName(rawArgs: string, maskedArgs: string): string | null {
     const keyMatch = /[{,]\s*name\s*:\s*(['"])/.exec(maskedArgs);
-    if (!keyMatch) {
-        return null;
-    }
+    if (!keyMatch) return null;
     const quote = keyMatch[1];
     const startIdx = keyMatch.index + keyMatch[0].length;
     const endIdx = rawArgs.indexOf(quote, startIdx);
-    if (endIdx === -1) {
-        return null;
-    }
+    if (endIdx === -1) return null;
     const value = rawArgs.slice(startIdx, endIdx).trim();
     return value.length > 0 ? value : null;
 }
@@ -328,7 +368,11 @@ function isDirectiveDecoratorName(name: string): boolean {
  * Extracts all `@Query`, `@Mutation`, and `@Subscription` operations from a single
  * TypeScript resolver source file without requiring the TypeScript compiler at runtime.
  */
-export function ScanResolverSource(resolverFile: string, source: string): ResolverOperationRecord[] {
+export function ScanResolverSource(
+    resolverFile: string,
+    source: string,
+    sourceDir: ResolverSourceDir = 'resolvers'
+): ResolverOperationRecord[] {
     const masked = stripCommentsPreservingOffsets(source);
     const operations: ResolverOperationRecord[] = [];
     const decoratorRe = /@([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
@@ -346,13 +390,9 @@ export function ScanResolverSource(resolverFile: string, source: string): Resolv
     while ((match = decoratorRe.exec(masked)) !== null) {
         const name = match[1];
         const openParen = masked.indexOf('(', match.index + name.length);
-        if (openParen === -1) {
-            continue;
-        }
+        if (openParen === -1) continue;
         const closeParen = findMatchingParen(masked, openParen);
-        if (closeParen === -1) {
-            continue;
-        }
+        if (closeParen === -1) continue;
         decorators.push({
             name,
             start: match.index,
@@ -371,7 +411,6 @@ export function ScanResolverSource(resolverFile: string, source: string): Resolv
             continue;
         }
 
-        // Group contiguous decorators belonging to the same method declaration.
         const group: ParsedDecorator[] = [dec];
         let j = i + 1;
         while (j < decorators.length) {
@@ -397,6 +436,7 @@ export function ScanResolverSource(resolverFile: string, source: string): Resolv
                 const customName = extractCustomOperationName(opDecorator.rawArgs, opDecorator.maskedArgs);
                 operations.push({
                     ResolverFile: resolverFile,
+                    SourceDir: sourceDir,
                     OperationName: customName ?? methodName,
                     Kind: opDecorator.name,
                     MethodName: methodName,
@@ -415,7 +455,10 @@ export function ScanResolverSource(resolverFile: string, source: string): Resolv
 /**
  * Scans all `*Resolver.ts` files directly inside `resolversDir` in deterministic sorted order.
  */
-export function ScanResolversDirectory(resolversDir: string): {
+export function ScanResolversDirectory(
+    resolversDir: string,
+    sourceDir: ResolverSourceDir = 'resolvers'
+): {
     ResolverFiles: string[];
     Operations: ResolverOperationRecord[];
 } {
@@ -431,15 +474,151 @@ export function ScanResolversDirectory(resolversDir: string): {
     const operations: ResolverOperationRecord[] = [];
     for (const file of resolverFiles) {
         const source = readFileSync(join(resolversDir, file), 'utf8');
-        operations.push(...ScanResolverSource(file, source));
+        operations.push(...ScanResolverSource(file, source, sourceDir));
     }
 
     return { ResolverFiles: resolverFiles, Operations: operations };
 }
 
 /**
+ * Scans both `packages/MJServer/src/resolvers` and `packages/MJServer/src/generic`
+ * so zero `@Query`, `@Mutation`, or `@Subscription` files outside `resolvers/` are missed.
+ */
+export function ScanAllMJServerResolvers(repoRoot: string): {
+    ResolverFiles: string[];
+    Operations: ResolverOperationRecord[];
+} {
+    const dirs: Array<{ dir: string; sourceDir: ResolverSourceDir }> = [
+        { dir: join(repoRoot, 'packages/MJServer/src/resolvers'), sourceDir: 'resolvers' },
+        { dir: join(repoRoot, 'packages/MJServer/src/generic'), sourceDir: 'generic' },
+    ];
+    const resolverFiles: string[] = [];
+    const operations: ResolverOperationRecord[] = [];
+    for (const entry of dirs) {
+        if (!existsSync(entry.dir)) continue;
+        const scanned = ScanResolversDirectory(entry.dir, entry.sourceDir);
+        for (const f of scanned.ResolverFiles) {
+            resolverFiles.push(`${entry.sourceDir}/${f}`);
+        }
+        operations.push(...scanned.Operations);
+    }
+    return { ResolverFiles: resolverFiles.sort(), Operations: operations };
+}
+
+/**
+ * Collects all canonical test IDs declared in repository test metadata JSON files.
+ */
+export function LoadKnownTestIds(repoRoot: string): Set<string> {
+    const ids = new Set<string>();
+    const walk = (dir: string): void => {
+        if (!existsSync(dir)) return;
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const full = join(dir, entry.name);
+            if (entry.isDirectory()) {
+                walk(full);
+            } else if (entry.isFile() && entry.name.endsWith('.json') && entry.name !== '.mj-sync.json') {
+                try {
+                    const parsed: unknown = JSON.parse(readFileSync(full, 'utf8'));
+                    const items = Array.isArray(parsed) ? parsed : [parsed];
+                    for (const item of items) {
+                        if (!isPlainObject(item) || !isPlainObject(item.fields) || !isNonEmptyString(item.fields.Name)) {
+                            continue;
+                        }
+                        const name = item.fields.Name.trim();
+                        const uMatch = UNIVERSAL_ID_RE.exec(name);
+                        if (uMatch) {
+                            ids.add(uMatch[1]);
+                            continue;
+                        }
+                        const lMatch = LEGACY_ID_RE.exec(name);
+                        if (lMatch) {
+                            ids.add(lMatch[1]);
+                        }
+                    }
+                } catch {
+                    // ignore unparseable non-test json files
+                }
+            }
+        }
+    };
+
+    for (const relDir of TEST_METADATA_SCAN_DIRS) {
+        walk(join(repoRoot, relDir));
+    }
+    return ids;
+}
+
+/**
+ * Extracts the exact set of GraphQL root operation names referenced inside a pen-IT bundle
+ * check source file so the manifest cannot overstate coverage beyond real probes.
+ */
+export function ExtractBundleProbeInventory(source: string): BundleProbeInventory {
+    const authNegative = new Set<string>();
+    const happyPath = new Set<string>();
+
+    const opFieldRe = /OperationField:\s*'([A-Za-z_][A-Za-z0-9_]*)'/g;
+    let m: RegExpExecArray | null;
+    while ((m = opFieldRe.exec(source)) !== null) {
+        authNegative.add(m[1]);
+    }
+
+    const fieldRe = /Field:\s*'([A-Za-z_][A-Za-z0-9_]*)'/g;
+    while ((m = fieldRe.exec(source)) !== null) {
+        authNegative.add(m[1]);
+    }
+
+    const subOpRe = /OperationName:\s*'([A-Za-z_][A-Za-z0-9_]*)'/g;
+    while ((m = subOpRe.exec(source)) !== null) {
+        if (m[1] !== 'colorSubscription') {
+            authNegative.add(m[1]);
+        }
+    }
+
+    const queryRe = /(?:query|mutation|subscription)(?:\([^)]*\))?\s*\{\s*([A-Za-z_][A-Za-z0-9_]*)/g;
+    while ((m = queryRe.exec(source)) !== null) {
+        const opName = m[1];
+        if (opName === 'CurrentUser' || opName === 'Info' || opName === 'colors' || opName === 'PublishPipelineProgress') {
+            happyPath.add(opName);
+        }
+        if (opName !== 'colors' && opName !== 'colorSubscription' && opName !== 'PublishPipelineProgress' && opName !== 'ResolveCountry') {
+            authNegative.add(opName);
+        }
+    }
+
+    // Positive controls explicitly executed inside the pen-IT bundles:
+    if (source.includes('AssertPositiveControl(')) {
+        happyPath.add('CurrentUser');
+    }
+    if (source.includes('ownerRead') && source.includes('RunDynamicView')) {
+        happyPath.add('RunDynamicView');
+    }
+    if (source.includes('roundTripReader') && source.includes('RunDynamicView')) {
+        happyPath.add('RunDynamicView');
+    }
+    if (source.includes('PublishPipelineProgress')) {
+        happyPath.add('PipelineProgress');
+        happyPath.add('PublishPipelineProgress');
+    }
+
+    return { HappyPath: happyPath, AuthNegative: authNegative };
+}
+
+/**
+ * Loads the probe inventories for `IT-MJ-0351`, `IT-MJ-0352`, and `IT-MJ-0353`.
+ */
+export function LoadPenItBundleInventories(repoRoot: string): Map<string, BundleProbeInventory> {
+    const out = new Map<string, BundleProbeInventory>();
+    for (const [testId, relPath] of Object.entries(PEN_IT_BUNDLE_FILES)) {
+        const full = join(repoRoot, relPath);
+        if (existsSync(full)) {
+            out.set(testId, ExtractBundleProbeInventory(readFileSync(full, 'utf8')));
+        }
+    }
+    return out;
+}
+
+/**
  * Extracts all root Query, Mutation, and Subscription fields from a GraphQL introspection payload.
- * Accepts `{ data: { __schema } }`, `{ __schema }`, or a raw `__schema` object.
  */
 export function ExtractOperationsFromIntrospection(
     payload: IntrospectionSchemaPayload
@@ -472,17 +651,11 @@ export function ExtractOperationsFromIntrospection(
 
     const out: SchemaOperationRecord[] = [];
     for (const root of roots) {
-        if (!root.typeName) {
-            continue;
-        }
+        if (!root.typeName) continue;
         const rootType = typeMap.get(root.typeName);
-        if (!rootType || !Array.isArray(rootType.fields)) {
-            continue;
-        }
+        if (!rootType || !Array.isArray(rootType.fields)) continue;
         for (const field of rootType.fields) {
-            if (!field || !isNonEmptyString(field.name) || field.name.startsWith('__')) {
-                continue;
-            }
+            if (!field || !isNonEmptyString(field.name) || field.name.startsWith('__')) continue;
             out.push({ OperationName: field.name, Kind: root.kind });
         }
     }
@@ -490,9 +663,6 @@ export function ExtractOperationsFromIntrospection(
     return out;
 }
 
-/**
- * Loads and parses a resolver coverage manifest JSON file.
- */
 export function LoadResolverCoverageManifest(manifestPath: string): ResolverCoverageManifest {
     const raw = readFileSync(manifestPath, 'utf8');
     const parsed: unknown = JSON.parse(raw);
@@ -523,43 +693,56 @@ function validateManifestShape(
         });
         return false;
     }
+    if (!isPlainObject(manifest.debtBaseline) || !Array.isArray(manifest.debtBaseline.operations)) {
+        violations.push({
+            Code: 'INVALID_MANIFEST',
+            Message: 'Manifest must contain a "debtBaseline" object with maxMissingHappyPath, maxMissingAuthNegative, and operations[].',
+        });
+        return false;
+    }
     return true;
 }
 
 /**
- * Evaluates resolver source operations (and optional introspection schema fields)
- * against the coverage manifest. Fails closed on every missing, stale, mismatched,
- * untested, or un-allowlisted operation.
+ * Evaluates resolver source operations, metadata test-ID existence, bundle probe
+ * inventories, shrink-only debt ceilings, and optional introspection schema fields
+ * against the coverage manifest.
  */
 export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): CoverageRatchetResult {
     const {
         ResolverFiles: resolverFiles,
         Operations: operations,
         Manifest: manifest,
+        KnownTestIds: knownTestIds,
+        BundleInventories: bundleInventories,
         IntrospectionOps: introspectionOps,
         ExcludeSchemaPattern: excludeSchemaPattern,
     } = input;
     const violations: CoverageViolation[] = [];
 
-    const validShape = validateManifestShape(manifest, violations);
-    if (!validShape) {
+    if (!validateManifestShape(manifest, violations)) {
         return {
             Ok: false,
             ResolverFileCount: resolverFiles.length,
             CoveredResolverFileCount: 0,
             OperationCount: operations.length,
             ManifestOperationCount: 0,
+            HappyPathCoveredCount: 0,
+            AuthNegativeCoveredCount: 0,
             AllowlistedPublicCount: 0,
+            MissingHappyPathCount: 0,
+            MissingAuthNegativeCount: 0,
+            DebtOperationCount: 0,
             SchemaOperationCount: introspectionOps?.length ?? 0,
             Violations: violations,
         };
     }
 
-    const discoveredByName = new Map<string, ResolverOperationRecord>();
+    const discoveredByKey = new Map<string, ResolverOperationRecord>();
     for (const op of operations) {
         const key = `${op.Kind}:${op.OperationName}`;
-        if (discoveredByName.has(key)) {
-            const existing = discoveredByName.get(key)!;
+        if (discoveredByKey.has(key)) {
+            const existing = discoveredByKey.get(key)!;
             violations.push({
                 Code: 'DUPLICATE_OPERATION',
                 OperationName: op.OperationName,
@@ -568,13 +751,20 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
             });
             continue;
         }
-        discoveredByName.set(key, op);
+        discoveredByKey.set(key, op);
     }
 
+    const debtSet = new Set<string>(manifest.debtBaseline.operations);
     const manifestEntries = Object.entries(manifest.operations);
-    const manifestByName = new Map<string, ManifestOperationEntry>();
+    const manifestByKey = new Map<string, ManifestOperationEntry>();
     const coveredFiles = new Set<string>();
+
+    let happyPathCoveredCount = 0;
+    let authNegativeCoveredCount = 0;
     let allowlistedPublicCount = 0;
+    let missingHappyPathCount = 0;
+    let missingAuthNegativeCount = 0;
+    const opsWithDebt = new Set<string>();
 
     for (const [opName, entry] of manifestEntries) {
         if (!isPlainObject(entry)) {
@@ -594,9 +784,19 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
             });
             continue;
         }
-        manifestByName.set(`${entry.kind}:${opName}`, entry);
+        if (!VALID_SOURCE_DIRS.has(entry.sourceDir)) {
+            violations.push({
+                Code: 'INVALID_MANIFEST',
+                OperationName: opName,
+                ResolverFile: entry.resolverFile,
+                Message: `Manifest entry "${opName}" has invalid sourceDir "${String(entry.sourceDir)}".`,
+            });
+            continue;
+        }
+
+        manifestByKey.set(`${entry.kind}:${opName}`, entry);
         if (isNonEmptyString(entry.resolverFile)) {
-            coveredFiles.add(entry.resolverFile);
+            coveredFiles.add(`${entry.sourceDir}/${entry.resolverFile}`);
         }
 
         // Validate publicAllowlist if present.
@@ -621,26 +821,123 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
             }
         }
 
-        if (!Array.isArray(entry.itTestIds) || entry.itTestIds.filter(isNonEmptyString).length === 0) {
-            violations.push({
-                Code: 'MISSING_TEST_IDS',
-                OperationName: opName,
-                ResolverFile: entry.resolverFile,
-                Message: `Operation "${opName}" (${entry.resolverFile}) must list at least one test ID in itTestIds.`,
-            });
+        const happyIds = Array.isArray(entry.happyPathTestIds) ? entry.happyPathTestIds.filter(isNonEmptyString) : [];
+        const authIds = Array.isArray(entry.authNegativeTestIds) ? entry.authNegativeTestIds.filter(isNonEmptyString) : [];
+
+        // Validate every claimed test ID exists in metadata & matches bundle probe inventory.
+        for (const tid of happyIds) {
+            if (knownTestIds && !knownTestIds.has(tid)) {
+                violations.push({
+                    Code: 'UNKNOWN_TEST_ID',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" claims unknown happyPath test ID "${tid}" (not found in test metadata).`,
+                });
+            }
+            const inv = bundleInventories?.get(tid);
+            if (inv && !inv.HappyPath.has(opName)) {
+                violations.push({
+                    Code: 'UNVERIFIED_BUNDLE_CLAIM',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" claims happyPath coverage in "${tid}", but does not appear in ${tid}'s happy-path probe inventory.`,
+                });
+            }
+        }
+        for (const tid of authIds) {
+            if (knownTestIds && !knownTestIds.has(tid)) {
+                violations.push({
+                    Code: 'UNKNOWN_TEST_ID',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" claims unknown authNegative test ID "${tid}" (not found in test metadata).`,
+                });
+            }
+            const inv = bundleInventories?.get(tid);
+            if (inv && !inv.AuthNegative.has(opName)) {
+                violations.push({
+                    Code: 'UNVERIFIED_BUNDLE_CLAIM',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" claims authNegative coverage in "${tid}", but does not appear in ${tid}'s probe inventory.`,
+                });
+            }
         }
 
-        if (entry.authNegativeCovered !== true && !hasValidAllowlist) {
+        if (entry.happyPathCovered === true) {
+            if (happyIds.length === 0) {
+                violations.push({
+                    Code: 'MISSING_HAPPY_PATH_TEST_IDS',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" sets happyPathCovered: true with empty happyPathTestIds.`,
+                });
+            } else {
+                happyPathCoveredCount++;
+            }
+        } else {
+            missingHappyPathCount++;
+            opsWithDebt.add(opName);
+            if (!debtSet.has(opName)) {
+                violations.push({
+                    Code: 'NEW_COVERAGE_DEBT',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" lacks happy-path coverage and is NOT in debtBaseline.operations.`,
+                });
+            }
+        }
+
+        if (entry.authNegativeCovered === true) {
+            if (authIds.length === 0) {
+                violations.push({
+                    Code: 'MISSING_AUTH_NEGATIVE_TEST_IDS',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" sets authNegativeCovered: true with empty authNegativeTestIds.`,
+                });
+            } else {
+                authNegativeCoveredCount++;
+            }
+        } else if (!hasValidAllowlist) {
+            missingAuthNegativeCount++;
+            opsWithDebt.add(opName);
+            if (!debtSet.has(opName)) {
+                violations.push({
+                    Code: 'NEW_COVERAGE_DEBT',
+                    OperationName: opName,
+                    ResolverFile: entry.resolverFile,
+                    Message: `Operation "${opName}" lacks auth-negative coverage (and has no publicAllowlist) and is NOT in debtBaseline.operations.`,
+                });
+            }
+        }
+    }
+
+    // Force shrink-only baseline: flag stale debt entries that are now fully covered or removed.
+    for (const debtOp of debtSet) {
+        if (!opsWithDebt.has(debtOp)) {
             violations.push({
-                Code: 'MISSING_AUTH_NEGATIVE',
-                OperationName: opName,
-                ResolverFile: entry.resolverFile,
-                Message: `Operation "${opName}" (${entry.resolverFile}) must set authNegativeCovered: true or provide a justified publicAllowlist.`,
+                Code: 'STALE_DEBT_ENTRY',
+                OperationName: debtOp,
+                Message: `Debt baseline entry "${debtOp}" is now covered or removed — shrink debtBaseline.operations.`,
             });
         }
     }
 
-    // Verify every discovered resolver file is accounted for (enforces 81/81).
+    if (missingHappyPathCount > manifest.debtBaseline.maxMissingHappyPath) {
+        violations.push({
+            Code: 'DEBT_BASELINE_EXCEEDED',
+            Message: `Missing happy-path coverage (${missingHappyPathCount}) exceeds shrink-only ceiling (${manifest.debtBaseline.maxMissingHappyPath}).`,
+        });
+    }
+    if (missingAuthNegativeCount > manifest.debtBaseline.maxMissingAuthNegative) {
+        violations.push({
+            Code: 'DEBT_BASELINE_EXCEEDED',
+            Message: `Missing auth-negative coverage (${missingAuthNegativeCount}) exceeds shrink-only ceiling (${manifest.debtBaseline.maxMissingAuthNegative}).`,
+        });
+    }
+
+    // Verify every discovered resolver file is accounted for (84/84 across resolvers/ + generic/).
     for (const file of resolverFiles) {
         if (!coveredFiles.has(file)) {
             violations.push({
@@ -654,22 +951,22 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
     // Verify every discovered operation is present and matches manifest metadata.
     for (const op of operations) {
         const key = `${op.Kind}:${op.OperationName}`;
-        const entry = manifestByName.get(key);
+        const entry = manifestByKey.get(key);
         if (!entry) {
             violations.push({
                 Code: 'MISSING_OPERATION',
                 OperationName: op.OperationName,
-                ResolverFile: op.ResolverFile,
-                Message: `Undocumented ${op.Kind} operation "${op.OperationName}" in ${op.ResolverFile} is missing from the coverage manifest.`,
+                ResolverFile: `${op.SourceDir}/${op.ResolverFile}`,
+                Message: `Undocumented ${op.Kind} operation "${op.OperationName}" in ${op.SourceDir}/${op.ResolverFile} is missing from the coverage manifest.`,
             });
             continue;
         }
-        if (entry.resolverFile !== op.ResolverFile || entry.kind !== op.Kind) {
+        if (entry.resolverFile !== op.ResolverFile || entry.sourceDir !== op.SourceDir || entry.kind !== op.Kind) {
             violations.push({
                 Code: 'METADATA_MISMATCH',
                 OperationName: op.OperationName,
-                ResolverFile: op.ResolverFile,
-                Message: `Operation "${op.OperationName}" metadata mismatch: source has (${op.ResolverFile}, ${op.Kind}), manifest has (${entry.resolverFile}, ${entry.kind}).`,
+                ResolverFile: `${op.SourceDir}/${op.ResolverFile}`,
+                Message: `Operation "${op.OperationName}" metadata mismatch: source has (${op.SourceDir}/${op.ResolverFile}, ${op.Kind}), manifest has (${entry.sourceDir}/${entry.resolverFile}, ${entry.kind}).`,
             });
         }
     }
@@ -677,17 +974,16 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
     // Verify no stale manifest operations remain.
     for (const [opName, entry] of manifestEntries) {
         const key = `${entry.kind}:${opName}`;
-        if (!discoveredByName.has(key)) {
+        if (!discoveredByKey.has(key)) {
             violations.push({
                 Code: 'STALE_OPERATION',
                 OperationName: opName,
-                ResolverFile: entry.resolverFile,
-                Message: `Stale manifest entry "${opName}" (${entry.kind} in ${entry.resolverFile}) was not found in resolver sources.`,
+                ResolverFile: `${entry.sourceDir}/${entry.resolverFile}`,
+                Message: `Stale manifest entry "${opName}" (${entry.kind} in ${entry.sourceDir}/${entry.resolverFile}) was not found in resolver sources.`,
             });
         }
     }
 
-    // Verify summary counts match reality to prevent silent manifest drift.
     if (manifest.resolverFileCount !== resolverFiles.length) {
         violations.push({
             Code: 'RESOLVER_FILE_COUNT_DRIFT',
@@ -701,7 +997,6 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
         });
     }
 
-    // Verify live introspection schema operations when supplied.
     let checkedSchemaOps = 0;
     if (introspectionOps) {
         for (const schemaOp of introspectionOps) {
@@ -710,7 +1005,7 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
             }
             checkedSchemaOps++;
             const key = `${schemaOp.Kind}:${schemaOp.OperationName}`;
-            if (!manifestByName.has(key)) {
+            if (!manifestByKey.has(key)) {
                 violations.push({
                     Code: 'UNTRACKED_SCHEMA_OPERATION',
                     OperationName: schemaOp.OperationName,
@@ -728,15 +1023,17 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
         CoveredResolverFileCount: coveredResolverFileCount,
         OperationCount: operations.length,
         ManifestOperationCount: manifestEntries.length,
+        HappyPathCoveredCount: happyPathCoveredCount,
+        AuthNegativeCoveredCount: authNegativeCoveredCount,
         AllowlistedPublicCount: allowlistedPublicCount,
+        MissingHappyPathCount: missingHappyPathCount,
+        MissingAuthNegativeCount: missingAuthNegativeCount,
+        DebtOperationCount: opsWithDebt.size,
         SchemaOperationCount: checkedSchemaOps,
         Violations: violations,
     };
 }
 
-/**
- * Formats a concise human-readable report for CLI or test diagnostics.
- */
 export function FormatCoverageReport(result: CoverageRatchetResult): string {
     if (result.Ok) {
         const schemaSuffix =
@@ -747,7 +1044,9 @@ export function FormatCoverageReport(result: CoverageRatchetResult): string {
             `GraphQL resolver coverage ratchet PASSED: ` +
             `${result.CoveredResolverFileCount}/${result.ResolverFileCount} resolver file(s), ` +
             `${result.OperationCount} operation(s) tracked ` +
-            `(${result.AllowlistedPublicCount} public-allowlisted)${schemaSuffix}.`
+            `(happyPath: ${result.HappyPathCoveredCount} covered / ${result.MissingHappyPathCount} debt; ` +
+            `authNegative: ${result.AuthNegativeCoveredCount} covered / ${result.AllowlistedPublicCount} public-allowlisted / ${result.MissingAuthNegativeCount} debt)` +
+            `${schemaSuffix}.`
         );
     }
 

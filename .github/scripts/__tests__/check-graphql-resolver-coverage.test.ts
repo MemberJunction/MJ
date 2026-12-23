@@ -22,19 +22,19 @@ afterEach(() => {
     }
 });
 
-describe('check-graphql-resolver-coverage CLI', () => {
-    it('passes against the live MemberJunction repository (81/81 resolver files)', () => {
+describe('check-graphql-resolver-coverage CLI (v2)', () => {
+    it('passes against the live MemberJunction repository (84/84 resolver files across resolvers/ + generic/)', () => {
         const result = checkResolverCoverage({ rootDir: REPO_ROOT });
         expect(result.ok).toBe(true);
-        expect(result.resolverFileCount).toBe(81);
-        expect(result.coveredResolverFileCount).toBe(81);
+        expect(result.resolverFileCount).toBe(84);
+        expect(result.coveredResolverFileCount).toBe(84);
         expect(result.violations).toEqual([]);
 
         const stdout = execFileSync(process.execPath, [SCRIPT_PATH], {
             cwd: REPO_ROOT,
             encoding: 'utf8',
         });
-        expect(stdout).toContain('81/81 resolver file(s)');
+        expect(stdout).toContain('84/84 resolver file(s)');
     });
 
     it('fails closed when a new operation is added without a manifest entry', () => {
@@ -56,16 +56,20 @@ describe('check-graphql-resolver-coverage CLI', () => {
         writeFileSync(
             manifestPath,
             JSON.stringify({
-                schemaVersion: 1,
-                resolverDirectory: dir,
+                schemaVersion: 2,
+                resolverDirectories: [dir],
                 resolverFileCount: 1,
                 operationCount: 1,
+                debtBaseline: { maxMissingHappyPath: 0, maxMissingAuthNegative: 0, operations: [] },
                 operations: {
                     Hello: {
                         resolverFile: 'SampleResolver.ts',
+                        sourceDir: 'resolvers',
                         kind: 'Query',
-                        itTestIds: ['IT-MJ-0351'],
+                        happyPathCovered: true,
+                        happyPathTestIds: ['IT-MJ-0351'],
                         authNegativeCovered: true,
+                        authNegativeTestIds: ['IT-MJ-0351'],
                     },
                 },
             }),
@@ -95,16 +99,20 @@ describe('check-graphql-resolver-coverage CLI', () => {
         writeFileSync(
             manifestPath,
             JSON.stringify({
-                schemaVersion: 1,
-                resolverDirectory: dir,
+                schemaVersion: 2,
+                resolverDirectories: [dir],
                 resolverFileCount: 1,
                 operationCount: 1,
+                debtBaseline: { maxMissingHappyPath: 0, maxMissingAuthNegative: 0, operations: [] },
                 operations: {
                     Ping: {
                         resolverFile: 'SampleResolver.ts',
+                        sourceDir: 'resolvers',
                         kind: 'Query',
-                        itTestIds: ['IT-MJ-0351'],
+                        happyPathCovered: true,
+                        happyPathTestIds: ['IT-MJ-0351'],
                         authNegativeCovered: false,
+                        authNegativeTestIds: [],
                         publicAllowlist: {
                             category: 'public',
                             justification: 'Public health probe with no database access.',

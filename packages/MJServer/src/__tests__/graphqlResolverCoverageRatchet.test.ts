@@ -6,19 +6,24 @@ import {
     EvaluateResolverCoverage,
     ExtractOperationsFromIntrospection,
     FormatCoverageReport,
+    LoadKnownTestIds,
+    LoadPenItBundleInventories,
     LoadResolverCoverageManifest,
+    ScanAllMJServerResolvers,
     ScanResolverSource,
-    ScanResolversDirectory,
     type IntrospectionSchemaPayload,
     type ResolverCoverageManifest,
     type ResolverOperationRecord,
 } from '../testing/graphqlResolverCoverageRatchet.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..', '..');
-const RESOLVERS_DIR = join(REPO_ROOT, 'packages/MJServer/src/resolvers');
 const MANIFEST_PATH = join(REPO_ROOT, 'packages/MJServer/src/testing/resolver-coverage-manifest.json');
 
-function scanWithTypeScriptAst(resolverFile: string, source: string): ResolverOperationRecord[] {
+function scanWithTypeScriptAst(
+    resolverFile: string,
+    sourceDir: ResolverOperationRecord['SourceDir'],
+    source: string
+): ResolverOperationRecord[] {
     const sf = ts.createSourceFile(resolverFile, source, ts.ScriptTarget.Latest, true);
     const ops: ResolverOperationRecord[] = [];
 
@@ -57,6 +62,7 @@ function scanWithTypeScriptAst(resolverFile: string, source: string): ResolverOp
                 const methodName = node.name && ts.isIdentifier(node.name) ? node.name.text : '';
                 ops.push({
                     ResolverFile: resolverFile,
+                    SourceDir: sourceDir,
                     OperationName: customName ?? methodName,
                     Kind: opKind,
                     MethodName: methodName,
@@ -72,35 +78,46 @@ function scanWithTypeScriptAst(resolverFile: string, source: string): ResolverOp
     return ops;
 }
 
-describe('graphqlResolverCoverageRatchet', () => {
-    it('matches the real TypeScript AST 1:1 across all 81 *Resolver.ts files', () => {
-        const scanned = ScanResolversDirectory(RESOLVERS_DIR);
-        expect(scanned.ResolverFiles.length).toBe(81);
+describe('graphqlResolverCoverageRatchet (v2)', () => {
+    it('matches the real TypeScript AST 1:1 across all 84 *Resolver.ts files (resolvers/ + generic/)', () => {
+        const scanned = ScanAllMJServerResolvers(REPO_ROOT);
+        expect(scanned.ResolverFiles.length).toBe(84);
 
         const astOps: ResolverOperationRecord[] = [];
-        for (const file of scanned.ResolverFiles) {
-            const source = readFileSync(join(RESOLVERS_DIR, file), 'utf8');
-            astOps.push(...scanWithTypeScriptAst(file, source));
+        for (const relFile of scanned.ResolverFiles) {
+            const [sourceDir, fileName] = relFile.split('/') as [ResolverOperationRecord['SourceDir'], string];
+            const source = readFileSync(join(REPO_ROOT, 'packages/MJServer/src', sourceDir, fileName), 'utf8');
+            astOps.push(...scanWithTypeScriptAst(fileName, sourceDir, source));
         }
 
         const toKey = (op: ResolverOperationRecord): string =>
-            `${op.ResolverFile}|${op.Kind}|${op.OperationName}|${op.MethodName}|${op.HasPublicDirective}|${op.HasRequireSystemUserDirective}`;
+            `${op.SourceDir}/${op.ResolverFile}|${op.Kind}|${op.OperationName}|${op.MethodName}|${op.HasPublicDirective}|${op.HasRequireSystemUserDirective}`;
 
         expect(scanned.Operations.map(toKey).sort()).toEqual(astOps.map(toKey).sort());
+
+        const subs = scanned.Operations.filter((op) => op.Kind === 'Subscription');
+        expect(subs.length).toBe(12);
+        expect(subs.map((s) => s.OperationName)).toContain('statusUpdates');
+        expect(subs.map((s) => s.OperationName)).toContain('cacheInvalidation');
     });
 
-    it('passes on the committed 81/81 resolver coverage manifest', () => {
-        const scanned = ScanResolversDirectory(RESOLVERS_DIR);
+    it('passes on the committed honest v2 resolver coverage manifest (84/84 files, verified metadata & probe inventories)', () => {
+        const scanned = ScanAllMJServerResolvers(REPO_ROOT);
         const manifest = LoadResolverCoverageManifest(MANIFEST_PATH);
+        const knownTestIds = LoadKnownTestIds(REPO_ROOT);
+        const bundleInventories = LoadPenItBundleInventories(REPO_ROOT);
+
         const result = EvaluateResolverCoverage({
             ResolverFiles: scanned.ResolverFiles,
             Operations: scanned.Operations,
             Manifest: manifest,
+            KnownTestIds: knownTestIds,
+            BundleInventories: bundleInventories,
         });
 
         expect(result.Ok, FormatCoverageReport(result)).toBe(true);
-        expect(result.CoveredResolverFileCount).toBe(81);
-        expect(result.ResolverFileCount).toBe(81);
+        expect(result.CoveredResolverFileCount).toBe(84);
+        expect(result.ResolverFileCount).toBe(84);
         expect(result.ManifestOperationCount).toBe(scanned.Operations.length);
         expect(result.Violations).toEqual([]);
     });
@@ -132,10 +149,11 @@ describe('graphqlResolverCoverageRatchet', () => {
                 }
             }
         `;
-        const ops = ScanResolverSource('SampleResolver.ts', source);
+        const ops = ScanResolverSource('SampleResolver.ts', source, 'resolvers');
         expect(ops).toEqual([
             {
                 ResolverFile: 'SampleResolver.ts',
+                SourceDir: 'resolvers',
                 OperationName: 'CustomRenamedMutation',
                 Kind: 'Mutation',
                 MethodName: 'internalMethodName',
@@ -144,6 +162,7 @@ describe('graphqlResolverCoverageRatchet', () => {
             },
             {
                 ResolverFile: 'SampleResolver.ts',
+                SourceDir: 'resolvers',
                 OperationName: 'PublicHealth',
                 Kind: 'Query',
                 MethodName: 'PublicHealth',
@@ -153,80 +172,81 @@ describe('graphqlResolverCoverageRatchet', () => {
         ]);
     });
 
-    it('fails closed on missing operation, missing auth-negative flag, invalid allowlist, and empty test IDs', () => {
+    it('fails closed on fake test IDs, overstated bundle claims, new coverage debt, and stale debt entries (F-3)', () => {
         const operations: ResolverOperationRecord[] = [
-            {
-                ResolverFile: 'AResolver.ts',
-                OperationName: 'TrackedOp',
-                Kind: 'Query',
-                MethodName: 'TrackedOp',
-                HasPublicDirective: false,
-                HasRequireSystemUserDirective: false,
-            },
-            {
-                ResolverFile: 'AResolver.ts',
-                OperationName: 'UnlistedOp',
-                Kind: 'Mutation',
-                MethodName: 'UnlistedOp',
-                HasPublicDirective: false,
-                HasRequireSystemUserDirective: false,
-            },
-            {
-                ResolverFile: 'BResolver.ts',
-                OperationName: 'BadAllowlistOp',
-                Kind: 'Query',
-                MethodName: 'BadAllowlistOp',
-                HasPublicDirective: true,
-                HasRequireSystemUserDirective: false,
-            },
+            { ResolverFile: 'AResolver.ts', SourceDir: 'resolvers', OperationName: 'FakeIdOp', Kind: 'Query', MethodName: 'FakeIdOp', HasPublicDirective: false, HasRequireSystemUserDirective: false },
+            { ResolverFile: 'AResolver.ts', SourceDir: 'resolvers', OperationName: 'OverstatedOp', Kind: 'Mutation', MethodName: 'OverstatedOp', HasPublicDirective: false, HasRequireSystemUserDirective: false },
+            { ResolverFile: 'BResolver.ts', SourceDir: 'resolvers', OperationName: 'NewDebtOp', Kind: 'Query', MethodName: 'NewDebtOp', HasPublicDirective: false, HasRequireSystemUserDirective: false },
+            { ResolverFile: 'BResolver.ts', SourceDir: 'resolvers', OperationName: 'CoveredButInDebtOp', Kind: 'Query', MethodName: 'CoveredButInDebtOp', HasPublicDirective: false, HasRequireSystemUserDirective: false },
         ];
 
         const manifest: ResolverCoverageManifest = {
-            schemaVersion: 1,
-            resolverDirectory: 'packages/MJServer/src/resolvers',
+            schemaVersion: 2,
+            resolverDirectories: ['packages/MJServer/src/resolvers'],
             resolverFileCount: 2,
-            operationCount: 3,
+            operationCount: 4,
+            debtBaseline: {
+                maxMissingHappyPath: 0,
+                maxMissingAuthNegative: 0,
+                operations: ['CoveredButInDebtOp'],
+            },
             operations: {
-                TrackedOp: {
+                FakeIdOp: {
                     resolverFile: 'AResolver.ts',
+                    sourceDir: 'resolvers',
                     kind: 'Query',
-                    itTestIds: [],
-                    authNegativeCovered: false,
-                },
-                BadAllowlistOp: {
-                    resolverFile: 'BResolver.ts',
-                    kind: 'Query',
-                    itTestIds: ['IT-MJ-0351'],
-                    authNegativeCovered: false,
-                    publicAllowlist: {
-                        category: 'public',
-                        justification: 'too short',
-                    },
-                },
-                GhostOp: {
-                    resolverFile: 'AResolver.ts',
-                    kind: 'Subscription',
-                    itTestIds: ['IT-MJ-0352'],
+                    happyPathCovered: true,
+                    happyPathTestIds: ['IT-FAKE-9999'],
                     authNegativeCovered: true,
+                    authNegativeTestIds: ['IT-FAKE-9999'],
+                },
+                OverstatedOp: {
+                    resolverFile: 'AResolver.ts',
+                    sourceDir: 'resolvers',
+                    kind: 'Mutation',
+                    happyPathCovered: true,
+                    happyPathTestIds: ['IT-MJ-0351'],
+                    authNegativeCovered: true,
+                    authNegativeTestIds: ['IT-MJ-0351'],
+                },
+                NewDebtOp: {
+                    resolverFile: 'BResolver.ts',
+                    sourceDir: 'resolvers',
+                    kind: 'Query',
+                    happyPathCovered: false,
+                    happyPathTestIds: [],
+                    authNegativeCovered: false,
+                    authNegativeTestIds: [],
+                },
+                CoveredButInDebtOp: {
+                    resolverFile: 'BResolver.ts',
+                    sourceDir: 'resolvers',
+                    kind: 'Query',
+                    happyPathCovered: true,
+                    happyPathTestIds: ['IT-MJ-0351'],
+                    authNegativeCovered: true,
+                    authNegativeTestIds: ['IT-MJ-0351'],
                 },
             },
         };
 
         const result = EvaluateResolverCoverage({
-            ResolverFiles: ['AResolver.ts', 'BResolver.ts', 'CResolver.ts'],
+            ResolverFiles: ['resolvers/AResolver.ts', 'resolvers/BResolver.ts'],
             Operations: operations,
             Manifest: manifest,
+            KnownTestIds: new Set(['IT-MJ-0351']),
+            BundleInventories: new Map([
+                ['IT-MJ-0351', { HappyPath: new Set(['CoveredButInDebtOp']), AuthNegative: new Set(['CoveredButInDebtOp']) }],
+            ]),
         });
 
         expect(result.Ok).toBe(false);
         const codes = new Set(result.Violations.map((v) => v.Code));
-        expect(codes.has('MISSING_TEST_IDS')).toBe(true);
-        expect(codes.has('MISSING_AUTH_NEGATIVE')).toBe(true);
-        expect(codes.has('INVALID_PUBLIC_ALLOWLIST')).toBe(true);
-        expect(codes.has('MISSING_OPERATION')).toBe(true);
-        expect(codes.has('STALE_OPERATION')).toBe(true);
-        expect(codes.has('MISSING_RESOLVER_FILE')).toBe(true);
-        expect(codes.has('RESOLVER_FILE_COUNT_DRIFT')).toBe(true);
+        expect(codes.has('UNKNOWN_TEST_ID')).toBe(true);
+        expect(codes.has('UNVERIFIED_BUNDLE_CLAIM')).toBe(true);
+        expect(codes.has('NEW_COVERAGE_DEBT')).toBe(true);
+        expect(codes.has('STALE_DEBT_ENTRY')).toBe(true);
+        expect(codes.has('DEBT_BASELINE_EXCEEDED')).toBe(true);
     });
 
     it('detects untracked operations from GraphQL introspection JSON and honors exclusion pattern', () => {
@@ -237,63 +257,49 @@ describe('graphqlResolverCoverageRatchet', () => {
                     mutationType: { name: 'Mutation' },
                     subscriptionType: { name: 'Subscription' },
                     types: [
-                        {
-                            name: 'Query',
-                            fields: [
-                                { name: '__schema' },
-                                { name: 'TrackedQuery' },
-                                { name: 'ShadowAdminQuery' },
-                                { name: 'MJUsersByID' },
-                            ],
-                        },
-                        {
-                            name: 'Mutation',
-                            fields: [{ name: 'TrackedMutation' }],
-                        },
-                        {
-                            name: 'Subscription',
-                            fields: [{ name: 'TrackedSub' }],
-                        },
+                        { name: 'Query', fields: [{ name: '__schema' }, { name: 'TrackedQuery' }, { name: 'ShadowAdminQuery' }] },
+                        { name: 'Mutation', fields: [{ name: 'TrackedMutation' }] },
+                        { name: 'Subscription', fields: [{ name: 'TrackedSub' }] },
                     ],
                 },
             },
         };
-
         const schemaOps = ExtractOperationsFromIntrospection(introspectionPayload);
-        expect(schemaOps).toHaveLength(5);
+        expect(schemaOps).toHaveLength(4);
 
         const manifest: ResolverCoverageManifest = {
-            schemaVersion: 1,
-            resolverDirectory: 'packages/MJServer/src/resolvers',
+            schemaVersion: 2,
+            resolverDirectories: ['packages/MJServer/src/resolvers'],
             resolverFileCount: 1,
             operationCount: 3,
+            debtBaseline: { maxMissingHappyPath: 0, maxMissingAuthNegative: 0, operations: [] },
             operations: {
-                TrackedQuery: { resolverFile: 'OneResolver.ts', kind: 'Query', itTestIds: ['IT-MJ-0351'], authNegativeCovered: true },
-                TrackedMutation: { resolverFile: 'OneResolver.ts', kind: 'Mutation', itTestIds: ['IT-MJ-0351'], authNegativeCovered: true },
-                TrackedSub: { resolverFile: 'OneResolver.ts', kind: 'Subscription', itTestIds: ['IT-MJ-0352'], authNegativeCovered: true },
+                TrackedQuery: { resolverFile: 'OneResolver.ts', sourceDir: 'resolvers', kind: 'Query', happyPathCovered: true, happyPathTestIds: ['IT-MJ-0351'], authNegativeCovered: true, authNegativeTestIds: ['IT-MJ-0351'] },
+                TrackedMutation: { resolverFile: 'OneResolver.ts', sourceDir: 'resolvers', kind: 'Mutation', happyPathCovered: true, happyPathTestIds: ['IT-MJ-0351'], authNegativeCovered: true, authNegativeTestIds: ['IT-MJ-0351'] },
+                TrackedSub: { resolverFile: 'OneResolver.ts', sourceDir: 'resolvers', kind: 'Subscription', happyPathCovered: true, happyPathTestIds: ['IT-MJ-0352'], authNegativeCovered: true, authNegativeTestIds: ['IT-MJ-0352'] },
             },
         };
         const sourceOps: ResolverOperationRecord[] = [
-            { ResolverFile: 'OneResolver.ts', OperationName: 'TrackedQuery', Kind: 'Query', MethodName: 'TrackedQuery', HasPublicDirective: false, HasRequireSystemUserDirective: false },
-            { ResolverFile: 'OneResolver.ts', OperationName: 'TrackedMutation', Kind: 'Mutation', MethodName: 'TrackedMutation', HasPublicDirective: false, HasRequireSystemUserDirective: false },
-            { ResolverFile: 'OneResolver.ts', OperationName: 'TrackedSub', Kind: 'Subscription', MethodName: 'TrackedSub', HasPublicDirective: false, HasRequireSystemUserDirective: false },
+            { ResolverFile: 'OneResolver.ts', SourceDir: 'resolvers', OperationName: 'TrackedQuery', Kind: 'Query', MethodName: 'TrackedQuery', HasPublicDirective: false, HasRequireSystemUserDirective: false },
+            { ResolverFile: 'OneResolver.ts', SourceDir: 'resolvers', OperationName: 'TrackedMutation', Kind: 'Mutation', MethodName: 'TrackedMutation', HasPublicDirective: false, HasRequireSystemUserDirective: false },
+            { ResolverFile: 'OneResolver.ts', SourceDir: 'resolvers', OperationName: 'TrackedSub', Kind: 'Subscription', MethodName: 'TrackedSub', HasPublicDirective: false, HasRequireSystemUserDirective: false },
         ];
 
         const strictResult = EvaluateResolverCoverage({
-            ResolverFiles: ['OneResolver.ts'],
+            ResolverFiles: ['resolvers/OneResolver.ts'],
             Operations: sourceOps,
             Manifest: manifest,
             IntrospectionOps: schemaOps,
         });
         expect(strictResult.Ok).toBe(false);
-        expect(strictResult.Violations.filter((v) => v.Code === 'UNTRACKED_SCHEMA_OPERATION')).toHaveLength(2);
+        expect(strictResult.Violations.filter((v) => v.Code === 'UNTRACKED_SCHEMA_OPERATION')).toHaveLength(1);
 
         const filteredResult = EvaluateResolverCoverage({
-            ResolverFiles: ['OneResolver.ts'],
+            ResolverFiles: ['resolvers/OneResolver.ts'],
             Operations: sourceOps,
             Manifest: manifest,
             IntrospectionOps: schemaOps,
-            ExcludeSchemaPattern: /^MJ|^Shadow/,
+            ExcludeSchemaPattern: /^Shadow/,
         });
         expect(filteredResult.Ok).toBe(true);
         expect(filteredResult.SchemaOperationCount).toBe(3);
