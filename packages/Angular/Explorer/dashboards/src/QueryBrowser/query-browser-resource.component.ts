@@ -15,6 +15,7 @@ import {
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import type { QueryRefreshScope } from '@memberjunction/ng-query-viewer';
+import type { ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { ValidateStringParam, BoundNameList } from '../shared/agent-tool-validation';
 import {
     CreateLiveSheetHelperForProvider,
@@ -109,6 +110,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     private static treePanelCount = 0;
 
     public isLoading = true;
+    public ShowSemanticFinder = false;
     public Categories: MJQueryCategoryEntity[] = [];
 
     /** @deprecated Use {@link Categories}. */
@@ -1186,6 +1188,23 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     /** @deprecated Use {@link GetStatusIcon}. */
     public getStatusIcon(status: string): string {
       return this.GetStatusIcon(status);
+    }
+
+    public ToggleSemanticFinder(): void {
+        this.ShowSemanticFinder = !this.ShowSemanticFinder;
+        this.cdr.markForCheck();
+    }
+
+    public OnSemanticQueryPicked(event: ViewQueryPickerSelectionEvent): void {
+        if (!event || event.Kind !== 'query') {
+            return;
+        }
+        const match = this.Queries.find(q => UUIDsEqual(q.ID, event.Id));
+        if (match) {
+            this.SelectQuery(match);
+            this.ShowSemanticFinder = false;
+            this.cdr.markForCheck();
+        }
     }
 
     /** Apply both status and search filters to produce filteredQueries */

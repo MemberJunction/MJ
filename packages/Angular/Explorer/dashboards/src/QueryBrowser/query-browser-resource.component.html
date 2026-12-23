@@ -92,7 +92,32 @@
             <i class="fa-solid fa-times"></i>
           </button>
         }
+        <button
+          type="button"
+          class="clear-btn"
+          data-testid="query-browser-semantic-toggle"
+          [attr.aria-expanded]="ShowSemanticFinder"
+          [title]="ShowSemanticFinder ? 'Hide semantic query finder' : 'Open semantic query finder'"
+          aria-label="Toggle semantic query finder"
+          (click)="ToggleSemanticFinder()">
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+        </button>
       </div>
+      @if (ShowSemanticFinder) {
+        <div class="semantic-finder-wrap" data-testid="query-browser-semantic-finder">
+          <mj-view-query-picker
+            Mode="queries"
+            [Provider]="Provider"
+            [SelectedItemId]="selectedQuery?.ID ?? null"
+            [SelectedItemKind]="'query'"
+            [IncludeNonApprovedQueries]="CanApproveQueries"
+            [AlwaysOpen]="true"
+            [Placeholder]="'Semantic search accessible queries...'"
+            [AriaLabel]="'Semantic search for accessible queries'"
+            (ItemSelected)="OnSemanticQueryPicked($event)">
+          </mj-view-query-picker>
+        </div>
+      }
     </div>
 
     <!-- Status Filters -->

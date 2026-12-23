@@ -1,6 +1,7 @@
 import { Component, ChangeDetectorRef, ViewChild } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { CompositeKey } from '@memberjunction/core';
+import type { ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { BaseConfigPanel } from './base-config-panel';
 import { PanelConfig } from '../models/dashboard-types';
 import {
@@ -256,6 +257,38 @@ export class ViewConfigPanelComponent extends BaseConfigPanel {
     /** @deprecated Use {@link OnTitleChange}. */
     public onTitleChange(): void {
       return this.OnTitleChange();
+    }
+
+    /**
+     * Handle view selection from `<mj-view-query-picker>` (permission-aware hybrid search).
+     */
+    public OnPickerViewSelected(event: ViewQueryPickerSelectionEvent): void {
+        if (!event || event.Kind !== 'view') {
+            return;
+        }
+        this.ViewError = '';
+        const oldViewName = this.ViewName;
+        this.ViewId = event.Id;
+        this.ViewName = event.Name;
+        if (event.EntityName) {
+            this.entityName = event.EntityName;
+        }
+        if (!this.title || this.title === oldViewName || this.title === this.previousViewName) {
+            this.title = event.Name;
+        }
+        this.previousViewName = event.Name;
+        this.emitConfigChanged();
+        this.cdr.detectChanges();
+    }
+
+    /**
+     * Clear view selection from `<mj-view-query-picker>`.
+     */
+    public OnPickerViewCleared(): void {
+        this.ViewId = '';
+        this.ViewName = '';
+        this.emitConfigChanged();
+        this.cdr.detectChanges();
     }
 
     /**

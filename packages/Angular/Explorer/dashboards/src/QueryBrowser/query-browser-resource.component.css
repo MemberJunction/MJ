@@ -12,6 +12,10 @@
     background: var(--mj-bg-page);
 }
 
+.semantic-finder-wrap {
+    margin-top: 8px;
+}
+
 /* Left Panel: Query Tree (Command Studio Rail) */
 .query-tree-panel {
     flex-shrink: 0;
