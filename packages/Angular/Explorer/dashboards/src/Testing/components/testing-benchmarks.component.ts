@@ -32,8 +32,13 @@ import {
   type LeaderboardHistory,
 } from '@memberjunction/testing-engine-base';
 import {
+  LoadBenchmarkSuiteOptions,
   LoadTestingWorkbenchSnapshot,
 } from '../testing-workbench-data';
+import {
+  LoadTestingWorkbenchFilters,
+  SaveTestingWorkbenchFilters,
+} from '../testing-workbench-prefs';
 
 export type BenchmarkSortColumn =
   | 'rank'
@@ -86,6 +91,12 @@ function compareSemver(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+function isValidLeaderboardEntry(raw: unknown): raw is LeaderboardEntry {
+  if (!raw || typeof raw !== 'object') return false;
+  const e = raw as Record<string, unknown>;
+  return typeof e['configSlug'] === 'string' && typeof e['aiConfigurationName'] === 'string';
+}
+
 const CHART_WIDTH = 640; // SVG viewBox width for benchmark version regression trendline
 const CHART_HEIGHT = 210; // SVG viewBox height for benchmark version regression trendline
 const CHART_PAD_X = 48; // Horizontal inset keeping Y-axis labels unclipped
@@ -94,7 +105,6 @@ const SERIES_TOKEN_COLORS: readonly string[] = [
   'var(--mj-brand-primary)',
   'var(--mj-status-success)',
   'var(--mj-status-warning)',
-  'var(--mj-text-violet)',
   'var(--mj-status-info)',
   'var(--mj-status-error)',
 ];
@@ -104,7 +114,7 @@ const SERIES_TOKEN_COLORS: readonly string[] = [
  *
  * Supports switching across any benchmark definition (defaulting to shipped `MJ Bench v1.0`),
  * auto-loading Leaderboard + Heatmap + Regression Trends from `Testing.GetBenchmarkLeaderboard`,
- * and inspecting Suite-scoped Matrix & Pareto Frontier comparisons across AI configurations.
+ * and lazily inspecting Suite-scoped Matrix & Pareto Frontier comparisons across AI configurations.
  */
 @Component({
   standalone: false,
@@ -121,6 +131,7 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   public ActiveSection: 'leaderboard' | 'suite-matrix' = 'leaderboard';
   public IsLoading = false;
   public LoadError: string | null = null;
+  public LeaderboardWarning: string | null = null;
   public Definitions: BenchmarkDefinitionSummary[] = [];
   public SelectedBenchmarkId = '';
   public DataSource: 'artifact' | 'live-db' | 'none' = 'none';
@@ -143,10 +154,13 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   public TrendVersions: string[] = [];
   public TrendSeries: BenchmarkTrendSeries[] = [];
 
-  // Suite-scoped Matrix & Pareto Frontier state
+  // Suite-scoped Matrix & Pareto Frontier state (loaded lazily on first visit to Suite Matrix)
   public SuiteLoading = false;
+  public SuiteLoaded = false;
+  public SuiteLoadError: string | null = null;
   public SuiteOptions: Array<{ ID: string; Name: string }> = [];
   public SelectedSuiteId = '';
+  public SelectedPassK = 1;
   public ParetoCandidates: ParetoWidgetCandidate[] = [];
   public MatrixData: TestResultsMatrixData | null = null;
   public SuiteTrialsCount: number | null = null;
@@ -155,6 +169,9 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   public readonly ChartHeight = CHART_HEIGHT;
   public readonly ChartPadX = CHART_PAD_X;
   public readonly ChartPadY = CHART_PAD_Y;
+
+  private leaderboardRequestSeq = 0;
+  private matrixRequestSeq = 0;
 
   public get ActiveDefinition(): BenchmarkDefinitionSummary | null {
     return this.Definitions.find((d) => d.Id === this.SelectedBenchmarkId) ?? this.Definitions[0] ?? null;
@@ -165,17 +182,22 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   }
 
   public ngOnInit(): void {
+    this.SelectedPassK = LoadTestingWorkbenchFilters().Matrix.PassK;
     void this.LoadBenchmarkData();
-    void this.LoadSuiteMatrixData();
   }
 
   public OnRefresh(): void {
     void this.LoadBenchmarkData(this.SelectedBenchmarkId || undefined);
-    void this.LoadSuiteMatrixData(this.SelectedSuiteId || undefined);
+    if (this.ActiveSection === 'suite-matrix' || this.SuiteLoaded) {
+      void this.LoadSuiteMatrixData(this.SelectedSuiteId || undefined);
+    }
   }
 
   public SetSection(section: 'leaderboard' | 'suite-matrix'): void {
     this.ActiveSection = section;
+    if (section === 'suite-matrix' && !this.SuiteLoaded && !this.SuiteLoading) {
+      void this.LoadSuiteMatrixData(this.SelectedSuiteId || undefined);
+    }
     this.cdr.markForCheck();
   }
 
@@ -190,9 +212,19 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
     void this.LoadSuiteMatrixData(suiteId);
   }
 
+  public OnPassKChange(k: number): void {
+    this.SelectedPassK = k;
+    const filters = LoadTestingWorkbenchFilters();
+    filters.Matrix.PassK = k;
+    void SaveTestingWorkbenchFilters(filters);
+    this.cdr.markForCheck();
+  }
+
   public async LoadBenchmarkData(benchmarkId?: string): Promise<void> {
+    const seq = ++this.leaderboardRequestSeq;
     this.IsLoading = true;
     this.LoadError = null;
+    this.LeaderboardWarning = null;
     this.cdr.markForCheck();
     try {
       const provider: IMetadataProvider = this.ProviderToUse ?? Metadata.Provider;
@@ -203,12 +235,14 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
           { BenchmarkId: benchmarkId ?? null },
           { provider },
         );
+        if (seq !== this.leaderboardRequestSeq) return;
         if (res.Success && res.Output) {
           this.Definitions = res.Output.Definitions ?? [];
           this.SelectedBenchmarkId = res.Output.ActiveBenchmarkId || this.Definitions[0]?.Id || '';
           this.LeaderboardPayload = res.Output.Leaderboard;
           this.HistoryPayload = res.Output.History;
           this.DataSource = res.Output.Source;
+          this.LeaderboardWarning = res.Output.Warning ?? null;
           this.recomputeViewModels();
           return;
         }
@@ -217,52 +251,101 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
         this.LoadError = 'Current provider does not support Testing.GetBenchmarkLeaderboard.';
       }
     } catch (err) {
+      if (seq !== this.leaderboardRequestSeq) return;
       this.LoadError = err instanceof Error ? err.message : 'Failed to load benchmark leaderboard.';
     } finally {
-      this.IsLoading = false;
-      this.cdr.markForCheck();
+      if (seq === this.leaderboardRequestSeq) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
   public async LoadSuiteMatrixData(suiteId?: string): Promise<void> {
+    const seq = ++this.matrixRequestSeq;
     this.SuiteLoading = true;
+    this.SuiteLoadError = null;
     this.cdr.markForCheck();
     try {
       const provider: IMetadataProvider = this.ProviderToUse ?? Metadata.Provider;
-      const snap = await LoadTestingWorkbenchSnapshot(provider, suiteId ? { SuiteId: suiteId } : undefined);
-      this.SuiteOptions = snap.SuiteOptions;
-      if (!suiteId && this.SuiteOptions.length > 0) {
-        // Default to the suite whose runs produced the Pareto candidates (richest multi-config suite), else first suite
-        const preferred =
-          this.SuiteOptions.find((s) => s.Name === 'MJ Bench — Sage') ??
-          this.SuiteOptions.find((s) => s.Name.startsWith('MJ Bench —')) ??
-          this.SuiteOptions[0];
-        if (preferred) {
-          this.SelectedSuiteId = preferred.ID;
-          const scopedSnap = await LoadTestingWorkbenchSnapshot(provider, { SuiteId: preferred.ID });
-          this.ParetoCandidates = scopedSnap.ParetoCandidates;
-          this.MatrixData = scopedSnap.MatrixData;
-          this.SuiteTrialsCount = scopedSnap.MaxExecutedTrials;
-          return;
+      let targetSuiteId = suiteId?.trim() || this.SelectedSuiteId;
+
+      if (this.SuiteOptions.length === 0 || !targetSuiteId) {
+        const opts = await LoadBenchmarkSuiteOptions(provider);
+        if (seq !== this.matrixRequestSeq) return;
+        this.SuiteOptions = opts.Suites;
+        if (opts.ErrorMessage) {
+          this.SuiteLoadError = opts.ErrorMessage;
+        }
+        if (!targetSuiteId) {
+          targetSuiteId = opts.RecommendedSuiteId;
         }
       }
+
+      this.SelectedSuiteId = targetSuiteId;
+      if (!targetSuiteId) {
+        this.ParetoCandidates = [];
+        this.MatrixData = null;
+        this.SuiteTrialsCount = null;
+        this.SuiteLoaded = true;
+        return;
+      }
+
+      const snap = await LoadTestingWorkbenchSnapshot(provider, { SuiteId: targetSuiteId });
+      if (seq !== this.matrixRequestSeq) return;
       this.ParetoCandidates = snap.ParetoCandidates;
       this.MatrixData = snap.MatrixData;
       this.SuiteTrialsCount = snap.MaxExecutedTrials;
+      if (snap.LoadErrors.length > 0) {
+        this.SuiteLoadError = snap.LoadErrors.join(' ');
+      }
+      this.SuiteLoaded = true;
+    } catch (err) {
+      if (seq !== this.matrixRequestSeq) return;
+      this.SuiteLoadError = err instanceof Error ? err.message : 'Failed to load suite matrix and Pareto frontier.';
     } finally {
-      this.SuiteLoading = false;
-      this.cdr.markForCheck();
+      if (seq === this.matrixRequestSeq) {
+        this.SuiteLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
-  public OnSort(column: BenchmarkSortColumn): void {
-    if (this.SortColumn === column) {
+  public OnToggleJsonLoader(): void {
+    this.JsonLoaderOpen = !this.JsonLoaderOpen;
+    this.JsonParseError = null;
+    this.cdr.markForCheck();
+  }
+
+  public OnApplyJsonPayload(): void {
+    this.JsonParseError = null;
+    const raw = this.JsonDraft.trim();
+    if (!raw) {
+      this.JsonParseError = 'Paste a benchmark leaderboard or history JSON payload.';
+      this.cdr.markForCheck();
+      return;
+    }
+    const parsed = SafeJSONParse<Leaderboard | LeaderboardHistory>(raw, false);
+    if (!parsed || !Array.isArray(parsed.entries) || !parsed.entries.every(isValidLeaderboardEntry)) {
+      this.JsonParseError = 'Invalid JSON: expected an object with an "entries" array containing configSlug and aiConfigurationName.';
+      this.cdr.markForCheck();
+      return;
+    }
+    this.LeaderboardPayload = parsed as Leaderboard;
+    this.HistoryPayload = parsed as LeaderboardHistory;
+    this.DataSource = 'artifact';
+    this.LeaderboardWarning = null;
+    this.JsonLoaderOpen = false;
+    this.recomputeViewModels();
+    this.cdr.markForCheck();
+  }
+
+  public OnSort(col: BenchmarkSortColumn): void {
+    if (this.SortColumn === col) {
       this.SortDirection = this.SortDirection === 'asc' ? 'desc' : 'asc';
     } else {
-      this.SortColumn = column;
-      this.SortDirection = column === 'rank' || column === 'aiConfigurationName' || column === 'latencyP50Ms' || column === 'latencyP95Ms' || column === 'totalCostUsd'
-        ? 'asc'
-        : 'desc';
+      this.SortColumn = col;
+      this.SortDirection = col === 'rank' || col === 'aiConfigurationName' || col === 'latencyP50Ms' || col === 'latencyP95Ms' || col === 'totalCostUsd' ? 'asc' : 'desc';
     }
     this.recomputeSortedEntries();
     this.cdr.markForCheck();
@@ -280,68 +363,45 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
     this.cdr.markForCheck();
   }
 
-  public OnToggleJsonLoader(): void {
-    this.JsonLoaderOpen = !this.JsonLoaderOpen;
-    this.JsonParseError = null;
-    this.cdr.markForCheck();
-  }
-
-  public OnApplyJsonPayload(): void {
-    this.JsonParseError = null;
-    const raw = this.JsonDraft.trim();
-    if (!raw) {
-      this.JsonParseError = 'Paste a benchmark leaderboard or history JSON document first.';
-      this.cdr.markForCheck();
-      return;
-    }
-    const parsed = SafeJSONParse<Leaderboard>(raw, false);
-    if (!parsed || !Array.isArray(parsed.entries)) {
-      this.JsonParseError = 'JSON must contain an "entries" array matching leaderboard.schema.json.';
-      this.cdr.markForCheck();
-      return;
-    }
-    this.LeaderboardPayload = parsed;
-    this.HistoryPayload = parsed;
-    this.DataSource = 'artifact';
-    this.JsonLoaderOpen = false;
-    this.recomputeViewModels();
-    this.cdr.markForCheck();
-  }
-
-  public HeatCellStyle(score: number | null): Record<string, string> {
-    if (score == null) {
-      return { background: 'var(--mj-bg-surface-sunken)', color: 'var(--mj-text-muted)' };
-    }
-    if (score >= 85) {
-      return { background: 'var(--mj-status-success-bg)', color: 'var(--mj-status-success-text)' };
-    }
-    if (score >= 65) {
-      return { background: 'var(--mj-status-warning-bg)', color: 'var(--mj-status-warning-text)' };
-    }
-    return { background: 'var(--mj-status-error-bg)', color: 'var(--mj-status-error-text)' };
-  }
-
-  public AxisTickY(value: number): number {
-    const plotHeight = CHART_HEIGHT - CHART_PAD_Y * 2;
-    return CHART_PAD_Y + plotHeight - (value / 100) * plotHeight;
-  }
-
-  public VersionTickX(index: number): number {
-    const plotWidth = CHART_WIDTH - CHART_PAD_X * 2;
-    if (this.TrendVersions.length <= 1) {
-      return CHART_PAD_X + plotWidth / 2;
-    }
-    return CHART_PAD_X + (index / (this.TrendVersions.length - 1)) * plotWidth;
+  public FormatMetric(value: number | null | undefined, digits = 1, suffix = ''): string {
+    if (value == null || !Number.isFinite(value)) return '—';
+    return `${value.toFixed(digits)}${suffix}`;
   }
 
   public FormatLatency(ms: number | null | undefined): string {
-    if (ms == null || !Number.isFinite(ms) || ms <= 0) return '—';
+    if (ms == null || !Number.isFinite(ms)) return '—';
     return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
   }
 
   public FormatCost(usd: number | null | undefined): string {
     if (usd == null || !Number.isFinite(usd)) return '—';
-    return `$${usd.toFixed(usd >= 1 ? 2 : 4)}`;
+    return usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+  }
+
+  public HeatCellStyle(score: number | null | undefined): Record<string, string> {
+    if (score == null || !Number.isFinite(score)) {
+      return { background: 'transparent', color: 'var(--mj-text-muted)' };
+    }
+    if (score >= 85) {
+      return { background: 'color-mix(in srgb, var(--mj-status-success) 16%, transparent)', color: 'var(--mj-status-success-text)' };
+    }
+    if (score >= 65) {
+      return { background: 'color-mix(in srgb, var(--mj-status-warning) 16%, transparent)', color: 'var(--mj-status-warning-text)' };
+    }
+    return { background: 'color-mix(in srgb, var(--mj-status-error) 16%, transparent)', color: 'var(--mj-status-error-text)' };
+  }
+
+  public AxisTickY(value: number): number {
+    const clamped = Math.max(0, Math.min(100, value));
+    const usable = CHART_HEIGHT - CHART_PAD_Y * 2;
+    return CHART_PAD_Y + usable * (1 - clamped / 100);
+  }
+
+  public VersionTickX(index: number): number {
+    const count = this.TrendVersions.length;
+    const usable = CHART_WIDTH - CHART_PAD_X * 2;
+    if (count <= 1) return CHART_WIDTH / 2;
+    return CHART_PAD_X + (usable * index) / (count - 1);
   }
 
   public OnMatrixCellClick(event: MatrixCellClickEvent): void {
@@ -376,22 +436,22 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
         case 'aiConfigurationName':
           return a.aiConfigurationName.localeCompare(b.aiConfigurationName) * dir;
         case 'mjVersion':
-          return compareSemver(a.mjVersion, b.mjVersion) * dir;
+          return compareSemver(a.mjVersion ?? '', b.mjVersion ?? '') * dir;
         case 'intelligenceIndex':
-          return (a.intelligenceIndex - b.intelligenceIndex) * dir;
+          return ((a.intelligenceIndex ?? -1) - (b.intelligenceIndex ?? -1)) * dir;
         case 'reliabilityPassK':
-          return (a.reliabilityPassK - b.reliabilityPassK) * dir;
+          return ((a.reliabilityPassK ?? -1) - (b.reliabilityPassK ?? -1)) * dir;
         case 'latencyP50Ms':
-          return (a.latencyP50Ms - b.latencyP50Ms) * dir;
+          return ((a.latencyP50Ms ?? Number.MAX_SAFE_INTEGER) - (b.latencyP50Ms ?? Number.MAX_SAFE_INTEGER)) * dir;
         case 'latencyP95Ms':
-          return (a.latencyP95Ms - b.latencyP95Ms) * dir;
+          return ((a.latencyP95Ms ?? Number.MAX_SAFE_INTEGER) - (b.latencyP95Ms ?? Number.MAX_SAFE_INTEGER)) * dir;
         case 'totalCostUsd':
-          return (a.totalCostUsd - b.totalCostUsd) * dir;
+          return ((a.totalCostUsd ?? Number.MAX_SAFE_INTEGER) - (b.totalCostUsd ?? Number.MAX_SAFE_INTEGER)) * dir;
         case 'valueScore':
-          return (a.valueScore - b.valueScore) * dir;
+          return ((a.valueScore ?? -1) - (b.valueScore ?? -1)) * dir;
         case 'rank':
         default:
-          return (a.rank - b.rank) * dir;
+          return ((a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER)) * dir;
       }
     });
     this.SortedEntries = entries;
@@ -442,7 +502,7 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
 
   private recomputeTrends(): void {
     const historyEntries = this.HistoryPayload?.entries ?? this.LeaderboardPayload?.entries ?? [];
-    const versions = Array.from(new Set(historyEntries.map((e) => e.mjVersion))).sort(compareSemver);
+    const versions = Array.from(new Set(historyEntries.map((e) => e.mjVersion).filter(Boolean))).sort(compareSemver);
     this.TrendVersions = versions;
     if (versions.length === 0) {
       this.TrendSeries = [];
@@ -456,7 +516,9 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
         ByVersion: new Map<string, number>(),
       };
       const value = this.TrendMetric === 'intelligenceIndex' ? entry.intelligenceIndex : entry.reliabilityPassK;
-      bucket.ByVersion.set(entry.mjVersion, value);
+      if (value != null && Number.isFinite(value)) {
+        bucket.ByVersion.set(entry.mjVersion, value);
+      }
       byConfig.set(entry.configSlug, bucket);
     }
 

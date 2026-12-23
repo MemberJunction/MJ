@@ -33,6 +33,7 @@ import {
   type InspectableRunEntity,
 } from '@memberjunction/testing-engine-base';
 import {
+  ExecuteCanaryControl,
   FetchCanaryReport,
   LoadSubjectComparisonMatrix,
   LoadTestingWorkbenchSnapshot,
@@ -522,33 +523,16 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     if (!confirmed) {
       return;
     }
-    const provider = this.ProviderToUse as Partial<IRemoteOperationProvider> | null | undefined;
-    if (!provider || typeof provider.RouteOperation !== 'function') {
-      this.CanaryErrorMessage = 'Current provider does not support remote operation Testing.ControlCanary.';
-      SharedService.Instance.CreateSimpleNotification(this.CanaryErrorMessage, 'error', 4000);
-      this.cdr.markForCheck();
-      return;
-    }
     this.CanaryErrorMessage = null;
-    try {
-      const result = await provider.RouteOperation<CanaryControlRequestEvent, unknown>(
-        'Testing.ControlCanary',
-        { SplitTestID: event.SplitTestID, Action: event.Action },
-        { provider: this.ProviderToUse },
-      );
-      if (result.Success) {
-        SharedService.Instance.CreateSimpleNotification(`Canary ${event.Action} succeeded.`, 'success', 2500);
-        await this.loadCanaryReport(event.SplitTestID);
-      } else {
-        this.CanaryErrorMessage = result.ErrorMessage ?? `Canary ${event.Action} failed.`;
-        SharedService.Instance.CreateSimpleNotification(this.CanaryErrorMessage, 'error', 4000);
-      }
-    } catch (error) {
-      this.CanaryErrorMessage = error instanceof Error ? error.message : String(error);
+    const result = await ExecuteCanaryControl(this.ProviderToUse, event);
+    if (result.Success) {
+      SharedService.Instance.CreateSimpleNotification(`Canary ${event.Action} succeeded.`, 'success', 2500);
+      await this.loadCanaryReport(event.SplitTestID);
+    } else {
+      this.CanaryErrorMessage = result.ErrorMessage ?? `Canary ${event.Action} failed.`;
       SharedService.Instance.CreateSimpleNotification(this.CanaryErrorMessage, 'error', 4000);
-    } finally {
-      this.cdr.markForCheck();
     }
+    this.cdr.markForCheck();
   }
 
   public OnProposalReviewAction(_event: EvalProposalReviewActionEvent): void {

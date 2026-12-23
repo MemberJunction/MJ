@@ -1,24 +1,24 @@
 /**
  * @fileoverview Read-only Remote Operation `Testing.GetBenchmarkLeaderboard`.
  *
- * Discovers benchmark definitions (e.g. shipped `mj-bench/definitions/*.json` and live
+ * Discovers benchmark definitions (shipped `mj-bench/definitions/*.json` plus live
  * database suites) and returns the active benchmark's Leaderboard + History payloads so the
- * Testing Workbench `Benchmarks` view loads rich, real results automatically without manual
+ * Testing Workbench `Benchmarks` view loads real results automatically without manual
  * JSON pasting.
  */
 
-import * as fs from 'node:fs';
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
     BaseRemotableOperation,
-    IRunViewProvider,
+    LogError,
     RemoteOperationError,
     RunView,
     UserInfo,
     type IMetadataProvider,
     type RemoteOpServerContext,
 } from '@memberjunction/core';
-import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { GroupByUUID, RegisterClass, SafeJSONParse, UUIDSet } from '@memberjunction/global';
 import {
     TESTING_GET_BENCHMARK_LEADERBOARD_KEY,
     type BenchmarkDefinition,
@@ -37,6 +37,7 @@ const LIVE_DB_BENCHMARK_ID = 'live-suite-runs';
 const MAX_LIVE_SUITE_RUNS = 200; // Bounded query window for live suite-run aggregation
 const MS_PER_SECOND = 1000; // Convert duration seconds to milliseconds for latency stats
 const SCORE_SCALE = 100; // Convert [0, 1] pass rates to [0, 100] index scale
+const DEFAULT_MJ_BENCH_PREFIX = 'mj-bench';
 
 interface SuiteRunProjection {
     ID: string;
@@ -60,14 +61,20 @@ interface DiscoveredDefinition {
     Definition: BenchmarkDefinition;
 }
 
-function asRunViewProvider(provider: IMetadataProvider): IRunViewProvider {
-    return provider as unknown as IRunViewProvider;
+interface CachedJsonEntry {
+    MtimeMs: number;
+    Value: unknown;
 }
+
+const jsonFileCache = new Map<string, CachedJsonEntry>();
 
 function assertCallerCanReadBenchmarks(provider: IMetadataProvider, user: UserInfo): void {
     const entity = provider.Entities.find((e) => e.Name === 'MJ: Test Suite Runs');
     if (!entity) {
-        return;
+        throw new RemoteOperationError(
+            'FORBIDDEN',
+            'Benchmark metadata entity (MJ: Test Suite Runs) is unavailable; access denied.',
+        );
     }
     const perms = entity.GetUserPermisions(user);
     if (!perms.CanRead) {
@@ -78,11 +85,30 @@ function assertCallerCanReadBenchmarks(provider: IMetadataProvider, user: UserIn
     }
 }
 
-function findRepoRootWithBenchDir(startDir: string): string | null {
+async function isDirectory(dirPath: string): Promise<boolean> {
+    try {
+        const st = await fs.stat(dirPath);
+        return st.isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+async function findBenchRoot(startDir: string): Promise<string | null> {
+    const envDir = process.env.MJ_BENCH_DIR?.trim();
+    if (envDir) {
+        const resolvedEnv = path.resolve(envDir);
+        if (await isDirectory(path.join(resolvedEnv, 'definitions'))) {
+            return path.dirname(resolvedEnv);
+        }
+        if (await isDirectory(path.join(resolvedEnv, 'mj-bench', 'definitions'))) {
+            return resolvedEnv;
+        }
+    }
+
     let current = path.resolve(startDir);
     for (let depth = 0; depth <= MAX_REPO_SEARCH_DEPTH; depth++) {
-        const candidate = path.join(current, 'mj-bench', 'definitions');
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        if (await isDirectory(path.join(current, 'mj-bench', 'definitions'))) {
             return current;
         }
         const parent = path.dirname(current);
@@ -94,28 +120,66 @@ function findRepoRootWithBenchDir(startDir: string): string | null {
     return null;
 }
 
-function readJsonFile<T>(filePath: string): T | null {
+async function readJsonFile<T>(filePath: string): Promise<T | null> {
     try {
-        if (!fs.existsSync(filePath)) {
+        const st = await fs.stat(filePath);
+        const cached = jsonFileCache.get(filePath);
+        if (cached && cached.MtimeMs === st.mtimeMs) {
+            return cached.Value as T;
+        }
+        const raw = await fs.readFile(filePath, 'utf8');
+        const parsed = SafeJSONParse<T>(raw, false);
+        if (parsed == null) {
+            LogError(`Testing.GetBenchmarkLeaderboard: failed to parse JSON artifact at ${filePath}`);
             return null;
         }
-        const raw = fs.readFileSync(filePath, 'utf8');
-        return SafeJSONParse<T>(raw, false);
-    } catch {
+        jsonFileCache.set(filePath, { MtimeMs: st.mtimeMs, Value: parsed });
+        return parsed;
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT') {
+            LogError(`Testing.GetBenchmarkLeaderboard: error reading ${filePath}`, undefined, error);
+        }
         return null;
     }
 }
 
-function discoverRepositoryDefinitions(repoRoot: string): DiscoveredDefinition[] {
+async function resolveSafeBenchFile(repoRoot: string, relativeOrSubPath: string): Promise<string | null> {
+    try {
+        const benchRootReal = await fs.realpath(path.join(repoRoot, 'mj-bench'));
+        const candidate = path.resolve(repoRoot, relativeOrSubPath);
+        const candidateReal = await fs.realpath(candidate);
+        const allowedPrefix = benchRootReal + path.sep;
+        if (!candidateReal.startsWith(allowedPrefix)) {
+            LogError(`Testing.GetBenchmarkLeaderboard: blocked path outside mj-bench/: ${relativeOrSubPath}`);
+            return null;
+        }
+        return candidateReal;
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT') {
+            LogError(`Testing.GetBenchmarkLeaderboard: failed resolving path ${relativeOrSubPath}`, undefined, error);
+        }
+        return null;
+    }
+}
+
+async function discoverRepositoryDefinitions(repoRoot: string): Promise<DiscoveredDefinition[]> {
     const defsDir = path.join(repoRoot, 'mj-bench', 'definitions');
-    if (!fs.existsSync(defsDir)) {
+    if (!(await isDirectory(defsDir))) {
         return [];
     }
-    const files = fs.readdirSync(defsDir).filter((f) => f.endsWith('.json')).sort();
+    let files: string[];
+    try {
+        files = (await fs.readdir(defsDir)).filter((f) => f.endsWith('.json')).sort();
+    } catch (error) {
+        LogError(`Testing.GetBenchmarkLeaderboard: failed listing definitions in ${defsDir}`, undefined, error);
+        return [];
+    }
     const discovered: DiscoveredDefinition[] = [];
     for (const file of files) {
         const fullPath = path.join(defsDir, file);
-        const parsed = readJsonFile<BenchmarkDefinition>(fullPath);
+        const parsed = await readJsonFile<BenchmarkDefinition>(fullPath);
         if (!parsed || !parsed.name || !Array.isArray(parsed.pillars)) {
             continue;
         }
@@ -141,19 +205,66 @@ function discoverRepositoryDefinitions(repoRoot: string): DiscoveredDefinition[]
     return discovered;
 }
 
-function hydrateEntryTargetScores(repoRoot: string, entry: LeaderboardEntry): LeaderboardEntry {
+async function resolveDefinitionArtifacts(
+    repoRoot: string,
+    def: DiscoveredDefinition,
+): Promise<{ LatestPath: string | null; HistoryPath: string | null }> {
+    const latestCandidates: string[] = [];
+    const historyCandidates: string[] = [];
+
+    if (def.Definition.leaderboardPath) {
+        latestCandidates.push(def.Definition.leaderboardPath);
+    }
+    if (def.Definition.historyPath) {
+        historyCandidates.push(def.Definition.historyPath);
+    }
+
+    // Per-definition subfolder: mj-bench/leaderboard/<defId>/latest.json
+    latestCandidates.push(path.join('mj-bench', 'leaderboard', def.Summary.Id, 'latest.json'));
+    historyCandidates.push(path.join('mj-bench', 'leaderboard', def.Summary.Id, 'history.json'));
+
+    // Default mj-bench leaderboard only applies to mj-bench* definitions (never arbitrary custom definitions)
+    if (def.Summary.Id.toLowerCase().startsWith(DEFAULT_MJ_BENCH_PREFIX)) {
+        latestCandidates.push(path.join('mj-bench', 'leaderboard', 'latest.json'));
+        historyCandidates.push(path.join('mj-bench', 'leaderboard', 'history.json'));
+    }
+
+    let latestPath: string | null = null;
+    for (const rel of latestCandidates) {
+        const resolved = await resolveSafeBenchFile(repoRoot, rel);
+        if (resolved) {
+            latestPath = resolved;
+            break;
+        }
+    }
+
+    let historyPath: string | null = null;
+    for (const rel of historyCandidates) {
+        const resolved = await resolveSafeBenchFile(repoRoot, rel);
+        if (resolved) {
+            historyPath = resolved;
+            break;
+        }
+    }
+
+    return { LatestPath: latestPath, HistoryPath: historyPath };
+}
+
+async function hydrateEntryTargetScores(
+    repoRoot: string,
+    entry: LeaderboardEntry,
+): Promise<LeaderboardEntry> {
     if (Array.isArray(entry.targetScores) && entry.targetScores.length > 0) {
         return entry;
     }
     if (!entry.runPath) {
         return entry;
     }
-    const resolved = path.resolve(repoRoot, entry.runPath);
-    const allowedPrefix = path.resolve(repoRoot, 'mj-bench') + path.sep;
-    if (!resolved.startsWith(allowedPrefix)) {
+    const safePath = await resolveSafeBenchFile(repoRoot, entry.runPath);
+    if (!safePath) {
         return entry;
     }
-    const artifact = readJsonFile<BenchmarkRunArtifact>(resolved);
+    const artifact = await readJsonFile<BenchmarkRunArtifact>(safePath);
     if (!artifact || !Array.isArray(artifact.targetScores)) {
         return entry;
     }
@@ -199,9 +310,106 @@ function computePercentile(values: readonly number[], quantile: number): number 
     return sorted[idx];
 }
 
+function distinctSuiteIdSet(rows: readonly SuiteRunProjection[]): UUIDSet {
+    const set = new UUIDSet();
+    for (const row of rows) {
+        if (row.SuiteID) {
+            set.Add(row.SuiteID);
+        }
+    }
+    return set;
+}
+
+function buildEntryFromRuns(
+    slug: string,
+    name: string,
+    mjVersion: string,
+    allRuns: readonly SuiteRunProjection[],
+    headlineRuns: readonly SuiteRunProjection[],
+): LeaderboardEntry {
+    const totalTests = headlineRuns.reduce((s, r) => s + (r.TotalTests ?? 0), 0);
+    const passedTests = headlineRuns.reduce((s, r) => s + (r.PassedTests ?? 0), 0);
+    const passRatePct = totalTests > 0 ? (passedTests / totalTests) * SCORE_SCALE : 0;
+    const durationsMs = headlineRuns
+        .map((r) => (r.TotalDurationSeconds != null ? r.TotalDurationSeconds * MS_PER_SECOND : null))
+        .filter((v): v is number => v != null && Number.isFinite(v));
+    const totalCostUsd = headlineRuns.reduce((s, r) => s + (r.TotalCostUSD ?? 0), 0);
+    const latest = headlineRuns[0] ?? allRuns[0];
+    const runDate = latest?.StartedAt ? new Date(latest.StartedAt).toISOString() : new Date().toISOString();
+
+    // Group per-suite target scores across all runs for heatmap visibility (O(n) via GroupByUUID)
+    const runsBySuite = GroupByUUID(allRuns, (r) => r.SuiteID);
+    const targetScores = Array.from(runsBySuite.Values()).map((suiteRuns) => {
+        const first = suiteRuns[0];
+        const stTotal = suiteRuns.reduce((s, r) => s + (r.TotalTests ?? 0), 0);
+        const stPass = suiteRuns.reduce((s, r) => s + (r.PassedTests ?? 0), 0);
+        const stDur = suiteRuns
+            .map((r) => (r.TotalDurationSeconds != null ? r.TotalDurationSeconds * MS_PER_SECOND : null))
+            .filter((v): v is number => v != null && Number.isFinite(v));
+        const stCost = suiteRuns.reduce((s, r) => s + (r.TotalCostUSD ?? 0), 0);
+        const pct = stTotal > 0 ? (stPass / stTotal) * SCORE_SCALE : 0;
+        return {
+            targetId: first.SuiteID,
+            targetName: first.Suite?.trim() || first.SuiteID,
+            pillarId: 'live-suites',
+            kind: 'agent' as const,
+            score: Number(pct.toFixed(2)),
+            passK: Number(pct.toFixed(2)),
+            latencyP50Ms: Math.round(computePercentile(stDur, 0.5)),
+            latencyP95Ms: Math.round(computePercentile(stDur, 0.95)),
+            totalCostUsd: Number(stCost.toFixed(4)),
+            trialsExecuted: stTotal,
+            trialsPassed: stPass,
+        };
+    });
+
+    const valueScore =
+        totalCostUsd > 0
+            ? Number((passRatePct / Math.max(0.1, 1 + Math.log10(1 + totalCostUsd))).toFixed(2))
+            : Number(passRatePct.toFixed(2));
+
+    return {
+        rank: 0,
+        benchmarkRunId: latest?.ID ?? slug,
+        configSlug: slug,
+        aiConfigurationName: name,
+        mjVersion,
+        gitSha: latest?.GitCommit?.trim() ?? '',
+        runDate,
+        status: 'complete',
+        coverageRatio: allRuns.length > 0 ? Number((headlineRuns.length / allRuns.length).toFixed(2)) : 1,
+        intelligenceIndex: Number(passRatePct.toFixed(2)),
+        reliabilityPassK: Number(passRatePct.toFixed(2)),
+        latencyP50Ms: Math.round(computePercentile(durationsMs, 0.5)),
+        latencyP95Ms: Math.round(computePercentile(durationsMs, 0.95)),
+        totalCostUsd: Number(totalCostUsd.toFixed(4)),
+        valueScore,
+        paretoOptimal: false,
+        paretoRank: 1,
+        pillarScores: [
+            {
+                pillarId: 'live-suites',
+                pillarName: 'Executed Test Suites',
+                weight: 1,
+                tier: 1,
+                intelligenceIndex: Number(passRatePct.toFixed(2)),
+                reliabilityPassK: Number(passRatePct.toFixed(2)),
+                latencyP50Ms: Math.round(computePercentile(durationsMs, 0.5)),
+                latencyP95Ms: Math.round(computePercentile(durationsMs, 0.95)),
+                totalCostUsd: Number(totalCostUsd.toFixed(4)),
+                targetCount: targetScores.length,
+                evaluatedCount: targetScores.length,
+            },
+        ],
+        targetScores,
+    };
+}
+
 function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
     Leaderboard: Leaderboard;
     History: LeaderboardHistory;
+    ComparableSuiteCount: number;
+    Warning?: string;
 } {
     const byConfig = new Map<string, { name: string; runs: SuiteRunProjection[] }>();
     for (const row of rows) {
@@ -211,92 +419,48 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
         byConfig.set(slug, bucket);
     }
 
-    const entries: LeaderboardEntry[] = [];
-    for (const [slug, group] of byConfig.entries()) {
-        const totalTests = group.runs.reduce((s, r) => s + (r.TotalTests ?? 0), 0);
-        const passedTests = group.runs.reduce((s, r) => s + (r.PassedTests ?? 0), 0);
-        const passRatePct = totalTests > 0 ? (passedTests / totalTests) * SCORE_SCALE : 0;
-        const durationsMs = group.runs
-            .map((r) => (r.TotalDurationSeconds != null ? r.TotalDurationSeconds * MS_PER_SECOND : null))
-            .filter((v): v is number => v != null && Number.isFinite(v));
-        const totalCostUsd = group.runs.reduce((s, r) => s + (r.TotalCostUSD ?? 0), 0);
-        const latest = group.runs[0];
-        const mjVersion = latest?.AgentVersion?.trim() || 'live';
-        const runDate = latest?.StartedAt ? new Date(latest.StartedAt).toISOString() : new Date().toISOString();
-
-        // Build per-suite target scores so heatmap renders live DB suites cleanly
-        const bySuite = new Map<string, SuiteRunProjection[]>();
-        for (const r of group.runs) {
-            const suiteName = r.Suite?.trim() || r.SuiteID;
-            const list = bySuite.get(suiteName) ?? [];
-            list.push(r);
-            bySuite.set(suiteName, list);
+    // Compute the intersection of suites executed by ALL compared configurations so headline
+    // rankings are apples-to-apples rather than mixing disjoint easy/hard suites.
+    const configGroups = Array.from(byConfig.entries());
+    let commonSuiteIds = new UUIDSet();
+    if (configGroups.length > 0) {
+        commonSuiteIds = distinctSuiteIdSet(configGroups[0][1].runs);
+        for (let i = 1; i < configGroups.length; i++) {
+            const groupSuites = distinctSuiteIdSet(configGroups[i][1].runs);
+            const next = new UUIDSet();
+            for (const id of commonSuiteIds) {
+                if (groupSuites.Has(id)) {
+                    next.Add(id);
+                }
+            }
+            commonSuiteIds = next;
         }
-        const targetScores = Array.from(bySuite.entries()).map(([suiteName, suiteRuns]) => {
-            const stTotal = suiteRuns.reduce((s, r) => s + (r.TotalTests ?? 0), 0);
-            const stPass = suiteRuns.reduce((s, r) => s + (r.PassedTests ?? 0), 0);
-            const stDur = suiteRuns
-                .map((r) => (r.TotalDurationSeconds != null ? r.TotalDurationSeconds * MS_PER_SECOND : null))
-                .filter((v): v is number => v != null && Number.isFinite(v));
-            const stCost = suiteRuns.reduce((s, r) => s + (r.TotalCostUSD ?? 0), 0);
-            const pct = stTotal > 0 ? (stPass / stTotal) * SCORE_SCALE : 0;
-            return {
-                targetId: suiteRuns[0].SuiteID,
-                targetName: suiteName,
-                pillarId: 'live-suites',
-                kind: 'agent' as const,
-                score: Number(pct.toFixed(2)),
-                passK: Number(pct.toFixed(2)),
-                latencyP50Ms: Math.round(computePercentile(stDur, 0.5)),
-                latencyP95Ms: Math.round(computePercentile(stDur, 0.95)),
-                totalCostUsd: Number(stCost.toFixed(4)),
-                trialsExecuted: stTotal,
-                trialsPassed: stPass,
-            };
-        });
+    }
 
-        const valueScore = totalCostUsd > 0 ? Number((passRatePct / Math.max(0.1, 1 + Math.log10(1 + totalCostUsd))).toFixed(2)) : Number(passRatePct.toFixed(2));
-        entries.push({
-            rank: 0,
-            benchmarkRunId: latest?.ID ?? slug,
-            configSlug: slug,
-            aiConfigurationName: group.name,
-            mjVersion,
-            gitSha: latest?.GitCommit?.trim() ?? '',
-            runDate,
-            status: 'complete',
-            coverageRatio: 1,
-            intelligenceIndex: Number(passRatePct.toFixed(2)),
-            reliabilityPassK: Number(passRatePct.toFixed(2)),
-            latencyP50Ms: Math.round(computePercentile(durationsMs, 0.5)),
-            latencyP95Ms: Math.round(computePercentile(durationsMs, 0.95)),
-            totalCostUsd: Number(totalCostUsd.toFixed(4)),
-            valueScore,
-            paretoOptimal: false,
-            paretoRank: 1,
-            pillarScores: [
-                {
-                    pillarId: 'live-suites',
-                    pillarName: 'Executed Test Suites',
-                    weight: 1,
-                    tier: 1,
-                    intelligenceIndex: Number(passRatePct.toFixed(2)),
-                    reliabilityPassK: Number(passRatePct.toFixed(2)),
-                    latencyP50Ms: Math.round(computePercentile(durationsMs, 0.5)),
-                    latencyP95Ms: Math.round(computePercentile(durationsMs, 0.95)),
-                    totalCostUsd: Number(totalCostUsd.toFixed(4)),
-                    targetCount: targetScores.length,
-                    evaluatedCount: targetScores.length,
-                },
-            ],
-            targetScores,
-        });
+    const isComparable = configGroups.length <= 1 || commonSuiteIds.Size > 0;
+    const warning =
+        configGroups.length > 1 && commonSuiteIds.Size === 0
+            ? 'Configurations ran disjoint test suites — cross-configuration headline ranks and Pareto optimality are disabled until configurations share at least one suite. Use Suite Matrix & Pareto to compare within a single suite.'
+            : undefined;
+
+    const entries: LeaderboardEntry[] = [];
+    for (const [slug, group] of configGroups) {
+        const scopedRuns =
+            commonSuiteIds.Size > 0
+                ? group.runs.filter((r) => commonSuiteIds.Has(r.SuiteID))
+                : group.runs;
+        const mjVersion = group.runs[0]?.AgentVersion?.trim() || 'live';
+        entries.push(buildEntryFromRuns(slug, group.name, mjVersion, group.runs, scopedRuns));
     }
 
     entries.sort((a, b) => b.intelligenceIndex - a.intelligenceIndex);
-    // Mark non-dominated entries on (higher intelligenceIndex, lower totalCostUsd) as Pareto optimal
     for (let i = 0; i < entries.length; i++) {
         entries[i].rank = i + 1;
+        if (!isComparable) {
+            entries[i].paretoOptimal = false;
+            entries[i].paretoRank = 0;
+            continue;
+        }
         const dominated = entries.some(
             (other, j) =>
                 j !== i &&
@@ -309,20 +473,44 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
         entries[i].paretoRank = dominated ? 2 : 1;
     }
 
+    // Build versioned history grouped by (configSlug, AgentVersion) so multi-version trendlines work
+    const byConfigVersion = new Map<string, { slug: string; name: string; version: string; runs: SuiteRunProjection[] }>();
+    for (const row of rows) {
+        const { slug, name } = extractConfigSlug(row);
+        const version = row.AgentVersion?.trim() || 'live';
+        const key = `${slug}::${version}`;
+        const bucket = byConfigVersion.get(key) ?? { slug, name, version, runs: [] };
+        bucket.runs.push(row);
+        byConfigVersion.set(key, bucket);
+    }
+
+    const historyEntries: LeaderboardEntry[] = [];
+    for (const group of byConfigVersion.values()) {
+        const scopedRuns =
+            commonSuiteIds.Size > 0
+                ? group.runs.filter((r) => commonSuiteIds.Has(r.SuiteID))
+                : group.runs;
+        historyEntries.push(buildEntryFromRuns(group.slug, group.name, group.version, group.runs, scopedRuns));
+    }
+    historyEntries.sort((a, b) => a.runDate.localeCompare(b.runDate));
+
     const now = new Date().toISOString();
-    const leaderboard: Leaderboard = {
-        version: '1.0.0',
-        generatedAt: now,
-        latestMjVersion: entries[0]?.mjVersion ?? null,
-        entries,
+    return {
+        Leaderboard: {
+            version: '1.0.0',
+            generatedAt: now,
+            latestMjVersion: entries[0]?.mjVersion ?? null,
+            entries,
+        },
+        History: {
+            version: '1.0.0',
+            generatedAt: now,
+            latestMjVersion: entries[0]?.mjVersion ?? null,
+            entries: historyEntries,
+        },
+        ComparableSuiteCount: commonSuiteIds.Size,
+        Warning: warning,
     };
-    const history: LeaderboardHistory = {
-        version: '1.0.0',
-        generatedAt: now,
-        latestMjVersion: entries[0]?.mjVersion ?? null,
-        entries,
-    };
-    return { Leaderboard: leaderboard, History: history };
 }
 
 /**
@@ -371,12 +559,12 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
     ): Promise<GetBenchmarkLeaderboardOutput> {
         assertCallerCanReadBenchmarks(provider, user);
 
-        const repoRoot = findRepoRootWithBenchDir(process.cwd());
-        const repoDefs = repoRoot ? discoverRepositoryDefinitions(repoRoot) : [];
+        const repoRoot = await findBenchRoot(process.cwd());
+        const repoDefs = repoRoot ? await discoverRepositoryDefinitions(repoRoot) : [];
         const definitions: BenchmarkDefinitionSummary[] = repoDefs.map((d) => d.Summary);
 
-        // Always expose live DB suite aggregation as a generic selectable benchmark option
-        const rv = new RunView(asRunViewProvider(provider));
+        // Query live DB suite runs using typed RunView.FromMetadataProvider
+        const rv = RunView.FromMetadataProvider(provider);
         const suiteRunsRes = await rv.RunView<SuiteRunProjection>(
             {
                 EntityName: 'MJ: Test Suite Runs',
@@ -402,66 +590,92 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
             },
             user,
         );
+
+        let dbWarning: string | undefined;
+        if (!suiteRunsRes.Success) {
+            dbWarning = `Failed to load live suite runs: ${suiteRunsRes.ErrorMessage || 'unknown database error'}`;
+            LogError(`Testing.GetBenchmarkLeaderboard: ${dbWarning}`);
+        }
         const liveRows = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
         if (liveRows.length > 0) {
-            const uniqueSuites = new Set(liveRows.map((r) => r.SuiteID));
+            const uniqueSuites = distinctSuiteIdSet(liveRows);
             definitions.push({
                 Id: LIVE_DB_BENCHMARK_ID,
                 Name: 'Live Suite Runs (Database)',
                 Version: 'live',
-                Description: 'Real-time aggregation across completed Test Suite Runs in this workspace database.',
+                Description: 'Real-time aggregation across completed Test Suite Runs sharing common suites in this workspace database.',
                 Source: 'database',
                 PillarCount: 1,
-                TargetCount: uniqueSuites.size,
+                TargetCount: uniqueSuites.Size,
             });
         }
 
         const requestedId = input?.BenchmarkId?.trim() || definitions[0]?.Id || LIVE_DB_BENCHMARK_ID;
-        const activeDef = definitions.find((d) => d.Id === requestedId) ?? definitions[0];
-        const activeId = activeDef?.Id ?? requestedId;
+        const activeRepoDef = repoDefs.find((d) => d.Summary.Id === requestedId);
 
-        if (activeDef?.Source === 'repository' && repoRoot) {
-            const latestPath = path.join(repoRoot, 'mj-bench', 'leaderboard', 'latest.json');
-            const historyPath = path.join(repoRoot, 'mj-bench', 'leaderboard', 'history.json');
-            const rawLatest = readJsonFile<Leaderboard>(latestPath);
-            const rawHistory = readJsonFile<LeaderboardHistory>(historyPath);
+        if (activeRepoDef && repoRoot) {
+            const { LatestPath, HistoryPath } = await resolveDefinitionArtifacts(repoRoot, activeRepoDef);
+            const rawLatest = LatestPath ? await readJsonFile<Leaderboard>(LatestPath) : null;
+            const rawHistory = HistoryPath ? await readJsonFile<LeaderboardHistory>(HistoryPath) : null;
+
             if (rawLatest && Array.isArray(rawLatest.entries) && rawLatest.entries.length > 0) {
+                const hydratedEntries = await Promise.all(
+                    rawLatest.entries.map((entry) => hydrateEntryTargetScores(repoRoot, entry)),
+                );
                 const hydratedLatest: Leaderboard = {
                     ...rawLatest,
-                    entries: rawLatest.entries.map((entry) => hydrateEntryTargetScores(repoRoot, entry)),
+                    entries: hydratedEntries,
                 };
                 return {
                     Definitions: definitions,
-                    ActiveBenchmarkId: activeId,
+                    ActiveBenchmarkId: activeRepoDef.Summary.Id,
                     Leaderboard: hydratedLatest,
                     History: rawHistory ?? { ...hydratedLatest },
                     Source: 'artifact',
+                    Warning: dbWarning,
+                };
+            }
+
+            // Never silently fall back to live-DB data under a repository definition's ID
+            return {
+                Definitions: definitions,
+                ActiveBenchmarkId: activeRepoDef.Summary.Id,
+                Leaderboard: null,
+                History: null,
+                Source: 'none',
+                Warning:
+                    `No leaderboard artifact found for "${activeRepoDef.Summary.Name}". ` +
+                    'Run the benchmark CLI to generate one, switch to Live Suite Runs (Database), or import a JSON artifact.',
+            };
+        }
+
+        if (requestedId === LIVE_DB_BENCHMARK_ID || !activeRepoDef) {
+            if (liveRows.length > 0) {
+                const aggregated = buildLiveDbLeaderboard(liveRows);
+                return {
+                    Definitions: definitions,
+                    ActiveBenchmarkId: LIVE_DB_BENCHMARK_ID,
+                    Leaderboard: aggregated.Leaderboard,
+                    History: aggregated.History,
+                    Source: 'live-db',
+                    ComparableSuiteCount: aggregated.ComparableSuiteCount,
+                    Warning: aggregated.Warning ?? dbWarning,
                 };
             }
         }
 
-        if (liveRows.length > 0) {
-            const aggregated = buildLiveDbLeaderboard(liveRows);
-            return {
-                Definitions: definitions,
-                ActiveBenchmarkId: activeId,
-                Leaderboard: aggregated.Leaderboard,
-                History: aggregated.History,
-                Source: 'live-db',
-            };
-        }
-
         return {
             Definitions: definitions,
-            ActiveBenchmarkId: activeId,
+            ActiveBenchmarkId: requestedId,
             Leaderboard: null,
             History: null,
             Source: 'none',
+            Warning: dbWarning,
         };
     }
 }
 
 /** Ensures `Testing.GetBenchmarkLeaderboard` decorator is evaluated. */
 export function LoadGetBenchmarkLeaderboardOperation(): void {
-    void TestingGetBenchmarkLeaderboardOperation;
+    // Decorator executes at module load time.
 }

@@ -37,7 +37,7 @@ interface TestAlert {
   id: string;
   testName: string;
   reason: 'regression' | 'low-score';
-  score: number;
+  score: number | null;
   status: TestRunStatus;
   runDateTime: Date;
 }
@@ -1091,7 +1091,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
           id: latest.id,
           testName,
           reason: 'regression',
-          score: latest.score ?? 0,
+          score: latest.score ?? null,
           status: latest.status,
           runDateTime: latest.runDateTime
         });
@@ -1109,7 +1109,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
           id: run.id,
           testName: run.testName,
           reason: 'low-score',
-          score: run.score ?? 0,
+          score: run.score,
           status: run.status,
           runDateTime: run.runDateTime
         });

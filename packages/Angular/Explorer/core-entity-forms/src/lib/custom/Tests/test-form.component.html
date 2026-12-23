@@ -257,11 +257,6 @@
               @if (RubricPublishedLabel) {
                 <span class="rubric-version-chip">Published v{{ RubricPublishedLabel }}</span>
               }
-              @if (EffectiveRubricId) {
-                <button type="button" mjButton size="sm" variant="outline" (click)="OpenEffectiveRubricRecord()">
-                  <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Open in Rubric Author
-                </button>
-              }
             </div>
           </div>
           @if (ActiveCriterionNodes.length === 0) {

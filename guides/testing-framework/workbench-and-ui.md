@@ -51,7 +51,7 @@ Clicking **`Import / Export`** opens the slide-panel Harbor task bundle preview 
 
 ![Testing App Harbor Import Preview](assets/workbench-harbor.png)
 
-- Paste the JSON output of `mj harbor import <path> --json` and click **`Preview JSON`** to inspect `taskDigestSha256` (with **`Copy`**), `Network Policy`, `Timeout`, `Bundle Size`, `Sandbox Image Digest`, `Validation Findings`, `Bundle Files`, `Target MJ: Tests Mapping`, and `Reward Parser`.
+- Paste the JSON output of `mj harbor import <path> --json` and click **`Preview Bundle`** to inspect `taskDigestSha256` (with **`Copy`**), `Network Policy`, `Timeout`, `Bundle Size`, `Sandbox Image Digest`, `Validation Findings`, `Bundle Files`, `Target MJ: Tests Mapping`, and `Reward Parser`.
 
 ### 3. `Runs` (`TestingRunsResource`)
 
@@ -100,7 +100,7 @@ Historical trend, rubric score, and hotspot analysis (`TestingAnalyticsComponent
 ![Testing App Analytics](assets/workbench-analytics.png)
 
 - **`Trend Overview` (2-column charts):** `Pass Rate Trend`, `Run Volume` (stacked Passed / Failed / Skipped), `Score Trend`, and `Cost Trend`.
-- **`Rubric Score Trend` & `Criterion Failure Rates`:** Clean aggregated score bar chart with formatted timestamps (`MMM d, HH:mm`) paired with a compact per-criterion failure-rate table (`Criterion`, `Failure Rate`, `Evaluations`, **`Open run`**).
+- **`Rubric Score Trend` & `Criterion Failure Rates`:** Clean aggregated score bar chart with formatted timestamps (`MMM d, HH:mm`) paired with a compact per-criterion failure-rate table (`Criterion`, `Failure Rate`, `%`), with clickable score-trend bars opening the latest run.
 - **`Insights` (3-column lists):** `Top Failing Tests`, `Slowest Tests`, and `Most Expensive Tests`.
 - **`Score Distribution` & `Version Comparison`:** Horizontal score buckets and `Version`, `Date`, `Tests`, `Pass Rate`, `Cost` summary table.
 
@@ -143,7 +143,7 @@ Header actions: **`Run Test`**, **`Refresh`**. Sticky bottom save bar appears wh
 |---|---|---|
 | 1 | **`Overview`** | `Test Information` grid; `Test Definition` JSON viewer with sub-tabs `Input Definition`, `Expected Outcomes`, `Configuration`, `Tags`. |
 | 2 | **`Configuration`** | `Details` (Name, Description, Status, Rubric, Test Type, Tags chip editor); `Execution Settings` (Priority, Repeat Count, Estimated Duration, Estimated Cost, Max Execution Time); editable JSON editors (`Input Definition (JSON)`, `Expected Outcomes (JSON)`, `Configuration (JSON)`); read-only metadata. |
-| 3 | **`Rubrics & Judges`** | Focused Rubric Picker & summary view: `Rubric Version Pin Picker` (`mj-rubric-version-board`), **`Edit Rubric`** / **`Open in Rubric Author`** link to `MJ: Rubrics`, **`Version Diff`**, **`Quick Publish`**, compact **`Active Rubric Criteria`** summary table (criterion name, weight, scale, gate), and **`DecisionJudge ↔ LLMJudge ↔ Human Matrix`** (for a selected `Subject Evaluation`). |
+| 3 | **`Rubrics & Judges`** | Focused Rubric Picker & summary view: `Rubric Version Pin Picker` (`mj-rubric-version-board`), **`Edit Rubric`** link to `MJ: Rubrics`, **`Version Diff`**, **`Quick Publish`**, compact **`Active Rubric Criteria`** summary table (`Criterion`, `Key`, `Weight`, `Gate`), and **`DecisionJudge ↔ LLMJudge ↔ Human Matrix`** (for a selected `Subject Evaluation`). |
 | 4 | **`Runs`** | Run list with `<app-evaluation-mode-toggle>` (`Show: Status / Human / Auto`), badge count, evaluation pills, `mj-entity-link-pill` navigation, and **`Replay & Promotion`** (`Run Tape Viewer` + `Promote Run to Test`). |
 | 5 | **`Test Suites`** | Parent suites list with badge count and Sequence numbers. |
 | 6 | **`Analytics`** | Time range (`7 Days`, `30 Days`, `90 Days`, `All Time`), **`Export CSV`**, KPI cards, `Daily Performance` table, and `Performance by Suite` cards. |
@@ -153,7 +153,7 @@ Header actions: **`Run Test`**, **`Refresh`**. Sticky bottom save bar appears wh
 
 ### `MJ: Test Suites` Form (`7` tabs)
 
-Header actions: **`Canary via Split Test`** (opens Draft dialog with **`Create Canary Draft`** / **`Cancel`**), **`Export ▾`** (JSON export + **`Harbor Import / Export`** modal), **`Run Suite`**, **`Refresh`**.
+Header actions: **`Canary via Split Test`** (opens Draft dialog with **`Create Canary Draft`** / **`Cancel`**), **`Export ▾`** (**`Export Suite Runs (CSV)`** + **`Harbor Import / Export`** modal), **`Run Suite`**, **`Refresh`**.
 
 | # | Tab Label | Key Sections & Controls |
 |---|---|---|

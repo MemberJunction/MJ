@@ -7,10 +7,11 @@
  */
 
 import { RunView, type IMetadataProvider, type IRemoteOperationProvider } from '@memberjunction/core';
-import { EscapeSQLString, GroupByUUID } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { ComparisonCohortFilter, MatrixColumnsFromRows, type MatrixColumn, type RubricVersionCard } from '@memberjunction/ng-rubrics';
 import type {
   CalibrationQueueItem,
+  CanaryControlRequestEvent,
   CanaryDenominatorPolicy,
   CanaryReportDTO,
   MatrixCellData,
@@ -406,25 +407,20 @@ export function BuildParetoCandidates(
   let effectiveSuiteId = selectedSuiteId?.trim() || null;
   if (!effectiveSuiteId) {
     // Pick the suite with the richest set of distinct config/version runs (fallback: most runs)
-    const runsBySuite = new Map<string, SuiteRunRow[]>();
-    for (const sr of suiteRuns) {
-      const sid = sr.SuiteID.toLowerCase();
-      const arr = runsBySuite.get(sid) ?? [];
-      arr.push(sr);
-      runsBySuite.set(sid, arr);
-    }
+    const runsBySuite = GroupByUUID(suiteRuns, (sr) => sr.SuiteID);
     let bestScore = -1;
-    for (const [sid, list] of runsBySuite.entries()) {
-      const distinctConfigs = new Set(list.map((r) => ExtractSuiteRunConfigLabel(r).Key)).size;
-      const rank = distinctConfigs * 100 + list.length;
+    for (const groupRuns of runsBySuite.Values()) {
+      const distinctConfigs = new Set(groupRuns.map((r) => ExtractSuiteRunConfigLabel(r).Key)).size;
+      const rank = distinctConfigs * 100 + groupRuns.length;
       if (rank > bestScore) {
         bestScore = rank;
-        effectiveSuiteId = sid;
+        effectiveSuiteId = groupRuns[0].SuiteID;
       }
     }
   }
-  const scopedSuiteRuns = effectiveSuiteId
-    ? suiteRuns.filter((sr) => sr.SuiteID.toLowerCase() === effectiveSuiteId!.toLowerCase())
+  const targetSuiteId = effectiveSuiteId;
+  const scopedSuiteRuns = targetSuiteId
+    ? suiteRuns.filter((sr) => UUIDsEqual(sr.SuiteID, targetSuiteId))
     : suiteRuns;
   if (scopedSuiteRuns.length === 0) {
     return [];
@@ -872,10 +868,7 @@ export async function LoadTestingWorkbenchSnapshot(
   if (!rubricVersionsRes.Success) loadErrors.push(rubricVersionsRes.ErrorMessage || 'Failed to load rubric versions.');
   if (!evaluationsRes.Success) loadErrors.push(evaluationsRes.ErrorMessage || 'Failed to load rubric evaluations.');
 
-  const allSuiteRuns = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
-  const suiteRuns = options?.SuiteId
-    ? allSuiteRuns.filter((sr) => sr.SuiteID.toLowerCase() === options.SuiteId!.toLowerCase())
-    : allSuiteRuns;
+  const suiteRuns = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
   const splitTests = splitTestsRes.Success ? (splitTestsRes.Results ?? []) : [];
   const versions = rubricVersionsRes.Success ? (rubricVersionsRes.Results ?? []) : [];
   const evaluations = evaluationsRes.Success ? (evaluationsRes.Results ?? []) : [];
@@ -996,4 +989,100 @@ export async function FetchCanaryReport(
     return { Report: res.Output, ErrorMessage: null };
   }
   return { Report: null, ErrorMessage: res.ErrorMessage ?? 'Failed to load canary report.' };
+}
+
+
+/** Lightweight loader for AI canary split test options (avoids loading the entire workbench snapshot). */
+export async function LoadCanaryOptions(
+  provider: IMetadataProvider,
+): Promise<{ Options: AICanaryOption[]; ErrorMessage: string | null }> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const res = await rv.RunView<SplitTestRow>({
+    EntityName: 'MJ: Split Tests',
+    Fields: ['ID', 'Name', 'Slug', 'Status', 'Configuration'],
+    OrderBy: '__mj_UpdatedAt DESC',
+    ResultType: 'simple',
+    MaxRows: DEFAULT_SPLIT_TEST_MAX,
+  }, provider.CurrentUser);
+  if (!res.Success) {
+    return { Options: [], ErrorMessage: res.ErrorMessage || 'Failed to load AI canary split tests.' };
+  }
+  return { Options: ParseAICanaryOptions(res.Results ?? []), ErrorMessage: null };
+}
+
+/**
+ * Lightweight loader for Benchmark suite selector options.
+ * Ranks suites by distinct executed config count so the UI defaults to the richest
+ * multi-config comparison suite without hardcoding any suite name.
+ */
+export async function LoadBenchmarkSuiteOptions(
+  provider: IMetadataProvider,
+): Promise<{ Suites: Array<{ ID: string; Name: string }>; RecommendedSuiteId: string; ErrorMessage: string | null }> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const [suitesRes, runsRes] = await Promise.all([
+    rv.RunView<{ ID: string; Name: string }>({
+      EntityName: 'MJ: Test Suites',
+      Fields: ['ID', 'Name'],
+      OrderBy: 'Name ASC',
+      ResultType: 'simple',
+      MaxRows: 200,
+    }, provider.CurrentUser),
+    rv.RunView<SuiteRunRow>({
+      EntityName: 'MJ: Test Suite Runs',
+      Fields: ['ID', 'SuiteID', 'Suite', 'Status', 'StartedAt', 'AgentVersion', 'Tags', 'Configuration'],
+      OrderBy: 'StartedAt DESC',
+      ResultType: 'simple',
+      MaxRows: DEFAULT_SUITE_RUN_MAX,
+    }, provider.CurrentUser),
+  ]);
+  const suites = suitesRes.Success ? (suitesRes.Results ?? []) : [];
+  const runs = runsRes.Success ? (runsRes.Results ?? []) : [];
+  const errors: string[] = [];
+  if (!suitesRes.Success) errors.push(suitesRes.ErrorMessage || 'Failed to load test suites.');
+  if (!runsRes.Success) errors.push(runsRes.ErrorMessage || 'Failed to load recent suite runs.');
+
+  let recommendedSuiteId = suites[0]?.ID ?? '';
+  if (runs.length > 0) {
+    const suiteById = IndexByUUID(suites, (st) => st.ID);
+    const runsBySuite = GroupByUUID(runs, (sr) => sr.SuiteID);
+    let bestScore = -1;
+    for (const groupRuns of runsBySuite.Values()) {
+      const distinctConfigs = new Set(groupRuns.map((r) => ExtractSuiteRunConfigLabel(r).Key)).size;
+      const score = distinctConfigs * 100 + groupRuns.length;
+      if (score > bestScore) {
+        bestScore = score;
+        const suiteId = groupRuns[0].SuiteID;
+        recommendedSuiteId = suiteById.Get(suiteId)?.ID ?? suiteId;
+      }
+    }
+  }
+  return {
+    Suites: suites,
+    RecommendedSuiteId: recommendedSuiteId,
+    ErrorMessage: errors.length > 0 ? errors.join(' ') : null,
+  };
+}
+
+/** Shared authoritative canary lifecycle controller (`Testing.ControlCanary`). */
+export async function ExecuteCanaryControl(
+  provider: IMetadataProvider,
+  event: CanaryControlRequestEvent,
+): Promise<{ Success: boolean; ErrorMessage: string | null }> {
+  const remote = provider as Partial<IRemoteOperationProvider>;
+  if (typeof remote.RouteOperation !== 'function') {
+    return { Success: false, ErrorMessage: 'Current provider does not support remote operation Testing.ControlCanary.' };
+  }
+  try {
+    const res = await remote.RouteOperation<CanaryControlRequestEvent, unknown>(
+      'Testing.ControlCanary',
+      { SplitTestID: event.SplitTestID, Action: event.Action },
+      { provider },
+    );
+    if (res.Success) {
+      return { Success: true, ErrorMessage: null };
+    }
+    return { Success: false, ErrorMessage: res.ErrorMessage ?? `Canary ${event.Action} failed.` };
+  } catch (error) {
+    return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+  }
 }

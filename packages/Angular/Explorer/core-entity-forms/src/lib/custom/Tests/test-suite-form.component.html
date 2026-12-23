@@ -53,7 +53,7 @@
         <button mjButton variant="outline" (click)="OpenCanaryDraftDialog()" title="Graduate this suite into a live AI Canary Split Test">
           <i class="fas fa-heart-pulse"></i> Canary via Split Test
         </button>
-        <div class="suite-export-menu">
+        <div class="suite-export-menu" (keydown.escape)="ExportMenuOpen = false">
           <button type="button" mjButton variant="outline" (click)="OnToggleExportMenu()" [attr.aria-expanded]="ExportMenuOpen" title="Export or Harbor Import/Export">
             <i class="fas fa-file-export"></i> Export <i class="fas fa-caret-down"></i>
           </button>

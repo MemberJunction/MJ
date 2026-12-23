@@ -1,20 +1,26 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
-import { Metadata, type IMetadataProvider, type IRemoteOperationProvider } from '@memberjunction/core';
+import { Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseResourceComponent, SharedService } from '@memberjunction/ng-shared';
 import type {
   CanaryControlRequestEvent,
   CanaryDenominatorPolicy,
   CanaryPromoteRunEvent,
   CanaryReportDTO,
+  PromotionSuiteOption,
 } from '@memberjunction/ng-testing';
-import type { InspectableRunEntity } from '@memberjunction/testing-engine-base';
+import { TestEngineBase, type InspectableRunEntity } from '@memberjunction/testing-engine-base';
 import {
+  ExecuteCanaryControl,
   FetchCanaryReport,
-  LoadTestingWorkbenchSnapshot,
+  LoadCanaryOptions,
   type AICanaryOption,
 } from '../testing-workbench-data';
+import {
+  LoadTestingWorkbenchFilters,
+  SaveTestingWorkbenchFilters,
+} from '../testing-workbench-prefs';
 
 /**
  * Testing Live Canaries Resource — dedicated App Nav surface for production AI Canary
@@ -61,9 +67,11 @@ import {
               Message="Graduate a passing Test Suite into a live production canary from any MJ: Test Suite form." />
           } @else {
             <mj-ai-canary-panel
+              [Provider]="EffectiveProvider"
               [Report]="ActiveReport"
               [DenominatorPolicy]="DenominatorPolicy"
               [Loading]="IsLoading"
+              [ErrorMessage]="ErrorMessage"
               (DenominatorPolicyChange)="OnDenominatorPolicyChange($event)"
               (ControlRequested)="OnControlRequested($event)"
               (PromoteRunToTest)="OnPromoteRun($event)">
@@ -79,9 +87,11 @@ import {
           [Resizable]="true"
           (Closed)="OnClosePromote()">
           <mj-test-promotion-dialog
+            [Open]="true"
             [Provider]="EffectiveProvider"
             [SourceEntity]="PromoteEntity"
             [SourceRunId]="PromoteRunId"
+            [Suites]="PromotionSuiteOptions"
             (Cancelled)="OnClosePromote()">
           </mj-test-promotion-dialog>
         </mj-slide-panel>
@@ -119,13 +129,19 @@ export class TestingCanariesResourceComponent extends BaseResourceComponent impl
     return this.ProviderToUse ?? Metadata.Provider;
   }
 
-  public ngOnInit(): void {
+  public get PromotionSuiteOptions(): PromotionSuiteOption[] {
+    return (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+  }
+
+  ngOnInit(): void {
     super.ngOnInit();
+    const filters = LoadTestingWorkbenchFilters();
+    this.DenominatorPolicy = filters.Canary.DenominatorMode;
     void this.LoadCanaries();
     this.NotifyLoadComplete();
   }
 
-  public ngOnDestroy(): void {
+  ngOnDestroy(): void {
     super.ngOnDestroy();
   }
 
@@ -134,12 +150,15 @@ export class TestingCanariesResourceComponent extends BaseResourceComponent impl
     this.ErrorMessage = null;
     this.cdr.markForCheck();
     try {
-      const snap = await LoadTestingWorkbenchSnapshot(this.EffectiveProvider);
-      this.CanaryOptions = snap.CanaryOptions;
+      const { Options, ErrorMessage } = await LoadCanaryOptions(this.EffectiveProvider);
+      if (ErrorMessage) {
+        this.ErrorMessage = ErrorMessage;
+      }
+      this.CanaryOptions = Options;
       if (this.CanaryOptions.length > 0) {
         const running = this.CanaryOptions.find((c) => c.Status === 'Running');
         const nextId =
-          this.CanaryOptions.some((c) => c.SplitTestID === this.SelectedCanaryId)
+          this.CanaryOptions.some((c) => UUIDsEqual(c.SplitTestID, this.SelectedCanaryId))
             ? this.SelectedCanaryId
             : (running?.SplitTestID ?? this.CanaryOptions[0].SplitTestID);
         this.SelectedCanaryId = nextId;
@@ -147,6 +166,8 @@ export class TestingCanariesResourceComponent extends BaseResourceComponent impl
       } else {
         this.ActiveReport = null;
       }
+    } catch (error) {
+      this.ErrorMessage = error instanceof Error ? error.message : 'Failed to load live canary experiments.';
     } finally {
       this.IsLoading = false;
       this.cdr.markForCheck();
@@ -160,30 +181,26 @@ export class TestingCanariesResourceComponent extends BaseResourceComponent impl
 
   public OnDenominatorPolicyChange(policy: CanaryDenominatorPolicy): void {
     this.DenominatorPolicy = policy;
+    const filters = LoadTestingWorkbenchFilters();
+    filters.Canary.DenominatorMode = policy;
+    void SaveTestingWorkbenchFilters(filters);
     if (this.SelectedCanaryId) {
       void this.loadReport(this.SelectedCanaryId);
     }
   }
 
   public async OnControlRequested(event: CanaryControlRequestEvent): Promise<void> {
-    const remote = this.EffectiveProvider as Partial<IRemoteOperationProvider>;
-    if (typeof remote.RouteOperation !== 'function' || !this.SelectedCanaryId) return;
-    const opKeyMap: Record<CanaryControlRequestEvent['Action'], string> = {
-      Activate: 'Testing.ActivateCanary',
-      Pause: 'Testing.PauseCanary',
-      Kill: 'Testing.KillCanary',
-      Resume: 'Testing.ResumeCanary',
-      Complete: 'Testing.CompleteCanary',
-      Promote: 'Testing.CompleteCanary',
-    };
-    const res = await remote.RouteOperation<Record<string, unknown>, unknown>(
-      opKeyMap[event.Action],
-      { SplitTestID: event.SplitTestID || this.SelectedCanaryId },
-      { provider: this.EffectiveProvider },
-    );
-    if (!res.Success) {
-      this.ErrorMessage = res.ErrorMessage ?? `Failed to ${event.Action} canary.`;
+    const splitTestId = event.SplitTestID || this.SelectedCanaryId;
+    if (!splitTestId) return;
+    const result = await ExecuteCanaryControl(this.EffectiveProvider, {
+      SplitTestID: splitTestId,
+      Action: event.Action,
+    });
+    if (!result.Success) {
+      this.ErrorMessage = result.ErrorMessage ?? `Failed to ${event.Action} canary.`;
+      SharedService.Instance.CreateSimpleNotification(this.ErrorMessage, 'error', 4000);
     } else {
+      SharedService.Instance.CreateSimpleNotification(`Canary ${event.Action} succeeded.`, 'success', 2500);
       await this.LoadCanaries();
     }
     this.cdr.markForCheck();

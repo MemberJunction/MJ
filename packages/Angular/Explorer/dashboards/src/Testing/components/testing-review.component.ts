@@ -26,6 +26,8 @@ import {
   type DisagreementItem,
 } from '@memberjunction/ng-testing';
 import type { MatrixColumn, RubricVersionCard } from '@memberjunction/ng-rubrics';
+import { DEFAULT_CALIBRATION_PASS_THRESHOLD } from '@memberjunction/testing-engine-base';
+import { LoadTestingWorkbenchFilters, SaveTestingWorkbenchFilters } from '../testing-workbench-prefs';
 import {
   LoadSubjectComparisonMatrix,
   LoadTestingWorkbenchSnapshot,
@@ -293,7 +295,11 @@ interface ReviewFormState {
                     }
                   </div>
                   <div class="history-auto-score">
-                    <app-score-indicator [score]="item.score ?? 0" [showBar]="true"></app-score-indicator>
+                    @if (item.score == null) {
+                      <span class="score-unavailable">—</span>
+                    } @else {
+                      <app-score-indicator [score]="item.score" [showBar]="true"></app-score-indicator>
+                    }
                   </div>
                   @if (item.humanComments) {
                     <div class="history-comments"
@@ -352,6 +358,9 @@ interface ReviewFormState {
           @if (JudgesLoading) {
             <div class="judges-loading"><mj-loading text="Loading judge calibration & rubrics..."></mj-loading></div>
           } @else {
+            @if (JudgesErrorMessage) {
+              <mj-alert Variant="error" Size="sm" [Message]="JudgesErrorMessage"></mj-alert>
+            }
             <div class="judges-grid">
               <section class="content-card judges-card">
                 <div class="judges-card-head">
@@ -369,8 +378,10 @@ interface ReviewFormState {
                 } @else {
                   <mj-judge-calibration-widget
                     [Samples]="CalibrationSamples"
+                    [DecisionThreshold]="CalibrationThreshold"
                     [DecisionLabel]="CalibrationDecisionLabel"
-                    [ReferenceLabel]="CalibrationReferenceLabel">
+                    [ReferenceLabel]="CalibrationReferenceLabel"
+                    (ThresholdChange)="OnCalibrationThresholdChange($event)">
                   </mj-judge-calibration-widget>
                 }
               </section>
@@ -389,6 +400,9 @@ interface ReviewFormState {
                     }
                   </select>
                 </div>
+                @if (ComparisonErrorMessage) {
+                  <mj-alert Variant="error" Size="sm" [Message]="ComparisonErrorMessage"></mj-alert>
+                }
                 @if (ComparisonLoading) {
                   <p class="judges-muted">Loading evaluations for selected subject…</p>
                 } @else if (!SelectedComparisonSubjectKey) {
@@ -1244,6 +1258,9 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
   CurrentView: ViewMode = 'queue';
   public JudgesLoading = false;
   public JudgesLoaded = false;
+  public JudgesErrorMessage: string | null = null;
+  public ComparisonErrorMessage: string | null = null;
+  public CalibrationThreshold = DEFAULT_CALIBRATION_PASS_THRESHOLD;
   public CalibrationSamples: CalibrationQueueItem[] = [];
   public CalibrationDecisionLabel = 'Auto Oracle';
   public CalibrationReferenceLabel = 'Human Feedback';
@@ -1322,10 +1339,20 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
     return this.instrumentationService.Provider;
   }
 
+  public OnCalibrationThresholdChange(threshold: number): void {
+    this.CalibrationThreshold = threshold;
+    const filters = LoadTestingWorkbenchFilters();
+    filters.Calibration.Threshold = threshold;
+    void SaveTestingWorkbenchFilters(filters);
+    this.cdr.markForCheck();
+  }
+
   public async LoadJudgesWorkspace(): Promise<void> {
     const provider = this.instrumentationService.Provider;
     if (!provider) return;
+    this.CalibrationThreshold = LoadTestingWorkbenchFilters().Calibration.Threshold ?? DEFAULT_CALIBRATION_PASS_THRESHOLD;
     this.JudgesLoading = true;
+    this.JudgesErrorMessage = null;
     this.cdr.markForCheck();
     try {
       const snap = await LoadTestingWorkbenchSnapshot(provider);
@@ -1334,11 +1361,16 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
       this.CalibrationReferenceLabel = snap.CalibrationReferenceLabel;
       this.ComparisonSubjectOptions = snap.ComparisonSubjectOptions;
       this.RubricVersionCards = snap.RubricVersionCards;
+      if (snap.LoadErrors.length > 0) {
+        this.JudgesErrorMessage = snap.LoadErrors.join(' ');
+      }
       this.JudgesLoaded = true;
       if (this.ComparisonSubjectOptions.length > 0 && !this.SelectedComparisonSubjectKey) {
         this.SelectedComparisonSubjectKey = this.ComparisonSubjectOptions[0].Key;
         void this.OnSelectComparisonSubject(this.SelectedComparisonSubjectKey);
       }
+    } catch (error) {
+      this.JudgesErrorMessage = error instanceof Error ? error.message : 'Failed to load judge calibration data.';
     } finally {
       this.JudgesLoading = false;
       this.cdr.markForCheck();
@@ -1347,6 +1379,7 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
 
   public async OnSelectComparisonSubject(key: string): Promise<void> {
     this.SelectedComparisonSubjectKey = key;
+    this.ComparisonErrorMessage = null;
     const opt = this.ComparisonSubjectOptions.find((o) => o.Key === key);
     const provider = this.instrumentationService.Provider;
     if (!opt || !provider) {
@@ -1361,6 +1394,13 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
       const res = await LoadSubjectComparisonMatrix(provider, opt);
       this.ComparisonKeys = res.Keys;
       this.ComparisonColumns = res.Columns;
+      if (res.ErrorMessage) {
+        this.ComparisonErrorMessage = res.ErrorMessage;
+      }
+    } catch (error) {
+      this.ComparisonKeys = [];
+      this.ComparisonColumns = [];
+      this.ComparisonErrorMessage = error instanceof Error ? error.message : 'Failed to load rubric comparison matrix.';
     } finally {
       this.ComparisonLoading = false;
       this.cdr.markForCheck();

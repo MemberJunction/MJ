@@ -4,6 +4,14 @@
     Icon="fa-solid fa-vial-circle-check"
     Subtitle="AI agent & prompt evaluation command center">
     <div actions>
+      @if (ActiveRuns.length > 0) {
+        <mj-stat-badge
+          Variant="warning"
+          [Label]="ActiveRuns.length + ' running'"
+          Icon="fa-solid fa-spinner fa-spin"
+          data-testid="overview-active-runs-badge">
+        </mj-stat-badge>
+      }
       @if (ArchitectDataAvailable) {
         <button
           type="button"
@@ -34,9 +42,13 @@
       <div class="workbench-shell" data-mj-tour-anchor="testing.workspace" [class.copilot-open]="ArchitectDataAvailable && WorkbenchPrefs.CopilotOpen">
         <div class="workbench-main">
           <div class="tab-content-inner">
+            @if (WorkbenchLoadError) {
+              <mj-alert Variant="error" Size="sm" [Message]="WorkbenchLoadError" data-testid="workbench-load-error"></mj-alert>
+            }
             <app-testing-dashboard-tab
               [HideToolbar]="true"
               [ShowWorkbenchIntelligence]="true"
+              [initialState]="DashboardState"
               [ArchitectDataAvailable]="ArchitectDataAvailable"
               [FlywheelMetrics]="FlywheelMetrics"
               [TopologyExpanded]="WorkbenchPrefs.TopologyExpanded"
@@ -48,9 +60,9 @@
               [CalibrationDecisionLabel]="CalibrationDecisionLabel"
               [CalibrationReferenceLabel]="CalibrationReferenceLabel"
               [ArchitectProposals]="ArchitectProposals"
+              (stateChange)="OnDashboardStateChange($event)"
               (StageSelected)="OnFlywheelStageSelected($event)"
               (TopologyExpandedChange)="OnTopologyExpandedChange($event)"
-              (ParetoPointSelected)="OnParetoPointSelected($event)"
               (CanaryDenominatorChange)="OnCanaryDenominatorChange($event)"
               (CanaryControlRequested)="OnCanaryControlRequested($event)"
               (PromoteCanaryRun)="OnPromoteCanaryRun($event)"

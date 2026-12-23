@@ -23,7 +23,7 @@ import {
 } from '@memberjunction/ng-testing';
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
 import { TestingInstrumentationService } from '../services/testing-instrumentation.service';
-import { CountByUUID, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { CountByUUID, IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 // ---------------------------------------------------------------------------
@@ -1351,12 +1351,17 @@ export class TestingExplorerComponent extends BaseAngularComponent implements On
       this.cdr.markForCheck();
       return;
     }
-    try {
-      const parsed = JSON.parse(raw) as HarborImportResultPayload;
-      this.HarborPreview = AdaptHarborImportResultToPreview(parsed);
-    } catch (err) {
+    const parsed = SafeJSONParse<HarborImportResultPayload>(raw, false);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       this.HarborPreview = null;
-      this.HarborErrorMessage = err instanceof Error ? err.message : 'Invalid Harbor JSON payload.';
+      this.HarborErrorMessage = 'Invalid Harbor JSON payload. Paste the JSON output of `mj harbor import <path> --json`.';
+    } else {
+      try {
+        this.HarborPreview = AdaptHarborImportResultToPreview(parsed);
+      } catch (err) {
+        this.HarborPreview = null;
+        this.HarborErrorMessage = err instanceof Error ? err.message : 'Invalid Harbor bundle structure.';
+      }
     }
     this.cdr.markForCheck();
   }

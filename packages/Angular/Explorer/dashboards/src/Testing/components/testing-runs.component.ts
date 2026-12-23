@@ -21,8 +21,9 @@ import {
   DEFAULT_EVALUATION_PREFERENCES,
   EvaluationPreferencesService,
   ResolveInspectableRunEntity,
+  type PromotionSuiteOption,
 } from '@memberjunction/ng-testing';
-import type { InspectableRunEntity } from '@memberjunction/testing-engine-base';
+import { TestEngineBase, type InspectableRunEntity } from '@memberjunction/testing-engine-base';
 import {
   TestingInstrumentationService,
   TestRunWithFeedbackSummary,
@@ -225,16 +226,16 @@ interface FilteredStats {
           </div>
 
           <div class="detail-inspector-tabs" role="tablist" aria-label="Run inspection views">
-            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'details'" (click)="SetInspectorTab('details')">
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'details'" [class.active]="InspectorTab === 'details'" (click)="SetInspectorTab('details')">
               <i class="fa-solid fa-circle-info" aria-hidden="true"></i> Details
             </button>
-            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'tape'" (click)="SetInspectorTab('tape')" data-testid="runs-inspector-tape-tab">
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'tape'" [class.active]="InspectorTab === 'tape'" (click)="SetInspectorTab('tape')" data-testid="runs-inspector-tape-tab">
               <i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape
             </button>
-            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'diff'" (click)="SetInspectorTab('diff')" data-testid="runs-inspector-diff-tab">
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'diff'" [class.active]="InspectorTab === 'diff'" (click)="SetInspectorTab('diff')" data-testid="runs-inspector-diff-tab">
               <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Replay Diff
             </button>
-            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'promote'" (click)="SetInspectorTab('promote')" data-testid="runs-inspector-promote-tab">
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'promote'" [class.active]="InspectorTab === 'promote'" (click)="SetInspectorTab('promote')" data-testid="runs-inspector-promote-tab">
               <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote
             </button>
           </div>
@@ -245,7 +246,9 @@ interface FilteredStats {
                 <mj-run-tape-viewer
                   [Provider]="InstrumentationService.Provider"
                   [SourceEntity]="SelectedEvidenceEntity"
-                  [SourceRunId]="SelectedEvidenceRunId">
+                  [SourceRunId]="SelectedEvidenceRunId"
+                  (ForkRequested)="OnInspectorForkRequested()"
+                  (PromoteRequested)="OnInspectorPromoteRequested()">
                 </mj-run-tape-viewer>
               } @else {
                 <mj-empty-state
@@ -259,7 +262,8 @@ interface FilteredStats {
                 <mj-replay-diff-timeline
                   [Provider]="InstrumentationService.Provider"
                   [SourceEntity]="SelectedEvidenceEntity"
-                  [SourceRunId]="SelectedEvidenceRunId">
+                  [SourceRunId]="SelectedEvidenceRunId"
+                  (PromoteRequested)="OnInspectorPromoteRequested()">
                 </mj-replay-diff-timeline>
               } @else {
                 <mj-empty-state
@@ -271,9 +275,11 @@ interface FilteredStats {
             } @else if (InspectorTab === 'promote') {
               @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
                 <mj-test-promotion-dialog
+                  [Open]="true"
                   [Provider]="InstrumentationService.Provider"
                   [SourceEntity]="SelectedEvidenceEntity"
                   [SourceRunId]="SelectedEvidenceRunId"
+                  [Suites]="PromotionSuiteOptions"
                   (Cancelled)="SetInspectorTab('details')">
                 </mj-test-promotion-dialog>
               } @else {
@@ -1375,9 +1381,21 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
     return id && id.length > 0 ? id : null;
   }
 
+  public get PromotionSuiteOptions(): PromotionSuiteOption[] {
+    return (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+  }
+
   public SetInspectorTab(tab: 'details' | 'tape' | 'diff' | 'promote'): void {
     this.InspectorTab = tab;
     this.cdr.markForCheck();
+  }
+
+  public OnInspectorForkRequested(): void {
+    this.SetInspectorTab('diff');
+  }
+
+  public OnInspectorPromoteRequested(): void {
+    this.SetInspectorTab('promote');
   }
 
   // Observables
@@ -1545,6 +1563,9 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   }
 
   SelectRun(run: TestRunWithFeedbackSummary): void {
+    if (this.SelectedRun?.id !== run.id) {
+      this.InspectorTab = 'details';
+    }
     this.SelectedRun = run;
     this.resetFeedbackForm();
     this.emitStateChange();

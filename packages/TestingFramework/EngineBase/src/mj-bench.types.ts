@@ -45,6 +45,10 @@ export interface BenchmarkDefinition {
     failOnTier1Critical: boolean;
   };
   pillars: BenchmarkPillarDefinition[];
+  /** Optional repo-relative path (inside mj-bench/) to the latest leaderboard JSON artifact. */
+  leaderboardPath?: string;
+  /** Optional repo-relative path (inside mj-bench/) to the leaderboard history JSON artifact. */
+  historyPath?: string;
 }
 
 export interface BenchmarkConfigEntry {
@@ -226,4 +230,8 @@ export interface GetBenchmarkLeaderboardOutput {
   Leaderboard: Leaderboard | null;
   History: LeaderboardHistory | null;
   Source: 'artifact' | 'live-db' | 'none';
+  /** Non-fatal warning message (e.g. missing artifact or disjoint live-DB suites). */
+  Warning?: string;
+  /** For live-db leaderboards, number of shared suites every compared configuration ran. */
+  ComparableSuiteCount?: number;
 }

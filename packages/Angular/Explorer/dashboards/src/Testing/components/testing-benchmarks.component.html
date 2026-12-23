@@ -40,6 +40,7 @@
           type="button"
           role="tab"
           class="bench-pill"
+          [attr.aria-selected]="ActiveSection === 'leaderboard'"
           [class.active]="ActiveSection === 'leaderboard'"
           data-testid="benchmarks-leaderboard-tab"
           (click)="SetSection('leaderboard')">
@@ -49,6 +50,7 @@
           type="button"
           role="tab"
           class="bench-pill"
+          [attr.aria-selected]="ActiveSection === 'suite-matrix'"
           [class.active]="ActiveSection === 'suite-matrix'"
           data-testid="benchmarks-suite-matrix-tab"
           (click)="SetSection('suite-matrix')">
@@ -109,7 +111,10 @@
     }
 
     @if (LoadError) {
-      <mj-alert Variant="warning" Size="sm" [Message]="LoadError"></mj-alert>
+      <mj-alert Variant="error" Size="sm" [Message]="LoadError"></mj-alert>
+    }
+    @if (LeaderboardWarning) {
+      <mj-alert Variant="warning" Size="sm" [Message]="LeaderboardWarning"></mj-alert>
     }
 
     <!-- ================================================================= -->
@@ -166,12 +171,12 @@
                       </div>
                     </td>
                     <td><code>{{ entry.mjVersion }}</code></td>
-                    <td class="num score-strong">{{ entry.intelligenceIndex.toFixed(1) }}</td>
-                    <td class="num">{{ entry.reliabilityPassK.toFixed(1) }}%</td>
+                    <td class="num score-strong">{{ FormatMetric(entry.intelligenceIndex, 1) }}</td>
+                    <td class="num">{{ FormatMetric(entry.reliabilityPassK, 1, '%') }}</td>
                     <td class="num">{{ FormatLatency(entry.latencyP50Ms) }}</td>
                     <td class="num">{{ FormatLatency(entry.latencyP95Ms) }}</td>
                     <td class="num">{{ FormatCost(entry.totalCostUsd) }}</td>
-                    <td class="num">{{ entry.valueScore.toFixed(1) }}</td>
+                    <td class="num">{{ FormatMetric(entry.valueScore, 1) }}</td>
                   </tr>
                 }
               </tbody>
@@ -313,19 +318,24 @@
     <!-- VIEW 2: Suite-Scoped Matrix & Cost-vs-Accuracy Pareto Frontier    -->
     <!-- ================================================================= -->
     @if (ActiveSection === 'suite-matrix') {
+      @if (SuiteLoadError) {
+        <mj-alert Variant="error" Size="sm" [Message]="SuiteLoadError"></mj-alert>
+      }
       @if (SuiteLoading) {
         <div class="bench-loading"><mj-loading text="Loading suite runs and Pareto frontier..."></mj-loading></div>
       } @else {
         <section class="bench-card" data-testid="suite-pareto-section">
           <div class="bench-card-head">
             <div>
-              <h3><i class="fa-solid fa-chart-scatter" aria-hidden="true"></i> Cost vs. Accuracy Pareto Frontier — {{ SelectedSuiteName }}</h3>
+              <h3><i class="fa-solid fa-chart-area" aria-hidden="true"></i> Cost vs. Accuracy Pareto Frontier — {{ SelectedSuiteName }}</h3>
               <p class="bench-subtitle">Compares AI configurations &amp; versions strictly within this suite.</p>
             </div>
           </div>
           <mj-pareto-frontier-widget
             [Candidates]="ParetoCandidates"
-            [TrialsCount]="SuiteTrialsCount">
+            [TrialsCount]="SuiteTrialsCount"
+            [SelectedPassK]="SelectedPassK"
+            (PassKChange)="OnPassKChange($event)">
           </mj-pareto-frontier-widget>
         </section>
 
@@ -337,13 +347,15 @@
             </div>
           </div>
           <mj-test-results-matrix
-            [data]="MatrixData"
-            [loading]="SuiteLoading"
-            [showTags]="true"
-            [showPassRate]="true"
-            (cellClick)="OnMatrixCellClick($event)"
-            (rowClick)="OnMatrixRowClick($event)"
-            (columnClick)="OnMatrixColumnClick($event)">
+            [Data]="MatrixData"
+            [Loading]="SuiteLoading"
+            [ShowTags]="true"
+            [ShowPassRate]="true"
+            [ShowTrialMetrics]="true"
+            [SelectedPassK]="SelectedPassK"
+            (CellClick)="OnMatrixCellClick($event)"
+            (RowClick)="OnMatrixRowClick($event)"
+            (ColumnClick)="OnMatrixColumnClick($event)">
           </mj-test-results-matrix>
         </section>
       }

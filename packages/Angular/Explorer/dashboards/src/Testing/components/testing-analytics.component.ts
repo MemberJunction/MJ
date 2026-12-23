@@ -215,8 +215,13 @@ interface VersionRow {
                 @for (bucket of RubricTrendBuckets; track bucket.label) {
                   <div
                     class="bar-col"
+                    role="button"
+                    tabindex="0"
+                    [attr.aria-label]="bucket.tooltip"
                     [attr.title]="bucket.tooltip"
-                    (click)="bucket.latestRunId && OpenRun(bucket.latestRunId)">
+                    (click)="bucket.latestRunId && OpenRun(bucket.latestRunId)"
+                    (keydown.enter)="bucket.latestRunId && OpenRun(bucket.latestRunId)"
+                    (keydown.space)="$event.preventDefault(); bucket.latestRunId && OpenRun(bucket.latestRunId)">
                     <span class="bar-value">{{ bucket.avgPct | number:'1.0-0' }}%</span>
                     <div class="bar-track">
                       <div
@@ -987,6 +992,7 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
         score: row.NormalizedScore == null ? null : Number(row.NormalizedScore),
         runId: row.SubjectRecordID == null ? null : String(row.SubjectRecordID),
       })));
+      this.rebuildRubricTrendBuckets();
       const scores = await view.RunView({
         EntityName: 'MJ: Rubric Evaluation Scores',
         ExtraFilter: `EvaluationStatus = 'Submitted' AND NormalizedScore IS NOT NULL`,
@@ -1016,6 +1022,7 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
       this.cdr.markForCheck();
     } catch (error) {
       this.RubricTrend = [];
+      this.rebuildRubricTrendBuckets();
       this.FailureRates = [];
       this.RubricAnalyticsError = error instanceof Error ? error.message : 'Could not load rubric analytics.';
       this.cdr.markForCheck();
@@ -1028,38 +1035,58 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
     return avg <= 1 ? avg * 100 : avg;
   }
 
-  public get RubricTrendBuckets(): Array<{ label: string; avgPct: number; count: number; tooltip: string; latestRunId: string | null }> {
-    if (this.RubricTrend.length === 0) return [];
-    const grouped = new Map<string, { label: string; scores: number[]; latestRunId: string | null }>();
-    const fmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-    const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
-    const ordered = [...this.RubricTrend].reverse();
-    const useHourlyBuckets = ordered.length <= 24;
-    for (const pt of ordered) {
+  public RubricTrendBuckets: Array<{ label: string; avgPct: number; count: number; tooltip: string; latestRunId: string | null }> = [];
+
+  private rebuildRubricTrendBuckets(): void {
+    if (this.RubricTrend.length === 0) {
+      this.RubricTrendBuckets = [];
+      return;
+    }
+    const withTime = this.RubricTrend.map((pt) => {
       const parsed = new Date(pt.at);
-      const valid = !Number.isNaN(parsed.getTime());
+      const ms = parsed.getTime();
+      return { pt, parsed, valid: !Number.isNaN(ms), ms };
+    }).sort((a, b) => (a.valid && b.valid ? a.ms - b.ms : 0));
+
+    const validTimes = withTime.filter((x) => x.valid).map((x) => x.ms);
+    const spanHours = validTimes.length >= 2
+      ? (validTimes[validTimes.length - 1] - validTimes[0]) / (1000 * 60 * 60)
+      : 0;
+    const useHourlyBuckets = spanHours <= 48;
+
+    const hourFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', hour12: false });
+    const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+    const grouped = new Map<string, { label: string; scores: number[]; latestRunId: string | null }>();
+
+    for (const { pt, parsed, valid } of withTime) {
+      const pad = (n: number) => String(n).padStart(2, '0');
       const bucketKey = valid
-        ? (useHourlyBuckets ? parsed.toISOString().slice(0, 15) : parsed.toISOString().slice(0, 10))
+        ? (useHourlyBuckets
+            ? `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}`
+            : `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`)
         : pt.at.slice(0, 10);
       const label = valid
-        ? (useHourlyBuckets ? fmt.format(parsed) : dayFmt.format(parsed))
+        ? (useHourlyBuckets ? `${hourFmt.format(parsed)}:00` : dayFmt.format(parsed))
         : pt.at.slice(0, 10);
       const pct = pt.score <= 1 ? pt.score * 100 : pt.score;
-      const entry = grouped.get(bucketKey) ?? { label, scores: [], latestRunId: pt.runId ?? null };
+      const entry = grouped.get(bucketKey) ?? { label, scores: [], latestRunId: null };
       entry.scores.push(pct);
-      if (pt.runId) entry.latestRunId = pt.runId;
+      entry.latestRunId = pt.runId ?? entry.latestRunId;
       grouped.set(bucketKey, entry);
     }
-    return Array.from(grouped.values()).slice(-14).map((g) => {
-      const avgPct = g.scores.reduce((sum, v) => sum + v, 0) / g.scores.length;
-      return {
-        label: g.label,
-        avgPct,
-        count: g.scores.length,
-        tooltip: `${g.label}: ${avgPct.toFixed(1)}% avg across ${g.scores.length} evaluation${g.scores.length === 1 ? '' : 's'}`,
-        latestRunId: g.latestRunId,
-      };
-    });
+
+    this.RubricTrendBuckets = Array.from(grouped.values())
+      .slice(-14)
+      .map((g) => {
+        const avgPct = g.scores.reduce((s, v) => s + v, 0) / g.scores.length;
+        return {
+          label: g.label,
+          avgPct,
+          count: g.scores.length,
+          tooltip: `${g.label}: ${avgPct.toFixed(1)}% avg across ${g.scores.length} evaluation${g.scores.length === 1 ? '' : 's'}`,
+          latestRunId: g.latestRunId,
+        };
+      });
   }
 
   public get SortedFailureRates(): Array<{ key: string; rate: number }> {
