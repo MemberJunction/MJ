@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
-import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
+import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
 import type { IViewingDataSource, ViewingDataLoadRequest, ViewingDataLoadResult } from '@memberjunction/viewing-core/datasources';
 import type { ViewTypeRowLike } from '../lib/contracts/data-renderer.contracts';
 import { MJDataViewerComponent } from '../lib/data-viewer/data-viewer.component';
@@ -399,6 +400,108 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
 
     expect(component.AvailableViewTypes).toEqual([]);
     expect(component.ActiveRendererInstance).toBeNull();
+  });
+
+  it('F-2: resolves UUID-keyed config using default Metadata.Provider when ViewTypes and Provider inputs are omitted', async () => {
+    const viewTypes = loadRealViewTypes();
+    const gridId = viewTypes.find((v) => v.Name === 'Grid')!.ID;
+    const kanbanId = viewTypes.find((v) => v.Name === 'Kanban')!.ID;
+    const mockUser = { ID: 'user-1', Name: 'Test User' } as UserInfo;
+    const mockDefaultProvider = { CurrentUser: mockUser } as IMetadataProvider;
+    const providerSpy = vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(mockDefaultProvider);
+
+    let loadedRows: ViewTypeRegistryCore['ViewTypes'] = [];
+    const viewTypesSpy = vi.spyOn(ViewTypeRegistryCore.Instance, 'ViewTypes', 'get').mockImplementation(() => loadedRows);
+    let resolveConfig!: () => void;
+    const configSpy = vi.spyOn(ViewTypeRegistryCore.Instance, 'Config').mockImplementation(
+      () =>
+        new Promise<void>((resolvePromise) => {
+          resolveConfig = () => {
+            loadedRows = viewTypes as ViewTypeRegistryCore['ViewTypes'];
+            resolvePromise();
+          };
+        }),
+    );
+
+    try {
+      expect(component.Provider).toBeNull();
+      expect(component.ViewTypes).toBeNull();
+
+      component.Schema = makeSchema();
+      component.Data = makeRows();
+      component.DisplayConfiguration = {
+        enabledViewTypeIds: [gridId.toLowerCase(), kanbanId.toUpperCase()],
+        viewTypeConfigs: [
+          { viewTypeId: kanbanId.toLowerCase(), config: { groupByField: 'Status' } },
+        ],
+      };
+      component.ActiveViewType = kanbanId.toUpperCase();
+      fixture.detectChanges();
+
+      expect(configSpy).toHaveBeenCalledTimes(1);
+      expect(configSpy).toHaveBeenCalledWith(false, mockUser, mockDefaultProvider);
+      expect(component.AvailableViewTypes).toEqual([]);
+      expect(component.ActiveRendererInstance).toBeNull();
+
+      resolveConfig();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(component.AvailableViewTypes.map((o) => o.ViewTypeName)).toEqual(['Grid', 'Kanban']);
+      expect(component.ActiveViewType).toBe('Kanban');
+      expect(component.ActiveRendererInstance).toBeInstanceOf(KanbanDataRendererComponent);
+      expect(component.GetActiveViewConfig()['groupByField']).toBe('Status');
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+      expect(text).toContain('Design API');
+      expect(text).toContain('Build UI');
+    } finally {
+      configSpy.mockRestore();
+      viewTypesSpy.mockRestore();
+      providerSpy.mockRestore();
+    }
+  });
+
+  it('F-2: returns early after ViewTypes Config await when component was destroyed', async () => {
+    const viewTypes = loadRealViewTypes();
+    const kanbanId = viewTypes.find((v) => v.Name === 'Kanban')!.ID;
+    const mockUser = { ID: 'user-1', Name: 'Test User' } as UserInfo;
+    const mockDefaultProvider = { CurrentUser: mockUser } as IMetadataProvider;
+    const providerSpy = vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(mockDefaultProvider);
+
+    let loadedRows: ViewTypeRegistryCore['ViewTypes'] = [];
+    const viewTypesSpy = vi.spyOn(ViewTypeRegistryCore.Instance, 'ViewTypes', 'get').mockImplementation(() => loadedRows);
+    let resolveConfig!: () => void;
+    const configSpy = vi.spyOn(ViewTypeRegistryCore.Instance, 'Config').mockImplementation(
+      () =>
+        new Promise<void>((resolvePromise) => {
+          resolveConfig = () => {
+            loadedRows = viewTypes as ViewTypeRegistryCore['ViewTypes'];
+            resolvePromise();
+          };
+        }),
+    );
+
+    try {
+      component.Schema = makeSchema();
+      component.Data = makeRows();
+      component.DisplayConfiguration = { enabledViewTypeIds: [kanbanId] };
+      component.ActiveViewType = kanbanId;
+      fixture.detectChanges();
+
+      expect(configSpy).toHaveBeenCalledTimes(1);
+      fixture.destroy();
+
+      resolveConfig();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(component.AvailableViewTypes).toEqual([]);
+      expect(component.ActiveRendererInstance).toBeNull();
+    } finally {
+      configSpy.mockRestore();
+      viewTypesSpy.mockRestore();
+      providerSpy.mockRestore();
+    }
   });
 
   it('F-4: reloads DataSource on ClearUniversalFilters, SetClientFilter, SetSort, and debounced SetSearchText', async () => {

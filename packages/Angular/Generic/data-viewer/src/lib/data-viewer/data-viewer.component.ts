@@ -116,6 +116,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private totalRowCount = 0;
   private extraDescriptors: IDataViewTypeDescriptor[] = [];
   private isInitialized = false;
+  private destroyed = false;
   private activeRendererRef: ComponentRef<IDataRenderer<unknown>> | null = null;
   private activeRendererKey = '';
   private rendererUnsubscribes: Array<() => void> = [];
@@ -334,7 +335,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.recomputeOptionsAndData();
     this.resolveActiveFromRequest();
     this.mountOrSyncRenderer();
-    if (!this.viewTypes?.length && this.Provider && ViewTypeRegistryCore.Instance.ViewTypes.length === 0) {
+    const provider = this.ProviderToUse;
+    if (!this.viewTypes?.length && provider && ViewTypeRegistryCore.Instance.ViewTypes.length === 0) {
       void this.ensureViewTypesLoadedFromProvider();
     }
     if (this.dataSource) {
@@ -349,6 +351,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   public ngOnDestroy(): void {
+    this.destroyed = true;
     this.cancelPendingSearchReload();
     this.destroyActiveRenderer();
   }
@@ -601,9 +604,11 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   private async ensureViewTypesLoadedFromProvider(): Promise<void> {
-    if (!this.Provider) return;
+    const provider = this.ProviderToUse;
+    if (!provider) return;
     try {
-      await ViewTypeRegistryCore.Instance.Config(false, this.Provider.CurrentUser, this.Provider);
+      await ViewTypeRegistryCore.Instance.Config(false, provider.CurrentUser, provider);
+      if (this.destroyed) return;
       if (!this.viewTypes?.length && ViewTypeRegistryCore.Instance.ViewTypes.length > 0) {
         this.recomputeOptionsAndData();
         this.resolveActiveFromRequest();
