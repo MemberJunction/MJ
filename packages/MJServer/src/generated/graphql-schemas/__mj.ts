@@ -21920,6 +21920,9 @@ export class MJAgentChannel_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "UTC timestamp when this agent channel was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active agent channels."}) 
+    _mj__DeletedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(36)
     UserID?: string;
@@ -28047,6 +28050,9 @@ export class MJComment_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when this comment was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active comments."}) 
+    _mj__DeletedAt?: Date;
         
     @Field({nullable: true}) 
     @MaxLength(36)
@@ -57113,6 +57119,9 @@ export class MJFieldSuggestion_ {
     @Field({nullable: true, description: "User who initiated undoing this previously applied suggestion."}) 
     @MaxLength(36)
     UndoneByUserID?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when this field suggestion was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active field suggestions."}) 
+    _mj__DeletedAt?: Date;
         
     @Field({nullable: true}) 
     @MaxLength(36)

@@ -174,7 +174,9 @@ export {
   TestingRunsResourceComponent,
   TestingAnalyticsResourceComponent,
   TestingReviewResourceComponent,
-  TestingExplorerResourceComponent
+  TestingExplorerResourceComponent,
+  TestingBenchmarksResourceComponent,
+  TestingCanariesResourceComponent
 } from './Testing/components';
 
 // Query Browser

@@ -1,0 +1,68 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Summarize Conversation Range",
+    "Description": "Canonical MJ Bench v1.0 suite for Summarize Conversation Range (Standalone General-Purpose MJ Prompts, targetId: prompt-summarize-conversation-range).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-summarize-conversation-range",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "38AABE57-82B3-4025-B71D-C3CAB2C71A55"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Summarize Range — 01 Lens and Seq Handles",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-summarize-conversation-range",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "F2A6AC51-8747-473F-8030-490A38D76E08"
+        }
+      }
+    ]
+  }
+}

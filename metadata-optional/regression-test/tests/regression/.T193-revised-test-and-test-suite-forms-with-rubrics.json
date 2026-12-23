@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T193 - Revised Test and Test Suite Forms with Rubrics",
+    "Description": "You start on the Data Explorer grid for MJ: Tests. Pages can take 10-30s to load — wait, do not navigate away. Open an existing Test record from the grid list as the only action of that step. On the Test form, confirm Overview, Configuration, Rubrics and Judges, Runs, Test Suites, Analytics, and Config JSON tabs are all visible. Click the Rubrics and Judges tab as the only action of that step and confirm the Rubric Version Pin Picker displays either pinned/inherited rubric version data or an honest unpinned state, and the Quick Publish button is disabled when no draft exists. Click Version Diff as the only action of that step and confirm the diff section opens. Next navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Test%20Suites and open an existing Test Suite record as the only action of that step. Click the Suite Rubric tab as the only action of that step and confirm Execution Policy, Quality Gates, Live Canary Template, Eval Architect Configuration, Config JSON tab, and Canary via Split Test button are visible. Set Budget Cap (USD) to 12.50, confirm the sticky Save bar appears, save the suite, reload the page, and verify Budget Cap (USD) still shows 12.50. If the suite has a member test row, change its cohort dropdown to HeldOut, reload the page, and verify the member cohort remains HeldOut, then revert both test edits back to their original values and save.",
+    "InputDefinition": "{\n  \"goal\": \"You start on the Data Explorer grid for MJ: Tests. Pages can take 10-30s to load — wait, do not navigate away. Open an existing Test record from the grid list as the only action of that step. On the Test form, confirm Overview, Configuration, Rubrics and Judges, Runs, Test Suites, Analytics, and Config JSON tabs are all visible. Click the Rubrics and Judges tab as the only action of that step and confirm the Rubric Version Pin Picker displays either pinned/inherited rubric version data or an honest unpinned state, and the Quick Publish button is disabled when no draft exists. Click Version Diff as the only action of that step and confirm the diff section opens. Next navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Test%20Suites and open an existing Test Suite record as the only action of that step. Click the Suite Rubric tab as the only action of that step and confirm Execution Policy, Quality Gates, Live Canary Template, Eval Architect Configuration, Config JSON tab, and Canary via Split Test button are visible. Set Budget Cap (USD) to 12.50, confirm the sticky Save bar appears, save the suite, reload the page, and verify Budget Cap (USD) still shows 12.50. If the suite has a member test row, change its cohort dropdown to HeldOut, reload the page, and verify the member cohort remains HeldOut, then revert both test edits back to their original values and save.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Tests\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t193@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer/Data\\\\?entity=MJ:%20Test%20Suites\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 45,\n  \"judgeValidationCriteria\": [\n    \"The MJ: Tests form renders all seven tabs, shows real pinned/inherited rubric state, and disables Quick Publish when no draft version exists\",\n    \"The MJ: Test Suites form renders Suite Rubric, Quality Gates, Live Canary Template, Eval Architect Configuration, Config JSON tab, and Canary via Split Test action\",\n    \"Editing Budget Cap (USD) marks the suite dirty, persists across page reload, and appears in Config JSON\",\n    \"Changing a member test cohort to HeldOut persists across page reload\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,testing,forms,rubrics",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "99E5246A-0430-4E3B-86CA-8114C79CDEC6"
+  }
+}

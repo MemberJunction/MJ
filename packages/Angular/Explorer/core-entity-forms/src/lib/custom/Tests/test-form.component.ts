@@ -2,24 +2,51 @@ import { Component, OnInit, OnDestroy, ChangeDetectionStrategy, HostListener, Vi
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
-import { MJTestEntity, MJTestRunEntity, MJTestSuiteTestEntity, MJTestSuiteRunEntity, MJUserSettingEntity, UserInfoEngine, MJTestRunFeedbackEntity, MJTestTypeEntity } from '@memberjunction/core-entities';
+import { MJTestEntity, MJTestRunEntity, MJTestSuiteEntity, MJTestSuiteTestEntity, MJTestSuiteRunEntity, MJUserSettingEntity, UserInfoEngine, MJTestRunFeedbackEntity, MJTestTypeEntity, MJRubricVersionEntity, type MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
 import { BaseFormComponent } from '@memberjunction/ng-base-forms';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { SharedService, NavigationService } from '@memberjunction/ng-shared';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJTestFormComponent } from '../../generated/Entities/MJTest/mjtest.form.component';
 import {
+  ResolveInspectableRunEntity,
   TestingDialogService,
   TagsHelper,
   EvaluationPreferencesService,
   EvaluationPreferences,
   RubricPickerOptions
 } from '@memberjunction/ng-testing';
+import {
+  LoadRubricWorkspace,
+  LoadSubjectComparisonMatrix,
+  type RubricComparisonSubjectOption,
+} from './rubric-workspace-loader';
+
+type TestReplaySourceEntity = Exclude<
+  NonNullable<MJTestEntity_ITestConfiguration['replay']>['sourceEntity'],
+  'Import' | undefined
+>;
+import {
+  PublishPreview,
+  type MatrixColumn,
+  type RubricFormAnswer,
+  type RubricVersionCard,
+} from '@memberjunction/ng-rubrics';
+import {
+  RubricScoring,
+  type RubricBandSnapshot,
+  type RubricNodeSnapshot,
+  type RubricScaleSnapshot,
+  type RubricScoreResult,
+  type RubricVersionSnapshot,
+} from '@memberjunction/rubrics-base';
 import { createCopyOnlyToolbar, ToolbarConfig } from '@memberjunction/ng-code-editor';
 import { MJConfirmService, SectionPickerItem } from '@memberjunction/ng-ui-components';
 
 /** Settings key for keyboard shortcuts visibility */
 const SHORTCUTS_SETTINGS_KEY = '__mj.Testing.ShowKeyboardShortcuts';
+/** `MJ: User Settings` key for revised `MJ: Tests` form preferences (`PARITY_AUDIT.md` §5). */
+export const TEST_FORM_PREFS_KEY = 'mj.testing.testForm.prefs.v1' as const;
 
 interface HistoryDataPoint {
   date: Date;
@@ -307,6 +334,87 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     this.EvalPreferences = value;
   }
 
+  // Rubrics & Judges tab state (real @memberjunction/ng-rubrics widgets)
+  public RubricViewMode: 'published' | 'draft' = 'published';
+  public ShowRubricDiffModal = false;
+  public ShowRubricPublishDialog = false;
+  public ShowReplayHooks = false;
+  public RubricWorkspaceLoaded = false;
+  public RubricLoading = false;
+  public RubricLoadError: string | null = null;
+  public RubricPublishError: string | null = null;
+  public IsPublishingRubric = false;
+  public EffectiveRubricId: string | null = null;
+  public RubricSourceLabel = 'Not pinned';
+  public IsRubricInherited = false;
+  public InheritedRubricSuites: Array<{ SuiteID: string; SuiteName: string; RubricID: string }> = [];
+  public SelectedInheritedSuiteId: string | null = null;
+  public RubricDraftVersionId: string | null = null;
+  public RubricNodes: RubricNodeSnapshot[] = [];
+  public RubricScales: RubricScaleSnapshot[] = [];
+  public RubricBands: RubricBandSnapshot[] = [];
+  public RubricBaseBands: RubricBandSnapshot[] = [];
+  public RubricPublishedVersion: RubricVersionSnapshot | null = null;
+  public RubricDraftVersion: RubricVersionSnapshot | null = null;
+  public RubricSampleAnswers: RubricFormAnswer[] = [];
+  public RubricScoreResult: RubricScoreResult | null = null;
+  public RubricVersionCards: RubricVersionCard[] = [];
+  public RubricComparisonSubjectOptions: RubricComparisonSubjectOption[] = [];
+  public SelectedComparisonSubjectKey = '';
+  public RubricComparisonKeys: string[] = [];
+  public RubricComparisonColumns: MatrixColumn[] = [];
+  public RubricComparisonLoading = false;
+  public RubricComparisonError: string | null = null;
+  public RubricPublishBump: 'Major' | 'Minor' | 'Patch' | null = null;
+  public RubricPublishSummary = '';
+  public ReplaySourceEntity: TestReplaySourceEntity | null = null;
+  public ReplaySourceRunId: string | null = null;
+  private rubricLoadSeq = 0;
+  private comparisonLoadSeq = 0;
+
+  /** Version label for the published/base snapshot shown in the builder toggle. */
+  public get RubricPublishedLabel(): string {
+    const v = this.RubricPublishedVersion;
+    if (!v || v.majorVersion == null) {
+      return '';
+    }
+    return `${v.majorVersion}.${v.minorVersion ?? 0}.${v.patchVersion ?? 0}`;
+  }
+
+  /** Next version preview label for the open draft snapshot shown in the builder toggle. */
+  public get RubricNextVersion(): string {
+    if (!this.RubricDraftVersion) {
+      return '';
+    }
+    return PublishPreview(this.RubricPublishedVersion, this.RubricDraftVersion).nextVersion ?? 'draft';
+  }
+
+  /** Effective viewing mode matched against available snapshots so draft never pairs with published data. */
+  public get EffectiveRubricViewMode(): 'published' | 'draft' {
+    if (this.RubricViewMode === 'draft' && this.RubricDraftVersion) {
+      return 'draft';
+    }
+    if (!this.RubricPublishedVersion && this.RubricDraftVersion) {
+      return 'draft';
+    }
+    return 'published';
+  }
+
+  /** Version snapshot matching the active builder view mode. */
+  public get ActiveRubricVersion(): RubricVersionSnapshot | null {
+    return this.EffectiveRubricViewMode === 'draft' ? this.RubricDraftVersion : this.RubricPublishedVersion;
+  }
+
+  /** Criteria/group nodes matching {@link ActiveRubricVersion}. */
+  public get ActiveRubricNodes(): RubricNodeSnapshot[] {
+    return this.ActiveRubricVersion?.nodes ?? this.RubricNodes;
+  }
+
+  /** Score bands matching {@link ActiveRubricVersion}. */
+  public get ActiveRubricBands(): RubricBandSnapshot[] {
+    return this.ActiveRubricVersion?.bands ?? this.RubricBands;
+  }
+
   // Service injections
   private navigationService = inject(NavigationService);
   public TestingDialogService = inject(TestingDialogService);
@@ -387,6 +495,9 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
     if (this.record && this.record.ID) {
       this.parseJsonFields();
+      this.syncReplaySourceFromConfig();
+      this.RestoreFormPrefs();
+      this.triggerTabDataLoad(this.ActiveTab);
     }
   }
 
@@ -429,9 +540,11 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
       switch (event.key) {
         case '1': this.ChangeTab('overview'); break;
         case '2': this.ChangeTab('config'); break;
-        case '3': this.ChangeTab('runs'); break;
-        case '4': this.ChangeTab('suites'); break;
-        case '5': this.ChangeTab('analytics'); break;
+        case '3': this.ChangeTab('rubrics'); break;
+        case '4': this.ChangeTab('runs'); break;
+        case '5': this.ChangeTab('suites'); break;
+        case '6': this.ChangeTab('analytics'); break;
+        case '7': this.ChangeTab('config-json'); break;
       }
     }
   }
@@ -620,9 +733,11 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     return [
       { Key: 'overview', Title: 'Overview', Icon: 'fas fa-th-large' },
       { Key: 'config', Title: 'Configuration', Icon: 'fas fa-sliders-h' },
+      { Key: 'rubrics', Title: 'Rubrics & Judges', Icon: 'fas fa-scale-balanced' },
       { Key: 'runs', Title: 'Runs', Icon: 'fas fa-history', Count: this.TestRunsLoaded ? this.TestRuns.length : null },
       { Key: 'suites', Title: 'Test Suites', Icon: 'fas fa-layer-group', Count: this.SuiteTestsLoaded ? this.SuiteTests.length : null },
       { Key: 'analytics', Title: 'Analytics', Icon: 'fas fa-chart-line' },
+      { Key: 'config-json', Title: 'Config JSON', Icon: 'fas fa-code' },
     ];
   }
 
@@ -633,21 +748,378 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
   ChangeTab(tab: string) {
     this.ActiveTab = tab;
-
-    // Lazy load tabs
-    if (tab === 'runs' && !this.TestRunsLoaded) {
-      this.loadTestRuns();
-    }
-
-    if (tab === 'suites' && !this.SuiteTestsLoaded) {
-      this.loadSuiteTests();
-    }
-
-    if (tab === 'analytics' && !this.HistoryLoaded) {
-      this.LoadHistory();
-    }
-
+    this.triggerTabDataLoad(tab);
+    this.persistFormPrefs();
     this.cdr.markForCheck();
+  }
+
+  private triggerTabDataLoad(tab: string): void {
+    if (tab === 'runs' && !this.TestRunsLoaded) {
+      void this.loadTestRuns();
+    }
+    if (tab === 'suites' && !this.SuiteTestsLoaded) {
+      void this.loadSuiteTests();
+    }
+    if (tab === 'analytics' && !this.HistoryLoaded) {
+      void this.LoadHistory();
+    }
+    if (tab === 'rubrics' && !this.RubricWorkspaceLoaded) {
+      void this.LoadRubricData();
+    }
+  }
+
+  public OnRubricIDChange(rubricId: string | null): void {
+    this.record.RubricID = rubricId || null;
+    this.SelectedInheritedSuiteId = null;
+    this.RubricWorkspaceLoaded = false;
+    if (this.ActiveTab === 'rubrics') {
+      void this.LoadRubricData();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnSelectInheritedSuite(suiteId: string): void {
+    this.SelectedInheritedSuiteId = suiteId || null;
+    this.RubricWorkspaceLoaded = false;
+    void this.LoadRubricData();
+    this.cdr.markForCheck();
+  }
+
+  public async OnSelectComparisonSubject(key: string): Promise<void> {
+    const seq = ++this.comparisonLoadSeq;
+    this.SelectedComparisonSubjectKey = key;
+    this.RubricComparisonError = null;
+    if (!key) {
+      this.RubricComparisonKeys = [];
+      this.RubricComparisonColumns = [];
+      this.RubricComparisonLoading = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    const match = this.RubricComparisonSubjectOptions.find((opt) => opt.Key === key);
+    if (!match) {
+      this.RubricComparisonKeys = [];
+      this.RubricComparisonColumns = [];
+      this.RubricComparisonLoading = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    this.RubricComparisonLoading = true;
+    this.cdr.markForCheck();
+    try {
+      const matrix = await LoadSubjectComparisonMatrix(this.ProviderToUse, match);
+      if (seq === this.comparisonLoadSeq && this.SelectedComparisonSubjectKey === key) {
+        this.RubricComparisonKeys = matrix.Keys;
+        this.RubricComparisonColumns = matrix.Columns;
+      }
+    } catch (error) {
+      if (seq === this.comparisonLoadSeq && this.SelectedComparisonSubjectKey === key) {
+        this.RubricComparisonKeys = [];
+        this.RubricComparisonColumns = [];
+        this.RubricComparisonError = error instanceof Error ? error.message : 'Failed to load rubric comparison matrix.';
+      }
+    } finally {
+      if (seq === this.comparisonLoadSeq && this.SelectedComparisonSubjectKey === key) {
+        this.RubricComparisonLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  public get ReplaySuiteOptions(): Array<{ ID: string; Name: string }> {
+    return this.SuiteTests
+      .filter((st) => Boolean(st.SuiteID))
+      .map((st) => ({ ID: st.SuiteID, Name: st.Suite || st.SuiteID }));
+  }
+
+  public async LoadRubricData(): Promise<void> {
+    const seq = ++this.rubricLoadSeq;
+    this.comparisonLoadSeq += 1;
+    this.RubricLoading = true;
+    this.RubricLoadError = null;
+    this.RubricComparisonError = null;
+    this.RubricComparisonLoading = false;
+    this.cdr.markForCheck();
+
+    try {
+      let targetRubricId = this.record?.RubricID || null;
+      let isInherited = false;
+      let inheritedSuites: Array<{ SuiteID: string; SuiteName: string; RubricID: string }> = [];
+      let chosenSuiteId: string | null = null;
+      let sourceLabel = targetRubricId ? `Pinned to test (${targetRubricId})` : 'Not pinned (no suite default)';
+
+      if (!targetRubricId && this.record?.ID) {
+        if (!this.SuiteTestsLoaded) {
+          await this.loadSuiteTests();
+        }
+        if (seq !== this.rubricLoadSeq) {
+          return;
+        }
+        const suiteIds = this.SuiteTests.map((st) => st.SuiteID).filter(Boolean);
+        if (suiteIds.length > 0) {
+          const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+          const inClause = suiteIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+          const suitesRes = await rv.RunView<MJTestSuiteEntity>({
+            EntityName: 'MJ: Test Suites',
+            Fields: ['ID', 'Name', 'RubricID'],
+            ExtraFilter: `ID IN (${inClause}) AND RubricID IS NOT NULL`,
+            OrderBy: 'Name ASC, ID ASC',
+            ResultType: 'simple',
+          }, this.ProviderToUse.CurrentUser);
+          if (seq !== this.rubricLoadSeq) {
+            return;
+          }
+          if (suitesRes.Success && (suitesRes.Results?.length ?? 0) > 0) {
+            inheritedSuites = suitesRes.Results!
+              .filter((s) => Boolean(s.RubricID))
+              .map((s) => ({ SuiteID: s.ID, SuiteName: s.Name || s.ID, RubricID: s.RubricID! }));
+            if (inheritedSuites.length > 0) {
+              const preferred = this.SelectedInheritedSuiteId
+                ? inheritedSuites.find((s) => s.SuiteID === this.SelectedInheritedSuiteId)
+                : undefined;
+              const chosen = preferred ?? inheritedSuites[0];
+              chosenSuiteId = chosen.SuiteID;
+              targetRubricId = chosen.RubricID;
+              isInherited = true;
+              sourceLabel = `Inherited from suite: ${chosen.SuiteName} (shared scope)`;
+            }
+          }
+        }
+      }
+
+      const workspace = await LoadRubricWorkspace(this.ProviderToUse, targetRubricId ?? '');
+      if (seq !== this.rubricLoadSeq) {
+        return;
+      }
+      this.EffectiveRubricId = targetRubricId;
+      this.IsRubricInherited = isInherited;
+      this.InheritedRubricSuites = inheritedSuites;
+      this.SelectedInheritedSuiteId = chosenSuiteId;
+      this.RubricSourceLabel = sourceLabel;
+      this.RubricNodes = workspace.Nodes;
+      this.RubricScales = workspace.Scales;
+      this.RubricBands = workspace.Bands;
+      this.RubricBaseBands = workspace.BaseBands;
+      this.RubricPublishedVersion = workspace.PublishedVersion;
+      this.RubricDraftVersion = workspace.DraftVersion;
+      this.RubricDraftVersionId = workspace.DraftVersionId;
+      this.RubricVersionCards = workspace.VersionCards;
+      this.RubricComparisonSubjectOptions = workspace.ComparisonSubjectOptions;
+      this.SelectedComparisonSubjectKey = '';
+      this.RubricComparisonKeys = [];
+      this.RubricComparisonColumns = [];
+      this.RubricLoadError = workspace.ErrorMessage;
+      this.RubricWorkspaceLoaded = true;
+      if (isInherited) {
+        this.ShowRubricPublishDialog = false;
+      }
+      if (this.RubricSourceLabel.startsWith('Pinned to test') && workspace.RubricName) {
+        this.RubricSourceLabel = `Pinned: ${workspace.RubricName}`;
+      } else if (this.RubricSourceLabel.startsWith('Inherited from suite:') && workspace.RubricName) {
+        this.RubricSourceLabel = `${this.RubricSourceLabel} · ${workspace.RubricName}`;
+      }
+      this.recomputeRubricScoreResult();
+      this.syncReplaySourceFromConfig();
+    } catch (error) {
+      if (seq === this.rubricLoadSeq) {
+        this.RubricLoadError = error instanceof Error ? error.message : 'Failed to load rubric workspace.';
+      }
+    } finally {
+      if (seq === this.rubricLoadSeq) {
+        this.RubricLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  public OnRubricAnswersChange(answers: RubricFormAnswer[]): void {
+    this.RubricSampleAnswers = answers;
+    this.recomputeRubricScoreResult();
+    this.cdr.markForCheck();
+  }
+
+  private recomputeRubricScoreResult(): void {
+    if (!this.RubricPublishedVersion) {
+      this.RubricScoreResult = null;
+      return;
+    }
+    try {
+      this.RubricScoreResult = RubricScoring.Compute({
+        version: this.RubricPublishedVersion,
+        answers: this.RubricSampleAnswers
+          .filter((item) => Boolean(item.scaleLevelId) || item.rawValue != null || item.isNotApplicable === true)
+          .map((item) => ({
+            criterionId: item.criterionId,
+            scaleLevelId: item.scaleLevelId ?? null,
+            rawValue: item.rawValue ?? null,
+            isNotApplicable: item.isNotApplicable === true,
+          })),
+      });
+    } catch {
+      this.RubricScoreResult = null;
+    }
+  }
+
+  public OnRubricViewingChange(mode: 'draft' | 'published'): void {
+    this.RubricViewMode = mode;
+    this.persistFormPrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnRubricOpenVersion(versionId: string): void {
+    this.ShowRubricDiffModal = Boolean(versionId);
+    this.cdr.markForCheck();
+  }
+
+  public async OnRubricPublishConfirm(payload: { bump: string | null; summary: string }): Promise<void> {
+    if (this.IsRubricInherited) {
+      this.RubricPublishError = 'Quick Publish is disabled for shared inherited suite rubrics. Open the parent suite or rubric record to publish.';
+      this.cdr.markForCheck();
+      return;
+    }
+    if (!this.RubricDraftVersionId || this.IsPublishingRubric) {
+      this.RubricPublishError = 'No draft rubric version is available to publish.';
+      this.cdr.markForCheck();
+      return;
+    }
+    this.IsPublishingRubric = true;
+    this.RubricPublishError = null;
+    this.cdr.markForCheck();
+    try {
+      const version = await this.ProviderToUse.GetEntityObject<MJRubricVersionEntity>(
+        'MJ: Rubric Versions',
+        this.ProviderToUse.CurrentUser,
+      );
+      const loaded = await version.InnerLoad(CompositeKey.FromID(this.RubricDraftVersionId));
+      if (!loaded) {
+        this.RubricPublishError = 'The draft rubric version could not be found.';
+        return;
+      }
+      version.ChangeSummary = payload.summary;
+      if (payload.bump === 'Major' || payload.bump === 'Minor' || payload.bump === 'Patch') {
+        version.RequestedBump = payload.bump;
+      }
+      version.Status = 'Published';
+      const ok = await version.Save();
+      if (!ok) {
+        this.RubricPublishError = version.LatestResult?.CompleteMessage || 'Failed to publish rubric version.';
+        SharedService.Instance.CreateSimpleNotification(this.RubricPublishError, 'error', 4000);
+        return;
+      }
+      SharedService.Instance.CreateSimpleNotification('Rubric version published.', 'success', 2500);
+      this.ShowRubricPublishDialog = false;
+      this.RubricPublishSummary = '';
+      this.RubricPublishBump = null;
+      this.RubricWorkspaceLoaded = false;
+      await this.LoadRubricData();
+    } catch (error) {
+      this.RubricPublishError = error instanceof Error ? error.message : 'Failed to publish rubric version.';
+      SharedService.Instance.CreateSimpleNotification(this.RubricPublishError, 'error', 4000);
+    } finally {
+      this.IsPublishingRubric = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public get ActiveCriterionNodes(): RubricNodeSnapshot[] {
+    return this.ActiveRubricNodes.filter((n) => n.nodeType === 'Criterion');
+  }
+
+  public OpenEffectiveRubricRecord(): void {
+    if (!this.EffectiveRubricId) {
+      return;
+    }
+    this.navigationService.OpenEntityRecord('MJ: Rubrics', CompositeKey.FromID(this.EffectiveRubricId));
+  }
+
+  public OnToggleReplayHooks(): void {
+    this.ShowReplayHooks = !this.ShowReplayHooks;
+    if (this.ShowReplayHooks) {
+      const pending: Promise<void>[] = [];
+      if (!this.TestRunsLoaded) {
+        pending.push(this.loadTestRuns());
+      }
+      if (!this.SuiteTestsLoaded) {
+        pending.push(this.loadSuiteTests());
+      }
+      if (pending.length > 0) {
+        void Promise.all(pending).then(() => {
+          this.syncReplaySourceFromConfig();
+          this.cdr.markForCheck();
+        });
+      } else {
+        this.syncReplaySourceFromConfig();
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private syncReplaySourceFromConfig(): void {
+    const replay = this.record?.ConfigurationObject?.replay;
+    const configEntity = ResolveInspectableRunEntity(replay?.sourceEntity);
+    if (replay?.sourceRunId && configEntity) {
+      this.ReplaySourceEntity = configEntity;
+      this.ReplaySourceRunId = replay.sourceRunId;
+      return;
+    }
+    const inspectable = this.TestRuns.find(
+      (r) => ResolveInspectableRunEntity(r.TargetType) !== null && Boolean(r.TargetLogID),
+    );
+    if (inspectable && inspectable.TargetLogID) {
+      const resolved = ResolveInspectableRunEntity(inspectable.TargetType);
+      if (resolved) {
+        this.ReplaySourceEntity = resolved;
+        this.ReplaySourceRunId = inspectable.TargetLogID;
+      }
+    }
+  }
+
+  public RestoreFormPrefs(): void {
+    const validTabs = new Set(['overview', 'config', 'rubrics', 'runs', 'suites', 'analytics', 'config-json']);
+    const validJsonViews = new Set(['input', 'expected', 'config', 'tags']);
+    const validRanges = new Set(['7d', '30d', '90d', 'all']);
+    try {
+      const raw = UserInfoEngine.Instance.GetSetting(TEST_FORM_PREFS_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof parsed['activeTab'] === 'string' && validTabs.has(parsed['activeTab'])) {
+        this.ActiveTab = parsed['activeTab'];
+      }
+      if (typeof parsed['activeJsonView'] === 'string' && validJsonViews.has(parsed['activeJsonView'])) {
+        this.ActiveJsonView = parsed['activeJsonView'] as 'input' | 'expected' | 'config' | 'tags';
+      }
+      if (typeof parsed['historyTimeRange'] === 'string' && validRanges.has(parsed['historyTimeRange'])) {
+        this.HistoryTimeRange = parsed['historyTimeRange'] as '7d' | '30d' | '90d' | 'all';
+      }
+      if (parsed['rubricViewMode'] === 'published' || parsed['rubricViewMode'] === 'draft') {
+        this.RubricViewMode = parsed['rubricViewMode'];
+      }
+      if (typeof parsed['showShortcuts'] === 'boolean') {
+        this.ShowShortcuts = parsed['showShortcuts'];
+      }
+      this.cdr.markForCheck();
+    } catch {
+      // Ignore malformed stored preferences
+    }
+  }
+
+  private persistFormPrefs(): void {
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(
+        TEST_FORM_PREFS_KEY,
+        JSON.stringify({
+          activeTab: this.ActiveTab,
+          activeJsonView: this.ActiveJsonView,
+          historyTimeRange: this.HistoryTimeRange,
+          rubricViewMode: this.RubricViewMode,
+          showShortcuts: this.ShowShortcuts,
+        })
+      );
+    } catch {
+      // Non-fatal in headless specs without initialized UserInfoEngine
+    }
   }
 
   /** @deprecated Use {@link ChangeTab}. */
@@ -657,6 +1129,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
   SetJsonView(view: 'input' | 'expected' | 'config' | 'tags') {
     this.ActiveJsonView = view;
+    this.persistFormPrefs();
     this.cdr.markForCheck();
   }
 
@@ -866,6 +1339,10 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
         this.SuiteTestsLoaded = false;
         this.SuiteTests = [];
         await this.loadSuiteTests();
+      }
+      if (this.RubricWorkspaceLoaded) {
+        this.RubricWorkspaceLoaded = false;
+        await this.LoadRubricData();
       }
 
       SharedService.Instance.CreateSimpleNotification('Refreshed successfully', 'success', 2000);
@@ -1112,6 +1589,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
   SetHistoryTimeRange(range: '7d' | '30d' | '90d' | 'all'): void {
     this.HistoryTimeRange = range;
     this.HistoryLoaded = false;
+    this.persistFormPrefs();
     this.LoadHistory();
   }
 
@@ -1286,6 +1764,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
    */
   async ToggleShortcuts(): Promise<void> {
     this.ShowShortcuts = !this.ShowShortcuts;
+    this.persistFormPrefs();
     this.cdr.markForCheck();
 
     try {
@@ -1414,6 +1893,21 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     this.record.Revert();
     this.TagDraft = '';
     this.parseJsonFields();
+    this.RubricWorkspaceLoaded = false;
+    this.RubricScoreResult = null;
+    this.IsRubricInherited = false;
+    this.InheritedRubricSuites = [];
+    this.SelectedInheritedSuiteId = null;
+    this.RubricComparisonSubjectOptions = [];
+    this.SelectedComparisonSubjectKey = '';
+    this.RubricComparisonKeys = [];
+    this.RubricComparisonColumns = [];
+    this.RubricComparisonError = null;
+    this.rubricLoadSeq += 1;
+    this.comparisonLoadSeq += 1;
+    if (this.ActiveTab === 'rubrics') {
+      void this.LoadRubricData();
+    }
     this.cdr.markForCheck();
   }
 
