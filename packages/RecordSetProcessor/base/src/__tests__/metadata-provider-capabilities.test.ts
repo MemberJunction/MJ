@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+    CompositeKey,
     DatabaseProviderBase,
+    EntityInfo,
     type DatabasePlatform,
     type ExecuteSQLOptions,
     type IMetadataProvider,
@@ -8,22 +10,40 @@ import {
     type QueryParameterInfo,
     type SQLDialect,
     type SaveSQLResult,
+    type UserInfo,
 } from '@memberjunction/core';
 import { MetadataProviderCapabilities } from '../metadata-provider-capabilities';
 
 class FakeDatabaseProvider extends DatabaseProviderBase {
     public CreatedInstances = 0;
     public ReleasedInstances = 0;
+    /** What happened on this provider and its independent instances, in order. */
+    public Events: string[] = [];
     private epoch: number | null = null;
 
-    public override get PlatformKey(): DatabasePlatform { return 'sqlserver'; }
+    constructor(private readonly platform: DatabasePlatform = 'sqlserver') {
+        super();
+    }
+
+    public override get PlatformKey(): DatabasePlatform { return this.platform; }
     public override get Dialect(): SQLDialect { throw new Error('unused'); }
     protected override get UUIDFunctionPattern(): RegExp { return /^$/; }
     protected override get DefaultFunctionPattern(): RegExp { return /^$/; }
-    public override async ExecuteSQL<T>(_q?: string, _p?: unknown[], _o?: ExecuteSQLOptions): Promise<Array<T>> { return []; }
-    public override async BeginTransaction(): Promise<void> { this.epoch = 1; }
-    public override async CommitTransaction(): Promise<void> { this.epoch = null; }
-    public override async RollbackTransaction(): Promise<void> { this.epoch = null; }
+    public override QuoteIdentifier(name: string): string { return this.platform === 'postgresql' ? `"${name}"` : `[${name}]`; }
+    public override QuoteSchemaAndView(schema: string, name: string): string { return `${this.QuoteIdentifier(schema)}.${this.QuoteIdentifier(name)}`; }
+    public override BuildParameterPlaceholder(index: number): string { return this.platform === 'postgresql' ? `$${index + 1}` : `@p${index}`; }
+    public override EntityByName(name: string): EntityInfo | undefined {
+        return name === 'Order Lines'
+            ? new EntityInfo({ ID: 'ENT-OL', Name: name, SchemaName: 'sales', BaseTable: 'OrderLine', Fields: [] })
+            : undefined;
+    }
+    public override async ExecuteSQL<T>(query?: string, parameters?: unknown[], _o?: ExecuteSQLOptions, user?: UserInfo): Promise<Array<T>> {
+        this.Events.push(`${query} (${parameters?.join(', ')}) as ${user?.ID}`);
+        return [];
+    }
+    public override async BeginTransaction(): Promise<void> { this.epoch = 1; this.Events.push('begin'); }
+    public override async CommitTransaction(): Promise<void> { this.epoch = null; this.Events.push('commit'); }
+    public override async RollbackTransaction(): Promise<void> { this.epoch = null; this.Events.push('rollback'); }
     public override CapturePostCommitToken(): PostCommitHookToken | null {
         return { Epoch: this.epoch };
     }
@@ -37,9 +57,11 @@ class FakeDatabaseProvider extends DatabaseProviderBase {
     protected override async GetStoredProcedureParameters(): Promise<QueryParameterInfo[]> { return []; }
     public override async CreateIndependentInstance(): Promise<DatabaseProviderBase> {
         this.CreatedInstances++;
-        const instance = new FakeDatabaseProvider();
+        const instance = new FakeDatabaseProvider(this.platform);
+        instance.Events = this.Events;
         instance.ReleaseIndependentInstance = async () => {
             this.ReleasedInstances++;
+            this.Events.push('release');
         };
         return instance;
     }
@@ -83,5 +105,43 @@ describe('MetadataProviderCapabilities', () => {
             seenClient = unit;
         });
         expect(seenClient).toBe(clientProvider);
+    });
+
+    describe('RunWithRowLock', () => {
+        const KEY = new CompositeKey([{ FieldName: 'OrderID', Value: 7 }, { FieldName: 'LineNo', Value: 2 }]);
+        const USER = { ID: 'user-1' } as UserInfo;
+        const SQL_SERVER_LOCK =
+            'SELECT [OrderID], [LineNo] FROM [sales].[OrderLine] WITH (UPDLOCK, ROWLOCK) WHERE [OrderID] = @p0 AND [LineNo] = @p1 (7, 2) as user-1';
+        const POSTGRESQL_LOCK =
+            'SELECT "OrderID", "LineNo" FROM "sales"."OrderLine" WHERE "OrderID" = $1 AND "LineNo" = $2 FOR UPDATE (7, 2) as user-1';
+
+        it.each<[DatabasePlatform, string]>([
+            ['sqlserver', SQL_SERVER_LOCK],
+            ['postgresql', POSTGRESQL_LOCK],
+        ])('locks the row before the work runs, in a transaction of its own (%s)', async (platform, lock) => {
+            const dbProvider = new FakeDatabaseProvider(platform);
+            const result = await MetadataProviderCapabilities.RunWithRowLock(dbProvider, 'Order Lines', KEY, USER, async (unit) => {
+                expect(unit).not.toBe(dbProvider);
+                dbProvider.Events.push('work');
+                return 'done';
+            });
+            expect(result).toBe('done');
+            expect(dbProvider.Events).toEqual(['begin', lock, 'work', 'commit', 'release']);
+        });
+
+        it('rolls back and passes the error on when the work fails', async () => {
+            const dbProvider = new FakeDatabaseProvider();
+            const work = MetadataProviderCapabilities.RunWithRowLock(dbProvider, 'Order Lines', KEY, USER, async () => {
+                throw new Error('not saved');
+            });
+            await expect(work).rejects.toThrow('not saved');
+            expect(dbProvider.Events).toEqual(['begin', SQL_SERVER_LOCK, 'rollback', 'release']);
+        });
+
+        it('runs the work on the provider itself when it is not a database provider', async () => {
+            const clientProvider = {} as IMetadataProvider;
+            const seen = await MetadataProviderCapabilities.RunWithRowLock(clientProvider, 'Order Lines', KEY, USER, async (unit) => unit);
+            expect(seen).toBe(clientProvider);
+        });
     });
 });

@@ -163,9 +163,74 @@ describe('MeetingDialInService', () => {
       expect(res21.Success).toBe(false);
       expect(res21.ErrorMessage).toMatch(/too many invalid attempts on this line/i);
     });
+
+    it('enforces caller rate limit under concurrent in-flight requests without TOCTOU bypass', async () => {
+      let releaseQueries!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseQueries = resolve;
+      });
+      mockRunView.mockImplementation(async () => {
+        await gate;
+        return { Success: true, Results: [] };
+      });
+
+      const pending = Array.from({ length: 10 }, (_, idx) =>
+        service.VerifyDialInCode({
+          CallerNumber: '+14155550199',
+          DialedNumber: '+14155550100',
+          DialInCode: `${100000 + idx}`,
+        }),
+      );
+
+      releaseQueries();
+      const results = await Promise.all(pending);
+
+      expect(mockRunView).toHaveBeenCalledTimes(5);
+      const rateLimited = results.filter((r) => /too many invalid attempts from this caller/i.test(r.ErrorMessage ?? ''));
+      expect(rateLimited).toHaveLength(5);
+    });
+
+    it('enforces dialed-line rate limit under concurrent requests from distinct callers', async () => {
+      let releaseQueries!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseQueries = resolve;
+      });
+      mockRunView.mockImplementation(async () => {
+        await gate;
+        return { Success: true, Results: [] };
+      });
+
+      const pending = Array.from({ length: 25 }, (_, idx) =>
+        service.VerifyDialInCode({
+          CallerNumber: `+1415555${String(1000 + idx)}`,
+          DialedNumber: '+14155550100',
+          DialInCode: '000000',
+        }),
+      );
+
+      releaseQueries();
+      const results = await Promise.all(pending);
+
+      expect(mockRunView).toHaveBeenCalledTimes(20);
+      const rateLimited = results.filter((r) => /too many invalid attempts on this line/i.test(r.ErrorMessage ?? ''));
+      expect(rateLimited).toHaveLength(5);
+    });
   });
 
   describe('DialInRateLimiter', () => {
+    it('does not spuriously re-lock after a lockout expires within a longer attempt window', () => {
+      let now = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const limiter = new DialInRateLimiter(2, 60_000, 1_000);
+      limiter.RecordFailure('caller-1');
+      limiter.RecordFailure('caller-1'); // locked until now + 1000
+      expect(limiter.CheckAllowed('caller-1').allowed).toBe(false);
+
+      // Advance past lockout (1s) while still inside the 60s window
+      now += 2_000;
+      expect(limiter.CheckAllowed('caller-1').allowed).toBe(true);
+      vi.restoreAllMocks();
+    });
     it('clears expired window entries', () => {
       const limiter = new DialInRateLimiter(3, 100, 100);
       limiter.RecordFailure('key1');

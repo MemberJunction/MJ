@@ -237,6 +237,35 @@ describe('xAIRealtimeClient', () => {
             await connect(client);
             expect(() => client.Fake.EmitRaw('not json')).not.toThrow();
         });
+
+        it('stops mic capture and does not resurrect closed client when Disconnect runs during createMicCapture', async () => {
+            let resolveMic!: (capture: IPcmMicCapture) => void;
+            const deferredMic = new Promise<IPcmMicCapture>((resolve) => {
+                resolveMic = resolve;
+            });
+            const lateCapture = new FakeMicCapture();
+            class DeferredMicxAIClient extends TestxAIClient {
+                protected override createMicCapture(): Promise<IPcmMicCapture> {
+                    return deferredMic;
+                }
+            }
+            const deferredClient = new DeferredMicxAIClient();
+            const { states } = collect(deferredClient);
+
+            const connectPromise = deferredClient.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            deferredClient.Fake.Open();
+            await flushAsync();
+
+            await deferredClient.Disconnect();
+            expect(states.at(-1)).toBe('closed');
+
+            resolveMic(lateCapture);
+            await connectPromise;
+
+            expect(lateCapture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+            expect(states).not.toContain('listening');
+        });
     });
 
     describe('transcript translation', () => {
