@@ -83,6 +83,32 @@ export function ParseQueryDisplayState(
   }
 }
 
+/**
+ * Returns a copy of `config` with transient interactive filter state (`searchText`, `clientFilter`)
+ * stripped from `universalSettings` so shared `MJ: Queries.DisplayState` records never open
+ * pre-filtered for other users.
+ */
+export function StripTransientUniversalSettings(
+  config: IDisplayConfiguration | null | undefined,
+): IDisplayConfiguration | null {
+  if (!config) {
+    return null;
+  }
+  const result: IDisplayConfiguration = {
+    ...(config.enabledViewTypeIds ? { enabledViewTypeIds: [...config.enabledViewTypeIds] } : {}),
+    ...(config.viewTypeConfigs ? { viewTypeConfigs: config.viewTypeConfigs.map((entry) => ({ ...entry })) } : {}),
+  };
+  if (config.universalSettings) {
+    const rest = { ...config.universalSettings };
+    delete rest.searchText;
+    delete rest.clientFilter;
+    if (Object.keys(rest).length > 0) {
+      result.universalSettings = rest;
+    }
+  }
+  return result;
+}
+
 /** Serializes canonical `IDisplayConfiguration` JSON for `MJ: Queries.DisplayState`. */
 export function SerializeQueryDisplayState(
   config: IDisplayConfiguration | null | undefined,

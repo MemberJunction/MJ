@@ -10,6 +10,7 @@ import {
   ParseQueryDisplayState,
   ResolveQueryInitialViewType,
   SerializeQueryDisplayState,
+  StripTransientUniversalSettings,
 } from './query-display-state.helper';
 import { QueryViewerComponent } from './query-viewer.component';
 import {
@@ -66,6 +67,28 @@ describe('query-display-state.helper', () => {
     expect(IsAnalyticalQueryViewType('Gantt')).toBe(true);
     expect(IsAnalyticalQueryViewType('Graph')).toBe(true);
     expect(IsAnalyticalQueryViewType('Hierarchy')).toBe(true);
+  });
+
+  it('strips transient searchText and clientFilter while keeping durable universal settings', () => {
+    const stripped = StripTransientUniversalSettings({
+      enabledViewTypeIds: [VIEW_TYPES[0].ID],
+      universalSettings: {
+        searchText: 'acme',
+        clientFilter: { logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Open' }] },
+        sort: [{ field: 'Revenue', direction: 'desc' }],
+      },
+      viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { chartType: 'bar' } }],
+    });
+    expect(stripped).toEqual({
+      enabledViewTypeIds: [VIEW_TYPES[0].ID],
+      universalSettings: { sort: [{ field: 'Revenue', direction: 'desc' }] },
+      viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { chartType: 'bar' } }],
+    });
+
+    const onlyTransient = StripTransientUniversalSettings({
+      universalSettings: { searchText: 'temp' },
+    });
+    expect(onlyTransient).toEqual({});
   });
 });
 
@@ -136,7 +159,7 @@ describe('QueryViewerComponent DisplayState persistence', () => {
       CheckPermissions: () => false,
     } as unknown as MJQueryEntityExtended;
 
-    const cfg = { universalSettings: { searchText: 'north' } };
+    const cfg = { universalSettings: { searchText: 'north', sort: [{ field: 'Name', direction: 'asc' as const }] } };
     viewer.ActiveViewType = 'Chart';
     viewer.ActiveDisplayConfig = cfg;
     const ok = await viewer.SaveDisplayState();
@@ -144,7 +167,131 @@ describe('QueryViewerComponent DisplayState persistence', () => {
     expect(ok).toBe(true);
     expect(getEntityObject).not.toHaveBeenCalled();
     expect(settings.get(GetQueryViewTypeIdKey('q-ro'))).toBe(VIEW_TYPES[1].ID);
-    expect(settings.get(GetQueryDisplayStateKey('q-ro'))).toBe(JSON.stringify(cfg));
+    expect(settings.get(GetQueryDisplayStateKey('q-ro'))).toBe(
+      JSON.stringify({ universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] } }),
+    );
+  });
+
+  it('never writes transient searchText to MJ: Queries and debounces implicit config saves to per-user settings', async () => {
+    vi.useFakeTimers();
+    try {
+      const settings = new Map<string, string>();
+      const setSetting = vi.fn(async (k: string, v: string) => { settings.set(k, v); return true; });
+      vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+        GetSetting: (k: string) => settings.get(k),
+        SetSetting: setSetting,
+      } as unknown as UserInfoEngine);
+
+      const record = {
+        ID: 'q-search',
+        ViewTypeID: null as string | null,
+        DisplayState: null as string | null,
+        Configuration: '{"ai":"intact"}',
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+      } as unknown as MJQueryEntity;
+      const getEntityObject = vi.fn().mockResolvedValue(record);
+
+      const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() } as unknown as ChangeDetectorRef;
+      const viewer = new QueryViewerComponent(cdr);
+      viewer.Provider = { CurrentUser: { ID: 'u1' }, GetEntityObject: getEntityObject } as unknown as IMetadataProvider;
+      viewer.ViewTypes = VIEW_TYPES;
+      (viewer as unknown as { _queryId: string })._queryId = 'q-search';
+      viewer.QueryInfo = {
+        ID: 'q-search',
+        Name: 'Shared Query',
+        Configuration: '{"ai":"intact"}',
+        QueryParameters: [],
+        CheckPermissions: () => true,
+      } as unknown as MJQueryEntityExtended;
+
+      // Rapid search keystrokes: zero shared-record saves and zero per-user saves
+      viewer.OnDataViewerDisplayConfigurationChange({ universalSettings: { searchText: 'a' } });
+      viewer.OnDataViewerDisplayConfigurationChange({ universalSettings: { searchText: 'ab' } });
+      viewer.OnDataViewerDisplayConfigurationChange({ universalSettings: { searchText: 'abc' } });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(getEntityObject).not.toHaveBeenCalled();
+      expect(record.Save).not.toHaveBeenCalled();
+      expect(setSetting).not.toHaveBeenCalled();
+
+      // Rapid durable config changes coalesce into a single debounced per-user save (never implicit record save)
+      viewer.OnDataViewerDisplayConfigurationChange({
+        universalSettings: { searchText: 'abc', sort: [{ field: 'Name', direction: 'asc' }] },
+        viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { chartType: 'bar' } }],
+      });
+      viewer.OnDataViewerDisplayConfigurationChange({
+        universalSettings: { searchText: 'abcd', sort: [{ field: 'Name', direction: 'desc' }] },
+        viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { chartType: 'line' } }],
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(getEntityObject).not.toHaveBeenCalled();
+      expect(record.Save).not.toHaveBeenCalled();
+      const displayCalls = setSetting.mock.calls.filter(([k]) => k === GetQueryDisplayStateKey('q-search'));
+      expect(displayCalls.length).toBe(1);
+      expect(displayCalls[0][1]).not.toContain('searchText');
+      expect(displayCalls[0][1]).toContain('"chartType":"line"');
+
+      // Explicit SaveDisplayState writes to MJ: Queries with searchText stripped
+      const saved = await viewer.SaveDisplayState();
+      expect(saved).toBe(true);
+      expect(record.Save).toHaveBeenCalledTimes(1);
+      expect(record.DisplayState).not.toContain('searchText');
+      expect(record.DisplayState).toContain('"chartType":"line"');
+      expect(record.Configuration).toBe('{"ai":"intact"}');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serializes concurrent explicit SaveDisplayState calls so the latest state wins', async () => {
+    const savedStates: Array<string | null> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let loadCount = 0;
+
+    const getEntityObject = vi.fn().mockImplementation(async () => {
+      const idx = ++loadCount;
+      const rec = {
+        ID: 'q-serial',
+        ViewTypeID: null as string | null,
+        DisplayState: null as string | null,
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn(async () => {
+          if (idx === 1) {
+            await firstGate;
+          }
+          savedStates.push(rec.DisplayState);
+          return true;
+        }),
+      } as unknown as MJQueryEntity;
+      return rec;
+    });
+
+    const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() } as unknown as ChangeDetectorRef;
+    const viewer = new QueryViewerComponent(cdr);
+    viewer.Provider = { CurrentUser: { ID: 'u1' }, GetEntityObject: getEntityObject } as unknown as IMetadataProvider;
+    viewer.ViewTypes = VIEW_TYPES;
+    (viewer as unknown as { _queryId: string })._queryId = 'q-serial';
+    viewer.QueryInfo = {
+      ID: 'q-serial',
+      Name: 'Serial Query',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+
+    viewer.ActiveDisplayConfig = { viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { version: 1 } }] };
+    const p1 = viewer.SaveDisplayState();
+    viewer.ActiveDisplayConfig = { viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { version: 2 } }] };
+    const p2 = viewer.SaveDisplayState();
+    viewer.ActiveDisplayConfig = { viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { version: 3 } }] };
+    const p3 = viewer.SaveDisplayState();
+
+    await Promise.resolve();
+    releaseFirst();
+    await Promise.all([p1, p2, p3]);
+
+    expect(savedStates.length).toBeGreaterThanOrEqual(1);
+    expect(savedStates[savedStates.length - 1]).toContain('"version":3');
   });
 
   it('forwards cancelable BeforeViewTypeSwitch and AfterViewTypeSwitch events', () => {

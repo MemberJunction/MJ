@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import type { IMetadataProvider } from '@memberjunction/core';
@@ -14,13 +14,44 @@ import {
   type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
 import { QueryViewerComponent } from './query-viewer.component';
-import type { QueryEntityLinkClickEvent } from '../query-data-grid/models/query-grid-types';
+import type {
+  QueryEntityLinkClickEvent,
+  QueryGridSelectionMode,
+  QueryGridStateChangedEvent,
+  QueryGridVisualConfig,
+} from '../query-data-grid/models/query-grid-types';
 
 /**
- * DOM coverage for <mj-query-viewer> (L3A wrapper over <mj-data-viewer> + SavedQueryDataSource).
- * Covers the no-query state, header, <mj-data-viewer> mount + input pass-through + output bridging,
- * both error states, WCAG region/toolbar semantics, and the parameters-button gate.
+ * DOM coverage for <mj-query-viewer>:
+ * - Grid view mounts full-featured <mj-query-data-grid> (export provider, multi-select, links, column state).
+ * - Non-Grid modalities mount <mj-data-viewer> in read-only mode.
+ * - Export() delegates cleanly to the active surface.
+ * - Header view-type switcher lists all 13 built-in modalities.
  */
+
+@Component({ standalone: true, selector: 'mj-query-data-grid', template: '' })
+class QueryDataGridStub {
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input() QueryInfo: MJQueryEntityExtended | null = null;
+  @Input() Data: Record<string, unknown>[] = [];
+  @Input() ExportDataProvider: (() => Promise<Record<string, unknown>[]>) | null = null;
+  @Input() ParameterValues: unknown = null;
+  @Input() TotalRowCount = 0;
+  @Input() PageNumber = 1;
+  @Input() PageSize = 100;
+  @Input() SelectionMode: QueryGridSelectionMode = 'single';
+  @Input() ShowToolbar = true;
+  @Input() VisualConfig: QueryGridVisualConfig = {};
+  @Input() IsLoading = false;
+  @Output() PageChange = new EventEmitter<unknown>();
+  @Output() EntityLinkClick = new EventEmitter<QueryEntityLinkClickEvent>();
+  @Output() RowDoubleClick = new EventEmitter<unknown>();
+  @Output() SelectionChange = new EventEmitter<unknown>();
+  @Output() GridStateChange = new EventEmitter<QueryGridStateChangedEvent>();
+  @Output() RefreshRequest = new EventEmitter<void>();
+
+  public Export = vi.fn().mockResolvedValue({ success: true });
+}
 
 @Component({ standalone: true, selector: 'mj-data-viewer', template: '' })
 class DataViewerStub {
@@ -50,6 +81,8 @@ class DataViewerStub {
   @Output() SelectionChange = new EventEmitter<string[]>();
   @Output() DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() RefreshRequested = new EventEmitter<void>();
+
+  public Export = vi.fn().mockResolvedValue(true);
 }
 
 @Component({ standalone: true, selector: 'mj-pagination', template: '' })
@@ -80,7 +113,7 @@ class InfoPanelStub {
   @Output() CompositionTokenClick = new EventEmitter<unknown>();
 }
 
-const CHILDREN = [DataViewerStub, PaginationStub, ParamFormStub, InfoPanelStub];
+const CHILDREN = [QueryDataGridStub, DataViewerStub, PaginationStub, ParamFormStub, InfoPanelStub];
 const query_ = (params: unknown[] = []) =>
   ({ ID: 'q1', Name: 'Active Members', Category: 'Reports', QueryParameters: params } as unknown as MJQueryEntityExtended);
 const QUERY = query_();
@@ -91,6 +124,9 @@ interface State {
   LastError?: string | null;
   HasRun?: boolean;
   QueryTotalRowCount?: number;
+  ActiveViewType?: string;
+  SelectionMode?: QueryGridSelectionMode;
+  PersistState?: boolean;
 }
 const render = (state: State = {}) =>
   renderComponentFixture(QueryViewerComponent, {
@@ -103,9 +139,13 @@ const render = (state: State = {}) =>
       if (state.LastError !== undefined) c.LastError = state.LastError;
       if (state.HasRun !== undefined) c.HasRun = state.HasRun;
       if (state.QueryTotalRowCount !== undefined) c.QueryTotalRowCount = state.QueryTotalRowCount;
+      if (state.ActiveViewType !== undefined) c.ActiveViewType = state.ActiveViewType;
+      if (state.SelectionMode !== undefined) c.SelectionMode = state.SelectionMode;
+      if (state.PersistState !== undefined) c.PersistState = state.PersistState;
     },
   });
 type Fx = ReturnType<typeof render>;
+const gridStub = (f: Fx) => f.debugElement.query(By.directive(QueryDataGridStub))?.componentInstance as QueryDataGridStub | undefined;
 const viewerStub = (f: Fx) => f.debugElement.query(By.directive(DataViewerStub))?.componentInstance as DataViewerStub | undefined;
 const actionBtns = (f: Fx) => Array.from(f.nativeElement.querySelectorAll('.query-actions .btn')) as HTMLElement[];
 
@@ -116,29 +156,46 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(text(f, '.no-query-state .state-message')).toContain('Select a query');
   });
 
-  it('renders the header with the query name and WCAG region semantics', () => {
+  it('renders the header with the query name, view-type switcher, and WCAG region semantics', () => {
     const f = render({ QueryInfo: QUERY, queryId: 'q1' });
     expect(text(f, '.query-name')).toBe('Active Members');
     expect(query(f, '.query-viewer-container')?.getAttribute('role')).toBe('region');
     expect(query(f, '.query-viewer-container')?.getAttribute('aria-label')).toBe('Active Members');
     expect(query(f, '.mj-qv-sr-only')?.getAttribute('aria-live')).toBe('polite');
+    const select = query(f, 'select.view-type-select') as HTMLSelectElement | null;
+    expect(select).not.toBeNull();
+    expect(select!.options.length).toBe(13);
   });
 
-  it('mounts <mj-data-viewer> in read-only mode with QueryInfo AriaLabel and total count', () => {
-    const dv = viewerStub(render({ QueryInfo: QUERY, queryId: 'q1', QueryTotalRowCount: 42 }));
+  it('mounts <mj-query-data-grid> for Grid view with multi-select and ExportDataProvider bound', async () => {
+    const f = render({ QueryInfo: QUERY, queryId: 'q1', SelectionMode: 'multiple', QueryTotalRowCount: 42 });
+    const grid = gridStub(f);
+    expect(grid).toBeTruthy();
+    expect(viewerStub(f)).toBeUndefined();
+    expect(grid!.SelectionMode).toBe('multiple');
+    expect(grid!.ExportDataProvider).toBe(f.componentInstance.FetchAllRowsForExport);
+    expect(grid!.TotalRowCount).toBe(42);
+
+    f.componentInstance.DataGrid = grid as unknown as typeof f.componentInstance.DataGrid;
+    const exported = await f.componentInstance.Export('csv', 'members');
+    expect(exported).toBe(true);
+    expect(grid!.Export).toHaveBeenCalledWith({ format: 'csv', fileName: 'members' }, true);
+  });
+
+  it('mounts <mj-data-viewer> in read-only mode for non-Grid views and bridges EntityLinkClick & Export', async () => {
+    const f = render({ QueryInfo: QUERY, queryId: 'q1', ActiveViewType: 'Chart', QueryTotalRowCount: 42, PersistState: false });
+    const dv = viewerStub(f);
     expect(dv).toBeTruthy();
+    expect(gridStub(f)).toBeUndefined();
     expect(dv!.ReadOnly).toBe(true);
     expect(dv!.AriaLabel).toBe('Active Members');
     expect(dv!.TotalRowCount).toBe(42);
-    expect(dv!.ActiveViewType).toBe('Grid');
-  });
+    expect(dv!.ActiveViewType).toBe('Chart');
 
-  it('translates <mj-data-viewer> BeforeRelatedRecordOpen into EntityLinkClick', () => {
-    const f = render({ QueryInfo: QUERY, queryId: 'q1' });
     f.componentInstance.QueryData = [{ MemberID: 'm-1', FullName: 'Ada' }];
     const out = capture<QueryEntityLinkClickEvent>(f.componentInstance.EntityLinkClick);
     const args = new DataViewerRelatedRecordEventArgs(null, 'Members', 'm-1', 'MemberID', false);
-    viewerStub(f)!.BeforeRelatedRecordOpen.emit(args);
+    dv!.BeforeRelatedRecordOpen.emit(args);
     expect(out).toEqual([
       {
         entityName: 'Members',
@@ -147,6 +204,11 @@ describe('QueryViewerComponent (DOM)', () => {
         rowData: { MemberID: 'm-1', FullName: 'Ada' },
       },
     ]);
+
+    f.componentInstance.DataViewer = dv as unknown as typeof f.componentInstance.DataViewer;
+    const exported = await f.componentInstance.Export('svg');
+    expect(exported).toBe(true);
+    expect(dv!.Export).toHaveBeenCalledWith('svg');
   });
 
   it('shows the load-error state with role="alert" when a query id has no resolvable query', () => {

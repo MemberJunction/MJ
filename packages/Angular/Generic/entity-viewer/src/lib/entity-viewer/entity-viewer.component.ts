@@ -48,7 +48,6 @@ import {
 import {
   BuildCanonicalDisplayConfiguration,
   BuildEntityDatasetSchemaSafe,
-  CreateEntityViewDataSource,
   ResolveDataViewerActiveViewType,
   ShouldMountInDataViewer,
   ToViewDataRequest,
@@ -308,7 +307,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           this.ActiveViewTypeKey = activeOption.key;
           this.ActiveDynamicOption = activeOption;
           this._loadAllRecords = activeOption.descriptor.RequiresAllRecords === true;
-          this.selectDynamicRenderer(activeOption);
+          this.syncDataViewerState(activeOption);
+          if (!this.UseDataViewerHost) {
+            this.selectDynamicRenderer(activeOption);
+          }
         }
       }
     }
@@ -627,7 +629,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.ActiveViewTypeKey = activeOption.key;
         this.ActiveDynamicOption = activeOption;
         this._loadAllRecords = activeOption.descriptor.RequiresAllRecords === true;
-        this.selectDynamicRenderer(activeOption);
+        this.syncDataViewerState(activeOption);
+        if (!this.UseDataViewerHost) {
+          this.selectDynamicRenderer(activeOption);
+        }
       }
     }
 
@@ -906,9 +911,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   @Input() DataViewerMode: EntityViewerDataViewerMode = 'auto';
 
-  /** Source-bound L3 `EntityViewDataSource` backing this viewer when an entity is bound. */
-  public EntityDataSource: EntityViewDataSource<DisplayRecord> | null = null;
-  /** Enriched `IMJDatasetSchema` passed to `<mj-data-viewer>`. */
+  /**
+   * Enriched `IMJDatasetSchema` passed to `<mj-data-viewer>`.
+   *
+   * Note (REQ-1 deviation): `<mj-entity-viewer>` intentionally retains `PlanEntityViewerQuery` +
+   * `RunView.FromMetadataProvider(provider).RunViews(...)` for data loading instead of routing
+   * through `EntityViewDataSource`, because saved-view execution relies on `ViewID`, `Properties`,
+   * `DraftFilter`, `ReplaceViewWhereClause`, batched `CountParams`, and cursor-cached totals
+   * not modeled by `ViewingDataLoadRequest`.
+   */
   public EntitySchema: IMJDatasetSchema | null = null;
   /** Canonical `IDisplayConfiguration` synced with `MJ: User Views.DisplayState`. */
   public CanonicalDisplayConfig: IDisplayConfiguration | null = null;
@@ -1412,7 +1423,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // mounted ref (symptom: "171 records" header but an empty grid, pushInputs SKIPPED ref=null). Now
     // that the host exists, mount the active renderer if it hasn't been.
     if (this.ActiveDynamicOption && !this.dynamicRendererRef && this.dynamicViewHost && !this.IsResolvingViewType) {
-      this.selectDynamicRenderer(this.ActiveDynamicOption);
+      this.syncDataViewerState(this.ActiveDynamicOption);
+      if (!this.UseDataViewerHost) {
+        this.selectDynamicRenderer(this.ActiveDynamicOption);
+      }
     }
 
     // Detect re-attach: Explorer caches resource components and detaches/re-attaches their VIEW
@@ -1446,8 +1460,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const active = this.ActiveDynamicOption;
     if (active && !this.dynamicRendererRef && this.dynamicViewHost) {
       // Active view type selected but never mounted (host wasn't ready at selection time) — mount now.
-      this.selectDynamicRenderer(active);
-    } else if (active && this.dynamicRendererRef) {
+      this.syncDataViewerState(active);
+      if (!this.UseDataViewerHost) {
+        this.selectDynamicRenderer(active);
+      }
+    } else if (active && this.dynamicRendererRef && !this.UseDataViewerHost) {
       // Re-assert visibility (force display:block) + re-push inputs so the mounted renderer re-renders.
       this.setRendererVisible(this.dynamicRendererRef, true);
       this.pushDynamicRendererInputs();
@@ -3239,14 +3256,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   // ========================================
-  // L2A `<mj-data-viewer>` & `EntityViewDataSource` Bridge
+  // L2A `<mj-data-viewer>` Bridge
   // ========================================
 
-  /** Rebuilds `EntityDataSource`, `EntitySchema`, and canonical `IDisplayConfiguration` for `<mj-data-viewer>`. */
+  /** Rebuilds `EntitySchema`, canonical `IDisplayConfiguration`, and `UseDataViewerHost` for `<mj-data-viewer>`. */
   private syncDataViewerState(option: ViewModeOption | null): void {
     const entity = this.EffectiveEntity;
     if (!entity) {
-      this.EntityDataSource = null;
       this.EntitySchema = null;
       this.CanonicalDisplayConfig = null;
       this.UseDataViewerHost = false;
@@ -3264,20 +3280,6 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       ExistingUniversal: existingDisplayState?.universalSettings ?? null,
     });
     this.EntitySchema = BuildEntityDatasetSchemaSafe(entity, provider?.CurrentUser ?? null);
-    try {
-      this.EntityDataSource = CreateEntityViewDataSource({
-        Entity: entity,
-        Provider: provider,
-        User: provider?.CurrentUser ?? null,
-        AlternateBaseView: this.EffectiveAlternateBaseView,
-        DefaultExtraFilter: this._viewEntity?.WhereClause ?? null,
-        DefaultOrderBy: this._viewEntity?.OrderByClause ?? null,
-        DisplayConfiguration: this.CanonicalDisplayConfig,
-        OnSaveDisplayConfiguration: async (cfg) => this.persistCanonicalDisplayConfig(cfg),
-      });
-    } catch {
-      this.EntityDataSource = null;
-    }
 
     this.UseDataViewerHost = ShouldMountInDataViewer(option, storedConfig, this.DataViewerMode);
     if (this.UseDataViewerHost) {

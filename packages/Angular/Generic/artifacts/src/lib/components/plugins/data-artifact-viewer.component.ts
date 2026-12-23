@@ -11,6 +11,7 @@ import {
   QueryDataGridComponent,
   QueryGridColumnConfig,
   QueryEntityLinkClickEvent,
+  QueryViewerComponent,
   resolveTargetEntity,
   ToExcelParameterValues,
 } from '@memberjunction/ng-query-viewer';
@@ -142,6 +143,9 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   /** The grid showing the active table. The Export menu exports through it. */
   @ViewChild(QueryDataGridComponent) public ResultsGrid?: QueryDataGridComponent;
 
+  /** Embedded `<mj-query-viewer>` hosting a single-table synced saved-query artifact. */
+  @ViewChild(QueryViewerComponent) public SyncedQueryViewer?: QueryViewerComponent;
+
   /** Embedded EntityViewer hosting an inline live MJ: User View artifact. */
   @ViewChild(EntityViewerComponent) public InlineEntityViewer?: EntityViewerComponent;
 
@@ -210,10 +214,14 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return raw ? raw : null;
   }
 
-  /** True when this data artifact mirrors a synced saved query and can mount `<mj-query-viewer>` (all 13 ViewTypes). */
+  /**
+   * True when this single-table data artifact mirrors a synced saved query and can mount
+   * `<mj-query-viewer>` (all 13 ViewTypes). Multi-table artifacts keep per-tab `<mj-query-data-grid>`.
+   */
   public get IsSyncedSavedQueryArtifact(): boolean {
     return (
       !this.IsUserViewArtifact &&
+      !this.IsMultiTable &&
       Boolean(this.spec?.savedQueryId?.trim()) &&
       this.QuerySyncState === 'synced'
     );
@@ -486,13 +494,23 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
         this.IsLoading = true;
       }
 
-      // Overlap query sync state resolution with live SQL execution for the active table
-      const syncPromise = this.initQuerySyncState();
+      // For single-table saved-query artifacts, check sync state first so a synced artifact mounts
+      // `<mj-query-viewer [AutoRun]="true">` without executing the SQL twice.
       void this.resolveExcelAddinAvailability();
-      const dataPromise = this.ResolvedTables.length > 0
-        ? this.loadTableData(0)
-        : Promise.resolve();
-      await Promise.all([syncPromise, dataPromise]);
+      if (!this.IsMultiTable && Boolean(this.spec?.savedQueryId?.trim())) {
+        await this.initQuerySyncState();
+        if (!this.IsSyncedSavedQueryArtifact && this.ResolvedTables.length > 0) {
+          await this.loadTableData(0);
+        } else {
+          this.IsLoading = false;
+        }
+      } else {
+        const syncPromise = this.initQuerySyncState();
+        const dataPromise = this.ResolvedTables.length > 0
+          ? this.loadTableData(0)
+          : Promise.resolve();
+        await Promise.all([syncPromise, dataPromise]);
+      }
 
       // Signal parent that tabs/display content may have changed after async load
       this.tabsChanged.emit();
@@ -512,6 +530,10 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
       } else {
         await this.loadInlineUserView();
       }
+      return;
+    }
+    if (this.IsSyncedSavedQueryArtifact && this.SyncedQueryViewer) {
+      this.SyncedQueryViewer.Refresh();
       return;
     }
     this.tableDataCache.delete(this.ActiveTableIndex);
@@ -640,6 +662,10 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     pageState.pageSize = event.PageSize;
 
     // Clear cache so it reloads
+    if (this.IsSyncedSavedQueryArtifact && this.SyncedQueryViewer) {
+      this.SyncedQueryViewer.Refresh();
+      return;
+    }
     this.tableDataCache.delete(this.ActiveTableIndex);
     await this.loadTableData(this.ActiveTableIndex);
   }
@@ -1245,7 +1271,8 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   /** Excel, CSV, JSON and Excel (live) of the active table, while its results are on screen. */
   private resultExportOptions(): ArtifactExportOption[] {
     const table = this.ActiveTable;
-    if (!table || !this.HasData || this.IsLoading) {
+    const hasExportableResults = this.HasData || this.IsSyncedSavedQueryArtifact;
+    if (!table || !hasExportableResults || this.IsLoading) {
       return [];
     }
     const options: ArtifactExportOption[] = [...RESULT_EXPORT_OPTIONS];
@@ -1407,17 +1434,25 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return result.Results;
   };
 
-  /** Exports the active table through the results grid, which fetches every row through {@link ExportAllRows}. */
+  /** Exports the active table through the results grid or, for synced saved queries, `<mj-query-viewer>`. */
   private async exportResults(format: ResultExportFormat): Promise<void> {
-    if (!this.ResultsGrid) {
-      throw new Error('The results are not on screen yet.');
+    if (this.ResultsGrid) {
+      this.lastExportFetch = 'complete';
+      const result = await this.ResultsGrid.Export({ format, fileName: this.exportFileName }, true);
+      if (!result.success) {
+        throw new Error(result.error || `The ${format} export failed.`);
+      }
+      this.notifyIfExportIncomplete();
+      return;
     }
-    this.lastExportFetch = 'complete';
-    const result = await this.ResultsGrid.Export({ format, fileName: this.exportFileName }, true);
-    if (!result.success) {
-      throw new Error(result.error || `The ${format} export failed.`);
+    if (this.IsSyncedSavedQueryArtifact && this.SyncedQueryViewer) {
+      const ok = await this.SyncedQueryViewer.Export(format, this.exportFileName);
+      if (!ok) {
+        throw new Error(`The ${format} export failed.`);
+      }
+      return;
     }
-    this.notifyIfExportIncomplete();
+    throw new Error('The results are not on screen yet.');
   }
 
   /** The grid falls back to the rows on screen when the full fetch fails, so say when that happened. */

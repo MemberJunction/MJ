@@ -178,9 +178,21 @@ mj-query-data-grid {
     padding: 4px 12px;
 }
 
-.btn:focus-visible {
+.btn:focus-visible,
+.view-type-select:focus-visible {
     outline: 2px solid var(--mj-border-focus);
     outline-offset: 2px;
+}
+
+.view-type-select {
+    padding: 5px 10px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--mj-text-primary);
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-strong);
+    border-radius: 4px;
+    cursor: pointer;
 }
 
 /* Buttons */

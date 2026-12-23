@@ -15,6 +15,19 @@
         }
       </div>
       <div class="query-actions" role="toolbar" aria-label="Query actions">
+        @if (ShowViewSwitcher && AllowViewSwitch) {
+          <label class="mj-qv-sr-only" for="mj-qv-view-type-select">View type</label>
+          <select
+            id="mj-qv-view-type-select"
+            class="view-type-select"
+            aria-label="View type"
+            [value]="NormalizedActiveViewType"
+            (change)="OnViewTypeSelectChange($any($event.target).value)">
+            @for (opt of ViewTypeOptions; track opt.Key) {
+              <option [value]="opt.Key">{{ opt.Label }}</option>
+            }
+          </select>
+        }
         <!-- Info button -->
         <button
           type="button"
@@ -85,46 +98,69 @@
       </div>
     }
 
-    <!-- Unified 13-modality <mj-data-viewer> -->
+    <!-- Grid uses full-featured <mj-query-data-grid>; non-Grid modalities use <mj-data-viewer> -->
     @if (QueryInfo) {
-      <mj-data-viewer
-        [Provider]="Provider"
-        [Schema]="QuerySchema"
-        [Data]="DisplayRows"
-        [DisplayConfiguration]="ActiveDisplayConfig"
-        [ActiveViewType]="ActiveViewType"
-        [ViewTypes]="ViewTypes"
-        [SelectedKeys]="SelectedKeys"
-        [ReadOnly]="true"
-        [Loading]="IsLoading"
-        [TotalRowCount]="QueryTotalRowCount"
-        [ShowToolbar]="ShowToolbar"
-        [ShowViewSwitcher]="ShowViewSwitcher"
-        [ShowSearchBar]="ShowSearchBar"
-        [AllowViewSwitch]="AllowViewSwitch"
-        [AriaLabel]="QueryInfo.Name || AriaLabel"
-        (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
-        (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
-        (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
-        (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
-        (BeforeRowSelect)="OnDataViewerBeforeRowSelect($event)"
-        (AfterRowSelect)="OnDataViewerAfterRowSelect($event)"
-        (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
-        (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
-        (SelectionChange)="OnDataViewerSelectionChange($event)"
-        (DataRequest)="OnDataViewerDataRequest($event)"
-        (RefreshRequested)="OnRefreshRequest()">
-      </mj-data-viewer>
+      @if (IsGridViewActive) {
+        <mj-query-data-grid
+          [Provider]="Provider"
+          [QueryInfo]="QueryInfo"
+          [Data]="QueryData"
+          [ExportDataProvider]="FetchAllRowsForExport"
+          [ParameterValues]="LastRunParameters"
+          [TotalRowCount]="QueryTotalRowCount"
+          [PageNumber]="CurrentPageNumber"
+          [PageSize]="PageSize"
+          [SelectionMode]="SelectionMode"
+          [ShowToolbar]="ShowToolbar"
+          [VisualConfig]="VisualConfig"
+          [IsLoading]="IsLoading"
+          (PageChange)="OnPageChange($event)"
+          (EntityLinkClick)="OnEntityLinkClick($event)"
+          (RowDoubleClick)="OnRowDoubleClick($event)"
+          (SelectionChange)="OnSelectionChange($event)"
+          (GridStateChange)="OnGridStateChange($event)"
+          (RefreshRequest)="OnRefreshRequest()">
+        </mj-query-data-grid>
+      } @else {
+        <mj-data-viewer
+          [Provider]="Provider"
+          [Schema]="QuerySchema"
+          [Data]="DisplayRows"
+          [DisplayConfiguration]="ActiveDisplayConfig"
+          [ActiveViewType]="ActiveViewType"
+          [ViewTypes]="ViewTypes"
+          [SelectedKeys]="SelectedKeys"
+          [ReadOnly]="true"
+          [Loading]="IsLoading"
+          [TotalRowCount]="QueryTotalRowCount"
+          [ShowToolbar]="ShowToolbar"
+          [ShowViewSwitcher]="false"
+          [ShowSearchBar]="ShowSearchBar"
+          [AllowViewSwitch]="AllowViewSwitch"
+          [AriaLabel]="QueryInfo.Name || AriaLabel"
+          (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
+          (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
+          (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
+          (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
+          (BeforeRowSelect)="OnDataViewerBeforeRowSelect($event)"
+          (AfterRowSelect)="OnDataViewerAfterRowSelect($event)"
+          (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
+          (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
+          (SelectionChange)="OnDataViewerSelectionChange($event)"
+          (DataRequest)="OnDataViewerDataRequest($event)"
+          (RefreshRequested)="OnRefreshRequest()">
+        </mj-data-viewer>
 
-      @if (ShowPager) {
-        <div class="mj-qv-pager">
-          <mj-pagination
-            [TotalRowCount]="QueryTotalRowCount"
-            [PageSize]="PageSize"
-            [PageNumber]="CurrentPageNumber"
-            (PageChange)="OnPageChange($event)">
-          </mj-pagination>
-        </div>
+        @if (ShowPager) {
+          <div class="mj-qv-pager">
+            <mj-pagination
+              [TotalRowCount]="QueryTotalRowCount"
+              [PageSize]="PageSize"
+              [PageNumber]="CurrentPageNumber"
+              (PageChange)="OnPageChange($event)">
+            </mj-pagination>
+          </div>
+        }
       }
     }
   </div>

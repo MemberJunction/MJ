@@ -17,10 +17,15 @@ import { IMetadataProvider, IRunQueryProvider, LogError, RunQueryParams, RunQuer
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJQueryEntity, MJQueryEntityExtended, QueryEngine, UserInfoEngine } from '@memberjunction/core-entities';
-import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
+import {
+    NormalizeBuiltInViewTypeName,
+    type DisplayRecord,
+    type IDisplayConfiguration,
+} from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
 import { SavedQueryDataSource } from '@memberjunction/viewing-core/datasources';
 import {
+    BUILTIN_DATA_VIEW_DESCRIPTORS,
     MJDataViewerComponent,
     type AfterViewTypeSwitchEventArgs,
     type BeforeViewTypeSwitchEventArgs,
@@ -57,6 +62,7 @@ import {
     ResolveQueryInitialViewType,
     ResolveQueryViewTypeIdForPersistence,
     SerializeQueryDisplayState,
+    StripTransientUniversalSettings,
     ToQueryEntityLinkEvent,
     ToQueryRowClickEvent,
 } from './query-display-state.helper';
@@ -105,6 +111,13 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
      * so client-side aggregations see the full result set without unbounded browser memory use.
      */
     private static readonly ANALYTICAL_MAX_RECORDS = 10000; // 10k row ceiling for analytical views matching entity-viewer
+
+    /** Debounce window coalescing rapid non-transient display config updates into a single per-user save. */
+    private static readonly DISPLAY_STATE_PERSIST_DEBOUNCE_MS = 400; // 400ms debounce before persisting display config
+
+    /** Ordered built-in view-type options exposed by the unified header switcher across Grid and L2A modalities. */
+    public readonly ViewTypeOptions: ReadonlyArray<{ Key: string; Label: string }> =
+        BUILTIN_DATA_VIEW_DESCRIPTORS.map((d) => ({ Key: d.ViewTypeName, Label: d.DisplayName }));
 
     // ========================================
     // Inputs
@@ -331,6 +344,10 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     private savedViewTypeId: string | null = null;
     private lastRunResult: RunQueryResult | null = null;
+    private lastPersistedDisplayJson: string | null = null;
+    private persistDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    private recordSaveChain: Promise<boolean> = Promise.resolve(true);
+    private pendingRecordSave: { queryId: string; viewTypeId: string; serialized: string | null } | null = null;
     private destroy$ = new Subject<void>();
     private destroyed = false;
     private userInfoEngine = UserInfoEngine.Instance;
@@ -345,8 +362,16 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     ngOnDestroy(): void {
         this.destroyed = true;
+        this.clearPersistDebounce();
         this.destroy$.next();
         this.destroy$.complete();
+    }
+
+    private clearPersistDebounce(): void {
+        if (this.persistDebounceTimer !== null) {
+            clearTimeout(this.persistDebounceTimer);
+            this.persistDebounceTimer = null;
+        }
     }
 
     /**
@@ -399,7 +424,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                     Provider: (provider as (IMetadataProvider & Partial<IRunQueryProvider>) | null) ?? undefined,
                     User: user ?? undefined,
                     DisplayConfiguration: cfg,
-                    OnSaveDisplayConfiguration: (nextCfg) => this.persistDisplayState(this.ActiveViewType, nextCfg),
+                    OnSaveDisplayConfiguration: (nextCfg) => this.persistDisplayState(this.ActiveViewType, nextCfg, true),
                     RunQueryRunner: (params) => this.executeRunQueryWithCapture(params),
                 });
             } catch {
@@ -428,6 +453,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     private async onQueryIdChanged(): Promise<void> {
+        this.clearPersistDebounce();
+        this.lastPersistedDisplayJson = null;
+        this.pendingRecordSave = null;
         this._queryInfo = null;
         this.QuerySchema = null;
         this.QueryDataSource = null;
@@ -558,10 +586,12 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 this.runInZoneAndMarkForCheck(() => {
                     this.ActiveDisplayConfig = resolvedConfig;
                 });
+                this.lastPersistedDisplayJson = SerializeQueryDisplayState(StripTransientUniversalSettings(resolvedConfig));
             } else if (!this._displayConfigurationInput && recordDisplayConfig) {
                 this.runInZoneAndMarkForCheck(() => {
                     this.ActiveDisplayConfig = recordDisplayConfig;
                 });
+                this.lastPersistedDisplayJson = SerializeQueryDisplayState(StripTransientUniversalSettings(recordDisplayConfig));
             }
 
             if (this.PersistParameters) {
@@ -580,47 +610,110 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     /**
-     * Persists `ViewTypeID` and canonical `DisplayState` (`IDisplayConfiguration`) to `MJ: Queries`
-     * when the user has Update permission and `PersistQueryRecord` is true — leaving
-     * `MJ: Queries.Configuration` strictly untouched! Falls back to per-user `UserInfoEngine`
-     * settings for non-editors so personal preferences still persist cleanly.
+     * Persists `ViewTypeID` and canonical `DisplayState` (`IDisplayConfiguration`), stripping
+     * transient `searchText`/`clientFilter` so shared queries never open pre-filtered for others.
+     *
+     * The shared `MJ: Queries` record is written ONLY when `saveToRecord` is true (explicit
+     * `SaveDisplayState()` or `SavedQueryDataSource.SaveDisplayConfiguration`), serialized so
+     * concurrent saves never complete out of order (latest wins). `MJ: Queries.Configuration`
+     * is NEVER touched. Implicit state changes persist only to per-user `UserInfoEngine` settings.
      */
     private async persistDisplayState(
         viewTypeKey: string,
         displayConfig: IDisplayConfiguration | null,
+        saveToRecord: boolean = false,
     ): Promise<boolean> {
         if (!this._queryId || !this.PersistState) {
             return false;
         }
         const resolvedViewTypeId = ResolveQueryViewTypeIdForPersistence(viewTypeKey, this.ViewTypes);
-        const serialized = SerializeQueryDisplayState(displayConfig);
-        const provider = this.ProviderToUse;
-        const canSaveRecord =
-            this.PersistQueryRecord &&
-            CanPersistQueryDisplayToRecord(this._queryInfo, provider?.CurrentUser ?? null, provider);
+        const persistableConfig = StripTransientUniversalSettings(displayConfig);
+        const serialized = SerializeQueryDisplayState(persistableConfig);
+        this.lastPersistedDisplayJson = serialized;
 
-        if (canSaveRecord && this._queryInfo) {
-            const ok = await this.saveQueryRecordDisplayMetadata(this._queryId, resolvedViewTypeId, serialized);
-            if (ok) {
-                this._queryInfo.ViewTypeID = resolvedViewTypeId || null;
-                this._queryInfo.DisplayState = serialized;
-                return true;
+        if (saveToRecord) {
+            const provider = this.ProviderToUse;
+            const canSaveRecord =
+                this.PersistQueryRecord &&
+                CanPersistQueryDisplayToRecord(this._queryInfo, provider?.CurrentUser ?? null, provider);
+
+            if (canSaveRecord && this._queryInfo) {
+                const ok = await this.enqueueQueryRecordSave(this._queryId, resolvedViewTypeId, serialized);
+                if (ok) {
+                    this._queryInfo.ViewTypeID = resolvedViewTypeId || null;
+                    this._queryInfo.DisplayState = serialized;
+                    return true;
+                }
             }
         }
 
-        // Per-user fallback when user lacks Update permission on the shared Query or record save is disabled
+        return this.persistPerUserDisplayState(this._queryId, resolvedViewTypeId, serialized);
+    }
+
+    private async persistPerUserDisplayState(
+        queryId: string,
+        resolvedViewTypeId: string,
+        serialized: string | null,
+    ): Promise<boolean> {
         try {
             if (resolvedViewTypeId) {
-                await this.setUserSetting(GetQueryViewTypeIdKey(this._queryId), resolvedViewTypeId);
+                await this.setUserSetting(GetQueryViewTypeIdKey(queryId), resolvedViewTypeId);
             }
             if (serialized) {
-                await this.setUserSetting(GetQueryDisplayStateKey(this._queryId), serialized);
+                await this.setUserSetting(GetQueryDisplayStateKey(queryId), serialized);
             }
             return true;
         } catch (error) {
             console.warn('Error saving per-user query display state:', error);
             return false;
         }
+    }
+
+    /**
+     * Serializes writes to `MJ: Queries` with latest-wins coalescing so rapid explicit saves
+     * never complete out of order.
+     */
+    private enqueueQueryRecordSave(
+        queryId: string,
+        viewTypeId: string,
+        serializedDisplayState: string | null,
+    ): Promise<boolean> {
+        this.pendingRecordSave = { queryId, viewTypeId, serialized: serializedDisplayState };
+        this.recordSaveChain = this.recordSaveChain.then(async () => {
+            const next = this.pendingRecordSave;
+            if (!next) {
+                return true;
+            }
+            this.pendingRecordSave = null;
+            return this.saveQueryRecordDisplayMetadata(next.queryId, next.viewTypeId, next.serialized);
+        });
+        return this.recordSaveChain;
+    }
+
+    /** Schedules a debounced per-user display-config save, skipping transient-only changes. */
+    private schedulePerUserDisplayStateSave(config: IDisplayConfiguration): void {
+        if (!this._queryId || !this.PersistState) {
+            return;
+        }
+        const stripped = StripTransientUniversalSettings(config);
+        const serialized = SerializeQueryDisplayState(stripped);
+        const normalizedNext = serialized ?? '{}';
+        const normalizedLast = this.lastPersistedDisplayJson ?? '{}';
+        if (normalizedNext === normalizedLast) {
+            return;
+        }
+        this.clearPersistDebounce();
+        const queryId = this._queryId;
+        const viewTypeKey = this.ActiveViewType;
+        this.persistDebounceTimer = setTimeout(() => {
+            this.persistDebounceTimer = null;
+            if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
+                return;
+            }
+            this.lastPersistedDisplayJson = serialized;
+            const resolvedViewTypeId = ResolveQueryViewTypeIdForPersistence(viewTypeKey, this.ViewTypes);
+            void this.persistPerUserDisplayState(queryId, resolvedViewTypeId, serialized);
+        }, QueryViewerComponent.DISPLAY_STATE_PERSIST_DEBOUNCE_MS);
     }
 
     private async saveQueryRecordDisplayMetadata(
@@ -841,7 +934,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.LiveAnnouncement = `Switched query view to ${args.ToViewType}.`;
 
         if (this.PersistState) {
-            void this.persistDisplayState(args.ToViewType, this.ActiveDisplayConfig);
+            void this.persistDisplayState(args.ToViewType, this.ActiveDisplayConfig, false);
         }
 
         // Re-fetch when moving between paged Grid and full-set analytical views
@@ -853,9 +946,15 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public OnDataViewerDisplayConfigurationChange(config: IDisplayConfiguration): void {
         this.ActiveDisplayConfig = config;
         this.DisplayConfigurationChange.emit(config);
-        if (this.PersistState) {
-            void this.persistDisplayState(this.ActiveViewType, config);
+        this.schedulePerUserDisplayStateSave(config);
+    }
+
+    /** Handles view-type changes triggered by the unified header switcher. */
+    public OnViewTypeSelectChange(nextViewType: string): void {
+        if (!nextViewType || !this.AllowViewSwitch) {
+            return;
         }
+        this.SwitchViewType(nextViewType);
     }
 
     public OnDataViewerBeforeRelatedRecordOpen(args: DataViewerRelatedRecordEventArgs): void {
@@ -949,23 +1048,78 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     // Public API
     // ========================================
 
-    /** Programmatically switches the active ViewType inside `<mj-data-viewer>`. */
+    /** True when the active modality is the classic Grid (`<mj-query-data-grid>`). */
+    public get IsGridViewActive(): boolean {
+        return this.NormalizedActiveViewType === 'Grid';
+    }
+
+    /** Canonical built-in name for the active ViewType (`'Grid'` fallback). */
+    public get NormalizedActiveViewType(): string {
+        return NormalizeBuiltInViewTypeName(this.ActiveViewType) ?? 'Grid';
+    }
+
+    /** Programmatically switches the active ViewType across `<mj-query-data-grid>` (Grid) and `<mj-data-viewer>` (all other modalities). */
     public SwitchViewType(viewType: string): boolean {
-        if (this.DataViewer) {
-            return this.DataViewer.SwitchViewType(viewType);
+        const target = NormalizeBuiltInViewTypeName(viewType) ?? viewType;
+        const from = this.NormalizedActiveViewType;
+        if (target === from) {
+            return true;
         }
-        this.ActiveViewType = viewType;
+        const beforeArgs: BeforeViewTypeSwitchEventArgs = {
+            Source: this,
+            FromViewType: from,
+            ToViewType: target,
+            DelegatedFromTimelineGantt: false,
+            Cancel: false,
+        } as BeforeViewTypeSwitchEventArgs;
+        this.BeforeViewTypeSwitch.emit(beforeArgs);
+        if (beforeArgs.Cancel) {
+            return false;
+        }
+
+        const wasGrid = from === 'Grid';
+        const nextIsGrid = target === 'Grid';
+        if (!wasGrid && !nextIsGrid && this.DataViewer) {
+            return this.DataViewer.SwitchViewType(target);
+        }
+
+        this.ActiveViewType = target;
+        const resolvedId = ResolveQueryViewTypeIdForPersistence(target, this.ViewTypes);
+        this.ViewTypeIDChange.emit(resolvedId);
+        this.AfterViewTypeSwitch.emit({
+            Source: this,
+            FromViewType: from,
+            ToViewType: target,
+            DelegatedFromTimelineGantt: false,
+        } as AfterViewTypeSwitchEventArgs);
+        this.LiveAnnouncement = `Switched query view to ${target}.`;
+        if (this.PersistState) {
+            void this.persistDisplayState(target, this.ActiveDisplayConfig, false);
+        }
+        if (this.HasRun && this.PageSize > 0 && wasGrid !== nextIsGrid) {
+            void this.RunQuery(this.SavedParams, 1);
+        }
         this.cdr.markForCheck();
         return true;
     }
 
-    /** Explicitly saves the active `ViewTypeID` and canonical `DisplayState`. */
+    /** Explicitly saves the active `ViewTypeID` and canonical `DisplayState` (stripping transient search/filter) to `MJ: Queries` when permitted. */
     public async SaveDisplayState(): Promise<boolean> {
-        return this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig);
+        this.clearPersistDebounce();
+        return this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig, true);
     }
 
-    /** Exports the active renderer's data if supported. */
-    public async Export(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png'): Promise<boolean> {
+    /** Exports the active renderer's data via `<mj-query-data-grid>` (Grid) or `<mj-data-viewer>` (other modalities). */
+    public async Export(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png', fileName?: string): Promise<boolean> {
+        if (this.IsGridViewActive && this.DataGrid) {
+            const gridFormat: 'csv' | 'excel' | 'json' =
+                format === 'csv' || format === 'json' || format === 'excel' ? format : 'excel';
+            const res = await this.DataGrid.Export(
+                { format: gridFormat, ...(fileName ? { fileName } : {}) },
+                true,
+            );
+            return res.success;
+        }
         if (this.DataViewer) {
             return this.DataViewer.Export(format);
         }
