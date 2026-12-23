@@ -8,20 +8,36 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SafeJSONParse } from '@memberjunction/global';
-import type {
-    BenchmarkComparison,
-    BenchmarkConfigsIndex,
-    BenchmarkDefinition,
-    BenchmarkIndices,
-    BenchmarkRunArtifact,
-    BenchmarkTargetDelta,
-    BenchmarkThresholds,
-    Leaderboard,
-    LeaderboardEntry,
-    LeaderboardHistory,
-    PillarScore,
-    TargetScore,
+import {
+    NormalizeLeaderboardEntryMetadata,
+    type BenchmarkCalibrationReport,
+    type BenchmarkComparison,
+    type BenchmarkConfigsIndex,
+    type BenchmarkDefinition,
+    type BenchmarkInconclusiveReason,
+    type BenchmarkIndices,
+    type BenchmarkRunArtifact,
+    type BenchmarkTargetDelta,
+    type BenchmarkThresholds,
+    type BenchmarkVarianceCalibrationOptions,
+    type BenchmarkVarianceCalibrationResult,
+    type BenchmarkVerdict,
+    type Leaderboard,
+    type LeaderboardEntry,
+    type LeaderboardHistory,
+    type PillarScore,
+    type TargetScore,
 } from '@memberjunction/testing-engine-base';
+import {
+    CalibrateBenchmarkVariance,
+    ClassifyBenchmarkOutcome,
+    ExportCalibrationReport,
+    FindValidatedCalibrationReport,
+    type BenchmarkOutcomeClassification,
+    type BenchmarkOutcomeClassificationInput,
+    type ExportCalibrationReportResult,
+    type FindValidatedCalibrationOptions,
+} from './MJBenchCalibrationAndVerdict';
 
 /** Default relative directory of the versioned MJ Bench store from repo root. */
 export const MJ_BENCH_DIR_NAME = 'mj-bench';
@@ -92,12 +108,16 @@ export interface RegenerateLeaderboardsOptions {
     includePartial?: boolean;
     /** Include runs whose `configMatchVerified === false` in `latest.json` ranking. Defaults to `false`. */
     includeUnverified?: boolean;
+    /** Include runs whose `verdict === 'inconclusive'` in `latest.json` ranking. Defaults to `false`. */
+    includeInconclusive?: boolean;
 }
 
 /** Options accepted by {@link CompareBenchmarkRuns}. */
 export interface CompareBenchmarkRunsOptions {
     /** Optional list of critical Tier-1 target IDs that must be present in the candidate run. */
     criticalTargetIds?: readonly string[];
+    /** When true, confirmed regressions are reported in shadow/advisory mode with exitCode `0`. */
+    advisory?: boolean;
 }
 
 /** Result of verifying that executed prompt-run models match an AI configuration's declared models. */
@@ -112,6 +132,7 @@ export interface BenchmarkThresholdInput {
     maxHeadlineDropPoints: number;
     maxCriticalDropPoints?: number;
     failOnTier1Critical: boolean;
+    advisoryMode?: boolean;
 }
 
 /** Result of exporting a run artifact to disk. */
@@ -124,6 +145,8 @@ export interface ExportBenchmarkRunResult {
 export interface ExportBenchmarkRunOptions {
     /** Allow overwriting an existing artifact file at the same path. Defaults to `false`. */
     force?: boolean;
+    /** Optional subdirectory inside `mj-bench/` (defaults to `runs`; use `calibration/runs` for calibration repeats). */
+    subDir?: string;
 }
 
 /** Result of regenerating both leaderboard files on disk. */
@@ -486,6 +509,7 @@ function isDominatedByAny<T extends { intelligenceIndex: number; totalCostUsd: n
  */
 export function BuildBenchmarkRunRelativePath(
     artifact: Pick<BenchmarkRunArtifact, 'mjVersion' | 'runDate' | 'configSlug' | 'gitSha' | 'benchmarkRunId'>,
+    subDir: string = 'runs',
 ): string {
     const safeVersion = sanitizePathSegment(artifact.mjVersion, '0.0.0');
     const datePart = artifact.runDate.slice(0, 10).replace(/[^0-9-]/g, '') || '1970-01-01';
@@ -496,7 +520,8 @@ export function BuildBenchmarkRunRelativePath(
         .update((artifact.benchmarkRunId || `${datePart}-${slug}-${sha7}`).trim())
         .digest('hex')
         .slice(0, RUN_ID_SHORT_LENGTH);
-    return path.posix.join(MJ_BENCH_DIR_NAME, 'runs', safeVersion, `${datePart}_${slug}_${sha7}_${runId8}.json`);
+    const cleanSubDir = subDir.replace(/^[\/]+|[\/]+$/g, '') || 'runs';
+    return path.posix.join(MJ_BENCH_DIR_NAME, cleanSubDir, safeVersion, `${datePart}_${slug}_${sha7}_${runId8}.json`);
 }
 
 function sanitizePathSegment(value: string, fallback: string): string {
@@ -515,7 +540,7 @@ export function ExportBenchmarkRun(
     artifact: BenchmarkRunArtifact,
     options?: ExportBenchmarkRunOptions,
 ): ExportBenchmarkRunResult {
-    const relativePath = BuildBenchmarkRunRelativePath(artifact);
+    const relativePath = BuildBenchmarkRunRelativePath(artifact, options?.subDir);
     const absolutePath = path.join(repoRoot, relativePath);
     if (fs.existsSync(absolutePath) && !options?.force) {
         const existing = SafeJSONParse<{ benchmarkRunId?: string }>(fs.readFileSync(absolutePath, 'utf8'));
@@ -581,11 +606,13 @@ export function RegenerateLeaderboards(
 
     const includePartial = options?.includePartial === true;
     const includeUnverified = options?.includeUnverified === true;
+    const includeInconclusive = options?.includeInconclusive === true;
     const timestamp = generatedAt ?? new Date().toISOString();
     const sortedByDate = [...loaded].sort((a, b) => a.artifact.runDate.localeCompare(b.artifact.runDate));
     const latestPool = sortedByDate.filter((item) => {
         if (!includePartial && isPartialArtifact(item.artifact)) return false;
         if (!includeUnverified && item.artifact.configMatchVerified === false) return false;
+        if (!includeInconclusive && item.artifact.verdict === 'inconclusive') return false;
         return true;
     });
     const latestMjVersion = latestPool.length > 0
@@ -685,27 +712,48 @@ function isPartialArtifact(artifact: BenchmarkRunArtifact): boolean {
 function buildRankedEntries(
     items: readonly { artifact: BenchmarkRunArtifact; runPath: string }[],
 ): LeaderboardEntry[] {
-    const raw = items.map(({ artifact, runPath }) => ({
-        benchmarkRunId: artifact.benchmarkRunId,
-        configSlug: artifact.configSlug,
-        ...(artifact.aiConfigurationId ? { aiConfigurationId: artifact.aiConfigurationId } : {}),
-        aiConfigurationName: artifact.aiConfigurationName,
-        mjVersion: artifact.mjVersion,
-        gitSha: artifact.gitSha,
-        runDate: artifact.runDate,
-        runPath,
-        ...(artifact.status ? { status: artifact.status } : {}),
-        ...(typeof artifact.coverageRatio === 'number' ? { coverageRatio: artifact.coverageRatio } : {}),
-        ...(typeof artifact.configMatchVerified === 'boolean' ? { configMatchVerified: artifact.configMatchVerified } : {}),
-        intelligenceIndex: artifact.indices.intelligenceIndex,
-        reliabilityPassK: artifact.indices.reliabilityPassK,
-        latencyP50Ms: artifact.indices.latencyP50Ms,
-        latencyP95Ms: artifact.indices.latencyP95Ms,
-        totalCostUsd: artifact.indices.totalCostUsd,
-        valueScore: artifact.indices.valueScore,
-        pillarScores: artifact.pillarScores,
-        targetScores: artifact.targetScores,
-    }));
+    const raw = items.map(({ artifact, runPath }) => {
+        const modelsUsed =
+            artifact.modelsUsed && artifact.modelsUsed.length > 0
+                ? [...artifact.modelsUsed]
+                : artifact.resolvedModels && artifact.resolvedModels.length > 0
+                  ? [...artifact.resolvedModels]
+                  : artifact.modelOverrideName
+                    ? [artifact.modelOverrideName]
+                    : undefined;
+        const base: LeaderboardEntry = {
+            rank: 1,
+            benchmarkRunId: artifact.benchmarkRunId,
+            configSlug: artifact.configSlug,
+            ...(artifact.aiConfigurationId ? { aiConfigurationId: artifact.aiConfigurationId } : {}),
+            aiConfigurationName: artifact.aiConfigurationName,
+            ...(artifact.configKind ? { configKind: artifact.configKind } : {}),
+            ...(artifact.vendor ? { vendor: artifact.vendor } : {}),
+            ...(artifact.modelFamily ? { modelFamily: artifact.modelFamily } : {}),
+            ...(modelsUsed ? { modelsUsed } : {}),
+            mjVersion: artifact.mjVersion,
+            gitSha: artifact.gitSha,
+            runDate: artifact.runDate,
+            runPath,
+            ...(artifact.status ? { status: artifact.status } : {}),
+            ...(artifact.verdict ? { verdict: artifact.verdict } : {}),
+            ...(artifact.inconclusiveReason ? { inconclusiveReason: artifact.inconclusiveReason } : {}),
+            ...(artifact.inconclusiveDetail ? { inconclusiveDetail: artifact.inconclusiveDetail } : {}),
+            ...(typeof artifact.coverageRatio === 'number' ? { coverageRatio: artifact.coverageRatio } : {}),
+            ...(typeof artifact.configMatchVerified === 'boolean' ? { configMatchVerified: artifact.configMatchVerified } : {}),
+            intelligenceIndex: artifact.indices.intelligenceIndex,
+            reliabilityPassK: artifact.indices.reliabilityPassK,
+            latencyP50Ms: artifact.indices.latencyP50Ms,
+            latencyP95Ms: artifact.indices.latencyP95Ms,
+            totalCostUsd: artifact.indices.totalCostUsd,
+            valueScore: artifact.indices.valueScore,
+            paretoOptimal: false,
+            paretoRank: 1,
+            pillarScores: artifact.pillarScores,
+            targetScores: artifact.targetScores,
+        };
+        return NormalizeLeaderboardEntryMetadata(base, modelsUsed);
+    });
 
     const withPareto = ComputeParetoFrontier(raw);
     const sorted = [...withPareto].sort((a, b) => {
@@ -715,8 +763,8 @@ function buildRankedEntries(
     });
 
     return sorted.map((entry, idx) => ({
-        rank: idx + 1,
         ...entry,
+        rank: idx + 1,
     }));
 }
 
@@ -821,7 +869,50 @@ export function CompareBenchmarkRuns(
     }
 
     const failureReasons: string[] = [];
+    const baselineInconclusive =
+        baseline.verdict === 'inconclusive' || baseline.configMatchVerified === false;
+    const candidateInconclusive =
+        candidate.verdict === 'inconclusive' ||
+        (candidate.configMatchVerified === false && candidate.verdict !== 'regression');
+
+    let inconclusiveReason: BenchmarkInconclusiveReason | undefined =
+        candidate.verdict === 'inconclusive'
+            ? candidate.inconclusiveReason
+            : baseline.verdict === 'inconclusive'
+              ? baseline.inconclusiveReason
+              : undefined;
+    let inconclusiveDetail: string | undefined =
+        candidate.verdict === 'inconclusive'
+            ? candidate.inconclusiveDetail
+            : baseline.verdict === 'inconclusive'
+              ? baseline.inconclusiveDetail
+              : undefined;
+
+    if (baseline.verdict === 'inconclusive' || baseline.configMatchVerified === false) {
+        inconclusiveReason =
+            inconclusiveReason ??
+            (baseline.configMatchVerified === false ? 'model-substitution' : 'unknown');
+        inconclusiveDetail =
+            inconclusiveDetail ??
+            'Baseline run is inconclusive and cannot be used for regression gating.';
+        failureReasons.push(
+            `Baseline run is inconclusive (${inconclusiveReason}); cannot trust comparison against an unreliable baseline.`,
+        );
+    }
+    if (candidate.verdict === 'inconclusive') {
+        inconclusiveReason = inconclusiveReason ?? 'unknown';
+        const reasonDetail = inconclusiveDetail
+            ? `${inconclusiveReason}: ${inconclusiveDetail}`
+            : inconclusiveReason;
+        failureReasons.push(
+            `Candidate run was classified as inconclusive (${reasonDetail}); cannot trust score comparison as a code regression.`,
+        );
+    }
     if (candidate.configMatchVerified === false) {
+        if (!inconclusiveReason) {
+            inconclusiveReason = 'model-substitution';
+            inconclusiveDetail = 'Executed models did not match declared configuration (configMatchVerified is false).';
+        }
         failureReasons.push(
             `Candidate run failed config-match verification (configMatchVerified is false); executed models did not match declared configuration.`,
         );
@@ -866,6 +957,27 @@ export function CompareBenchmarkRuns(
         );
     }
 
+    const advisoryRequested =
+        options?.advisory === true ||
+        ('advisoryMode' in thresholds && thresholds.advisoryMode === true) ||
+        ('AdvisoryMode' in thresholds && thresholds.AdvisoryMode === true);
+    const isInconclusive = baselineInconclusive || candidateInconclusive;
+
+    let verdict: BenchmarkVerdict;
+    let exitCode: 0 | 1 | 2;
+    let advisoryOnly = false;
+    if (isInconclusive) {
+        verdict = 'inconclusive';
+        exitCode = 2;
+    } else if (failureReasons.length > 0) {
+        verdict = 'regression';
+        advisoryOnly = advisoryRequested;
+        exitCode = advisoryRequested ? 0 : 1;
+    } else {
+        verdict = 'pass';
+        exitCode = 0;
+    }
+
     return {
         baselineLabel: extractLabel(baseline),
         candidateLabel: extractLabel(candidate),
@@ -880,6 +992,12 @@ export function CompareBenchmarkRuns(
         perTargetDeltas,
         failureReasons,
         passed: failureReasons.length === 0,
+        verdict,
+        exitCode,
+        ...(advisoryOnly ? { advisoryOnly: true } : {}),
+        ...(isInconclusive && inconclusiveReason ? { inconclusiveReason } : {}),
+        ...(isInconclusive && inconclusiveDetail ? { inconclusiveDetail } : {}),
+        ...(isInconclusive ? { recommendedAction: 'retry-or-alert-ops' as const } : {}),
     };
 }
 
@@ -940,5 +1058,32 @@ export class MJBenchEngine {
         options?: CompareBenchmarkRunsOptions,
     ): BenchmarkComparison {
         return CompareBenchmarkRuns(baseline, candidate, thresholds, options);
+    }
+
+    public ClassifyOutcome(
+        input: BenchmarkOutcomeClassificationInput,
+    ): BenchmarkOutcomeClassification {
+        return ClassifyBenchmarkOutcome(input);
+    }
+
+    public CalibrateVariance(
+        scores: readonly number[],
+        options?: BenchmarkVarianceCalibrationOptions,
+    ): BenchmarkVarianceCalibrationResult {
+        return CalibrateBenchmarkVariance(scores, options);
+    }
+
+    public ExportCalibrationReport(
+        repoRoot: string,
+        report: BenchmarkCalibrationReport,
+    ): ExportCalibrationReportResult {
+        return ExportCalibrationReport(repoRoot, report);
+    }
+
+    public FindValidatedCalibrationReport(
+        repoRoot: string,
+        configSlugOrOptions?: string | FindValidatedCalibrationOptions,
+    ): BenchmarkCalibrationReport | null {
+        return FindValidatedCalibrationReport(repoRoot, configSlugOrOptions);
     }
 }

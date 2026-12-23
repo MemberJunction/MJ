@@ -1,9 +1,10 @@
 name: MJ Bench Release Gate
 
 # Triggered manually via workflow_dispatch only for now.
-# Re-enable the `release: { types: [published] }` trigger once MJB-2 benchmark
-# suites are authored in metadata and required DB_* / AI_VENDOR_API_KEY__*
-# repository secrets are provisioned in GitHub Actions.
+# In default `advisory: auto` mode, runs in shadow (--advisory) mode until every
+# requested target has an empirical variance calibration report under
+# mj-bench/calibration/ with ThresholdValidated: true matching the active
+# benchmark definition version and thresholds.
 #
 # Required repository secrets when running non-dry-run evaluations:
 #   - DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD
@@ -12,9 +13,14 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'Comma-separated AI configuration names or slugs'
+        description: 'Comma-separated AI configuration names or slugs (leave blank to default when models is empty)'
         required: false
-        default: 'gemini-frontier,claude-frontier,gemini-fast'
+        default: ''
+        type: string
+      models:
+        description: 'Optional comma-separated single-model names (MJ: AI Models) for zero-boilerplate sweeps'
+        required: false
+        default: ''
         type: string
       k_trials:
         description: 'Number of trials per target (pass^k)'
@@ -31,6 +37,15 @@ on:
         required: false
         default: 'mj-bench/leaderboard/latest.json'
         type: string
+      advisory:
+        description: 'Shadow/advisory gating mode: auto (enforce once all targets are calibrated), true (always shadow), false (enforce)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
       dry_run:
         description: 'Print execution plan without calling live models'
         required: false
@@ -50,6 +65,11 @@ jobs:
     name: Run MJ Bench Matrix & Enforce Regression Gate
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
 
     steps:
       - name: Checkout repository
@@ -64,7 +84,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -74,6 +93,60 @@ jobs:
           pnpm turbo run build \
             --filter=@memberjunction/cli... \
             --filter=@memberjunction/testing-engine...
+
+      - name: Resolve targets and scoped empirical calibration status
+        id: calibration_mode
+        env:
+          ADVISORY_INPUT: ${{ inputs.advisory || 'auto' }}
+          CONFIGS_INPUT: ${{ inputs.configs }}
+          MODELS_INPUT: ${{ inputs.models }}
+        run: |
+          EFFECTIVE_CONFIGS="$CONFIGS_INPUT"
+          if [ -z "$EFFECTIVE_CONFIGS" ] && [ -z "$MODELS_INPUT" ]; then
+            EFFECTIVE_CONFIGS="gemini-frontier,claude-frontier,gemini-fast"
+          fi
+          echo "effective_configs=${EFFECTIVE_CONFIGS}" >> "$GITHUB_OUTPUT"
+
+          ALL_VALIDATED=$(EFFECTIVE_CONFIGS="$EFFECTIVE_CONFIGS" node -e "
+            const path = require('node:path');
+            const engine = require('./packages/TestingFramework/Engine/dist/index.js');
+            const def = engine.LoadBenchmarkDefinition(path.resolve('mj-bench/definitions/mj-bench-v1.0.json'));
+            const configs = (process.env.EFFECTIVE_CONFIGS || '').split(',').map(s => s.trim()).filter(Boolean);
+            const models = (process.env.MODELS_INPUT || '').split(',').map(s => s.trim()).filter(Boolean);
+            const targetSlugs = [
+              ...configs.map(c => engine.BuildBenchmarkConfigSlug(c)),
+              ...models.map(m => 'model-' + engine.BuildBenchmarkConfigSlug(m)),
+            ];
+            if (targetSlugs.length === 0) {
+              console.log('false');
+              process.exit(0);
+            }
+            const allValid = targetSlugs.every((slug) => {
+              const found = engine.FindValidatedCalibrationReport(process.cwd(), {
+                ConfigSlug: slug,
+                BenchmarkVersion: def.benchmarkVersion,
+                HeadlineDropThreshold: def.thresholds.maxHeadlineDropPoints,
+                CriticalDropThreshold: def.thresholds.maxCriticalDropPoints ?? 2,
+              });
+              return Boolean(found);
+            });
+            console.log(allValid ? 'true' : 'false');
+          ")
+
+          if [ "$ADVISORY_INPUT" = "true" ]; then
+            EFFECTIVE_ADVISORY="true"
+          elif [ "$ADVISORY_INPUT" = "false" ]; then
+            EFFECTIVE_ADVISORY="false"
+          else
+            if [ "$ALL_VALIDATED" = "true" ]; then
+              EFFECTIVE_ADVISORY="false"
+            else
+              EFFECTIVE_ADVISORY="true"
+            fi
+          fi
+          echo "has_validated=${ALL_VALIDATED}" >> "$GITHUB_OUTPUT"
+          echo "effective_advisory=${EFFECTIVE_ADVISORY}" >> "$GITHUB_OUTPUT"
+          echo "Scoped calibration validated=${ALL_VALIDATED}; advisory_input=${ADVISORY_INPUT}; effective_advisory=${EFFECTIVE_ADVISORY}"
 
       - name: Snapshot committed baseline before running candidates
         env:
@@ -89,30 +162,61 @@ jobs:
 
       - name: Run MJ Bench matrix (skipping leaderboard overwrite until after compare)
         env:
-          CONFIGS: ${{ inputs.configs || 'gemini-frontier,claude-frontier,gemini-fast' }}
+          CONFIGS: ${{ steps.calibration_mode.outputs.effective_configs }}
+          MODELS: ${{ inputs.models }}
           K_TRIALS: ${{ inputs.k_trials || '3' }}
           JUDGE_CONFIG: ${{ inputs.judge_config || 'MJ Bench Judge' }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          EFFECTIVE_ADVISORY: ${{ steps.calibration_mode.outputs.effective_advisory }}
         run: |
           MANIFEST_PATH="${RUNNER_TEMP}/mj-bench-manifest.json"
-          ARGS=(--configs "$CONFIGS" --k "$K_TRIALS" --judge-config "$JUDGE_CONFIG" --skip-leaderboard --manifest "$MANIFEST_PATH")
+          ARGS=(--k "$K_TRIALS" --judge-config "$JUDGE_CONFIG" --skip-leaderboard --manifest "$MANIFEST_PATH")
+          if [ -n "$CONFIGS" ]; then
+            ARGS+=(--configs "$CONFIGS")
+          fi
+          if [ -n "$MODELS" ]; then
+            ARGS+=(--models "$MODELS")
+          fi
+          if [ "$EFFECTIVE_ADVISORY" = "true" ]; then
+            ARGS+=(--advisory)
+          fi
           if [ "$DRY_RUN" = "true" ]; then
             ARGS+=(--dry-run)
           fi
+          set +e
           node packages/MJCLI/bin/run.js test bench run "${ARGS[@]}"
+          RUN_EXIT=$?
+          set -e
+          if [ "$RUN_EXIT" -eq 2 ]; then
+            echo "::warning::MJ Bench run ended INCONCLUSIVE (exit 2) due to provider/auth/rate-limit/model-substitution/judge error — not classified as a code regression."
+          elif [ "$RUN_EXIT" -ne 0 ]; then
+            exit "$RUN_EXIT"
+          fi
 
       - name: Compare every candidate artifact produced in this run against snapshotted baseline
         if: ${{ !inputs.dry_run }}
+        env:
+          EFFECTIVE_ADVISORY: ${{ steps.calibration_mode.outputs.effective_advisory }}
+          HAS_VALIDATED: ${{ steps.calibration_mode.outputs.has_validated }}
         run: |
           BASELINE_SNAPSHOT="${RUNNER_TEMP}/baseline-latest.json"
           MANIFEST_PATH="${RUNNER_TEMP}/mj-bench-manifest.json"
+          {
+            echo "## MJ Bench Release Gate Summary"
+            echo ""
+            echo "- **Shadow / Advisory Mode**: \`${EFFECTIVE_ADVISORY}\` (all targets empirically calibrated: \`${HAS_VALIDATED}\`)"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if [ ! -f "$BASELINE_SNAPSHOT" ]; then
             echo "No baseline snapshot found; skipping compare."
+            echo "No committed baseline found; comparison skipped." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           ENTRY_COUNT=$(node -e "const d = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(Array.isArray(d.entries) ? d.entries.length : 1);" "$BASELINE_SNAPSHOT")
           if [ "$ENTRY_COUNT" -eq 0 ]; then
             echo "Baseline leaderboard has 0 entries; skipping regression gate on initial seed run."
+            echo "Baseline leaderboard has 0 entries; comparison skipped." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ ! -f "$MANIFEST_PATH" ]; then
@@ -127,16 +231,45 @@ jobs:
             echo "No candidate artifacts were produced by this invocation."
             exit 1
           fi
-          FAILED=0
+
+          {
+            echo "| Candidate | Verdict | Exit Code |"
+            echo "| --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          FINAL_EXIT=0
           for CANDIDATE in "${CANDIDATES[@]}"; do
             echo "Comparing candidate: $CANDIDATE"
-            if ! node packages/MJCLI/bin/run.js test bench compare \
-              --baseline "$BASELINE_SNAPSHOT" \
-              --candidate "$CANDIDATE"; then
-              FAILED=1
+            COMPARE_ARGS=(--baseline "$BASELINE_SNAPSHOT" --candidate "$CANDIDATE" --allow-missing-baseline)
+            if [ "$EFFECTIVE_ADVISORY" = "true" ]; then
+              COMPARE_ARGS+=(--advisory)
+            fi
+            set +e
+            OUTPUT=$(node packages/MJCLI/bin/run.js test bench compare "${COMPARE_ARGS[@]}" 2>&1)
+            CODE=$?
+            set -e
+            echo "$OUTPUT"
+            if [ "$CODE" -eq 0 ]; then
+              if echo "$OUTPUT" | grep -q "NEW (no baseline)"; then
+                echo "| \`${CANDIDATE}\` | NEW (no baseline) | 0 |" >> "$GITHUB_STEP_SUMMARY"
+              elif echo "$OUTPUT" | grep -q "ADVISORY REGRESSION"; then
+                echo "| \`${CANDIDATE}\` | ADVISORY REGRESSION | 0 |" >> "$GITHUB_STEP_SUMMARY"
+                echo "::warning::Advisory regression observed for ${CANDIDATE} (shadow mode, exit 0)."
+              else
+                echo "| \`${CANDIDATE}\` | PASS | 0 |" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            elif [ "$CODE" -eq 2 ]; then
+              echo "| \`${CANDIDATE}\` | INCONCLUSIVE | 2 |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::Comparison for ${CANDIDATE} is INCONCLUSIVE (exit 2 — provider/judge/model-substitution error; retry or alert ops)."
+              if [ "$FINAL_EXIT" -eq 0 ]; then
+                FINAL_EXIT=2
+              fi
+            else
+              echo "| \`${CANDIDATE}\` | CONFIRMED REGRESSION | ${CODE} |" >> "$GITHUB_STEP_SUMMARY"
+              FINAL_EXIT=1
             fi
           done
-          exit "$FAILED"
+          exit "$FINAL_EXIT"
 
       - name: Regenerate leaderboards after comparison gate completes
         if: ${{ !inputs.dry_run && success() }}
@@ -151,12 +284,13 @@ jobs:
           path: |
             mj-bench/runs/
             mj-bench/leaderboard/
+            mj-bench/calibration/
           if-no-files-found: warn
           retention-days: 90
 
       - name: Document optional PR update
         if: ${{ inputs.open_pr && !inputs.dry_run }}
         run: |
-          echo "To persist updated mj-bench/runs/ and mj-bench/leaderboard/{latest,history}.json:"
+          echo "To persist updated mj-bench/runs/, mj-bench/calibration/, and mj-bench/leaderboard/{latest,history}.json:"
           echo "  1. Download artifact mj-bench-runs-${{ github.run_id }}"
           echo "  2. Commit new files under mj-bench/ on a branch and open a PR against next"

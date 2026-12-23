@@ -1,52 +1,100 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "judgeConfigName": "MJ Bench Judge",
   "configs": [
     {
       "slug": "fast",
       "aiConfigurationName": "Fast",
+      "configKind": "blended-config",
+      "vendor": "Multi-Vendor",
       "family": "tier",
       "tier": "fast"
     },
     {
       "slug": "standard",
       "aiConfigurationName": "Standard",
+      "configKind": "blended-config",
+      "vendor": "Multi-Vendor",
       "family": "tier",
       "tier": "standard"
     },
     {
       "slug": "high-power",
       "aiConfigurationName": "High Power",
+      "configKind": "blended-config",
+      "vendor": "Multi-Vendor",
       "family": "tier",
       "tier": "frontier"
     },
     {
+      "slug": "family-google-gemini",
+      "aiConfigurationName": "Family: Google Gemini",
+      "configKind": "model-family",
+      "vendor": "Google",
+      "modelFamily": "Gemini",
+      "family": "google",
+      "tier": "family"
+    },
+    {
+      "slug": "family-anthropic-claude",
+      "aiConfigurationName": "Family: Anthropic Claude",
+      "configKind": "model-family",
+      "vendor": "Anthropic",
+      "modelFamily": "Claude",
+      "family": "anthropic",
+      "tier": "family"
+    },
+    {
+      "slug": "family-openai",
+      "aiConfigurationName": "Family: OpenAI",
+      "configKind": "model-family",
+      "vendor": "OpenAI",
+      "modelFamily": "GPT",
+      "family": "openai",
+      "tier": "family"
+    },
+    {
       "slug": "gemini-frontier",
       "aiConfigurationName": "MJ Bench: Gemini Frontier",
+      "configKind": "model-family",
+      "vendor": "Google",
+      "modelFamily": "Gemini",
       "family": "google",
       "tier": "frontier"
     },
     {
       "slug": "claude-frontier",
       "aiConfigurationName": "MJ Bench: Claude Frontier",
+      "configKind": "model-family",
+      "vendor": "Anthropic",
+      "modelFamily": "Claude",
       "family": "anthropic",
       "tier": "frontier"
     },
     {
       "slug": "openai-frontier",
       "aiConfigurationName": "MJ Bench: OpenAI Frontier",
+      "configKind": "model-family",
+      "vendor": "OpenAI",
+      "modelFamily": "GPT",
       "family": "openai",
       "tier": "frontier"
     },
     {
       "slug": "gemini-fast",
       "aiConfigurationName": "MJ Bench: Gemini Fast",
+      "configKind": "model-family",
+      "vendor": "Google",
+      "modelFamily": "Gemini",
       "family": "google",
       "tier": "fast"
     },
     {
       "slug": "claude-balanced",
       "aiConfigurationName": "MJ Bench: Claude Balanced",
+      "configKind": "model-family",
+      "vendor": "Anthropic",
+      "modelFamily": "Claude",
       "family": "anthropic",
       "tier": "balanced"
     }

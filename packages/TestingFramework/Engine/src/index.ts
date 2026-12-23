@@ -57,6 +57,7 @@ export * from './oracles/ExactMatchOracle';
 export * from './oracles/SQLValidatorOracle';
 export * from './oracles/RubricOracle';
 export * from './oracles/rubric-resolution';
+export * from './oracles/judge-diagnostics';
 
 // Types and interfaces
 export * from './types';
