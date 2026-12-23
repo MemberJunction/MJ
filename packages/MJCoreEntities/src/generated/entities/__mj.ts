@@ -161897,6 +161897,16 @@ export class MJUserRoleEntity extends BaseEntity<MJUserRoleEntityType> {
     get Role(): string | null {
         return this.Get('Role');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the user's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 

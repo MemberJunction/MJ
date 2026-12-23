@@ -106364,6 +106364,10 @@ export class MJUserRole_ {
     @MaxLength(50)
     Role?: string;
         
+    @Field({nullable: true, description: "Record name: the user's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate."}) 
+    @MaxLength(450)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
