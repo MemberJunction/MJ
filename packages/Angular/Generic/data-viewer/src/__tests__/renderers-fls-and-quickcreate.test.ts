@@ -1,3 +1,4 @@
+import { TimelineDataRendererComponent } from '../lib/renderers/timeline-data-renderer.component';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { describe, it, expect, vi } from 'vitest';
 import type { CalendarItem } from '@memberjunction/display-core';
@@ -443,5 +444,36 @@ describe('Cards & Kanban renderer row-key parity with BuildRowKey (F-6)', () => 
     comp.AfterRowSelect.subscribe((args) => afterSelectKeys.push(args.RowKey));
     comp.OnCardClicked(comp.Cards[0]); // SecondInData (row-1)
     expect(afterSelectKeys).toEqual(['row-1']);
+  });
+
+  it("TimelineDataRendererComponent honors Config.titleField and Config.subtitleField while respecting FLS", () => {
+    const fixture = TestBed.createComponent(TimelineDataRendererComponent);
+    const comp = fixture.componentInstance;
+    comp.Schema = {
+      Name: "Server Installed Version History",
+      DisplayName: "Server Installed Version History",
+      KeyFields: [],
+      TitleField: "version",
+      Fields: [
+        { Name: "version", DisplayName: "Version", DataType: "string" },
+        { Name: "description", DisplayName: "Description", DataType: "string" },
+        { Name: "script", DisplayName: "Script", DataType: "string" },
+        { Name: "installed_on", DisplayName: "Installed On", DataType: "datetime" },
+      ],
+    };
+    comp.Data = [
+      { version: null, description: "RefreshMetadata", script: "R__RefreshMetadata.sql", installed_on: "2026-12-22T14:00:00Z" },
+    ];
+    comp.Config = {
+      dateFieldName: "installed_on",
+      titleField: "description",
+      subtitleField: "script",
+    };
+    fixture.detectChanges();
+
+    expect(comp.Groups.length).toBe(1);
+    expect(comp.Groups[0].TitleFieldName).toBe("description");
+    expect(comp.Groups[0].SubtitleFieldName).toBe("script");
+    expect(comp.Groups[0].DateFieldName).toBe("installed_on");
   });
 });

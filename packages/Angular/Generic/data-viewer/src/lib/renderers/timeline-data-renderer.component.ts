@@ -61,8 +61,15 @@ export class TimelineDataRendererComponent extends BaseDataRendererComponent<Tim
   protected override OnRendererInputsChanged(): void {
     const schema = this.EffectiveSchema;
     const fields = FilterVisibleSchemaFields(schema);
+    const allowIfReadable = (fieldName: string | undefined): string | undefined => {
+      const trimmed = fieldName?.trim();
+      if (!trimmed) return undefined;
+      return this.DeniedFieldNames.has(trimmed.toLowerCase()) ? undefined : trimmed;
+    };
+
     const dateField =
-      this.Config.dateFieldName ??
+      allowIfReadable(this.Config.dateFieldName) ??
+      allowIfReadable(this.Config.dateField) ??
       fields.find((f) => f.SemanticRole === 'start-date')?.Name ??
       fields.find((f) => f.DataType === 'date' || f.DataType === 'datetime')?.Name ??
       '';
@@ -76,7 +83,15 @@ export class TimelineDataRendererComponent extends BaseDataRendererComponent<Tim
     group.DataSourceType = 'array';
     group.EntityObjects = this.SafeRows;
     group.DateFieldName = dateField;
-    group.TitleFieldName = this.TitleField;
+    group.TitleFieldName = allowIfReadable(this.Config.titleField) ?? this.TitleField;
+    const subtitleField = allowIfReadable(this.Config.subtitleField);
+    if (subtitleField) {
+      group.SubtitleFieldName = subtitleField;
+    }
+    const descriptionField = allowIfReadable(this.Config.descriptionField ?? this.Config.bodyField);
+    if (descriptionField) {
+      group.DescriptionFieldName = descriptionField;
+    }
     group.IdFieldName = this.RowKeyField;
     group.GroupLabel = schema?.DisplayName ?? schema?.Name ?? 'Events';
     group.DateOnlyFieldNames = fields
