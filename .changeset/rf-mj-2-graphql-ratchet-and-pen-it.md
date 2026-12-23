@@ -1,6 +1,7 @@
 ---
+"@memberjunction/core-entities-server": patch
 "@memberjunction/server": patch
 "@memberjunction/integration-test-suite": patch
 ---
 
-Add a schema-driven GraphQL resolver coverage ratchet (`graphqlResolverCoverageRatchet.ts`, `resolver-coverage-manifest.json`, and `check:resolver-coverage`) covering all 84 `*Resolver.ts` files (81 in `src/resolvers/` plus 3 in `src/generic/`, 382 operations, 12 subscriptions) with metadata ID verification, probe-inventory verification, separate happy-path/auth-negative tracking, a shrink-only debt baseline, and optional live introspection JSON validation, plus hardened adversarial GraphQL pen-IT check bundles (`graphql-resolver-pen-it`, `graphql-wire-auth-ws-pen-it`, and `graphql-fls-sqli-xss-pen-it` for `IT-MJ-0351`..`IT-MJ-0353`).
+Harden `PipelineProgressResolver` with server-internal `OwnerUserID` propagation across all publishers (`PipelineProgressResolver`, `AutotagPipelineResolver`, `VectorizeEntityResolver`, `MJDuplicateRunEntityServer`), fail-closed `PipelineProgressFilter`, and per-run owner enforcement on `PublishPipelineProgress`. Add a single-source-of-truth schema-driven GraphQL resolver coverage ratchet (`graphqlResolverCoverageRatchet.ts`, `resolver-coverage-manifest.json`, and thin CLI wrapper `check:resolver-coverage`) covering all 84 `*Resolver.ts` files (382 operations, 12 subscriptions) with explicit `COVERAGE_MANIFEST_CLAIMS` verification, honest uncovered reasons, and shrink-only git merge-base comparison, plus hardened adversarial GraphQL pen-IT check bundles (`IT-MJ-0351`..`IT-MJ-0353`).

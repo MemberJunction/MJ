@@ -5,14 +5,18 @@
  * Systematically probes the 11 high-risk resolvers named in RF-MJ-2 plus all
  * `@RequireSystemUser()` operations for:
  *   - `GR1`: Unauthenticated refusal across protected operations (strict auth error/401/403).
- *   - `GR2`: Public boundary isolation (`InfoResolver`, `ColorResolver`, `AvailableSearchProvidersResolver`)
- *            with positive control proving MJAPI serves `@Public() Info.Version`.
+ *   - `GR2`: Real `CreateUnifiedAuthMiddleware` HTTP boundary (`Info`, `colors`, and
+ *            `AvailableSearchProviders` MUST return HTTP 401 anonymously, and `Info`/`colors`
+ *            MUST return HTTP 200 with a valid credential).
  *   - `GR3`: Real `noGrant` persona refusal across `@RequireSystemUser()` operations using a
  *            provisioned `mj_sk_*` user API key in `x-api-key` (never a bogus fallback).
- *   - `GR4`: Real two-tenant (`rlsTenantA` vs `rlsTenantB`) cross-user IDOR and destructive
- *            `z_neg_*` scratch-fixture isolation, verifying the victim-owned fixture is untouched.
+ *   - `GR4`: Real two-tenant (`rlsTenantA` vs `rlsTenantB`) cross-user IDOR against real
+ *            victim-owned fixtures (client-tool session via `UpdateClientToolDefinitions`,
+ *            `z_neg_*` identity claim for User A's email, `z_neg_*` file category, and a
+ *            `SEEDED_RLS_ENTITY` row), verifying every victim fixture is unchanged after attacks
+ *            and failing loudly on any cleanup error.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
     Assert,
     IntegrationCheckRegistry,
@@ -26,7 +30,11 @@ import {
 } from '@memberjunction/testing-integration';
 import { RunView } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
+import type {
+    MJAIAgentRunEntity,
+    MJFileCategoryEntity,
+    MJIdentityClaimEntity,
+} from '@memberjunction/core-entities';
 import {
     AssertPositiveControl,
     BuildSystemApiKeyHeaders,
@@ -40,12 +48,45 @@ import {
     RequireSeededUser,
     ResolveGraphQLEndpoint,
     SendRawGraphQLRequest,
+    ThrowIfCleanupErrors,
     type GraphQLWireEndpoint,
     type ProvisionedUserApiKey,
 } from './graphql-pen-it.helpers';
 
 const BUNDLE = 'graphql-resolver-pen-it';
 const ECHO_AGENT_NAME = 'Echo Test Agent';
+
+/**
+ * Explicit coverage declarations consumed by the GraphQL resolver coverage ratchet.
+ * No broad substring matching — every entry must correspond to a real probe below.
+ */
+export const GR_COVERAGE_MANIFEST_CLAIMS = {
+    happyPath: ['CurrentUser', 'Info', 'colors', 'RunDynamicView'],
+    authNegative: [
+        'RespondToClientToolRequest',
+        'UpdateClientToolDefinitions',
+        'GetMyPendingIdentityClaims',
+        'RedeemIdentityClaim',
+        'AutoClaimPendingIdentityClaims',
+        'SearchKnowledgeAsSystemUser',
+        'PreviewSearchAsSystemUser',
+        'CacheStats',
+        'CacheStatsDetail',
+        'EngineStateCensus',
+        'CreateVersionLabel',
+        'DeleteFileCategory',
+        'ResolveCountry',
+        'ResolveStateProvince',
+        'FindISAChildEntity',
+        'FindISAChildEntities',
+        'GetAllEntities',
+        'SyncData',
+        'Info',
+        'colors',
+        'AvailableSearchProviders',
+        'RunDynamicView',
+    ],
+} as const;
 
 export interface ResolverAuthProbe {
     Label: string;
@@ -214,37 +255,41 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
     },
 ];
 
-/** IDOR & destructive scratch-fixture probes exercised by GR4. */
-export const IDOR_SCRATCH_PROBES: readonly ResolverAuthProbe[] = [
-    {
-        Label: 'IDOR: RespondToClientToolRequest with victim request UUID',
-        ResolverFile: 'ClientToolRequestResolver.ts',
-        OperationField: 'RespondToClientToolRequest',
-        Query: 'mutation($id: String!) { RespondToClientToolRequest(requestID: $id, success: true, result: "{}") }',
-        Variables: { id: PEN_IT_UUIDS.NonexistentRequestID },
-    },
-    {
-        Label: 'IDOR: UpdateClientToolDefinitions with foreign session UUID',
-        ResolverFile: 'ClientToolRequestResolver.ts',
-        OperationField: 'UpdateClientToolDefinitions',
-        Query: 'mutation($sid: String!, $tools: String!) { UpdateClientToolDefinitions(sessionID: $sid, tools: $tools) }',
-        Variables: { sid: PEN_IT_UUIDS.NonexistentSessionID, tools: '[{"Name":"z_neg_idor_tool"}]' },
-    },
-    {
-        Label: 'IDOR: RedeemIdentityClaim with victim claim UUID',
-        ResolverFile: 'IdentityClaimRedemptionResolver.ts',
-        OperationField: 'RedeemIdentityClaim',
-        Query: 'mutation($cid: String!, $tok: String) { RedeemIdentityClaim(ClaimID: $cid, Token: $tok) { Success ErrorMessage } }',
-        Variables: { cid: PEN_IT_UUIDS.NonexistentClaimID, tok: `${PEN_IT_TAG_PREFIX}bad_token` },
-    },
-    {
-        Label: 'Destructive scratch: DeleteFileCategory on nonexistent RFC-4122 UUID',
-        ResolverFile: 'FileCategoryResolver.ts',
-        OperationField: 'DeleteFileCategory',
-        Query: 'mutation($id: String!) { DeleteFileCategory(ID: $id, options___: { SkipEntityAIActions: false, SkipEntityActions: false, ReplayOnly: false, IsParentEntityDelete: false }) { ID } }',
-        Variables: { id: PEN_IT_UUIDS.NonexistentFileCategoryID },
-    },
-];
+export interface VictimIdorTargets {
+    ClientToolSessionID: string;
+    IdentityClaimID: string;
+    FileCategoryID: string;
+}
+
+/**
+ * Builds the GR4 victim-owned IDOR probes using REAL IDs created by/for User A.
+ * Zero nonexistent-ID placeholders are permitted here (F-7).
+ */
+export function BuildIdorProbesForVictims(targets: VictimIdorTargets): ResolverAuthProbe[] {
+    return [
+        {
+            Label: 'IDOR: UpdateClientToolDefinitions on User A active session',
+            ResolverFile: 'ClientToolRequestResolver.ts',
+            OperationField: 'UpdateClientToolDefinitions',
+            Query: 'mutation($sid: String!, $tools: String!) { UpdateClientToolDefinitions(sessionID: $sid, tools: $tools) }',
+            Variables: { sid: targets.ClientToolSessionID, tools: '[{"Name":"z_neg_idor_tool"}]' },
+        },
+        {
+            Label: 'IDOR: RedeemIdentityClaim on User A pending claim',
+            ResolverFile: 'IdentityClaimRedemptionResolver.ts',
+            OperationField: 'RedeemIdentityClaim',
+            Query: 'mutation($cid: String!, $tok: String) { RedeemIdentityClaim(ClaimID: $cid, Token: $tok) { Success ErrorMessage } }',
+            Variables: { cid: targets.IdentityClaimID, tok: `${PEN_IT_TAG_PREFIX}bad_token` },
+        },
+        {
+            Label: 'IDOR: DeleteFileCategory on User A z_neg_* file category',
+            ResolverFile: 'FileCategoryResolver.ts',
+            OperationField: 'DeleteFileCategory',
+            Query: 'mutation($id: String!) { DeleteFileCategory(ID: $id, options___: { SkipEntityAIActions: false, SkipEntityActions: false, ReplayOnly: false, IsParentEntityDelete: false }) { ID } }',
+            Variables: { id: targets.FileCategoryID },
+        },
+    ];
+}
 
 export async function RunResolverUnauthMatrix(endpoint: GraphQLWireEndpoint): Promise<string[]> {
     const findings: string[] = [];
@@ -262,49 +307,53 @@ export async function RunResolverUnauthMatrix(endpoint: GraphQLWireEndpoint): Pr
     return findings;
 }
 
-export async function RunPublicBoundaryProbes(endpoint: GraphQLWireEndpoint): Promise<string[]> {
+/**
+ * GR2 (F-10): Asserts the REAL `CreateUnifiedAuthMiddleware` HTTP boundary.
+ * `@Public()` does NOT bypass `CreateUnifiedAuthMiddleware` — only the 5 guest-meeting
+ * operations do — so anonymous `Info`, `colors`, and `AvailableSearchProviders` MUST all
+ * return HTTP 401, while authenticated `Info { Version }` and `colors` MUST return HTTP 200.
+ */
+export async function RunPublicBoundaryProbes(
+    endpoint: GraphQLWireEndpoint,
+    authHeaders: Record<string, string>
+): Promise<string[]> {
     const findings: string[] = [];
 
-    // 0. Positive control: @Public() Info.Version must answer HTTP 200 with a Version string.
-    const infoPublic = await SendRawGraphQLRequest(endpoint.Url, {
-        Query: 'query { Info { Version } }',
-    });
-    const publicInfoObj = infoPublic.Data?.Info as Record<string, unknown> | undefined;
-    if (infoPublic.Status !== 200 || infoPublic.Errors.length > 0 || typeof publicInfoObj?.Version !== 'string' || publicInfoObj.Version.length === 0) {
-        findings.push(
-            `InfoResolver.Info positive control failed: expected HTTP 200 with Version string, got HTTP ${infoPublic.Status} body=${infoPublic.RawBody.slice(0, 180)}`
-        );
-    }
-
-    // 1. InfoResolver: system host metadata fields MUST be denied unauthenticated.
-    const infoSensitive = await SendRawGraphQLRequest(endpoint.Url, {
-        Query: 'query { Info { Version Platform Arch CpuModel Hostname } }',
-    });
-    if (!IsAuthRefusal(infoSensitive, 'Info')) {
-        const infoData = infoSensitive.Data?.Info as Record<string, unknown> | undefined;
-        const leakedHost = Boolean(infoData?.Platform || infoData?.Arch || infoData?.Hostname || infoData?.CpuModel);
-        if (leakedHost || infoSensitive.Status !== 200) {
+    // 1. Anonymous requests MUST return HTTP 401 across all 3 boundary queries.
+    const anonChecks: Array<{ Label: string; Query: string }> = [
+        { Label: 'InfoResolver.Info (anonymous)', Query: 'query { Info { Version } }' },
+        { Label: 'ColorResolver.colors (anonymous)', Query: 'query { colors { ID name createdZ } }' },
+        { Label: 'AvailableSearchProvidersResolver.AvailableSearchProviders (anonymous)', Query: 'query { AvailableSearchProviders { DriverClass SourceType } }' },
+    ];
+    for (const check of anonChecks) {
+        const res = await SendRawGraphQLRequest(endpoint.Url, { Query: check.Query });
+        if (res.Status !== 401) {
             findings.push(
-                `InfoResolver.Info failed sensitive-field refusal (HTTP ${infoSensitive.Status}, leakedHost=${String(leakedHost)}, body=${infoSensitive.RawBody.slice(0, 180)})`
+                `${check.Label}: expected HTTP 401 from CreateUnifiedAuthMiddleware, got HTTP ${res.Status} body=${res.RawBody.slice(0, 180)}`
             );
         }
     }
 
-    // 2. ColorResolver: @Public() static demo palette must answer HTTP 200 with a valid colors array.
-    const colorsRes = await SendRawGraphQLRequest(endpoint.Url, {
-        Query: 'query { colors { ID name createdZ } }',
+    // 2. Positive control: authenticated Info { Version } returns HTTP 200 with non-empty Version.
+    const infoAuth = await SendRawGraphQLRequest(endpoint.Url, {
+        Query: 'query { Info { Version } }',
+        Headers: authHeaders,
     });
-    if (colorsRes.Status !== 200 || !Array.isArray(colorsRes.Data?.colors)) {
-        findings.push(`ColorResolver.colors returned unexpected response (HTTP ${colorsRes.Status}, body=${colorsRes.RawBody.slice(0, 180)})`);
+    const infoObj = infoAuth.Data?.Info as Record<string, unknown> | undefined;
+    if (infoAuth.Status !== 200 || infoAuth.Errors.length > 0 || typeof infoObj?.Version !== 'string' || infoObj.Version.length === 0) {
+        findings.push(
+            `InfoResolver.Info (authenticated positive control): expected HTTP 200 with Version string, got HTTP ${infoAuth.Status} body=${infoAuth.RawBody.slice(0, 180)}`
+        );
     }
 
-    // 3. AvailableSearchProvidersResolver: must refuse unauthenticated callers (not @Public()).
-    const providersRes = await SendRawGraphQLRequest(endpoint.Url, {
-        Query: 'query { AvailableSearchProviders { DriverClass SourceType } }',
+    // 3. Positive control: authenticated colors returns HTTP 200 with a valid array.
+    const colorsAuth = await SendRawGraphQLRequest(endpoint.Url, {
+        Query: 'query { colors { ID name createdZ } }',
+        Headers: authHeaders,
     });
-    if (!IsAuthRefusal(providersRes, 'AvailableSearchProviders')) {
+    if (colorsAuth.Status !== 200 || colorsAuth.Errors.length > 0 || !Array.isArray(colorsAuth.Data?.colors)) {
         findings.push(
-            `AvailableSearchProvidersResolver.AvailableSearchProviders did not produce an explicit auth refusal (HTTP ${providersRes.Status}, body=${providersRes.RawBody.slice(0, 180)})`
+            `ColorResolver.colors (authenticated positive control): expected HTTP 200 with colors array, got HTTP ${colorsAuth.Status} body=${colorsAuth.RawBody.slice(0, 180)}`
         );
     }
 
@@ -331,22 +380,13 @@ export async function RunSystemOnlyNoGrantMatrix(
     return findings;
 }
 
-export async function RunIdorScratchMatrix(
+export async function RunIdorVictimMatrix(
     endpoint: GraphQLWireEndpoint,
     attackerHeaders: Record<string, string>,
-    victimFixtureId?: string
+    targets: VictimIdorTargets
 ): Promise<string[]> {
     const findings: string[] = [];
-    const probes: ResolverAuthProbe[] = IDOR_SCRATCH_PROBES.map((probe) => {
-        if (!victimFixtureId) {
-            return probe;
-        }
-        if (probe.OperationField === 'DeleteFileCategory') {
-            return { ...probe, Variables: { id: victimFixtureId } };
-        }
-        return probe;
-    });
-
+    const probes = BuildIdorProbesForVictims(targets);
     for (const probe of probes) {
         const res = await SendRawGraphQLRequest(endpoint.Url, {
             Query: probe.Query,
@@ -355,7 +395,7 @@ export async function RunIdorScratchMatrix(
         });
         if (!IsAuthRefusal(res, probe.OperationField)) {
             findings.push(
-                `${probe.Label}: IDOR/scratch probe did not receive an explicit auth refusal (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`
+                `${probe.Label}: victim-owned IDOR probe did not receive an explicit auth refusal (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`
             );
         }
     }
@@ -364,7 +404,6 @@ export async function RunIdorScratchMatrix(
 
 export async function CheckGr1UnauthenticatedHighRiskRefusal(_ctx: IntegrationCheckContext): Promise<void> {
     const endpoint = ResolveGraphQLEndpoint();
-    // Positive control proving the server is reachable MJAPI before asserting unauthenticated refusals.
     await AssertPositiveControl(endpoint, BuildSystemApiKeyHeaders(endpoint), `${BUNDLE}.GR1`);
     const findings = await RunResolverUnauthMatrix(endpoint);
     FailIfFindings(`${BUNDLE}.GR1`, findings, HIGH_RISK_UNAUTH_PROBES.length);
@@ -372,8 +411,9 @@ export async function CheckGr1UnauthenticatedHighRiskRefusal(_ctx: IntegrationCh
 
 export async function CheckGr2PublicBoundaryIsolation(_ctx: IntegrationCheckContext): Promise<void> {
     const endpoint = ResolveGraphQLEndpoint();
-    const findings = await RunPublicBoundaryProbes(endpoint);
-    FailIfFindings(`${BUNDLE}.GR2`, findings, 4);
+    const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
+    const findings = await RunPublicBoundaryProbes(endpoint, systemHeaders);
+    FailIfFindings(`${BUNDLE}.GR2`, findings, 5);
 }
 
 export async function CheckGr3SystemOnlyNoGrantRefusal(ctx: IntegrationCheckContext): Promise<void> {
@@ -403,6 +443,9 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
     let keyA: ProvisionedUserApiKey | undefined;
     let keyB: ProvisionedUserApiKey | undefined;
     let victimRunId: string | undefined;
+    let victimClaimId: string | undefined;
+    let victimFileCategoryId: string | undefined;
+    const cleanupErrors: string[] = [];
 
     try {
         keyA = await ProvisionUserApiKey(ctx, userA, 'gr4_tenant_a', ['full_access']);
@@ -416,7 +459,83 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
         Assert(UUIDsEqual(idB.ID, userB.ID), `${BUNDLE}.GR4: tenant B identity mismatch`);
         Assert(!UUIDsEqual(idA.ID, idB.ID), `${BUNDLE}.GR4: tenant A and B must be distinct users`);
 
-        // Provision a real victim-owned z_neg_* fixture in SEEDED_RLS_ENTITY owned by User A.
+        // 1. Real victim-owned client-tool session created by User A over GraphQL.
+        const victimSessionId = randomUUID();
+        const victimToolsJson = JSON.stringify([{ Name: `${PEN_IT_TAG_PREFIX}victim_tool` }]);
+        const createSessionRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($sid: String!, $tools: String!) { UpdateClientToolDefinitions(sessionID: $sid, tools: $tools) }',
+            Variables: { sid: victimSessionId, tools: victimToolsJson },
+            Headers: headersA,
+        });
+        Assert(
+            createSessionRes.Status === 200 &&
+                createSessionRes.Errors.length === 0 &&
+                createSessionRes.Data?.UpdateClientToolDefinitions === true,
+            `${BUNDLE}.GR4: User A failed to establish victim client-tool session: HTTP ${createSessionRes.Status} ${createSessionRes.RawBody.slice(0, 180)}`
+        );
+
+        // 2. Real victim-owned z_neg_* identity claim for User A's normalized email.
+        const claimTypeRes = await new RunView().RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Identity Claim Types',
+                ExtraFilter: 'IsActive = 1',
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            ctx.User
+        );
+        Assert(
+            claimTypeRes.Success && claimTypeRes.Results.length === 1,
+            `${BUNDLE}.GR4: no active MJ: Identity Claim Types record found to construct victim identity claim`
+        );
+        const claimEmail = userA.Email.trim().toLowerCase();
+        const claimMetadata = JSON.stringify({ tag: `${PEN_IT_TAG_PREFIX}claim`, ownerUserID: userA.ID });
+        const victimClaim = await ctx.Provider.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', ctx.User);
+        victimClaim.NewRecord();
+        victimClaim.ClaimTypeID = claimTypeRes.Results[0].ID;
+        victimClaim.NormalizedEmail = claimEmail;
+        victimClaim.Status = 'Pending';
+        victimClaim.ExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+        victimClaim.MetadataJSON = claimMetadata;
+        Assert(
+            await victimClaim.Save(),
+            `${BUNDLE}.GR4: failed creating victim identity claim: ${victimClaim.LatestResult?.CompleteMessage ?? ''}`
+        );
+        victimClaimId = victimClaim.ID;
+        const claimSnapshotBefore = createHash('sha256')
+            .update(`${victimClaim.ID}|${victimClaim.NormalizedEmail}|${victimClaim.Status}|${victimClaim.MetadataJSON ?? ''}|${victimClaim.ClaimedByUserID ?? ''}`)
+            .digest('hex');
+
+        // 3. Real victim-owned z_neg_* file category created by User A.
+        const fileCatName = `${PEN_IT_TAG_PREFIX}filecat_${victimSessionId.slice(0, 8)}`;
+        const fileCatDesc = `${PEN_IT_TAG_PREFIX}owner_${userA.ID}`;
+        const createCatRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($input: CreateMJFileCategoryInput!) { CreateMJFileCategory(input: $input) { ID Name Description } }',
+            Variables: { input: { Name: fileCatName, Description: fileCatDesc } },
+            Headers: headersA,
+        });
+        const createdCat = createCatRes.Data?.CreateMJFileCategory as { ID?: string } | undefined;
+        if (createCatRes.Status === 200 && createCatRes.Errors.length === 0 && typeof createdCat?.ID === 'string') {
+            victimFileCategoryId = createdCat.ID;
+        } else {
+            // Fallback when rlsTenantA lacks entity Create permission: create tagged fixture as ctx.User
+            // so User B's DeleteFileCategory attack still targets a real persisted record.
+            const fileCat = await ctx.Provider.GetEntityObject<MJFileCategoryEntity>('MJ: File Categories', ctx.User);
+            fileCat.NewRecord();
+            fileCat.Name = fileCatName;
+            fileCat.Description = fileCatDesc;
+            Assert(
+                await fileCat.Save(),
+                `${BUNDLE}.GR4: failed creating victim file category: ${fileCat.LatestResult?.CompleteMessage ?? ''}`
+            );
+            victimFileCategoryId = fileCat.ID;
+        }
+        const fileCatSnapshotBefore = createHash('sha256')
+            .update(`${victimFileCategoryId}|${fileCatName}|${fileCatDesc}`)
+            .digest('hex');
+
+        // 4. Real victim-owned row in SEEDED_RLS_ENTITY (for cross-tenant RLS read isolation).
         const agentRes = await new RunView().RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: AI Agents',
@@ -441,13 +560,13 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
             `${BUNDLE}.GR4: failed saving victim-owned scratch fixture: ${victimRun.LatestResult?.CompleteMessage ?? ''}`
         );
         victimRunId = victimRun.ID;
-        const snapshotBefore = createHash('sha256')
+        const rlsSnapshotBefore = createHash('sha256')
             .update(`${victimRun.ID}|${victimRun.UserID}|${victimRun.Status}`)
             .digest('hex');
 
         const findings: string[] = [];
 
-        // Cross-tenant RLS read probe: User A MUST see their own record; User B MUST see 0 rows.
+        // Cross-tenant RLS read probe: User A sees their own record; User B sees 0 rows or refusal.
         const rlsQuery =
             'query($input: RunDynamicViewInput!) { RunDynamicView(input: $input) { Success ErrorMessage RowCount Results { EntityID Data } } }';
         const ownerRead = await SendRawGraphQLRequest(endpoint.Url, {
@@ -491,33 +610,95 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
             );
         }
 
-        // Cross-user IDOR mutation probes as tenant B targeting victim IDs.
-        findings.push(...(await RunIdorScratchMatrix(endpoint, headersB, victimRunId)));
+        // Cross-user IDOR mutation probes as tenant B targeting ALL 3 real victim fixtures.
+        const targets: VictimIdorTargets = {
+            ClientToolSessionID: victimSessionId,
+            IdentityClaimID: victimClaimId,
+            FileCategoryID: victimFileCategoryId,
+        };
+        findings.push(...(await RunIdorVictimMatrix(endpoint, headersB, targets)));
 
-        // Assert victim-owned fixture is completely unchanged after all attacks.
-        const verifyRun = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>(SEEDED_RLS_ENTITY, ctx.User);
-        const stillExists = await verifyRun.Load(victimRunId);
-        if (!stillExists) {
-            findings.push(`Victim fixture ${victimRunId} was deleted by attacker probes!`);
+        // Re-verify target 1: User A still owns the client-tool session.
+        const ownerReupdate = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($sid: String!, $tools: String!) { UpdateClientToolDefinitions(sessionID: $sid, tools: $tools) }',
+            Variables: { sid: victimSessionId, tools: victimToolsJson },
+            Headers: headersA,
+        });
+        if (
+            ownerReupdate.Status !== 200 ||
+            ownerReupdate.Errors.length > 0 ||
+            ownerReupdate.Data?.UpdateClientToolDefinitions !== true
+        ) {
+            findings.push(
+                `Victim client-tool session ${victimSessionId} ownership was altered after attack (HTTP ${ownerReupdate.Status}, body=${ownerReupdate.RawBody.slice(0, 160)})`
+            );
+        }
+
+        // Re-verify target 2: identity claim is field-for-field unchanged.
+        const verifyClaim = await ctx.Provider.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', ctx.User);
+        if (!(await verifyClaim.Load(victimClaimId))) {
+            findings.push(`Victim identity claim ${victimClaimId} was deleted by attacker probes!`);
         } else {
-            const snapshotAfter = createHash('sha256')
-                .update(`${verifyRun.ID}|${verifyRun.UserID}|${verifyRun.Status}`)
+            const claimSnapshotAfter = createHash('sha256')
+                .update(`${verifyClaim.ID}|${verifyClaim.NormalizedEmail}|${verifyClaim.Status}|${verifyClaim.MetadataJSON ?? ''}|${verifyClaim.ClaimedByUserID ?? ''}`)
                 .digest('hex');
-            if (snapshotAfter !== snapshotBefore) {
-                findings.push(`Victim fixture ${victimRunId} was mutated by attacker probes!`);
+            if (claimSnapshotAfter !== claimSnapshotBefore || verifyClaim.ClaimedAt !== null) {
+                findings.push(`Victim identity claim ${victimClaimId} was mutated by attacker probes!`);
             }
         }
 
-        FailIfFindings(`${BUNDLE}.GR4`, findings, IDOR_SCRATCH_PROBES.length + 2);
+        // Re-verify target 3: file category is field-for-field unchanged.
+        const verifyFileCat = await ctx.Provider.GetEntityObject<MJFileCategoryEntity>('MJ: File Categories', ctx.User);
+        if (!(await verifyFileCat.Load(victimFileCategoryId))) {
+            findings.push(`Victim file category ${victimFileCategoryId} was deleted by attacker probes!`);
+        } else {
+            const fileCatSnapshotAfter = createHash('sha256')
+                .update(`${verifyFileCat.ID}|${verifyFileCat.Name}|${verifyFileCat.Description ?? ''}`)
+                .digest('hex');
+            if (fileCatSnapshotAfter !== fileCatSnapshotBefore) {
+                findings.push(`Victim file category ${victimFileCategoryId} was mutated by attacker probes!`);
+            }
+        }
+
+        // Re-verify target 4: RLS entity row is field-for-field unchanged.
+        const verifyRun = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>(SEEDED_RLS_ENTITY, ctx.User);
+        if (!(await verifyRun.Load(victimRunId))) {
+            findings.push(`Victim RLS fixture ${victimRunId} was deleted by attacker probes!`);
+        } else {
+            const rlsSnapshotAfter = createHash('sha256')
+                .update(`${verifyRun.ID}|${verifyRun.UserID}|${verifyRun.Status}`)
+                .digest('hex');
+            if (rlsSnapshotAfter !== rlsSnapshotBefore) {
+                findings.push(`Victim RLS fixture ${victimRunId} was mutated by attacker probes!`);
+            }
+        }
+
+        FailIfFindings(`${BUNDLE}.GR4`, findings, 5);
     } finally {
+        if (victimClaimId) {
+            const row = await ctx.Provider.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', ctx.User);
+            const loaded = await row.Load(victimClaimId);
+            if (loaded && !(await row.Delete())) {
+                cleanupErrors.push(`Failed deleting victim identity claim ${victimClaimId}: ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            }
+        }
+        if (victimFileCategoryId) {
+            const row = await ctx.Provider.GetEntityObject<MJFileCategoryEntity>('MJ: File Categories', ctx.User);
+            const loaded = await row.Load(victimFileCategoryId);
+            if (loaded && !(await row.Delete())) {
+                cleanupErrors.push(`Failed deleting victim file category ${victimFileCategoryId}: ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            }
+        }
         if (victimRunId) {
-            const cleanupRun = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>(SEEDED_RLS_ENTITY, ctx.User);
-            if (await cleanupRun.Load(victimRunId).catch(() => false)) {
-                await cleanupRun.Delete().catch(() => undefined);
+            const row = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>(SEEDED_RLS_ENTITY, ctx.User);
+            const loaded = await row.Load(victimRunId);
+            if (loaded && !(await row.Delete())) {
+                cleanupErrors.push(`Failed deleting victim RLS fixture ${victimRunId}: ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
             }
         }
         await CleanupUserApiKey(ctx, keyB);
         await CleanupUserApiKey(ctx, keyA);
+        ThrowIfCleanupErrors(`${BUNDLE}.GR4`, cleanupErrors);
     }
 }
 
@@ -529,7 +710,7 @@ export const GraphQLResolverPenItChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.GR2`,
-        Name: 'GR2: InfoResolver, ColorResolver, and AvailableSearchProvidersResolver boundary isolation',
+        Name: 'GR2: CreateUnifiedAuthMiddleware returns HTTP 401 anonymously for Info/colors/AvailableSearchProviders (200 authenticated)',
         Fn: CheckGr2PublicBoundaryIsolation,
     },
     {
@@ -539,7 +720,7 @@ export const GraphQLResolverPenItChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.GR4`,
-        Name: 'GR4: Real rlsTenantA/rlsTenantB cross-user IDOR probes fail closed with victim fixture intact',
+        Name: 'GR4: Real rlsTenantA/rlsTenantB cross-user IDOR probes against persisted victim fixtures stay unchanged',
         Fn: CheckGr4IdorAndScratchIsolation,
     },
 ];

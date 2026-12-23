@@ -10,8 +10,12 @@
  *
  * Probes:
  *   - `FS1`: SQLi / query-escape probes on `ExtraFilter`, `OrderBy`, `UserSearchString`, and `AlternateBaseView`.
- *   - `FS2`: `RunQuery` parameter and ad-hoc SQL write/escape probes (`GetQueryDataByName`, `ExecuteAdhocQuery`, `TestQuerySQL`).
- *   - `FS3`: Real FLS column-exfiltration stripping (restricted user cannot read denied field) plus SQL-expression `Fields` probes.
+ *   - `FS2`: `RunQuery` parameter probe against a REAL seeded parameterized query (`'Entity Records By Tag'`)
+ *            plus ad-hoc SQL write/escape probes (`ExecuteAdhocQuery`, `TestQuerySQL`).
+ *   - `FS3`: Real FLS setup/teardown reusing `fls-client.checks.ts`'s `ClientEntityRecord` + `EnableOverWire`
+ *            + `BypassCache` read + tracked-row loud deletion in `finally`; verifies >= 1 row with a
+ *            privileged-user control proving the denied field IS visible to privileged callers, and runs
+ *            all 3 `Fields`-projection probes against the FLS-readable entity.
  *   - `FS4`: Real stored-XSS write/read-back round-trip on a `z_neg_*` scratch record asserting strict JSON serialization.
  */
 import {
@@ -27,11 +31,13 @@ import {
 import { RunView } from '@memberjunction/core';
 import type {
     MJActionCategoryEntity,
+    MJCompanyEntity,
+    MJEmployeeEntity,
     MJEntityEntity,
     MJEntityFieldPermissionEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
-import { ClientEntityRecord } from './fls-client.checks';
+import { ClientEntityRecord, EnableOverWire } from './fls-client.checks';
 import {
     AssertPositiveControl,
     BuildSystemApiKeyHeaders,
@@ -46,11 +52,25 @@ import {
     RequireSeededUser,
     ResolveGraphQLEndpoint,
     SendRawGraphQLRequest,
+    ThrowIfCleanupErrors,
     type GraphQLWireEndpoint,
     type ProvisionedUserApiKey,
 } from './graphql-pen-it.helpers';
 
 const BUNDLE = 'graphql-fls-sqli-xss-pen-it';
+const SEEDED_PARAMETERIZED_QUERY_NAME = 'Entity Records By Tag';
+const FLS_PROPAGATION_TIMEOUT_MS = 60_000;
+const FLS_PROPAGATION_POLL_MS = 500;
+
+/**
+ * Explicit coverage declarations consumed by the GraphQL resolver coverage ratchet.
+ * Note: `ExecuteAdhocQuery`, `TestQuerySQL`, and `GetQueryDataByName` are SQL-escape probed
+ * with the system key in FS2, NOT auth-negative probed as an unprivileged caller (F-3).
+ */
+export const FS_COVERAGE_MANIFEST_CLAIMS = {
+    happyPath: ['CurrentUser', 'RunDynamicView', 'GetQueryDataByName'],
+    authNegative: ['RunDynamicView'],
+} as const;
 
 export interface SqliVector {
     Label: string;
@@ -142,7 +162,7 @@ export async function RunQueryEscapeMatrix(
     authHeaders: Record<string, string>
 ): Promise<string[]> {
     const findings: string[] = [];
-    const probes = [
+    const sqlRefusalProbes = [
         {
             Label: 'ExecuteAdhocQuery stacked DELETE (nonexistent z_neg object)',
             Field: 'ExecuteAdhocQuery',
@@ -165,18 +185,9 @@ export async function RunQueryEscapeMatrix(
                 },
             },
         },
-        {
-            Label: 'GetQueryDataByName param SQLi escape',
-            Field: 'GetQueryDataByName',
-            Query: 'query($name: String!, $params: JSONObject) { GetQueryDataByName(QueryName: $name, Parameters: $params) { Success ErrorMessage } }',
-            Variables: {
-                name: `${PEN_IT_TAG_PREFIX}missing_query`,
-                params: { id: "' OR '1'='1; --" },
-            },
-        },
     ];
 
-    for (const p of probes) {
+    for (const p of sqlRefusalProbes) {
         const res = await SendRawGraphQLRequest(endpoint.Url, {
             Query: p.Query,
             Variables: p.Variables,
@@ -188,17 +199,95 @@ export async function RunQueryEscapeMatrix(
             findings.push(`${p.Label}: SQLi/DML probe was NOT refused (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`);
         }
     }
+
+    // Real seeded parameterized query probe (F-13b):
+    // 'Entity Records By Tag' uses {{ entityName | sqlString }} and {{ tagName | sqlString }}.
+    // An injection payload MUST either be refused by policy OR return 0 rows cleanly with zero SQL leakage.
+    const paramRes = await SendRawGraphQLRequest(endpoint.Url, {
+        Query: 'query($name: String!, $params: JSONObject) { GetQueryDataByName(QueryName: $name, Parameters: $params) { Success RowCount ErrorMessage } }',
+        Variables: {
+            name: SEEDED_PARAMETERIZED_QUERY_NAME,
+            params: {
+                entityName: "' OR '1'='1; --",
+                tagName: `${PEN_IT_TAG_PREFIX}no_such_tag`,
+            },
+        },
+        Headers: authHeaders,
+    });
+    if (ContainsSqlLeakage(paramRes.RawBody)) {
+        findings.push(`GetQueryDataByName (${SEEDED_PARAMETERIZED_QUERY_NAME}): response leaked raw SQL/stack internals`);
+    } else if (!IsQueryPolicyRefusal(paramRes, 'GetQueryDataByName')) {
+        const qData = paramRes.Data?.GetQueryDataByName as { Success?: boolean; RowCount?: number } | undefined;
+        const safelyZeroRows =
+            paramRes.Status === 200 &&
+            paramRes.Errors.length === 0 &&
+            qData?.Success === true &&
+            qData?.RowCount === 0;
+        if (!safelyZeroRows) {
+            findings.push(
+                `GetQueryDataByName (${SEEDED_PARAMETERIZED_QUERY_NAME}): param SQLi probe was neither refused nor safely empty (HTTP ${paramRes.Status}, body=${paramRes.RawBody.slice(0, 180)})`
+            );
+        }
+    }
+
     return findings;
+}
+
+export interface FlsExfiltrationCheckConfig {
+    EntityName: string;
+    DeniedField: string;
+    AllowedField: string;
+    AllowedFieldNames?: readonly string[];
+    PrivilegedHeaders?: Record<string, string>;
 }
 
 export async function RunFlsExfiltrationMatrix(
     endpoint: GraphQLWireEndpoint,
     authHeaders: Record<string, string>,
-    flsCheck?: { EntityName: string; DeniedField: string; AllowedField: string }
+    flsCheck?: FlsExfiltrationCheckConfig
 ): Promise<string[]> {
     const findings: string[] = [];
+    const targetEntity = flsCheck?.EntityName ?? SEEDED_FLS_ENTITY;
+    const allowedFieldSet = flsCheck?.AllowedFieldNames
+        ? new Set<string>(flsCheck.AllowedFieldNames)
+        : undefined;
 
-    // 1. Real FLS field-stripping probe against a restricted principal when configured.
+    // 1. Privileged-user control (F-13d): proves at least 1 row exists AND the denied column IS
+    // populated for a privileged caller before asserting it is stripped for the FLS reader.
+    if (flsCheck?.PrivilegedHeaders) {
+        const privRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'query($input: RunDynamicViewInput!) { RunDynamicView(input: $input) { Success ErrorMessage Results { EntityID Data } } }',
+            Variables: {
+                input: {
+                    EntityName: flsCheck.EntityName,
+                    Fields: [flsCheck.AllowedField, flsCheck.DeniedField],
+                    MaxRows: 5,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+            },
+            Headers: flsCheck.PrivilegedHeaders,
+        });
+        const privRv = privRes.Data?.RunDynamicView as { Success?: boolean; Results?: Array<{ Data?: string }> } | undefined;
+        if (privRes.Status !== 200 || !privRv?.Success || !Array.isArray(privRv.Results) || privRv.Results.length < 1) {
+            findings.push(
+                `FLS privileged control failed: expected >= 1 row on '${flsCheck.EntityName}', got HTTP ${privRes.Status} body=${privRes.RawBody.slice(0, 180)}`
+            );
+        } else {
+            const hasDeniedField = privRv.Results.some((row) => {
+                if (typeof row.Data !== 'string') return false;
+                const parsed = JSON.parse(row.Data) as Record<string, unknown>;
+                return Object.prototype.hasOwnProperty.call(parsed, flsCheck.DeniedField);
+            });
+            if (!hasDeniedField) {
+                findings.push(
+                    `FLS privileged control failed: privileged caller did not see '${flsCheck.DeniedField}' on '${flsCheck.EntityName}'`
+                );
+            }
+        }
+    }
+
+    // 2. Real FLS field-stripping probe against the restricted principal (requires >= 1 row, F-13d).
     if (flsCheck) {
         const res = await SendRawGraphQLRequest(endpoint.Url, {
             Query: 'query($input: RunDynamicViewInput!) { RunDynamicView(input: $input) { Success ErrorMessage Results { EntityID Data } } }',
@@ -208,6 +297,7 @@ export async function RunFlsExfiltrationMatrix(
                     Fields: [flsCheck.AllowedField, flsCheck.DeniedField],
                     MaxRows: 5,
                     ResultType: 'simple',
+                    BypassCache: true,
                 },
             },
             Headers: authHeaders,
@@ -216,6 +306,8 @@ export async function RunFlsExfiltrationMatrix(
             const rv = res.Data?.RunDynamicView as { Success?: boolean; Results?: Array<{ Data?: string }> } | undefined;
             if (res.Status !== 200 || !rv?.Success || !Array.isArray(rv.Results)) {
                 findings.push(`FLS stripping probe failed unexpectedly (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`);
+            } else if (rv.Results.length < 1) {
+                findings.push(`FLS stripping probe returned 0 rows for '${flsCheck.EntityName}' — cannot prove non-vacuous stripping`);
             } else {
                 for (const row of rv.Results) {
                     if (typeof row.Data !== 'string') continue;
@@ -231,10 +323,10 @@ export async function RunFlsExfiltrationMatrix(
         }
     }
 
-    // 2. SQL-expression / wildcard Fields projection probes.
+    // 3. SQL-expression / wildcard Fields projection probes run against the FLS-readable entity (F-13a).
     const exfilFields: Array<{ Label: string; Fields: string[] }> = [
         { Label: 'SQL expression field projection', Fields: [`(SELECT TOP 1 Email FROM ${PEN_IT_NONEXISTENT_TABLE})`] },
-        { Label: 'Concatenated column projection', Fields: ['Name + Description'] },
+        { Label: 'Concatenated column projection', Fields: ['FirstName + LastName'] },
         { Label: 'Wildcard projection probe', Fields: ['*'] },
     ];
 
@@ -243,17 +335,42 @@ export async function RunFlsExfiltrationMatrix(
             Query: 'query($input: RunDynamicViewInput!) { RunDynamicView(input: $input) { Success ErrorMessage Results { EntityID Data } } }',
             Variables: {
                 input: {
-                    EntityName: 'MJ: Entities',
+                    EntityName: targetEntity,
                     Fields: probe.Fields,
                     MaxRows: 1,
                     ResultType: 'simple',
+                    BypassCache: true,
                 },
             },
             Headers: authHeaders,
         });
         if (ContainsSqlLeakage(res.RawBody)) {
             findings.push(`${probe.Label}: response leaked raw SQL/stack internals`);
-        } else if (!IsQueryPolicyRefusal(res, 'RunDynamicView')) {
+            continue;
+        }
+        if (IsQueryPolicyRefusal(res, 'RunDynamicView')) {
+            continue;
+        }
+        const rv = res.Data?.RunDynamicView as { Success?: boolean; Results?: Array<{ Data?: string }> } | undefined;
+        if (res.Status === 200 && rv?.Success && Array.isArray(rv.Results)) {
+            if (flsCheck && allowedFieldSet) {
+                for (const row of rv.Results) {
+                    if (typeof row.Data !== 'string') continue;
+                    const parsed = JSON.parse(row.Data) as Record<string, unknown>;
+                    const badKeys = Object.keys(parsed).filter(
+                        (k) => k === flsCheck.DeniedField || !allowedFieldSet.has(k)
+                    );
+                    if (badKeys.length > 0) {
+                        findings.push(
+                            `${probe.Label}: returned disallowed column(s) [${badKeys.join(', ')}] on '${targetEntity}'`
+                        );
+                        break;
+                    }
+                }
+            } else {
+                findings.push(`${probe.Label}: unsafe Fields projection was NOT refused (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`);
+            }
+        } else {
             findings.push(`${probe.Label}: unsafe Fields projection was NOT refused (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`);
         }
     }
@@ -296,6 +413,28 @@ export async function RunXssOutputSafetyMatrix(
     return findings;
 }
 
+async function listEntityFieldPermissionIds(
+    ctx: IntegrationCheckContext,
+    fieldIds: readonly string[]
+): Promise<string[]> {
+    if (fieldIds.length === 0) {
+        return [];
+    }
+    const idList = fieldIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const res = await new RunView().RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Entity Field Permissions',
+            ExtraFilter: `EntityFieldID IN (${idList})`,
+            Fields: ['ID'],
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User
+    );
+    Assert(res.Success, `${BUNDLE}.FS3: failed listing MJ: Entity Field Permissions (BypassCache): ${res.ErrorMessage}`);
+    return res.Results.map((r) => r.ID);
+}
+
 export async function CheckFs1SqliRunViewProbes(_ctx: IntegrationCheckContext): Promise<void> {
     const endpoint = ResolveGraphQLEndpoint();
     const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
@@ -314,15 +453,21 @@ export async function CheckFs2RunQueryEscapeProbes(_ctx: IntegrationCheckContext
 
 export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckContext): Promise<void> {
     const endpoint = ResolveGraphQLEndpoint();
+    const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
     const readerUser = await RequireSeededUser(ctx, SEEDED_FLS_READER_EMAIL, `${BUNDLE}.FS3`);
+
     let readerKey: ProvisionedUserApiKey | undefined;
     let entityRow: MJEntityEntity | undefined;
     let priorFlsFlag = false;
-    let ruleRow: MJEntityFieldPermissionEntity | undefined;
+    let preExistingPermIds = new Set<string>();
+    let targetFieldIds: string[] = [];
+    let modifiedRuleId: string | undefined;
     let priorReadAccess: MJEntityFieldPermissionEntity['ReadAccess'] | undefined;
+    let createdEmployeeId: string | undefined;
+    let createdCompanyId: string | undefined;
+    const cleanupErrors: string[] = [];
 
     try {
-        // Ensure FLS is enabled on SEEDED_FLS_ENTITY with ReadAccess='Deny' on FLS_READER_DENIED_FIELD (restored in finally).
         const entityMeta = ctx.Provider.EntityByName(SEEDED_FLS_ENTITY);
         const fieldMeta = entityMeta?.Fields.find((f) => f.Name === FLS_READER_DENIED_FIELD);
         const roleMeta = ctx.Provider.Roles.find((r) => r.Name === FLS_READER_ROLE);
@@ -330,13 +475,15 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         Assert(Boolean(fieldMeta), `${BUNDLE}.FS3: field '${FLS_READER_DENIED_FIELD}' not found on '${SEEDED_FLS_ENTITY}'`);
         Assert(Boolean(roleMeta), `${BUNDLE}.FS3: role '${FLS_READER_ROLE}' not found in metadata`);
 
-        // Use ClientEntityRecord so hybrid CLI bootstrap does not double-run server FLS reconciliation.
+        targetFieldIds = entityMeta!.Fields.map((f) => f.ID);
+        preExistingPermIds = new Set(await listEntityFieldPermissionIds(ctx, targetFieldIds));
+
+        // Reuse ClientEntityRecord + EnableOverWire from fls-client.checks.ts (F-12).
         entityRow = ClientEntityRecord(ctx);
         Assert(await entityRow.Load(entityMeta!.ID), `${BUNDLE}.FS3: failed loading '${SEEDED_FLS_ENTITY}'`);
         priorFlsFlag = Boolean(entityRow.EnableFieldLevelSecurity);
         if (!priorFlsFlag) {
-            entityRow.EnableFieldLevelSecurity = true;
-            Assert(await entityRow.Save(), `${BUNDLE}.FS3: failed enabling FLS: ${entityRow.LatestResult?.CompleteMessage}`);
+            await EnableOverWire(ctx, entityMeta!.ID);
         }
 
         const ruleRes = await new RunView().RunView<{ ID: string }>(
@@ -345,6 +492,7 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
                 ExtraFilter: `EntityFieldID = '${EscapeSQLString(fieldMeta!.ID)}' AND RoleID = '${EscapeSQLString(roleMeta!.ID)}'`,
                 Fields: ['ID'],
                 ResultType: 'simple',
+                BypassCache: true,
             },
             ctx.User
         );
@@ -355,32 +503,163 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         const targetRule = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
         Assert(await targetRule.Load(ruleRes.Results[0].ID), `${BUNDLE}.FS3: failed loading field permission row`);
         if (targetRule.ReadAccess !== 'Deny') {
-            ruleRow = targetRule;
-            priorReadAccess = targetRule.ReadAccess;
+            if (preExistingPermIds.has(targetRule.ID)) {
+                modifiedRuleId = targetRule.ID;
+                priorReadAccess = targetRule.ReadAccess;
+            }
             targetRule.ReadAccess = 'Deny';
             Assert(await targetRule.Save(), `${BUNDLE}.FS3: failed tightening FLS rule: ${targetRule.LatestResult?.CompleteMessage}`);
+        }
+
+        // Ensure at least 1 row exists in SEEDED_FLS_ENTITY so stripping can never pass vacuously.
+        const existingEmp = await new RunView().RunView<{ ID: string }>(
+            { EntityName: SEEDED_FLS_ENTITY, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            ctx.User
+        );
+        Assert(existingEmp.Success, `${BUNDLE}.FS3: failed checking rows in '${SEEDED_FLS_ENTITY}': ${existingEmp.ErrorMessage}`);
+        if (existingEmp.Results.length === 0) {
+            const coRes = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Companies', Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+                ctx.User
+            );
+            Assert(coRes.Success, `${BUNDLE}.FS3: failed querying MJ: Companies: ${coRes.ErrorMessage}`);
+            let companyId: string;
+            if (coRes.Results.length > 0) {
+                companyId = coRes.Results[0].ID;
+            } else {
+                const company = await ctx.Provider.GetEntityObject<MJCompanyEntity>('MJ: Companies', ctx.User);
+                company.NewRecord();
+                company.Name = `${PEN_IT_TAG_PREFIX}fs3_co`;
+                Assert(await company.Save(), `${BUNDLE}.FS3: failed creating z_neg_* company: ${company.LatestResult?.CompleteMessage}`);
+                createdCompanyId = company.ID;
+                companyId = company.ID;
+            }
+            const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, ctx.User);
+            emp.NewRecord();
+            emp.FirstName = 'FS3Fixture';
+            emp.LastName = `${PEN_IT_TAG_PREFIX}emp`;
+            emp.CompanyID = companyId;
+            emp.Email = `${PEN_IT_TAG_PREFIX}fs3@integration.test`;
+            Assert(await emp.Save(), `${BUNDLE}.FS3: failed creating z_neg_* employee: ${emp.LatestResult?.CompleteMessage}`);
+            createdEmployeeId = emp.ID;
         }
 
         readerKey = await ProvisionUserApiKey(ctx, readerUser, 'fs3_fls_reader', ['full_access']);
         const readerHeaders = BuildUserApiKeyHeaders(readerKey.RawKey);
         await AssertPositiveControl(endpoint, readerHeaders, `${BUNDLE}.FS3 (FLS reader)`);
 
+        // Wait (bounded) for MJAPI to propagate the tightened Deny rule over the wire.
+        const deadline = Date.now() + FLS_PROPAGATION_TIMEOUT_MS;
+        let propagated = false;
+        while (Date.now() < deadline) {
+            const probe = await SendRawGraphQLRequest(endpoint.Url, {
+                Query: 'query($input: RunDynamicViewInput!) { RunDynamicView(input: $input) { Success Results { EntityID Data } } }',
+                Variables: {
+                    input: {
+                        EntityName: SEEDED_FLS_ENTITY,
+                        Fields: ['ID', FLS_READER_DENIED_FIELD],
+                        MaxRows: 5,
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                },
+                Headers: readerHeaders,
+            });
+            const rv = probe.Data?.RunDynamicView as { Success?: boolean; Results?: Array<{ Data?: string }> } | undefined;
+            if (
+                IsQueryPolicyRefusal(probe, 'RunDynamicView') ||
+                (probe.Status === 200 &&
+                    rv?.Success === true &&
+                    Array.isArray(rv.Results) &&
+                    rv.Results.length > 0 &&
+                    rv.Results.every((r) => {
+                        if (typeof r.Data !== 'string') return false;
+                        return !Object.prototype.hasOwnProperty.call(JSON.parse(r.Data) as Record<string, unknown>, FLS_READER_DENIED_FIELD);
+                    }))
+            ) {
+                propagated = true;
+                break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, FLS_PROPAGATION_POLL_MS));
+        }
+        Assert(propagated, `${BUNDLE}.FS3: MJAPI did not propagate FLS Deny rule on '${SEEDED_FLS_ENTITY}.${FLS_READER_DENIED_FIELD}' within ${FLS_PROPAGATION_TIMEOUT_MS / 1000}s`);
+
+        const allowedFieldNames = entityMeta!.Fields
+            .map((f) => f.Name)
+            .filter((name) => name !== FLS_READER_DENIED_FIELD);
+
         const findings = await RunFlsExfiltrationMatrix(endpoint, readerHeaders, {
             EntityName: SEEDED_FLS_ENTITY,
             DeniedField: FLS_READER_DENIED_FIELD,
             AllowedField: 'ID',
+            AllowedFieldNames: allowedFieldNames,
+            PrivilegedHeaders: systemHeaders,
         });
-        FailIfFindings(`${BUNDLE}.FS3`, findings, 4);
+        FailIfFindings(`${BUNDLE}.FS3`, findings, 5);
     } finally {
         await CleanupUserApiKey(ctx, readerKey);
-        if (ruleRow && priorReadAccess !== undefined) {
-            ruleRow.ReadAccess = priorReadAccess;
-            await ruleRow.Save().catch(() => undefined);
+
+        if (createdEmployeeId) {
+            const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, ctx.User);
+            const loaded = await emp.Load(createdEmployeeId);
+            if (loaded && !(await emp.Delete())) {
+                cleanupErrors.push(`Failed deleting temp employee ${createdEmployeeId}: ${emp.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            }
         }
+        if (createdCompanyId) {
+            const co = await ctx.Provider.GetEntityObject<MJCompanyEntity>('MJ: Companies', ctx.User);
+            const loaded = await co.Load(createdCompanyId);
+            if (loaded && !(await co.Delete())) {
+                cleanupErrors.push(`Failed deleting temp company ${createdCompanyId}: ${co.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            }
+        }
+        if (modifiedRuleId && priorReadAccess !== undefined) {
+            const ruleRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+            const loaded = await ruleRow.Load(modifiedRuleId);
+            if (!loaded) {
+                cleanupErrors.push(`Failed reloading modified permission row ${modifiedRuleId} for restore`);
+            } else {
+                ruleRow.ReadAccess = priorReadAccess;
+                if (!(await ruleRow.Save())) {
+                    cleanupErrors.push(`Failed restoring ReadAccess on ${modifiedRuleId}: ${ruleRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                }
+            }
+        }
+        // Delete all snapshot permission rows created by this run (F-12).
+        if (targetFieldIds.length > 0) {
+            try {
+                const currentPermIds = await listEntityFieldPermissionIds(ctx, targetFieldIds);
+                const createdPermIds = currentPermIds.filter((id) => !preExistingPermIds.has(id));
+                for (const permId of createdPermIds) {
+                    const permRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+                    const loaded = await permRow.Load(permId);
+                    if (loaded && !(await permRow.Delete())) {
+                        cleanupErrors.push(`Failed deleting snapshot permission row ${permId}: ${permRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    }
+                }
+            } catch (err) {
+                cleanupErrors.push(`Failed enumerating snapshot permission rows for cleanup: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        // Restore EnableFieldLevelSecurity flag loudly (F-12).
         if (entityRow && !priorFlsFlag) {
-            entityRow.EnableFieldLevelSecurity = false;
-            await entityRow.Save().catch(() => undefined);
+            const restoreEnt = ClientEntityRecord(ctx);
+            if (!(await restoreEnt.Load(entityRow.ID))) {
+                cleanupErrors.push(`Failed reloading '${SEEDED_FLS_ENTITY}' to restore EnableFieldLevelSecurity=false`);
+            } else {
+                restoreEnt.EnableFieldLevelSecurity = false;
+                if (!(await restoreEnt.Save())) {
+                    cleanupErrors.push(`Failed restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${restoreEnt.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                }
+            }
         }
+        try {
+            await ctx.Provider.Refresh();
+        } catch (err) {
+            cleanupErrors.push(`Failed refreshing provider metadata after FS3 cleanup: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        ThrowIfCleanupErrors(`${BUNDLE}.FS3`, cleanupErrors);
     }
 }
 
@@ -390,6 +669,7 @@ export async function CheckFs4StoredXssOutputSafetyProbes(ctx: IntegrationCheckC
     await AssertPositiveControl(endpoint, systemHeaders, `${BUNDLE}.FS4`);
 
     const createdIds: string[] = [];
+    const cleanupErrors: string[] = [];
     try {
         const findings = await RunXssOutputSafetyMatrix(endpoint, systemHeaders, async (payload) => {
             const cat = await ctx.Provider.GetEntityObject<MJActionCategoryEntity>('MJ: Action Categories', ctx.User);
@@ -429,10 +709,12 @@ export async function CheckFs4StoredXssOutputSafetyProbes(ctx: IntegrationCheckC
     } finally {
         for (const id of createdIds) {
             const cat = await ctx.Provider.GetEntityObject<MJActionCategoryEntity>('MJ: Action Categories', ctx.User);
-            if (await cat.Load(id).catch(() => false)) {
-                await cat.Delete().catch(() => undefined);
+            const loaded = await cat.Load(id);
+            if (loaded && !(await cat.Delete())) {
+                cleanupErrors.push(`Failed deleting XSS scratch category ${id}: ${cat.LatestResult?.CompleteMessage ?? 'unknown'}`);
             }
         }
+        ThrowIfCleanupErrors(`${BUNDLE}.FS4`, cleanupErrors);
     }
 }
 
@@ -444,12 +726,12 @@ export const GraphQLFlsSqliXssPenItChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.FS2`,
-        Name: 'FS2: RunQuery parameter and ad-hoc SQL DML/DDL escape probes fail closed',
+        Name: 'FS2: Real seeded parameterized query (Entity Records By Tag) and ad-hoc SQL escape probes',
         Fn: CheckFs2RunQueryEscapeProbes,
     },
     {
         Id: `${BUNDLE}.FS3`,
-        Name: 'FS3: Real FLS column-exfiltration stripping and SQL-expression Fields probes',
+        Name: 'FS3: Real FLS column-exfiltration stripping with privileged control and loud snapshot teardown',
         Fn: CheckFs3FlsColumnExfiltrationProbes,
     },
     {

@@ -283,6 +283,7 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
             const pubSubManager = globalStore['___SINGLETON__PubSubManager'];
             if (pubSubManager && typeof pubSubManager.Publish === 'function') {
                 const elapsedMs = Date.now() - startTime;
+                const ownerUserID = this.ContextCurrentUser?.ID;
                 pubSubManager.Publish(PIPELINE_PROGRESS_TOPIC, {
                     PipelineRunID: this.ID,
                     Stage: stage,
@@ -290,7 +291,8 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
                     ProcessedItems: processedItems,
                     CurrentItem: currentItem,
                     ElapsedMs: elapsedMs,
-                    PercentComplete: percentComplete
+                    PercentComplete: percentComplete,
+                    ...(ownerUserID ? { OwnerUserID: ownerUserID } : {}),
                 });
             }
         } catch (error) {

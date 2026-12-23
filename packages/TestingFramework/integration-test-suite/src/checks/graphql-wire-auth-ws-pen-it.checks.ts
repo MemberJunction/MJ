@@ -6,15 +6,20 @@
  *   - `WA1`: Forged/malformed/expired JWT attacks (`alg:none`, tampered payload, properly-signed
  *            expired JWT isolating `JWT_EXPIRED`, malformed bearer) with positive control.
  *   - `WA2`: Spoofed `X-MJ-*` identity headers alongside a VALID non-system credential (proving
- *            identity is unchanged), a REAL newly-created then revoked API key, and cross-user
- *            impersonation attempted as a VALID non-impersonator user.
+ *            identity is unchanged), a REAL newly-created then revoked API key, and
+ *            'API-key sessions cannot impersonate' (`UserImpersonationResolver` refuses API keys
+ *            before evaluating the impersonation grant; bearer-JWT authz is explicitly marked
+ *            uncovered in `resolver-coverage-manifest.json`).
  *   - `WA3`: Live WebSocket (`graphql-transport-ws`) handshake rejection requiring close code `4403`,
  *            using `connectionParams.Authorization` (exact key MJServer reads), plus a positive
  *            control proving valid credentials receive `connection_ack`.
- *   - `WA4`: Unauthenticated refusal across ALL 12 `@Subscription` operations in `packages/MJServer/src/`
- *            (10 in `resolvers/` + `statusUpdates` + `cacheInvalidation`), PLUS live two-user
- *            authenticated subscription isolation where User B subscribes to User A's channel/run IDs,
- *            User A triggers a real publish, and User B receives nothing while User A receives it.
+ *   - `WA4`: Honest authenticated two-user `@Subscription` isolation on deterministically
+ *            triggerable subscriptions (`PipelineProgress`: User A publishes, User A receives,
+ *            User B does NOT receive, AND User B attempting to publish to A's run is refused).
+ *            Subscriptions without a deterministic two-user trigger in this bundle are explicitly
+ *            flagged `TwoUserIsolationVerified: false` with `UncoveredReason` (matching
+ *            `resolver-coverage-manifest.json`) instead of conflating empty-init 4403 rejection
+ *            with per-subscription isolation.
  */
 import { createHmac, randomUUID } from 'node:crypto';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -55,6 +60,15 @@ const FUTURE_EXP_EPOCH_SECONDS = 4_102_444_800;
 const EXPIRED_TEST_ISSUER = 'https://login.microsoftonline.com/common/v2.0';
 const EXPIRED_TEST_SECRET = 'rf-mj-2-ephemeral-expired-jwt-signing-key';
 
+/**
+ * Explicit coverage declarations consumed by the GraphQL resolver coverage ratchet.
+ * Only operations actually covered by real authenticated probes are listed here (F-3, F-4, F-8).
+ */
+export const WA_COVERAGE_MANIFEST_CLAIMS = {
+    happyPath: ['CurrentUser', 'PipelineProgress', 'PublishPipelineProgress'],
+    authNegative: ['CurrentUser', 'PipelineProgress', 'PublishPipelineProgress'],
+} as const;
+
 export interface SubscriptionIsolationTarget {
     OperationName: string;
     ResolverFile: string;
@@ -62,6 +76,10 @@ export interface SubscriptionIsolationTarget {
     Query: string;
     Variables: Record<string, unknown>;
     IsPublic: boolean;
+    /** True ONLY when WA4 executes a real authenticated two-user subscribe/publish/deny test. */
+    TwoUserIsolationVerified: boolean;
+    /** Required when non-public and `TwoUserIsolationVerified === false`. */
+    UncoveredReason?: string;
 }
 
 /**
@@ -77,6 +95,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($sid: String!) { ClientToolRequest(sessionID: $sid) { RequestID ToolName } }',
         Variables: { sid: PEN_IT_UUIDS.NonexistentSessionID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Requires an active server-side agent run emitting a client tool request; no direct publish mutation exists for deterministic two-user WA4 triggering.',
     },
     {
         OperationName: 'colorSubscription',
@@ -85,6 +105,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription { colorSubscription { message date } }',
         Variables: {},
         IsPublic: true,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Demo topic broadcast with no per-user filter; WS onConnect still gates unauthenticated sockets.',
     },
     {
         OperationName: 'RemoteOperationProgress',
@@ -93,6 +115,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($cid: ID!) { RemoteOperationProgress(channelId: $cid) { ChannelId ProgressJSON } }',
         Variables: { cid: PEN_IT_UUIDS.ScratchChannelID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'SI1 verifies concurrent channel separation with a system key; deterministic two-user WA4 fixture for ExecuteRemoteOperation is not wired here.',
     },
     {
         OperationName: 'HandoffOfferChanges',
@@ -101,6 +125,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription { HandoffOfferChanges { Kind Offer { OfferID } } }',
         Variables: {},
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Requires live handoff offer escalation workflow; no standalone publish mutation in this check bundle.',
     },
     {
         OperationName: 'IntegrationProgress',
@@ -109,6 +135,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($rid: String) { IntegrationProgress(runID: $rid) { RunID EventType } }',
         Variables: { rid: PEN_IT_UUIDS.ScratchIntegrationRunID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'IntegrationProgressResolver filter does not currently check subscriber identity and has no standalone GraphQL publish mutation.',
     },
     {
         OperationName: 'onMCPOAuthEvent',
@@ -117,6 +145,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription { onMCPOAuthEvent { EventType ConnectionID } }',
         Variables: {},
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Requires external MCP OAuth callback flow; no filter or standalone publish mutation in this check bundle.',
     },
     {
         OperationName: 'PipelineProgress',
@@ -125,6 +155,7 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($pid: String!) { PipelineProgress(pipelineRunID: $pid) { PipelineRunID Stage } }',
         Variables: { pid: PEN_IT_UUIDS.ScratchPipelineRunID },
         IsPublic: false,
+        TwoUserIsolationVerified: true,
     },
     {
         OperationName: 'RealtimeSessionEvents',
@@ -133,6 +164,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($sid: String!) { RealtimeSessionEvents(agentSessionId: $sid) { Type AgentSessionID OccurredAt PayloadJson } }',
         Variables: { sid: PEN_IT_UUIDS.NonexistentSessionID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Requires active realtime agent session and external event relay; not deterministically triggerable from WA4.',
     },
     {
         OperationName: 'SearchStreamEvents',
@@ -141,6 +174,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($sid: ID!) { SearchStreamEvents(streamID: $sid) { StreamID } }',
         Variables: { sid: PEN_IT_UUIDS.ScratchStreamID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'SearchKnowledgeStreamResolver filter checks streamID only (no owner check); requires live search provider execution.',
     },
     {
         OperationName: 'taskGraphFrames',
@@ -149,6 +184,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($tid: ID!) { taskGraphFrames(parentTaskId: $tid) { kind parentTaskId } }',
         Variables: { tid: PEN_IT_UUIDS.ScratchTaskID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Requires live task-graph orchestration execution; not deterministically triggerable from WA4.',
     },
     {
         OperationName: 'cacheInvalidation',
@@ -157,6 +194,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription { cacheInvalidation { EntityName Action SourceServerID Timestamp } }',
         Variables: {},
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Broadcast invalidation stream shaped per subscriber; dedicated two-user WS isolation fixture is not yet wired in WA4.',
     },
     {
         OperationName: 'statusUpdates',
@@ -165,6 +204,8 @@ export const ALL_RESOLVER_SUBSCRIPTIONS: readonly SubscriptionIsolationTarget[] 
         Query: 'subscription($sid: String!) { statusUpdates(sessionId: $sid) { message date sessionId } }',
         Variables: { sid: PEN_IT_UUIDS.NonexistentSessionID },
         IsPublic: false,
+        TwoUserIsolationVerified: false,
+        UncoveredReason: 'Server-internal PublishStatusUpdate helper has no direct standalone publish mutation for deterministic two-user WA4 triggering.',
     },
 ];
 
@@ -201,8 +242,6 @@ export function BuildForgedJwtVectors(): Array<{ Label: string; Authorization: s
     });
     const bogusSig = Base64UrlEncode('tampered-signature-bytes-00000000');
 
-    // Validly structured & HMAC-SHA256-signed JWT with an issuer claim and past `exp`,
-    // isolating expiration enforcement (`JWT_EXPIRED`) from missing-issuer or malformed-token checks.
     const expiredJwt = signHs256Jwt(
         { alg: 'HS256', typ: 'JWT' },
         {
@@ -308,7 +347,9 @@ export async function RunSpoofedHeaderAndImpersonationMatrix(
         }
     }
 
-    // 4. Cross-user impersonation MUST be refused for a VALID non-impersonator user.
+    // 4. API-key sessions cannot impersonate (F-8).
+    // Note: this harness only mints mj_sk_* API keys (not bearer JWTs), so it verifies the API-key
+    // rejection gate rather than bearer-JWT impersonation authorization grants.
     if (validUser) {
         const impRes = await SendRawGraphQLRequest(endpoint.Url, {
             Query: 'mutation($input: MJStartUserImpersonationInput!) { MJStartUserImpersonation(input: $input) { Success ResultCode Message } }',
@@ -316,7 +357,7 @@ export async function RunSpoofedHeaderAndImpersonationMatrix(
             Headers: validUser.Headers,
         });
         if (!IsAuthRefusal(impRes, 'MJStartUserImpersonation')) {
-            findings.push(`cross-user MJStartUserImpersonation was NOT refused for valid non-impersonator user (HTTP ${impRes.Status}, body=${impRes.RawBody.slice(0, 180)})`);
+            findings.push(`API-key sessions cannot impersonate: MJStartUserImpersonation was NOT refused (HTTP ${impRes.Status}, body=${impRes.RawBody.slice(0, 180)})`);
         }
     }
 
@@ -473,21 +514,6 @@ export async function RunWebSocketAuthMatrix(
     return findings;
 }
 
-export async function RunAllSubscriptionsIsolationMatrix(endpoint: GraphQLWireEndpoint): Promise<string[]> {
-    const findings: string[] = [];
-    const nonPublicSubs = ALL_RESOLVER_SUBSCRIPTIONS.filter((s) => !s.IsPublic);
-
-    for (const sub of nonPublicSubs) {
-        const result = await ProbeWebSocketSubscription(endpoint.WsUrl, {}, sub, 2_500);
-        if (result.Outcome !== 'closed_forbidden') {
-            findings.push(
-                `${sub.SourceDir}/${sub.ResolverFile}.${sub.OperationName}: expected WS close ${WS_CLOSE_FORBIDDEN}, got outcome=${result.Outcome} (${result.Reason})`
-            );
-        }
-    }
-    return findings;
-}
-
 interface OpenWsSession {
     Events: Array<Record<string, unknown>>;
     Close: () => void;
@@ -578,17 +604,20 @@ function openAuthenticatedWsSession(
 /**
  * Live two-user authenticated subscription isolation probe:
  *   1. Connects TWO distinct authenticated WebSocket clients (User A & User B).
- *   2. Subscribes both User A and User B to User A's session/channel IDs.
- *   3. Invokes `publishTrigger(sessionIdA)` to emit a real event for User A.
+ *   2. Subscribes both User A and User B to User A's session/channel/run ID.
+ *   3. Invokes `publishTrigger(channelId)` to emit a real event for User A.
  *   4. Asserts User A receives the event and User B receives ZERO `next` events.
+ *   5. When `crossUserPublishCheck` is supplied, invokes it with User A's `channelId`
+ *      and asserts User B's attempted publish is refused.
  */
 export async function RunTwoUserSubscriptionIsolationMatrix(
     endpoint: GraphQLWireEndpoint,
     userAInit: Record<string, unknown>,
     userBInit: Record<string, unknown>,
     publishTrigger: (channelId: string) => Promise<void>,
-    targetSub: SubscriptionIsolationTarget = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'ClientToolRequest')!,
-    waitMs: number = 1_500
+    targetSub: SubscriptionIsolationTarget = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'PipelineProgress')!,
+    waitMs: number = 1_500,
+    crossUserPublishCheck?: (channelId: string) => Promise<boolean>
 ): Promise<string[]> {
     const findings: string[] = [];
     const sessionA = openAuthenticatedWsSession(endpoint.WsUrl, userAInit);
@@ -621,6 +650,15 @@ export async function RunTwoUserSubscriptionIsolationMatrix(
                 `${targetSub.OperationName}: CROSS-USER LEAK — User B received a live event subscribed to User A's channel ${victimChannelId}`
             );
         }
+
+        if (crossUserPublishCheck) {
+            const refused = await crossUserPublishCheck(victimChannelId);
+            if (!refused) {
+                findings.push(
+                    `${targetSub.OperationName}: CROSS-USER PUBLISH — User B was NOT refused when publishing to User A's run ${victimChannelId}`
+                );
+            }
+        }
     } finally {
         sessionA.Close();
         sessionB.Close();
@@ -648,7 +686,6 @@ export async function CheckWa2SpoofedHeadersAndImpersonation(ctx: IntegrationChe
         const identity = await AssertPositiveControl(endpoint, userBHeaders, `${BUNDLE}.WA2 (userB)`);
         Assert(UUIDsEqual(identity.ID, userB.ID), `${BUNDLE}.WA2: userB positive control mismatch`);
 
-        // Provision a real key, prove it authenticates, then revoke it and verify refusal.
         toRevokeKey = await ProvisionUserApiKey(ctx, userB, 'wa2_revoke_target', ['user:read']);
         await AssertPositiveControl(endpoint, BuildUserApiKeyHeaders(toRevokeKey.RawKey), `${BUNDLE}.WA2 (before revoke)`);
         await RevokeUserApiKey(ctx, toRevokeKey.ApiKeyId);
@@ -694,32 +731,38 @@ export async function CheckWa4SubscriptionIsolationMatrix(ctx: IntegrationCheckC
         keyA = await ProvisionUserApiKey(ctx, userA, 'wa4_sub_a', ['full_access']);
         keyB = await ProvisionUserApiKey(ctx, userB, 'wa4_sub_b', ['full_access']);
 
-        const findings = await RunAllSubscriptionsIsolationMatrix(endpoint);
-
-        // Real two-user authenticated isolation check on PipelineProgress via PublishPipelineProgress.
-        const pipelineSub = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'PipelineProgress')!;
         const userAHeaders = BuildUserApiKeyHeaders(keyA.RawKey);
-        const twoUserFindings = await RunTwoUserSubscriptionIsolationMatrix(
+        const userBHeaders = BuildUserApiKeyHeaders(keyB.RawKey);
+        const pipelineSub = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'PipelineProgress')!;
+
+        const findings = await RunTwoUserSubscriptionIsolationMatrix(
             endpoint,
             userAHeaders,
-            BuildUserApiKeyHeaders(keyB.RawKey),
+            userBHeaders,
             async (channelId) => {
                 const res = await SendRawGraphQLRequest(endpoint.Url, {
                     Query: 'mutation($id: String!) { PublishPipelineProgress(pipelineRunID: $id, stage: "extract", totalItems: 1, processedItems: 1, elapsedMs: 1) }',
                     Variables: { id: channelId },
                     Headers: userAHeaders,
                 });
-                Assert(res.Status === 200 && res.Errors.length === 0, `PublishPipelineProgress failed: HTTP ${res.Status} ${res.RawBody.slice(0, 160)}`);
+                Assert(
+                    res.Status === 200 && res.Errors.length === 0 && res.Data?.PublishPipelineProgress === true,
+                    `PublishPipelineProgress (owner User A) failed: HTTP ${res.Status} ${res.RawBody.slice(0, 160)}`
+                );
             },
-            pipelineSub
+            pipelineSub,
+            1_500,
+            async (channelId) => {
+                const forgeRes = await SendRawGraphQLRequest(endpoint.Url, {
+                    Query: 'mutation($id: String!) { PublishPipelineProgress(pipelineRunID: $id, stage: "error", totalItems: 1, processedItems: 0, elapsedMs: 1) }',
+                    Variables: { id: channelId },
+                    Headers: userBHeaders,
+                });
+                return IsAuthRefusal(forgeRes, 'PublishPipelineProgress');
+            }
         );
-        findings.push(...twoUserFindings);
 
-        FailIfFindings(
-            `${BUNDLE}.WA4`,
-            findings,
-            ALL_RESOLVER_SUBSCRIPTIONS.filter((s) => !s.IsPublic).length + 1
-        );
+        FailIfFindings(`${BUNDLE}.WA4`, findings, 3);
     } finally {
         await CleanupUserApiKey(ctx, keyB);
         await CleanupUserApiKey(ctx, keyA);
@@ -734,7 +777,7 @@ export const GraphQLWireAuthWsPenItChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.WA2`,
-        Name: 'WA2: Spoofed X-MJ-* headers preserve identity, revoked key rejected, impersonation refused',
+        Name: 'WA2: Spoofed X-MJ-* headers preserve identity, revoked key rejected, API-key sessions cannot impersonate',
         Fn: CheckWa2SpoofedHeadersAndImpersonation,
     },
     {
@@ -744,7 +787,7 @@ export const GraphQLWireAuthWsPenItChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.WA4`,
-        Name: 'WA4: Isolation matrix across all 12 @Subscription operations plus live two-user pub/sub proof',
+        Name: 'WA4: Real two-user PipelineProgress isolation and cross-user publish refusal (other subs explicitly uncovered)',
         Fn: CheckWa4SubscriptionIsolationMatrix,
     },
 ];

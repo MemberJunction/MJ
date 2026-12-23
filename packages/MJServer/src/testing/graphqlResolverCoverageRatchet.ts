@@ -24,8 +24,9 @@
  * @module @memberjunction/server/testing/graphqlResolverCoverageRatchet
  */
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export type GraphQLOperationKind = 'Query' | 'Mutation' | 'Subscription';
 export type ResolverSourceDir = 'resolvers' | 'generic';
@@ -60,10 +61,12 @@ export interface ManifestOperationEntry {
     authNegativeCovered: boolean; // case-violation-ok-legacy-back-compat: JSON manifest wire format
     authNegativeTestIds: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format
     publicAllowlist?: PublicAllowlistEntry; // case-violation-ok-legacy-back-compat: JSON manifest wire format
+    uncoveredReason?: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format
     notes?: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format
 }
 
 export interface CoverageDebtBaseline {
+    description?: string; // case-violation-ok-legacy-back-compat: JSON manifest wire format
     maxMissingHappyPath: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
     maxMissingAuthNegative: number; // case-violation-ok-legacy-back-compat: JSON manifest wire format
     operations: string[]; // case-violation-ok-legacy-back-compat: JSON manifest wire format
@@ -125,6 +128,7 @@ export type CoverageViolationCode =
     | 'UNVERIFIED_BUNDLE_CLAIM'
     | 'NEW_COVERAGE_DEBT'
     | 'DEBT_BASELINE_EXCEEDED'
+    | 'DEBT_BASELINE_GREW'
     | 'STALE_DEBT_ENTRY'
     | 'INVALID_PUBLIC_ALLOWLIST'
     | 'DUPLICATE_OPERATION'
@@ -163,6 +167,7 @@ export interface EvaluateResolverCoverageInput {
     BundleInventories?: ReadonlyMap<string, BundleProbeInventory>;
     IntrospectionOps?: SchemaOperationRecord[];
     ExcludeSchemaPattern?: RegExp;
+    BaseManifest?: ResolverCoverageManifest;
 }
 
 const VALID_KINDS: ReadonlySet<string> = new Set<GraphQLOperationKind>([
@@ -182,6 +187,10 @@ const VALID_ALLOWLIST_CATEGORIES: ReadonlySet<string> = new Set<PublicAllowlistC
     'preauth-guest',
     'self-service-public',
 ]);
+
+export const DEFAULT_RESOLVERS_REL = 'packages/MJServer/src/resolvers';
+export const DEFAULT_GENERIC_REL = 'packages/MJServer/src/generic';
+export const DEFAULT_MANIFEST_REL = 'packages/MJServer/src/testing/resolver-coverage-manifest.json';
 
 export const TEST_METADATA_SCAN_DIRS: readonly string[] = [
     'metadata-optional/integration-test/tests',
@@ -548,59 +557,155 @@ export function LoadKnownTestIds(repoRoot: string): Set<string> {
     return ids;
 }
 
+function parseStringArrayLiteral(block: string, fieldName: string): string[] {
+    const fieldRe = new RegExp(`\\b${fieldName}\\s*:\\s*\\[([\\s\\S]*?)\\]`);
+    const match = fieldRe.exec(block);
+    if (!match) {
+        return [];
+    }
+    const items: string[] = [];
+    const strRe = /'([^']+)'|"([^"]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = strRe.exec(match[1])) !== null) {
+        items.push((m[1] ?? m[2]).trim());
+    }
+    return items;
+}
+
 /**
- * Extracts the exact set of GraphQL root operation names referenced inside a pen-IT bundle
- * check source file so the manifest cannot overstate coverage beyond real probes.
+ * Extracts explicit `COVERAGE_MANIFEST_CLAIMS` declarations from a pen-IT bundle source file.
+ * Fails loudly instead of falling back to broad substring matching (F-3).
  */
 export function ExtractBundleProbeInventory(source: string): BundleProbeInventory {
-    const authNegative = new Set<string>();
-    const happyPath = new Set<string>();
-
-    const opFieldRe = /OperationField:\s*'([A-Za-z_][A-Za-z0-9_]*)'/g;
-    let m: RegExpExecArray | null;
-    while ((m = opFieldRe.exec(source)) !== null) {
-        authNegative.add(m[1]);
+    const masked = stripCommentsPreservingOffsets(source);
+    const declMatch = /export\s+const\s+[A-Z0-9_]*COVERAGE_MANIFEST_CLAIMS\s*=\s*\{/.exec(masked);
+    if (!declMatch) {
+        throw new Error(
+            'Pen-IT bundle is missing an explicit `export const [PREFIX_]COVERAGE_MANIFEST_CLAIMS = { happyPath: [...], authNegative: [...] } as const;` declaration.'
+        );
     }
-
-    const fieldRe = /Field:\s*'([A-Za-z_][A-Za-z0-9_]*)'/g;
-    while ((m = fieldRe.exec(source)) !== null) {
-        authNegative.add(m[1]);
-    }
-
-    const subOpRe = /OperationName:\s*'([A-Za-z_][A-Za-z0-9_]*)'/g;
-    while ((m = subOpRe.exec(source)) !== null) {
-        if (m[1] !== 'colorSubscription') {
-            authNegative.add(m[1]);
+    const openBraceIdx = masked.indexOf('{', declMatch.index);
+    let depth = 0;
+    let closeBraceIdx = -1;
+    for (let i = openBraceIdx; i < masked.length; i++) {
+        if (masked[i] === '{') depth++;
+        else if (masked[i] === '}') {
+            depth--;
+            if (depth === 0) {
+                closeBraceIdx = i;
+                break;
+            }
         }
     }
+    if (closeBraceIdx === -1) {
+        throw new Error('Malformed COVERAGE_MANIFEST_CLAIMS object literal (unbalanced braces).');
+    }
+    const rawBlock = source.slice(openBraceIdx, closeBraceIdx + 1);
+    return {
+        HappyPath: new Set<string>(parseStringArrayLiteral(rawBlock, 'happyPath')),
+        AuthNegative: new Set<string>(parseStringArrayLiteral(rawBlock, 'authNegative')),
+    };
+}
 
-    const queryRe = /(?:query|mutation|subscription)(?:\([^)]*\))?\s*\{\s*([A-Za-z_][A-Za-z0-9_]*)/g;
-    while ((m = queryRe.exec(source)) !== null) {
-        const opName = m[1];
-        if (opName === 'CurrentUser' || opName === 'Info' || opName === 'colors' || opName === 'PublishPipelineProgress') {
-            happyPath.add(opName);
+/**
+ * Compares the current manifest's transitional `debtBaseline` against a base-branch manifest
+ * to enforce real shrink-only ceilings and prevent adding newly uncovered operations (F-3).
+ */
+export function CompareAgainstBaseManifest(
+    currentManifest: ResolverCoverageManifest,
+    baseManifest: ResolverCoverageManifest
+): CoverageViolation[] {
+    const violations: CoverageViolation[] = [];
+    const curDebt = currentManifest.debtBaseline;
+    const baseDebt = baseManifest.debtBaseline;
+
+    if (curDebt.maxMissingHappyPath > baseDebt.maxMissingHappyPath) {
+        violations.push({
+            Code: 'DEBT_BASELINE_GREW',
+            Message: `debtBaseline.maxMissingHappyPath grew from ${baseDebt.maxMissingHappyPath} (base) to ${curDebt.maxMissingHappyPath} (current).`,
+        });
+    }
+    if (curDebt.maxMissingAuthNegative > baseDebt.maxMissingAuthNegative) {
+        violations.push({
+            Code: 'DEBT_BASELINE_GREW',
+            Message: `debtBaseline.maxMissingAuthNegative grew from ${baseDebt.maxMissingAuthNegative} (base) to ${curDebt.maxMissingAuthNegative} (current).`,
+        });
+    }
+
+    const baseOps = new Set<string>(baseDebt.operations);
+    for (const opName of curDebt.operations) {
+        if (!baseOps.has(opName)) {
+            violations.push({
+                Code: 'NEW_COVERAGE_DEBT',
+                OperationName: opName,
+                Message: `Operation "${opName}" was added to debtBaseline.operations relative to the base branch manifest (debtBaseline is shrink-only).`,
+            });
         }
-        if (opName !== 'colors' && opName !== 'colorSubscription' && opName !== 'PublishPipelineProgress' && opName !== 'ResolveCountry') {
-            authNegative.add(opName);
+    }
+    return violations;
+}
+
+export interface GitBaseManifestResult {
+    BaseManifest: ResolverCoverageManifest | null;
+    ResolvedRef: string | null;
+    Note?: string;
+}
+
+/**
+ * Loads the base-branch `resolver-coverage-manifest.json` from git merge-base history.
+ * Returns `BaseManifest: null` cleanly when the manifest did not yet exist on the base branch.
+ */
+export function LoadBaseManifestFromGit(
+    repoRoot: string,
+    explicitBaseRef?: string
+): GitBaseManifestResult {
+    const candidates = explicitBaseRef
+        ? [explicitBaseRef]
+        : process.env.RESOLVER_COVERAGE_BASE_REF
+            ? [process.env.RESOLVER_COVERAGE_BASE_REF]
+            : ['origin/next', 'origin/main', 'next', 'main'];
+
+    for (const ref of candidates) {
+        let mergeBase: string;
+        try {
+            mergeBase = execFileSync('git', ['merge-base', 'HEAD', ref], {
+                cwd: repoRoot,
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+            }).trim();
+        } catch {
+            continue;
+        }
+        if (!mergeBase) {
+            continue;
+        }
+        try {
+            const raw = execFileSync('git', ['show', `${mergeBase}:${DEFAULT_MANIFEST_REL}`], {
+                cwd: repoRoot,
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+            });
+            const parsed: unknown = JSON.parse(raw);
+            if (!isPlainObject(parsed)) {
+                return { BaseManifest: null, ResolvedRef: mergeBase, Note: `Base manifest at ${mergeBase} is not a JSON object.` };
+            }
+            return {
+                BaseManifest: parsed as unknown as ResolverCoverageManifest,
+                ResolvedRef: mergeBase,
+            };
+        } catch {
+            return {
+                BaseManifest: null,
+                ResolvedRef: mergeBase,
+                Note: `No ${DEFAULT_MANIFEST_REL} found at merge-base ${mergeBase.slice(0, 10)} (${ref}); skipping shrink-only git diff.`,
+            };
         }
     }
-
-    // Positive controls explicitly executed inside the pen-IT bundles:
-    if (source.includes('AssertPositiveControl(')) {
-        happyPath.add('CurrentUser');
-    }
-    if (source.includes('ownerRead') && source.includes('RunDynamicView')) {
-        happyPath.add('RunDynamicView');
-    }
-    if (source.includes('roundTripReader') && source.includes('RunDynamicView')) {
-        happyPath.add('RunDynamicView');
-    }
-    if (source.includes('PublishPipelineProgress')) {
-        happyPath.add('PipelineProgress');
-        happyPath.add('PublishPipelineProgress');
-    }
-
-    return { HappyPath: happyPath, AuthNegative: authNegative };
+    return {
+        BaseManifest: null,
+        ResolvedRef: null,
+        Note: 'No git base branch ref available for shrink-only manifest comparison.',
+    };
 }
 
 /**
@@ -717,6 +822,7 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
         BundleInventories: bundleInventories,
         IntrospectionOps: introspectionOps,
         ExcludeSchemaPattern: excludeSchemaPattern,
+        BaseManifest: baseManifest,
     } = input;
     const violations: CoverageViolation[] = [];
 
@@ -1015,6 +1121,10 @@ export function EvaluateResolverCoverage(input: EvaluateResolverCoverageInput): 
         }
     }
 
+    if (baseManifest) {
+        violations.push(...CompareAgainstBaseManifest(manifest, baseManifest));
+    }
+
     const coveredResolverFileCount = resolverFiles.filter((f) => coveredFiles.has(f)).length;
 
     return {
@@ -1055,4 +1165,76 @@ export function FormatCoverageReport(result: CoverageRatchetResult): string {
         ...result.Violations.map((v) => `  - [${v.Code}] ${v.Message}`),
     ];
     return lines.join('\n');
+}
+
+export interface CheckResolverCoverageOptions {
+    RootDir?: string;
+    ResolversPath?: string;
+    ManifestPath?: string;
+    SchemaPath?: string;
+    ExcludeSchemaPattern?: string;
+    BaseManifestPath?: string;
+    BaseRef?: string;
+    SkipGitBase?: boolean;
+}
+
+export interface CheckResolverCoverageOutput extends CoverageRatchetResult {
+    BaseComparisonNote?: string;
+    BaseComparisonRef?: string | null;
+}
+
+/**
+ * End-to-end single-source-of-truth entry point shared by the CI CLI wrapper
+ * (`.github/scripts/check-graphql-resolver-coverage.mjs`) and unit tests (F-14).
+ */
+export function CheckResolverCoverage(options: CheckResolverCoverageOptions = {}): CheckResolverCoverageOutput {
+    const rootDir = options.RootDir ? resolve(options.RootDir) : process.cwd();
+    const resolvedManifestPath = options.ManifestPath ? resolve(options.ManifestPath) : join(rootDir, DEFAULT_MANIFEST_REL);
+    const { ResolverFiles: resolverFiles, Operations: operations } = options.ResolversPath
+        ? (() => {
+              const scanned = ScanResolversDirectory(resolve(options.ResolversPath), 'resolvers');
+              return {
+                  ResolverFiles: scanned.ResolverFiles.map((f) => `resolvers/${f}`),
+                  Operations: scanned.Operations,
+              };
+          })()
+        : ScanAllMJServerResolvers(rootDir);
+
+    const manifest = LoadResolverCoverageManifest(resolvedManifestPath);
+    const knownTestIds = options.ResolversPath ? undefined : LoadKnownTestIds(rootDir);
+    const bundleInventories = options.ResolversPath ? undefined : LoadPenItBundleInventories(rootDir);
+    const introspectionOps = options.SchemaPath
+        ? ExtractOperationsFromIntrospection(JSON.parse(readFileSync(resolve(options.SchemaPath), 'utf8')) as IntrospectionSchemaPayload)
+        : undefined;
+    const excludeRegex = options.ExcludeSchemaPattern ? new RegExp(options.ExcludeSchemaPattern) : undefined;
+
+    let baseManifest: ResolverCoverageManifest | undefined;
+    let baseComparisonNote: string | undefined;
+    let baseComparisonRef: string | null | undefined;
+    if (options.BaseManifestPath) {
+        baseManifest = LoadResolverCoverageManifest(resolve(options.BaseManifestPath));
+        baseComparisonRef = resolve(options.BaseManifestPath);
+    } else if (!options.ResolversPath && !options.SkipGitBase) {
+        const gitBase = LoadBaseManifestFromGit(rootDir, options.BaseRef);
+        baseManifest = gitBase.BaseManifest ?? undefined;
+        baseComparisonNote = gitBase.Note;
+        baseComparisonRef = gitBase.ResolvedRef;
+    }
+
+    const result = EvaluateResolverCoverage({
+        ResolverFiles: resolverFiles,
+        Operations: operations,
+        Manifest: manifest,
+        KnownTestIds: knownTestIds,
+        BundleInventories: bundleInventories,
+        IntrospectionOps: introspectionOps,
+        ExcludeSchemaPattern: excludeRegex,
+        BaseManifest: baseManifest,
+    });
+
+    return {
+        ...result,
+        ...(baseComparisonNote ? { BaseComparisonNote: baseComparisonNote } : {}),
+        ...(baseComparisonRef !== undefined ? { BaseComparisonRef: baseComparisonRef } : {}),
+    };
 }

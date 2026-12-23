@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import {
+    CompareAgainstBaseManifest,
     EvaluateResolverCoverage,
+    ExtractBundleProbeInventory,
     ExtractOperationsFromIntrospection,
     FormatCoverageReport,
     LoadKnownTestIds,
@@ -303,5 +305,79 @@ describe('graphqlResolverCoverageRatchet (v2)', () => {
         });
         expect(filteredResult.Ok).toBe(true);
         expect(filteredResult.SchemaOperationCount).toBe(3);
+    });
+
+    it('fails loudly when a pen-IT bundle lacks explicit COVERAGE_MANIFEST_CLAIMS and enforces shrink-only base manifest comparison (F-3, F-14)', () => {
+        expect(() => ExtractBundleProbeInventory('const q = "query { FakeOp { ID } }";')).toThrow(
+            /COVERAGE_MANIFEST_CLAIMS/
+        );
+        const inv = ExtractBundleProbeInventory(
+            "export const COVERAGE_MANIFEST_CLAIMS = { happyPath: ['Info'], authNegative: ['Info', 'colors'] } as const;"
+        );
+        expect([...inv.HappyPath]).toEqual(['Info']);
+        expect([...inv.AuthNegative]).toEqual(['Info', 'colors']);
+
+        const baseManifest: ResolverCoverageManifest = {
+            schemaVersion: 2,
+            resolverDirectories: ['packages/MJServer/src/resolvers'],
+            resolverFileCount: 1,
+            operationCount: 2,
+            debtBaseline: {
+                maxMissingHappyPath: 1,
+                maxMissingAuthNegative: 1,
+                operations: ['LegacyOp'],
+            },
+            operations: {},
+        };
+        const grownManifest: ResolverCoverageManifest = {
+            ...baseManifest,
+            debtBaseline: {
+                maxMissingHappyPath: 2,
+                maxMissingAuthNegative: 2,
+                operations: ['LegacyOp', 'NewUncoveredOp'],
+            },
+        };
+        const violations = CompareAgainstBaseManifest(grownManifest, baseManifest);
+        expect(violations.filter((v) => v.Code === 'DEBT_BASELINE_GREW')).toHaveLength(2);
+        expect(violations.some((v) => v.Code === 'NEW_COVERAGE_DEBT' && v.OperationName === 'NewUncoveredOp')).toBe(true);
+
+        const shrunkManifest: ResolverCoverageManifest = {
+            ...baseManifest,
+            debtBaseline: {
+                maxMissingHappyPath: 0,
+                maxMissingAuthNegative: 0,
+                operations: [],
+            },
+        };
+        expect(CompareAgainstBaseManifest(shrunkManifest, baseManifest)).toEqual([]);
+    });
+
+    it('keeps Info, colors, subscriptions (except PipelineProgress), system-key SQL probes, and impersonation honest (F-3, F-4, F-8)', () => {
+        const manifest = LoadResolverCoverageManifest(MANIFEST_PATH);
+        expect(manifest.operations.Info.publicAllowlist).toBeUndefined();
+        expect(manifest.operations.colors.publicAllowlist).toBeUndefined();
+        expect(manifest.operations.colorSubscription.publicAllowlist).toBeUndefined();
+        expect(manifest.operations.PipelineProgress.authNegativeCovered).toBe(true);
+        expect(manifest.operations.PublishPipelineProgress.authNegativeCovered).toBe(true);
+        for (const subName of [
+            'ClientToolRequest',
+            'RemoteOperationProgress',
+            'HandoffOfferChanges',
+            'IntegrationProgress',
+            'onMCPOAuthEvent',
+            'RealtimeSessionEvents',
+            'SearchStreamEvents',
+            'taskGraphFrames',
+            'cacheInvalidation',
+            'statusUpdates',
+        ]) {
+            expect(manifest.operations[subName].authNegativeCovered, subName).toBe(false);
+            expect(manifest.operations[subName].uncoveredReason, subName).toBeTruthy();
+        }
+        for (const sqlOp of ['ExecuteAdhocQuery', 'TestQuerySQL', 'GetQueryDataByName']) {
+            expect(manifest.operations[sqlOp].authNegativeCovered, sqlOp).toBe(false);
+        }
+        expect(manifest.operations.MJStartUserImpersonation.authNegativeCovered).toBe(false);
+        expect(manifest.debtBaseline.description).toMatch(/transitional shrink-only/i);
     });
 });

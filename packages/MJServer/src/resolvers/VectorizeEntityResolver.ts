@@ -4,7 +4,11 @@ import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunctio
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { EntityVectorSyncer, VectorizeEntityParams, VectorizeProgressUpdate } from '@memberjunction/ai-vector-sync';
 import { PubSubManager } from '../generic/PubSubManager.js';
-import { PipelineProgressNotification } from './PipelineProgressResolver.js';
+import {
+    ClearPipelineRunOwner,
+    RegisterPipelineRunOwner,
+    type PipelineProgressTopicPayload,
+} from './PipelineProgressResolver.js';
 import { v4 as uuidv4 } from 'uuid';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
@@ -46,6 +50,7 @@ export class VectorizeEntityResolver extends ResolverBase {
             // same connection the caller used. It is also the colocated vector host (#4910).
             const provider = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? undefined;
             const pipelineRunID = uuidv4();
+            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID);
             LogStatus(`VectorizeEntity: starting pipeline ${pipelineRunID} for entity document ${entityDocumentID}`);
 
             // Fire-and-forget: start the pipeline in the background and return immediately.
@@ -92,7 +97,7 @@ export class VectorizeEntityResolver extends ResolverBase {
                 UpsertBatchCount: batchSize || 50,
                 OnProgress: (update: VectorizeProgressUpdate) => {
                     LogStatus(`VectorizeEntity pipeline ${pipelineRunID}: ${update.Stage} ${update.ProcessedRecords}/${update.TotalRecords} (${update.PercentComplete}%)`);
-                    this.publishProgress(pipelineRunID, update);
+                    this.publishProgress(pipelineRunID, currentUser.ID, update);
                 },
             };
 
@@ -109,28 +114,31 @@ export class VectorizeEntityResolver extends ResolverBase {
             LogError(`VectorizeEntity pipeline ${pipelineRunID} failed: ${msg}`);
 
             // Publish error notification so the client knows the pipeline failed
-            this.publishProgress(pipelineRunID, {
+            this.publishProgress(pipelineRunID, currentUser.ID, {
                 TotalRecords: 0,
                 ProcessedRecords: 0,
                 Stage: 'error',
                 PercentComplete: 0,
                 ElapsedMs: 0,
             });
+        } finally {
+            ClearPipelineRunOwner(pipelineRunID);
         }
     }
 
     /**
      * Publish a progress update to the PipelineProgress subscription topic.
      */
-    private publishProgress(pipelineRunID: string, update: VectorizeProgressUpdate): void {
+    private publishProgress(pipelineRunID: string, ownerUserID: string, update: VectorizeProgressUpdate): void {
         // Carry a short error summary to the client via CurrentItem when the update reports failures,
         // so the subscription reflects that the run didn't cleanly succeed.
         const errorSummary = update.Errors && update.Errors.length > 0
             ? `${update.Errors.length} record(s) failed — e.g. ${update.Errors[0].Message}`
             : undefined;
 
-        const notification: PipelineProgressNotification = {
+        const notification: PipelineProgressTopicPayload = {
             PipelineRunID: pipelineRunID,
+            OwnerUserID: ownerUserID,
             Stage: update.Stage,
             TotalItems: update.TotalRecords,
             ProcessedItems: update.ProcessedRecords,

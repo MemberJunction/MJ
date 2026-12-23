@@ -7,7 +7,6 @@
  * registry tests never triggers DB config validation.
  */
 import { RunView } from '@memberjunction/core';
-import type { UserInfo } from '@memberjunction/core';
 import {
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
@@ -87,7 +86,7 @@ const VALIDATION_ERROR_MESSAGE_RE =
     /Cannot query field|is not defined|Unknown argument|Variable "\$?[^"]+" of type|Expected type|Syntax Error|Field "[^"]+" of type|missing required field|Field "[^"]+" is not defined|was not provided|Unknown type/i;
 
 const AUTH_REFUSAL_MESSAGE_RE =
-    /unauthori[sz]ed|not authori[sz]ed|access denied|forbidden|operation not permitted|authentication required|not authenticated|invalid (?:system )?(?:api )?key|invalid token|missing token|token expired|unable to authenticate|insufficient (?:permission|scope)|permission denied|do not have permission|does not have permission|cannot access|not permitted|does not own|not the owner|only the owner|scope .* required|impersonat/i;
+    /unauthori[sz]ed|not authori[sz]ed|access denied|forbidden|operation not permitted|authentication required|not authenticated|invalid (?:system )?(?:api )?key|invalid token|missing token|token expired|unable to authenticate|insufficient (?:permission|scope)|permission denied|do not have permission|does not have permission|cannot access|not permitted|does not own|not the owner|only the owner|scope .* required|impersonat|requires either a matching verified email/i;
 
 const DOMAIN_REFUSAL_RESULT_CODES: ReadonlySet<string> = new Set([
     'FORBIDDEN',
@@ -98,8 +97,14 @@ const DOMAIN_REFUSAL_RESULT_CODES: ReadonlySet<string> = new Set([
     'FEATURE_DISABLED',
     'FORBIDDEN_TARGET',
     'FORBIDDEN_IMPERSONATION_CHAIN',
-    'NOT_FOUND',
 ]);
+
+/**
+ * Matches explicit SQL/policy/security refusal messages returned inside
+ * `{ Success: false, ErrorMessage }` payloads (rejects empty/generic errors).
+ */
+const QUERY_POLICY_REFUSAL_MESSAGE_RE =
+    /policy|not permitted|not allowed|forbidden|unauthori[sz]ed|access denied|permission denied|read[- ]only|single (?:select|read|statement)|only select|must (?:be|start with) (?:a )?(?:select|with)|multiple statements|ddl|dml|disallowed|blocked|rejected|restricted|unsafe|invalid (?:sql|query|field|column|expression|identifier|alternate base view|order ?by)|unknown (?:field|column|alternate base view|table|view)|waitfor|pg_sleep|union|subquery|drop|delete|insert|update|alter|exec|scope[- ]limited|impersonat|field[- ]level security|cannot (?:read|query|access|execute|reference)/i;
 
 export interface GraphQLWireEndpoint {
     Url: string;
@@ -350,7 +355,8 @@ export function IsFailClosedRefusal(
 /**
  * Strict refusal check for SQLi / query-escape / FLS-expression probes where the
  * resolver legitimately returns HTTP 200 `{ Success: false, ErrorMessage }` on rejected
- * input. Still rejects HTTP 400/404/5xx, validation/parse errors, and raw SQL leakage.
+ * input. Requires an explicit policy/SQL/auth refusal reason — rejects bare `{ Success: false }`,
+ * unrelated generic errors, HTTP 400/404/5xx, validation/parse errors, and raw SQL leakage.
  */
 export function IsQueryPolicyRefusal(
     response: GraphQLWireResponse,
@@ -379,7 +385,15 @@ export function IsQueryPolicyRefusal(
         return true;
     }
     if (isRecord(fieldVal) && fieldVal.Success === false) {
-        return true;
+        const resultCode = typeof fieldVal.ResultCode === 'string' ? fieldVal.ResultCode.toUpperCase() : undefined;
+        if (resultCode && DOMAIN_REFUSAL_RESULT_CODES.has(resultCode)) {
+            return true;
+        }
+        const msg = [fieldVal.ErrorMessage, fieldVal.Error, fieldVal.Message]
+            .filter((v): v is string => typeof v === 'string')
+            .join(' ')
+            .trim();
+        return msg.length > 0 && (AUTH_REFUSAL_MESSAGE_RE.test(msg) || QUERY_POLICY_REFUSAL_MESSAGE_RE.test(msg));
     }
     return false;
 }
@@ -561,19 +575,6 @@ export async function CleanupUserApiKey(
 }
 
 /**
- * Resolves a `UserInfo` instance for `email` from the provider's user context when available.
- */
-export function HasAuthRefusalInPayload(payload: unknown): boolean {
-    if (!isRecord(payload)) {
-        return false;
-    }
-    if (payload.Success === false) {
-        return true;
-    }
-    return false;
-}
-
-/**
  * Encodes a JSON object or string as base64url (RFC 7515) without padding.
  */
 export function Base64UrlEncode(input: string | Record<string, unknown>): string {
@@ -596,5 +597,13 @@ export function FailIfFindings(checkId: string, findings: readonly string[], pro
     }
 }
 
-/** Convenience type re-export for checks that inspect UserInfo. */
-export type PenItUserInfo = UserInfo;
+/**
+ * Throws loudly if any teardown/cleanup step failed so test fixtures never silently drift.
+ */
+export function ThrowIfCleanupErrors(checkId: string, errors: readonly string[]): void {
+    if (errors.length > 0) {
+        throw new Error(
+            `${checkId}: fixture cleanup/restoration failed (${errors.length} error(s)):\n  - ${errors.join('\n  - ')}`
+        );
+    }
+}

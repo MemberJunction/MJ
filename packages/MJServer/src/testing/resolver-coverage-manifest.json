@@ -7,8 +7,9 @@
   "resolverFileCount": 84,
   "operationCount": 382,
   "debtBaseline": {
-    "maxMissingHappyPath": 376,
-    "maxMissingAuthNegative": 338,
+    "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
+    "maxMissingHappyPath": 375,
+    "maxMissingAuthNegative": 352,
     "operations": [
       "AcceptHandoffOffer",
       "AcceptListInvitation",
@@ -233,7 +234,6 @@
       "PreviewSmartFilter",
       "PromoteTagSuggestion",
       "PromoteToCoHost",
-      "PublishPipelineProgress",
       "RSVPMeeting",
       "RealtimeSessionEvents",
       "RealtimeSessionVerificationStatus",
@@ -396,10 +396,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Broadcast invalidation stream shaped per subscriber; dedicated two-user WS isolation fixture is not yet wired in WA4."
     },
     "GetCacheInvalidationsSince": {
       "resolverFile": "CacheInvalidationResolver.ts",
@@ -425,10 +424,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Server-internal PublishStatusUpdate helper has no direct standalone publish mutation for deterministic two-user WA4 triggering."
     },
     "RunDynamicView": {
       "resolverFile": "RunViewResolver.ts",
@@ -541,10 +539,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0353"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Probed for SQL-escape/policy refusal with the system API key in IT-MJ-0353 (FS2); not yet auth-negative probed as an unprivileged caller."
     },
     "AgentSessionHeartbeat": {
       "resolverFile": "AgentSessionResolver.ts",
@@ -713,10 +710,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Requires an active server-side agent run emitting a client tool request; no direct publish mutation exists for deterministic two-user WA4 triggering."
     },
     "RespondToClientToolRequest": {
       "resolverFile": "ClientToolRequestResolver.ts",
@@ -748,12 +744,10 @@
       "happyPathTestIds": [
         "IT-MJ-0351"
       ],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": [],
-      "publicAllowlist": {
-        "category": "public",
-        "justification": "Intentionally @Public() static demo query returning hardcoded color palette entries with no database access."
-      }
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "colorSubscription": {
       "resolverFile": "ColorResolver.ts",
@@ -763,10 +757,7 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": [],
-      "publicAllowlist": {
-        "category": "public",
-        "justification": "Intentionally @Public() static demo subscription returning non-sensitive color palette ping events."
-      }
+      "uncoveredReason": "Demo topic broadcast with no per-user filter; WS onConnect still gates unauthenticated sockets."
     },
     "InvokeAgentInCommentThread": {
       "resolverFile": "CommentAgentResolver.ts",
@@ -1080,10 +1071,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "SI1 verifies concurrent channel separation with a system key; deterministic two-user WA4 fixture for ExecuteRemoteOperation is not wired here."
     },
     "ClassifyFeedback": {
       "resolverFile": "FeedbackResolver.ts",
@@ -1506,10 +1496,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Requires live handoff offer escalation workflow; no standalone publish mutation in this check bundle."
     },
     "MyHandoffOffers": {
       "resolverFile": "HumanHandoffResolver.ts",
@@ -1564,11 +1553,7 @@
       "authNegativeCovered": true,
       "authNegativeTestIds": [
         "IT-MJ-0351"
-      ],
-      "publicAllowlist": {
-        "category": "public",
-        "justification": "Intentionally @Public() server version/health probe; sensitive host fields are gated by @RequireSystemUser()."
-      }
+      ]
     },
     "IntegrationApplyAll": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2044,10 +2029,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "IntegrationProgressResolver filter does not currently check subscriber identity and has no standalone GraphQL publish mutation."
     },
     "FindISAChildEntities": {
       "resolverFile": "ISAEntityResolver.ts",
@@ -2338,10 +2322,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Requires external MCP OAuth callback flow; no filter or standalone publish mutation in this check bundle."
     },
     "RefreshMCPOAuthToken": {
       "resolverFile": "MCPResolver.ts",
@@ -2679,8 +2662,10 @@
       "happyPathTestIds": [
         "IT-MJ-0352"
       ],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0352"
+      ]
     },
     "GetRecordDuplicates": {
       "resolverFile": "PotentialDuplicateRecordResolver.ts",
@@ -2722,12 +2707,13 @@
       "resolverFile": "QueryResolver.ts",
       "sourceDir": "resolvers",
       "kind": "Query",
-      "happyPathCovered": false,
-      "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
+      "happyPathCovered": true,
+      "happyPathTestIds": [
         "IT-MJ-0353"
-      ]
+      ],
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Probed for SQL-escape/policy refusal with the system API key in IT-MJ-0353 (FS2); not yet auth-negative probed as an unprivileged caller."
     },
     "GetQueryDataByNameSystemUser": {
       "resolverFile": "QueryResolver.ts",
@@ -3059,10 +3045,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Requires active realtime agent session and external event relay; not deterministically triggerable from WA4."
     },
     "RealtimeSessionVerificationStatus": {
       "resolverFile": "RealtimeSessionVerificationResolver.ts",
@@ -3457,10 +3442,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "SearchKnowledgeStreamResolver filter checks streamID only (no owner check); requires live search provider execution."
     },
     "StreamScopedSearch": {
       "resolverFile": "SearchKnowledgeStreamResolver.ts",
@@ -3672,10 +3656,9 @@
       "kind": "Subscription",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Requires live task-graph orchestration execution; not deterministically triggerable from WA4."
     },
     "GetServerTelemetryActiveEvents": {
       "resolverFile": "TelemetryResolver.ts",
@@ -3746,10 +3729,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0353"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Probed for SQL-escape/policy refusal with the system API key in IT-MJ-0353 (FS2); not yet auth-negative probed as an unprivileged caller."
     },
     "ExecuteTransactionGroup": {
       "resolverFile": "TransactionGroupResolver.ts",
@@ -3838,10 +3820,9 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "API-key sessions are rejected before authorization evaluation in IT-MJ-0352 (WA2); bearer-JWT impersonation authorization is not exercised by this harness."
     },
     "CurrentUser": {
       "resolverFile": "UserResolver.ts",

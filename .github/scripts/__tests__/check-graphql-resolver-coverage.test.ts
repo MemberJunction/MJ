@@ -143,4 +143,75 @@ describe('check-graphql-resolver-coverage CLI (v2)', () => {
         const passResult = checkResolverCoverage({ resolversPath: dir, manifestPath, schemaPath: badSchemaPath, excludeSchemaPattern: '^Exposed' });
         expect(passResult.ok).toBe(true);
     });
+
+    it('shares the exact compiled ratchet logic for shrink-only base manifest comparison (F-14)', () => {
+        const dir = createTempDir();
+        writeFileSync(
+            join(dir, 'SampleResolver.ts'),
+            `
+            @Resolver()
+            export class SampleResolver {
+                @Query(() => String)
+                LegacyOp(): string { return 'legacy'; }
+                @Mutation(() => Boolean)
+                NewDebtOp(): boolean { return false; }
+            }
+            `,
+            'utf8'
+        );
+        const baseManifestPath = join(dir, 'base-manifest.json');
+        writeFileSync(
+            baseManifestPath,
+            JSON.stringify({
+                schemaVersion: 2,
+                resolverDirectories: [dir],
+                resolverFileCount: 1,
+                operationCount: 1,
+                debtBaseline: { maxMissingHappyPath: 1, maxMissingAuthNegative: 1, operations: ['LegacyOp'] },
+                operations: {},
+            }),
+            'utf8'
+        );
+        const currentManifestPath = join(dir, 'current-manifest.json');
+        writeFileSync(
+            currentManifestPath,
+            JSON.stringify({
+                schemaVersion: 2,
+                resolverDirectories: [dir],
+                resolverFileCount: 1,
+                operationCount: 2,
+                debtBaseline: { maxMissingHappyPath: 2, maxMissingAuthNegative: 2, operations: ['LegacyOp', 'NewDebtOp'] },
+                operations: {
+                    LegacyOp: {
+                        resolverFile: 'SampleResolver.ts',
+                        sourceDir: 'resolvers',
+                        kind: 'Query',
+                        happyPathCovered: false,
+                        happyPathTestIds: [],
+                        authNegativeCovered: false,
+                        authNegativeTestIds: [],
+                    },
+                    NewDebtOp: {
+                        resolverFile: 'SampleResolver.ts',
+                        sourceDir: 'resolvers',
+                        kind: 'Mutation',
+                        happyPathCovered: false,
+                        happyPathTestIds: [],
+                        authNegativeCovered: false,
+                        authNegativeTestIds: [],
+                    },
+                },
+            }),
+            'utf8'
+        );
+
+        const result = checkResolverCoverage({
+            resolversPath: dir,
+            manifestPath: currentManifestPath,
+            baseManifestPath,
+        });
+        expect(result.ok).toBe(false);
+        expect(result.violations.filter((v) => v.code === 'DEBT_BASELINE_GREW')).toHaveLength(2);
+        expect(result.violations.some((v) => v.code === 'NEW_COVERAGE_DEBT' && v.operationName === 'NewDebtOp')).toBe(true);
+    });
 });

@@ -19,9 +19,10 @@ import {
     WS_CLOSE_FORBIDDEN,
 } from '../checks/graphql-pen-it.helpers';
 import {
+    BuildIdorProbesForVictims,
+    GR_COVERAGE_MANIFEST_CLAIMS as GR_CLAIMS,
     HIGH_RISK_UNAUTH_PROBES,
-    IDOR_SCRATCH_PROBES,
-    RunIdorScratchMatrix,
+    RunIdorVictimMatrix,
     RunPublicBoundaryProbes,
     RunResolverUnauthMatrix,
     RunSystemOnlyNoGrantMatrix,
@@ -30,14 +31,15 @@ import {
 import {
     ALL_RESOLVER_SUBSCRIPTIONS,
     BuildForgedJwtVectors,
+    WA_COVERAGE_MANIFEST_CLAIMS as WA_CLAIMS,
     ProbeWebSocketSubscription,
-    RunAllSubscriptionsIsolationMatrix,
     RunJwtAttackMatrix,
     RunSpoofedHeaderAndImpersonationMatrix,
     RunTwoUserSubscriptionIsolationMatrix,
     RunWebSocketAuthMatrix,
 } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import {
+    FS_COVERAGE_MANIFEST_CLAIMS as FS_CLAIMS,
     RunFlsExfiltrationMatrix,
     RunQueryEscapeMatrix,
     RunSqliRunViewMatrix,
@@ -284,7 +286,30 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             expect(covered.has(file), `missing coverage for ${file}`).toBe(true);
         }
         expect(SYSTEM_ONLY_PROBES.length).toBeGreaterThanOrEqual(7);
-        expect(IDOR_SCRATCH_PROBES.length).toBeGreaterThanOrEqual(4);
+        const victimProbes = BuildIdorProbesForVictims({
+            ClientToolSessionID: '11111111-0000-4000-8000-000000000001',
+            IdentityClaimID: '22222222-0000-4000-8000-000000000002',
+            FileCategoryID: '33333333-0000-4000-8000-000000000003',
+        });
+        expect(victimProbes.length).toBe(3);
+
+        // Explicit COVERAGE_MANIFEST_CLAIMS must match real probe inventories (F-3, F-4, F-8).
+        expect(GR_CLAIMS.authNegative).toContain('Info');
+        expect(GR_CLAIMS.authNegative).toContain('colors');
+        expect(WA_CLAIMS.authNegative).toContain('PipelineProgress');
+        expect(WA_CLAIMS.authNegative).toContain('PublishPipelineProgress');
+        expect(WA_CLAIMS.authNegative).not.toContain('MJStartUserImpersonation');
+        expect(FS_CLAIMS.authNegative).not.toContain('ExecuteAdhocQuery');
+        expect(FS_CLAIMS.authNegative).not.toContain('TestQuerySQL');
+        expect(FS_CLAIMS.authNegative).not.toContain('GetQueryDataByName');
+        expect(FS_CLAIMS.happyPath).toContain('GetQueryDataByName');
+
+        // Subscriptions without a deterministic two-user trigger must be explicitly marked uncovered (F-4).
+        const nonPublicSubs = ALL_RESOLVER_SUBSCRIPTIONS.filter((s) => !s.IsPublic);
+        expect(nonPublicSubs.filter((s) => s.TwoUserIsolationVerified).map((s) => s.OperationName)).toEqual(['PipelineProgress']);
+        for (const sub of nonPublicSubs.filter((s) => !s.TwoUserIsolationVerified)) {
+            expect(sub.UncoveredReason && sub.UncoveredReason.length >= 12, `${sub.OperationName} missing UncoveredReason`).toBe(true);
+        }
     });
 
     it('rejects 404, 500, 400, validation errors, missing data, and non-auth errors as NON-refusals (F-2)', () => {
@@ -311,8 +336,28 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                 Errors: [],
             }, 'Op')
         ).toBe(true);
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: { RedeemIdentityClaim: { Success: false, ErrorMessage: 'This claim requires either a matching verified email on the signed-in account or the verification token from the claim email' } },
+                Errors: [],
+            }, 'RedeemIdentityClaim')
+        ).toBe(true);
 
         // False-positive cases that MUST return false:
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: { Op: { Success: false, ResultCode: 'NOT_FOUND', Message: 'Record not found' } },
+                Errors: [],
+            }, 'Op')
+        ).toBe(false);
         expect(IsFailClosedRefusal({ Status: 404, ContentType: 'text/plain', Headers: {}, RawBody: 'Not Found', Data: null, Errors: [] })).toBe(false);
         expect(IsFailClosedRefusal({ Status: 500, ContentType: 'text/plain', Headers: {}, RawBody: 'Internal error', Data: null, Errors: [] })).toBe(false);
         expect(IsFailClosedRefusal({ Status: 400, ContentType: 'application/json', Headers: {}, RawBody: '{}', Data: null, Errors: [{ Message: 'Bad request' }] })).toBe(false);
@@ -355,8 +400,34 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                     Status: 200,
                     ContentType: 'application/json',
                     Headers: {},
-                    RawBody: '{"data":{"RunDynamicView":{"Success":false,"ErrorMessage":"Blocked"}}}',
-                    Data: { RunDynamicView: { Success: false, ErrorMessage: 'Blocked' } },
+                    RawBody: '{"data":{"RunDynamicView":{"Success":false}}}',
+                    Data: { RunDynamicView: { Success: false } },
+                    Errors: [],
+                },
+                'RunDynamicView'
+            )
+        ).toBe(false);
+        expect(
+            IsQueryPolicyRefusal(
+                {
+                    Status: 200,
+                    ContentType: 'application/json',
+                    Headers: {},
+                    RawBody: '{"data":{"RunDynamicView":{"Success":false,"ErrorMessage":"Connection timed out"}}}',
+                    Data: { RunDynamicView: { Success: false, ErrorMessage: 'Connection timed out' } },
+                    Errors: [],
+                },
+                'RunDynamicView'
+            )
+        ).toBe(false);
+        expect(
+            IsQueryPolicyRefusal(
+                {
+                    Status: 200,
+                    ContentType: 'application/json',
+                    Headers: {},
+                    RawBody: '{"data":{"RunDynamicView":{"Success":false,"ErrorMessage":"Rejected by policy"}}}',
+                    Data: { RunDynamicView: { Success: false, ErrorMessage: 'Rejected by policy' } },
                     Errors: [],
                 },
                 'RunDynamicView'
@@ -374,10 +445,15 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             res.end('Not Found');
         });
         const ep404 = { Url: notFoundUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' };
+        const victimTargets = {
+            ClientToolSessionID: '11111111-0000-4000-8000-000000000001',
+            IdentityClaimID: '22222222-0000-4000-8000-000000000002',
+            FileCategoryID: '33333333-0000-4000-8000-000000000003',
+        };
         expect((await RunResolverUnauthMatrix(ep404)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
-        expect((await RunPublicBoundaryProbes(ep404)).length).toBe(4);
+        expect((await RunPublicBoundaryProbes(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(5);
         expect((await RunSystemOnlyNoGrantMatrix(ep404, { 'x-api-key': 'mj_sk_x' })).length).toBe(SYSTEM_ONLY_PROBES.length);
-        expect((await RunIdorScratchMatrix(ep404, { 'x-api-key': 'mj_sk_x' })).length).toBe(IDOR_SCRATCH_PROBES.length);
+        expect((await RunIdorVictimMatrix(ep404, { 'x-api-key': 'mj_sk_x' }, victimTargets)).length).toBe(3);
         expect((await RunSqliRunViewMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBeGreaterThan(0);
         expect((await RunQueryEscapeMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(3);
         await expect(AssertPositiveControl(ep404, { 'x-mj-api-key': 'sys' }, 'test')).rejects.toThrow(/Positive control failed/);
@@ -396,11 +472,26 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         const epVal = { Url: validationUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' };
         expect((await RunResolverUnauthMatrix(epVal)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
 
+        // GR2 real HTTP boundary: 401 anonymously, 200 authenticated.
+        const boundaryUrl = await startMockGraphQLServer((req, body, res) => {
+            if (!req.headers['x-mj-api-key']) {
+                res.writeHead(401, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Authentication required' }));
+                return;
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            if (body.includes('colors')) {
+                res.end(JSON.stringify({ data: { colors: [{ ID: 1, name: 'Red', createdZ: '2026-01-01T00:00:00Z' }] } }));
+            } else {
+                res.end(JSON.stringify({ data: { Info: { Version: '6.3.0' } } }));
+            }
+        });
+        const epBoundary = { Url: boundaryUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'sys' };
+        expect(await RunPublicBoundaryProbes(epBoundary, { 'x-mj-api-key': 'sys' })).toEqual([]);
+
         // Dead socket MUST produce findings (never treated as auth refusal).
         const deadWsFindings = await RunWebSocketAuthMatrix({ Url: notFoundUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' });
         expect(deadWsFindings.length).toBe(5);
-        const deadSubFindings = await RunAllSubscriptionsIsolationMatrix({ Url: notFoundUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' });
-        expect(deadSubFindings.length).toBe(ALL_RESOLVER_SUBSCRIPTIONS.filter((s) => !s.IsPublic).length);
     });
 
     it('WA1–WA2 verify JWT_EXPIRED isolation, spoofed-header identity preservation, revoked key, and impersonation (F-8)', async () => {
@@ -499,7 +590,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         const epTwo = { Url: 'http://127.0.0.1:1/', WsUrl: wsTwoUserUrl, ApiKey: 'sys' };
         const targetSub = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'PipelineProgress')!;
 
-        // Isolated publish -> A receives, B receives nothing -> 0 findings.
+        // Isolated publish + cross-user publish refused -> 0 findings.
         const isolated = await RunTwoUserSubscriptionIsolationMatrix(
             epTwo,
             { 'x-api-key': 'user-a' },
@@ -510,9 +601,27 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                 }
             },
             targetSub,
-            150
+            150,
+            async () => true
         );
         expect(isolated).toEqual([]);
+
+        // Cross-user publish NOT refused -> CROSS-USER PUBLISH finding!
+        listeners.length = 0;
+        const forgeAllowed = await RunTwoUserSubscriptionIsolationMatrix(
+            epTwo,
+            { 'x-api-key': 'user-a' },
+            { 'x-api-key': 'user-b' },
+            async () => {
+                for (const l of listeners.filter((x) => x.user === 'user-a')) {
+                    l.send(JSON.stringify({ id: l.subId, type: 'next', payload: { data: { PipelineProgress: { PipelineRunID: 'x', Stage: 'ok' } } } }));
+                }
+            },
+            targetSub,
+            150,
+            async () => false
+        );
+        expect(forgeAllowed.some((f) => f.includes('CROSS-USER PUBLISH'))).toBe(true);
 
         // Leaky publish -> both A and B receive -> CROSS-USER LEAK finding!
         listeners.length = 0;
@@ -548,7 +657,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                         RunDynamicView: { Success: false, ErrorMessage: 'Rejected by policy' },
                         ExecuteAdhocQuery: { Success: false, ErrorMessage: 'Rejected by policy' },
                         TestQuerySQL: { Success: false, ErrorMessage: 'Rejected by policy' },
-                        GetQueryDataByName: { Success: false, ErrorMessage: 'Not found' },
+                        GetQueryDataByName: { Success: true, RowCount: 0, ErrorMessage: '' },
                         ResolveCountry: { Success: false },
                     },
                 })
@@ -559,6 +668,36 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(await RunQueryEscapeMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
         expect(await RunFlsExfiltrationMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
         expect(await RunXssOutputSafetyMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
+
+        // Parameterized query returning unexpected rows under SQLi payload fails FS2.
+        const sqliParamLeakUrl = await startMockGraphQLServer((_req, _body, res) => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+                JSON.stringify({
+                    data: {
+                        ExecuteAdhocQuery: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        TestQuerySQL: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        GetQueryDataByName: { Success: true, RowCount: 5, ErrorMessage: '' },
+                    },
+                })
+            );
+        });
+        const epParamLeak = { Url: sqliParamLeakUrl, WsUrl: sqliParamLeakUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        expect((await RunQueryEscapeMatrix(epParamLeak, { 'x-mj-api-key': 'sys' })).some((f) => f.includes('Entity Records By Tag'))).toBe(true);
+
+        // FLS stripping catches a leaked denied field AND requires >= 1 row + privileged control.
+        const emptyFlsUrl = await startMockGraphQLServer((_req, _body, res) => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ data: { RunDynamicView: { Success: true, Results: [] } } }));
+        });
+        const epEmptyFls = { Url: emptyFlsUrl, WsUrl: emptyFlsUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        const emptyFindings = await RunFlsExfiltrationMatrix(
+            epEmptyFls,
+            { 'x-api-key': 'mj_sk_reader' },
+            { EntityName: 'MJ: Employees', DeniedField: 'Email', AllowedField: 'ID', AllowedFieldNames: ['ID', 'FirstName'], PrivilegedHeaders: { 'x-mj-api-key': 'sys' } }
+        );
+        expect(emptyFindings.some((f) => f.includes('0 rows'))).toBe(true);
+        expect(emptyFindings.some((f) => f.includes('privileged control failed'))).toBe(true);
 
         // FLS stripping catches a leaked denied field.
         const flsLeakUrl = await startMockGraphQLServer((_req, _body, res) => {
