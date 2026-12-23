@@ -1,21 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { MJQueryEntity, QueryEngine, UserInfoEngine, type MJQueryEntityExtended } from '@memberjunction/core-entities';
 import type { IDisplayConfiguration } from '@memberjunction/display-core';
 import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { renderComponentFixture, query, text, capture } from '@memberjunction/ng-test-utils';
 import {
+  BuildRowKey,
+  CardsDataRendererComponent,
   DataViewerRelatedRecordEventArgs,
+  KanbanDataRendererComponent,
   type AfterViewTypeSwitchEventArgs,
   type BeforeViewTypeSwitchEventArgs,
   type DataViewerDataRequest,
   type DataViewerRowEventArgs,
   type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
+import { GetQueryDisplayStateKey, GetQueryViewTypeIdKey } from './query-display-state.helper';
 import { QueryViewerComponent } from './query-viewer.component';
 import type {
   QueryEntityLinkClickEvent,
@@ -345,7 +351,24 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(select.value).toBe('Chart');
   });
 
-  it('F-9: renders "Save view" button for editors and persists ViewTypeID + DisplayState without touching Configuration', async () => {
+  it('F-9 & F-12: renders "Save view" button, persists ViewTypeID + DisplayState without touching Configuration, and syncs per-user keys', async () => {
+    const settings = new Map<string, string>([
+      [GetQueryViewTypeIdKey('q-save'), 'stale-view-type-id'],
+      [GetQueryDisplayStateKey('q-save'), '{"stale":true}'],
+    ]);
+    const setSettingSpy = vi.fn(async (key: string, value: string) => {
+      settings.set(key, value);
+      return true;
+    });
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: (k: string) => settings.get(k),
+      SetSetting: setSettingSpy,
+    } as unknown as UserInfoEngine);
+    const notifySpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: notifySpy,
+    } as unknown as MJNotificationService);
+
     const record = {
       ID: 'q-save',
       ViewTypeID: null as string | null,
@@ -394,6 +417,221 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(record.ViewTypeID).toBe(viewTypes[1].ID);
     expect(record.DisplayState).toContain('"zoomLevel":"month"');
     expect(record.Configuration).toBe('{"aiPolicy":"preserve-me"}');
+    // Per-user keys must be synced so stale overrides cannot win on reload under F-5 precedence
+    expect(settings.get(GetQueryViewTypeIdKey('q-save'))).toBe(viewTypes[1].ID);
+    expect(settings.get(GetQueryDisplayStateKey('q-save'))).toBe(record.DisplayState);
+    expect(f.componentInstance.LiveAnnouncement).toBe('View saved.');
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    // Clearing DisplayState on shared save also clears stale per-user DisplayState
+    f.componentInstance.ActiveDisplayConfig = null;
+    expect(await f.componentInstance.SaveDisplayState()).toBe(true);
+    expect(settings.get(GetQueryDisplayStateKey('q-save'))).toBe('');
+  });
+
+  it('F-12: reports failure with error notification and skips per-user fallthrough when shared Save() or Load() returns false', async () => {
+    const setSettingSpy = vi.fn().mockResolvedValue(true);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: () => undefined,
+      SetSetting: setSettingSpy,
+    } as unknown as UserInfoEngine);
+    const notifySpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: notifySpy,
+    } as unknown as MJNotificationService);
+
+    const record = {
+      ID: 'q-fail',
+      ViewTypeID: null as string | null,
+      DisplayState: null as string | null,
+      Configuration: '{}',
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(false),
+    } as unknown as MJQueryEntity;
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      GetEntityObject: vi.fn().mockResolvedValue(record),
+    } as unknown as IMetadataProvider;
+    const editableQuery = {
+      ID: 'q-fail',
+      Name: 'Editable Query',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+    const viewTypes: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: '33333333-3333-4333-8333-333333333333', Name: 'Gantt', DriverClass: 'GanttViewType' },
+    ];
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: editableQuery,
+      queryId: 'q-fail',
+      ViewTypes: viewTypes,
+      ActiveViewType: 'Gantt',
+      ActiveDisplayConfig: { viewTypeConfigs: [{ viewTypeId: viewTypes[1].ID, config: { zoomLevel: 'month' } }] },
+      PersistState: true,
+      PersistQueryRecord: true,
+    });
+
+    const saveResult = await f.componentInstance.SaveDisplayState();
+    expect(saveResult).toBe(false);
+    expect(record.Save).toHaveBeenCalledTimes(1);
+    expect(setSettingSpy).not.toHaveBeenCalled();
+    expect(f.componentInstance.LiveAnnouncement).toBe('Unable to save view.');
+    expect(notifySpy).toHaveBeenCalledWith('Unable to save view.', 'error', 5000);
+
+    // Load() failure also fails closed without writing per-user keys
+    notifySpy.mockClear();
+    (record.Load as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false);
+    const loadFailResult = await f.componentInstance.SaveDisplayState();
+    expect(loadFailResult).toBe(false);
+    expect(setSettingSpy).not.toHaveBeenCalled();
+    expect(f.componentInstance.LiveAnnouncement).toBe('Unable to save view.');
+    expect(notifySpy).toHaveBeenCalledWith('Unable to save view.', 'error', 5000);
+  });
+
+  it('F-13: renders ActiveViewType as a selected disabled option when absent from filtered ViewTypeOptions', () => {
+    const viewTypes: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: '22222222-2222-4222-8222-222222222222', Name: 'Chart', DriverClass: 'ChartViewType' },
+      { ID: '33333333-3333-4333-8333-333333333333', Name: 'Gantt', DriverClass: 'GanttViewType' },
+    ];
+    const f = render({
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ViewTypes: viewTypes,
+      ActiveViewType: 'Chart',
+      ActiveDisplayConfig: { enabledViewTypeIds: [viewTypes[0].ID, viewTypes[2].ID] },
+      PersistState: false,
+    });
+
+    const select = query(f, 'select.view-type-select') as HTMLSelectElement;
+    const options = Array.from(select.options);
+    expect(options.map((o) => ({ value: o.value, disabled: o.disabled }))).toEqual([
+      { value: 'Chart', disabled: true },
+      { value: 'Grid', disabled: false },
+      { value: 'Gantt', disabled: false },
+    ]);
+    expect(select.value).toBe('Chart');
+
+    // Selecting the first enabled option ('Grid') fires change and switches ActiveViewType
+    const changeSpy = vi.fn();
+    select.addEventListener('change', changeSpy);
+    select.value = 'Grid';
+    select.dispatchEvent(new Event('change'));
+    f.detectChanges();
+
+    expect(changeSpy).toHaveBeenCalledTimes(1);
+    expect(f.componentInstance.ActiveViewType).toBe('Grid');
+  });
+
+  it('F-6: real Cards & Kanban emitted keys resolve to the exact right rows in QueryViewerComponent.OnDataViewerSelectionChange', async () => {
+    const compositeSchema: IMJDatasetSchema = {
+      Name: 'TenantOrders',
+      DisplayName: 'Tenant Orders',
+      SourceKind: 'query',
+      KeyFields: ['TenantID', 'OrderID'],
+      TitleField: 'Name',
+      CanRead: true,
+      CanUpdate: false,
+      DeniedFieldNames: [],
+      Fields: [
+        { Name: 'TenantID', DisplayName: 'Tenant', DataType: 'string', IsKey: true, IsEditable: false },
+        { Name: 'OrderID', DisplayName: 'Order', DataType: 'string', IsKey: true, IsEditable: false },
+        { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title', IsEditable: false },
+        { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'status', IsEditable: false },
+      ],
+    };
+    const keylessSchema: IMJDatasetSchema = {
+      Name: 'SummaryRows',
+      DisplayName: 'Summary Rows',
+      SourceKind: 'query',
+      KeyFields: [],
+      TitleField: 'Name',
+      CanRead: true,
+      CanUpdate: false,
+      DeniedFieldNames: [],
+      Fields: [
+        { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title', IsEditable: false },
+        { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'status', IsEditable: false },
+      ],
+    };
+
+    const viewerFx = render({ QueryInfo: QUERY, queryId: 'q-keys', PersistState: false });
+    const viewer = viewerFx.componentInstance;
+    const selections: Array<{ selectedIndices: number[]; selectedRows: Record<string, unknown>[] }> = [];
+    viewer.SelectionChange.subscribe((e) => selections.push(e));
+
+    // Mount real KanbanDataRendererComponent with columnOrder reversing row order
+    const compRows = [
+      { TenantID: 't1', OrderID: '100', Name: 'Alpha', Status: 'Done' },
+      { TenantID: 't2', OrderID: '200', Name: 'Beta', Status: 'Open' },
+    ];
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({ imports: [KanbanDataRendererComponent] }).compileComponents();
+    const kanbanFx = TestBed.createComponent(KanbanDataRendererComponent);
+    const kanban = kanbanFx.componentInstance;
+    kanbanFx.componentRef.setInput('Schema', compositeSchema);
+    kanbanFx.componentRef.setInput('Data', compRows);
+    kanbanFx.componentRef.setInput('Config', { groupByField: 'Status', columnOrder: ['Open', 'Done'] });
+    kanbanFx.detectChanges();
+
+    const emittedKanbanKey = kanban.Cards[0].ID;
+    expect(emittedKanbanKey).toBe(BuildRowKey(compRows[1], compositeSchema, 1));
+    viewer.QuerySchema = compositeSchema;
+    viewer.QueryData = compRows;
+    viewer.DataViewer = { RefinedData: compRows } as unknown as typeof viewer.DataViewer;
+    viewer.OnDataViewerSelectionChange([emittedKanbanKey]);
+    expect(selections[0]).toEqual({ selectedIndices: [1], selectedRows: [compRows[1]] });
+
+    // Keyless Kanban where Open column comes before Done column
+    const keylessRows = [
+      { Name: 'FirstInData', Status: 'Done' },
+      { Name: 'SecondInData', Status: 'Open' },
+    ];
+    kanbanFx.componentRef.setInput('Schema', keylessSchema);
+    kanbanFx.componentRef.setInput('Data', keylessRows);
+    kanbanFx.componentRef.setInput('Config', { groupByField: 'Status', columnOrder: ['Open', 'Done'] });
+    kanbanFx.detectChanges();
+
+    const keylessKanbanKey = kanban.Cards[0].ID;
+    expect(keylessKanbanKey).toBe('row-1');
+    viewer.QuerySchema = keylessSchema;
+    viewer.QueryData = keylessRows;
+    viewer.DataViewer = { RefinedData: keylessRows } as unknown as typeof viewer.DataViewer;
+    viewer.OnDataViewerSelectionChange([keylessKanbanKey]);
+    expect(selections[1]).toEqual({ selectedIndices: [1], selectedRows: [keylessRows[1]] });
+
+    // Mount real CardsDataRendererComponent with composite-key and keyless data
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({ imports: [CardsDataRendererComponent] }).compileComponents();
+    const cardsFx = TestBed.createComponent(CardsDataRendererComponent);
+    const cards = cardsFx.componentInstance;
+
+    cardsFx.componentRef.setInput('Schema', compositeSchema);
+    cardsFx.componentRef.setInput('Data', compRows);
+    cardsFx.detectChanges();
+    const cardKeys: string[][] = [];
+    cards.SelectionChange.subscribe((keys) => cardKeys.push(keys));
+    cards.GalleryWidget!.SelectCard(BuildRowKey(compRows[0], compositeSchema, 0));
+    expect(cardKeys[0]).toEqual(['TenantID|t1||OrderID|100']);
+    viewer.QuerySchema = compositeSchema;
+    viewer.QueryData = compRows;
+    viewer.DataViewer = { RefinedData: compRows } as unknown as typeof viewer.DataViewer;
+    viewer.OnDataViewerSelectionChange(cardKeys[0]);
+    expect(selections[2]).toEqual({ selectedIndices: [0], selectedRows: [compRows[0]] });
+
+    cardsFx.componentRef.setInput('Schema', keylessSchema);
+    cardsFx.componentRef.setInput('Data', keylessRows);
+    cardsFx.detectChanges();
+    cards.GalleryWidget!.SelectCard('row-1');
+    expect(cardKeys[1]).toEqual(['row-1']);
+    viewer.QuerySchema = keylessSchema;
+    viewer.QueryData = keylessRows;
+    viewer.DataViewer = { RefinedData: keylessRows } as unknown as typeof viewer.DataViewer;
+    viewer.OnDataViewerSelectionChange(cardKeys[1]);
+    expect(selections[3]).toEqual({ selectedIndices: [1], selectedRows: [keylessRows[1]] });
   });
 
   it('F-11: binds initial non-Grid select.value, filters options by enabledViewTypeIds, resets on cancel, and emits BeforeViewTypeSwitch once', () => {

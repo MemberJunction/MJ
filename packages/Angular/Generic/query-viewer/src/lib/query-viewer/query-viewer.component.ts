@@ -122,19 +122,29 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     private static readonly DISPLAY_STATE_PERSIST_DEBOUNCE_MS = 400; // 400ms debounce before persisting display config
 
     /** Ordered available and enabled view-type options exposed by the unified header switcher across Grid and L2A modalities. */
-    public get ViewTypeOptions(): ReadonlyArray<{ Key: string; Label: string }> {
+    public get ViewTypeOptions(): ReadonlyArray<{ Key: string; Label: string; Disabled?: boolean }> {
         const enabledIds = this.ActiveDisplayConfig?.enabledViewTypeIds;
-        if (this.QuerySchema) {
-            return DataViewTypeRegistry.GetAvailableOptions(this.QuerySchema, {
-                Provider: this.ProviderToUse,
-                EnabledViewTypeIds: enabledIds,
-                ViewTypes: this.ViewTypes,
-            }).map((opt) => ({ Key: opt.ViewTypeName, Label: opt.DisplayName }));
+        const options: Array<{ Key: string; Label: string; Disabled?: boolean }> = this.QuerySchema
+            ? DataViewTypeRegistry.GetAvailableOptions(this.QuerySchema, {
+                  Provider: this.ProviderToUse,
+                  EnabledViewTypeIds: enabledIds,
+                  ViewTypes: this.ViewTypes,
+              }).map((opt) => ({ Key: opt.ViewTypeName, Label: opt.DisplayName }))
+            : BUILTIN_DATA_VIEW_DESCRIPTORS.filter((desc) => {
+                  const resolvedId = ResolveQueryViewTypeIdForPersistence(desc.ViewTypeName, this.ViewTypes);
+                  return IsViewTypeEnabled(enabledIds, resolvedId, desc.ViewTypeName, desc.DriverClass, this.ViewTypes);
+              }).map((desc) => ({ Key: desc.ViewTypeName, Label: desc.DisplayName }));
+
+        const activeKey = this.NormalizedActiveViewType;
+        if (!options.some((opt) => opt.Key === activeKey)) {
+            const descriptor = BUILTIN_DATA_VIEW_DESCRIPTORS.find((desc) => desc.ViewTypeName === activeKey);
+            options.unshift({
+                Key: activeKey,
+                Label: descriptor?.DisplayName ?? activeKey,
+                Disabled: true,
+            });
         }
-        return BUILTIN_DATA_VIEW_DESCRIPTORS.filter((desc) => {
-            const resolvedId = ResolveQueryViewTypeIdForPersistence(desc.ViewTypeName, this.ViewTypes);
-            return IsViewTypeEnabled(enabledIds, resolvedId, desc.ViewTypeName, desc.DriverClass, this.ViewTypes);
-        }).map((desc) => ({ Key: desc.ViewTypeName, Label: desc.DisplayName }));
+        return options;
     }
 
     // ========================================
@@ -680,7 +690,6 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         const resolvedViewTypeId = ResolveQueryViewTypeIdForPersistence(viewTypeKey, this.ViewTypes);
         const persistableConfig = StripTransientUniversalSettings(displayConfig);
         const serialized = SerializeQueryDisplayState(persistableConfig);
-        this.lastPersistedDisplayJson = serialized;
 
         if (saveToRecord) {
             const provider = this.ProviderToUse;
@@ -690,14 +699,18 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
             if (canSaveRecord && this._queryInfo) {
                 const ok = await this.enqueueQueryRecordSave(this._queryId, resolvedViewTypeId, serialized);
-                if (ok) {
-                    this._queryInfo.ViewTypeID = resolvedViewTypeId || null;
-                    this._queryInfo.DisplayState = serialized;
-                    return true;
+                if (!ok) {
+                    return false;
                 }
+                this._queryInfo.ViewTypeID = resolvedViewTypeId || null;
+                this._queryInfo.DisplayState = serialized;
+                this.lastPersistedDisplayJson = serialized;
+                await this.persistPerUserDisplayState(this._queryId, resolvedViewTypeId, serialized, true);
+                return true;
             }
         }
 
+        this.lastPersistedDisplayJson = serialized;
         return this.persistPerUserDisplayState(this._queryId, resolvedViewTypeId, serialized);
     }
 
@@ -705,6 +718,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         queryId: string,
         resolvedViewTypeId: string,
         serialized: string | null,
+        clearIfNull: boolean = false,
     ): Promise<boolean> {
         try {
             if (resolvedViewTypeId) {
@@ -712,6 +726,8 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             }
             if (serialized) {
                 await this.setUserSetting(GetQueryDisplayStateKey(queryId), serialized);
+            } else if (clearIfNull) {
+                await this.setUserSetting(GetQueryDisplayStateKey(queryId), '');
             }
             return true;
         } catch (error) {
@@ -1187,7 +1203,16 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.cdr.markForCheck();
         try {
             const ok = await this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig, true);
-            this.LiveAnnouncement = ok ? 'View saved.' : 'Unable to save view.';
+            if (ok) {
+                this.LiveAnnouncement = 'View saved.';
+            } else {
+                this.LiveAnnouncement = 'Unable to save view.';
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    'Unable to save view.',
+                    'error',
+                    5000,
+                );
+            }
             return ok;
         } finally {
             this.IsSavingView = false;

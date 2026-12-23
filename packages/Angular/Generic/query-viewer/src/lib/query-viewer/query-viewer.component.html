@@ -24,7 +24,7 @@
             aria-label="View type"
             (change)="OnViewTypeSelectChange($event)">
             @for (opt of ViewTypeOptions; track opt.Key) {
-              <option [value]="opt.Key" [selected]="opt.Key === NormalizedActiveViewType">{{ opt.Label }}</option>
+              <option [value]="opt.Key" [selected]="opt.Key === NormalizedActiveViewType" [disabled]="opt.Disabled ?? false">{{ opt.Label }}</option>
             }
           </select>
         }

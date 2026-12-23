@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
-import type { CardsViewConfigSpec } from '@memberjunction/display-core';
+import type { CardsViewConfigSpec, DisplayRecord } from '@memberjunction/display-core';
 import {
   MJCardGalleryComponent,
   type AfterCardOpenEventArgs,
@@ -21,6 +21,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [Records]="SafeRows"
       [Schema]="EffectiveSchema"
       [RowKeyField]="RowKeyField"
+      [GetRowKey]="RowKeyFn"
       [Config]="Config"
       [Layout]="Config.layout ?? 'magazine'"
       [GroupByField]="Config.groupByField ?? null"
@@ -42,6 +43,9 @@ export class CardsDataRendererComponent extends BaseDataRendererComponent<CardsV
   public readonly ViewTypeName = 'Cards' as const;
 
   @ViewChild(MJCardGalleryComponent) public GalleryWidget?: MJCardGalleryComponent;
+
+  public readonly RowKeyFn = (record: DisplayRecord, index: number): string =>
+    this.GetRowKey(record, index);
 
   public OnBeforeCardSelect(args: BeforeCardSelectEventArgs): void {
     const fwd = new DataViewerRowEventArgs(this, args.Record, args.CardKey, -1, args.IsAdditive);

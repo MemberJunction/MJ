@@ -133,12 +133,22 @@ export class KanbanDataRendererComponent extends BaseDataRendererComponent<Kanba
           )
         : projection.Columns.map((col) => ({ col, swimlaneKey: undefined }));
 
-    let idx = 0;
+    const safeRowIndices = new Map<DisplayRecord, number[]>();
+    this.SafeRows.forEach((row, rowIndex) => {
+      const existing = safeRowIndices.get(row);
+      if (existing) {
+        existing.push(rowIndex);
+      } else {
+        safeRowIndices.set(row, [rowIndex]);
+      }
+    });
+
     for (const { col, swimlaneKey } of sourceColumns) {
       for (const rec of col.Records) {
         const rawProgress = progressField ? Number(rec[progressField]) : null;
+        const sourceIndex = safeRowIndices.get(rec)?.shift() ?? 0;
         cards.push({
-          ID: this.GetRowKey(rec, idx++),
+          ID: this.GetRowKey(rec, sourceIndex),
           Title: String(rec[titleField] ?? 'Untitled'),
           Subtitle: subtitleField && rec[subtitleField] != null ? String(rec[subtitleField]) : undefined,
           BadgeText: badgeField && rec[badgeField] != null ? String(rec[badgeField]) : undefined,

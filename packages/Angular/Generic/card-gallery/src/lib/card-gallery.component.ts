@@ -59,6 +59,7 @@ export class MJCardGalleryComponent implements OnInit {
   private records: DisplayRecord[] = [];
   private schema: IDatasetSchema | null = null;
   private rowKeyField = 'ID';
+  private getRowKey: ((record: DisplayRecord, index: number) => string) | null = null;
   private customTemplate: CardTemplate | null = null;
   private config: CardsViewConfigSpec | null = null;
   private layout: CardsLayoutMode = 'magazine';
@@ -100,6 +101,16 @@ export class MJCardGalleryComponent implements OnInit {
   }
   public get RowKeyField(): string {
     return this.rowKeyField;
+  }
+
+  /** Optional callback deriving a stable key from a record and its index in `Records`. */
+  @Input()
+  public set GetRowKey(value: ((record: DisplayRecord, index: number) => string) | null | undefined) {
+    this.getRowKey = value ?? null;
+    this.rebuild();
+  }
+  public get GetRowKey(): ((record: DisplayRecord, index: number) => string) | null {
+    return this.getRowKey;
   }
 
   @Input()
@@ -389,6 +400,7 @@ export class MJCardGalleryComponent implements OnInit {
     const baseTemplate = this.customTemplate ?? CardTemplateEngine.GenerateTemplate(this.schema);
     this.EffectiveTemplate = CardTemplateEngine.ApplyRoleConfig(this.schema, baseTemplate, this.config);
 
+    const sourceIndexByRef = this.buildSourceIndexMap();
     const filtered = this.filterRecords();
     const rawGroups = CardTemplateEngine.GroupCardsByField(filtered, this.groupByField);
     const flat: CardGalleryItemVM[] = [];
@@ -398,7 +410,9 @@ export class MJCardGalleryComponent implements OnInit {
       Key: group.Key,
       Label: group.Label,
       Items: group.Records.map((record) => {
-        const vm = this.buildItemVM(record, flatIndex++);
+        const currentFlatIndex = flatIndex++;
+        const sourceIndex = sourceIndexByRef.get(record)?.shift() ?? currentFlatIndex;
+        const vm = this.buildItemVM(record, currentFlatIndex, sourceIndex);
         flat.push(vm);
         return vm;
       }),
@@ -412,9 +426,30 @@ export class MJCardGalleryComponent implements OnInit {
     this.cdr.markForCheck();
   }
 
-  private buildItemVM(record: DisplayRecord, flatIndex: number): CardGalleryItemVM {
+  private buildSourceIndexMap(): Map<DisplayRecord, number[]> {
+    const map = new Map<DisplayRecord, number[]>();
+    this.records.forEach((record, index) => {
+      const existing = map.get(record);
+      if (existing) {
+        existing.push(index);
+      } else {
+        map.set(record, [index]);
+      }
+    });
+    return map;
+  }
+
+  private resolveDefaultKey(record: DisplayRecord, flatIndex: number): string {
     const rawKey = record[this.rowKeyField];
-    const key = rawKey !== null && rawKey !== undefined && String(rawKey).length > 0 ? String(rawKey) : `card-${flatIndex}`;
+    return rawKey !== null && rawKey !== undefined && String(rawKey).length > 0
+      ? String(rawKey)
+      : `card-${flatIndex}`;
+  }
+
+  private buildItemVM(record: DisplayRecord, flatIndex: number, sourceIndex: number): CardGalleryItemVM {
+    const key = this.getRowKey
+      ? this.getRowKey(record, sourceIndex)
+      : this.resolveDefaultKey(record, flatIndex);
     const tpl = this.EffectiveTemplate;
     const title = CardTemplateEngine.GetCombinedTitle(record, tpl) || this.fallbackTitle(record, key);
     const subtitle = tpl?.SubtitleField ? this.stringVal(record[tpl.SubtitleField]) : '';

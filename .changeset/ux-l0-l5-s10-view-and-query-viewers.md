@@ -1,4 +1,6 @@
 ---
+"@memberjunction/ng-card-gallery": patch
+"@memberjunction/ng-data-viewer": patch
 "@memberjunction/ng-query-viewer": patch
 "@memberjunction/ng-entity-viewer": patch
 "@memberjunction/ng-artifacts": patch

@@ -107,4 +107,45 @@ describe('MJCardGalleryComponent (L1A)', () => {
     expect(bodies).toHaveLength(3);
     expect(bodies[0].textContent).toContain('Custom: Acme Corp (AC)');
   });
+
+  it('uses optional GetRowKey callback with original Records index across search filtering and grouping', () => {
+    const fixture = TestBed.createComponent(MJCardGalleryComponent);
+    const comp = fixture.componentInstance;
+    comp.Schema = {
+      Name: 'Keyless',
+      TitleField: 'Name',
+      Fields: [
+        { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title' },
+        { Name: 'Region', DisplayName: 'Region', DataType: 'string', SemanticRole: 'category' },
+      ],
+    };
+    comp.Records = [
+      { Name: 'Alpha', Region: 'West' },
+      { Name: 'Beta', Region: 'East' },
+      { Name: 'Gamma', Region: 'East' },
+    ];
+    comp.GroupByField = 'Region';
+    comp.GetRowKey = (_rec, index) => `row-${index}`;
+    fixture.detectChanges();
+
+    // East sorts before West, but keys must reflect original Records indices
+    expect(comp.FlatItems.map((i) => [i.Title, i.Key])).toEqual([
+      ['Beta', 'row-1'],
+      ['Gamma', 'row-2'],
+      ['Alpha', 'row-0'],
+    ]);
+
+    // Filtering out Alpha keeps Gamma mapped to row-2
+    comp.SearchText = 'Gamma';
+    fixture.detectChanges();
+    expect(comp.FlatItems.map((i) => [i.Title, i.Key])).toEqual([['Gamma', 'row-2']]);
+  });
+
+  it('keeps default rowKeyField and card-N fallback when GetRowKey is omitted', () => {
+    const fixture = TestBed.createComponent(MJCardGalleryComponent);
+    const comp = fixture.componentInstance;
+    comp.Records = [{ Name: 'No Key 0' }, { Name: 'No Key 1' }];
+    fixture.detectChanges();
+    expect(comp.FlatItems.map((i) => i.Key)).toEqual(['card-0', 'card-1']);
+  });
 });

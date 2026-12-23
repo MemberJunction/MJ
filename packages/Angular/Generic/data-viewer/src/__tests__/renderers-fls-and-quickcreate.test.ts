@@ -19,9 +19,11 @@ import {
   type GanttItemData,
 } from '@memberjunction/ng-gantt';
 import { KanbanBeforeQuickAddEvent } from '@memberjunction/ng-kanban';
+import { CardsDataRendererComponent } from '../lib/renderers/cards-data-renderer.component';
 import { CalendarDataRendererComponent } from '../lib/renderers/calendar-data-renderer.component';
 import { GanttDataRendererComponent } from '../lib/renderers/gantt-data-renderer.component';
 import { KanbanDataRendererComponent } from '../lib/renderers/kanban-data-renderer.component';
+import { BuildRowKey } from '../lib/helpers';
 import {
   DataViewerProgressChangeEventArgs,
   DataViewerQuickCreateEventArgs,
@@ -316,5 +318,130 @@ describe('KanbanDataRendererComponent quick-add forwarding (F-5)', () => {
     const blocked = new KanbanBeforeQuickAddEvent('Open', 'Blocked');
     comp.OnBeforeQuickAdd(blocked);
     expect(blocked.Cancel).toBe(true);
+  });
+});
+
+describe('Cards & Kanban renderer row-key parity with BuildRowKey (F-6)', () => {
+  const compositeSchema: IMJDatasetSchema = {
+    Name: 'TenantOrders',
+    DisplayName: 'Tenant Orders',
+    SourceKind: 'query',
+    KeyFields: ['TenantID', 'OrderID'],
+    TitleField: 'Name',
+    CanRead: true,
+    CanUpdate: false,
+    DeniedFieldNames: [],
+    Fields: [
+      { Name: 'TenantID', DisplayName: 'Tenant', DataType: 'string', IsKey: true, IsEditable: false },
+      { Name: 'OrderID', DisplayName: 'Order', DataType: 'string', IsKey: true, IsEditable: false },
+      { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title', IsEditable: false },
+      { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'status', IsEditable: false },
+    ],
+  };
+
+  const keylessSchema: IMJDatasetSchema = {
+    Name: 'SummaryRows',
+    DisplayName: 'Summary Rows',
+    SourceKind: 'query',
+    KeyFields: [],
+    TitleField: 'Name',
+    CanRead: true,
+    CanUpdate: false,
+    DeniedFieldNames: [],
+    Fields: [
+      { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title', IsEditable: false },
+      { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'status', IsEditable: false },
+    ],
+  };
+
+  it('CardsDataRendererComponent emits BuildRowKey for composite keys and keyless rows (even when grouped/filtered)', async () => {
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({ imports: [CardsDataRendererComponent] }).compileComponents();
+    const fixture = TestBed.createComponent(CardsDataRendererComponent);
+    const comp = fixture.componentInstance;
+
+    const compRows = [
+      { TenantID: 't1', OrderID: '100', Name: 'Alpha', Status: 'Done' },
+      { TenantID: 't2', OrderID: '200', Name: 'Beta', Status: 'Open' },
+    ];
+    fixture.componentRef.setInput('Schema', compositeSchema);
+    fixture.componentRef.setInput('Data', compRows);
+    fixture.componentRef.setInput('Config', { groupByField: 'Status' });
+    fixture.detectChanges();
+
+    const emittedCompKeys: string[][] = [];
+    comp.SelectionChange.subscribe((keys) => emittedCompKeys.push(keys));
+    expect(comp.GalleryWidget!.FlatItems.map((i) => [i.Title, i.Key])).toEqual([
+      ['Alpha', BuildRowKey(compRows[0], compositeSchema, 0)],
+      ['Beta', BuildRowKey(compRows[1], compositeSchema, 1)],
+    ]);
+    const betaCard = Array.from(
+      fixture.nativeElement.querySelectorAll('[data-testid="cg-card"]') as NodeListOf<HTMLElement>,
+    ).find((el) => el.getAttribute('data-card-key') === 'TenantID|t2||OrderID|200');
+    expect(betaCard).toBeDefined();
+    betaCard!.click();
+    expect(emittedCompKeys).toEqual([['TenantID|t2||OrderID|200']]);
+
+    // Keyless rows grouped + search filtered: key stays row-1 (SafeRows index), NOT card-0 or row-0
+    const keylessRows = [
+      { Name: 'First', Status: 'Done' },
+      { Name: 'Second', Status: 'Open' },
+    ];
+    fixture.componentRef.setInput('Schema', keylessSchema);
+    fixture.componentRef.setInput('Data', keylessRows);
+    fixture.componentRef.setInput('UniversalSettings', { searchText: 'Second' });
+    fixture.detectChanges();
+
+    const emittedKeyless: string[][] = [];
+    comp.SelectionChange.subscribe((keys) => emittedKeyless.push(keys));
+    expect(comp.GalleryWidget!.FlatItems.map((i) => i.Key)).toEqual([
+      BuildRowKey(keylessRows[1], keylessSchema, 1),
+    ]);
+    comp.GalleryWidget!.SelectCard('row-1');
+    expect(emittedKeyless).toEqual([['row-1']]);
+  });
+
+  it('KanbanDataRendererComponent emits BuildRowKey using SafeRows index even when column order differs from row order', async () => {
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({ imports: [KanbanDataRendererComponent] }).compileComponents();
+    const fixture = TestBed.createComponent(KanbanDataRendererComponent);
+    const comp = fixture.componentInstance;
+
+    const compRows = [
+      { TenantID: 't1', OrderID: '100', Name: 'Alpha', Status: 'Done' },
+      { TenantID: 't2', OrderID: '200', Name: 'Beta', Status: 'Open' },
+    ];
+    fixture.componentRef.setInput('Schema', compositeSchema);
+    fixture.componentRef.setInput('Data', compRows);
+    fixture.componentRef.setInput('Config', { groupByField: 'Status', columnOrder: ['Open', 'Done'] });
+    fixture.detectChanges();
+
+    expect(comp.Cards.map((c) => [c.Title, c.ID])).toEqual([
+      ['Beta', BuildRowKey(compRows[1], compositeSchema, 1)],
+      ['Alpha', BuildRowKey(compRows[0], compositeSchema, 0)],
+    ]);
+
+    // Keyless rows: row 0 is in 'Done', row 1 is in 'Open', columnOrder puts 'Open' first
+    const keylessRows = [
+      { Name: 'FirstInData', Status: 'Done' },
+      { Name: 'SecondInData', Status: 'Open' },
+      { Name: 'ThirdInData', Status: 'Open' },
+    ];
+    fixture.componentRef.setInput('Schema', keylessSchema);
+    fixture.componentRef.setInput('Data', keylessRows);
+    fixture.componentRef.setInput('Config', { groupByField: 'Status', columnOrder: ['Open', 'Done'] });
+    fixture.detectChanges();
+
+    // Open column renders first (indices 1, 2), Done column renders last (index 0)
+    expect(comp.Cards.map((c) => [c.Title, c.ID])).toEqual([
+      ['SecondInData', BuildRowKey(keylessRows[1], keylessSchema, 1)],
+      ['ThirdInData', BuildRowKey(keylessRows[2], keylessSchema, 2)],
+      ['FirstInData', BuildRowKey(keylessRows[0], keylessSchema, 0)],
+    ]);
+
+    const afterSelectKeys: string[] = [];
+    comp.AfterRowSelect.subscribe((args) => afterSelectKeys.push(args.RowKey));
+    comp.OnCardClicked(comp.Cards[0]); // SecondInData (row-1)
+    expect(afterSelectKeys).toEqual(['row-1']);
   });
 });
