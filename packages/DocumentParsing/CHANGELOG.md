@@ -1,5 +1,7 @@
 # @memberjunction/document-parsing
 
+## 6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

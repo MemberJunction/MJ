@@ -88,7 +88,11 @@ describe('P1 runtime prompt metadata & parity', () => {
             expect(seenIds.has(id.toUpperCase())).toBe(false);
             seenIds.add(id.toUpperCase());
 
-            expect(rec.sync).toBeUndefined();
+            if (rec.sync !== undefined) {
+                const sync = rec.sync as Record<string, unknown>;
+                expect(typeof sync['lastModified']).toBe('string');
+                expect(typeof sync['checksum']).toBe('string');
+            }
             expect(rec.fields.Status).toBe('Active');
             expect(seenNames.has(rec.fields.Name)).toBe(false);
             seenNames.add(rec.fields.Name);
@@ -114,7 +118,11 @@ describe('P1 runtime prompt metadata & parity', () => {
             const rec = records.find((r) => r.fields.Name === name);
             expect(rec, `missing record ${name}`).toBeDefined();
             expect(rec!.primaryKey?.ID ?? '').toMatch(UUID_V4_REGEX);
-            expect(rec!.sync).toBeUndefined();
+            if (rec!.sync !== undefined) {
+                const sync = rec!.sync as Record<string, unknown>;
+                expect(typeof sync['lastModified']).toBe('string');
+                expect(typeof sync['checksum']).toBe('string');
+            }
             expect(rec!.fields.TemplateText?.startsWith('@file:')).toBe(true);
             const tplPath = resolve(PROMPTS_DIR, rec!.fields.TemplateText!.slice('@file:'.length));
             expect(existsSync(tplPath)).toBe(true);

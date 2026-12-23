@@ -20,6 +20,10 @@
           "TemplateText": "@file:templates/browser-extension-sidepanel-suppressed-instructions.template.md",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.074Z",
+          "checksum": "f929a4ea79573a5d223a2234cc3447bdca96040e98212b546af15dce4b3c6e9f"
         }
       }
     ],
@@ -33,6 +37,10 @@
           "Name": "assistantDisplayName",
           "Type": "Scalar",
           "Description": "Branded display name of the assistant operating inside the side panel."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.089Z",
+          "checksum": "5dd43a97cffe3d96d1353f78b0d0a44e91d1c83728775a70da2829f337d3cc85"
         }
       },
       {
@@ -44,6 +52,10 @@
           "Name": "brandName",
           "Type": "Scalar",
           "Description": "Branded product name of the browser extension host."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.100Z",
+          "checksum": "9d8a9280c840766cccf57850e573d9e923ded9d514940c9894cc8f9ce73e3e89"
         }
       },
       {
@@ -55,8 +67,16 @@
           "Name": "reasonSentence",
           "Type": "Scalar",
           "Description": "Human-readable sentence explaining why perception and browser tools are unavailable."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.110Z",
+          "checksum": "292e7d2475519189ca5421cff454afc0432e366d521c746d92ceb2423698351d"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:58.254Z",
+    "checksum": "d628e22d43d12b8bfe0a676166a78ab8645923111b63858a98d49b47de5ba442"
   }
 }
