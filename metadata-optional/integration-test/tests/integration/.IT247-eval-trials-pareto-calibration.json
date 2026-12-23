@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT247 - Eval Trials, Pareto Frontier and Judge Calibration",
+    "Description": "Deterministic ($0, non-mutating) verification for Wave 2 A-S3: TPC1 bounded TrialScheduler concurrency, deterministic seeds, overflow-safe pass@k/pass^k, and median/p95 latency; TPC2 pre-spawn budgetCapUSD guard and AbortSignal cancellation; TPC3 ParallelParent cost projection without double-counting; TPC4 pure 2D/3D Pareto frontier dominance without caller mutation; TPC5 DecisionJudge vs LLMJudge/human calibration metrics & confusion matrix; TPC6 MJ: Test Runs ConfigurationObject round-trip for trial and oracleDisagreement metadata.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "TrialScheduler, Pareto frontier, ParallelParent cost projection, DecisionJudge calibration, and TestRun ConfigurationObject metadata all pass deterministically."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "eval-trials-pareto-calibration"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D429C8AA-A20B-4C5B-A179-053127FACFA3"
+  }
+}

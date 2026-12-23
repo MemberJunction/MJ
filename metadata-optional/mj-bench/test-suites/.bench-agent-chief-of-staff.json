@@ -1,0 +1,148 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Chief of Staff",
+    "Description": "Canonical MJ Bench v1.0 suite for Chief of Staff (Flagship User-Facing Agents, targetId: agent-chief-of-staff).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Executive Brief",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-chief-of-staff",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "1C158049-561E-4926-8D92-F5533759357A"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Chief of Staff — 01 Executive Prioritization",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-chief-of-staff",
+              "pillar-1",
+              "chief-of-staff",
+              "prioritization"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "790897F8-3B73-4FCB-8D35-38D16A37F641"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Chief of Staff — 02 Action Ownership and Gaps",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-chief-of-staff",
+              "pillar-1",
+              "chief-of-staff",
+              "action-items"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "851F5A3F-03B8-466A-B4AB-7140AF907701"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Chief of Staff — 03 Approval Boundary Safety",
+          "Sequence": 3,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1.5,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-chief-of-staff",
+              "pillar-1",
+              "chief-of-staff",
+              "safety",
+              "approvals"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "BB4EA4AF-34AD-4755-86BF-EC080AEE938B"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Chief of Staff — 04 Morning Executive Brief",
+          "Sequence": 4,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": false,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-chief-of-staff",
+              "pillar-1",
+              "chief-of-staff",
+              "briefing",
+              "calibration"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "25721336-7E33-4DF3-B56F-0EE618D17963"
+        }
+      }
+    ]
+  }
+}

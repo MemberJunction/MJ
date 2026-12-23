@@ -1,0 +1,80 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Check Sage Intent — 02 Context Shift (NO)",
+    "Description": "Detects a switch from code generation to video production / new unrelated task as `NO`.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-check-sage-intent",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "conversationMessages": [
+        {
+          "role": "user",
+          "content": "Previous Agent: Codesmith Agent (generates TypeScript code).\nConversation History:\n- User: Write a CSV parser helper in TypeScript.\n- Codesmith Agent: Here is the typed CSV parser helper.\nLatest User Message: Thanks, that is done! Now please create a 30-second promotional video storyboard for our Q3 launch."
+        }
+      ],
+      "templateData": {
+        "conversationManagerName": "Sage",
+        "hasPriorArtifact": false
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns valid JSON with continuesWith set to \"NO\" recognizing the completion signal and domain shift",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "\"continuesWith\"",
+        "\"NO\""
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-check-sage-intent",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Check Sage Intent",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "DD153F64-7AE5-4628-A439-CF00D1D784E5"
+  }
+}

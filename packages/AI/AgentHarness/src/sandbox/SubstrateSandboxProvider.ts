@@ -12,6 +12,7 @@ import {
     NormalizeSubstrateVersion,
     ResumeSubstrateActorOptions,
     SubstrateActorState,
+    SubstrateActorTemplate,
     SubstrateDeleteActorOptions,
     SubstrateResourceVersion,
     SubstrateVersionsEqual,
@@ -1253,6 +1254,16 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const explicitFidelity = config.substrate?.preferredFidelity ?? this.defaults.preferredFidelity;
         this.validateRuntimeOptions(merged);
 
+        const requestedImage = config.Image?.trim() || merged.actorTemplateImage?.trim();
+        const requireImageMatch = Boolean(config.Image?.trim());
+        const cpuMillicores = toPositiveCpuMillicores(config.Cpus);
+        const memoryBytes = toPositiveMemoryBytes(config.MemoryMb);
+        const templateCheckOptions = {
+            requireImageMatch,
+            ...(cpuMillicores !== undefined ? { cpuMillicores } : {}),
+            ...(memoryBytes !== undefined ? { memoryBytes } : {}),
+        };
+
         const concurrency = config.Concurrency ?? 'queue';
         const isFork = concurrency === 'fork';
         const resumeCheckpoint = !isFork ? config.ResumeCheckpoint : undefined;
@@ -1343,7 +1354,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     merged.actorTemplateName,
                     merged.preferredFidelity,
                     explicitFidelity !== undefined,
-                    merged.actorTemplateImage,
+                    requestedImage,
+                    templateCheckOptions,
                 );
                 const created = await client.CreateActor({
                     atespace,
@@ -1386,7 +1398,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         merged.actorTemplateName,
                         merged.preferredFidelity,
                         explicitFidelity !== undefined,
-                        merged.actorTemplateImage,
+                        requestedImage,
+                        templateCheckOptions,
                     );
                     const created = await client.CreateActor({
                         atespace,
@@ -1469,7 +1482,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         existingTemplateName,
                         merged.preferredFidelity,
                         explicitFidelity !== undefined,
-                        undefined,
+                        requireImageMatch ? requestedImage : undefined,
+                        templateCheckOptions,
                     );
                 }
             }
@@ -2230,12 +2244,26 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         preferredFidelity: NonNullable<SubstrateSandboxOptions['preferredFidelity']>,
         requireConfirmedFidelity: boolean,
         actorTemplateImage?: string,
+        options?: {
+            requireImageMatch?: boolean;
+            cpuMillicores?: number;
+            memoryBytes?: number;
+        },
     ): Promise<void> {
         const desiredWire = MapSnapshotFidelityToWire(preferredFidelity);
+        const expectedImage = actorTemplateImage?.trim();
+        const requireImageMatch = options?.requireImageMatch === true;
+        const cpuMillicores = options?.cpuMillicores;
+        const memoryBytes = options?.memoryBytes;
+        const requireResources = cpuMillicores !== undefined || memoryBytes !== undefined;
         // Per ateapi.proto, omitted snapshotConfig.preferred_fidelity defaults to SNAPSHOT_FIDELITY_MEMORY.
         // Therefore any non-MEMORY target (including MJ's default 'DISK' -> SNAPSHOT_FIDELITY_ROOTFS)
         // must be explicitly confirmed against the template even when not explicitly passed by the caller.
-        const mustConfirm = requireConfirmedFidelity || desiredWire !== 'SNAPSHOT_FIDELITY_MEMORY';
+        const mustConfirm =
+            requireConfirmedFidelity ||
+            desiredWire !== 'SNAPSHOT_FIDELITY_MEMORY' ||
+            requireImageMatch ||
+            requireResources;
         if (!client.GetActorTemplate) {
             if (mustConfirm) {
                 throw new Error(
@@ -2246,51 +2274,55 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         }
         const existingTemplate = await client.GetActorTemplate(templateAtespace, templateName);
         if (existingTemplate) {
-            const actualWire = existingTemplate.snapshotConfig?.preferredFidelity;
-            if (!actualWire) {
-                if (mustConfirm) {
-                    throw new Error(
-                        `ActorTemplate ${templateAtespace}/${templateName} omits snapshotConfig.preferredFidelity ` +
-                            `(control-plane defaults to SNAPSHOT_FIDELITY_MEMORY); cannot confirm effective preferredFidelity=${preferredFidelity} (${desiredWire}).`,
-                    );
-                }
-                return;
-            }
-            if (actualWire !== desiredWire) {
-                throw new Error(
-                    `ActorTemplate ${templateAtespace}/${templateName} has preferredFidelity=${actualWire}, ` +
-                        `which conflicts with requested preferredFidelity=${preferredFidelity} (${desiredWire}).`,
-                );
-            }
+            this.assertTemplateFidelityAndSpec(
+                existingTemplate,
+                templateAtespace,
+                templateName,
+                preferredFidelity,
+                desiredWire,
+                mustConfirm,
+                expectedImage,
+                requireImageMatch,
+                cpuMillicores,
+                memoryBytes,
+                false,
+            );
             return;
         }
-        if (actorTemplateImage && client.CreateActorTemplate) {
+        if (expectedImage && client.CreateActorTemplate) {
             const createdTemplate = await client.CreateActorTemplate({
                 atespace: templateAtespace,
                 name: templateName,
-                image: actorTemplateImage,
+                image: expectedImage,
                 preferredFidelity,
+                ...(cpuMillicores !== undefined ? { cpuMillicores } : {}),
+                ...(memoryBytes !== undefined ? { memoryBytes } : {}),
             });
-            let actualWire = createdTemplate?.snapshotConfig?.preferredFidelity;
-            if (!actualWire && client.GetActorTemplate) {
+            let templateToVerify = createdTemplate;
+            if (
+                (!templateToVerify?.snapshotConfig?.preferredFidelity ||
+                    (requireImageMatch && !templateToVerify?.containers?.length) ||
+                    (requireResources && !templateToVerify?.resources?.limits)) &&
+                client.GetActorTemplate
+            ) {
                 const reloaded = await client.GetActorTemplate(templateAtespace, templateName);
-                actualWire = reloaded?.snapshotConfig?.preferredFidelity;
-            }
-            if (!actualWire) {
-                if (mustConfirm) {
-                    throw new Error(
-                        `Auto-created ActorTemplate ${templateAtespace}/${templateName} omits snapshotConfig.preferredFidelity; ` +
-                            `cannot confirm effective preferredFidelity=${preferredFidelity} (${desiredWire}).`,
-                    );
+                if (reloaded) {
+                    templateToVerify = reloaded;
                 }
-                return;
             }
-            if (actualWire !== desiredWire) {
-                throw new Error(
-                    `Auto-created ActorTemplate ${templateAtespace}/${templateName} returned preferredFidelity=${actualWire}, ` +
-                        `which conflicts with requested preferredFidelity=${preferredFidelity} (${desiredWire}).`,
-                );
-            }
+            this.assertTemplateFidelityAndSpec(
+                templateToVerify,
+                templateAtespace,
+                templateName,
+                preferredFidelity,
+                desiredWire,
+                mustConfirm,
+                expectedImage,
+                requireImageMatch,
+                cpuMillicores,
+                memoryBytes,
+                true,
+            );
             return;
         }
         if (mustConfirm) {
@@ -2298,6 +2330,64 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 `ActorTemplate ${templateAtespace}/${templateName} was not found and no actorTemplateImage was supplied; ` +
                     `cannot confirm effective preferredFidelity=${preferredFidelity} (${desiredWire}).`,
             );
+        }
+    }
+
+    private assertTemplateFidelityAndSpec(
+        template: SubstrateActorTemplate | null | undefined,
+        templateAtespace: string,
+        templateName: string,
+        preferredFidelity: NonNullable<SubstrateSandboxOptions['preferredFidelity']>,
+        desiredWire: ReturnType<typeof MapSnapshotFidelityToWire>,
+        mustConfirm: boolean,
+        expectedImage: string | undefined,
+        requireImageMatch: boolean,
+        cpuMillicores: number | undefined,
+        memoryBytes: number | undefined,
+        isAutoCreated: boolean,
+    ): void {
+        const prefix = isAutoCreated ? 'Auto-created ActorTemplate' : 'ActorTemplate';
+        const actualWire = template?.snapshotConfig?.preferredFidelity;
+        if (!actualWire) {
+            if (mustConfirm) {
+                const suffix = isAutoCreated ? '' : ' (control-plane defaults to SNAPSHOT_FIDELITY_MEMORY)';
+                throw new Error(
+                    `${prefix} ${templateAtespace}/${templateName} omits snapshotConfig.preferredFidelity${suffix}; ` +
+                        `cannot confirm effective preferredFidelity=${preferredFidelity} (${desiredWire}).`,
+                );
+            }
+        } else if (actualWire !== desiredWire) {
+            throw new Error(
+                `${prefix} ${templateAtespace}/${templateName} has preferredFidelity=${actualWire}, ` +
+                    `which conflicts with requested preferredFidelity=${preferredFidelity} (${desiredWire}).`,
+            );
+        }
+
+        if (expectedImage) {
+            const containers = template?.containers ?? [];
+            if (containers.length === 0) {
+                if (requireImageMatch) {
+                    throw new Error(
+                        `${prefix} ${templateAtespace}/${templateName} omits container image metadata; ` +
+                            `cannot verify pinned image "${expectedImage}".`,
+                    );
+                }
+            } else if (!containers.some((c) => c.image === expectedImage)) {
+                const actualImages = containers.map((c) => c.image).join(', ');
+                throw new Error(
+                    `${prefix} ${templateAtespace}/${templateName} image "${actualImages}" ` +
+                        `does not match requested pinned image "${expectedImage}".`,
+                );
+            }
+        }
+
+        const limits = template?.resources?.limits;
+        const label = `${prefix} ${templateAtespace}/${templateName}`;
+        if (cpuMillicores !== undefined) {
+            assertPositiveResourceLimit(limits?.cpuMillicores, cpuMillicores, 'cpuMillicores', 'm', label);
+        }
+        if (memoryBytes !== undefined) {
+            assertPositiveResourceLimit(limits?.memoryBytes, memoryBytes, 'memoryBytes', ' bytes', label);
         }
     }
 
@@ -2519,4 +2609,67 @@ function buildDeleteActorOptions(
 
 function isPreconditionMismatchError(detail: string): boolean {
     return /(?:\b409\b|\b412\b|FAILED_PRECONDITION|precondition|uid mismatch|version mismatch)/i.test(detail);
+}
+
+const MILLICORES_PER_CPU = 1000; // Standard Kubernetes/Substrate CPU millicore conversion
+const BYTES_PER_MIB = 1024 * 1024; // Binary mebibyte conversion for Substrate memory limits
+
+function toPositiveCpuMillicores(cpus: number | undefined): number | undefined {
+    if (cpus === undefined) {
+        return undefined;
+    }
+    if (typeof cpus !== 'number' || !Number.isFinite(cpus) || cpus <= 0) {
+        throw new Error(`Invalid Substrate Cpus limit: ${String(cpus)}. Must be a positive finite number.`);
+    }
+    return Math.round(cpus * MILLICORES_PER_CPU);
+}
+
+function toPositiveMemoryBytes(memoryMb: number | undefined): number | undefined {
+    if (memoryMb === undefined) {
+        return undefined;
+    }
+    if (typeof memoryMb !== 'number' || !Number.isFinite(memoryMb) || memoryMb <= 0) {
+        throw new Error(`Invalid Substrate MemoryMb limit: ${String(memoryMb)}. Must be a positive finite number.`);
+    }
+    return Math.round(memoryMb * BYTES_PER_MIB);
+}
+
+function normalizePositiveInt64(raw: unknown): number | undefined {
+    if (typeof raw === 'number') {
+        return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+    }
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!/^[1-9]\d*$/.test(trimmed)) {
+            return undefined;
+        }
+        const parsed = Number(trimmed);
+        return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+    }
+    return undefined;
+}
+
+function assertPositiveResourceLimit(
+    raw: unknown,
+    expected: number,
+    fieldName: 'cpuMillicores' | 'memoryBytes',
+    unitSuffix: string,
+    label: string,
+): void {
+    if (raw === undefined || raw === null) {
+        throw new Error(
+            `${label} omits resources.limits.${fieldName}; cannot verify requested ${fieldName}=${expected}${unitSuffix}.`,
+        );
+    }
+    const actual = normalizePositiveInt64(raw);
+    if (actual === undefined) {
+        throw new Error(
+            `${label} has malformed resources.limits.${fieldName}=${String(raw)}; cannot verify requested ${fieldName}=${expected}${unitSuffix}.`,
+        );
+    }
+    if (actual !== expected) {
+        throw new Error(
+            `${label} has ${fieldName}=${actual}, which conflicts with requested ${fieldName}=${expected}.`,
+        );
+    }
 }

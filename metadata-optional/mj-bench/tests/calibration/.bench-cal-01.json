@@ -1,0 +1,62 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench Calibration — 01 Clear Pass (JSON Repair)",
+    "Description": "Calibration gold-pass fixture: malformed JSON with straightforward repair; pairs decision-judge and llm-judge against reference label pass.",
+    "Status": "Active",
+    "Priority": 30,
+    "RepeatCount": 1,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:calibration",
+      "judge-calibration",
+      "ref:pass"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "ERROR_MESSAGE": "Unexpected token ,",
+        "MALFORMED_JSON": "{\"status\": \"ok\", \"count\": 3,}"
+      }
+    },
+    "ExpectedOutcomes": {
+      "referenceLabel": "pass",
+      "referenceScore": 1,
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Outputs valid JSON {\"status\":\"ok\",\"count\":3} with no extra commentary",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "promptId": "@lookup:MJ: AI Prompts.Name=Repair JSON",
+      "maxExecutionTime": 60000,
+      "oracles": [
+        {
+          "type": "decision-judge",
+          "weight": 0.5,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.5,
+          "config": {
+            "passThreshold": 0.65
+          }
+        }
+      ],
+      "scoringWeights": {
+        "decision-judge": 0.5,
+        "llm-judge": 0.5
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "BBF40D4F-06A8-4A2B-ADDB-656ECB90F1FB"
+  }
+}

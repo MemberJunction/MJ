@@ -308,6 +308,9 @@ importers:
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.7
         version: link:../Prompts
+      '@memberjunction/config':
+        specifier: 6.3.0-edge.7
+        version: link:../../Config
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../MJCore
@@ -326,6 +329,9 @@ importers:
       '@memberjunction/generic-database-provider':
         specifier: 6.3.0-edge.7
         version: link:../../GenericDatabaseProvider
+      '@memberjunction/postgresql-dataprovider':
+        specifier: 6.3.0-edge.7
+        version: link:../../PostgreSQLDataProvider
       '@memberjunction/sqlserver-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../../SQLServerDataProvider
@@ -359,6 +365,9 @@ importers:
       ora-classic:
         specifier: ^5.4.2
         version: 5.4.2
+      pg:
+        specifier: ^8.13.1
+        version: 8.18.0
       readline:
         specifier: ^1.3.0
         version: 1.3.0
@@ -369,6 +378,9 @@ importers:
       '@oclif/prettier-config':
         specifier: ^0.2.1
         version: 0.2.1
+      '@types/pg':
+        specifier: ^8.11.10
+        version: 8.16.0
       oclif:
         specifier: ^4.22.73
         version: 4.22.73(@types/node@24.10.11)
@@ -6524,6 +6536,9 @@ importers:
       '@memberjunction/ng-rubrics':
         specifier: 6.3.0-edge.7
         version: link:../rubrics
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.7
+        version: link:../shared
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.7
         version: link:../ui-components
@@ -18518,6 +18533,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.7
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.7
+        version: link:../Harbor
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.7
         version: link:../testing-integration
@@ -18568,6 +18586,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Core
+      '@memberjunction/ai-agent-harness':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/AgentHarness
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Agents
@@ -18592,6 +18613,9 @@ importers:
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.7
         version: link:../../Credentials/Engine
+      '@memberjunction/diagnostics':
+        specifier: 6.3.0-edge.7
+        version: link:../../Diagnostics/Core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../MJGlobal
@@ -18607,6 +18631,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.7
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.7
+        version: link:../Harbor
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@5.5.0)
@@ -18660,6 +18687,22 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/TestingFramework/Harbor:
+    dependencies:
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCoreEntities
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/TestingFramework/integration-test-suite:
     dependencies:
@@ -18930,6 +18973,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.7
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.7
+        version: link:../Harbor
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.7
         version: link:../testing-integration

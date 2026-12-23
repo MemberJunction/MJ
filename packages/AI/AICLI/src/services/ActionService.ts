@@ -182,6 +182,12 @@ Next steps:
         Filters: []
       });
 
+      // Wait for the background action-log save to settle before returning so CLI
+      // provider teardown cannot race the INSERT/UPDATE.
+      if (executionResult?.LogEntryPersisted) {
+        await executionResult.LogEntryPersisted.catch(() => {});
+      }
+
       const duration = Date.now() - startTime;
 
       if (executionResult && executionResult.Success) {

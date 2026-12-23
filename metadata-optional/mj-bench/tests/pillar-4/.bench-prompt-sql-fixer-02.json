@@ -1,0 +1,92 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — SQL Query Fixer — 02 Preserve Nunjucks Param",
+    "Description": "Fixes a LIMIT -> TOP T-SQL syntax error while preserving Nunjucks `{{ MinScore }}` parameterization.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-sql-query-fixer",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "_SQL_DIALECT_NAME": "SQL Server (T-SQL)",
+        "_SQL_DIALECT_RULES": "Use TOP (N) instead of LIMIT. Preserve Nunjucks {{ param }} placeholders verbatim.",
+        "userQuestion": "Return top 10 passing runs above MinScore.",
+        "description": "Top passing runs filtered by score threshold.",
+        "technicalDescription": "Convert LIMIT 10 to T-SQL TOP (10) while keeping the Nunjucks parameter.",
+        "originalSQL": "SELECT ID, Score FROM __mj.vwTestRuns WHERE Score >= {{ MinScore | sqlNumber }} ORDER BY Score DESC LIMIT 10;",
+        "errorMessage": "Incorrect syntax near 'LIMIT'.",
+        "parameters": [
+          {
+            "name": "MinScore",
+            "type": "number",
+            "description": "Minimum score",
+            "sampleValue": 0.7
+          }
+        ]
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Replaces LIMIT 10 with T-SQL TOP (10) / TOP 10 syntax cleanly",
+          "weight": 2
+        },
+        {
+          "criterion": "Preserves the Nunjucks MinScore placeholder without hardcoding 0.7",
+          "weight": 1.5
+        }
+      ],
+      "responsePatterns": [
+        "TOP",
+        "MinScore",
+        "ORDER BY"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-sql-query-fixer",
+      "promptId": "@lookup:MJ: AI Prompts.Name=SQL Query Fixer",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "10819DF0-37DB-4962-B556-0D7AD9F8BA71"
+  }
+}

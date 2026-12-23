@@ -4,7 +4,7 @@ MemberJunction's **own integration-test content** — every check bundle, the sp
 their heavy dependencies. This package is the *content* half of the July-2026 framework/content
 split; the *framework* half (registry, check contracts, `TestRunner`, bootstraps,
 `IntegrationTestDriver`, instrumented cache, tiers) is the published
-[`@memberjunction/testing-integration`](../testing-integration/) package.
+[`@memberjunction/testing-integration`](../testing-integration/README.md) package.
 
 ## Why this package is private
 
@@ -59,20 +59,27 @@ silently rot.
 
 ## Running the suite
 
-**Single entry path: `mj test`.** The old per-bundle `tsx` dispatchers and `run-all.ts` are
-gone (see [`packages/MJServer/integration-test-scripts/README.md`](../../MJServer/integration-test-scripts/README.md)
-for the pointer page).
+**Single entry path: `mj test`.** Both the `$0` deterministic gate and the live-model suite execute headlessly through `IntegrationTestDriver` (from [`@memberjunction/testing-integration`](../testing-integration/README.md)):
 
 ```bash
-# The whole deterministic tier (from repo root)
-npm run test:integration          # = MJ_INTEGRATION_TEST=1 mj test suite "Integration Tests — Deterministic"
+# 1. Deterministic ($0) tier — required PR gate (from repo root)
+pnpm run test:integration          # = MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic"
 
-# One bundle while iterating (by its IT record name)
-MJ_INTEGRATION_TEST=1 npx mj test run --name "IT01 - Server RunView Cache Integrity"
+# 2. Live-model tier — requires MJAPI running + AI_VENDOR_API_KEY__* in .env and packages/MJAPI/.env
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"
 
-# This package's own unit tests (registry counts + sibling parity — no DB)
-npm run test
+# 3. Filter by transport (client-first doctrine: client exercises real MJAPI GraphQL; server exercises DB provider)
+MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic" --transport client
+MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic" --transport server
+
+# 4. Single bundle while iterating (by its MJ: Tests name)
+MJ_INTEGRATION_TEST=1 pnpm mj test run --name "IT01 - Server RunView Cache Integrity"
+
+# 5. This package's own unit tests + rig type-check (no DB required)
+cd packages/TestingFramework/integration-test-suite && pnpm test
 ```
+
+> **Client-First Transport Doctrine:** Prefer `transport: 'client'` (exercising the real GraphQL/MJAPI boundary with auth, RLS, and FLS in effect) whenever a behavior is observable over the wire; reserve `transport: 'server'` for direct provider, transaction-group, or instrumented-cache invariants. See [Integration Testing Quickstart](../../../guides/INTEGRATION_TESTING_QUICKSTART.md) for tier rules (`deterministic`, `RUN_MUTATION_TESTS=1`, `RUN_AGENT_TESTS=1`).
 
 ### ⚠️ Metadata is load-bearing
 
@@ -80,7 +87,7 @@ npm run test
 (fresh dev DB, CI) must seed them once** or `mj test` has nothing to dispatch:
 
 ```bash
-npx mj sync push --dir=metadata-optional/integration-test
+pnpm mj sync push --dir=metadata-optional/integration-test
 ```
 
 ## Adding a new bundle
@@ -169,5 +176,8 @@ type-checks this folder; the package's `pnpm test` runs it too.
 - [`docs/README.md`](docs/README.md) — **this suite's documentation home**: comprehensive per-sub-suite docs (cache, data-access, security, writes/transactions, AI, platform — mechanism, per-check inventory, tiers/transports, known pinned gaps) plus the [candidate test-catalog](docs/test-catalog.md)
 - **Canon Wave 1b Graph Extraction (`canon-wave1b-extraction` / `IT201` & `canon-wave1b-extraction-live` / `IT202`)**: real-DB deterministic checks (`W1B_1`–`W1B_5`) in [`src/checks/canon-wave1b-extraction.checks.ts`](src/checks/canon-wave1b-extraction.checks.ts) covering model-only concept/edge persistence, zero document-tag leakage into `Synonyms`, adversarial prompt-injection `Status = 'Proposed'` enforcement & edge endpoint validation, `MJ: Content Item Attributes` SHA-256 hash caching, `MaxCostPerRunUSD` cap stop, and unconfigured `GraphStage` skipping across SQL Server and PostgreSQL; plus live-model SG5 parity (`SG5_LIVE`) in [`src/checks/canon-wave1b-extraction-live.checks.ts`](src/checks/canon-wave1b-extraction-live.checks.ts) and recorded Gemini 4 Hydrogen replay in [`src/checks/fixtures/sg5-gemini4-hydrogen-replay.json`](src/checks/fixtures/sg5-gemini4-hydrogen-replay.json).
 - [`guides/INTEGRATION_TESTING_QUICKSTART.md`](../../../guides/INTEGRATION_TESTING_QUICKSTART.md) — the full quickstart
+- [`guides/testing-framework/README.md`](../../../guides/testing-framework/README.md) — flagship Testing Framework Guide
+- [`packages/TestingFramework/README.md`](../README.md) — Testing Framework subsystem root & package catalog
+- [`packages/TestingFramework/testing-integration/README.md`](../testing-integration/README.md) — shippable framework API & performance benchmarking engine
 - [`packages/TestingFramework/testing-integration/CATALOG.md`](../testing-integration/CATALOG.md) — the living coverage index
 - [`plans/integration-test-expansion/framework-restructure-proposal.md`](../../../plans/integration-test-expansion/framework-restructure-proposal.md) — the restructure rationale (executed 2026-07-20)
