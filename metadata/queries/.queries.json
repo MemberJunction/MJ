@@ -151,6 +151,8 @@
             "config": {
               "layoutMode": "feed",
               "dateFieldName": "installed_on",
+              "titleField": "description",
+              "subtitleField": "script",
               "colorByField": "type",
               "orientation": "vertical",
               "sortOrder": "desc",
