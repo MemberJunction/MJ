@@ -86,6 +86,8 @@ npm run deps:unused
 npm run deps:full
 ```
 
+Do not run this in a checkout whose path contains a folder that `.gitignore` lists, such as `.claude/worktrees/` or `tmp/`. In such a checkout, Knip skips the files that a `package.json` names, so it can report less than CI does.
+
 ## Configuration
 
 The Knip configuration is in `/knip.json`:

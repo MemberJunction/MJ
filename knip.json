@@ -21,6 +21,10 @@
     "karma-jasmine",
     "karma-jasmine-html-reporter"
   ],
+  "ignoreIssues": {
+    // This suite has no package.json. Its tsconfig.json maps the MJ packages to their dist folders.
+    "tests/scenarios/chief-of-staff/**": ["unlisted"]
+  },
   "workspaces": {
     "packages/MobileApp": {
       // babel.config.js resolves this preset through expo, which ships the version that fits its SDK.
