@@ -1204,6 +1204,36 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           checkboxes: (params) => !params.data?.__mjDetailForKey && !params.data?.__mjIsFooterSummary,
           headerCheckbox: true,
           enableClickSelection: true,
+          isRowSelectable: (node) => !node.data?.__mjDetailForKey && !node.data?.__mjIsFooterSummary,
+        },
+        postSortRows: (params) => {
+          const nodes = params.nodes;
+          if (!nodes || nodes.length === 0) return;
+          const detailByParent = new Map<string, (typeof nodes)[number]>();
+          const parentNodes: Array<(typeof nodes)[number]> = [];
+          for (const node of nodes) {
+            const detailFor = node.data?.__mjDetailForKey;
+            if (detailFor) {
+              detailByParent.set(detailFor, node);
+            } else {
+              parentNodes.push(node);
+            }
+          }
+          if (detailByParent.size === 0) return;
+          const reordered: Array<(typeof nodes)[number]> = [];
+          for (const parent of parentNodes) {
+            reordered.push(parent);
+            const rowKey = parent.data?.__mjRowKey;
+            if (rowKey && detailByParent.has(rowKey)) {
+              reordered.push(detailByParent.get(rowKey)!);
+              detailByParent.delete(rowKey);
+            }
+          }
+          for (const leftover of detailByParent.values()) {
+            reordered.push(leftover);
+          }
+          nodes.length = 0;
+          nodes.push(...reordered);
         },
         getRowId: (params) => {
           if (params.data.__mjDetailForKey) return `__detail__:${params.data.__mjDetailForKey}`;

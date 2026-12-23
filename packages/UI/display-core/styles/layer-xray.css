@@ -1,41 +1,52 @@
 /* ============================================================================
    Runtime Visual L0-L5 Layer X-Ray DEV Overlay Stylesheet
    Zero overhead when inactive (only active under html[data-mj-layer-xray="true"]).
+   Each visible layer renders a crisp 2px solid color-coded frame with 10px
+   left/right/bottom nesting indentation and a 24px top header strip holding
+   the layer's pill badge cleanly inside the frame — zero overlapping badges!
    100% `--mj-*` semantic design tokens — zero hardcoded hex / rgb / hsl / named colors.
    ============================================================================ */
 
 :where(html[data-mj-layer-xray="true"] [data-mj-ui-layer]) {
   position: relative;
+  box-sizing: border-box !important;
 }
 
 html[data-mj-layer-xray="true"] [data-mj-ui-layer]::after {
   content: attr(data-mj-ui-layer) " · " attr(data-mj-ui-name);
   position: absolute;
+  top: 3px;
+  left: 8px;
   pointer-events: none;
   z-index: 9990;
-  padding: 2px 7px;
+  padding: 1px 7px;
   border-radius: 4px;
   font-family: var(--mj-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10px;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 1.4;
   letter-spacing: 0.02em;
   white-space: nowrap;
-  max-width: calc(100% - 12px);
+  max-width: calc(100% - 16px);
   overflow: hidden;
   text-overflow: ellipsis;
-  box-shadow: var(--mj-shadow-sm);
+  box-shadow: var(--mj-shadow-xs, var(--mj-shadow-sm));
 }
 
-/* ── L5: Host App / Workspace (top-left, offset 4px) ──────────────────────── */
+/* ── L5: Host App / Workspace ─────────────────────────────────────────────── */
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l5="true"]) [data-mj-ui-layer="L5"] {
-  outline: 2px dashed var(--mj-text-violet, var(--mj-brand-primary));
-  outline-offset: -2px;
+  padding: 24px 10px 10px 10px !important;
+  border: 2px solid var(--mj-text-violet, var(--mj-brand-primary)) !important;
+  border-radius: 6px !important;
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--mj-text-violet, var(--mj-brand-primary)) 10%, transparent) 0px,
+    color-mix(in srgb, var(--mj-text-violet, var(--mj-brand-primary)) 10%, transparent) 24px,
+    color-mix(in srgb, var(--mj-text-violet, var(--mj-brand-primary)) 5%, transparent) 24px
+  ) !important;
 }
 
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l5="true"]) [data-mj-ui-layer="L5"]::after {
-  top: 4px;
-  left: 4px;
   background: var(--mj-text-violet, var(--mj-brand-primary));
   color: var(--mj-brand-on-primary, var(--mj-text-inverse));
   z-index: 9991;
@@ -45,15 +56,20 @@ html[data-mj-layer-xray="true"][data-mj-xray-hide-l5="true"] [data-mj-ui-layer="
   display: none;
 }
 
-/* ── L3A: Entity / Query Viewer (top-left staggered, offset 26px) ─────────── */
+/* ── L3A: Entity / Query Viewer ───────────────────────────────────────────── */
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l3a="true"]) [data-mj-ui-layer="L3A"] {
-  outline: 2px dashed var(--mj-status-warning);
-  outline-offset: -4px;
+  padding: 24px 10px 10px 10px !important;
+  border: 2px solid var(--mj-status-warning) !important;
+  border-radius: 6px !important;
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--mj-status-warning) 10%, transparent) 0px,
+    color-mix(in srgb, var(--mj-status-warning) 10%, transparent) 24px,
+    color-mix(in srgb, var(--mj-status-warning) 5%, transparent) 24px
+  ) !important;
 }
 
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l3a="true"]) [data-mj-ui-layer="L3A"]::after {
-  top: 26px;
-  left: 6px;
   background: var(--mj-status-warning);
   color: var(--mj-status-on-warning, var(--mj-text-primary));
   z-index: 9992;
@@ -63,17 +79,22 @@ html[data-mj-layer-xray="true"][data-mj-xray-hide-l3a="true"] [data-mj-ui-layer=
   display: none;
 }
 
-/* ── L2A / L2R: Data Viewer Orchestrator (top-right, offset 4px) ──────────── */
+/* ── L2A / L2R: Data Viewer Orchestrator ──────────────────────────────────── */
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l2="true"]) [data-mj-ui-layer="L2A"],
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l2="true"]) [data-mj-ui-layer="L2R"] {
-  outline: 2px dashed var(--mj-status-success);
-  outline-offset: -3px;
+  padding: 24px 10px 10px 10px !important;
+  border: 2px solid var(--mj-status-success) !important;
+  border-radius: 6px !important;
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--mj-status-success) 10%, transparent) 0px,
+    color-mix(in srgb, var(--mj-status-success) 10%, transparent) 24px,
+    color-mix(in srgb, var(--mj-status-success) 5%, transparent) 24px
+  ) !important;
 }
 
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l2="true"]) [data-mj-ui-layer="L2A"]::after,
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l2="true"]) [data-mj-ui-layer="L2R"]::after {
-  top: 4px;
-  right: 6px;
   background: var(--mj-status-success);
   color: var(--mj-status-on-success, var(--mj-text-primary));
   z-index: 9993;
@@ -84,17 +105,22 @@ html[data-mj-layer-xray="true"][data-mj-xray-hide-l2="true"] [data-mj-ui-layer="
   display: none;
 }
 
-/* ── L1A / L1R: Framework Containment Shell (top-right staggered, 26px) ───── */
+/* ── L1A / L1R: Framework Containment Shell ───────────────────────────────── */
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l1-shell="true"]) [data-mj-ui-layer="L1A"],
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l1-shell="true"]) [data-mj-ui-layer="L1R"] {
-  outline: 2px solid var(--mj-status-info);
-  outline-offset: -2px;
+  padding: 24px 10px 10px 10px !important;
+  border: 2px solid var(--mj-status-info) !important;
+  border-radius: 6px !important;
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--mj-status-info) 10%, transparent) 0px,
+    color-mix(in srgb, var(--mj-status-info) 10%, transparent) 24px,
+    color-mix(in srgb, var(--mj-status-info) 5%, transparent) 24px
+  ) !important;
 }
 
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l1-shell="true"]) [data-mj-ui-layer="L1A"]::after,
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l1-shell="true"]) [data-mj-ui-layer="L1R"]::after {
-  top: 26px;
-  right: 6px;
   background: var(--mj-status-info);
   color: var(--mj-status-on-info, var(--mj-text-primary));
   z-index: 9994;
@@ -105,15 +131,20 @@ html[data-mj-layer-xray="true"][data-mj-xray-hide-l1-shell="true"] [data-mj-ui-l
   display: none;
 }
 
-/* ── L1: Vanilla DOM Controller (bottom-right, offset 4px) ────────────────── */
+/* ── L1: Vanilla DOM Controller ───────────────────────────────────────────── */
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l1="true"]) [data-mj-ui-layer="L1"] {
-  outline: 2px solid var(--mj-brand-primary);
-  outline-offset: -4px;
+  padding: 24px 10px 10px 10px !important;
+  border: 2px solid var(--mj-brand-primary) !important;
+  border-radius: 6px !important;
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--mj-brand-primary) 10%, transparent) 0px,
+    color-mix(in srgb, var(--mj-brand-primary) 10%, transparent) 24px,
+    color-mix(in srgb, var(--mj-brand-primary) 5%, transparent) 24px
+  ) !important;
 }
 
 html[data-mj-layer-xray="true"]:not([data-mj-xray-hide-l1="true"]) [data-mj-ui-layer="L1"]::after {
-  bottom: 4px;
-  right: 6px;
   background: var(--mj-brand-primary);
   color: var(--mj-brand-on-primary, var(--mj-text-inverse));
   z-index: 9995;

@@ -49,7 +49,7 @@ import {
   imports: [MJDataGridComponent, GridRowDetailComposerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <ng-template #rowDetailSlot let-record="record" let-rowKey="rowKey">
+    <ng-template #rowDetailSlot let-record let-rowKey="RowKey">
       <mj-grid-row-detail-composer
         [Provider]="Provider"
         [Record]="record"

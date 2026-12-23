@@ -3310,12 +3310,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const sanitizedExisting = StripUniversalSearchText(existingDisplayState);
     const serializedConfigs = this.serializeViewTypeConfigs();
     if (option) {
-      const effectiveConfig = this.effectiveRendererConfig(option);
+      // Strip transient runtime RunViewParams (e.g., live ViewEntity instances carrying RxJS subscriptions)
+      // before placing config into canonical DisplayState so serialization never hits circular references.
+      const { params: _transientRunViewParams, ...serializableConfig } = this.effectiveRendererConfig(option);
+      void _transientRunViewParams;
       const idx = serializedConfigs.findIndex((entry) => UUIDsEqual(entry.viewTypeId, option.viewTypeId));
       if (idx >= 0) {
-        serializedConfigs[idx] = { viewTypeId: option.viewTypeId, config: effectiveConfig };
+        serializedConfigs[idx] = { viewTypeId: option.viewTypeId, config: serializableConfig };
       } else {
-        serializedConfigs.push({ viewTypeId: option.viewTypeId, config: effectiveConfig });
+        serializedConfigs.push({ viewTypeId: option.viewTypeId, config: serializableConfig });
       }
     }
     // Do NOT copy FilterText into universalSettings.searchText: <mj-entity-viewer> already filters
@@ -3326,7 +3329,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       SortState: this.InternalSortState,
       ExistingUniversal: sanitizedExisting?.universalSettings ?? null,
     });
-    const nextConfigSig = JSON.stringify(nextCanonical);
+    const nextConfigSig = this.computeSafeDisplayConfigSignature(nextCanonical);
     if (nextConfigSig !== this.lastCanonicalDisplayConfigSignature) {
       this.CanonicalDisplayConfig = nextCanonical;
       this.lastCanonicalDisplayConfigSignature = nextConfigSig;
@@ -3350,7 +3353,21 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
-  /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings, stripping transient `searchText`. */
+  /** Cycle-safe JSON signature for canonical DisplayState diffing. */
+  private computeSafeDisplayConfigSignature(config: IDisplayConfiguration): string {
+    const seen = new WeakSet<object>();
+    return JSON.stringify(config, (_key, value: unknown) => {
+      if (value !== null && typeof value === 'object') {
+        if (seen.has(value)) {
+          return '[Circular]';
+        }
+        seen.add(value);
+      }
+      return value;
+    });
+  }
+
+    /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings, stripping transient `searchText`. */
   private async persistCanonicalDisplayConfig(config: IDisplayConfiguration): Promise<boolean> {
     const sanitized = StripUniversalSearchText(config) ?? { viewTypeConfigs: [] };
     this.CanonicalDisplayConfig = sanitized;
