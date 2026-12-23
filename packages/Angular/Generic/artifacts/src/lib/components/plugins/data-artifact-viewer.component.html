@@ -65,6 +65,7 @@
             [Provider]="Provider"
             [Entity]="InlineViewEntityInfo"
             [ViewEntity]="InlineViewEntity"
+            [ViewTypeID]="InlineViewTypeID"
             [ExtraFilter]="InlineViewExtraFilter"
             [AutoSaveView]="false"
             [ShowRecycleBin]="false"
@@ -213,6 +214,18 @@
             Title="Couldn't load data"
             [Message]="ErrorMessage"
             Size="compact" />
+        } @else if (IsSyncedSavedQueryArtifact && spec.savedQueryId) {
+          <mj-query-viewer
+            [Provider]="Provider"
+            [QueryId]="spec.savedQueryId"
+            [MappedParameters]="SavedQueryMappedParameters"
+            [AutoRun]="true"
+            [ShowToolbar]="true"
+            [PersistState]="false"
+            [PersistParameters]="false"
+            (EntityLinkClick)="OnEntityLinkClick($event)"
+            (OpenQueryRecord)="OnOpenSavedQuery()">
+          </mj-query-viewer>
         } @else {
           <mj-query-data-grid
             [ColumnConfigs]="GridColumnConfigs"

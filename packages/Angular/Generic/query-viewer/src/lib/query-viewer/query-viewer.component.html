@@ -1,5 +1,7 @@
-<!-- Query Viewer Component -->
-<div class="query-viewer-container">
+<!-- Query Viewer Component (L3A over <mj-data-viewer> + SavedQueryDataSource) -->
+<div class="query-viewer-container" role="region" [attr.aria-label]="QueryInfo?.Name || AriaLabel">
+  <div class="mj-qv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
+
   <!-- Header bar when query is loaded -->
   @if (QueryInfo) {
     <div class="query-header">
@@ -7,35 +9,40 @@
         <h3 class="query-name">{{ QueryInfo.Name }}</h3>
         @if (QueryInfo.Category) {
           <span class="query-category">
-            <i class="fa-solid fa-folder"></i>
+            <i class="fa-solid fa-folder" aria-hidden="true"></i>
             {{ QueryInfo.Category }}
           </span>
         }
       </div>
-      <div class="query-actions">
+      <div class="query-actions" role="toolbar" aria-label="Query actions">
         <!-- Info button -->
-        <button (click)="OpenInfoPanel()"
+        <button
+          type="button"
+          (click)="OpenInfoPanel()"
           [disabled]="IsLoading"
           class="btn btn-secondary"
-          title="Query information">
-          <i class="fa-solid fa-info-circle"></i>
+          title="Query information"
+          aria-label="Query information">
+          <i class="fa-solid fa-info-circle" aria-hidden="true"></i>
           Info
         </button>
         <!-- Parameters button -->
         @if (HasParameters) {
           <button
+            type="button"
             (click)="OpenParametersPanel()"
             [disabled]="IsLoading"
             class="btn btn-secondary"
-            title="Edit parameters">
-            <i class="fa-solid fa-sliders"></i>
+            title="Edit parameters"
+            aria-label="Edit parameters">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
             Parameters
           </button>
         }
         <!-- Execution stats -->
         @if (ExecutionTimeMs !== null) {
-          <span class="execution-stats">
-            <i class="fa-solid fa-clock"></i>
+          <span class="execution-stats" [attr.aria-label]="'Execution time ' + ExecutionTimeMs + ' milliseconds'">
+            <i class="fa-solid fa-clock" aria-hidden="true"></i>
             {{ ExecutionTimeMs }}ms
           </span>
         }
@@ -47,16 +54,16 @@
   <div class="query-content">
     <!-- No query selected state -->
     @if (!QueryId) {
-      <div class="no-query-state">
-        <i class="fa-solid fa-database state-icon"></i>
+      <div class="no-query-state" role="status">
+        <i class="fa-solid fa-database state-icon" aria-hidden="true"></i>
         <p class="state-message">Select a query to view results</p>
       </div>
     }
 
     <!-- Query not found error -->
     @if (QueryId && !QueryInfo && LastError) {
-      <div class="error-state">
-        <i class="fa-solid fa-exclamation-triangle state-icon error"></i>
+      <div class="error-state" role="alert">
+        <i class="fa-solid fa-exclamation-triangle state-icon error" aria-hidden="true"></i>
         <p class="state-message">{{ LastError }}</p>
       </div>
     }
@@ -64,42 +71,61 @@
     <!-- Query description -->
     @if (QueryInfo?.Description && !HasRun) {
       <div class="query-description">
-        <i class="fa-solid fa-info-circle"></i>
+        <i class="fa-solid fa-info-circle" aria-hidden="true"></i>
         {{ QueryInfo?.Description }}
       </div>
     }
 
     <!-- Query execution error -->
     @if (LastError && HasRun) {
-      <div class="execution-error">
-        <i class="fa-solid fa-exclamation-circle"></i>
+      <div class="execution-error" role="alert">
+        <i class="fa-solid fa-exclamation-circle" aria-hidden="true"></i>
         <span>{{ LastError }}</span>
-        <button class="btn btn-secondary" (click)="Refresh()">Try Again</button>
+        <button type="button" class="btn btn-secondary" (click)="Refresh()">Try Again</button>
       </div>
     }
 
-    <!-- Grid -->
+    <!-- Unified 13-modality <mj-data-viewer> -->
     @if (QueryInfo) {
-      <mj-query-data-grid
+      <mj-data-viewer
         [Provider]="Provider"
-        [QueryInfo]="QueryInfo"
-        [Data]="QueryData"
-        [ExportDataProvider]="FetchAllRowsForExport"
-        [ParameterValues]="LastRunParameters"
+        [Schema]="QuerySchema"
+        [Data]="DisplayRows"
+        [DisplayConfiguration]="ActiveDisplayConfig"
+        [ActiveViewType]="ActiveViewType"
+        [ViewTypes]="ViewTypes"
+        [SelectedKeys]="SelectedKeys"
+        [ReadOnly]="true"
+        [Loading]="IsLoading"
         [TotalRowCount]="QueryTotalRowCount"
-        [PageNumber]="CurrentPageNumber"
-        [PageSize]="PageSize"
-        [SelectionMode]="SelectionMode"
         [ShowToolbar]="ShowToolbar"
-        [VisualConfig]="VisualConfig"
-        [IsLoading]="IsLoading"
-        (PageChange)="OnPageChange($event)"
-        (EntityLinkClick)="OnEntityLinkClick($event)"
-        (RowDoubleClick)="OnRowDoubleClick($event)"
-        (SelectionChange)="OnSelectionChange($event)"
-        (GridStateChange)="OnGridStateChange($event)"
-        (RefreshRequest)="OnRefreshRequest()">
-      </mj-query-data-grid>
+        [ShowViewSwitcher]="ShowViewSwitcher"
+        [ShowSearchBar]="ShowSearchBar"
+        [AllowViewSwitch]="AllowViewSwitch"
+        [AriaLabel]="QueryInfo.Name || AriaLabel"
+        (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
+        (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
+        (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
+        (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
+        (BeforeRowSelect)="OnDataViewerBeforeRowSelect($event)"
+        (AfterRowSelect)="OnDataViewerAfterRowSelect($event)"
+        (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
+        (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
+        (SelectionChange)="OnDataViewerSelectionChange($event)"
+        (DataRequest)="OnDataViewerDataRequest($event)"
+        (RefreshRequested)="OnRefreshRequest()">
+      </mj-data-viewer>
+
+      @if (ShowPager) {
+        <div class="mj-qv-pager">
+          <mj-pagination
+            [TotalRowCount]="QueryTotalRowCount"
+            [PageSize]="PageSize"
+            [PageNumber]="CurrentPageNumber"
+            (PageChange)="OnPageChange($event)">
+          </mj-pagination>
+        </div>
+      }
     }
   </div>
 

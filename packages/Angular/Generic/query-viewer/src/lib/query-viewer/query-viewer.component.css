@@ -150,10 +150,37 @@
     flex: 1;
 }
 
-/* Grid takes remaining space */
+/* Unified L2A data viewer fills remaining space */
+mj-data-viewer,
 mj-query-data-grid {
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.mj-qv-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.mj-qv-pager {
+    flex-shrink: 0;
+    border-top: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface-card);
+    padding: 4px 12px;
+}
+
+.btn:focus-visible {
+    outline: 2px solid var(--mj-border-focus);
+    outline-offset: 2px;
 }
 
 /* Buttons */

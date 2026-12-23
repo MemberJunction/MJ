@@ -1,5 +1,6 @@
 import { Component, EventEmitter, Input, OnInit, Output } from '@angular/core';
 import { RunQueryResult } from '@memberjunction/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 @Component({
   standalone: false,
@@ -7,7 +8,7 @@ import { RunQueryResult } from '@memberjunction/core';
   templateUrl: './single-query.component.html',
   styleUrls: ['./single-query.component.css']
 })
-export class SingleQueryComponent implements OnInit {
+export class SingleQueryComponent extends BaseAngularComponent implements OnInit {
   @Input() QueryId!: string;
 
   /** @deprecated Use {@link QueryId}. */

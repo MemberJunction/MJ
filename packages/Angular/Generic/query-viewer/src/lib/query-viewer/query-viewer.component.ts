@@ -13,13 +13,23 @@ import {
     inject
 } from '@angular/core';
 import { Subject } from 'rxjs';
-import { takeUntil } from 'rxjs/operators';
-import { IMetadataProvider, RunQuery, RunQueryParams, RunQueryResult } from '@memberjunction/core';
+import { IMetadataProvider, IRunQueryProvider, LogError, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
-import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
+import { MJQueryEntity, MJQueryEntityExtended, QueryEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
+import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
+import { SavedQueryDataSource } from '@memberjunction/viewing-core/datasources';
+import {
+    MJDataViewerComponent,
+    type AfterViewTypeSwitchEventArgs,
+    type BeforeViewTypeSwitchEventArgs,
+    type DataViewerDataRequest,
+    type DataViewerRelatedRecordEventArgs,
+    type DataViewerRowEventArgs,
+    type ViewTypeRowLike,
+} from '@memberjunction/ng-data-viewer';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
-import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { QueryDataGridComponent } from '../query-data-grid/query-data-grid.component';
@@ -35,19 +45,40 @@ import {
     GetQueryGridStateKey,
     GetQueryParamsKey
 } from '../query-data-grid/models/query-grid-types';
+import {
+    BuildQueryDatasetSchemaSafe,
+    BuildQueryDisplayConfigFromLegacyGridState,
+    CanPersistQueryDisplayToRecord,
+    GetQueryDisplayStateKey,
+    GetQueryViewTypeIdKey,
+    IsAnalyticalQueryViewType,
+    ParseQueryDisplayState,
+    ResolveQueryInfo,
+    ResolveQueryInitialViewType,
+    ResolveQueryViewTypeIdForPersistence,
+    SerializeQueryDisplayState,
+    ToQueryEntityLinkEvent,
+    ToQueryRowClickEvent,
+} from './query-display-state.helper';
 
 /**
- * A composite component that provides a complete query viewing experience.
+ * L3A source-bound composite component wrapping `<mj-data-viewer>` + `SavedQueryDataSource`
+ * for viewing and configuring stored queries across all 13 built-in View Types.
+ *
  * Features:
- * - Automatic parameter form display when query has parameters
- * - Grid state persistence to User Settings
- * - Parameter persistence to User Settings
- * - Entity linking for clickable record IDs
- * - Auto-run capability when all required params have saved values
+ * - Persists `ViewTypeID` and canonical `DisplayState` (`IDisplayConfiguration`) directly to
+ *   `MJ: Queries` when the user has Update permission (leaving `MJ: Queries.Configuration` untouched!),
+ *   with automatic per-user fallback to `UserInfoEngine` for read-only users.
+ * - Automatic parameter form display when query has parameters, with mapped-parameter support.
+ * - Provider-scoped `QueryEngine` and `RunQueryToUse` (zero bare globals).
+ * - Synchronous `MJCancellableEventArgs` propagation (`Before*`/`After*`).
+ * - Clickable FK/PK entity links derived from `MJ: Query Fields` lineage.
+ * - WCAG 2.1 AA region semantics, keyboard navigation, and polite live-region announcements.
  *
  * @example
  * ```html
  * <mj-query-viewer
+ *   [Provider]="Provider"
  *   [QueryId]="selectedQueryId"
  *   [AutoRun]="true"
  *   (EntityLinkClick)="openRecord($event)">
@@ -67,16 +98,20 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
      * but bounded to protect the browser from an unbounded query. Kept in lockstep with the
      * entity-viewer's EXPORT_MAX_RECORDS so Export behaves the same across Queries and Data Explorer.
      */
-    private static readonly EXPORT_MAX_RECORDS = 100000;
+    private static readonly EXPORT_MAX_RECORDS = 100000; // 100k row browser export safety ceiling matching entity-viewer
+
+    /**
+     * Safety cap for non-Grid analytical view types (Chart, Pivot, Gantt, Graph, Hierarchy, etc.)
+     * so client-side aggregations see the full result set without unbounded browser memory use.
+     */
+    private static readonly ANALYTICAL_MAX_RECORDS = 10000; // 10k row ceiling for analytical views matching entity-viewer
 
     // ========================================
     // Inputs
     // ========================================
 
     private _queryId: string | null = null;
-    /**
-     * The ID of the query to display
-     */
+    /** The ID of the query to display. */
     @Input()
     set QueryId(value: string | null) {
         const previous = this._queryId;
@@ -89,38 +124,76 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return this._queryId;
     }
 
-    /**
-     * Whether to auto-run the query when all required params have saved values
-     */
+    private _viewTypeId: string | null = null;
+    /** Optional explicit ViewType override (UUID, canonical Name, or DriverClass). */
+    @Input()
+    set ViewTypeID(value: string | null) {
+        if (value === this._viewTypeId) return;
+        this._viewTypeId = value;
+        if (value && value.trim()) {
+            this.ActiveViewType = ResolveQueryInitialViewType(
+                this._queryInfo,
+                value,
+                this.savedViewTypeId,
+                this.ViewTypes,
+            );
+            this.cdr.markForCheck();
+        }
+    }
+    get ViewTypeID(): string | null {
+        return this._viewTypeId;
+    }
+
+    private _displayConfigurationInput: IDisplayConfiguration | null = null;
+    /** Optional explicit canonical `IDisplayConfiguration` override (e.g. from Dashboard/Embed host). */
+    @Input()
+    set DisplayConfiguration(value: IDisplayConfiguration | null) {
+        this._displayConfigurationInput = value;
+        this.ActiveDisplayConfig = value;
+        this.cdr.markForCheck();
+    }
+    get DisplayConfiguration(): IDisplayConfiguration | null {
+        return this._displayConfigurationInput ?? this.ActiveDisplayConfig;
+    }
+
+    /** Optional `MJ: View Types` metadata rows forwarded to `<mj-data-viewer>` for UUID matching. */
+    @Input() ViewTypes: readonly ViewTypeRowLike[] | null = null;
+
+    /** Whether to auto-run the query when all required params have saved values. */
     @Input() AutoRun: boolean = true;
 
-    /**
-     * Selection mode for the grid
-     */
+    /** Selection mode for the grid. */
     @Input() SelectionMode: QueryGridSelectionMode = 'single';
 
-    /**
-     * Whether to show the toolbar
-     */
+    /** Whether to show the `<mj-data-viewer>` toolbar. */
     @Input() ShowToolbar: boolean = true;
 
-    /**
-     * Visual configuration for the grid
-     */
+    /** Whether to show the 13-modality view-type switcher inside `<mj-data-viewer>`. */
+    @Input() ShowViewSwitcher: boolean = true;
+
+    /** Whether to show the universal search bar inside `<mj-data-viewer>`. */
+    @Input() ShowSearchBar: boolean = true;
+
+    /** Whether the user may switch view types. */
+    @Input() AllowViewSwitch: boolean = true;
+
+    /** Accessible label describing this query viewer region. */
+    @Input() AriaLabel: string = 'Query viewer';
+
+    /** Visual configuration for the grid (retained for backward compatibility). */
     @Input() VisualConfig: QueryGridVisualConfig = {};
 
-    /**
-     * Whether to persist grid state
-     */
+    /** Whether to persist display state (`ViewTypeID` & `DisplayState`). */
     @Input() PersistState: boolean = true;
 
-    /**
-     * Whether to persist parameter values
-     */
+    /** Whether edits persist back to `MJ: Queries.ViewTypeID`/`DisplayState` when user has Update permission. */
+    @Input() PersistQueryRecord: boolean = true;
+
+    /** Whether to persist parameter values. */
     @Input() PersistParameters: boolean = true;
 
     /**
-     * Number of rows per page for server-side paging.
+     * Number of rows per page for server-side paging in Grid view.
      * Set to 0 to disable paging and load all rows at once.
      */
     @Input() PageSize: number = 100;
@@ -129,8 +202,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
      * Parameter values the host sets (a dashboard part's input mappings). They override the user's
      * saved values, are never saved back into the user's last-used set (`QueryViewer_<id>_LastParams`,
      * which every page showing the query shares), and show read-only in the parameter form. A change
-     * reruns a query that has run; before the first run, the query's own load uses them. Null (the
-     * default): every parameter is the user's, as before.
+     * reruns a query that has run; before the first run, the query's own load uses them.
      */
     @Input()
     set MappedParameters(value: QueryParameterValues | null) {
@@ -151,68 +223,90 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     // Outputs
     // ========================================
 
-    /**
-     * Fired when an entity link is clicked in the grid
-     */
+    /** Fired when an entity link is clicked in the viewer. */
     @Output() EntityLinkClick = new EventEmitter<QueryEntityLinkClickEvent>();
 
-    /**
-     * Fired when a row is double-clicked
-     */
+    /** Fired when a row is double-clicked / opened. */
     @Output() RowDoubleClick = new EventEmitter<QueryRowClickEvent>();
 
-    /**
-     * Fired when selection changes
-     */
+    /** Fired when selection changes. */
     @Output() SelectionChange = new EventEmitter<QuerySelectionChangedEvent>();
 
-    /**
-     * Fired when query execution starts
-     */
+    /** Fired when query execution starts. */
     @Output() QueryStart = new EventEmitter<void>();
 
-    /**
-     * Fired when query execution completes
-     */
+    /** Fired when query execution completes. */
     @Output() QueryComplete = new EventEmitter<RunQueryResult>();
 
-    /**
-     * Fired when query execution fails
-     */
+    /** Fired when query execution fails. */
     @Output() QueryError = new EventEmitter<Error>();
 
-    /**
-     * Fired when user wants to open the full query record
-     */
+    /** Fired when user wants to open the full query record. */
     @Output() OpenQueryRecord = new EventEmitter<{ queryId: string; queryName: string }>();
 
-    /**
-     * Fired when a composition token ({{query:"..."}}) is clicked in the SQL info panel
-     */
+    /** Fired when a composition token ({{query:"..."}}) is clicked in the SQL info panel. */
     @Output() CompositionTokenClick = new EventEmitter<CompositionTokenClickEvent>();
+
+    /** Fired when active `ViewTypeID` changes and is ready to be persisted. */
+    @Output() ViewTypeIDChange = new EventEmitter<string>();
+
+    /** Fired when canonical `IDisplayConfiguration` changes. */
+    @Output() DisplayConfigurationChange = new EventEmitter<IDisplayConfiguration>();
+
+    /** Cancelable event fired synchronously before switching view types. */
+    @Output() BeforeViewTypeSwitch = new EventEmitter<BeforeViewTypeSwitchEventArgs>();
+
+    /** Event fired after switching view types completes. */
+    @Output() AfterViewTypeSwitch = new EventEmitter<AfterViewTypeSwitchEventArgs>();
+
+    /** Cancelable row-selection events forwarded from `<mj-data-viewer>`. */
+    @Output() BeforeRowSelect = new EventEmitter<DataViewerRowEventArgs>();
+    @Output() AfterRowSelect = new EventEmitter<DataViewerRowEventArgs>();
+
+    /** Cancelable row-open events forwarded from `<mj-data-viewer>`. */
+    @Output() BeforeRowOpen = new EventEmitter<DataViewerRowEventArgs>();
+    @Output() AfterRowOpen = new EventEmitter<DataViewerRowEventArgs>();
 
     // ========================================
     // View Children
     // ========================================
 
+    @ViewChild(MJDataViewerComponent) DataViewer?: MJDataViewerComponent;
     @ViewChild(QueryDataGridComponent) DataGrid!: QueryDataGridComponent;
 
     // ========================================
     // Internal State
     // ========================================
 
-    public QueryInfo: MJQueryEntityExtended | null = null;
+    private _queryInfo: MJQueryEntityExtended | null = null;
+    public get QueryInfo(): MJQueryEntityExtended | null {
+        return this._queryInfo;
+    }
+    public set QueryInfo(value: MJQueryEntityExtended | null) {
+        this._queryInfo = value;
+        this.rebuildQueryDataSource();
+    }
+
+    public QuerySchema: IMJDatasetSchema | null = null;
+    public QueryDataSource: SavedQueryDataSource | null = null;
+    public ActiveDisplayConfig: IDisplayConfiguration | null = null;
+    public ActiveViewType: string = 'Grid';
     public QueryData: Record<string, unknown>[] = [];
+    public get DisplayRows(): DisplayRecord[] {
+        return this.QueryData as DisplayRecord[];
+    }
+    public SelectedKeys: string[] = [];
     public IsLoading: boolean = false;
     public ShowParamsPanel: boolean = false;
     public ShowInfoPanel: boolean = false;
     public HasRun: boolean = false;
     public LastError: string | null = null;
     public ExecutionTimeMs: number | null = null;
+    public LiveAnnouncement: string = '';
 
     public SavedGridState: QueryGridState | null = null;
 
-    /** The user's own parameter values: loaded from and saved to their last-used set. Never holds a mapped value it didn't have. */
+    /** The user's own parameter values: loaded from and saved to their last-used set. */
     public get SavedParams(): QueryParameterValues {
         return this._savedParams;
     }
@@ -225,10 +319,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     /** What the parameter form shows: the user's values, with the mapped ones over them. */
     public ParameterFormValues: QueryParameterValues = {};
 
-    /**
-     * The parameter values the rows on screen were produced with (mapped ones included, server-set
-     * ones left out), or null before the first successful run. The grid's Open in Excel carries them.
-     */
+    /** The parameter values the rows on screen were produced with. */
     public LastRunParameters: QueryParameterValues | null = null;
 
     /** The names of the mapped parameters, which the parameter form shows read-only. */
@@ -238,6 +329,8 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public QueryTotalRowCount: number = 0;
     public CurrentPageNumber: number = 1;
 
+    private savedViewTypeId: string | null = null;
+    private lastRunResult: RunQueryResult | null = null;
     private destroy$ = new Subject<void>();
     private destroyed = false;
     private userInfoEngine = UserInfoEngine.Instance;
@@ -286,6 +379,43 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         }
     }
 
+    private rebuildQueryDataSource(): void {
+        const info = this._queryInfo;
+        if (!info) {
+            this.QuerySchema = null;
+            this.QueryDataSource = null;
+            return;
+        }
+        const provider = this.Provider ?? null;
+        const user = provider?.CurrentUser ?? null;
+        const cfg = this._displayConfigurationInput ?? ParseQueryDisplayState(info.DisplayState);
+        this.ActiveDisplayConfig = cfg;
+        this.QuerySchema = BuildQueryDatasetSchemaSafe(info, provider, user, this.QueryData);
+        const queryInfoMeta = ResolveQueryInfo(info, provider);
+        if (this.QuerySchema && queryInfoMeta) {
+            try {
+                this.QueryDataSource = new SavedQueryDataSource({
+                    Query: queryInfoMeta,
+                    Provider: (provider as (IMetadataProvider & Partial<IRunQueryProvider>) | null) ?? undefined,
+                    User: user ?? undefined,
+                    DisplayConfiguration: cfg,
+                    OnSaveDisplayConfiguration: (nextCfg) => this.persistDisplayState(this.ActiveViewType, nextCfg),
+                    RunQueryRunner: (params) => this.executeRunQueryWithCapture(params),
+                });
+            } catch {
+                this.QueryDataSource = null;
+            }
+        } else {
+            this.QueryDataSource = null;
+        }
+    }
+
+    private async executeRunQueryWithCapture(params: RunQueryParams): Promise<RunQueryResult> {
+        const result = await this.RunQueryToUse.RunQuery(params);
+        this.lastRunResult = result;
+        return result;
+    }
+
     // ========================================
     // Query Loading
     // ========================================
@@ -298,9 +428,14 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     private async onQueryIdChanged(): Promise<void> {
-        // Reset state
-        this.QueryInfo = null;
+        this._queryInfo = null;
+        this.QuerySchema = null;
+        this.QueryDataSource = null;
+        this.ActiveDisplayConfig = this._displayConfigurationInput;
+        this.ActiveViewType = 'Grid';
+        this.savedViewTypeId = null;
         this.QueryData = [];
+        this.SelectedKeys = [];
         this.LastRunParameters = null;
         this.HasRun = false;
         this.LastError = null;
@@ -316,12 +451,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             return;
         }
 
-        // Load query info from metadata, through the passed-in provider when there is one
         const queryId = this._queryId;
         const awaitedProviderEngine = Boolean(this.Provider);
         const engine = this.Provider ? await this.loadProviderQueryEngine(this.Provider) : QueryEngine.Instance;
         if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
-            return; // a newer QueryId arrived while the provider's engine loaded; that run takes over
+            return;
         }
         const foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
         if (awaitedProviderEngine) {
@@ -343,30 +477,30 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             return;
         }
 
-        // Load saved state from User Settings
         await this.loadSavedState();
         if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
             return;
         }
 
-        // Determine if we should show params or auto-run
+        this.ActiveViewType = ResolveQueryInitialViewType(
+            this.QueryInfo,
+            this._viewTypeId,
+            this.savedViewTypeId,
+            this.ViewTypes,
+        );
+        this.cdr.markForCheck();
+
         const hasParams = this.QueryInfo.QueryParameters && this.QueryInfo.QueryParameters.length > 0;
-
         if (hasParams) {
-            // Check if all required params have saved values
             const canAutoRun = this.AutoRun && this.canAutoRunWithSavedParams();
-
             if (canAutoRun) {
-                // Auto-run with saved parameters
                 await this.RunQuery(this.SavedParams);
             } else {
-                // Show parameter panel
                 this.runInZoneAndMarkForCheck(() => {
                     this.ShowParamsPanel = true;
                 });
             }
         } else {
-            // No parameters - auto-run immediately
             await this.RunQuery({});
         }
 
@@ -377,11 +511,8 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     private canAutoRunWithSavedParams(): boolean {
         if (!this.QueryInfo) return false;
-
-        // A server-set parameter is never the user's to fill: the server sets it.
         const requiredParams = this.QueryInfo.QueryParameters?.filter(p => p.IsRequired && !p.IsServerSet) || [];
         const values = this.withMappedParameters(this.SavedParams);
-
         for (const param of requiredParams) {
             const savedValue = values[param.Name];
             if (savedValue === null || savedValue === undefined || savedValue === '') {
@@ -391,19 +522,19 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 return false;
             }
         }
-
         return true;
     }
 
     // ========================================
-    // State Persistence
+    // State Persistence (`MJ: Queries.ViewTypeID` & `DisplayState` — NEVER `Configuration`!)
     // ========================================
 
     private async loadSavedState(): Promise<void> {
         if (!this._queryId) return;
 
         try {
-            // Load grid state
+            const recordDisplayConfig = ParseQueryDisplayState(this._queryInfo?.DisplayState);
+
             if (this.PersistState) {
                 const gridStateKey = GetQueryGridStateKey(this._queryId);
                 const gridStateSetting = await this.getUserSetting(gridStateKey);
@@ -413,9 +544,26 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                         this.SavedGridState = parsedGridState;
                     });
                 }
+
+                const userDisplaySetting = await this.getUserSetting(GetQueryDisplayStateKey(this._queryId));
+                const userDisplayConfig = ParseQueryDisplayState(userDisplaySetting);
+                const userViewTypeId = await this.getUserSetting(GetQueryViewTypeIdKey(this._queryId));
+                this.savedViewTypeId = userViewTypeId?.trim() || null;
+
+                const resolvedConfig =
+                    this._displayConfigurationInput ??
+                    recordDisplayConfig ??
+                    userDisplayConfig ??
+                    BuildQueryDisplayConfigFromLegacyGridState(this.SavedGridState);
+                this.runInZoneAndMarkForCheck(() => {
+                    this.ActiveDisplayConfig = resolvedConfig;
+                });
+            } else if (!this._displayConfigurationInput && recordDisplayConfig) {
+                this.runInZoneAndMarkForCheck(() => {
+                    this.ActiveDisplayConfig = recordDisplayConfig;
+                });
             }
 
-            // Load saved parameters
             if (this.PersistParameters) {
                 const paramsKey = GetQueryParamsKey(this._queryId);
                 const paramsSetting = await this.getUserSetting(paramsKey);
@@ -431,9 +579,78 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         }
     }
 
+    /**
+     * Persists `ViewTypeID` and canonical `DisplayState` (`IDisplayConfiguration`) to `MJ: Queries`
+     * when the user has Update permission and `PersistQueryRecord` is true — leaving
+     * `MJ: Queries.Configuration` strictly untouched! Falls back to per-user `UserInfoEngine`
+     * settings for non-editors so personal preferences still persist cleanly.
+     */
+    private async persistDisplayState(
+        viewTypeKey: string,
+        displayConfig: IDisplayConfiguration | null,
+    ): Promise<boolean> {
+        if (!this._queryId || !this.PersistState) {
+            return false;
+        }
+        const resolvedViewTypeId = ResolveQueryViewTypeIdForPersistence(viewTypeKey, this.ViewTypes);
+        const serialized = SerializeQueryDisplayState(displayConfig);
+        const provider = this.ProviderToUse;
+        const canSaveRecord =
+            this.PersistQueryRecord &&
+            CanPersistQueryDisplayToRecord(this._queryInfo, provider?.CurrentUser ?? null, provider);
+
+        if (canSaveRecord && this._queryInfo) {
+            const ok = await this.saveQueryRecordDisplayMetadata(this._queryId, resolvedViewTypeId, serialized);
+            if (ok) {
+                this._queryInfo.ViewTypeID = resolvedViewTypeId || null;
+                this._queryInfo.DisplayState = serialized;
+                return true;
+            }
+        }
+
+        // Per-user fallback when user lacks Update permission on the shared Query or record save is disabled
+        try {
+            if (resolvedViewTypeId) {
+                await this.setUserSetting(GetQueryViewTypeIdKey(this._queryId), resolvedViewTypeId);
+            }
+            if (serialized) {
+                await this.setUserSetting(GetQueryDisplayStateKey(this._queryId), serialized);
+            }
+            return true;
+        } catch (error) {
+            console.warn('Error saving per-user query display state:', error);
+            return false;
+        }
+    }
+
+    private async saveQueryRecordDisplayMetadata(
+        queryId: string,
+        viewTypeId: string,
+        serializedDisplayState: string | null,
+    ): Promise<boolean> {
+        const provider = this.ProviderToUse;
+        if (!provider || typeof provider.GetEntityObject !== 'function') {
+            return false;
+        }
+        const entity = await provider.GetEntityObject<MJQueryEntity>('MJ: Queries', provider.CurrentUser);
+        const loaded = await entity.Load(queryId);
+        if (!loaded) {
+            LogError(`QueryViewer: failed to load query ${queryId}: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            return false;
+        }
+        // Strictly update display metadata ONLY — NEVER touch entity.Configuration!
+        entity.ViewTypeID = viewTypeId || null;
+        entity.DisplayState = serializedDisplayState;
+        const saved = await entity.Save();
+        if (!saved) {
+            LogError(`QueryViewer: failed to persist query display state: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            return false;
+        }
+        return true;
+    }
+
     private async saveGridState(state: QueryGridState): Promise<void> {
         if (!this._queryId || !this.PersistState) return;
-
         try {
             const key = GetQueryGridStateKey(this._queryId);
             await this.setUserSetting(key, JSON.stringify(state));
@@ -444,7 +661,6 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     private async saveParameters(params: QueryParameterValues): Promise<void> {
         if (!this._queryId || !this.PersistParameters) return;
-
         try {
             const key = GetQueryParamsKey(this._queryId);
             await this.setUserSetting(key, JSON.stringify(params));
@@ -462,15 +678,12 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     // ========================================
-    // Query Execution
+    // Query Execution (via SavedQueryDataSource / RunQueryToUse)
     // ========================================
 
     public async RunQuery(params: QueryParameterValues, pageNumber: number = 1): Promise<void> {
         if (!this.QueryInfo || !this._queryId) return;
 
-        // Normalize array parameters: saved state or callers may pass arrays
-        // with JSON fragment strings (e.g. ['["A"', '"B"]']) from the old
-        // comma-split bug. Re-join and re-parse to clean them up.
         const normalizedParams = this.normalizeArrayParams(this.withMappedParameters(params));
 
         this.IsLoading = true;
@@ -478,7 +691,6 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.QueryStart.emit();
         this.cdr.markForCheck();
 
-        // Save normalized parameters for next time; mapped values are never saved into the user's set.
         // Fire-and-forget so server query execution starts immediately without blocking on User Settings I/O.
         this.SavedParams = this.withoutMappedParameters(normalizedParams);
         void this.saveParameters(this.SavedParams).catch((error: unknown) => {
@@ -488,20 +700,45 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         const startTime = performance.now();
 
         try {
-            const runQuery = this.RunQueryToUse;
             const runValues = this.withoutServerSetParameters(normalizedParams);
             const runParams: RunQueryParams = {
                 QueryID: this._queryId,
                 Parameters: runValues as Record<string, unknown>
             };
 
-            // Add server-side paging when PageSize > 0
-            if (this.PageSize > 0) {
+            const loadAnalyticalFullSet = IsAnalyticalQueryViewType(this.ActiveViewType);
+            if (loadAnalyticalFullSet) {
+                runParams.MaxRows = QueryViewerComponent.ANALYTICAL_MAX_RECORDS;
+                runParams.StartRow = 0;
+            } else if (this.PageSize > 0) {
                 runParams.MaxRows = this.PageSize;
                 runParams.StartRow = (pageNumber - 1) * this.PageSize;
             }
 
-            const result = await runQuery.RunQuery(runParams);
+            let result: RunQueryResult;
+            if (this.QueryDataSource) {
+                this.lastRunResult = null;
+                const dsResult = await this.QueryDataSource.Load({
+                    Parameters: runValues as Record<string, unknown>,
+                    ...(runParams.MaxRows !== undefined ? { MaxRows: runParams.MaxRows } : {}),
+                    ...(runParams.StartRow !== undefined ? { StartRow: runParams.StartRow } : {}),
+                });
+                result = this.lastRunResult ?? ({
+                    Success: dsResult.Success,
+                    Results: dsResult.Rows,
+                    TotalRowCount: dsResult.TotalRowCount,
+                    RowCount: dsResult.RowCount,
+                    ErrorMessage: dsResult.ErrorMessage ?? '',
+                    ExecutionTime: dsResult.ExecutionTimeMs ?? 0,
+                    CacheHit: dsResult.CacheHit ?? false,
+                    PageNumber: pageNumber,
+                } as unknown as RunQueryResult);
+                if (dsResult.Success) {
+                    this.QuerySchema = dsResult.Schema;
+                }
+            } else {
+                result = await this.RunQueryToUse.RunQuery(runParams);
+            }
 
             this.runInZoneAndMarkForCheck(() => {
                 this.ExecutionTimeMs = Math.round(performance.now() - startTime);
@@ -511,14 +748,21 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                     this.LastRunParameters = runValues;
                     this.HasRun = true;
                     this.ShowParamsPanel = false;
-
-                    // Update paging state from result
                     this.QueryTotalRowCount = result.TotalRowCount;
                     this.CurrentPageNumber = result.PageNumber ?? pageNumber;
-
+                    if (!this.QuerySchema) {
+                        this.QuerySchema = BuildQueryDatasetSchemaSafe(
+                            this.QueryInfo,
+                            this.Provider,
+                            this.Provider?.CurrentUser ?? null,
+                            this.QueryData,
+                        );
+                    }
+                    this.LiveAnnouncement = `Loaded ${this.QueryData.length} of ${this.QueryTotalRowCount} rows.`;
                     this.QueryComplete.emit(result);
                 } else {
                     this.LastError = result.ErrorMessage || 'Query execution failed';
+                    this.LiveAnnouncement = `Query error: ${this.LastError}`;
                     this.QueryError.emit(new Error(this.LastError));
                     MJNotificationService.Instance.CreateSimpleNotification(
                         this.LastError,
@@ -532,6 +776,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 this.ExecutionTimeMs = Math.round(performance.now() - startTime);
                 const errorMessage = error instanceof Error ? error.message : 'Unknown error';
                 this.LastError = errorMessage;
+                this.LiveAnnouncement = `Query error: ${errorMessage}`;
                 this.QueryError.emit(error instanceof Error ? error : new Error(errorMessage));
                 MJNotificationService.Instance.CreateSimpleNotification(
                     `Error running query: ${errorMessage}`,
@@ -547,20 +792,14 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     /**
-     * Fetches the FULL result set for the current query, used by the grid's export flow so exports
-     * aren't capped at the on-screen page (bug B3). Bound as an arrow property so it can be passed to
-     * the grid's ExportDataProvider input without losing `this`. Loads up to {@link EXPORT_MAX_RECORDS}
-     * (kept in lockstep with the entity-viewer's export cap) and warns — rather than silently
-     * truncating — when the query returns more. Uses the provider-scoped RunQuery so it targets the
-     * correct server in multi-provider setups. Falls back to the currently-loaded page on failure.
+     * Fetches the FULL result set for the current query, used by exports so exports
+     * aren't capped at the on-screen page. Uses the provider-scoped RunQueryToUse.
      */
     public FetchAllRowsForExport = async (): Promise<Record<string, unknown>[]> => {
         if (!this._queryId) {
             return this.QueryData;
         }
         try {
-            // MaxRows caps the pull to protect the browser from an unbounded query; StartRow 0 = from
-            // the top. This is a much larger window than the on-screen page, so export covers the set.
             const result = await this.RunQueryToUse.RunQuery({
                 QueryID: this._queryId,
                 Parameters: this.withoutServerSetParameters(this.withMappedParameters(this.SavedParams)) as Record<string, unknown>,
@@ -585,11 +824,89 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     };
 
     // ========================================
-    // Event Handlers
+    // `<mj-data-viewer>` Event Bridges
+    // ========================================
+
+    public OnDataViewerBeforeViewTypeSwitch(args: BeforeViewTypeSwitchEventArgs): void {
+        this.BeforeViewTypeSwitch.emit(args);
+    }
+
+    public OnDataViewerAfterViewTypeSwitch(args: AfterViewTypeSwitchEventArgs): void {
+        const previousWasAnalytical = IsAnalyticalQueryViewType(args.FromViewType);
+        const nextIsAnalytical = IsAnalyticalQueryViewType(args.ToViewType);
+        this.ActiveViewType = args.ToViewType;
+        const resolvedId = ResolveQueryViewTypeIdForPersistence(args.ToViewType, this.ViewTypes);
+        this.ViewTypeIDChange.emit(resolvedId);
+        this.AfterViewTypeSwitch.emit(args);
+        this.LiveAnnouncement = `Switched query view to ${args.ToViewType}.`;
+
+        if (this.PersistState) {
+            void this.persistDisplayState(args.ToViewType, this.ActiveDisplayConfig);
+        }
+
+        // Re-fetch when moving between paged Grid and full-set analytical views
+        if (this.HasRun && this.PageSize > 0 && previousWasAnalytical !== nextIsAnalytical) {
+            void this.RunQuery(this.SavedParams, 1);
+        }
+    }
+
+    public OnDataViewerDisplayConfigurationChange(config: IDisplayConfiguration): void {
+        this.ActiveDisplayConfig = config;
+        this.DisplayConfigurationChange.emit(config);
+        if (this.PersistState) {
+            void this.persistDisplayState(this.ActiveViewType, config);
+        }
+    }
+
+    public OnDataViewerBeforeRelatedRecordOpen(args: DataViewerRelatedRecordEventArgs): void {
+        this.EntityLinkClick.emit(ToQueryEntityLinkEvent(args, this.QueryData));
+    }
+
+    public OnDataViewerBeforeRowSelect(args: DataViewerRowEventArgs): void {
+        this.BeforeRowSelect.emit(args);
+    }
+
+    public OnDataViewerAfterRowSelect(args: DataViewerRowEventArgs): void {
+        this.AfterRowSelect.emit(args);
+    }
+
+    public OnDataViewerBeforeRowOpen(args: DataViewerRowEventArgs): void {
+        this.BeforeRowOpen.emit(args);
+    }
+
+    public OnDataViewerAfterRowOpen(args: DataViewerRowEventArgs): void {
+        this.AfterRowOpen.emit(args);
+        this.RowDoubleClick.emit(ToQueryRowClickEvent(args));
+    }
+
+    public OnDataViewerSelectionChange(keys: string[]): void {
+        this.SelectedKeys = [...keys];
+        const keySet = new Set(keys);
+        const selectedIndices: number[] = [];
+        const selectedRows: Record<string, unknown>[] = [];
+        const pkField = this.QuerySchema?.Fields.find((f) => f.IsKey)?.Name ?? 'ID';
+        this.QueryData.forEach((row, idx) => {
+            const candidate = String(row[pkField] ?? idx);
+            if (keySet.has(candidate)) {
+                selectedIndices.push(idx);
+                selectedRows.push(row);
+            }
+        });
+        this.SelectionChange.emit({ selectedIndices, selectedRows });
+    }
+
+    public OnDataViewerDataRequest(req: DataViewerDataRequest): void {
+        if (typeof req.Page === 'number' && req.Page > 0) {
+            void this.RunQuery(this.SavedParams, req.Page);
+        }
+    }
+
+    // ========================================
+    // Legacy & Chrome Event Handlers
     // ========================================
 
     public OnParametersSubmit(params: QueryParameterValues): void {
-        this.RunQuery(params);
+        void this.RunQuery(params);
     }
 
     public OnParamsPanelClose(): void {
@@ -598,7 +915,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     public OnGridStateChange(event: QueryGridStateChangedEvent): void {
-        this.saveGridState(event.state);
+        void this.saveGridState(event.state);
     }
 
     public OnEntityLinkClick(event: QueryEntityLinkClickEvent): void {
@@ -614,23 +931,46 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     public OnPageChange(event: PageChangeEvent): void {
-        this.RunQuery(this.SavedParams, event.PageNumber);
+        void this.RunQuery(this.SavedParams, event.PageNumber);
     }
 
     public OnRefreshRequest(): void {
         if (this.HasRun) {
-            this.RunQuery(this.SavedParams, this.CurrentPageNumber);
+            void this.RunQuery(this.SavedParams, this.CurrentPageNumber);
         } else if (this.QueryInfo?.QueryParameters?.length) {
             this.ShowParamsPanel = true;
             this.cdr.markForCheck();
         } else {
-            this.RunQuery({});
+            void this.RunQuery({});
         }
     }
 
     // ========================================
     // Public API
     // ========================================
+
+    /** Programmatically switches the active ViewType inside `<mj-data-viewer>`. */
+    public SwitchViewType(viewType: string): boolean {
+        if (this.DataViewer) {
+            return this.DataViewer.SwitchViewType(viewType);
+        }
+        this.ActiveViewType = viewType;
+        this.cdr.markForCheck();
+        return true;
+    }
+
+    /** Explicitly saves the active `ViewTypeID` and canonical `DisplayState`. */
+    public async SaveDisplayState(): Promise<boolean> {
+        return this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig);
+    }
+
+    /** Exports the active renderer's data if supported. */
+    public async Export(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png'): Promise<boolean> {
+        if (this.DataViewer) {
+            return this.DataViewer.Export(format);
+        }
+        return false;
+    }
 
     public OpenParametersPanel(): void {
         this.ShowParamsPanel = true;
@@ -663,15 +1003,19 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return (this.QueryInfo?.QueryParameters?.length || 0) > 0;
     }
 
+    public get ShowPager(): boolean {
+        return (
+            Boolean(this.QueryInfo) &&
+            !IsAnalyticalQueryViewType(this.ActiveViewType) &&
+            this.PageSize > 0 &&
+            this.QueryTotalRowCount > this.PageSize
+        );
+    }
+
     // ========================================
     // Mapped and server-set parameters
     // ========================================
 
-    /**
-     * The values with the mapped ones over them. A mapped parameter whose value is null (mapped, but
-     * nothing set it) is left out, so it never takes the user's saved value. Without mapped
-     * parameters, the values themselves.
-     */
     private withMappedParameters(params: QueryParameterValues): QueryParameterValues {
         if (!this._mappedParameters) return params;
         const result = { ...params, ...this._mappedParameters };
@@ -681,10 +1025,6 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return result;
     }
 
-    /**
-     * The values to save as the user's: each mapped name keeps the value the user's set had for it
-     * (or none), so a mapped value never reaches the shared last-used set.
-     */
     private withoutMappedParameters(params: QueryParameterValues): QueryParameterValues {
         if (!this._mappedParameters) return params;
         const result = { ...params };
@@ -698,7 +1038,6 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return result;
     }
 
-    /** The values without the server-set parameters, which only the server may set (a client value is refused). */
     private withoutServerSetParameters(params: QueryParameterValues): QueryParameterValues {
         const serverSet = (this.QueryInfo?.QueryParameters ?? []).filter(p => p.IsServerSet && p.Name in params);
         if (serverSet.length === 0) return params;
@@ -711,24 +1050,13 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.ParameterFormValues = this.withMappedParameters(this._savedParams);
     }
 
-    /**
-     * Normalizes array-typed parameters. Handles the case where saved state
-     * contains JSON fragment arrays (e.g. `['["A"', '"B"]']`) from the old
-     * comma-split bug. Joins the fragments back into a string, detects JSON
-     * array syntax, and parses cleanly.
-     */
     private normalizeArrayParams(params: QueryParameterValues): QueryParameterValues {
         if (!this.QueryInfo?.QueryParameters?.length) return params;
-
         const result = { ...params };
         for (const paramDef of this.QueryInfo.QueryParameters) {
             if (paramDef.Type !== 'array' || !(paramDef.Name in result)) continue;
-
             const value = result[paramDef.Name];
             if (!Array.isArray(value) || value.length === 0) continue;
-
-            // Check if the array looks like it was produced by naive comma-splitting
-            // of a JSON array string (fragments contain brackets or quotes)
             const joined = value.join(', ');
             const trimmed = joined.trim();
             if (trimmed.startsWith('[')) {

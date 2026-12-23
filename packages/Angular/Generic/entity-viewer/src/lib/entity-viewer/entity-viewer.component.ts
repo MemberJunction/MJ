@@ -8,7 +8,17 @@ import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
-import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type ViewingRecord } from '@memberjunction/viewing-core';
+import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
+import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
+import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
+import {
+  MJDataViewerComponent,
+  type DataViewerDataRequest,
+  type DataViewerDrilldownRequest,
+  type DataViewerRelatedRecordEventArgs,
+  type DataViewerRowEventArgs,
+  type ViewTypeRowLike,
+} from '@memberjunction/ng-data-viewer';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { IsPhoneViewport } from '@memberjunction/ng-ui-components';
@@ -35,6 +45,17 @@ import {
   ComputeFieldsSignature,
   type ViewerQueryCursorState,
 } from './viewer-query-planner.util';
+import {
+  BuildCanonicalDisplayConfiguration,
+  BuildEntityDatasetSchemaSafe,
+  CreateEntityViewDataSource,
+  ResolveDataViewerActiveViewType,
+  ShouldMountInDataViewer,
+  ToViewDataRequest,
+  ToViewDrilldownFilterRequest,
+  ToViewRelatedRecordNavigation,
+  type EntityViewerDataViewerMode,
+} from './entity-viewer-data-bridge.helper';
 
 /**
  * A single entry in the view-type switcher, built from the {@link ViewTypeEngine} registry
@@ -875,6 +896,58 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /** True once a plug-in view type is mounted (drives the dynamic host's visibility). */
   public get IsDynamicViewActive(): boolean {
     return this.ActiveDynamicOption !== null;
+  }
+
+  /**
+   * Controls when `<mj-entity-viewer>` delegates rendering to L2A `<mj-data-viewer>`:
+   * - `'auto'` (default): mounts `Gantt`, `Graph`, `Hierarchy`, and legacy `Timeline` (`layoutMode: 'gantt'`) via `<mj-data-viewer>`.
+   * - `'always'`: mounts all 13 built-in modalities via `<mj-data-viewer>`.
+   * - `'off'`: always uses legacy dynamic `IViewRenderer` plugins.
+   */
+  @Input() DataViewerMode: EntityViewerDataViewerMode = 'auto';
+
+  /** Source-bound L3 `EntityViewDataSource` backing this viewer when an entity is bound. */
+  public EntityDataSource: EntityViewDataSource<DisplayRecord> | null = null;
+  /** Enriched `IMJDatasetSchema` passed to `<mj-data-viewer>`. */
+  public EntitySchema: IMJDatasetSchema | null = null;
+  /** Canonical `IDisplayConfiguration` synced with `MJ: User Views.DisplayState`. */
+  public CanonicalDisplayConfig: IDisplayConfiguration | null = null;
+  /** True when the active view type renders inside `<mj-data-viewer>` rather than `#dynamicViewHost`. */
+  public UseDataViewerHost = false;
+  /** Effective ViewType name passed to `<mj-data-viewer>`. */
+  public DataViewerActiveViewType: string = 'Grid';
+  /** Selected primary-key strings forwarded to `<mj-data-viewer>`. */
+  public DataViewerSelectedKeys: string[] = [];
+
+  /** Reference to the hosted L2A `<mj-data-viewer>` instance when active. */
+  @ViewChild(MJDataViewerComponent) DataViewer?: MJDataViewerComponent;
+
+  /** Typed view over `FilteredRecords` passed into `<mj-data-viewer>`. */
+  public get DisplayRows(): DisplayRecord[] {
+    return this.FilteredRecords as DisplayRecord[];
+  }
+
+  /** True when the current user lacks Update permission on `EffectiveEntity`. */
+  public get IsDataViewerReadOnly(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) {
+      return true;
+    }
+    try {
+      return !entity.GetUserPermisions(user)?.CanUpdate;
+    } catch {
+      return true;
+    }
+  }
+
+  /** `MJ: View Types` metadata rows exposed for `<mj-data-viewer>` UUID resolution. */
+  public get ViewTypeRowsForDataViewer(): readonly ViewTypeRowLike[] {
+    try {
+      return ViewTypeEngine.Instance.ViewTypes ?? [];
+    } catch {
+      return [];
+    }
   }
 
   /** Whether the view-type dropdown menu is currently open. */
@@ -2442,7 +2515,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // RequiresAllRecords (Chart, Pivot) suppress a duplicate dataRequest({ loadAll: true })
     // reload and execute their very first RunView with LoadAll: true.
     this._loadAllRecords = nextLoadAll;
-    this.selectDynamicRenderer(option);
+    this.syncDataViewerState(option);
+    if (!this.UseDataViewerHost) {
+      this.selectDynamicRenderer(option);
+    }
 
     const entity = this.EffectiveEntity;
     const nextFieldsSig = entity
@@ -3160,5 +3236,145 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.InternalFilterText = '';
     this.filterInput$.next('');
     this.cdr.detectChanges();
+  }
+
+  // ========================================
+  // L2A `<mj-data-viewer>` & `EntityViewDataSource` Bridge
+  // ========================================
+
+  /** Rebuilds `EntityDataSource`, `EntitySchema`, and canonical `IDisplayConfiguration` for `<mj-data-viewer>`. */
+  private syncDataViewerState(option: ViewModeOption | null): void {
+    const entity = this.EffectiveEntity;
+    if (!entity) {
+      this.EntityDataSource = null;
+      this.EntitySchema = null;
+      this.CanonicalDisplayConfig = null;
+      this.UseDataViewerHost = false;
+      return;
+    }
+
+    const provider = this.ProviderToUse;
+    const storedConfig = option ? this.resolveStoredConfigForOption(option) : {};
+    const existingDisplayState = this._viewEntity?.DisplayStateObject as unknown as IDisplayConfiguration | null | undefined;
+    this.CanonicalDisplayConfig = BuildCanonicalDisplayConfiguration({
+      ViewTypeConfigs: this.serializeViewTypeConfigs(),
+      EnabledViewTypeIds: existingDisplayState?.enabledViewTypeIds,
+      FilterText: this._filterText,
+      SortState: this.InternalSortState,
+      ExistingUniversal: existingDisplayState?.universalSettings ?? null,
+    });
+    this.EntitySchema = BuildEntityDatasetSchemaSafe(entity, provider?.CurrentUser ?? null);
+    try {
+      this.EntityDataSource = CreateEntityViewDataSource({
+        Entity: entity,
+        Provider: provider,
+        User: provider?.CurrentUser ?? null,
+        AlternateBaseView: this.EffectiveAlternateBaseView,
+        DefaultExtraFilter: this._viewEntity?.WhereClause ?? null,
+        DefaultOrderBy: this._viewEntity?.OrderByClause ?? null,
+        DisplayConfiguration: this.CanonicalDisplayConfig,
+        OnSaveDisplayConfiguration: async (cfg) => this.persistCanonicalDisplayConfig(cfg),
+      });
+    } catch {
+      this.EntityDataSource = null;
+    }
+
+    this.UseDataViewerHost = ShouldMountInDataViewer(option, storedConfig, this.DataViewerMode);
+    if (this.UseDataViewerHost) {
+      this.DataViewerActiveViewType = ResolveDataViewerActiveViewType(
+        option,
+        this.CanonicalDisplayConfig,
+        this.ViewTypeRowsForDataViewer,
+      );
+      this._loadAllRecords = true;
+    }
+  }
+
+  /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings. */
+  private async persistCanonicalDisplayConfig(config: IDisplayConfiguration): Promise<boolean> {
+    this.CanonicalDisplayConfig = config;
+    for (const entry of config.viewTypeConfigs ?? []) {
+      this.viewTypeConfigById.Set(entry.viewTypeId, {
+        viewTypeId: entry.viewTypeId,
+        config: entry.config,
+      });
+    }
+    const target = this.persistenceTarget();
+    if (target === 'record' && this._viewEntity) {
+      const existing = (this._viewEntity.DisplayStateObject ?? { defaultMode: 'grid' }) as unknown as Record<string, unknown>;
+      const merged = {
+        ...existing,
+        ...(config.enabledViewTypeIds ? { enabledViewTypeIds: config.enabledViewTypeIds } : {}),
+        ...(config.universalSettings ? { universalSettings: config.universalSettings } : {}),
+        ...(config.viewTypeConfigs ? { viewTypeConfigs: config.viewTypeConfigs } : {}),
+      };
+      this._viewEntity.DisplayStateObject = merged as unknown as MJUserViewEntityExtended['DisplayStateObject'];
+      await this.saveViewEntity(this._viewEntity);
+      return true;
+    }
+    if (target === 'user-settings') {
+      this.saveDefaultViewSetting(true);
+      return true;
+    }
+    return false;
+  }
+
+  /** Handles canonical `IDisplayConfiguration` updates emitted by `<mj-data-viewer>`. */
+  public OnDataViewerDisplayConfigChange(config: IDisplayConfiguration): void {
+    const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    const before: ViewTypeConfigChangeEventArgs = {
+      ViewTypeID: activeViewTypeId,
+      Config: config as unknown as Record<string, unknown>,
+      Cancel: false,
+    };
+    this.BeforeViewTypeConfigChange.emit(before);
+    if (before.Cancel) {
+      return;
+    }
+    this.CanonicalDisplayConfig = config;
+    for (const entry of config.viewTypeConfigs ?? []) {
+      this.viewTypeConfigById.Set(entry.viewTypeId, {
+        viewTypeId: entry.viewTypeId,
+        config: entry.config,
+      });
+    }
+    if (this.AutoSaveView) {
+      void this.persistCanonicalDisplayConfig(config);
+    }
+    this.AfterViewTypeConfigChange.emit({
+      ViewTypeID: activeViewTypeId,
+      Config: config as unknown as Record<string, unknown>,
+      Cancel: false,
+    });
+  }
+
+  /** Handles `<mj-data-viewer>` `AfterRowSelect` by forwarding `RecordSelected`. */
+  public OnDataViewerRowSelect(args: DataViewerRowEventArgs): void {
+    this.onDynamicRecordSelected(args.Row);
+  }
+
+  /** Handles `<mj-data-viewer>` `AfterRowOpen` by forwarding `RecordOpened`. */
+  public OnDataViewerRowOpen(args: DataViewerRowEventArgs): void {
+    this.onDynamicRecordOpened(args.Row);
+  }
+
+  /** Handles `<mj-data-viewer>` `BeforeRelatedRecordOpen` by forwarding `OpenRelatedRecordRequested`. */
+  public OnDataViewerRelatedRecordOpen(args: DataViewerRelatedRecordEventArgs): void {
+    this.OpenRelatedRecordRequested.emit(ToViewRelatedRecordNavigation(args));
+  }
+
+  /** Handles `<mj-data-viewer>` `DrilldownRequested` by forwarding `DrilldownToGridRequested`. */
+  public OnDataViewerDrilldownRequested(req: DataViewerDrilldownRequest): void {
+    this.DrilldownToGridRequested.emit(ToViewDrilldownFilterRequest(req));
+  }
+
+  /** Handles `<mj-data-viewer>` `DataRequest` by forwarding into the viewer's data-loading path. */
+  public OnDataViewerDataRequest(req: DataViewerDataRequest): void {
+    this.onDynamicDataRequest(ToViewDataRequest(req));
+  }
+
+  /** Handles `<mj-data-viewer>` `SelectionChange`. */
+  public OnDataViewerSelectionChange(keys: string[]): void {
+    this.DataViewerSelectedKeys = [...keys];
   }
 }

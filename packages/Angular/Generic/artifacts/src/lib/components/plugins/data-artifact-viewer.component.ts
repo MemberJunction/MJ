@@ -204,6 +204,26 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return filter ? filter : undefined;
   }
 
+  /** Optional requested ViewType ID/Name/DriverClass for inline User View artifacts. */
+  public get InlineViewTypeID(): string | null {
+    const raw = this.spec?.userViewType?.trim();
+    return raw ? raw : null;
+  }
+
+  /** True when this data artifact mirrors a synced saved query and can mount `<mj-query-viewer>` (all 13 ViewTypes). */
+  public get IsSyncedSavedQueryArtifact(): boolean {
+    return (
+      !this.IsUserViewArtifact &&
+      Boolean(this.spec?.savedQueryId?.trim()) &&
+      this.QuerySyncState === 'synced'
+    );
+  }
+
+  /** Mapped parameters forwarded to `<mj-query-viewer>` when rendering a synced saved query artifact. */
+  public get SavedQueryMappedParameters(): Record<string, string | number | boolean> | null {
+    return this.spec?.parameters ? { ...this.spec.parameters } : null;
+  }
+
   /** @deprecated Use {@link InlineViewExtraFilter}. */
   public get InlineViewOverrideWhereClause(): string | undefined {
     return this.InlineViewExtraFilter;

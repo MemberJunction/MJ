@@ -12,6 +12,7 @@ import { ExportServiceModule } from '@memberjunction/ng-export-service';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MJEmptyStateComponent, MJAccordionModule } from '@memberjunction/ng-ui-components';
+import { MJDataViewerComponent } from '@memberjunction/ng-data-viewer';
 
 // Query Viewer Components
 import { QueryDataGridComponent } from './query-data-grid/query-data-grid.component';
@@ -46,6 +47,7 @@ import { QuerySqlViewerComponent } from './query-sql-viewer/query-sql-viewer.com
         CodeEditorModule,
         MJEmptyStateComponent,
         MJAccordionModule,
+        MJDataViewerComponent,
         QueryDiagnosticsComponent,
         QueryRefreshReportComponent,
         QueryRefreshDialogComponent

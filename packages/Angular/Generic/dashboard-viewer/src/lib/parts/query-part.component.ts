@@ -61,6 +61,7 @@ import { LoadPartInterface } from '../models/dashboard-part-interfaces';
                 #queryViewer
                 [Provider]="Provider"
                 [QueryId]="queryId"
+                [ViewTypeID]="ViewTypeID"
                 [AutoRun]="true"
                 [ShowToolbar]="showToolbar"
                 [PersistState]="true"
@@ -191,6 +192,9 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
      */
     public MappedParameters: QueryParameterValues | null = null;
 
+    /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
+    public ViewTypeID: string | null = null;
+
     /** True while the part shows a problem with its mappings rather than a load error. */
     private showingInputProblem = false;
 
@@ -214,6 +218,7 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
         const config = this.getConfig<PanelConfig>();
         const queryId = config?.['queryId'] as string | undefined;
         const queryName = config?.['queryName'] as string | undefined;
+        this.ViewTypeID = (config?.['viewTypeId'] as string | undefined) ?? null;
 
         if (!queryId && !queryName) {
             this.HasQuery = false;

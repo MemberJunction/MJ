@@ -8753,6 +8753,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/display-core
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.6
         version: link:../../../OfficeAddins/Excel
@@ -8771,6 +8774,9 @@ importers:
       '@memberjunction/ng-code-editor':
         specifier: 6.3.0-edge.6
         version: link:../code-editor
+      '@memberjunction/ng-data-viewer':
+        specifier: 6.3.0-edge.6
+        version: link:../data-viewer
       '@memberjunction/ng-entity-action-ux':
         specifier: 6.3.0-edge.6
         version: link:../entity-action-ux
@@ -10174,6 +10180,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/display-core
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.6
         version: link:../../../OfficeAddins/Excel
@@ -10189,6 +10198,9 @@ importers:
       '@memberjunction/ng-code-editor':
         specifier: 6.3.0-edge.6
         version: link:../code-editor
+      '@memberjunction/ng-data-viewer':
+        specifier: 6.3.0-edge.6
+        version: link:../data-viewer
       '@memberjunction/ng-export-service':
         specifier: 6.3.0-edge.6
         version: link:../export-service
@@ -10207,6 +10219,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.6
         version: link:../ui-components
+      '@memberjunction/viewing-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/viewing-core
       ag-grid-angular:
         specifier: ^35.0.1
         version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
