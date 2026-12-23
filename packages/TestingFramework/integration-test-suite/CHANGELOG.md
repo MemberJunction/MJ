@@ -1,5 +1,124 @@
 # @memberjunction/integration-test-suite
 
+## 6.2.8
+
+### Patch Changes
+
+- 961ff20: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- 6dad81f: Security fix in task saves (follow-up).
+  - New `MJTaskTypeEntityServer` (`MJ: Task Types`). The `AI Workflow` task type can only be renamed or deleted by the system user, and only the system user can rename another task type to that name. Creating it, and every other task type, are unchanged. The task-type lookup in `MJTaskEntityServer` now reads past the cache.
+  - New `MJTaskDependencyEntityServer` (`MJ: Task Dependencies`). A dependency whose task is a workflow or workflow step can only be created, changed or deleted through the task graph. Dependencies of other tasks are unchanged.
+  - `MJTaskEntityServer` now refuses deleting a workflow or workflow step outside the task graph. `@memberjunction/task-graph` exports `DeleteAsTaskGraph`, the delete counterpart of `SaveAsTaskGraph`, and the integration checks' teardowns use it.
+  - `MJAIAgentRequestEntityServer`: a request naming a workflow step (`OriginatingTaskID`) can only be created through the task graph, and `OriginatingTaskID` cannot change once a request exists. Outside the task graph, such a request's `Request` and `ResponseSchema` cannot change, `Response` and `ResponseData` are written only by the save that answers it, and its answer cannot change once given. Who may answer it is unchanged.
+  - The task-graph service saves its dependency edges, and the service and dispatcher save their requests, inside `SaveAsTaskGraph`.
+  - `@memberjunction/server` always loads the stored row before an update of `MJ: Task Dependencies`, `MJ: Task Types` or `MJ: AI Agent Requests`. The server class-registration manifests are regenerated to include the two new classes.
+
+- 7eff16b: Security fix in task saves.
+  - New `MJTaskEntityServer` (`MJ: Tasks`). Workflows and workflow steps can only be created through the task graph: creating one, adding a child to a workflow, or turning a task into either with an ordinary save is refused. Any child of a workflow counts as a step, whatever its type, and a task cannot be saved under a parent the saving user cannot read.
+  - The task graph's fields can only be changed through the task graph. On a step: `InputPayload`, `OutputPayload`, `Name`, `Description`, `Status`, `UserID`, `StepType`, `ActionID`, `AgentID`, `PromptID`, `ParentID`, `TypeID` and `Configuration` (apart from its `layout` key). On a workflow: `InputPayload`, `OutputPayload`, `AgentRunID`, `AgentID`, `UserID`, `ConversationDetailID`, `TypeID`, `EnvironmentID`, `StepType`, `ParentID` and `Configuration`. This applies to every user, Owner-type and system users included. Other fields, and tasks outside workflows, are unchanged.
+  - Completing a Human step: in a workflow started by an agent, the assignee answers the request in their inbox, as before. In a workflow with no agent (for example one submitted with `TaskGraph.Submit`), the assignee may still save their own Pending Human step as `Complete` or `Failed` with an output; none of the other step fields above may change in that save. The dispatcher no longer overwrites such a step after its assignee completes it, and no longer rewrites it on every poll while it waits.
+  - Server code that creates or changes workflow rows must save them with `SaveAsTaskGraph` from `@memberjunction/task-graph`, as the task graph and the integration checks now do. `@memberjunction/ai-core-plus` exports `TASK_GRAPH_WORKFLOW_TYPE_NAME` and `TASK_GRAPH_WRITE_SCOPE_STORE_KEY`. The server class-registration manifests are regenerated to include `MJTaskEntityServer`.
+  - `@memberjunction/server` always loads the stored `MJ: Tasks` row before an update.
+
+- b2a23cf: On PostgreSQL, a composed query (`{{query:"Category/Name"}}`) now writes each dependency's CTE as `AS NOT MATERIALIZED (`. PostgreSQL computes a CTE read more than once in full and stores it without indexes, so a saved query referenced twice (for example in a `LATERAL` join and an `EXISTS` filter) used to scan its whole table and ignore the outer query's filters. It now plans like a subquery and uses the table's indexes. A dependency that caps its rows anywhere (`LIMIT`, `OFFSET`, `FETCH`) and is read more than once, counting reads through the dependencies that wrap it, is written `AS MATERIALIZED` instead, so every read sees the same rows when its `ORDER BY` has ties; read once, it stays inline. A dependency's own CTEs and the outer query's CTEs are unchanged, and SQL Server output is byte-for-byte the same. The new `DialectGrammar.InlineCTEKeyword` and `DialectGrammar.MaterializeCTEKeyword` facets hold the keywords (`'NOT MATERIALIZED'` and `'MATERIALIZED'` on PostgreSQL, `null` elsewhere).
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [6032be7]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [89644ed]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/ai-agent-harness@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/actions@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/scheduling-engine@6.2.8
+  - @memberjunction/templates@6.2.8
+  - @memberjunction/postgresql-dataprovider@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/task-graph@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/open-app-engine@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/codegen-lib@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/queue@6.2.8
+  - @memberjunction/metadata-sync@6.2.8
+  - @memberjunction/telephony-adapters@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/feature-pipelines@6.2.8
+  - @memberjunction/feature-pipelines-engine@6.2.8
+  - @memberjunction/predictive-studio@6.2.8
+  - @memberjunction/predictive-studio-truth-suite@6.2.8
+  - @memberjunction/ai-bridge-base@6.2.8
+  - @memberjunction/ai-bridge-server@6.2.8
+  - @memberjunction/ai-vectordb@6.2.8
+  - @memberjunction/ai-vector-dupe@6.2.8
+  - @memberjunction/video-studio@6.2.8
+  - @memberjunction/api-keys@6.2.8
+  - @memberjunction/archiving-engine@6.2.8
+  - @memberjunction/auth-providers@6.2.8
+  - @memberjunction/communication-engine@6.2.8
+  - @memberjunction/notifications@6.2.8
+  - @memberjunction/communication-ms-graph@6.2.8
+  - @memberjunction/communication-expo-push@6.2.8
+  - @memberjunction/communication-gmail@6.2.8
+  - @memberjunction/communication-sendgrid@6.2.8
+  - @memberjunction/communication-twilio@6.2.8
+  - @memberjunction/content-autotagging@6.2.8
+  - @memberjunction/content-pipeline-base@6.2.8
+  - @memberjunction/content-pipeline@6.2.8
+  - @memberjunction/conversations-runtime@6.2.8
+  - @memberjunction/credentials@6.2.8
+  - @memberjunction/diagnostics-server@6.2.8
+  - @memberjunction/external-data-sources@6.2.8
+  - @memberjunction/livekit-room-server@6.2.8
+  - @memberjunction/storage@6.2.8
+  - @memberjunction/query-processor@6.2.8
+  - @memberjunction/record-set-processor-base@6.2.8
+  - @memberjunction/record-set-processor@6.2.8
+  - @memberjunction/redis-provider@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/rubrics@6.2.8
+  - @memberjunction/search-engine@6.2.8
+  - @memberjunction/templates-base-types@6.2.8
+  - @memberjunction/testing-engine@6.2.8
+  - @memberjunction/testing-engine-base@6.2.8
+  - @memberjunction/testing-integration@6.2.8
+  - @memberjunction/unit-testing@6.2.8
+  - @memberjunction/work-queue-engine@6.2.8
+  - @memberjunction/work-queue-server@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-anthropic@6.2.8
+  - @memberjunction/ai-cloudflare@6.2.8
+  - @memberjunction/ai-gemini@6.2.8
+  - @memberjunction/ai-inception@6.2.8
+  - @memberjunction/ai-openai@6.2.8
+  - @memberjunction/ai-openrouter@6.2.8
+  - @memberjunction/ai-systemone@6.2.8
+  - @memberjunction/diagnostics@6.2.8
+  - @memberjunction/predictive-studio-core@6.2.8
+  - @memberjunction/video-studio-core@6.2.8
+  - @memberjunction/work-queue-core@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

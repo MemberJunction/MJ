@@ -29,6 +29,8 @@ export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
 export * from './custom/MJTaskEntityServer.server';
+export * from './custom/MJTaskDependencyEntityServer.server';
+export * from './custom/MJTaskTypeEntityServer.server';
 export * from './custom/MJSearchScopeEntityServer.server';
 export * from './custom/MJTagScopeEntityServer.server';
 export * from './custom/MJRecordProcessEntityServer.server';
@@ -47,6 +49,15 @@ export * from './custom/anonymousOwnershipKeyGuard';
 export * from './custom/MJConversationEntityServer.server';
 export * from './custom/RestrictedFieldCommentClassifier';
 export * from './custom/AnchoredConversationReadSecurityHook';
+export {
+    BuildCandidatePredicate,
+    BuildCheckedPredicate,
+    BuildConversationReadScope,
+    BuildDirectPredicate,
+    BuildReadablePredicate,
+    NO_ROWS_PREDICATE
+} from './custom/AnchoredConversationReadScope';
+export type { AnchoredScopeKind, ConversationReadScope } from './custom/AnchoredConversationReadScope';
 export * from './custom/MJProjectEntityServer.server';
 export * from './custom/MJAIAgentSessionBridgeParticipantEntityServer.server';
 export * from './custom/MJAIRemoteBrowserProviderEntityServer.server';

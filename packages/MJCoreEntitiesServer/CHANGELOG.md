@@ -1,5 +1,81 @@
 # @memberjunction/core-entities-server
 
+## 6.2.8
+
+### Patch Changes
+
+- 98215ef: Await the root Template Category `Save()` in `MJAIPromptEntityServer.createRootTemplateCategory()`. It tested the returned Promise, which is always truthy, so a failed save was recorded as the root category.
+- 5888d4d: Security fix in secret value handling (#6781).
+  - Record Changes store the encrypted-value sentinel for fields marked for encryption, in the change JSON, the change description and create and update snapshots; a delete snapshot keeps the stored ciphertext. Reads of Record Changes mask unencrypted values of encrypted fields, and the restore preview skips masked fields. Enable Field Encryption also scrubs earlier plaintext values of the field from Record Changes.
+  - A save never stores the sentinel: an update keeps the stored value and a create stores null. An update always passes the primary key to the update procedure.
+  - API reads send a value of an encrypted field that is not yet encrypted only when the field allows decryption in the API; otherwise they send its ciphertext (when configured) or the sentinel.
+  - Aggregates and ad-hoc SQL over `MJ: Record Changes` are refused for non-system callers; read change history with RunView.
+  - Action Execution Logs do not store the values of secret-named parameters or of secret-named keys inside object parameters.
+  - A message marked `ContainsSecrets` is logged without its body; magic-link invites, identity-claim emails and delivered realtime verification emails set it.
+  - Agent harness runs read granted credentials through the credential engine.
+  - Metadata (and the line migration `V202611161610`) encrypts the MCP server OAuth client secret, the OAuth client registration secret, access token and registration response, and MCP connection environment variables. The UI role no longer reads Credentials, O Auth Client Registrations or Communication Logs, and reads only its own Action Execution Logs. Business Central actions on a connection with a Credential load it as the user running the action, so that user needs a role that reads Credentials.
+
+- 617aee3: Security fix in conversation access.
+- dd26c35: Security fix in conversation saves.
+- d794db2: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- 01d8960: Security fix in conversation access (counts), ported from `next`: scope conversation counts and pages in SQL so a grid can page through every readable conversation, with counts that name only readable conversations, report a conversation count that cannot be checked as failed, and check the linked records of comment threads in bulk. Limits: a counted read checks at most 500,000 rows of comment threads and folder conversations, and names at most 100,000 readable ones (as one JSON array); past either limit, counts and pages agree but leave the rest out, and the server logs a warning. The PostgreSQL provider prepares filters with many string literals in linear time.
+- 6dad81f: Security fix in task saves (follow-up).
+  - New `MJTaskTypeEntityServer` (`MJ: Task Types`). The `AI Workflow` task type can only be renamed or deleted by the system user, and only the system user can rename another task type to that name. Creating it, and every other task type, are unchanged. The task-type lookup in `MJTaskEntityServer` now reads past the cache.
+  - New `MJTaskDependencyEntityServer` (`MJ: Task Dependencies`). A dependency whose task is a workflow or workflow step can only be created, changed or deleted through the task graph. Dependencies of other tasks are unchanged.
+  - `MJTaskEntityServer` now refuses deleting a workflow or workflow step outside the task graph. `@memberjunction/task-graph` exports `DeleteAsTaskGraph`, the delete counterpart of `SaveAsTaskGraph`, and the integration checks' teardowns use it.
+  - `MJAIAgentRequestEntityServer`: a request naming a workflow step (`OriginatingTaskID`) can only be created through the task graph, and `OriginatingTaskID` cannot change once a request exists. Outside the task graph, such a request's `Request` and `ResponseSchema` cannot change, `Response` and `ResponseData` are written only by the save that answers it, and its answer cannot change once given. Who may answer it is unchanged.
+  - The task-graph service saves its dependency edges, and the service and dispatcher save their requests, inside `SaveAsTaskGraph`.
+  - `@memberjunction/server` always loads the stored row before an update of `MJ: Task Dependencies`, `MJ: Task Types` or `MJ: AI Agent Requests`. The server class-registration manifests are regenerated to include the two new classes.
+
+- 7eff16b: Security fix in task saves.
+  - New `MJTaskEntityServer` (`MJ: Tasks`). Workflows and workflow steps can only be created through the task graph: creating one, adding a child to a workflow, or turning a task into either with an ordinary save is refused. Any child of a workflow counts as a step, whatever its type, and a task cannot be saved under a parent the saving user cannot read.
+  - The task graph's fields can only be changed through the task graph. On a step: `InputPayload`, `OutputPayload`, `Name`, `Description`, `Status`, `UserID`, `StepType`, `ActionID`, `AgentID`, `PromptID`, `ParentID`, `TypeID` and `Configuration` (apart from its `layout` key). On a workflow: `InputPayload`, `OutputPayload`, `AgentRunID`, `AgentID`, `UserID`, `ConversationDetailID`, `TypeID`, `EnvironmentID`, `StepType`, `ParentID` and `Configuration`. This applies to every user, Owner-type and system users included. Other fields, and tasks outside workflows, are unchanged.
+  - Completing a Human step: in a workflow started by an agent, the assignee answers the request in their inbox, as before. In a workflow with no agent (for example one submitted with `TaskGraph.Submit`), the assignee may still save their own Pending Human step as `Complete` or `Failed` with an output; none of the other step fields above may change in that save. The dispatcher no longer overwrites such a step after its assignee completes it, and no longer rewrites it on every poll while it waits.
+  - Server code that creates or changes workflow rows must save them with `SaveAsTaskGraph` from `@memberjunction/task-graph`, as the task graph and the integration checks now do. `@memberjunction/ai-core-plus` exports `TASK_GRAPH_WORKFLOW_TYPE_NAME` and `TASK_GRAPH_WRITE_SCOPE_STORE_KEY`. The server class-registration manifests are regenerated to include `MJTaskEntityServer`.
+  - `@memberjunction/server` always loads the stored `MJ: Tasks` row before an update.
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/actions-base@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/tag-engine@6.2.8
+  - @memberjunction/scheduling-engine@6.2.8
+  - @memberjunction/templates@6.2.8
+  - @memberjunction/sql-parser@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ai-prompts@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/feature-pipelines@6.2.8
+  - @memberjunction/ai-vectordb@6.2.8
+  - @memberjunction/ai-vector-dupe@6.2.8
+  - @memberjunction/ai-vectors-memory@6.2.8
+  - @memberjunction/communication-engine@6.2.8
+  - @memberjunction/doc-utils@6.2.8
+  - @memberjunction/integration-engine@6.2.8
+  - @memberjunction/integration-pk-classifier@6.2.8
+  - @memberjunction/rubrics-base@6.2.8
+  - @memberjunction/sql-converter@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/ai-provider-bundle@6.2.8
+  - @memberjunction/predictive-studio-core@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

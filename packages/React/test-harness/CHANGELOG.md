@@ -1,5 +1,37 @@
 # @memberjunction/react-test-harness
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/sql-parser@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/ai-vectors-memory@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/react-linter@6.2.8
+  - @memberjunction/react-runtime@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

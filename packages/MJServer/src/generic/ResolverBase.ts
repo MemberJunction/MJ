@@ -62,6 +62,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, PublishStatusUpdate, StatusUpdateOwnerID } f
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
+import { ClientSafeViewFailure, ClientSafeViewResult } from './viewQueryFailure.js';
 import { Subscription } from 'rxjs';
 
 /**
@@ -91,6 +92,9 @@ import { Subscription } from 'rxjs';
  *
  * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
  * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
+ * `mj: tasks`, `mj: task dependencies`, `mj: task types` and `mj: ai agent requests` have task-graph rules that
+ * decide on `Dirty` and stored values, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -108,6 +112,9 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: resource permissions',
   'mj: user routines',
   'mj: tasks',
+  'mj: task dependencies',
+  'mj: task types',
+  'mj: ai agent requests',
 ]);
 
 /** One field's values in a concurrency-conflict diagnostic. */
@@ -1345,7 +1352,7 @@ export class ResolverBase {
         LogStatus(`[ResolverBase] RunViewGenericInternal with aggregates: entityName=${viewInfo.Entity}, viewName=${viewInfo.Name}, aggregateCount=${aggregates.length}, aggregates=${JSON.stringify(aggregates.map(a => ({ expression: a.expression, alias: a.alias })))}`);
       }
 
-      const result = await rv.RunView(
+      let result = await rv.RunView(
         {
           ViewID: viewInfo.ID,
           ViewName: viewInfo.Name,
@@ -1377,7 +1384,8 @@ export class ResolverBase {
           PreserveRestrictedApiCiphertext: true,
         },
         user
-      );
+      ).catch((err: unknown) => ClientSafeViewFailure(err, viewInfo.Entity));
+      result = ClientSafeViewResult(result, viewInfo.Entity);
 
       if (result && typeof result === 'object') {
         Object.defineProperty(result, '_resolvedViewEntity', {
@@ -1546,11 +1554,15 @@ export class ResolverBase {
       }
 
       // Fix #4: Run views in a single batch through RunViews
-      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser);
+      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser).catch((err: unknown) => {
+        const failed = ClientSafeViewFailure(err);
+        return runViewParams.map(() => failed);
+      });
 
       // Process results
       const mapper = new FieldMapper();
       for (let i = 0; i < runViewResults.length; i++) {
+        runViewResults[i] = ClientSafeViewResult(runViewResults[i], params[i]?.viewInfo?.Entity);
         const runViewResult = runViewResults[i];
         if (runViewResult?.Success && runViewResult.Results?.length) {
           // Copy-then-map, same reason as the single-view path above: these rows

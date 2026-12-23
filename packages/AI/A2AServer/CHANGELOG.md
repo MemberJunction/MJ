@@ -1,5 +1,41 @@
 # Change Log - @memberjunction/a2aserver
 
+## 6.2.8
+
+### Patch Changes
+
+- 961ff20: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- d794db2: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [64ca5e4]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/encryption@6.2.8
+  - @memberjunction/server@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/ai-agents@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/aiengine@6.2.8
+  - @memberjunction/api-keys@6.2.8
+  - @memberjunction/ai@6.2.8
+  - @memberjunction/config@6.2.8
+  - @memberjunction/dynamic-packages@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

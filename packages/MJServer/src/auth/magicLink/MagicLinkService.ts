@@ -13,6 +13,7 @@ import {
   UserInfo,
   LogError,
   LogStatus,
+  type BaseEntityResult,
   type DatabaseProviderBase,
   type IMetadataProvider,
   type RoleInfo,
@@ -34,6 +35,7 @@ import { ResolveConfiguredPrincipal } from '../principals.js';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { configInfo, type MagicLinkConfig } from '../../config.js';
+import { IsLostInsertRaceError } from '../../generic/uniqueConstraint.js';
 import { CreateIsolatedProvider } from '../../isolatedProvider.js';
 import { MagicLinkKeyManager } from './MagicLinkKeys.js';
 import { GenerateRawToken, GenerateSessionId, HashToken, EvaluateInvite, BuildSessionClaims, BuildConsumeInvitePostgresSQL, CanIssueInvites, IsRoleGrantable, MAGIC_LINK_TOKEN_PREFIX } from './magicLinkCore.js';
@@ -67,6 +69,12 @@ const CONSUME_INVITE_PROC = 'spConsumeMagicLinkInvite';
 /** MagicLinkInvite base table (core schema) — the PostgreSQL consume updates it directly. */
 const INVITE_TABLE = 'MagicLinkInvite';
 
+/** Result of looking up the invitee before opening a redemption transaction. */
+type InviteeLookup =
+  | { Kind: 'anonymous' }
+  | { Kind: 'existing'; User: UserInfo }
+  | { Kind: 'new' };
+
 /** Outcome of provisioning a redeeming user. */
 interface ProvisionResult {
   success: boolean;
@@ -76,7 +84,33 @@ interface ProvisionResult {
   firstName?: string;
   lastName?: string;
   error?: string;
+  /**
+   * True when provisioning lost a race with a concurrent redemption inserting the same row (the new
+   * user, or an existing user's role or application assignment): a unique-key violation, or the
+   * database choosing this insert as a deadlock victim.
+   */
+  lostInsertRace?: boolean;
+  /**
+   * Set when provisioning created a new user. The cache push waits for the commit: a user the
+   * transaction later rolled back must never be seeded into the cache.
+   */
+  createdUser?: { Entity: MJUserEntity; Role: RoleInfo };
 }
+
+/**
+ * How the transactional part of a redemption went. From {@link MagicLinkService.provisionThenConsume},
+ * `'ok'` means ready to commit; from `provisionAndConsume` it means committed, and `'failed'` means
+ * the transaction was rolled back (or its commit failed) before the caller sees it.
+ */
+/** What {@link MagicLinkService.ensureRoleAndApp} did. `LostInsertRace`: a concurrent redemption inserted the same assignment first. */
+interface AssignmentOutcome {
+  Ok: boolean;
+  LostInsertRace: boolean;
+}
+
+type RedeemTransactionOutcome =
+  | { Kind: 'ok'; Provision: ProvisionResult }
+  | { Kind: 'failed'; Result: RedeemMagicLinkResult; LostInsertRace?: boolean };
 
 /**
  * Validates that a candidate `redirectUrl` is a well-formed `http:` or `https:` URL whose
@@ -418,22 +452,27 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
   }
 
   /**
-   * Redeems a raw token: validates the invite, atomically consumes one use,
-   * provisions/links the user with the restricted role + app, and mints a
-   * session JWT. Runs in the public (pre-auth) path, so it uses the global
-   * provider and a configured provisioning context user.
+   * Redeems a raw token: validates the invite, provisions/links the user with the restricted role +
+   * app, consumes one use, and mints a session JWT. Runs in the public (pre-auth) path, with a
+   * configured provisioning context user.
    *
-   * Single-use is enforced by the guarded UPDATE inside the `spConsumeMagicLinkInvite`
-   * procedure ({@link consumeInvite}) BEFORE the token is minted — two concurrent
-   * redemptions of a single-use link race on the same row and exactly one wins. The consume is the gate:
-   * if a later step fails, the use is already burned (fail-closed). That is the
-   * correct trade-off for a single-use credential — burning a token on a server
-   * error is recoverable (re-issue); allowing replay is not.
+   * **A use is spent only by a redemption that provisioned.** Provisioning and the guarded consume
+   * ({@link consumeInvite}, the UPDATE inside `spConsumeMagicLinkInvite`) run in ONE transaction on
+   * an isolated provider (never the shared global one, MJ#2140), with the consume LAST, just before
+   * the commit. Any failure — provisioning, a lost or failed consume, a throw, a failed commit —
+   * rolls the whole unit back, so the invite's `UseCount`/`Status`/`ConsumedAt` are untouched and a
+   * multi-use invite can be redeemed again. Single-use is still enforced by the guarded UPDATE: two
+   * concurrent redemptions race on the row and exactly one wins. Consuming last keeps the invite's
+   * row lock to one round trip plus the commit, so concurrent redemptions of a multi-use invite do
+   * not queue behind each other's provisioning. No token is minted unless the commit succeeded.
    */
   public async RedeemInvite(rawToken: string, audit?: RedeemAuditContext): Promise<RedeemMagicLinkResult> {
     // Captured by the `done` closure below so every exit path — success or any
     // failure — records exactly one MagicLinkRedemption row with the outcome and
-    // whatever attribution we'd resolved by then.
+    // whatever attribution we'd resolved by then. `done` runs only after the redemption
+    // transaction has ended: recordRedemption writes on the global provider with foreign keys
+    // to the invite and the new user, and on SQL Server that FK check would wait on the
+    // transaction's row locks while the transaction waited on `done` — a deadlock nothing detects.
     let inviteId: string | undefined;
     let provisionedUserId: string | undefined;
     let ctxUser: UserInfo | null = null;
@@ -456,7 +495,6 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
 
       // global-provider-ok: redemption runs in the pre-auth flow, no per-request provider yet
       const md = Metadata.Provider; // global-provider-ok: server-side magic-link service; runs under the server's single default provider
-      const provider = md as DatabaseProviderBase;
 
       const tokenHash = HashToken(rawToken);
       const rv = new RunView();
@@ -502,67 +540,246 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         return done({ success: false, errorCode: 'server_error', error: 'Invite role not found.' });
       }
 
-      // Atomic consume BEFORE minting. A statement that never ran (permissions,
-      // missing procedure, connection) is a server fault, not a lost race — report
-      // it as such so operators aren't sent hunting a double-redeem (#4753).
-      const consume = await this.consumeInvite(invite, provider, contextUser);
-      if (consume === 'failed') {
-        return done({ success: false, errorCode: 'server_error', error: 'Could not redeem the invite due to a server error.' });
+      // The transaction has ended, one way or the other, by the time this returns.
+      const outcome = await this.provisionAndConsume(invite, role, contextUser);
+      if (outcome.Kind === 'failed') {
+        return done(outcome.Result);
       }
-      if (consume === 'lost') {
-        // Lost the race or the invite expired between the pre-check and the
-        // consume. The in-memory copy still looks eligible if only the DB-side
-        // use count changed, so default that case to 'consumed'.
-        const recheck = EvaluateInvite(invite, Date.now());
-        return done({ success: false, errorCode: recheck.ok ? 'consumed' : recheck.errorCode, error: 'Invite already redeemed or expired.' });
-      }
-
-      const provision = await this.provisionUser(invite, role, contextUser);
-      if (!provision.success) {
-        // Token already consumed (fail-closed). The link cannot be reused.
-        LogError(`[MagicLink] Provisioning failed after consuming invite ${invite.ID}: ${provision.error}`);
-        return done({ success: false, errorCode: 'provisioning_failed', error: provision.error });
-      }
-      provisionedUserId = provision.userId;
-
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      const isAnon = invite.IdentityMode === 'anonymous';
-      const claims = BuildSessionClaims({
-        issuer: this.publicUrl,
-        audience: this.config.audience,
-        inviteId: invite.ID,
-        email: provision.email!,
-        firstName: provision.firstName,
-        lastName: provision.lastName,
-        applicationId: invite.ApplicationID,
-        roleName: role.Name,
-        invitedByUserId: invite.CreatedByUserID,
-        anonymous: isAnon,
-        // Per-session id for anon forensics (correlates one session's activity since all
-        // anon redemptions share the Anonymous principal). Carried into the redemption audit row.
-        sessionId: isAnon ? GenerateSessionId() : undefined,
-        // Resource-share scope (Phase 5): the single shared resource this link grants.
-        resourceId: invite.ResourceID ?? undefined,
-        nowSeconds,
-        ttlSeconds: this.config.sessionTokenTtlHours * 3600,
-      });
-      const token = MagicLinkKeyManager.Instance.Sign(claims);
-
-      const app = md.Applications.find((a) => UUIDsEqual(a.ID, invite.ApplicationID));
-
-      return done({
-        success: true,
-        token,
-        expiresAt: new Date(claims.exp * 1000).toISOString(),
-        applicationId: invite.ApplicationID,
-        applicationName: app?.Name,
-        applicationPath: app?.Path || undefined,
-        email: provision.email,
-      });
+      provisionedUserId = outcome.Provision.userId;
+      return done(this.buildRedeemSuccess(invite, role, outcome.Provision, md));
     } catch (e) {
       LogError(e);
       return done({ success: false, errorCode: 'server_error', error: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  /**
+   * Looks up the invitee before opening a redemption transaction so the shared `FindUser` read
+   * completes before any transaction connection lease is held.
+   *
+   * Calls {@link UserCache.FindUser} with `ReportReadErrors: true` so a transient read failure
+   * rejects rather than presenting an existing user as new.
+   */
+  private async lookUpInvitee(invite: MJMagicLinkInviteEntity): Promise<InviteeLookup> {
+    if (invite.IdentityMode === 'anonymous') {
+      return { Kind: 'anonymous' };
+    }
+    const email = invite.Email;
+    if (!email) {
+      return { Kind: 'new' };
+    }
+    const existing = await UserCache.Instance.FindUser(
+      { Email: email },
+      { IgnoreRecentMiss: true, ReportReadErrors: true },
+    );
+    return existing ? { Kind: 'existing', User: existing } : { Kind: 'new' };
+  }
+
+  /**
+   * The transactional part of a redemption: provisioning, then the guarded consume, then the
+   * commit, all on one isolated provider. Every path ends the transaction before returning — the
+   * caller's audit write must never run while this transaction holds its locks.
+   *
+   * `ensureAppAccess` and `lookUpInvitee` run first and OUTSIDE the transaction: `ensureAppAccess`
+   * writes a role-level grant whose check-then-insert can lose to a concurrent redemption (aborting
+   * the transaction on PostgreSQL), and `lookUpInvitee` runs on the shared cache/read pool before
+   * acquiring a transaction connection lease.
+   *
+   * If an insert loses a double-submit race (a unique key violation, or — on SQL Server — the
+   * database picking the losing insert as a deadlock victim), the first transaction rolls back and
+   * releases its provider, and this method re-checks the invitee once and retries on a fresh
+   * isolated provider as `existing`. For a new user the retry's consume reports `consumed`
+   * truthfully; for an existing user lacking the role or application, the retry finds the
+   * assignment the winner committed and redeems a use when the link has one left.
+   */
+  private async provisionAndConsume(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo): Promise<RedeemTransactionOutcome> {
+    // Ensure the invite's role can ACCESS the invite's app (Application Role with
+    // CanAccess) — otherwise Explorer's app-access gate bounces the user off the
+    // scoped app to a default. Best-effort, idempotent, role/app-level.
+    await this.ensureAppAccess(invite.RoleID, invite.ApplicationID, contextUser);
+
+    let invitee: InviteeLookup;
+    try {
+      invitee = await this.lookUpInvitee(invite);
+    } catch (e) {
+      LogError(`[MagicLink] Invitee lookup failed for invite ${invite.ID}: ${e instanceof Error ? e.message : String(e)}`);
+      return { Kind: 'failed', Result: { success: false, errorCode: 'server_error', error: 'Could not look up invitee due to a server error.' } };
+    }
+
+    const firstAttempt = await this.runTransactionWithIsolatedProvider(invite, role, contextUser, invitee);
+    if (firstAttempt.Kind === 'ok' || invitee.Kind === 'anonymous' || !firstAttempt.LostInsertRace) {
+      return firstAttempt;
+    }
+
+    let retriedInvitee: InviteeLookup;
+    try {
+      retriedInvitee = await this.lookUpInvitee(invite);
+    } catch (e) {
+      LogError(`[MagicLink] Retry invitee lookup failed for invite ${invite.ID}: ${e instanceof Error ? e.message : String(e)}`);
+      return { Kind: 'failed', Result: { success: false, errorCode: 'server_error', error: 'Could not look up invitee due to a server error.' } };
+    }
+    if (retriedInvitee.Kind !== 'existing') {
+      return firstAttempt;
+    }
+    return this.runTransactionWithIsolatedProvider(invite, role, contextUser, retriedInvitee);
+  }
+
+  /**
+   * Acquires one isolated provider, runs the redemption transaction on it, and releases it in
+   * `finally`. Never reuses a rolled-back provider across attempts.
+   */
+  private async runTransactionWithIsolatedProvider(
+    invite: MJMagicLinkInviteEntity,
+    role: RoleInfo,
+    contextUser: UserInfo,
+    invitee: InviteeLookup,
+  ): Promise<RedeemTransactionOutcome> {
+    const iso = await CreateIsolatedProvider();
+    try {
+      return await this.runRedemptionTransaction(invite, role, contextUser, iso, invitee);
+    } finally {
+      // After endTransaction, on every path: releasing the isolated provider is what always
+      // abandons its entity-event batch. ResetTransactionState skips that abandon when its own
+      // lock call throws, and a batch left behind keeps its entities "pending" for the life of
+      // the process, so every cached read of them would miss.
+      await iso.ReleaseIndependentInstance().catch(LogError);
+    }
+  }
+
+  /**
+   * Opens the redemption transaction on `iso`, provisions and consumes inside it, and ends it —
+   * commit on success, rollback otherwise. Returns only after the transaction has ended.
+   */
+  private async runRedemptionTransaction(
+    invite: MJMagicLinkInviteEntity,
+    role: RoleInfo,
+    contextUser: UserInfo,
+    iso: DatabaseProviderBase,
+    invitee: InviteeLookup,
+  ): Promise<RedeemTransactionOutcome> {
+    await iso.BeginTransaction();
+    let outcome: RedeemTransactionOutcome;
+    try {
+      outcome = await this.provisionThenConsume(invite, role, contextUser, iso, invitee);
+    } catch (e) {
+      LogError(e);
+      outcome = { Kind: 'failed', Result: { success: false, errorCode: 'server_error', error: e instanceof Error ? e.message : String(e) } };
+    }
+    if (outcome.Kind === 'failed') {
+      await this.endTransaction(iso, false);
+      return outcome;
+    }
+    if (!(await this.endTransaction(iso, true))) {
+      // Deadlock victim, dropped connection or an ambiguous commit: the rows may or may not be in.
+      LogError(`[MagicLink] Commit failed for invite ${invite.ID} (user ${outcome.Provision.email ?? 'unknown'}); no session was issued. Check the invite's UseCount and the user row.`);
+      return { Kind: 'failed', Result: { success: false, errorCode: 'server_error', error: 'Could not redeem the invite due to a server error.' } };
+    }
+    if (outcome.Provision.createdUser) {
+      this.announceCreatedUser(outcome.Provision.createdUser.Entity, outcome.Provision.createdUser.Role);
+    }
+    return outcome;
+  }
+
+
+  /**
+   * Inside the open transaction: provisions, then consumes one use. Returns `Kind: 'ok'` only
+   * to mean "ready to commit" — the caller commits. A failure is returned, never left half-done.
+   */
+  private async provisionThenConsume(
+    invite: MJMagicLinkInviteEntity,
+    role: RoleInfo,
+    contextUser: UserInfo,
+    iso: DatabaseProviderBase,
+    invitee: InviteeLookup,
+  ): Promise<RedeemTransactionOutcome> {
+    const provision = await this.provisionUser(invite, role, contextUser, iso, invitee);
+    if (!provision.success) {
+      // Rolled back by the caller: the invite's use is not spent.
+      LogError(`[MagicLink] Provisioning failed for invite ${invite.ID}; the invite's use was not spent: ${provision.error}`);
+      return {
+        Kind: 'failed',
+        Result: { success: false, errorCode: 'provisioning_failed', error: provision.error },
+        LostInsertRace: Boolean(provision.lostInsertRace || IsLostInsertRaceError(provision.error ?? '')),
+      };
+    }
+
+    // A statement that never ran (permissions, missing procedure, connection) is a server fault,
+    // not a lost race — report it as such so operators aren't sent hunting a double-redeem (#4753).
+    const consume = await this.consumeInvite(invite, iso, contextUser);
+    if (consume === 'failed') {
+      return { Kind: 'failed', Result: { success: false, errorCode: 'server_error', error: 'Could not redeem the invite due to a server error.' } };
+    }
+    if (consume === 'lost') {
+      // Lost the race or the invite expired between the pre-check and the
+      // consume. The in-memory copy still looks eligible if only the DB-side
+      // use count changed, so default that case to 'consumed'.
+      const recheck = EvaluateInvite(invite, Date.now());
+      return { Kind: 'failed', Result: { success: false, errorCode: recheck.ok ? 'consumed' : recheck.errorCode, error: 'Invite already redeemed or expired.' } };
+    }
+    return { Kind: 'ok', Provision: provision };
+  }
+
+  /**
+   * Commits or rolls back the redemption transaction. True when that succeeded. On failure the
+   * provider's transaction state is discarded, so its depth is 0 on every path out of here.
+   */
+  private async endTransaction(provider: DatabaseProviderBase, commit: boolean): Promise<boolean> {
+    try {
+      if (commit) {
+        await provider.CommitTransaction();
+      } else {
+        await provider.RollbackTransaction();
+      }
+      return true;
+    } catch (e) {
+      LogError(`[MagicLink] ${commit ? 'Commit' : 'Rollback'} of the redemption transaction failed: ${e instanceof Error ? e.message : String(e)}`);
+      if (provider.TransactionDepth > 0) {
+        try {
+          await provider.ResetTransactionState();
+        } catch (resetError) {
+          LogError(`[MagicLink] Could not reset the redemption transaction: ${resetError instanceof Error ? resetError.message : String(resetError)}`);
+        }
+      }
+      return false;
+    }
+  }
+
+  /** Mints the session token for a committed redemption and builds the success result. */
+  private buildRedeemSuccess(invite: MJMagicLinkInviteEntity, role: RoleInfo, provision: ProvisionResult, md: IMetadataProvider): RedeemMagicLinkResult {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const isAnon = invite.IdentityMode === 'anonymous';
+    const claims = BuildSessionClaims({
+      issuer: this.publicUrl,
+      audience: this.config.audience,
+      inviteId: invite.ID,
+      email: provision.email!,
+      firstName: provision.firstName,
+      lastName: provision.lastName,
+      applicationId: invite.ApplicationID,
+      roleName: role.Name,
+      invitedByUserId: invite.CreatedByUserID,
+      anonymous: isAnon,
+      // Per-session id for anon forensics (correlates one session's activity since all
+      // anon redemptions share the Anonymous principal). Carried into the redemption audit row.
+      sessionId: isAnon ? GenerateSessionId() : undefined,
+      // Resource-share scope (Phase 5): the single shared resource this link grants.
+      resourceId: invite.ResourceID ?? undefined,
+      nowSeconds,
+      ttlSeconds: this.config.sessionTokenTtlHours * 3600,
+    });
+    const token = MagicLinkKeyManager.Instance.Sign(claims);
+
+    const app = md.Applications.find((a) => UUIDsEqual(a.ID, invite.ApplicationID));
+
+    return {
+      success: true,
+      token,
+      expiresAt: new Date(claims.exp * 1000).toISOString(),
+      applicationId: invite.ApplicationID,
+      applicationName: app?.Name,
+      applicationPath: app?.Path || undefined,
+      email: provision.email,
+    };
   }
 
   /**
@@ -683,20 +900,28 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
 
   /**
    * Provisions the redeeming user: finds them by email or creates them, then
-   * ensures the restricted role and the single app assignment exist.
+   * ensures the restricted role and the single app assignment exist. Every write goes through
+   * `provider`, inside the redemption transaction the caller opened on it.
+   *
+   * The invitee is looked up with {@link UserCache.FindUser}, not a scan of this process's loaded
+   * users: a user another process or a SQL statement created is in the database but not in that
+   * list, and treating "not loaded here" as "does not exist" sent redemption on to create a
+   * duplicate, which the unique e-mail key refused (MJ-132). `IgnoreRecentMiss` because this caller
+   * creates the user when nothing is found, so a remembered miss must not answer for the database.
    */
-  private async provisionUser(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo): Promise<ProvisionResult> {
-    // Ensure the invite's role can ACCESS the invite's app (Application Role with
-    // CanAccess) — otherwise Explorer's app-access gate bounces the user off the
-    // scoped app to a default. The invite is the authorization for that role to
-    // reach that app. Idempotent + role/app-level (independent of the user/identity mode).
-    await this.ensureAppAccess(invite.RoleID, invite.ApplicationID, contextUser);
-
+  private async provisionUser(
+    invite: MJMagicLinkInviteEntity,
+    role: RoleInfo,
+    contextUser: UserInfo,
+    provider: DatabaseProviderBase,
+    invitee?: InviteeLookup,
+  ): Promise<ProvisionResult> {
     // Anonymous mode: resolve the shared Anonymous principal. CRITICALLY, we do NOT
     // write any UserRole/UserApplication for it — the anon user must never accrete
     // scope (that would make every anon visitor a superuser). Scope rides on the
     // per-session JWT claims; enforcement is claims-based, not role-based.
-    if (invite.IdentityMode === 'anonymous') {
+    // An anonymous invite's Email is a delivery address only and is deliberately not read here.
+    if (invite.IdentityMode === 'anonymous' || invitee?.Kind === 'anonymous') {
       return this.resolveAnonymousPrincipal();
     }
 
@@ -705,9 +930,9 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       return { success: false, error: 'Email-mode invite is missing an email address.' };
     }
 
-    const existing = UserCache.Instance.Users.find(
-      (u) => !!u.Email && u.Email.trim().toLowerCase() === email.trim().toLowerCase(),
-    );
+    const existing = invitee
+      ? (invitee.Kind === 'existing' ? invitee.User : undefined)
+      : await UserCache.Instance.FindUser({ Email: email }, { IgnoreRecentMiss: true });
 
     if (existing) {
       // Provisioning guard: never silently attach an external role/app to a
@@ -724,13 +949,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         LogError(`[MagicLink] WARNING: provisioning external scope onto protected account — ${detail} (provisioningGuard=warn); proceeding.`);
       }
 
-      const ok = await this.ensureRoleAndApp(existing.ID, invite.RoleID, invite.ApplicationID, contextUser);
-      return ok
+      const assigned = await this.ensureRoleAndApp(existing.ID, invite.RoleID, invite.ApplicationID, contextUser, provider);
+      return assigned.Ok
         ? { success: true, userId: existing.ID, email: existing.Email, firstName: existing.FirstName ?? undefined, lastName: existing.LastName ?? undefined }
-        : { success: false, error: 'Failed to assign role/application to existing user.' };
+        : { success: false, error: 'Failed to assign role/application to existing user.', lostInsertRace: assigned.LostInsertRace };
     }
 
-    return this.createScopedUser(invite, role, contextUser);
+    return this.createScopedUser(invite, role, contextUser, provider);
   }
 
   /**
@@ -774,14 +999,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     return (user.UserRoles ?? []).some((r) => !!r.Role && !allowed.has(r.Role.trim().toLowerCase()));
   }
 
-  /** Creates a new user with exactly the restricted role + single app, transactionally. */
-  private async createScopedUser(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo): Promise<ProvisionResult> {
-    // Single provider for BOTH the transaction and the entity writes, so the
-    // BeginTransaction/Save/Commit are provably on the same connection. Redemption runs
-    // pre-auth, with no per-request provider yet, and the global Metadata.Provider is shared
-    // by every concurrent request: a transaction opened there nests into anyone else's and
-    // swallows their writes. So it gets its own (see CreateIsolatedProvider).
-    const provider = await CreateIsolatedProvider();
+  /**
+   * Creates a new user with exactly the restricted role + single app, on `provider`, inside the
+   * redemption transaction the caller opened there. It opens no transaction of its own: a failure
+   * here is returned, and the caller's rollback undoes whatever rows were already written. The new
+   * user is returned in `createdUser` and reaches the cache only after the caller's commit.
+   */
+  private async createScopedUser(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<ProvisionResult> {
     const email = invite.Email;
     // The invite does not persist a name; provision a sensible default. (The
     // create-invite params accept first/last name but there is no column to
@@ -789,7 +1013,6 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     const firstName = 'Guest';
     const lastName = email;
 
-    await provider.BeginTransaction();
     try {
       const user = await provider.GetEntityObject<MJUserEntity>('MJ: Users', contextUser);
       user.NewRecord();
@@ -800,7 +1023,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       user.Type = 'User';
       user.IsActive = true;
       if (!(await user.Save())) {
-        throw new Error(`user save failed: ${user.LatestResult?.CompleteMessage ?? 'unknown'}`);
+        const error = `user save failed: ${user.LatestResult?.CompleteMessage ?? 'unknown'}`;
+        LogError(error);
+        return {
+          success: false,
+          error,
+          lostInsertRace: this.lostInsertRace(user.LatestResult) || IsLostInsertRaceError(error),
+        };
       }
 
       const userRole = await provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', contextUser);
@@ -821,52 +1050,53 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         throw new Error(`user application save failed: ${userApp.LatestResult?.CompleteMessage ?? 'unknown'}`);
       }
 
-      await provider.CommitTransaction();
-
-      // Seed the UserCache so the very next request (carrying the minted JWT)
-      // resolves this user without a full cache refresh.
-      this.pushUserToCache(user, role);
-
-      // Deliberately NOT verbose-gated, unlike the MagicLink startup notices (2ddb865e40):
-      // provisioning a new external account via magic-link redemption is a security-relevant
-      // event that belongs in the default server log. At-scale deployments can revisit
-      // tapering this if volume ever makes it noise.
-      LogStatus(`[MagicLink] Provisioned external user ${email} with role '${role.Name}'.`);
-      return { success: true, userId: user.ID, email, firstName, lastName };
-    } catch (txErr) {
-      await provider.RollbackTransaction();
-      LogError(txErr);
-      return { success: false, error: txErr instanceof Error ? txErr.message : String(txErr) };
+      return { success: true, userId: user.ID, email, firstName, lastName, createdUser: { Entity: user, Role: role } };
+    } catch (saveErr) {
+      LogError(saveErr);
+      const error = saveErr instanceof Error ? saveErr.message : String(saveErr);
+      return {
+        success: false,
+        error,
+        lostInsertRace: IsLostInsertRaceError(error),
+      };
     }
   }
 
-  /** Idempotently ensures an existing user has the given role and app assignment. */
-  private async ensureRoleAndApp(userId: string, roleId: string, applicationId: string, contextUser: UserInfo): Promise<boolean> {
+  /**
+   * Idempotently ensures an existing user has the given role and app assignment, reading and
+   * writing through `provider` (inside the redemption transaction). False when either read fails
+   * or either write fails: inside a transaction a failed statement must end in a rollback, never in
+   * a "successful" redemption whose commit quietly loses the work.
+   */
+  private async ensureRoleAndApp(userId: string, roleId: string, applicationId: string, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<AssignmentOutcome> {
     try {
-      const md = new Metadata(); // global-provider-ok: server-side magic-link provisioning; runs under the server's single default provider
-      const rv = new RunView();
-
+      const rv = RunView.FromMetadataProvider(provider);
+      const quotedUserId = `'${EscapeSQLString(userId)}'`;
       const [roleRes, appRes] = await rv.RunViews(
         [
-          { EntityName: 'MJ: User Roles', ExtraFilter: `UserID = '${userId}' AND RoleID = '${roleId}'`, ResultType: 'simple' },
-          { EntityName: 'MJ: User Applications', ExtraFilter: `UserID = '${userId}' AND ApplicationID = '${applicationId}'`, ResultType: 'simple' },
+          { EntityName: 'MJ: User Roles', ExtraFilter: `UserID = ${quotedUserId} AND RoleID = '${EscapeSQLString(roleId)}'`, ResultType: 'simple' },
+          { EntityName: 'MJ: User Applications', ExtraFilter: `UserID = ${quotedUserId} AND ApplicationID = '${EscapeSQLString(applicationId)}'`, ResultType: 'simple' },
         ],
         contextUser,
       );
+      if (!roleRes.Success || !appRes.Success) {
+        LogError(`[MagicLink] Could not read the role/application assignments of user ${userId}: ${roleRes.ErrorMessage ?? appRes.ErrorMessage ?? 'unknown'}`);
+        return { Ok: false, LostInsertRace: false };
+      }
 
-      if (roleRes.Success && (roleRes.Results?.length ?? 0) === 0) {
-        const userRole = await md.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', contextUser);
+      if ((roleRes.Results?.length ?? 0) === 0) {
+        const userRole = await provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', contextUser);
         userRole.NewRecord();
         userRole.UserID = userId;
         userRole.RoleID = roleId;
         if (!(await userRole.Save())) {
           LogError(`[MagicLink] Failed to add role to existing user: ${userRole.LatestResult?.CompleteMessage}`);
-          return false;
+          return { Ok: false, LostInsertRace: this.lostInsertRace(userRole.LatestResult) };
         }
       }
 
-      if (appRes.Success && (appRes.Results?.length ?? 0) === 0) {
-        const userApp = await md.GetEntityObject<MJUserApplicationEntity>('MJ: User Applications', contextUser);
+      if ((appRes.Results?.length ?? 0) === 0) {
+        const userApp = await provider.GetEntityObject<MJUserApplicationEntity>('MJ: User Applications', contextUser);
         userApp.NewRecord();
         userApp.UserID = userId;
         userApp.ApplicationID = applicationId;
@@ -874,15 +1104,24 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         userApp.IsActive = true;
         if (!(await userApp.Save())) {
           LogError(`[MagicLink] Failed to add application to existing user: ${userApp.LatestResult?.CompleteMessage}`);
-          return false;
+          return { Ok: false, LostInsertRace: this.lostInsertRace(userApp.LatestResult) };
         }
       }
 
-      return true;
+      return { Ok: true, LostInsertRace: false };
     } catch (e) {
       LogError(e);
-      return false;
+      return { Ok: false, LostInsertRace: IsLostInsertRaceError(e instanceof Error ? e.message : String(e)) };
     }
+  }
+
+  /**
+   * Whether a failed save lost an insert race: its message reads as a unique key or deadlock
+   * victim. A failed save's message is the database's own text with the executed SQL removed, so
+   * on both SQL Server and PostgreSQL it names the unique constraint.
+   */
+  private lostInsertRace(result: BaseEntityResult | null | undefined): boolean {
+    return IsLostInsertRaceError(result?.CompleteMessage ?? '');
   }
 
   /**
@@ -972,12 +1211,36 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     }
   }
 
-  /** Pushes a freshly created user into the UserCache with its single role. */
+  /**
+   * After the commit that created it: seeds the UserCache with the new user so the very next request
+   * (carrying the minted JWT) resolves it without a full cache refresh, and logs the provisioning.
+   */
+  private announceCreatedUser(user: MJUserEntity, role: RoleInfo): void {
+    try {
+      this.pushUserToCache(user, role);
+    } catch (e) {
+      // The redemption has committed: its use is spent and the user exists, so the redeemer must
+      // still get the session. Without the seed, the first request finds the user through FindUser.
+      LogError(`[MagicLink] Could not add provisioned user ${user.Email} to the UserCache: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    // Deliberately NOT verbose-gated, unlike the MagicLink startup notices (2ddb865e40):
+    // provisioning a new external account via magic-link redemption is a security-relevant
+    // event that belongs in the default server log. At-scale deployments can revisit
+    // tapering this if volume ever makes it noise. Logged only once the user is committed.
+    LogStatus(`[MagicLink] Provisioned external user ${user.Email} with role '${role.Name}'.`);
+  }
+
+  /**
+   * Puts a freshly created user into the UserCache with its single role. Keyed by ID
+   * (`AddOrUpdateUser`), not appended: the commit also delivers the `MJ: Users` save to UserCache,
+   * whose per-user reload may already have loaded this user, and an append would then leave two
+   * entries for one ID.
+   */
   private pushUserToCache(user: MJUserEntity, role: RoleInfo): void {
     const initData: MJUserEntityType & { UserRoles: { UserID: string; RoleName: string; RoleID: string }[] } = user.GetAll();
     initData.UserRoles = [{ UserID: user.ID, RoleName: role.Name, RoleID: role.ID }];
     const ui = new UserInfo(Metadata.Provider, initData); // global-provider-ok: redemption runs pre-auth, seeding the shared cache
-    UserCache.Instance.Users.push(ui);
+    UserCache.Instance.AddOrUpdateUser(ui);
   }
 
   /**

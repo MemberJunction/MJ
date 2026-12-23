@@ -1,5 +1,17 @@
 # @memberjunction/ng-realtime-channel-examples
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [7eff16b]
+- Updated dependencies [cd88beb]
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ng-realtime-channels@6.2.8
+  - @memberjunction/realtime-runtime@6.2.8
+  - @memberjunction/ai@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

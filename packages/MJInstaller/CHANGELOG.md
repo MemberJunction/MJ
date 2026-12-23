@@ -1,5 +1,7 @@
 # @memberjunction/installer
 
+## 6.2.8
+
 ## 6.2.7
 
 ## 6.2.6
