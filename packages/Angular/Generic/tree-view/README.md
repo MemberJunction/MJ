@@ -58,7 +58,7 @@ Pure `L1A` standalone Angular TreeView widget with WAI-ARIA tree keyboard naviga
 | `ArrowLeft` | Collapse expanded node, or move to its parent node |
 | `Home / End` | Jump to first or last visible tree node |
 | `A-Z / 0-9` | Type-ahead focus jump to matching visible node |
-| `Space (when reparent enabled)` | Pick up node for keyboard reparent; arrows choose target parent; Space drops; Escape cancels |
+| `Shift+Space / Space / M` | Shift+Space picks up node, arrows choose target parent, Space drops, Escape cancels; M opens Move-to parent dialog |
 | `Move to picker` | Direct parent selection menu invoking identical BeforeNodeReparent validation |
 | `Enter` | Activate or select the focused node |
 <!-- MJ_KEYBOARD_MAP_END -->

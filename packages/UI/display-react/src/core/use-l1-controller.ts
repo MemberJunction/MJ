@@ -332,6 +332,7 @@ export function UseL1Controller<
 
     const unsubAnnouncements = SubscribeAnnouncements(
       (ev) => {
+        if (ev.Source && ev.Source !== ctrl) return;
         if (ev.Message.length > 0) {
           commonRef.current.OnAnnouncement?.(ev.Message);
         }
@@ -371,8 +372,8 @@ export function UseL1Controller<
       ...(options.KeyField !== undefined ? { KeyField: options.KeyField } : {}),
       ...(options.DeniedFields !== undefined ? { DeniedFields: options.DeniedFields } : {}),
       ...(options.AriaLabel !== undefined ? { AriaLabel: options.AriaLabel } : {}),
-      ...(options.CommonProps.AriaLabelledBy !== undefined ? { AriaLabelledBy: options.CommonProps.AriaLabelledBy } : {}),
-      ...(options.CommonProps.Summary !== undefined ? { Summary: options.CommonProps.Summary } : {}),
+      AriaLabelledBy: options.CommonProps.AriaLabelledBy,
+      Summary: options.CommonProps.Summary,
       ...(options.CommonProps.HideTableToggle !== undefined ? { HideTableToggle: options.CommonProps.HideTableToggle } : {}),
       ...(options.CommonProps.Loading !== undefined ? { Loading: options.CommonProps.Loading } : {}),
       ...(options.CommonProps.ErrorMessage !== undefined ? { ErrorMessage: options.CommonProps.ErrorMessage } : {}),

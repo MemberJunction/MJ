@@ -62,5 +62,5 @@ Pure `L1A` standalone Angular data grid built on **MIT `ag-grid-community`** (**
 | `Enter / F2` | Activate row or begin inline cell editing when editable |
 | `Space` | Toggle row selection checkbox or expand/collapse detail panel |
 | `Escape` | Cancel active cell edit or close column menu and restore focus |
-| `Column menu button` | Move column left/right or adjust column width via stepper |
+| `M / Shift+F10 / Column menu` | Open column order and width dialog (Move left/right, width stepper) |
 <!-- MJ_KEYBOARD_MAP_END -->
