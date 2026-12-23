@@ -1,9 +1,12 @@
 /**
  * Pure L1 Vanilla DOM Hierarchy Controller (`MJHierarchyController`).
- * Wraps L0 `HierarchyLayoutEngine` supporting `top-to-bottom`, `left-to-right`, and `radial`
- * orientations, cycle guards, path search + ancestor auto-expansion, subtree focus,
- * cancelable drag/keyboard reparent (`BeforeNodeReparent` / `AfterNodeReparent`),
- * and custom node card slot (`Slots.RenderHierarchyNode`).
+ * Lifted from `ng-hierarchy-canvas` (`packages/Angular/Generic/hierarchy-canvas`):
+ * renders rich `<foreignObject>` HTML node cards (`220px × 84px`) inside a `d3.zoom()`
+ * pan/zoom SVG canvas with smooth cubic Bézier SVG link curves, auto-fit viewport (`FitToView`),
+ * full top toolbar (Search + match badge, Orientation switcher, Expand/Collapse All,
+ * Zoom In/Out/Fit), slide-out detail drawer, cycle guards, drag-and-drop & keyboard reparenting,
+ * `HierarchySlotHooks` (`RenderNodeCard`, `RenderHierarchyNode`, `RenderDetailPanel`),
+ * and a mandatory screen-reader `<table>` fallback.
  *
  * WCAG 2.1 AA keyboard equivalents:
  * - `ArrowDown` / `ArrowUp`: navigate visible nodes
@@ -13,10 +16,12 @@
  * - `Enter` / `Space`: select node
  */
 
+import * as d3 from 'd3';
 import {
   HierarchyLayoutEngine,
   type HierarchyLayoutResult,
   type HierarchyNodeInput,
+  type PositionedHierarchyLink,
   type PositionedHierarchyNode,
 } from '../engines/hierarchy-layout.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
@@ -51,6 +56,8 @@ import {
 /** Optional Hierarchy DOM mount slots. */
 export interface HierarchySlotHooks extends DisplaySlotHooks {
   RenderHierarchyNode?: (container: HTMLElement, node: PositionedHierarchyNode) => void;
+  RenderNodeCard?: (container: HTMLElement, node: PositionedHierarchyNode) => void;
+  RenderDetailPanel?: (container: HTMLElement, node: PositionedHierarchyNode) => void;
 }
 
 /** Persisted Hierarchy controller state. */
@@ -76,6 +83,31 @@ export interface MJHierarchyControllerOptions extends BaseDisplayControllerOptio
   Slots?: Partial<HierarchySlotHooks>;
 }
 
+const DEFAULT_NODE_W = 220; // Rich HTML node card width inside <foreignObject>
+const DEFAULT_NODE_H = 84; // Rich HTML node card height inside <foreignObject>
+const FALLBACK_VIEWPORT_W = 920; // Default viewport width when container has not yet laid out
+const FALLBACK_VIEWPORT_H = 540; // Default viewport height when container has not yet laid out
+const FIT_PADDING_PX = 48; // Margin around tree bounds when fitting to viewport
+const MIN_ZOOM_SCALE = 0.2; // Minimum D3 zoom scale for large org charts
+const MAX_ZOOM_SCALE = 2.5; // Maximum D3 zoom scale for close inspection
+const MAX_AUTO_FIT_SCALE = 1.05; // Cap auto-fit zoom so small trees never render oversized
+const ZOOM_BTN_STEP = 1.25; // Multiplicative step for toolbar ZoomIn / ZoomOut buttons
+
+const DEPTH_ACCENT_TOKENS: readonly string[] = [
+  'var(--mj-brand-primary)',
+  'var(--mj-status-info)',
+  'var(--mj-status-success)',
+  'var(--mj-status-warning)',
+  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
+];
+
+const DEPTH_ICONS: readonly string[] = [
+  'fa-solid fa-sitemap',
+  'fa-solid fa-diagram-project',
+  'fa-solid fa-folder-tree',
+  'fa-solid fa-circle-dot',
+];
+
 const DEFAULT_HIERARCHY_CONFIG: HierarchyViewConfigSpec = {
   parentField: 'ParentID',
   nameField: 'Name',
@@ -83,10 +115,12 @@ const DEFAULT_HIERARCHY_CONFIG: HierarchyViewConfigSpec = {
   nodeStyle: 'card',
   allowDragDropReparent: true,
   showSearch: true,
+  nodeWidth: DEFAULT_NODE_W,
+  nodeHeight: DEFAULT_NODE_H,
   collapsedNodeIds: [],
 };
 
-/** Pure L1 vanilla DOM Hierarchy controller. */
+/** Pure L1 vanilla DOM Hierarchy controller with rich `<foreignObject>` cards and `d3.zoom()`. */
 export class MJHierarchyController extends BaseDisplayController<
   HierarchyViewConfigSpec,
   HierarchyControllerState,
@@ -100,6 +134,12 @@ export class MJHierarchyController extends BaseDisplayController<
   private searchQuery: string = '';
   private lastLayout: HierarchyLayoutResult | null = null;
   private draggingNodeId: string | null = null;
+  private detailNodeId: string | null = null;
+  private canvasHostEl: HTMLElement | null = null;
+  private svgSelection: d3.Selection<SVGSVGElement, unknown, null, undefined> | null = null;
+  private zoomLayerSelection: d3.Selection<SVGGElement, unknown, null, undefined> | null = null;
+  private zoomBehavior: d3.ZoomBehavior<SVGSVGElement, unknown> | null = null;
+  private currentTransform: d3.ZoomTransform = d3.zoomIdentity;
 
   constructor(options: MJHierarchyControllerOptions = {}) {
     super(DEFAULT_HIERARCHY_CONFIG, options);
@@ -164,6 +204,12 @@ export class MJHierarchyController extends BaseDisplayController<
     return true;
   }
 
+  /** Opens or closes the optional slide-out node detail drawer. */
+  public OpenDetailPanel(nodeId: string | null): void {
+    this.detailNodeId = nodeId;
+    if (this.IsMounted) this.Refresh();
+  }
+
   /** Reparents a node under `newParentId` (cycle-safe, cancelable via `BeforeNodeReparent`). */
   public ReparentNode(nodeId: string, newParentId: string | null): boolean {
     if (this.destroyed || !this.config.allowDragDropReparent) return false;
@@ -208,6 +254,26 @@ export class MJHierarchyController extends BaseDisplayController<
     super.CollapseAll();
   }
 
+  public override FitToView(): void {
+    super.FitToView();
+    this.applyFitToViewTransform();
+  }
+
+  public override ZoomIn(): void {
+    super.ZoomIn();
+    this.scaleCanvasBy(ZOOM_BTN_STEP);
+  }
+
+  public override ZoomOut(): void {
+    super.ZoomOut();
+    this.scaleCanvasBy(1 / ZOOM_BTN_STEP);
+  }
+
+  public override ResetViewport(): void {
+    super.ResetViewport();
+    this.applyFitToViewTransform();
+  }
+
   public override GetState(): HierarchyControllerState {
     return {
       ...super.GetState(),
@@ -231,7 +297,23 @@ export class MJHierarchyController extends BaseDisplayController<
     if (state.searchQuery !== undefined) this.searchQuery = state.searchQuery;
   }
 
+  protected override CleanupBeforeRender(): void {
+    if (this.svgSelection) {
+      this.svgSelection.on('.zoom', null);
+    }
+    this.svgSelection = null;
+    this.zoomLayerSelection = null;
+    this.zoomBehavior = null;
+    this.canvasHostEl = null;
+  }
+
+  protected override OnDestroyInstance(): void {
+    this.CleanupBeforeRender();
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
+    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
+    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
     const inputs = this.extractNodeInputs(records);
     const layout = HierarchyLayoutEngine.BuildLayout(inputs, {
       Orientation: this.orientation,
@@ -239,42 +321,73 @@ export class MJHierarchyController extends BaseDisplayController<
       FocusNodeId: this.focusRecordId,
       SearchQuery: this.searchQuery,
       InitialExpandDepth: this.config.initialExpandDepth,
-      NodeWidth: this.config.nodeWidth,
-      NodeHeight: this.config.nodeHeight,
+      NodeWidth: nodeW,
+      NodeHeight: nodeH,
       SiblingSpacing: this.config.siblingSpacing,
       LevelSpacing: this.config.levelSpacing,
     });
     this.lastLayout = layout;
 
     const wrap = CreateHtmlElement(doc, 'div', {
+      class: 'mj-hc-wrapper',
       'data-mj-hierarchy': 'true',
       'data-orientation': this.orientation,
     });
 
-    const width = Math.max(400, Math.ceil(layout.Bounds.MaxX - layout.Bounds.MinX + 120));
-    const height = Math.max(300, Math.ceil(layout.Bounds.MaxY - layout.Bounds.MinY + 120));
-    const svg = CreateSvgElement(doc, 'svg', {
-      viewBox: `${layout.Bounds.MinX - 60} ${layout.Bounds.MinY - 60} ${width} ${height}`,
-      role: 'img',
-      'aria-label': `${this.ariaLabel} hierarchy connectors`,
-    });
-    for (const link of layout.Links) {
-      svg.appendChild(CreateSvgElement(doc, 'line', {
-        x1: String(Number(link.X1.toFixed(1))),
-        y1: String(Number(link.Y1.toFixed(1))),
-        x2: String(Number(link.X2.toFixed(1))),
-        y2: String(Number(link.Y2.toFixed(1))),
-        stroke: 'var(--mj-display-hierarchy-link)',
-        'stroke-width': '1.5',
-      }));
-    }
-    wrap.appendChild(svg);
+    wrap.appendChild(this.renderToolbar(doc, layout));
 
-    const tree = CreateHtmlElement(doc, 'ul', { role: 'tree', 'aria-label': this.ariaLabel });
+    const canvasHost = CreateHtmlElement(doc, 'div', { class: 'mj-hc-canvas-container' });
+    this.canvasHostEl = canvasHost;
+
+    const svg = CreateSvgElement(doc, 'svg', {
+      class: 'mj-hc-svg',
+      role: 'img',
+      'aria-label': `${this.ariaLabel} (${layout.Nodes.length} nodes)`,
+    });
+
+    const svgSel = d3.select(svg);
+    this.svgSelection = svgSel;
+    const zoomLayer = svgSel.append('g').attr('class', 'mj-hc-zoom-layer');
+    this.zoomLayerSelection = zoomLayer;
+
+    const matchedNodeSet = new Set(layout.Nodes.filter((n) => n.IsOnMatchPath || n.IsMatched).map((n) => n.ID));
+
+    const linksGroup = zoomLayer.append('g').attr('class', 'mj-hc-links');
+    for (const link of layout.Links) {
+      const isHighlight = matchedNodeSet.has(link.ParentID) && matchedNodeSet.has(link.ChildID);
+      linksGroup
+        .append('path')
+        .attr('class', `mj-hc-link${isHighlight ? ' mj-hc-link--highlight' : ''}`)
+        .attr('d', this.buildLinkPath(link, nodeW, nodeH));
+    }
+
+    const nodesGroupEl = CreateSvgElement(doc, 'g', {
+      class: 'mj-hc-nodes',
+      role: 'tree',
+      'aria-label': this.ariaLabel,
+    });
     const nodeEls: HTMLElement[] = [];
 
     layout.Nodes.forEach((node, idx) => {
-      const li = CreateHtmlElement(doc, 'li', {
+      const fo = CreateSvgElement(doc, 'foreignObject', {
+        class: 'mj-hc-fo',
+        x: String(Number(node.X.toFixed(1))),
+        y: String(Number(node.Y.toFixed(1))),
+        width: String(nodeW),
+        height: String(nodeH),
+      });
+
+      const cardClasses = [
+        'mj-node-card',
+        this.IsKeySelected(node.ID) ? 'selected' : '',
+        node.IsMatched ? 'matched' : '',
+        this.focusRecordId && IdsEqual(this.focusRecordId, node.ID) ? 'focus-root' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const card = CreateHtmlElement(doc, 'div', {
+        class: cardClasses,
         role: 'treeitem',
         'aria-level': String(node.Depth + 1),
         ...(node.DirectChildCount > 0 ? { 'aria-expanded': String(node.IsExpanded) } : {}),
@@ -283,25 +396,31 @@ export class MJHierarchyController extends BaseDisplayController<
         'data-matched': String(node.IsMatched),
         ...(this.config.allowDragDropReparent ? { draggable: 'true' } : {}),
       });
-      this.RegisterItemElement(node.ID, li);
+      this.RegisterItemElement(node.ID, card);
 
-      if (this.hierarchySlots.RenderHierarchyNode) {
-        this.hierarchySlots.RenderHierarchyNode(li, node);
+      const customRenderer = this.hierarchySlots.RenderNodeCard ?? this.hierarchySlots.RenderHierarchyNode;
+      if (customRenderer) {
+        customRenderer(card, node);
       } else {
-        li.textContent = node.Name;
+        this.populateDefaultNodeCard(doc, card, node);
       }
 
       if (this.config.allowDragDropReparent) {
-        this.Listen(li, 'dragstart', (ev) => {
+        this.Listen(card, 'dragstart', (ev) => {
           this.draggingNodeId = node.ID;
           const de = ev as DragEvent;
           de.dataTransfer?.setData('text/plain', node.ID);
         });
-        this.Listen(li, 'dragover', (ev) => {
+        this.Listen(card, 'dragover', (ev) => {
           ev.preventDefault();
+          card.classList.add('drop-target');
         });
-        this.Listen(li, 'drop', (ev) => {
+        this.Listen(card, 'dragleave', () => {
+          card.classList.remove('drop-target');
+        });
+        this.Listen(card, 'drop', (ev) => {
           ev.preventDefault();
+          card.classList.remove('drop-target');
           const de = ev as DragEvent;
           const draggedId = this.draggingNodeId ?? de.dataTransfer?.getData('text/plain') ?? '';
           this.draggingNodeId = null;
@@ -309,19 +428,49 @@ export class MJHierarchyController extends BaseDisplayController<
             this.ReparentNode(draggedId, node.ID);
           }
         });
-        this.Listen(li, 'dragend', () => {
+        this.Listen(card, 'dragend', () => {
           this.draggingNodeId = null;
+          card.classList.remove('drop-target');
         });
       }
 
-      this.Listen(li, 'click', () => this.SelectNode(node.ID));
-      this.Listen(li, 'keydown', (ev) => this.handleNodeKeydown(ev as KeyboardEvent, node, layout.Nodes, nodeEls, idx));
-      nodeEls.push(li);
-      tree.appendChild(li);
+      this.Listen(card, 'click', (ev) => {
+        ev.stopPropagation();
+        this.SelectNode(node.ID);
+      });
+      this.Listen(card, 'dblclick', (ev) => {
+        ev.stopPropagation();
+        this.OpenDetailPanel(node.ID);
+      });
+      this.Listen(card, 'keydown', (ev) => this.handleNodeKeydown(ev as KeyboardEvent, node, layout.Nodes, nodeEls, idx));
+
+      nodeEls.push(card);
+      fo.appendChild(card);
+      nodesGroupEl.appendChild(fo);
     });
 
+    const zoomLayerEl = zoomLayer.node();
+    if (zoomLayerEl) {
+      zoomLayerEl.appendChild(nodesGroupEl);
+    }
+
+    const zoomBehavior = d3
+      .zoom<SVGSVGElement, unknown>()
+      .scaleExtent([MIN_ZOOM_SCALE, MAX_ZOOM_SCALE])
+      .on('zoom', (event: d3.D3ZoomEvent<SVGSVGElement, unknown>) => {
+        this.currentTransform = event.transform;
+        zoomLayer.attr('transform', event.transform.toString());
+      });
+    this.zoomBehavior = zoomBehavior;
+    svgSel.call(zoomBehavior);
+
     SetRovingTabIndex(nodeEls, 0);
-    wrap.appendChild(tree);
+    canvasHost.appendChild(svg);
+
+    const detailNode = this.detailNodeId ? layout.Nodes.find((n) => IdsEqual(n.ID, this.detailNodeId)) ?? null : null;
+    canvasHost.appendChild(this.renderDetailDrawer(doc, detailNode));
+
+    wrap.appendChild(canvasHost);
     wrap.appendChild(
       BuildAccessibleDataTable(
         doc,
@@ -331,6 +480,373 @@ export class MJHierarchyController extends BaseDisplayController<
       ),
     );
     content.appendChild(wrap);
+
+    this.applyFitToViewTransform();
+  }
+
+  private renderToolbar(doc: Document, layout: HierarchyLayoutResult): HTMLElement {
+    const toolbar = CreateHtmlElement(doc, 'div', {
+      class: 'mj-hc-toolbar',
+      role: 'toolbar',
+      'aria-label': 'Hierarchy controls',
+    });
+
+    if (this.config.showSearch !== false) {
+      const searchBox = CreateHtmlElement(doc, 'div', { class: 'mj-hc-search' });
+      searchBox.appendChild(
+        CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-magnifying-glass mj-hc-search-icon', 'aria-hidden': 'true' }),
+      );
+      const input = CreateHtmlElement(doc, 'input', {
+        type: 'search',
+        class: 'mj-hc-search-input',
+        placeholder: 'Search hierarchy...',
+        'aria-label': 'Search hierarchy nodes',
+        value: this.searchQuery,
+      });
+      this.Listen(input, 'input', () => {
+        this.SetSearchQuery(input.value);
+      });
+      searchBox.appendChild(input);
+
+      if (this.searchQuery.trim().length > 0) {
+        const clearBtn = CreateHtmlElement(
+          doc,
+          'button',
+          { type: 'button', class: 'mj-hc-clear-btn', 'aria-label': 'Clear search' },
+          '×',
+        );
+        this.Listen(clearBtn, 'click', () => this.SetSearchQuery(''));
+        searchBox.appendChild(clearBtn);
+        if (layout.MatchedNodeIds.length > 0) {
+          searchBox.appendChild(
+            CreateHtmlElement(doc, 'span', { class: 'mj-hc-match-badge' }, `${layout.MatchedNodeIds.length} found`),
+          );
+        }
+      }
+      toolbar.appendChild(searchBox);
+    }
+
+    if (this.focusRecordId) {
+      const focusedNode = layout.Nodes.find((n) => IdsEqual(n.ID, this.focusRecordId));
+      const pill = CreateHtmlElement(doc, 'div', { class: 'mj-hc-focus-pill' });
+      pill.appendChild(
+        CreateHtmlElement(doc, 'span', undefined, `Subtree: ${focusedNode?.Name ?? this.focusRecordId}`),
+      );
+      const resetBtn = CreateHtmlElement(
+        doc,
+        'button',
+        { type: 'button', class: 'mj-hc-reset-focus-btn' },
+        'View Full Hierarchy',
+      );
+      this.Listen(resetBtn, 'click', () => this.SetFocusNode(null));
+      pill.appendChild(resetBtn);
+      toolbar.appendChild(pill);
+    }
+
+    const actions = CreateHtmlElement(doc, 'div', { class: 'mj-hc-actions' });
+
+    const orientGroup = CreateHtmlElement(doc, 'div', {
+      class: 'mj-hc-seg-group',
+      role: 'group',
+      'aria-label': 'Layout orientation',
+    });
+    const orientations: ReadonlyArray<{ Value: HierarchyOrientation; Label: string; Icon: string }> = [
+      { Value: 'top-to-bottom', Label: 'Top-Down', Icon: 'fa-solid fa-sitemap' },
+      { Value: 'left-to-right', Label: 'Left-Right', Icon: 'fa-solid fa-diagram-project' },
+      { Value: 'radial', Label: 'Radial', Icon: 'fa-solid fa-circle-nodes' },
+    ];
+    for (const o of orientations) {
+      const btn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: `mj-hc-tool-btn${this.orientation === o.Value ? ' active' : ''}`,
+        'aria-pressed': String(this.orientation === o.Value),
+        'aria-label': `${o.Label} layout`,
+        title: o.Label,
+      });
+      btn.appendChild(CreateHtmlElement(doc, 'i', { class: o.Icon, 'aria-hidden': 'true' }));
+      this.Listen(btn, 'click', () => {
+        this.Orientation = o.Value;
+      });
+      orientGroup.appendChild(btn);
+    }
+    actions.appendChild(orientGroup);
+    actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
+
+    const expandAllBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-hc-tool-btn',
+      'aria-label': 'Expand all nodes',
+      title: 'Expand all',
+    });
+    expandAllBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-folder-open', 'aria-hidden': 'true' }));
+    this.Listen(expandAllBtn, 'click', () => this.ExpandAll());
+    actions.appendChild(expandAllBtn);
+
+    const collapseAllBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-hc-tool-btn',
+      'aria-label': 'Collapse all nodes',
+      title: 'Collapse all',
+    });
+    collapseAllBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-folder', 'aria-hidden': 'true' }));
+    this.Listen(collapseAllBtn, 'click', () => this.CollapseAll());
+    actions.appendChild(collapseAllBtn);
+
+    actions.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-hc-divider', 'aria-hidden': 'true' }));
+
+    const zoomButtons: ReadonlyArray<{ Icon: string; Aria: string; Action: () => void }> = [
+      { Icon: 'fa-solid fa-plus', Aria: 'Zoom in', Action: () => this.ZoomIn() },
+      { Icon: 'fa-solid fa-minus', Aria: 'Zoom out', Action: () => this.ZoomOut() },
+      { Icon: 'fa-solid fa-expand', Aria: 'Fit hierarchy to view', Action: () => this.FitToView() },
+    ];
+    for (const zb of zoomButtons) {
+      const btn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-hc-tool-btn',
+        'aria-label': zb.Aria,
+        title: zb.Aria,
+      });
+      btn.appendChild(CreateHtmlElement(doc, 'i', { class: zb.Icon, 'aria-hidden': 'true' }));
+      this.Listen(btn, 'click', zb.Action);
+      actions.appendChild(btn);
+    }
+
+    toolbar.appendChild(actions);
+    return toolbar;
+  }
+
+  private populateDefaultNodeCard(doc: Document, card: HTMLElement, node: PositionedHierarchyNode): void {
+    const accentColor = node.Color ?? DEPTH_ACCENT_TOKENS[node.Depth % DEPTH_ACCENT_TOKENS.length]!;
+    const iconClass = node.Icon ?? DEPTH_ICONS[Math.min(node.Depth, DEPTH_ICONS.length - 1)]!;
+
+    const accent = CreateHtmlElement(doc, 'div', { class: 'mj-card-accent', 'aria-hidden': 'true' });
+    accent.style.background = accentColor;
+    card.appendChild(accent);
+
+    const header = CreateHtmlElement(doc, 'div', { class: 'mj-node-header' });
+    const iconWrap = CreateHtmlElement(doc, 'div', { class: 'mj-node-icon', 'aria-hidden': 'true' });
+    iconWrap.style.color = accentColor;
+    iconWrap.appendChild(CreateHtmlElement(doc, 'i', { class: iconClass }));
+    header.appendChild(iconWrap);
+
+    const titles = CreateHtmlElement(doc, 'div', { class: 'mj-node-titles' });
+    titles.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-node-name', title: node.Name }, node.Name));
+    if (node.Subtitle) {
+      titles.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-node-subtitle', title: node.Subtitle }, node.Subtitle));
+    }
+    header.appendChild(titles);
+    card.appendChild(header);
+
+    const footer = CreateHtmlElement(doc, 'div', { class: 'mj-node-footer' });
+    if (node.DirectChildCount > 0) {
+      const toggleBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: `mj-expand-badge${node.IsExpanded ? '' : ' collapsed'}`,
+        'aria-expanded': String(node.IsExpanded),
+        'aria-label': `${node.IsExpanded ? 'Collapse' : 'Expand'} ${node.Name} (${node.DirectChildCount} children)`,
+        'data-mj-expand-btn': node.ID,
+      });
+      toggleBtn.appendChild(
+        CreateHtmlElement(doc, 'span', undefined, node.IsExpanded ? `− ${node.DirectChildCount}` : `+ ${node.DirectChildCount}`),
+      );
+      this.Listen(toggleBtn, 'click', (ev) => {
+        ev.stopPropagation();
+        this.ToggleNode(node.ID);
+      });
+      footer.appendChild(toggleBtn);
+    } else {
+      footer.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-leaf-indicator' }, 'Leaf'));
+    }
+
+    const pills = CreateHtmlElement(doc, 'div', { class: 'mj-node-pills' });
+    pills.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-node-pill' }, `L${node.Depth + 1}`));
+    if (node.TotalDescendantCount > node.DirectChildCount) {
+      pills.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-node-pill' }, `${node.TotalDescendantCount} total`));
+    }
+    footer.appendChild(pills);
+
+    const nodeActions = CreateHtmlElement(doc, 'div', { class: 'mj-node-actions' });
+    const focusBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-node-action-btn',
+      'aria-label': `Focus subtree ${node.Name}`,
+      title: 'Focus subtree',
+    });
+    focusBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-crosshairs', 'aria-hidden': 'true' }));
+    this.Listen(focusBtn, 'click', (ev) => {
+      ev.stopPropagation();
+      this.SetFocusNode(node.ID);
+    });
+    nodeActions.appendChild(focusBtn);
+
+    const infoBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-node-action-btn',
+      'aria-label': `Inspect details for ${node.Name}`,
+      title: 'Details',
+    });
+    infoBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-circle-info', 'aria-hidden': 'true' }));
+    this.Listen(infoBtn, 'click', (ev) => {
+      ev.stopPropagation();
+      this.OpenDetailPanel(node.ID);
+    });
+    nodeActions.appendChild(infoBtn);
+    footer.appendChild(nodeActions);
+
+    card.appendChild(footer);
+  }
+
+  private renderDetailDrawer(doc: Document, node: PositionedHierarchyNode | null): HTMLElement {
+    const drawer = CreateHtmlElement(doc, 'aside', {
+      class: `mj-details-drawer${node ? ' open' : ''}`,
+      'aria-label': 'Node details panel',
+      'aria-hidden': String(!node),
+    });
+    if (!node) return drawer;
+
+    const header = CreateHtmlElement(doc, 'div', { class: 'mj-drawer-header' });
+    const titles = CreateHtmlElement(doc, 'div');
+    titles.appendChild(CreateHtmlElement(doc, 'h4', { class: 'mj-drawer-name' }, node.Name));
+    if (node.Subtitle) {
+      titles.appendChild(CreateHtmlElement(doc, 'p', { class: 'mj-drawer-subtitle' }, node.Subtitle));
+    }
+    header.appendChild(titles);
+
+    const closeBtn = CreateHtmlElement(
+      doc,
+      'button',
+      { type: 'button', class: 'mj-hc-tool-btn', 'aria-label': 'Close details' },
+      '×',
+    );
+    this.Listen(closeBtn, 'click', () => this.OpenDetailPanel(null));
+    header.appendChild(closeBtn);
+    drawer.appendChild(header);
+
+    const body = CreateHtmlElement(doc, 'div', { class: 'mj-drawer-body' });
+
+    const stats = CreateHtmlElement(doc, 'div', { class: 'mj-drawer-stats' });
+    const statItems: ReadonlyArray<{ Num: string; Label: string }> = [
+      { Num: String(node.Depth + 1), Label: 'Level' },
+      { Num: String(node.DirectChildCount), Label: 'Children' },
+      { Num: String(node.TotalDescendantCount), Label: 'Subtree' },
+    ];
+    for (const s of statItems) {
+      const card = CreateHtmlElement(doc, 'div', { class: 'mj-stat-card' });
+      card.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-stat-num' }, s.Num));
+      card.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-stat-label' }, s.Label));
+      stats.appendChild(card);
+    }
+    body.appendChild(stats);
+
+    if (this.hierarchySlots.RenderDetailPanel) {
+      const slotHost = CreateHtmlElement(doc, 'div', { 'data-mj-slot': 'hierarchy-detail' });
+      this.hierarchySlots.RenderDetailPanel(slotHost, node);
+      body.appendChild(slotHost);
+    } else {
+      const rec = this.FindRecordByKey(node.ID);
+      if (rec) {
+        const fieldsWrap = CreateHtmlElement(doc, 'div', { class: 'mj-drawer-fields' });
+        for (const field of this.GetVisibleFields()) {
+          const valText = this.GetAllowedFieldText(rec, field.Name);
+          if (!valText) continue;
+          const row = CreateHtmlElement(doc, 'div', { class: 'mj-drawer-field' });
+          row.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-drawer-field-key' }, field.DisplayName ?? field.Name));
+          row.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-drawer-field-val' }, valText));
+          fieldsWrap.appendChild(row);
+        }
+        body.appendChild(fieldsWrap);
+      }
+    }
+
+    const actions = CreateHtmlElement(doc, 'div', { class: 'mj-drawer-actions' });
+    const focusBtn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-drawer-btn-primary' }, 'Focus Subtree');
+    this.Listen(focusBtn, 'click', () => this.SetFocusNode(node.ID));
+    actions.appendChild(focusBtn);
+    body.appendChild(actions);
+
+    drawer.appendChild(body);
+    return drawer;
+  }
+
+  private buildLinkPath(link: PositionedHierarchyLink, nodeW: number, nodeH: number): string {
+    if (this.orientation === 'left-to-right') {
+      const sx = link.X1 + nodeW;
+      const sy = link.Y1 + nodeH / 2;
+      const tx = link.X2;
+      const ty = link.Y2 + nodeH / 2;
+      const mx = (sx + tx) / 2;
+      return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${mx.toFixed(1)} ${sy.toFixed(1)}, ${mx.toFixed(1)} ${ty.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+    }
+    if (this.orientation === 'radial') {
+      const sx = link.X1 + nodeW / 2;
+      const sy = link.Y1 + nodeH / 2;
+      const tx = link.X2 + nodeW / 2;
+      const ty = link.Y2 + nodeH / 2;
+      return `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+    }
+    const sx = link.X1 + nodeW / 2;
+    const sy = link.Y1 + nodeH;
+    const tx = link.X2 + nodeW / 2;
+    const ty = link.Y2;
+    const my = (sy + ty) / 2;
+    return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${sx.toFixed(1)} ${my.toFixed(1)}, ${tx.toFixed(1)} ${my.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+  }
+
+  private applyFitToViewTransform(): void {
+    if (!this.lastLayout || this.lastLayout.Nodes.length === 0 || !this.zoomLayerSelection) return;
+    const nodeW = this.config.nodeWidth ?? DEFAULT_NODE_W;
+    const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of this.lastLayout.Nodes) {
+      if (n.X < minX) minX = n.X;
+      if (n.Y < minY) minY = n.Y;
+      if (n.X + nodeW > maxX) maxX = n.X + nodeW;
+      if (n.Y + nodeH > maxY) maxY = n.Y + nodeH;
+    }
+
+    const { Width, Height } = this.getViewportSize();
+    const availW = Math.max(120, Width - FIT_PADDING_PX * 2);
+    const availH = Math.max(120, Height - FIT_PADDING_PX * 2);
+    const treeW = Math.max(1, maxX - minX);
+    const treeH = Math.max(1, maxY - minY);
+    const scale = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_AUTO_FIT_SCALE, Math.min(availW / treeW, availH / treeH)));
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const tx = Width / 2 - centerX * scale;
+    const ty = Height / 2 - centerY * scale;
+
+    this.applyTransform(d3.zoomIdentity.translate(tx, ty).scale(scale));
+  }
+
+  private scaleCanvasBy(factor: number): void {
+    const { Width, Height } = this.getViewportSize();
+    const nextK = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, this.currentTransform.k * factor));
+    const ratio = nextK / this.currentTransform.k;
+    const tx = Width / 2 - (Width / 2 - this.currentTransform.x) * ratio;
+    const ty = Height / 2 - (Height / 2 - this.currentTransform.y) * ratio;
+    this.applyTransform(d3.zoomIdentity.translate(tx, ty).scale(nextK));
+  }
+
+  private applyTransform(transform: d3.ZoomTransform): void {
+    this.currentTransform = transform;
+    if (this.zoomLayerSelection) {
+      this.zoomLayerSelection.attr('transform', transform.toString());
+    }
+    if (this.svgSelection && this.zoomBehavior) {
+      this.svgSelection.property('__zoom', transform);
+    }
+  }
+
+  private getViewportSize(): { Width: number; Height: number } {
+    const rect = this.canvasHostEl?.getBoundingClientRect?.();
+    return {
+      Width: rect && rect.width > 50 ? rect.width : this.canvasHostEl?.clientWidth || FALLBACK_VIEWPORT_W,
+      Height: rect && rect.height > 50 ? rect.height : this.canvasHostEl?.clientHeight || FALLBACK_VIEWPORT_H,
+    };
   }
 
   private handleNodeKeydown(
@@ -358,9 +874,13 @@ export class MJHierarchyController extends BaseDisplayController<
       if (prevSibling) this.ReparentNode(node.ID, prevSibling.ID);
       return;
     }
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); MoveRovingFocus(nodeEls, idx, 1); }
-    else if (ev.key === 'ArrowUp') { ev.preventDefault(); MoveRovingFocus(nodeEls, idx, -1); }
-    else if (ev.key === 'ArrowRight' && node.DirectChildCount > 0 && !node.IsExpanded) {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      MoveRovingFocus(nodeEls, idx, 1);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      MoveRovingFocus(nodeEls, idx, -1);
+    } else if (ev.key === 'ArrowRight' && node.DirectChildCount > 0 && !node.IsExpanded) {
       ev.preventDefault();
       this.ToggleNode(node.ID);
     } else if (ev.key === 'ArrowLeft' && node.DirectChildCount > 0 && node.IsExpanded) {
@@ -376,15 +896,22 @@ export class MJHierarchyController extends BaseDisplayController<
     const parentField = this.config.parentField ?? 'ParentID';
     const nameField = this.config.nameField ?? 'Name';
     const subtitleField = this.config.subtitleField;
+    const iconField = this.config.iconField;
+    const colorField = this.config.colorField;
+
     return records.map((rec, i) => {
       const id = ResolveRecordKey(rec, this.keyField, i);
       const rawParent = this.GetAllowedFieldValue(rec, parentField);
       const subtitleVal = subtitleField ? this.GetAllowedFieldValue(rec, subtitleField) : undefined;
+      const iconVal = iconField ? this.GetAllowedFieldValue(rec, iconField) : undefined;
+      const colorVal = colorField ? this.GetAllowedFieldValue(rec, colorField) : undefined;
       return {
         ID: id,
         Name: this.GetAllowedFieldText(rec, nameField, id),
         ParentID: rawParent != null && String(rawParent).trim() ? String(rawParent) : null,
-        Subtitle: subtitleVal != null ? String(subtitleVal) : undefined,
+        Subtitle: subtitleVal != null && String(subtitleVal).trim() ? String(subtitleVal) : undefined,
+        Icon: iconVal != null && String(iconVal).trim() ? String(iconVal) : undefined,
+        Color: colorVal != null && String(colorVal).trim() ? String(colorVal) : undefined,
       };
     });
   }

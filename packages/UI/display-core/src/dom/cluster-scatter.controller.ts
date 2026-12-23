@@ -1,10 +1,14 @@
 /**
  * Pure L1 Vanilla DOM Cluster Scatter Controller (`MJClusterScatterController`).
- * Wraps L0 `ClusterGeometryEngine` rendering SVG scatter plots with convex hulls,
- * cluster centroids, 2-sigma outlier callouts, k-NN similarity highlights,
- * custom cluster card slot, and mandatory screen-reader `<table>` fallback.
+ * Wraps L0 `ClusterGeometryEngine` with real D3 (`scaleLinear`, `axisBottom`, `axisLeft`,
+ * `polygonHull`, `zoom`, `select`) rendering crisp scatter plots with axes, gridlines,
+ * translucent convex hull polygons, diamond centroid markers, semantic badges, 2-sigma
+ * outlier callout rings, interactive hover k-NN similarity connectors, clickable cluster
+ * legend pills (`data-category-toggle`), rich hover tooltips, zoom/pan controls,
+ * click & multi-select points, custom cluster card slot, and sr-only `<table>` fallback.
  */
 
+import * as d3 from 'd3';
 import {
   ClusterGeometryEngine,
   type ClusterHullSummary,
@@ -56,15 +60,35 @@ export interface MJClusterScatterControllerOptions extends BaseDisplayController
   Slots?: Partial<ClusterScatterSlotHooks>;
 }
 
-const SCATTER_W = 640; // Default scatter SVG viewBox width
-const SCATTER_H = 380; // Default scatter SVG viewBox height
-const SCATTER_PAD = 36; // Breathing margin around hulls and outlier labels
+interface EnrichedScatterPoint extends ClusterPoint2D {
+  Label: string;
+  Record: DisplayRecord;
+}
+
+const SCATTER_W = 860; // Default scatter SVG viewBox width
+const SCATTER_H = 520; // Default scatter SVG viewBox height
+const PAD_TOP = 32; // Top plot gutter for semantic badges
+const PAD_RIGHT = 32; // Right plot gutter
+const PAD_BOTTOM = 44; // Bottom X-axis gutter
+const PAD_LEFT = 56; // Left Y-axis gutter
+const HULL_EXPAND_PX = 14; // Outward pixel expansion around convex hull perimeter for breathing room
+const POINT_RADIUS = 5.5; // Standard scatter dot radius
+const OUTLIER_RADIUS = 7; // Highlighted 2-sigma outlier dot radius
+const CENTROID_SIZE = 7; // Half-diagonal of diamond centroid marker
+const AXIS_TICK_COUNT = 6; // Target gridline/axis tick count
+const MIN_ZOOM_SCALE = 0.4; // Minimum D3 zoom scale
+const MAX_ZOOM_SCALE = 6.0; // Maximum D3 zoom scale
+const ZOOM_BTN_STEP = 1.3; // Multiplicative step for toolbar ZoomIn / ZoomOut buttons
+const KNN_COUNT = 5; // Nearest neighbors highlighted on hover & emitted on selection
+
 const CLUSTER_TOKENS: readonly string[] = [
   'var(--mj-brand-primary)',
   'var(--mj-status-info)',
   'var(--mj-status-success)',
   'var(--mj-status-warning)',
   'var(--mj-status-error)',
+  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
+  'var(--mj-color-accent-teal, var(--mj-status-info))',
 ];
 
 const DEFAULT_CLUSTER_CONFIG: ClusterViewConfigSpec = {
@@ -76,7 +100,7 @@ const DEFAULT_CLUSTER_CONFIG: ClusterViewConfigSpec = {
   showSemanticLabels: true,
 };
 
-/** Pure L1 vanilla DOM Cluster Scatter controller. */
+/** Pure L1 vanilla DOM Cluster Scatter controller powered by D3. */
 export class MJClusterScatterController extends BaseDisplayController<
   ClusterViewConfigSpec,
   ClusterScatterControllerState,
@@ -88,7 +112,14 @@ export class MJClusterScatterController extends BaseDisplayController<
   private readonly clusterIdField: string;
   private readonly clusterSlots: Partial<ClusterScatterSlotHooks>;
   private selectedClusterId: number | null = null;
+  private hiddenClusters: Set<number> = new Set();
   private lastHulls: ClusterHullSummary[] = [];
+  private svgSelection: d3.Selection<SVGSVGElement, unknown, null, undefined> | null = null;
+  private zoomLayerSelection: d3.Selection<SVGGElement, unknown, null, undefined> | null = null;
+  private zoomBehavior: d3.ZoomBehavior<SVGSVGElement, unknown> | null = null;
+  private currentTransform: d3.ZoomTransform = d3.zoomIdentity;
+  private tooltipEl: HTMLElement | null = null;
+  private containerEl: HTMLElement | null = null;
 
   constructor(options: MJClusterScatterControllerOptions = {}) {
     super(DEFAULT_CLUSTER_CONFIG, options);
@@ -104,18 +135,55 @@ export class MJClusterScatterController extends BaseDisplayController<
   }
 
   /** Selects a cluster or point and computes k-NN neighbors; cancelable via `BeforeClusterSelect`. */
-  public SelectClusterPoint(clusterId: number, pointId: string | null): boolean {
+  public SelectClusterPoint(clusterId: number, pointId: string | null, additive: boolean = false): boolean {
     if (this.destroyed) return false;
     const before = new BeforeClusterSelectEventArgs(this, clusterId, pointId);
     if (!this.EmitBefore('BeforeClusterSelect', before)) return false;
 
     this.selectedClusterId = clusterId;
     const pts = this.extractPoints(this.GetFilteredRecords());
-    const neighbors = pointId ? ClusterGeometryEngine.FindNearestNeighbors(pts, pointId, 5).map((n) => n.Id) : [];
-    if (pointId) this.SelectItems([pointId]);
+    const neighbors = pointId ? ClusterGeometryEngine.FindNearestNeighbors(pts, pointId, KNN_COUNT).map((n) => n.Id) : [];
+    if (pointId) {
+      const nextKeys = additive
+        ? this.IsKeySelected(pointId)
+          ? this.SelectedKeys.filter((k) => k !== pointId)
+          : [...this.SelectedKeys, pointId]
+        : [pointId];
+      this.SelectItems(nextKeys);
+    }
     this.EmitAfter('AfterClusterSelect', new AfterClusterSelectEventArgs(this, clusterId, pointId, neighbors));
     this.Announce(`Selected cluster ${clusterId}${pointId ? `, point ${pointId}` : ''}.`);
+    if (this.IsMounted && this.clusterSlots.RenderClusterCard) {
+      this.Refresh();
+    }
     return true;
+  }
+
+  /** Toggles visibility of a cluster via legend pills. */
+  public ToggleCluster(clusterId: number): void {
+    if (this.hiddenClusters.has(clusterId)) this.hiddenClusters.delete(clusterId);
+    else this.hiddenClusters.add(clusterId);
+    if (this.IsMounted) this.Refresh();
+  }
+
+  public override FitToView(): void {
+    super.FitToView();
+    this.applyTransform(d3.zoomIdentity);
+  }
+
+  public override ZoomIn(): void {
+    super.ZoomIn();
+    this.scaleCanvasBy(ZOOM_BTN_STEP);
+  }
+
+  public override ZoomOut(): void {
+    super.ZoomOut();
+    this.scaleCanvasBy(1 / ZOOM_BTN_STEP);
+  }
+
+  public override ResetViewport(): void {
+    super.ResetViewport();
+    this.applyTransform(d3.zoomIdentity);
   }
 
   public override GetState(): ClusterScatterControllerState {
@@ -129,71 +197,286 @@ export class MJClusterScatterController extends BaseDisplayController<
     if (state.selectedClusterId !== undefined) this.selectedClusterId = state.selectedClusterId;
   }
 
-  protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
-    const pts = this.extractPoints(records);
-    const hulls = ClusterGeometryEngine.ComputeClusterHulls(pts);
-    this.lastHulls = hulls;
-    const outlierIds = new Set(hulls.flatMap((h) => h.OutlierIds));
+  protected override CleanupBeforeRender(): void {
+    if (this.svgSelection) {
+      this.svgSelection.on('.zoom', null);
+    }
+    this.svgSelection = null;
+    this.zoomLayerSelection = null;
+    this.zoomBehavior = null;
+    this.tooltipEl = null;
+    this.containerEl = null;
+  }
 
-    const wrap = CreateHtmlElement(doc, 'div', { 'data-mj-cluster': 'true' });
+  protected override OnDestroyInstance(): void {
+    this.CleanupBeforeRender();
+  }
+
+  protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
+    const allPts = this.extractPoints(records);
+    const allHulls = ClusterGeometryEngine.ComputeClusterHulls(allPts);
+    const visiblePts = allPts.filter((p) => !this.hiddenClusters.has(p.ClusterId));
+    const visibleHulls = ClusterGeometryEngine.ComputeClusterHulls(visiblePts);
+    this.lastHulls = visibleHulls;
+    const outlierIds = new Set(visibleHulls.flatMap((h) => h.OutlierIds));
+
+    const wrap = CreateHtmlElement(doc, 'div', {
+      class: 'mj-cluster-container',
+      'data-mj-cluster': 'true',
+    });
+    this.containerEl = wrap;
+
+    wrap.appendChild(this.renderZoomToolbar(doc));
+
     const svg = CreateSvgElement(doc, 'svg', {
+      class: 'mj-cluster-svg',
       viewBox: `0 0 ${SCATTER_W} ${SCATTER_H}`,
+      preserveAspectRatio: 'xMidYMid meet',
       role: 'img',
-      'aria-label': `${this.ariaLabel} (${pts.length} points in ${hulls.length} clusters)`,
+      'aria-label': `${this.ariaLabel} (${visiblePts.length} points in ${visibleHulls.length} clusters)`,
     });
 
-    if (pts.length > 0) {
-      const minX = Math.min(...pts.map((p) => p.X));
-      const maxX = Math.max(...pts.map((p) => p.X));
-      const minY = Math.min(...pts.map((p) => p.Y));
-      const maxY = Math.max(...pts.map((p) => p.Y));
-      const mapX = (x: number) => SCATTER_PAD + ((x - minX) / Math.max(1e-9, maxX - minX)) * (SCATTER_W - SCATTER_PAD * 2);
-      const mapY = (y: number) => SCATTER_H - SCATTER_PAD - ((y - minY) / Math.max(1e-9, maxY - minY)) * (SCATTER_H - SCATTER_PAD * 2);
+    const svgSel = d3.select(svg);
+    this.svgSelection = svgSel;
 
-      if (this.config.showConvexHulls) {
-        for (const hull of hulls) {
-          if (hull.HullVertices.length < 3) continue;
-          const polyPts = hull.HullVertices.map((v) => `${mapX(v.X).toFixed(1)},${mapY(v.Y).toFixed(1)}`).join(' ');
-          svg.appendChild(CreateSvgElement(doc, 'polygon', {
-            points: polyPts,
-            fill: 'var(--mj-display-cluster-hull-fill)',
-            stroke: CLUSTER_TOKENS[hull.ClusterId % CLUSTER_TOKENS.length]!,
-            'data-cluster-hull': String(hull.ClusterId),
-          }));
+    const plotW = SCATTER_W - PAD_LEFT - PAD_RIGHT;
+    const plotH = SCATTER_H - PAD_TOP - PAD_BOTTOM;
+
+    if (allPts.length > 0) {
+      const xExtent = d3.extent(allPts, (p) => p.X);
+      const yExtent = d3.extent(allPts, (p) => p.Y);
+      const xMin = xExtent[0] ?? 0;
+      const xMax = xExtent[1] ?? 1;
+      const yMin = yExtent[0] ?? 0;
+      const yMax = yExtent[1] ?? 1;
+      const xPad = xMax === xMin ? 1 : (xMax - xMin) * 0.12;
+      const yPad = yMax === yMin ? 1 : (yMax - yMin) * 0.12;
+
+      const xScale = d3.scaleLinear().domain([xMin - xPad, xMax + xPad]).nice(AXIS_TICK_COUNT).range([0, plotW]);
+      const yScale = d3.scaleLinear().domain([yMin - yPad, yMax + yPad]).nice(AXIS_TICK_COUNT).range([plotH, 0]);
+
+      const plotGroup = svgSel.append('g').attr('transform', `translate(${PAD_LEFT},${PAD_TOP})`);
+
+      // Gridlines
+      plotGroup
+        .append('g')
+        .attr('class', 'mj-cluster-grid')
+        .attr('aria-hidden', 'true')
+        .call(
+          d3
+            .axisLeft(yScale)
+            .ticks(AXIS_TICK_COUNT)
+            .tickSize(-plotW)
+            .tickFormat(() => ''),
+        );
+      plotGroup
+        .append('g')
+        .attr('class', 'mj-cluster-grid')
+        .attr('aria-hidden', 'true')
+        .call(
+          d3
+            .axisBottom(xScale)
+            .ticks(AXIS_TICK_COUNT)
+            .tickSize(plotH)
+            .tickFormat(() => ''),
+        );
+
+      // Axes
+      plotGroup
+        .append('g')
+        .attr('class', 'mj-cluster-axis')
+        .call(d3.axisLeft(yScale).ticks(AXIS_TICK_COUNT));
+      plotGroup
+        .append('g')
+        .attr('class', 'mj-cluster-axis')
+        .attr('transform', `translate(0,${plotH})`)
+        .call(d3.axisBottom(xScale).ticks(AXIS_TICK_COUNT));
+
+      // Zoomable data layer
+      const zoomLayer = plotGroup.append('g').attr('class', 'mj-cluster-zoom-layer');
+      this.zoomLayerSelection = zoomLayer;
+
+      // Convex hulls via D3 polygonHull (with centroid-outward expansion)
+      if (this.config.showConvexHulls !== false) {
+        const hullsGroup = zoomLayer.append('g').attr('class', 'mj-cluster-hulls');
+        for (const hull of visibleHulls) {
+          const clusterScreenPts: Array<[number, number]> = visiblePts
+            .filter((p) => p.ClusterId === hull.ClusterId)
+            .map((p) => [xScale(p.X), yScale(p.Y)]);
+          const d3Hull = d3.polygonHull(clusterScreenPts);
+          const rawVerts: Array<[number, number]> =
+            d3Hull ?? hull.HullVertices.map((v) => [xScale(v.X), yScale(v.Y)]);
+          if (rawVerts.length < 3) continue;
+
+          const cx = xScale(hull.Centroid.X);
+          const cy = yScale(hull.Centroid.Y);
+          const expanded = rawVerts.map(([vx, vy]): [number, number] => {
+            const dx = vx - cx;
+            const dy = vy - cy;
+            const dist = Math.hypot(dx, dy) || 1;
+            return [vx + (dx / dist) * HULL_EXPAND_PX, vy + (dy / dist) * HULL_EXPAND_PX];
+          });
+          const color = this.clusterColor(hull.ClusterId);
+          const polySel = hullsGroup
+            .append('polygon')
+            .attr('class', `cluster-hull-polygon${this.selectedClusterId === hull.ClusterId ? ' is-selected' : ''}`)
+            .attr('points', expanded.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' '))
+            .attr('fill', 'var(--mj-display-cluster-hull-fill)')
+            .attr('stroke', color)
+            .attr('data-cluster-hull', String(hull.ClusterId));
+
+          const polyNode = polySel.node();
+          if (polyNode) {
+            this.Listen(polyNode, 'click', () => this.SelectClusterPoint(hull.ClusterId, null));
+          }
         }
       }
 
+      // Dynamic k-NN hover layer
+      const knnGroup = zoomLayer.append('g').attr('class', 'mj-cluster-knn').attr('aria-hidden', 'true');
+
+      // Centroid diamond markers + semantic cluster labels
+      const centroidsGroup = zoomLayer.append('g').attr('class', 'mj-cluster-centroids');
+      for (const hull of visibleHulls) {
+        const cx = xScale(hull.Centroid.X);
+        const cy = yScale(hull.Centroid.Y);
+        const color = this.clusterColor(hull.ClusterId);
+        const diamond = `M ${cx.toFixed(1)} ${(cy - CENTROID_SIZE).toFixed(1)} L ${(cx + CENTROID_SIZE).toFixed(1)} ${cy.toFixed(1)} L ${cx.toFixed(1)} ${(cy + CENTROID_SIZE).toFixed(1)} L ${(cx - CENTROID_SIZE).toFixed(1)} ${cy.toFixed(1)} Z`;
+        centroidsGroup
+          .append('path')
+          .attr('class', 'cluster-centroid-marker')
+          .attr('d', diamond)
+          .attr('fill', color)
+          .attr('data-cluster-centroid', String(hull.ClusterId));
+
+        if (this.config.showSemanticLabels !== false) {
+          const badgeLabel = `${this.clusterLabel(hull.ClusterId)} (${hull.PointCount})`;
+          const badgeW = Math.max(76, Math.min(180, badgeLabel.length * 6.8 + 16));
+          const badgeG = centroidsGroup
+            .append('g')
+            .attr('class', 'cluster-semantic-badge')
+            .attr('transform', `translate(${cx.toFixed(1)}, ${Math.max(14, cy - 22).toFixed(1)})`);
+          badgeG
+            .append('rect')
+            .attr('class', 'cluster-semantic-badge-bg')
+            .attr('x', String(-badgeW / 2))
+            .attr('y', '-10')
+            .attr('width', String(badgeW))
+            .attr('height', '20')
+            .attr('rx', '10')
+            .attr('stroke', color);
+          badgeG
+            .append('text')
+            .attr('class', 'cluster-semantic-badge-text')
+            .attr('text-anchor', 'middle')
+            .attr('dy', '0.35em')
+            .text(badgeLabel);
+        }
+      }
+
+      // Scatter points
+      const pointsGroup = zoomLayer.append('g').attr('class', 'mj-cluster-points');
       const focusEls: Array<HTMLElement | SVGElement> = [];
-      pts.forEach((p, idx) => {
+      const pointById = new Map(visiblePts.map((p) => [p.Id, p]));
+
+      visiblePts.forEach((p, idx) => {
         const isOutlier = outlierIds.has(p.Id);
-        const dot = CreateSvgElement(doc, 'circle', {
-          cx: String(Number(mapX(p.X).toFixed(2))),
-          cy: String(Number(mapY(p.Y).toFixed(2))),
-          r: isOutlier && this.config.showOutlierCallouts ? '7' : '5',
-          fill: CLUSTER_TOKENS[Math.max(0, p.ClusterId) % CLUSTER_TOKENS.length]!,
-          'data-point-id': p.Id,
-          'data-cluster-id': String(p.ClusterId),
-          'data-outlier': String(isOutlier),
-          role: 'button',
-          'aria-label': `Point ${p.Id}, cluster ${p.ClusterId}${isOutlier ? ' (outlier)' : ''}`,
-        });
-        this.Listen(dot, 'click', () => this.SelectClusterPoint(p.ClusterId, p.Id));
-        this.Listen(dot, 'keydown', (ev) => {
-          const ke = ev as KeyboardEvent;
-          if (ke.key === 'ArrowRight') { ke.preventDefault(); MoveRovingFocus(focusEls, idx, 1); }
-          else if (ke.key === 'ArrowLeft') { ke.preventDefault(); MoveRovingFocus(focusEls, idx, -1); }
-          else if (ke.key === 'Enter' || ke.key === ' ') { ke.preventDefault(); this.SelectClusterPoint(p.ClusterId, p.Id); }
-        });
-        focusEls.push(dot);
-        svg.appendChild(dot);
+        const sx = xScale(p.X);
+        const sy = yScale(p.Y);
+        const color = this.clusterColor(p.ClusterId);
+        const r = isOutlier && this.config.showOutlierCallouts !== false ? OUTLIER_RADIUS : POINT_RADIUS;
+
+        if (isOutlier && this.config.showOutlierCallouts !== false) {
+          pointsGroup
+            .append('circle')
+            .attr('class', 'outlier-callout-ring')
+            .attr('cx', sx.toFixed(2))
+            .attr('cy', sy.toFixed(2))
+            .attr('r', String(r + 4))
+            .attr('aria-hidden', 'true');
+        }
+
+        const dotSel = pointsGroup
+          .append('circle')
+          .attr('class', `data-point${this.IsKeySelected(p.Id) ? ' is-selected' : ''}`)
+          .attr('cx', sx.toFixed(2))
+          .attr('cy', sy.toFixed(2))
+          .attr('r', String(r))
+          .attr('fill', color)
+          .attr('data-point-id', p.Id)
+          .attr('data-cluster-id', String(p.ClusterId))
+          .attr('data-outlier', String(isOutlier))
+          .attr('role', 'button')
+          .attr('aria-selected', String(this.IsKeySelected(p.Id)))
+          .attr('aria-label', `${p.Label}, ${this.clusterLabel(p.ClusterId)}${isOutlier ? ' (outlier)' : ''}`);
+
+        const dotNode = dotSel.node();
+        if (dotNode) {
+          this.Listen(dotNode, 'click', (ev) => {
+            const me = ev as MouseEvent;
+            this.SelectClusterPoint(p.ClusterId, p.Id, me.metaKey || me.ctrlKey);
+          });
+          this.Listen(dotNode, 'mouseenter', (ev) => {
+            this.renderKnnConnectors(knnGroup, p, visiblePts, pointById, xScale, yScale);
+            this.showTooltip(p, isOutlier, ev as MouseEvent);
+          });
+          this.Listen(dotNode, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
+          this.Listen(dotNode, 'mouseleave', () => {
+            knnGroup.selectAll('*').remove();
+            this.hideTooltip();
+          });
+          this.Listen(dotNode, 'keydown', (ev) => {
+            const ke = ev as KeyboardEvent;
+            if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+              ke.preventDefault();
+              MoveRovingFocus(focusEls, idx, 1);
+            } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+              ke.preventDefault();
+              MoveRovingFocus(focusEls, idx, -1);
+            } else if (ke.key === 'Enter' || ke.key === ' ') {
+              ke.preventDefault();
+              this.SelectClusterPoint(p.ClusterId, p.Id, ke.metaKey || ke.ctrlKey);
+            }
+          });
+          focusEls.push(dotNode);
+        }
       });
+
       SetRovingTabIndex(focusEls, 0);
+
+      // D3 Zoom & Pan
+      const zoomBehavior = d3
+        .zoom<SVGSVGElement, unknown>()
+        .scaleExtent([MIN_ZOOM_SCALE, MAX_ZOOM_SCALE])
+        .on('zoom', (event: d3.D3ZoomEvent<SVGSVGElement, unknown>) => {
+          this.currentTransform = event.transform;
+          zoomLayer.attr('transform', event.transform.toString());
+        });
+      this.zoomBehavior = zoomBehavior;
+      svgSel.call(zoomBehavior);
     }
 
     wrap.appendChild(svg);
+
+    if (allHulls.length > 0) {
+      wrap.appendChild(this.renderLegend(doc, allHulls));
+    }
+
+    const tooltip = CreateHtmlElement(doc, 'div', {
+      class: 'mj-cluster-tooltip',
+      role: 'tooltip',
+      'aria-hidden': 'true',
+    });
+    this.tooltipEl = tooltip;
+    wrap.appendChild(tooltip);
+
     if (this.clusterSlots.RenderClusterCard && this.selectedClusterId !== null) {
-      const cardHost = CreateHtmlElement(doc, 'div', { 'data-mj-slot': 'cluster-card' });
-      const rec = records[0];
+      const cardHost = CreateHtmlElement(doc, 'div', {
+        class: 'mj-cluster-card-slot',
+        'data-mj-slot': 'cluster-card',
+      });
+      const rec =
+        visiblePts.find((p) => p.ClusterId === this.selectedClusterId)?.Record ?? records[0];
       if (rec) this.clusterSlots.RenderClusterCard(cardHost, rec, this.selectedClusterId);
       wrap.appendChild(cardHost);
     }
@@ -203,24 +486,177 @@ export class MJClusterScatterController extends BaseDisplayController<
         doc,
         `${this.ariaLabel} cluster points`,
         ['Point ID', 'Cluster', 'X', 'Y', 'Outlier'],
-        pts.map((p) => [p.Id, String(p.ClusterId), String(p.X), String(p.Y), outlierIds.has(p.Id) ? 'Yes' : 'No']),
+        visiblePts.map((p) => [p.Id, String(p.ClusterId), String(p.X), String(p.Y), outlierIds.has(p.Id) ? 'Yes' : 'No']),
       ),
     );
     content.appendChild(wrap);
   }
 
-  private extractPoints(records: readonly DisplayRecord[]): ClusterPoint2D[] {
-    const out: ClusterPoint2D[] = [];
+  private renderZoomToolbar(doc: Document): HTMLElement {
+    const bar = CreateHtmlElement(doc, 'div', {
+      class: 'mj-cluster-toolbar',
+      role: 'toolbar',
+      'aria-label': 'Cluster zoom controls',
+    });
+    const actions: ReadonlyArray<{ Text: string; Aria: string; Fn: () => void }> = [
+      { Text: '+', Aria: 'Zoom in', Fn: () => this.ZoomIn() },
+      { Text: '−', Aria: 'Zoom out', Fn: () => this.ZoomOut() },
+      { Text: 'Reset', Aria: 'Reset zoom', Fn: () => this.ResetViewport() },
+    ];
+    for (const a of actions) {
+      const btn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-cluster-tool-btn', 'aria-label': a.Aria }, a.Text);
+      this.Listen(btn, 'click', a.Fn);
+      bar.appendChild(btn);
+    }
+    return bar;
+  }
+
+  private renderLegend(doc: Document, hulls: readonly ClusterHullSummary[]): HTMLElement {
+    const legend = CreateHtmlElement(doc, 'div', {
+      class: 'mj-cluster-legend',
+      role: 'group',
+      'aria-label': 'Cluster legend',
+      'data-mj-cluster-legend': 'true',
+    });
+    legend.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-title' }, 'Clusters'));
+
+    for (const hull of hulls) {
+      const visible = !this.hiddenClusters.has(hull.ClusterId);
+      const label = this.clusterLabel(hull.ClusterId);
+      const btn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-cluster-legend-btn',
+        'aria-pressed': String(visible),
+        'data-category-toggle': String(hull.ClusterId),
+      });
+      const dot = CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-dot', 'aria-hidden': 'true' });
+      dot.style.backgroundColor = this.clusterColor(hull.ClusterId);
+      btn.appendChild(dot);
+      btn.appendChild(CreateHtmlElement(doc, 'span', undefined, label));
+      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(hull.PointCount)));
+      this.Listen(btn, 'click', () => this.ToggleCluster(hull.ClusterId));
+      legend.appendChild(btn);
+    }
+    return legend;
+  }
+
+  private renderKnnConnectors(
+    knnGroup: d3.Selection<SVGGElement, unknown, null, undefined>,
+    point: EnrichedScatterPoint,
+    visiblePts: readonly EnrichedScatterPoint[],
+    pointById: ReadonlyMap<string, EnrichedScatterPoint>,
+    xScale: d3.ScaleLinear<number, number>,
+    yScale: d3.ScaleLinear<number, number>,
+  ): void {
+    knnGroup.selectAll('*').remove();
+    const neighbors = ClusterGeometryEngine.FindNearestNeighbors(visiblePts, point.Id, KNN_COUNT);
+    const x1 = xScale(point.X);
+    const y1 = yScale(point.Y);
+    for (const n of neighbors) {
+      const target = pointById.get(n.Id);
+      if (!target) continue;
+      const x2 = xScale(target.X);
+      const y2 = yScale(target.Y);
+      knnGroup
+        .append('line')
+        .attr('class', 'knn-connector-line')
+        .attr('x1', x1.toFixed(1))
+        .attr('y1', y1.toFixed(1))
+        .attr('x2', x2.toFixed(1))
+        .attr('y2', y2.toFixed(1));
+      knnGroup
+        .append('circle')
+        .attr('class', 'knn-neighbor-ring')
+        .attr('cx', x2.toFixed(1))
+        .attr('cy', y2.toFixed(1))
+        .attr('r', String(POINT_RADIUS + 4));
+    }
+  }
+
+  private showTooltip(point: EnrichedScatterPoint, isOutlier: boolean, ev: MouseEvent): void {
+    const tt = this.tooltipEl;
+    if (!tt) return;
+    const doc = tt.ownerDocument;
+    tt.textContent = '';
+    tt.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-tt-name' }, point.Label));
+    tt.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-tt-cluster' }, this.clusterLabel(point.ClusterId)));
+    tt.appendChild(
+      CreateHtmlElement(
+        doc,
+        'div',
+        { class: 'mj-cluster-tt-coords' },
+        `${this.xField}: ${Number(point.X.toFixed(2))} • ${this.yField}: ${Number(point.Y.toFixed(2))}`,
+      ),
+    );
+    if (isOutlier) {
+      tt.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-tt-outlier' }, 'Outlier (> 2σ from centroid)'));
+    }
+    tt.classList.add('visible');
+    tt.setAttribute('aria-hidden', 'false');
+    this.positionTooltip(ev);
+  }
+
+  private positionTooltip(ev: MouseEvent): void {
+    const tt = this.tooltipEl;
+    const host = this.containerEl;
+    if (!tt || !host) return;
+    const rect = host.getBoundingClientRect();
+    const x = Math.max(8, Math.min((rect.width || SCATTER_W) - 240, ev.clientX - rect.left + 14));
+    const y = Math.max(8, Math.min((rect.height || SCATTER_H) - 100, ev.clientY - rect.top - 16));
+    tt.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+  }
+
+  private hideTooltip(): void {
+    if (!this.tooltipEl) return;
+    this.tooltipEl.classList.remove('visible');
+    this.tooltipEl.setAttribute('aria-hidden', 'true');
+  }
+
+  private scaleCanvasBy(factor: number): void {
+    const nextK = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, this.currentTransform.k * factor));
+    this.applyTransform(d3.zoomIdentity.translate(this.currentTransform.x, this.currentTransform.y).scale(nextK));
+  }
+
+  private applyTransform(transform: d3.ZoomTransform): void {
+    this.currentTransform = transform;
+    if (this.zoomLayerSelection) {
+      this.zoomLayerSelection.attr('transform', transform.toString());
+    }
+    if (this.svgSelection && this.zoomBehavior) {
+      this.svgSelection.property('__zoom', transform);
+    }
+  }
+
+  private clusterColor(clusterId: number): string {
+    return CLUSTER_TOKENS[Math.abs(clusterId) % CLUSTER_TOKENS.length]!;
+  }
+
+  private clusterLabel(clusterId: number): string {
+    const cached = this.config.cachedLabels?.labels?.find((entry) => entry.clusterId === clusterId);
+    if (cached?.label) return cached.label;
+    return `Cluster ${clusterId + 1}`;
+  }
+
+  private extractPoints(records: readonly DisplayRecord[]): EnrichedScatterPoint[] {
+    const out: EnrichedScatterPoint[] = [];
+    const titleField = this.schema?.TitleField ?? 'Name';
+    if (this.IsFieldDenied(this.xField) || this.IsFieldDenied(this.yField)) {
+      return out;
+    }
     records.forEach((rec, i) => {
-      const x = Number(rec[this.xField]);
-      const y = Number(rec[this.yField]);
+      const x = Number(this.GetAllowedFieldValue(rec, this.xField));
+      const y = Number(this.GetAllowedFieldValue(rec, this.yField));
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-      const clusterId = Number(rec[this.clusterIdField] ?? 0);
+      const clusterRaw = this.GetAllowedFieldValue(rec, this.clusterIdField);
+      const clusterId = clusterRaw != null ? Number(clusterRaw) : 0;
+      const id = ResolveRecordKey(rec, this.keyField, i);
       out.push({
-        Id: ResolveRecordKey(rec, this.keyField, i),
+        Id: id,
         X: x,
         Y: y,
         ClusterId: Number.isFinite(clusterId) ? clusterId : 0,
+        Label: this.GetAllowedFieldText(rec, titleField, id),
+        Record: rec,
       });
     });
     return out;

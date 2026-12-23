@@ -19637,13 +19637,28 @@ importers:
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.6
         version: link:../primitives-core
+      ag-grid-community:
+        specifier: ^35.0.1
+        version: 35.0.1
       ajv:
         specifier: ^8.18.0
         version: 8.20.0
       css-tree:
         specifier: ^3.2.1
         version: 3.2.1
+      d3:
+        specifier: ^7.9.0
+        version: 7.9.0
+      leaflet:
+        specifier: ^1.9.4
+        version: 1.9.4
     devDependencies:
+      '@types/d3':
+        specifier: ^7.4.3
+        version: 7.4.3
+      '@types/leaflet':
+        specifier: ^1.9.17
+        version: 1.9.21
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11

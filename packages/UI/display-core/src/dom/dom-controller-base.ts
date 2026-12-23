@@ -234,6 +234,46 @@ export abstract class BaseDisplayController<
     this.keyboardNavigation = value;
   }
 
+  /** Updates field-level security denied fields and re-renders if mounted. */
+  public SetDeniedFields(fields: ReadonlySet<string> | readonly string[] | undefined): void {
+    this.deniedFields = new Set(fields ? Array.from(fields, (f) => f.toLowerCase()) : []);
+    if (this.IsMounted) this.Refresh();
+  }
+
+  /** Replaces DOM slot mount hooks for host framework containment (Angular TemplateRef / React portals). */
+  public SetSlots(slots: Partial<DisplaySlotHooks>): void {
+    this.slots = { ...slots };
+    if (this.IsMounted) this.Refresh();
+  }
+
+  /** Batch-updates controller options and performs a single Refresh pass. */
+  public Update(patch: Partial<BaseDisplayControllerOptions<TConfig>>): void {
+    if (this.destroyed) return;
+    if (patch.Records !== undefined) this.records = [...patch.Records];
+    if (patch.Schema !== undefined) {
+      this.schema = patch.Schema;
+      if (patch.Schema?.KeyFields?.[0] && !this.keyField) {
+        this.keyField = patch.Schema.KeyFields[0];
+      }
+    }
+    if (patch.Config !== undefined) {
+      this.config = { ...patch.Config };
+      this.OnConfigChange();
+    }
+    if (patch.KeyField !== undefined) this.keyField = patch.KeyField;
+    if (patch.DeniedFields !== undefined) {
+      this.deniedFields = new Set(Array.from(patch.DeniedFields, (f) => f.toLowerCase()));
+    }
+    if (patch.AriaLabel !== undefined) {
+      this.ariaLabel = patch.AriaLabel;
+      if (this.rootElement) this.rootElement.setAttribute('aria-label', patch.AriaLabel);
+    }
+    if (patch.KeyboardNavigation !== undefined) this.keyboardNavigation = patch.KeyboardNavigation;
+    if (patch.EmptyMessage !== undefined) this.emptyMessage = patch.EmptyMessage;
+    if (patch.Slots !== undefined) this.slots = { ...patch.Slots };
+    if (this.IsMounted) this.Refresh();
+  }
+
   public get SelectedKeys(): readonly string[] {
     return Array.from(this.selectedKeys);
   }
@@ -345,6 +385,7 @@ export abstract class BaseDisplayController<
     this.observeReducedMotion(doc.defaultView);
 
     const root = CreateHtmlElement(doc, 'div', {
+      class: `mj-display-root mj-display-${this.Modality.toLowerCase()}`,
       'data-mj-display': this.Modality.toLowerCase(),
       'data-reduced-motion': String(this.reducedMotion),
       'aria-label': this.ariaLabel,
@@ -366,7 +407,7 @@ export abstract class BaseDisplayController<
       root.appendChild(header);
     }
 
-    this.contentElement = CreateHtmlElement(doc, 'div', { 'data-mj-content': 'true' });
+    this.contentElement = CreateHtmlElement(doc, 'div', { class: 'mj-display-content', 'data-mj-content': 'true' });
     root.appendChild(this.contentElement);
 
     if (this.slots.RenderFooter) {
@@ -389,15 +430,20 @@ export abstract class BaseDisplayController<
     const focusSnapshot = this.pendingFocusSnapshot ?? this.captureFocusSnapshot();
     this.pendingFocusSnapshot = null;
 
-    this.CleanupBeforeRender();
-    this.clearRenderListenersAndItems();
-    this.contentElement.textContent = '';
+    const visibleRecords = this.GetFilteredRecords();
+    const isEmpty = visibleRecords.length === 0 && !this.HasExternalData();
+    const preserveDom = this.PreserveDomOnRefresh() && !isEmpty;
+    if (!preserveDom) {
+      this.CleanupBeforeRender();
+      this.clearRenderListenersAndItems();
+      this.contentElement.textContent = '';
+    }
     this.rootElement.setAttribute('data-reduced-motion', String(this.reducedMotion));
     this.rootElement.style.setProperty('--mj-display-active-zoom', String(this.zoom));
 
-    const visibleRecords = this.GetFilteredRecords();
     const doc = this.contentElement.ownerDocument;
-    if (visibleRecords.length === 0 && !this.HasExternalData()) {
+    if (isEmpty) {
+      this.OnDestroyInstance();
       this.renderEmptyState(doc, this.contentElement);
     } else {
       this.RenderContent(doc, this.contentElement, visibleRecords);
@@ -548,6 +594,7 @@ export abstract class BaseDisplayController<
   public Destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.OnDestroyInstance();
     this.CleanupBeforeRender();
     this.detachDomListeners();
     if (this.mediaQueryList && this.mediaQueryListener) {
@@ -595,6 +642,19 @@ export abstract class BaseDisplayController<
    * `ApplyState` before calling `super.ApplyState`.
    */
   protected OnStateApply(_state: Partial<TState>): void {
+    // Optional subclass hook
+  }
+
+  /**
+   * Override to return `true` for stateful third-party canvas controllers (AG Grid, Leaflet, D3)
+   * that update in place rather than clearing `contentElement` on every `Refresh()`.
+   */
+  protected PreserveDomOnRefresh(): boolean {
+    return false;
+  }
+
+  /** Optional teardown hook invoked on `Destroy()` or when transitioning to empty state. */
+  protected OnDestroyInstance(): void {
     // Optional subclass hook
   }
 

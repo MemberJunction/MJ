@@ -1,0 +1,353 @@
+/* L1 Cluster Scatter Widget Stylesheet — lifted from cluster-scatter.component.css.
+ * Strictly --mj-* semantic design tokens; zero hardcoded colors.
+ */
+
+.mj-display-cluster {
+  display: block;
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+
+.mj-cluster-container {
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--mj-bg-page, var(--mj-bg-surface));
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-lg, 10px);
+}
+
+.mj-cluster-container:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: -2px;
+}
+
+/* Zoom Toolbar */
+.mj-cluster-toolbar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: color-mix(in srgb, var(--mj-bg-surface-elevated) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+}
+
+.mj-cluster-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 6px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color var(--mj-display-transition-ms, 160ms) ease,
+    color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-cluster-tool-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-cluster-tool-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: 2px;
+}
+
+/* SVG Canvas */
+.mj-cluster-svg {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  display: block;
+  cursor: grab;
+  user-select: none;
+}
+
+.mj-cluster-svg:active {
+  cursor: grabbing;
+}
+
+.mj-cluster-grid line {
+  stroke: var(--mj-border-subtle, var(--mj-border-default));
+  stroke-width: 0.75;
+  stroke-dasharray: 3 3;
+}
+
+.mj-cluster-grid .domain {
+  stroke: none;
+}
+
+.mj-cluster-axis path.domain,
+.mj-cluster-axis line {
+  stroke: var(--mj-border-default);
+}
+
+.mj-cluster-axis text {
+  fill: var(--mj-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Convex Hulls & Semantic Badges */
+.cluster-hull-polygon {
+  fill-opacity: 0.12;
+  stroke-opacity: 0.58;
+  stroke-width: 1.75;
+  stroke-dasharray: 6 4;
+  stroke-linejoin: round;
+  cursor: pointer;
+  transition: fill-opacity var(--mj-display-transition-ms, 160ms) ease,
+    stroke-opacity var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.cluster-hull-polygon:hover,
+.cluster-hull-polygon.is-selected {
+  fill-opacity: 0.22;
+  stroke-opacity: 0.92;
+}
+
+.cluster-centroid-marker {
+  stroke: var(--mj-bg-surface);
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.cluster-semantic-badge {
+  cursor: pointer;
+}
+
+.cluster-semantic-badge-bg {
+  fill: var(--mj-bg-surface-elevated);
+  fill-opacity: 0.94;
+  stroke-width: 1.25;
+}
+
+.cluster-semantic-badge-text {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--mj-text-primary);
+  pointer-events: none;
+}
+
+/* Scatter Points, Outliers & k-NN Connectors */
+.data-point {
+  cursor: pointer;
+  stroke: var(--mj-bg-surface);
+  stroke-width: 1.25;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease,
+    r var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.data-point:hover {
+  filter: brightness(1.14);
+}
+
+.data-point.is-selected {
+  stroke: var(--mj-text-primary);
+  stroke-width: 2.25;
+}
+
+.data-point.is-dimmed {
+  opacity: 0.22;
+}
+
+.data-point:focus-visible {
+  outline: none;
+  stroke: var(--mj-border-focus, var(--mj-brand-primary));
+  stroke-width: 2.5;
+}
+
+.selection-ring {
+  fill: none;
+  stroke: var(--mj-brand-primary);
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.outlier-callout-ring {
+  fill: none;
+  stroke: var(--mj-status-warning);
+  stroke-width: 1.75;
+  stroke-dasharray: 3 2;
+  pointer-events: none;
+}
+
+.knn-connector-line {
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1.25;
+  stroke-opacity: 0.58;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.knn-neighbor-ring {
+  fill: none;
+  stroke: var(--mj-brand-primary);
+  stroke-width: 1.5;
+  stroke-opacity: 0.85;
+  pointer-events: none;
+}
+
+/* Floating Cluster Legend */
+.mj-cluster-legend {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 148px;
+  max-width: 240px;
+  max-height: 200px;
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--mj-bg-surface-elevated) 92%, transparent);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: var(--mj-shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.1));
+}
+
+.mj-cluster-legend-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--mj-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 4px;
+}
+
+.mj-cluster-legend-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-align: left;
+  width: 100%;
+  transition: background-color var(--mj-display-transition-ms, 160ms) ease,
+    opacity var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-cluster-legend-btn:hover {
+  background: var(--mj-bg-surface-hover);
+}
+
+.mj-cluster-legend-btn[aria-pressed="false"] {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+.mj-cluster-legend-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: 1px;
+}
+
+.mj-cluster-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.mj-cluster-legend-count {
+  color: var(--mj-text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hover Tooltip */
+.mj-cluster-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  width: 230px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--mj-bg-surface-elevated) 96%, transparent);
+  border: 1px solid var(--mj-border-strong);
+  border-radius: 10px;
+  box-shadow: var(--mj-shadow-md, 0 8px 28px rgba(0, 0, 0, 0.2));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.mj-cluster-tooltip.visible {
+  opacity: 1;
+}
+
+.mj-cluster-tt-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  margin-bottom: 3px;
+}
+
+.mj-cluster-tt-cluster {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mj-brand-primary);
+  margin-bottom: 4px;
+}
+
+.mj-cluster-tt-coords {
+  font-size: 11px;
+  color: var(--mj-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mj-cluster-tt-outlier {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+}
+
+/* Custom Cluster Card Slot */
+.mj-cluster-card-slot {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 5;
+  max-width: 280px;
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: var(--mj-shadow-md, 0 6px 20px rgba(0, 0, 0, 0.14));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .data-point,
+  .cluster-hull-polygon,
+  .mj-cluster-tool-btn,
+  .mj-cluster-legend-btn,
+  .mj-cluster-tooltip {
+    transition: none;
+  }
+}

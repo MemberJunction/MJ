@@ -3,11 +3,15 @@
  * Wraps L0 `KanbanGroupingEngine` & `KanbanBoardStateMachine`.
  *
  * Features:
- * - Columns + optional horizontal swimlanes, WIP limits & summary chips
+ * - Calm-surface columns with colored top accent strips & single crisp count badge
+ * - Collapsible 44px column rails & optional collapsible horizontal swimlanes
+ * - WIP limit progress bar + over-limit warning styling & ARIA alert
+ * - Strict card overflow protection, semantic priority/category pills, clean date/number formatting
+ * - Inline quick-add footer (`BeforeQuickAdd` / `AfterQuickAdd`)
  * - Optimistic `MoveCard` with synchronous `BeforeCardMove` veto & rollback
- * - Inline quick-add (`BeforeQuickAdd` / `AfterQuickAdd`) & collapsible columns
- * - Full WCAG 2.1 AA keyboard card move: `Alt+ArrowRight`/`Alt+ArrowLeft` moves focused card
- *   across columns, `Alt+ArrowDown`/`Alt+ArrowUp` across swimlanes, with live-region announcements!
+ * - HTML5 drag-and-drop with drop-target visual highlight
+ * - Full WCAG 2.1 AA keyboard card move: `Alt+ArrowRight`/`Alt+ArrowLeft` across columns,
+ *   `Alt+ArrowDown`/`Alt+ArrowUp` across swimlanes, with live-region announcements.
  */
 
 import { KanbanBoardStateMachine } from '../engines/kanban-board-state.engine.js';
@@ -15,12 +19,15 @@ import {
   KanbanGroupingEngine,
   type KanbanBoardProjection,
   type KanbanColumn,
+  type KanbanSwimlane,
 } from '../engines/kanban-grouping.engine.js';
-import type { DisplayRecord } from '../types/dataset-schema.js';
-import type { KanbanViewConfigSpec } from '../types/display-config.js';
+import type { DisplayFieldValue, DisplayRecord } from '../types/dataset-schema.js';
+import type { KanbanViewConfigSpec, PivotNumberFormat } from '../types/display-config.js';
+import { BARE_DATE_PATTERN, DayKey, StartOfDay, ToCalendarDate } from '../utils/date-utils.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
   CreateHtmlElement,
+  FormatPlainValue,
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
@@ -35,9 +42,11 @@ import {
 import {
   AfterCardMoveEventArgs,
   AfterColumnToggleEventArgs,
+  AfterItemActivateEventArgs,
   AfterQuickAddEventArgs,
   BeforeCardMoveEventArgs,
   BeforeColumnToggleEventArgs,
+  BeforeItemActivateEventArgs,
   BeforeQuickAddEventArgs,
   type BaseDisplayEventMap,
 } from './dom-events.js';
@@ -45,6 +54,9 @@ import {
 /** Optional Kanban DOM mount slots. */
 export interface KanbanSlotHooks extends DisplaySlotHooks {
   RenderKanbanCard?: (container: HTMLElement, record: DisplayRecord, cardId: string) => void;
+  RenderCard?: (container: HTMLElement, record: DisplayRecord, cardId: string) => void;
+  RenderColumnHeader?: (container: HTMLElement, column: KanbanColumn, swimlaneKey?: string) => void;
+  RenderColumnFooter?: (container: HTMLElement, column: KanbanColumn, swimlaneKey?: string) => void;
 }
 
 /** Persisted Kanban controller state. */
@@ -72,6 +84,24 @@ const DEFAULT_KANBAN_CONFIG: KanbanViewConfigSpec = {
   enableQuickAdd: true,
 };
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const MIDNIGHT_UTC_RE = /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$/;
+
+/** Semantic CSS token cycle for column top accent strips (zero hardcoded colors). */
+const COLUMN_ACCENT_TOKENS: readonly string[] = [
+  'var(--mj-brand-primary)',
+  'var(--mj-status-info)',
+  'var(--mj-status-warning)',
+  'var(--mj-status-success)',
+  'var(--mj-status-error)',
+];
+
+const MAX_PERCENT = 100; // Upper bound for progress & WIP bar fill percentage
+const COMPACT_MILLION = 1_000_000; // Threshold for M compact suffix
+const COMPACT_THOUSAND = 1_000; // Threshold for K compact suffix
+const MAX_AVATAR_INITIALS = 2; // Standard two-letter monogram initials for avatar circles
+
 /** Pure L1 vanilla DOM Kanban board controller. */
 export class MJKanbanController extends BaseDisplayController<
   KanbanViewConfigSpec,
@@ -82,17 +112,31 @@ export class MJKanbanController extends BaseDisplayController<
   private readonly kanbanSlots: Partial<KanbanSlotHooks>;
   private lastProjection: KanbanBoardProjection | null = null;
   private collapsedColumns: string[];
+  private collapsedSwimlanes: string[];
   private draggingCardId: string | null = null;
+  private activeQuickAddCellKey: string | null = null;
 
   constructor(options: MJKanbanControllerOptions = {}) {
     super(DEFAULT_KANBAN_CONFIG, options);
     this.kanbanSlots = { ...(options.Slots ?? {}) };
     this.collapsedColumns = [...(this.config.collapsedColumns ?? [])];
+    this.collapsedSwimlanes = [...(this.config.collapsedSwimlanes ?? [])];
     this.MountIfProvided(options.Container);
   }
 
   public get Projection(): KanbanBoardProjection | null {
     return this.lastProjection;
+  }
+
+  /** Activates a card item; cancelable via `BeforeItemActivate`. */
+  public ActivateItem(cardId: string): boolean {
+    if (this.destroyed) return false;
+    const rawRec = this.FindRecordByKey(cardId);
+    const safeRec = rawRec ? this.StripDeniedFields(rawRec) : null;
+    const before = new BeforeItemActivateEventArgs(this, cardId, safeRec);
+    if (!this.EmitBefore('BeforeItemActivate', before)) return false;
+    this.EmitAfter('AfterItemActivate', new AfterItemActivateEventArgs(this, cardId, safeRec));
+    return true;
   }
 
   /** Moves a card across columns (and optional swimlane); cancelable via `BeforeCardMove`. */
@@ -159,6 +203,15 @@ export class MJKanbanController extends BaseDisplayController<
     return true;
   }
 
+  /** Collapses or expands a horizontal Kanban swimlane. */
+  public ToggleSwimlane(swimlaneKey: string): boolean {
+    if (this.destroyed) return false;
+    this.collapsedSwimlanes = KanbanBoardStateMachine.ToggleCollapsedKey(this.collapsedSwimlanes, swimlaneKey);
+    this.config = { ...this.config, collapsedSwimlanes: [...this.collapsedSwimlanes] };
+    if (this.IsMounted) this.Refresh();
+    return true;
+  }
+
   /** Adds a new card inline into `columnKey`; cancelable via `BeforeQuickAdd`. */
   public QuickAddCard(columnKey: string, title: string, swimlaneKey?: string): boolean {
     if (this.destroyed || !title.trim()) return false;
@@ -179,6 +232,7 @@ export class MJKanbanController extends BaseDisplayController<
     const cardId = `quick-${this.records.length + 1}`;
     const newRecord: DisplayRecord = { [this.keyField]: cardId, ...before.Payload };
     this.records = [...this.records, newRecord];
+    this.activeQuickAddCellKey = null;
     if (this.IsMounted) this.Refresh();
     this.EmitAfter('AfterQuickAdd', new AfterQuickAddEventArgs(this, cardId, columnKey, newRecord, swimlaneKey));
     this.Announce(`Added card "${title.trim()}" to ${columnKey}.`);
@@ -187,7 +241,8 @@ export class MJKanbanController extends BaseDisplayController<
 
   public override ExpandAll(): void {
     this.collapsedColumns = [];
-    this.config = { ...this.config, collapsedColumns: [] };
+    this.collapsedSwimlanes = [];
+    this.config = { ...this.config, collapsedColumns: [], collapsedSwimlanes: [] };
     super.ExpandAll();
   }
 
@@ -201,6 +256,7 @@ export class MJKanbanController extends BaseDisplayController<
 
   protected override OnConfigChange(): void {
     this.collapsedColumns = [...(this.config.collapsedColumns ?? [])];
+    this.collapsedSwimlanes = [...(this.config.collapsedSwimlanes ?? [])];
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -218,7 +274,7 @@ export class MJKanbanController extends BaseDisplayController<
         SummaryField: this.config.summaryField ?? undefined,
         SummaryOp: this.config.summaryOp,
         CollapsedColumns: this.collapsedColumns,
-        CollapsedSwimlanes: this.config.collapsedSwimlanes,
+        CollapsedSwimlanes: this.collapsedSwimlanes,
       },
       this.schema,
       this.GetDeniedFieldSet(),
@@ -226,13 +282,14 @@ export class MJKanbanController extends BaseDisplayController<
     this.lastProjection = projection;
 
     const board = CreateHtmlElement(doc, 'div', {
+      class: `mj-kb-shell${this.config.compactMode ? ' mj-kb-shell--compact' : ''}`,
       role: 'region',
       'aria-label': this.ariaLabel,
       'data-mj-kanban': 'true',
     });
 
     if (projection.RestrictedByFls) {
-      board.appendChild(CreateHtmlElement(doc, 'div', { role: 'alert' }, 'Kanban grouping field is restricted.'));
+      board.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-alert', role: 'alert' }, 'Kanban grouping field is restricted.'));
       content.appendChild(board);
       return;
     }
@@ -242,21 +299,19 @@ export class MJKanbanController extends BaseDisplayController<
     const swimlaneKeys = projection.Swimlanes.map((s) => s.Key);
 
     if (projection.Swimlanes.length > 0) {
+      const lanesWrap = CreateHtmlElement(doc, 'div', { class: 'mj-kb-swimlanes' });
       for (const lane of projection.Swimlanes) {
-        const laneEl = CreateHtmlElement(doc, 'section', { 'data-swimlane-key': lane.Key, 'aria-label': lane.Label });
-        laneEl.appendChild(CreateHtmlElement(doc, 'h3', undefined, `${lane.Label} (${lane.TotalRecords})`));
-        const colsWrap = CreateHtmlElement(doc, 'div', { 'data-mj-kanban-columns': 'true' });
-        for (const col of lane.Columns) {
-          colsWrap.appendChild(this.renderColumn(doc, col, columnKeys, swimlaneKeys, lane.Key, allCards));
-        }
-        laneEl.appendChild(colsWrap);
-        board.appendChild(laneEl);
+        lanesWrap.appendChild(this.renderSwimlane(doc, lane, columnKeys, swimlaneKeys, allCards));
       }
+      board.appendChild(lanesWrap);
     } else {
-      const colsWrap = CreateHtmlElement(doc, 'div', { 'data-mj-kanban-columns': 'true' });
-      for (const col of projection.Columns) {
-        colsWrap.appendChild(this.renderColumn(doc, col, columnKeys, [], undefined, allCards));
-      }
+      const colsWrap = CreateHtmlElement(doc, 'div', {
+        class: 'mj-kb-board',
+        'data-mj-kanban-columns': 'true',
+      });
+      projection.Columns.forEach((col, colIdx) => {
+        colsWrap.appendChild(this.renderColumn(doc, col, colIdx, columnKeys, swimlaneKeys, undefined, allCards));
+      });
       board.appendChild(colsWrap);
     }
 
@@ -264,36 +319,111 @@ export class MJKanbanController extends BaseDisplayController<
     content.appendChild(board);
   }
 
+  private renderSwimlane(
+    doc: Document,
+    lane: KanbanSwimlane,
+    columnKeys: readonly string[],
+    swimlaneKeys: readonly string[],
+    allCards: HTMLElement[],
+  ): HTMLElement {
+    const laneEl = CreateHtmlElement(doc, 'section', {
+      class: `mj-kb-swimlane${lane.IsCollapsed ? ' is-collapsed' : ''}`,
+      'data-swimlane-key': lane.Key,
+      'aria-label': lane.Label,
+    });
+
+    const header = CreateHtmlElement(doc, 'header', { class: 'mj-kb-swimlane-header' });
+    const toggleBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-kb-swimlane-toggle',
+      'aria-expanded': String(!lane.IsCollapsed),
+      'aria-label': `${lane.IsCollapsed ? 'Expand' : 'Collapse'} ${lane.Label} swimlane`,
+    });
+    toggleBtn.appendChild(CreateHtmlElement(doc, 'i', {
+      class: `fa-solid ${lane.IsCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`,
+      'aria-hidden': 'true',
+    }));
+    toggleBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-swimlane-title' }, lane.Label));
+    this.Listen(toggleBtn, 'click', () => this.ToggleSwimlane(lane.Key));
+    header.appendChild(toggleBtn);
+
+    const meta = CreateHtmlElement(doc, 'div', { class: 'mj-kb-swimlane-meta' });
+    meta.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-count-pill' }, String(lane.TotalRecords)));
+    if (lane.SummaryValue != null) {
+      meta.appendChild(
+        CreateHtmlElement(
+          doc,
+          'span',
+          { class: 'mj-kb-summary-chip' },
+          this.formatSummaryNumber(lane.SummaryValue, this.config.summaryFormat),
+        ),
+      );
+    }
+    header.appendChild(meta);
+    laneEl.appendChild(header);
+
+    if (!lane.IsCollapsed) {
+      const colsWrap = CreateHtmlElement(doc, 'div', {
+        class: 'mj-kb-board mj-kb-board--in-lane',
+        'data-mj-kanban-columns': 'true',
+      });
+      lane.Columns.forEach((col, colIdx) => {
+        colsWrap.appendChild(this.renderColumn(doc, col, colIdx, columnKeys, swimlaneKeys, lane.Key, allCards));
+      });
+      laneEl.appendChild(colsWrap);
+    }
+
+    return laneEl;
+  }
+
   private renderColumn(
     doc: Document,
     col: KanbanColumn,
+    colIdx: number,
     columnKeys: readonly string[],
     swimlaneKeys: readonly string[],
     swimlaneKey: string | undefined,
     allCards: HTMLElement[],
   ): HTMLElement {
+    const isAtWip = col.WipLimit !== undefined && col.WipLimit > 0 && col.Count === col.WipLimit;
+    const colClasses = [
+      'mj-kb-col',
+      col.IsCollapsed ? 'mj-kb-col--collapsed' : '',
+      col.IsOverWipLimit ? 'mj-kb-col--wip-over' : (isAtWip ? 'mj-kb-col--wip-at' : ''),
+    ].filter(Boolean).join(' ');
+
     const colEl = CreateHtmlElement(doc, 'section', {
-      role: 'group',
-      'aria-label': `${col.Label} (${col.Count}${col.WipLimit ? ` of ${col.WipLimit}` : ''})`,
+      class: colClasses,
+      'aria-label': col.Label,
       'data-column-key': col.Key,
-      'data-wip-over': String(col.IsOverWipLimit),
       'data-collapsed': String(col.IsCollapsed),
     });
 
-    const headerBtn = CreateHtmlElement(doc, 'button', {
-      type: 'button',
-      'aria-expanded': String(!col.IsCollapsed),
-      'data-mj-column-toggle': col.Key,
-    }, `${col.Label} (${col.Count}${col.WipLimit ? `/${col.WipLimit}` : ''})`);
-    this.Listen(headerBtn, 'click', () => this.ToggleColumn(col.Key));
-    colEl.appendChild(headerBtn);
+    const accentToken = col.IsUnassigned
+      ? 'var(--mj-text-muted)'
+      : COLUMN_ACCENT_TOKENS[colIdx % COLUMN_ACCENT_TOKENS.length]!;
+    colEl.style.setProperty('--mj-kb-col-accent', accentToken);
 
+    // Drag & drop wiring on column section (works for collapsed rails and open columns alike)
     if (this.config.allowCardDrag !== false) {
+      this.Listen(colEl, 'dragenter', (ev) => {
+        ev.preventDefault();
+        colEl.classList.add('is-drag-over');
+      });
       this.Listen(colEl, 'dragover', (ev) => {
         ev.preventDefault();
+        colEl.classList.add('is-drag-over');
+      });
+      this.Listen(colEl, 'dragleave', (ev) => {
+        const de = ev as DragEvent;
+        const related = de.relatedTarget as Node | null;
+        if (!related || !colEl.contains(related)) {
+          colEl.classList.remove('is-drag-over');
+        }
       });
       this.Listen(colEl, 'drop', (ev) => {
         ev.preventDefault();
+        colEl.classList.remove('is-drag-over');
         const de = ev as DragEvent;
         const cardId = this.draggingCardId ?? de.dataTransfer?.getData('text/plain') ?? '';
         this.draggingCardId = null;
@@ -303,21 +433,212 @@ export class MJKanbanController extends BaseDisplayController<
       });
     }
 
-    if (col.IsOverWipLimit) {
-      colEl.appendChild(CreateHtmlElement(doc, 'span', { role: 'alert', 'data-mj-wip-alert': 'true' }, 'WIP limit exceeded'));
+    // Collapsed 44px vertical rail
+    if (col.IsCollapsed) {
+      const railBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-kb-rail-btn',
+        'aria-expanded': 'false',
+        'aria-label': `Expand ${col.Label} (${col.Count})`,
+        'data-mj-column-toggle': col.Key,
+      });
+      railBtn.appendChild(CreateHtmlElement(doc, 'i', {
+        class: 'fa-solid fa-chevron-right mj-kb-rail-icon',
+        'aria-hidden': 'true',
+      }));
+      railBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-count-pill' }, this.formatColumnCount(col)));
+      railBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-rail-title' }, col.Label));
+      this.Listen(railBtn, 'click', () => this.ToggleColumn(col.Key));
+      colEl.appendChild(railBtn);
+      return colEl;
     }
 
-    if (!col.IsCollapsed) {
-      const list = CreateHtmlElement(doc, 'div', { role: 'list', 'aria-label': `${col.Label} cards` });
+    // Colored top accent strip
+    colEl.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-accent', 'aria-hidden': 'true' }));
+
+    // Column header (custom slot or default with SINGLE crisp count badge)
+    const header = CreateHtmlElement(doc, 'header', { class: 'mj-kb-col-header' });
+    if (this.kanbanSlots.RenderColumnHeader) {
+      this.kanbanSlots.RenderColumnHeader(header, col, swimlaneKey);
+    } else {
+      const topRow = CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-header-top' });
+      const titleGroup = CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-title-group' });
+      titleGroup.appendChild(CreateHtmlElement(doc, 'span', {
+        class: `mj-kb-stage-dot${col.IsUnassigned ? ' is-hollow' : ''}`,
+        'aria-hidden': 'true',
+      }));
+      titleGroup.appendChild(CreateHtmlElement(doc, 'h3', { class: 'mj-kb-col-title', title: col.Label }, col.Label));
+      topRow.appendChild(titleGroup);
+
+      const actions = CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-actions' });
+      const countClass = col.IsOverWipLimit
+        ? 'mj-kb-count-pill is-wip-over'
+        : isAtWip
+          ? 'mj-kb-count-pill is-wip-at'
+          : 'mj-kb-count-pill';
+      actions.appendChild(CreateHtmlElement(doc, 'span', { class: countClass, 'data-mj-col-count': 'true' }, this.formatColumnCount(col)));
+
+      const toggleBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-kb-col-toggle',
+        'aria-expanded': 'true',
+        'aria-label': `Collapse ${col.Label} column`,
+        title: `Collapse ${col.Label}`,
+        'data-mj-column-toggle': col.Key,
+      });
+      toggleBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-chevron-left', 'aria-hidden': 'true' }));
+      this.Listen(toggleBtn, 'click', () => this.ToggleColumn(col.Key));
+      actions.appendChild(toggleBtn);
+      topRow.appendChild(actions);
+      header.appendChild(topRow);
+
+      // WIP progress meter
+      if (col.WipLimit !== undefined && col.WipLimit > 0) {
+        const pct = Math.min(MAX_PERCENT, Math.round((col.Count / col.WipLimit) * MAX_PERCENT));
+        const meter = CreateHtmlElement(doc, 'div', {
+          class: 'mj-kb-wip-meter',
+          'aria-label': `WIP ${col.Count} of ${col.WipLimit}`,
+        });
+        const fill = CreateHtmlElement(doc, 'div', { class: 'mj-kb-wip-meter-fill' });
+        fill.style.width = `${pct}%`;
+        meter.appendChild(fill);
+        header.appendChild(meter);
+      }
+
+      // Column summary metric row
+      if (col.SummaryValue != null) {
+        const summaryRow = CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-summary' });
+        const label = this.config.summaryField ?? 'Total';
+        summaryRow.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-col-summary-label' }, label));
+        summaryRow.appendChild(
+          CreateHtmlElement(
+            doc,
+            'span',
+            { class: 'mj-kb-col-summary-value' },
+            this.formatSummaryNumber(col.SummaryValue, this.config.summaryFormat),
+          ),
+        );
+        header.appendChild(summaryRow);
+      }
+    }
+    colEl.appendChild(header);
+
+    // Over-WIP ARIA alert banner
+    if (col.IsOverWipLimit) {
+      colEl.appendChild(
+        CreateHtmlElement(
+          doc,
+          'span',
+          { class: 'mj-kb-wip-alert', role: 'alert', 'data-mj-wip-alert': 'true' },
+          `WIP limit exceeded (${col.Count}/${col.WipLimit})`,
+        ),
+      );
+    }
+
+    // Cards list
+    const list = CreateHtmlElement(doc, 'div', {
+      class: 'mj-kb-cards',
+      role: 'list',
+      'aria-label': `${col.Label} cards`,
+    });
+
+    if (col.Records.length === 0) {
+      list.appendChild(
+        CreateHtmlElement(
+          doc,
+          'div',
+          { class: 'mj-kb-empty-col' },
+          this.config.allowCardDrag !== false ? 'Drop cards here' : 'No cards',
+        ),
+      );
+    } else {
       col.Records.forEach((rec, idx) => {
         const cardId = ResolveRecordKey(rec, this.keyField, idx);
         const cardEl = this.renderCard(doc, rec, cardId, col.Key, columnKeys, swimlaneKey, swimlaneKeys, allCards);
         allCards.push(cardEl);
         list.appendChild(cardEl);
       });
-      colEl.appendChild(list);
     }
+    colEl.appendChild(list);
+
+    // Column footer (custom slot or optional inline quick-add)
+    const cellKey = `${swimlaneKey ?? '__root__'}::${col.Key}`;
+    if (this.kanbanSlots.RenderColumnFooter || this.config.enableQuickAdd !== false) {
+      const footer = CreateHtmlElement(doc, 'footer', { class: 'mj-kb-col-footer' });
+      if (this.kanbanSlots.RenderColumnFooter) {
+        this.kanbanSlots.RenderColumnFooter(footer, col, swimlaneKey);
+      } else if (this.activeQuickAddCellKey === cellKey) {
+        footer.appendChild(this.renderQuickAddForm(doc, col, swimlaneKey));
+      } else {
+        const addBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-kb-quick-add-btn',
+          'data-mj-quick-add-trigger': col.Key,
+        });
+        addBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-plus', 'aria-hidden': 'true' }));
+        addBtn.appendChild(CreateHtmlElement(doc, 'span', undefined, 'Add card'));
+        this.Listen(addBtn, 'click', () => {
+          this.activeQuickAddCellKey = cellKey;
+          this.Refresh();
+          const input = this.contentElement?.querySelector<HTMLInputElement>(`[data-mj-quick-add-input="${col.Key.replace(/"/g, '\\"')}"]`);
+          input?.focus();
+        });
+        footer.appendChild(addBtn);
+      }
+      colEl.appendChild(footer);
+    }
+
     return colEl;
+  }
+
+  private renderQuickAddForm(doc: Document, col: KanbanColumn, swimlaneKey?: string): HTMLElement {
+    const form = CreateHtmlElement(doc, 'div', { class: 'mj-kb-quick-add-box' });
+    const input = CreateHtmlElement(doc, 'input', {
+      type: 'text',
+      class: 'mj-kb-quick-add-input',
+      placeholder: `Add to ${col.Label}…`,
+      'aria-label': `Quick add card to ${col.Label}`,
+      'data-mj-quick-add-input': col.Key,
+    });
+    const actions = CreateHtmlElement(doc, 'div', { class: 'mj-kb-quick-add-actions' });
+    const submitBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-kb-quick-add-submit',
+    }, 'Add');
+    const cancelBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-kb-quick-add-cancel',
+    }, 'Cancel');
+
+    const submit = (): void => {
+      const trimmed = input.value.trim();
+      if (trimmed) {
+        this.QuickAddCard(col.Key, trimmed, swimlaneKey);
+      }
+    };
+
+    this.Listen(submitBtn, 'click', submit);
+    this.Listen(cancelBtn, 'click', () => {
+      this.activeQuickAddCellKey = null;
+      this.Refresh();
+    });
+    this.Listen(input, 'keydown', (ev) => {
+      const ke = ev as KeyboardEvent;
+      if (ke.key === 'Enter') {
+        ke.preventDefault();
+        submit();
+      } else if (ke.key === 'Escape') {
+        ke.preventDefault();
+        this.activeQuickAddCellKey = null;
+        this.Refresh();
+      }
+    });
+
+    actions.appendChild(submitBtn);
+    actions.appendChild(cancelBtn);
+    form.appendChild(input);
+    form.appendChild(actions);
+    return form;
   }
 
   private renderCard(
@@ -330,42 +651,172 @@ export class MJKanbanController extends BaseDisplayController<
     swimlaneKeys: readonly string[],
     allCards: HTMLElement[],
   ): HTMLElement {
-    const titleField = this.config.titleField ?? 'Name';
-    const title = this.GetAllowedFieldText(rec, titleField, cardId);
+    const titleField = this.config.titleField ?? this.schema?.TitleField ?? 'Name';
+    const title = this.formatCleanField(rec, titleField) || cardId;
     const isSelected = this.IsKeySelected(cardId);
+    const draggable = this.config.allowCardDrag !== false;
+
     const card = CreateHtmlElement(doc, 'article', {
+      class: `mj-kb-card${isSelected ? ' is-selected' : ''}`,
       role: 'listitem',
       'aria-selected': String(isSelected),
       'aria-label': `${title}. Use Alt+Left or Alt+Right to move across columns.`,
       'data-card-id': cardId,
       'data-column-key': columnKey,
       'data-selected': String(isSelected),
-      ...(this.config.allowCardDrag !== false ? { draggable: 'true' } : {}),
+      ...(draggable ? { draggable: 'true' } : {}),
     });
     this.RegisterItemElement(cardId, card);
 
-    if (this.kanbanSlots.RenderKanbanCard) {
-      this.kanbanSlots.RenderKanbanCard(card, this.StripDeniedFields(rec), cardId);
+    const customCardRenderer = this.kanbanSlots.RenderCard ?? this.kanbanSlots.RenderKanbanCard;
+    if (customCardRenderer) {
+      customCardRenderer(card, this.StripDeniedFields(rec), cardId);
     } else {
-      card.appendChild(CreateHtmlElement(doc, 'div', { 'data-mj-kanban-card-title': 'true' }, title));
+      this.renderDefaultCardBody(doc, card, rec, title, draggable);
     }
 
-    if (this.config.allowCardDrag !== false) {
+    if (draggable) {
       this.Listen(card, 'dragstart', (ev) => {
         this.draggingCardId = cardId;
+        card.classList.add('is-dragging');
         const de = ev as DragEvent;
         de.dataTransfer?.setData('text/plain', cardId);
       });
       this.Listen(card, 'dragend', () => {
         this.draggingCardId = null;
+        card.classList.remove('is-dragging');
+        this.contentElement?.querySelectorAll('.mj-kb-col.is-drag-over').forEach((el) => {
+          el.classList.remove('is-drag-over');
+        });
       });
     }
 
     this.Listen(card, 'click', () => this.SelectItems([cardId]));
+    this.Listen(card, 'dblclick', () => this.ActivateItem(cardId));
     this.Listen(card, 'keydown', (ev) =>
       this.handleCardKeydown(ev as KeyboardEvent, cardId, columnKey, columnKeys, swimlaneKey, swimlaneKeys, allCards, card),
     );
     return card;
+  }
+
+  private renderDefaultCardBody(
+    doc: Document,
+    card: HTMLElement,
+    rec: DisplayRecord,
+    title: string,
+    draggable: boolean,
+  ): void {
+    const priorityText = this.config.priorityField ? this.formatCleanField(rec, this.config.priorityField) : '';
+    const badgeText = this.config.badgeField ? this.formatCleanField(rec, this.config.badgeField) : '';
+    const subtitleText = this.config.subtitleField ? this.formatCleanField(rec, this.config.subtitleField) : '';
+    const avatarText = this.config.avatarField ? this.formatCleanField(rec, this.config.avatarField) : '';
+    const metricRaw = this.config.summaryField ? this.GetAllowedFieldValue(rec, this.config.summaryField) : undefined;
+    const metricNum = typeof metricRaw === 'number' && Number.isFinite(metricRaw)
+      ? metricRaw
+      : (typeof metricRaw === 'string' && metricRaw.trim() !== '' && Number.isFinite(Number(metricRaw)) ? Number(metricRaw) : null);
+
+    // Top row: subtle drag handle + priority / category pill
+    if (draggable || priorityText || badgeText) {
+      const topRow = CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-top' });
+      const pills = CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-pills' });
+      if (priorityText) {
+        pills.appendChild(
+          CreateHtmlElement(
+            doc,
+            'span',
+            { class: `mj-kb-pill mj-kb-pill--${this.resolveSemanticTone(priorityText)}`, title: priorityText },
+            priorityText,
+          ),
+        );
+      }
+      if (badgeText) {
+        pills.appendChild(
+          CreateHtmlElement(
+            doc,
+            'span',
+            { class: 'mj-kb-pill mj-kb-pill--brand', title: badgeText },
+            badgeText,
+          ),
+        );
+      }
+      topRow.appendChild(pills);
+
+      if (draggable) {
+        const grip = CreateHtmlElement(doc, 'span', {
+          class: 'mj-kb-drag-handle',
+          'aria-hidden': 'true',
+          title: 'Drag card to move',
+        });
+        grip.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-grip-vertical' }));
+        topRow.appendChild(grip);
+      }
+      card.appendChild(topRow);
+    }
+
+    // Card title (strict overflow protection)
+    card.appendChild(
+      CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-title', 'data-mj-kanban-card-title': 'true', title }, title),
+    );
+
+    // Optional subtitle
+    if (subtitleText) {
+      card.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-subtitle', title: subtitleText }, subtitleText));
+    }
+
+    // Optional progress bar
+    if (this.config.progressField) {
+      const rawProg = this.GetAllowedFieldValue(rec, this.config.progressField);
+      const progNum = typeof rawProg === 'number' ? rawProg : Number(rawProg);
+      if (Number.isFinite(progNum)) {
+        const clamped = Math.max(0, Math.min(MAX_PERCENT, Math.round(progNum)));
+        const bar = CreateHtmlElement(doc, 'div', {
+          class: 'mj-kb-card-progress',
+          role: 'progressbar',
+          'aria-valuenow': String(clamped),
+          'aria-valuemin': '0',
+          'aria-valuemax': String(MAX_PERCENT),
+        });
+        const fill = CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-progress-fill' });
+        fill.style.width = `${clamped}%`;
+        bar.appendChild(fill);
+        card.appendChild(bar);
+      }
+    }
+
+    // Optional due date, metric, and avatar footer
+    const dueInfo = this.config.dueDateField ? this.formatDueDate(rec, this.config.dueDateField) : null;
+    if (dueInfo || metricNum !== null || avatarText) {
+      const footer = CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-footer' });
+      const left = CreateHtmlElement(doc, 'div', { class: 'mj-kb-card-footer-left' });
+      if (metricNum !== null) {
+        left.appendChild(
+          CreateHtmlElement(
+            doc,
+            'span',
+            { class: 'mj-kb-card-metric' },
+            this.formatSummaryNumber(metricNum, this.config.summaryFormat),
+          ),
+        );
+      }
+      if (dueInfo) {
+        const dueEl = CreateHtmlElement(doc, 'span', {
+          class: `mj-kb-card-due${dueInfo.IsOverdue ? ' is-overdue' : ''}`,
+          title: dueInfo.Label,
+        });
+        dueEl.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-regular fa-calendar', 'aria-hidden': 'true' }));
+        dueEl.appendChild(CreateHtmlElement(doc, 'span', undefined, dueInfo.Label));
+        left.appendChild(dueEl);
+      }
+      footer.appendChild(left);
+
+      if (avatarText) {
+        const avatarGroup = CreateHtmlElement(doc, 'span', { class: 'mj-kb-avatar-group', title: avatarText });
+        avatarGroup.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-avatar-circle' }, this.extractInitials(avatarText)));
+        avatarGroup.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-kb-avatar-name' }, avatarText));
+        footer.appendChild(avatarGroup);
+      }
+      card.appendChild(footer);
+    }
   }
 
   private handleCardKeydown(
@@ -402,9 +853,94 @@ export class MJKanbanController extends BaseDisplayController<
     } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
       ev.preventDefault();
       MoveRovingFocus(allCards, pos, -1);
-    } else if (ev.key === 'Enter' || ev.key === ' ') {
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      this.SelectItems([cardId]);
+      this.ActivateItem(cardId);
+    } else if (ev.key === ' ') {
       ev.preventDefault();
       this.SelectItems([cardId]);
     }
+  }
+
+  private formatColumnCount(col: KanbanColumn): string {
+    return col.WipLimit !== undefined && col.WipLimit > 0
+      ? `${col.Count}/${col.WipLimit}`
+      : String(col.Count);
+  }
+
+  private formatCleanField(rec: DisplayRecord, fieldName: string): string {
+    const raw = this.GetAllowedFieldValue(rec, fieldName);
+    if (raw === null || raw === undefined) return '';
+    if (raw instanceof Date) {
+      return Number.isNaN(raw.getTime()) ? '' : this.formatShortDate(raw);
+    }
+    if (typeof raw === 'number') {
+      return Number.isFinite(raw) ? raw.toLocaleString() : '';
+    }
+    const text = FormatPlainValue(raw).trim();
+    if (!text) return '';
+    if (ISO_TIMESTAMP_RE.test(text)) {
+      const parsed = ToCalendarDate(text, BARE_DATE_PATTERN.test(text) || MIDNIGHT_UTC_RE.test(text));
+      if (parsed) return this.formatShortDate(parsed);
+    }
+    return text;
+  }
+
+  private formatDueDate(rec: DisplayRecord, fieldName: string): { Label: string; IsOverdue: boolean } | null {
+    const raw: DisplayFieldValue = this.GetAllowedFieldValue(rec, fieldName);
+    if (raw === null || raw === undefined || raw === '') return null;
+    const dateOnly = typeof raw === 'string' && (BARE_DATE_PATTERN.test(raw.trim()) || MIDNIGHT_UTC_RE.test(raw.trim()));
+    const dt = ToCalendarDate(raw, dateOnly);
+    if (!dt) return null;
+    const todayNum = DayKey(StartOfDay(new Date()));
+    const dueNum = DayKey(StartOfDay(dt));
+    return {
+      Label: this.formatShortDate(dt),
+      IsOverdue: dueNum < todayNum,
+    };
+  }
+
+  private formatShortDate(dt: Date): string {
+    return `${SHORT_MONTHS[dt.getMonth()] ?? 'Jan'} ${dt.getDate()}, ${dt.getFullYear()}`;
+  }
+
+  private formatSummaryNumber(value: number, fmt?: PivotNumberFormat): string {
+    if (!Number.isFinite(value)) return '0';
+    switch (fmt) {
+      case 'currency':
+        return `$${this.formatCompactOrFixed(value)}`;
+      case 'percent':
+        return `${Math.round(value * MAX_PERCENT)}%`;
+      case 'integer':
+        return Math.round(value).toLocaleString();
+      case 'compact':
+        return this.formatCompactOrFixed(value);
+      default:
+        return Math.abs(value) >= COMPACT_THOUSAND ? this.formatCompactOrFixed(value) : value.toLocaleString();
+    }
+  }
+
+  private formatCompactOrFixed(value: number): string {
+    const abs = Math.abs(value);
+    if (abs >= COMPACT_MILLION) return `${(value / COMPACT_MILLION).toFixed(1)}M`;
+    if (abs >= COMPACT_THOUSAND) return `${(value / COMPACT_THOUSAND).toFixed(1)}K`;
+    return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  private resolveSemanticTone(text: string): 'error' | 'warning' | 'info' | 'success' | 'neutral' {
+    const lower = text.trim().toLowerCase();
+    if (/^(urgent|critical|blocker|high|p0|p1|overdue|failed|error)$/.test(lower)) return 'error';
+    if (/^(medium|med|normal|p2|warning|pending|review)$/.test(lower)) return 'warning';
+    if (/^(low|minor|p3|p4|info|backlog|open)$/.test(lower)) return 'info';
+    if (/^(done|complete|completed|shipped|resolved|approved|active)$/.test(lower)) return 'success';
+    return 'neutral';
+  }
+
+  private extractInitials(name: string): string {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0]!.slice(0, MAX_AVATAR_INITIALS).toUpperCase();
+    return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
   }
 }

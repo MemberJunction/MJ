@@ -1,13 +1,22 @@
 /**
  * Pure L1 Vanilla DOM Pivot Controller (`MJPivotController`).
- * Wraps L0 `PivotAggregatorEngine` with collapsible multi-level rows,
- * subtotals, grand totals, heatmap/data-bar indicators, RFC-4180 CSV/TSV export,
- * and WCAG 2.1 AA `role="treegrid"` keyboard navigation.
+ *
+ * Lifted from production `PivotViewRendererComponent`:
+ * - Wraps L0 `PivotAggregatorEngine` with multi-level collapsible row hierarchies,
+ *   bold parent subtotals, sticky left row-label columns, sticky right Row Total column,
+ *   and sticky bottom Grand Total footer row.
+ * - Full production toolbar: summary stats pill (`N rows × M cols · Total`),
+ *   Visualization Mode Segmented Switcher (`Plain` | `Heatmap` | `Data Bars`),
+ *   Expand All / Collapse All buttons, and Compact Card Mode toggle.
+ * - Token-based Heatmap cell tinting (`color-mix(in srgb, var(--mj-brand-primary) <pct>%, var(--mj-bg-surface))`)
+ *   and proportional horizontal Data Bars behind numeric values.
+ * - Clickable cell drilldown affordance (`SelectCell` -> `BeforePivotCellSelect`/`AfterPivotCellSelect`)
+ *   plus RFC-4180 CSV/TSV/JSON export and WCAG 2.1 AA `role="treegrid"` keyboard navigation.
  */
 
 import { PivotAggregatorEngine, type PivotTableProjection } from '../engines/pivot-aggregator.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
-import type { PivotViewConfigSpec } from '../types/display-config.js';
+import type { PivotCellVisualization, PivotViewConfigSpec } from '../types/display-config.js';
 import { NormalizePivotCellVisualization } from '../types/view-type-config-schemas.js';
 import {
   CreateHtmlElement,
@@ -43,6 +52,11 @@ export interface PivotEventMap extends BaseDisplayEventMap<PivotControllerState>
   AfterPivotCellSelect: AfterPivotCellSelectEventArgs;
 }
 
+const HEATMAP_MIN_ALPHA_PCT = 6; // Subtle floor so lowest non-zero heatmap cell stays visually distinct
+const HEATMAP_MAX_ALPHA_PCT = 32; // Upper bound preserving WCAG text contrast across light & dark themes
+const HIERARCHY_BASE_INDENT_PX = 12; // Base left padding for depth-0 hierarchical row headers
+const HIERARCHY_STEP_INDENT_PX = 20; // Per-level indentation increment for nested row hierarchy groups
+
 const DEFAULT_PIVOT_CONFIG: PivotViewConfigSpec = {
   rowFields: [],
   columnFields: [],
@@ -61,6 +75,7 @@ export class MJPivotController extends BaseDisplayController<
   public readonly Modality = 'Pivot';
   private collapsedRowKeys: Set<string>;
   private lastProjection: PivotTableProjection | null = null;
+  private selectedCellKey: string | null = null;
 
   constructor(options: BaseDisplayControllerOptions<PivotViewConfigSpec> = {}) {
     super(DEFAULT_PIVOT_CONFIG, options);
@@ -70,6 +85,30 @@ export class MJPivotController extends BaseDisplayController<
 
   public get Projection(): PivotTableProjection | null {
     return this.lastProjection;
+  }
+
+  public get CellVisualization(): PivotCellVisualization {
+    return NormalizePivotCellVisualization(this.config as Record<string, unknown>);
+  }
+
+  public get CompactCardMode(): boolean {
+    return Boolean(this.config.compactCardMode);
+  }
+
+  /** Switches conditional cell visualization (`none` | `heatmap` | `databars`). */
+  public SetCellVisualization(mode: PivotCellVisualization): void {
+    if (this.destroyed) return;
+    this.config = { ...this.config, cellVisualization: mode };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Pivot cell visualization set to ${mode === 'none' ? 'plain' : mode}.`);
+  }
+
+  /** Toggles compact dashboard card layout mode. */
+  public SetCompactCardMode(compact: boolean): void {
+    if (this.destroyed) return;
+    this.config = { ...this.config, compactCardMode: compact };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Pivot compact mode ${compact ? 'enabled' : 'disabled'}.`);
   }
 
   /** Collapses or expands a pivot parent row; cancelable via `BeforePivotRowToggle`. */
@@ -93,6 +132,8 @@ export class MJPivotController extends BaseDisplayController<
     if (this.destroyed) return false;
     const before = new BeforePivotCellSelectEventArgs(this, rowKey, columnKey, metricIndex, value);
     if (!this.EmitBefore('BeforePivotCellSelect', before)) return false;
+    this.selectedCellKey = `${rowKey}::${columnKey}::${metricIndex}`;
+    this.syncSelectedCellHighlight();
     this.EmitAfter('AfterPivotCellSelect', new AfterPivotCellSelectEventArgs(this, rowKey, columnKey, metricIndex, value));
     this.Announce(`Selected cell ${rowKey} / ${columnKey}: ${value ?? 'empty'}.`);
     return true;
@@ -146,55 +187,146 @@ export class MJPivotController extends BaseDisplayController<
     const projection = this.buildProjection(records);
     this.lastProjection = projection;
     const cellViz = NormalizePivotCellVisualization(this.config as Record<string, unknown>);
+    const isCompact = Boolean(this.config.compactCardMode);
+    const useHierarchy = projection.RowFields.length > 1 && this.config.showSubtotals !== false;
+    const hasHierarchyControls = projection.Rows.some((r) => r.HasChildren) || this.collapsedRowKeys.size > 0;
+
+    const shell = CreateHtmlElement(doc, 'div', {
+      class: `mj-pivot-shell${isCompact ? ' mj-pivot-shell--compact' : ''}`,
+      'data-mj-pivot-shell': 'true',
+    });
+
+    shell.appendChild(this.renderToolbar(doc, projection, cellViz, isCompact, hasHierarchyControls));
+
+    if (projection.OmittedFlsFields.length > 0) {
+      shell.appendChild(
+        CreateHtmlElement(
+          doc,
+          'div',
+          { class: 'mj-pivot-fls-notice', role: 'status' },
+          `Omitted restricted fields: ${projection.OmittedFlsFields.join(', ')}`,
+        ),
+      );
+    }
+
+    const scrollWrap = CreateHtmlElement(doc, 'div', { class: 'mj-pivot-scroll' });
+    const rowHeaderSpan = useHierarchy ? 1 : Math.max(1, projection.RowFields.length);
+    const metricCount = Math.max(1, projection.MetricLabels.length);
+    const totalColCount = rowHeaderSpan + (projection.ColumnKeys.length + 1) * metricCount;
 
     const table = CreateHtmlElement(doc, 'table', {
+      class: 'mj-pivot-table',
       role: 'treegrid',
       'aria-label': this.ariaLabel,
-      'aria-colcount': String(1 + projection.ColumnKeys.length * Math.max(1, projection.MetricLabels.length)),
+      'aria-colcount': String(totalColCount),
       'data-mj-pivot': 'true',
       'data-cell-viz': cellViz,
     });
 
-    table.appendChild(this.renderHead(doc, projection));
+    table.appendChild(this.renderHead(doc, projection, useHierarchy));
     const tbody = doc.createElement('tbody');
     const rowElements: HTMLElement[] = [];
     const dataCells: HTMLElement[] = [];
 
     for (const row of projection.Rows) {
       const tr = CreateHtmlElement(doc, 'tr', {
+        class: `mj-pivot-row${row.IsSubtotal ? ' mj-pivot-subtotal-row' : ''}`,
         role: 'row',
         'aria-level': String(row.Depth + 1),
         ...(row.HasChildren ? { 'aria-expanded': String(!row.IsCollapsed) } : {}),
         'data-pivot-row-key': row.Key,
+        'data-depth': String(row.Depth),
         'data-subtotal': String(row.IsSubtotal),
       });
       this.RegisterItemElement(row.Key, tr);
 
-      const labelTd = CreateHtmlElement(doc, 'th', { role: 'rowheader', scope: 'row' });
-      const labelText = row.RowLabels[row.RowLabels.length - 1] ?? row.Key;
-      if (row.HasChildren) {
-        const toggleBtn = CreateHtmlElement(doc, 'button', {
-          type: 'button',
-          'aria-expanded': String(!row.IsCollapsed),
-          'aria-label': `${row.IsCollapsed ? 'Expand' : 'Collapse'} ${labelText}`,
-        }, `${row.IsCollapsed ? '▸' : '▾'} ${labelText}`);
-        this.Listen(toggleBtn, 'click', () => this.ToggleRow(row.Key));
-        labelTd.appendChild(toggleBtn);
+      if (useHierarchy) {
+        const labelTh = CreateHtmlElement(doc, 'th', {
+          class: `mj-pivot-row-label mj-pivot-sticky-left${row.IsSubtotal ? ' mj-pivot-row-label--subtotal' : ''}`,
+          role: 'rowheader',
+          scope: 'row',
+        });
+        labelTh.style.paddingLeft = `${HIERARCHY_BASE_INDENT_PX + row.Depth * HIERARCHY_STEP_INDENT_PX}px`;
+        const inner = CreateHtmlElement(doc, 'span', { class: 'mj-pivot-hierarchy-cell' });
+        const labelText = row.RowLabels[row.RowLabels.length - 1] ?? row.Key;
+        if (row.HasChildren) {
+          const toggleBtn = CreateHtmlElement(
+            doc,
+            'button',
+            {
+              type: 'button',
+              class: 'mj-pivot-collapse-btn',
+              'aria-expanded': String(!row.IsCollapsed),
+              'aria-label': `${row.IsCollapsed ? 'Expand' : 'Collapse'} ${labelText}`,
+            },
+            row.IsCollapsed ? '▸' : '▾',
+          );
+          this.Listen(toggleBtn, 'click', (e) => {
+            e.stopPropagation();
+            this.ToggleRow(row.Key);
+          });
+          inner.appendChild(toggleBtn);
+        }
+        inner.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-row-label-text' }, labelText));
+        if (row.IsCollapsed) {
+          inner.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-collapsed-badge' }, '(collapsed)'));
+        }
+        labelTh.appendChild(inner);
+        tr.appendChild(labelTh);
       } else {
-        labelTd.textContent = labelText;
+        const labels = row.RowLabels.length > 0 ? row.RowLabels : ['All Records'];
+        labels.forEach((lbl, lIdx) => {
+          const labelTh = CreateHtmlElement(
+            doc,
+            'th',
+            {
+              class: `mj-pivot-row-label${lIdx === 0 ? ' mj-pivot-sticky-left' : ''}`,
+              role: 'rowheader',
+              scope: 'row',
+            },
+            lbl,
+          );
+          tr.appendChild(labelTh);
+        });
       }
-      tr.appendChild(labelTd);
 
       for (const colKey of projection.ColumnKeys) {
         const vals = row.DisplayCellValues.get(colKey) ?? [];
         projection.MetricLabels.forEach((_, mIdx) => {
           const val = vals[mIdx] ?? null;
+          const metricCfg = projection.MetricConfigs[mIdx];
+          const formatted = PivotAggregatorEngine.FormatValue(val, metricCfg);
+          const cellId = `${row.Key}::${colKey}::${mIdx}`;
+          const isSelected = this.selectedCellKey === cellId;
+
           const td = CreateHtmlElement(doc, 'td', {
+            class: `mj-pivot-cell${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}${isSelected ? ' selected' : ''}`,
             role: 'gridcell',
             'data-col-key': colKey,
             'data-metric-idx': String(mIdx),
+            'data-pivot-cell-id': cellId,
             'data-mj-roving-group': 'pivot-cells',
-          }, val === null ? '—' : String(val));
+            'aria-selected': String(isSelected),
+          });
+
+          if (cellViz === 'heatmap' && !row.IsSubtotal) {
+            const bg = this.computeHeatmapBackground(val, projection.MetricBoundsByIndex[mIdx]);
+            if (bg) td.style.background = bg;
+          }
+
+          if (cellViz === 'databars' && !row.IsSubtotal) {
+            const pct = this.computeDataBarPct(val, projection.MetricBoundsByIndex[mIdx]);
+            const barBg = CreateHtmlElement(doc, 'span', {
+              class: 'mj-pivot-databar-bg',
+              'aria-hidden': 'true',
+              'data-mj-pivot-databar': 'true',
+            });
+            barBg.style.width = `${pct}%`;
+            td.appendChild(barBg);
+          }
+
+          td.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-value' }, formatted));
+
           this.Listen(td, 'click', () => this.SelectCell(row.Key, colKey, mIdx, val));
           this.Listen(td, 'keydown', (ev) => {
             if (!this.keyboardNavigation) return;
@@ -216,16 +348,38 @@ export class MJPivotController extends BaseDisplayController<
         });
       }
 
+      // Sticky right Row Total column(s)
+      projection.MetricLabels.forEach((_, mIdx) => {
+        const totalVal = row.DisplayRowTotalValues[mIdx] ?? null;
+        const formatted = PivotAggregatorEngine.FormatValue(totalVal, projection.MetricConfigs[mIdx]);
+        const totalTd = CreateHtmlElement(doc, 'td', {
+          class: `mj-pivot-row-total mj-pivot-sticky-right${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}`,
+          role: 'gridcell',
+          'data-pivot-row-total': 'true',
+        });
+        totalTd.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-value' }, formatted));
+        tr.appendChild(totalTd);
+      });
+
       this.Listen(tr, 'keydown', (ev) => {
         if (!this.keyboardNavigation) return;
         const ke = ev as KeyboardEvent;
         if (ShouldIgnoreItemKeydown(ke)) return;
         const key = ke.key;
         const idx = rowElements.indexOf(tr);
-        if (key === 'ArrowDown') { ke.preventDefault(); MoveRovingFocus(rowElements, idx, 1); }
-        else if (key === 'ArrowUp') { ke.preventDefault(); MoveRovingFocus(rowElements, idx, -1); }
-        else if (key === 'ArrowRight' && row.HasChildren && row.IsCollapsed) { ke.preventDefault(); this.ToggleRow(row.Key); }
-        else if (key === 'ArrowLeft' && row.HasChildren && !row.IsCollapsed) { ke.preventDefault(); this.ToggleRow(row.Key); }
+        if (key === 'ArrowDown') {
+          ke.preventDefault();
+          MoveRovingFocus(rowElements, idx, 1);
+        } else if (key === 'ArrowUp') {
+          ke.preventDefault();
+          MoveRovingFocus(rowElements, idx, -1);
+        } else if (key === 'ArrowRight' && row.HasChildren && row.IsCollapsed) {
+          ke.preventDefault();
+          this.ToggleRow(row.Key);
+        } else if (key === 'ArrowLeft' && row.HasChildren && !row.IsCollapsed) {
+          ke.preventDefault();
+          this.ToggleRow(row.Key);
+        }
       });
 
       rowElements.push(tr);
@@ -235,21 +389,289 @@ export class MJPivotController extends BaseDisplayController<
     SetRovingTabIndex(rowElements, 0);
     SetRovingTabIndex(dataCells, 0);
     table.appendChild(tbody);
-    content.appendChild(table);
+
+    if (this.config.showGrandTotals !== false && projection.Rows.length > 0) {
+      table.appendChild(this.renderGrandTotalFooter(doc, projection, rowHeaderSpan));
+    }
+
+    scrollWrap.appendChild(table);
+    shell.appendChild(scrollWrap);
+    content.appendChild(shell);
   }
 
-  private renderHead(doc: Document, projection: PivotTableProjection): HTMLTableSectionElement {
+  private renderToolbar(
+    doc: Document,
+    projection: PivotTableProjection,
+    cellViz: PivotCellVisualization,
+    isCompact: boolean,
+    hasHierarchyControls: boolean,
+  ): HTMLElement {
+    const toolbar = CreateHtmlElement(doc, 'div', {
+      class: 'mj-pivot-toolbar',
+      role: 'toolbar',
+      'aria-label': `${this.ariaLabel} controls`,
+      'data-mj-pivot-toolbar': 'true',
+    });
+
+    const left = CreateHtmlElement(doc, 'div', { class: 'mj-pivot-toolbar-left' });
+    left.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-title' }, this.ariaLabel));
+    const leafRows = projection.Rows.filter((r) => !r.IsSubtotal).length;
+    const grandVal = projection.DisplayGrandTotalValues[0];
+    const grandLabel =
+      grandVal !== null && grandVal !== undefined
+        ? PivotAggregatorEngine.FormatValue(grandVal, projection.MetricConfigs[0])
+        : String(projection.TotalInputRecords);
+    const statsText = `${leafRows} ${leafRows === 1 ? 'row' : 'rows'} × ${projection.ColumnKeys.length} ${projection.ColumnKeys.length === 1 ? 'col' : 'cols'} · Total ${grandLabel}`;
+    left.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-summary-pill', 'data-mj-pivot-stats': 'true' }, statsText));
+
+    const right = CreateHtmlElement(doc, 'div', { class: 'mj-pivot-toolbar-right' });
+
+    const vizGroup = CreateHtmlElement(doc, 'div', {
+      class: 'mj-pivot-viz-toggle',
+      role: 'group',
+      'aria-label': 'Cell visualization mode',
+      'data-mj-pivot-viz-switcher': 'true',
+    });
+    const vizModes: ReadonlyArray<{ Key: PivotCellVisualization; Label: string }> = [
+      { Key: 'none', Label: 'Plain' },
+      { Key: 'heatmap', Label: 'Heatmap' },
+      { Key: 'databars', Label: 'Data Bars' },
+    ];
+    for (const m of vizModes) {
+      const btn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: `mj-pivot-viz-btn${cellViz === m.Key ? ' active' : ''}`,
+          'aria-pressed': String(cellViz === m.Key),
+          'data-pivot-viz': m.Key,
+        },
+        m.Label,
+      );
+      this.Listen(btn, 'click', () => this.SetCellVisualization(m.Key));
+      vizGroup.appendChild(btn);
+    }
+    right.appendChild(vizGroup);
+
+    if (hasHierarchyControls) {
+      const expandBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: 'mj-pivot-action-btn',
+          'data-mj-pivot-expand-all': 'true',
+          title: 'Expand all groups',
+        },
+        'Expand All',
+      );
+      this.Listen(expandBtn, 'click', () => this.ExpandAll());
+      right.appendChild(expandBtn);
+
+      const collapseBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: 'mj-pivot-action-btn',
+          'data-mj-pivot-collapse-all': 'true',
+          title: 'Collapse all groups',
+        },
+        'Collapse All',
+      );
+      this.Listen(collapseBtn, 'click', () => this.CollapseAll());
+      right.appendChild(collapseBtn);
+    }
+
+    const compactBtn = CreateHtmlElement(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: `mj-pivot-action-btn${isCompact ? ' active' : ''}`,
+        'aria-pressed': String(isCompact),
+        'data-mj-pivot-compact-toggle': 'true',
+        title: 'Toggle compact card density',
+      },
+      isCompact ? 'Standard' : 'Compact',
+    );
+    this.Listen(compactBtn, 'click', () => this.SetCompactCardMode(!isCompact));
+    right.appendChild(compactBtn);
+
+    toolbar.appendChild(left);
+    toolbar.appendChild(right);
+    return toolbar;
+  }
+
+  private renderHead(doc: Document, projection: PivotTableProjection, useHierarchy: boolean): HTMLTableSectionElement {
     const thead = doc.createElement('thead');
+    const metricCount = Math.max(1, projection.MetricLabels.length);
+    const hasMultiMetrics = projection.MetricLabels.length > 1;
     const tr = CreateHtmlElement(doc, 'tr', { role: 'row' });
-    tr.appendChild(CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col' }, projection.RowFields.join(' / ') || 'Row'));
+
+    if (useHierarchy) {
+      tr.appendChild(
+        CreateHtmlElement(
+          doc,
+          'th',
+          { class: 'mj-pivot-row-header mj-pivot-sticky-left mj-pivot-sticky-corner', role: 'columnheader', scope: 'col' },
+          projection.RowFields.join(' / ') || 'Row',
+        ),
+      );
+    } else if (projection.RowFields.length > 0) {
+      projection.RowFields.forEach((rf, idx) => {
+        tr.appendChild(
+          CreateHtmlElement(
+            doc,
+            'th',
+            {
+              class: `mj-pivot-row-header${idx === 0 ? ' mj-pivot-sticky-left mj-pivot-sticky-corner' : ''}`,
+              role: 'columnheader',
+              scope: 'col',
+            },
+            rf,
+          ),
+        );
+      });
+    } else {
+      tr.appendChild(
+        CreateHtmlElement(
+          doc,
+          'th',
+          { class: 'mj-pivot-row-header mj-pivot-sticky-left mj-pivot-sticky-corner', role: 'columnheader', scope: 'col' },
+          'Summary',
+        ),
+      );
+    }
+
     for (let c = 0; c < projection.ColumnKeys.length; c++) {
       const colLabel = (projection.ColumnHeaders[c] ?? [projection.ColumnKeys[c] ?? 'Total']).join(' / ');
-      for (const mLabel of projection.MetricLabels) {
-        tr.appendChild(CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col' }, `${colLabel} (${mLabel})`));
-      }
+      const headerText = hasMultiMetrics ? colLabel : `${colLabel} (${projection.MetricLabels[0] ?? 'Value'})`;
+      tr.appendChild(
+        CreateHtmlElement(
+          doc,
+          'th',
+          {
+            class: 'mj-pivot-col-header',
+            role: 'columnheader',
+            scope: 'col',
+            ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
+          },
+          headerText,
+        ),
+      );
     }
+
+    tr.appendChild(
+      CreateHtmlElement(
+        doc,
+        'th',
+        {
+          class: 'mj-pivot-col-header mj-pivot-total-header mj-pivot-sticky-right',
+          role: 'columnheader',
+          scope: 'col',
+          ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
+        },
+        'Total',
+      ),
+    );
     thead.appendChild(tr);
+
+    if (hasMultiMetrics) {
+      const subTr = CreateHtmlElement(doc, 'tr', { role: 'row' });
+      const leftCols = useHierarchy ? 1 : Math.max(1, projection.RowFields.length);
+      for (let i = 0; i < leftCols; i++) {
+        subTr.appendChild(
+          CreateHtmlElement(doc, 'th', {
+            class: `mj-pivot-metric-sub${i === 0 ? ' mj-pivot-sticky-left mj-pivot-sticky-corner' : ''}`,
+          }),
+        );
+      }
+      for (let c = 0; c < projection.ColumnKeys.length; c++) {
+        for (const mLabel of projection.MetricLabels) {
+          subTr.appendChild(CreateHtmlElement(doc, 'th', { class: 'mj-pivot-metric-sub', scope: 'col' }, mLabel));
+        }
+      }
+      for (const mLabel of projection.MetricLabels) {
+        subTr.appendChild(
+          CreateHtmlElement(
+            doc,
+            'th',
+            { class: 'mj-pivot-metric-sub mj-pivot-total-header mj-pivot-sticky-right', scope: 'col' },
+            mLabel,
+          ),
+        );
+      }
+      thead.appendChild(subTr);
+    }
+
     return thead;
+  }
+
+  private renderGrandTotalFooter(
+    doc: Document,
+    projection: PivotTableProjection,
+    rowHeaderSpan: number,
+  ): HTMLTableSectionElement {
+    const tfoot = CreateHtmlElement(doc, 'tfoot', { class: 'mj-pivot-sticky-footer', 'data-mj-pivot-grand-total': 'true' });
+    const tr = CreateHtmlElement(doc, 'tr', { class: 'mj-pivot-grand-total-row', role: 'row' });
+    tr.appendChild(
+      CreateHtmlElement(
+        doc,
+        'th',
+        {
+          class: 'mj-pivot-row-label mj-pivot-sticky-left mj-pivot-grand-total-label',
+          scope: 'row',
+          ...(rowHeaderSpan > 1 ? { colspan: String(rowHeaderSpan) } : {}),
+        },
+        'Grand Total',
+      ),
+    );
+
+    for (const colKey of projection.ColumnKeys) {
+      const colTotals = projection.DisplayColumnTotalValues.get(colKey) ?? [];
+      projection.MetricLabels.forEach((_, mIdx) => {
+        const val = colTotals[mIdx] ?? null;
+        const formatted = PivotAggregatorEngine.FormatValue(val, projection.MetricConfigs[mIdx]);
+        tr.appendChild(CreateHtmlElement(doc, 'td', { class: 'mj-pivot-col-total', role: 'gridcell' }, formatted));
+      });
+    }
+
+    projection.MetricLabels.forEach((_, mIdx) => {
+      const val = projection.DisplayGrandTotalValues[mIdx] ?? null;
+      const formatted = PivotAggregatorEngine.FormatValue(val, projection.MetricConfigs[mIdx]);
+      tr.appendChild(
+        CreateHtmlElement(doc, 'td', { class: 'mj-pivot-grand-total-cell mj-pivot-sticky-right', role: 'gridcell' }, formatted),
+      );
+    });
+
+    tfoot.appendChild(tr);
+    return tfoot;
+  }
+
+  private computeHeatmapBackground(val: number | null, bounds?: { Min: number; Max: number }): string | null {
+    if (val === null || !Number.isFinite(val) || !bounds) return null;
+    const span = bounds.Max - bounds.Min;
+    const ratio = span > 0 ? Math.max(0, Math.min(1, (val - bounds.Min) / span)) : val > 0 ? 1 : 0;
+    const pct = Math.round(HEATMAP_MIN_ALPHA_PCT + ratio * (HEATMAP_MAX_ALPHA_PCT - HEATMAP_MIN_ALPHA_PCT));
+    return `color-mix(in srgb, var(--mj-brand-primary) ${pct}%, var(--mj-bg-surface))`;
+  }
+
+  private computeDataBarPct(val: number | null, bounds?: { Min: number; Max: number }): number {
+    if (val === null || !Number.isFinite(val) || !bounds) return 0;
+    const maxAbs = Math.max(Math.abs(bounds.Max), Math.abs(bounds.Min));
+    if (maxAbs <= 0) return 0;
+    return Math.round(Math.max(0, Math.min(100, (Math.abs(val) / maxAbs) * 100)));
+  }
+
+  private syncSelectedCellHighlight(): void {
+    if (!this.contentElement) return;
+    this.contentElement.querySelectorAll('td[data-pivot-cell-id]').forEach((el) => {
+      const match = el.getAttribute('data-pivot-cell-id') === this.selectedCellKey;
+      el.classList.toggle('selected', match);
+      el.setAttribute('aria-selected', String(match));
+    });
   }
 
   private buildProjection(records: readonly DisplayRecord[]): PivotTableProjection {

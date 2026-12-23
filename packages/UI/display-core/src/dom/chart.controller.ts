@@ -1,14 +1,19 @@
 /**
  * Pure L1 Vanilla DOM Chart Controller (`MJChartController`).
- * Wraps L0 `ChartSeriesEngine` rendering all **9 chart variants**:
+ * Wraps L0 `ChartSeriesEngine` with real D3 (`scaleBand`, `scaleLinear`, `scalePoint`,
+ * `axisBottom`, `axisLeft`, `axisRight`, `line`, `area`, `pie`, `arc`, `curveMonotoneX`, `select`)
+ * rendering all **9 chart variants**:
  * `bar`, `stacked-bar`, `horizontal-bar`, `line`, `area`, `pie`, `donut`, `combo`, `scatter`
- * (with OLS regression trendline).
+ * (with OLS regression trendline & R² badge).
  *
- * Includes interactive SVG marks, legend series toggles (`BeforeSeriesToggle` / `AfterSeriesToggle`),
- * keyboard point selection, and a mandatory screen-reader `<table>` fallback!
+ * Includes responsive ResizeObserver sizing, crisp axes & dashed gridlines, smart tick
+ * formatting and non-overlapping rotated/ellipsized category labels, interactive floating
+ * tooltips, clickable legend series toggles (`BeforeSeriesToggle` / `AfterSeriesToggle`),
+ * keyboard point selection, and a mandatory screen-reader `<table>` fallback.
  */
 
-import { ChartSeriesEngine, type ChartProjection } from '../engines/chart-series.engine.js';
+import * as d3 from 'd3';
+import { ChartSeriesEngine, type ChartDataSeries, type ChartProjection } from '../engines/chart-series.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { ChartViewConfigSpec } from '../types/display-config.js';
 import {
@@ -61,20 +66,57 @@ export interface MJChartControllerOptions extends BaseDisplayControllerOptions<C
   ChartVariant?: ChartVariant;
 }
 
-const CHART_VIEWPORT_WIDTH = 640; // Default SVG viewBox width
-const CHART_VIEWPORT_HEIGHT = 320; // Default SVG viewBox height
-const CHART_PAD_LEFT = 56; // Y-axis label gutter
-const CHART_PAD_BOTTOM = 40; // X-axis label gutter
-const CHART_PAD_TOP = 24; // Top headroom for data labels
-const CHART_PAD_RIGHT = 24; // Right plot margin
-const PIE_RADIUS = 104; // Outer pie/donut radius in viewBox units
-const DONUT_INNER_RADIUS = 56; // Inner donut cutout radius
+interface ChartMargins {
+  Top: number;
+  Right: number;
+  Bottom: number;
+  Left: number;
+}
+
+interface TooltipRow {
+  Label: string;
+  ValueText: string;
+  Color: string;
+  Active?: boolean;
+}
+
+const DEFAULT_WIDTH = 640; // Fallback SVG width when container has not yet laid out
+const DEFAULT_HEIGHT = 340; // Fallback SVG height when container has not yet laid out
+const MIN_CHART_WIDTH = 260; // Minimum responsive SVG width to prevent collapsed axes
+const MIN_CHART_HEIGHT = 200; // Minimum responsive SVG height to keep plot area legible
+const RESIZE_EPSILON_PX = 8; // Threshold preventing resize loops from sub-pixel jitter
+const PAD_TOP = 24; // Top headroom above highest tick or data label
+const PAD_RIGHT = 24; // Default right gutter for cartesian charts
+const PAD_RIGHT_COMBO = 56; // Extra right gutter for secondary Y-axis in combo charts
+const PAD_LEFT_CARTESIAN = 56; // Left Y-axis tick label gutter
+const PAD_LEFT_HORIZONTAL = 112; // Wider left gutter for horizontal bar category labels
+const PAD_BOTTOM_FLAT = 36; // Bottom X-axis gutter when labels fit horizontally
+const PAD_BOTTOM_ROTATED = 68; // Expanded bottom gutter when category labels rotate -35deg
+const BAND_PADDING_INNER = 0.24; // Bar group spacing ratio
+const BAND_PADDING_OUTER = 0.14; // Outer edge spacing ratio
+const SUB_BAR_PADDING = 0.08; // Gap between grouped bars inside a category band
+const BAR_CORNER_RADIUS = 3; // Subtle rounded top corners on vertical bars
+const POINT_RADIUS = 4.5; // Data point circle radius on line/area/combo charts
+const SCATTER_RADIUS = 5.5; // Data point circle radius on scatter plots
+const PIE_PADDING_PX = 24; // Outer margin around pie/donut radius
+const DONUT_INNER_RATIO = 0.58; // Inner cutout ratio relative to outer radius
+const MIN_SLICE_LABEL_PCT = 7; // Minimum slice percentage before printing an inline percent label
+const MAX_LABEL_CHARS = 16; // Maximum category label characters before ellipsis truncation
+const AVG_CHAR_WIDTH_PX = 6.8; // Estimated glyph advance width at 11px axis font size
+const ROTATE_DEG = -35; // Slant angle for dense/long category tick labels
+const Y_TICK_COUNT = 5; // Target number of horizontal gridlines and Y-axis ticks
+const MILLION_THRESHOLD = 1_000_000; // Compact suffix threshold for millions (M)
+const THOUSAND_THRESHOLD = 1_000; // Compact suffix threshold for thousands (K)
+const TOOLTIP_OFFSET_PX = 14; // Cursor offset keeping tooltip clear of hovered mark
+
 const DEFAULT_SERIES_TOKENS: readonly string[] = [
   'var(--mj-brand-primary)',
   'var(--mj-status-info)',
   'var(--mj-status-success)',
   'var(--mj-status-warning)',
   'var(--mj-status-error)',
+  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
+  'var(--mj-color-accent-teal, var(--mj-status-info))',
 ];
 
 const DEFAULT_CHART_CONFIG: ChartViewConfigSpec = {
@@ -85,7 +127,7 @@ const DEFAULT_CHART_CONFIG: ChartViewConfigSpec = {
   showTrendline: true,
 };
 
-/** Pure L1 vanilla DOM Chart controller supporting all 9 chart variants. */
+/** Pure L1 vanilla DOM Chart controller powered by D3 supporting all 9 chart variants. */
 export class MJChartController extends BaseDisplayController<
   ChartViewConfigSpec,
   ChartControllerState,
@@ -95,6 +137,11 @@ export class MJChartController extends BaseDisplayController<
   private chartVariant: ChartVariant;
   private hiddenSeries: Set<string>;
   private lastProjection: ChartProjection | null = null;
+  private measuredWidth: number = DEFAULT_WIDTH;
+  private measuredHeight: number = DEFAULT_HEIGHT;
+  private resizeObserver: ResizeObserver | null = null;
+  private tooltipElement: HTMLElement | null = null;
+  private plotHostElement: HTMLElement | null = null;
 
   constructor(options: MJChartControllerOptions = {}) {
     super(DEFAULT_CHART_CONFIG, options);
@@ -128,7 +175,10 @@ export class MJChartController extends BaseDisplayController<
     else this.hiddenSeries.delete(seriesName);
     this.config = { ...this.config, hiddenSeries: Array.from(this.hiddenSeries) };
     if (this.IsMounted) this.Refresh();
-    this.EmitAfter('AfterSeriesToggle', new AfterSeriesToggleEventArgs(this, seriesName, nextHidden, Array.from(this.hiddenSeries)));
+    this.EmitAfter(
+      'AfterSeriesToggle',
+      new AfterSeriesToggleEventArgs(this, seriesName, nextHidden, Array.from(this.hiddenSeries)),
+    );
     this.Announce(`Series ${seriesName} ${nextHidden ? 'hidden' : 'shown'}.`);
     return true;
   }
@@ -164,7 +214,24 @@ export class MJChartController extends BaseDisplayController<
     }
   }
 
+  protected override CleanupBeforeRender(): void {
+    this.tooltipElement = null;
+    this.plotHostElement = null;
+  }
+
+  protected override OnDestroyInstance(): void {
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    this.tooltipElement = null;
+    this.plotHostElement = null;
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
+    this.ensureResizeObserver(content);
+    const { width, height } = this.measureDimensions(content);
+
     const resolvedConfig = this.applyVariantToConfig(this.chartVariant, this.config);
     const projection = ChartSeriesEngine.Build(
       records,
@@ -189,32 +256,58 @@ export class MJChartController extends BaseDisplayController<
     );
     this.lastProjection = projection;
 
+    const legendPos = this.config.legendPosition ?? 'bottom';
     const wrap = CreateHtmlElement(doc, 'div', {
+      class: `mj-chart${legendPos === 'right' ? ' mj-chart-legend-right' : ''}`,
       'data-mj-chart': 'true',
       'data-chart-variant': this.chartVariant,
     });
 
     if (projection.RestrictedByFls) {
-      wrap.appendChild(CreateHtmlElement(doc, 'div', { role: 'alert' }, 'Chart fields are restricted.'));
+      wrap.appendChild(
+        CreateHtmlElement(doc, 'div', { class: 'mj-chart-restricted', role: 'alert' }, 'Chart fields are restricted.'),
+      );
       content.appendChild(wrap);
       return;
     }
 
+    const plotHost = CreateHtmlElement(doc, 'div', { class: 'mj-chart-plot' });
+    this.plotHostElement = plotHost;
+
     const svg = CreateSvgElement(doc, 'svg', {
-      viewBox: `0 0 ${CHART_VIEWPORT_WIDTH} ${CHART_VIEWPORT_HEIGHT}`,
+      class: 'mj-chart-svg',
+      viewBox: `0 0 ${width} ${height}`,
+      preserveAspectRatio: 'xMidYMid meet',
       role: 'img',
       'aria-label': `${this.ariaLabel} (${this.chartVariant} chart)`,
     });
     svg.appendChild(CreateSvgElement(doc, 'title', undefined, `${this.ariaLabel} (${this.chartVariant})`));
-    svg.appendChild(CreateSvgElement(doc, 'desc', undefined, `${projection.TotalRecords} records across ${projection.Categories.length} categories.`));
+    svg.appendChild(
+      CreateSvgElement(
+        doc,
+        'desc',
+        undefined,
+        `${projection.TotalRecords} records across ${projection.Categories.length} categories.`,
+      ),
+    );
+
+    const tooltip = CreateHtmlElement(doc, 'div', {
+      class: 'mj-chart-tooltip',
+      role: 'tooltip',
+      'aria-hidden': 'true',
+    });
+    this.tooltipElement = tooltip;
 
     const focusMarks: Array<HTMLElement | SVGElement> = [];
-    this.drawChartVariant(doc, svg, projection, focusMarks);
+    this.drawChartVariant(svg, projection, width, height, focusMarks);
     SetRovingTabIndex(focusMarks, 0);
-    wrap.appendChild(svg);
 
-    if (projection.AllSeriesNames.length > 0 && this.config.legendPosition !== 'hidden') {
-      wrap.appendChild(this.renderLegend(doc, projection.AllSeriesNames));
+    plotHost.appendChild(svg);
+    plotHost.appendChild(tooltip);
+    wrap.appendChild(plotHost);
+
+    if (projection.AllSeriesNames.length > 0 && legendPos !== 'hidden') {
+      wrap.appendChild(this.renderLegend(doc, projection));
     }
 
     wrap.appendChild(this.renderAccessibleTable(doc, projection));
@@ -222,37 +315,732 @@ export class MJChartController extends BaseDisplayController<
   }
 
   private drawChartVariant(
-    doc: Document,
-    svg: SVGSVGElement,
+    svgEl: SVGSVGElement,
     projection: ChartProjection,
+    width: number,
+    height: number,
     focusMarks: Array<HTMLElement | SVGElement>,
   ): void {
+    const svg = d3.select(svgEl);
     switch (this.chartVariant) {
       case 'pie':
       case 'donut':
-        this.drawPieOrDonut(doc, svg, projection, this.chartVariant === 'donut', focusMarks);
+        this.drawPieOrDonut(svg, projection, width, height, this.chartVariant === 'donut', focusMarks);
         return;
       case 'scatter':
-        this.drawScatter(doc, svg, projection, focusMarks);
+        this.drawScatter(svg, projection, width, height, focusMarks);
+        return;
+      case 'horizontal-bar':
+        this.drawHorizontalBars(svg, projection, width, height, focusMarks);
+        return;
+      case 'stacked-bar':
+        this.drawVerticalBars(svg, projection, width, height, true, focusMarks);
         return;
       case 'line':
       case 'area':
-        this.drawLineOrArea(doc, svg, projection, this.chartVariant === 'area', false, focusMarks);
-        return;
-      case 'horizontal-bar':
-        this.drawHorizontalBars(doc, svg, projection, focusMarks);
-        return;
-      case 'stacked-bar':
-        this.drawBars(doc, svg, projection, true, focusMarks);
+        this.drawLineOrArea(svg, projection, width, height, this.chartVariant === 'area', focusMarks);
         return;
       case 'combo':
-        this.drawBars(doc, svg, projection, false, focusMarks);
-        this.drawLineOrArea(doc, svg, projection, false, true, focusMarks);
+        this.drawCombo(svg, projection, width, height, focusMarks);
         return;
       case 'bar':
-        this.drawBars(doc, svg, projection, false, focusMarks);
+        this.drawVerticalBars(svg, projection, width, height, false, focusMarks);
         return;
     }
+  }
+
+  private drawVerticalBars(
+    svg: d3.Selection<SVGSVGElement, unknown, null, undefined>,
+    projection: ChartProjection,
+    width: number,
+    height: number,
+    stacked: boolean,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
+    const categories = projection.Categories;
+    const barSeries = projection.Series.filter((s) => s.SeriesRenderType !== 'line');
+    if (categories.length === 0 || barSeries.length === 0) return;
+
+    const shouldRotate = this.shouldRotateCategoryLabels(categories, width - PAD_LEFT_CARTESIAN - PAD_RIGHT);
+    const margins: ChartMargins = {
+      Top: PAD_TOP,
+      Right: PAD_RIGHT,
+      Bottom: shouldRotate ? PAD_BOTTOM_ROTATED : PAD_BOTTOM_FLAT,
+      Left: PAD_LEFT_CARTESIAN,
+    };
+    const plotW = Math.max(40, width - margins.Left - margins.Right);
+    const plotH = Math.max(40, height - margins.Top - margins.Bottom);
+
+    const g = svg.append('g').attr('transform', `translate(${margins.Left},${margins.Top})`);
+    const xScale = d3
+      .scaleBand<string>()
+      .domain(categories)
+      .range([0, plotW])
+      .paddingInner(BAND_PADDING_INNER)
+      .paddingOuter(BAND_PADDING_OUTER);
+
+    const maxVal = this.computeMaxValue(barSeries, stacked);
+    const yScale = d3.scaleLinear().domain([0, maxVal]).nice(Y_TICK_COUNT).range([plotH, 0]);
+
+    this.renderHorizontalGrid(g, yScale, plotW);
+    this.renderYAxis(g, yScale);
+    this.renderCategoryXAxis(g, xScale, plotH, shouldRotate);
+
+    const subScale = d3
+      .scaleBand<string>()
+      .domain(barSeries.map((s) => s.Name))
+      .range([0, xScale.bandwidth()])
+      .padding(SUB_BAR_PADDING);
+
+    const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
+
+    categories.forEach((cat, cIdx) => {
+      const bandX = xScale(cat) ?? 0;
+      let stackAccumulator = 0;
+
+      barSeries.forEach((series) => {
+        const rawVal = series.Data[cIdx] ?? 0;
+        const val = Math.max(0, rawVal);
+        const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[0]!;
+        const x = stacked ? bandX : bandX + (subScale(series.Name) ?? 0);
+        const barW = Math.max(2, stacked ? xScale.bandwidth() : subScale.bandwidth());
+        const y0 = yScale(stacked ? stackAccumulator : 0);
+        const y1 = yScale(stacked ? stackAccumulator + val : val);
+        if (stacked) stackAccumulator += val;
+        const barH = Math.max(0, y0 - y1);
+
+        const rectSel = g
+          .append('rect')
+          .attr('class', 'mj-chart-mark mj-chart-bar')
+          .attr('x', x.toFixed(2))
+          .attr('y', y1.toFixed(2))
+          .attr('width', barW.toFixed(2))
+          .attr('height', barH.toFixed(2))
+          .attr('rx', stacked ? '1' : String(BAR_CORNER_RADIUS))
+          .attr('fill', color)
+          .attr('data-category', cat)
+          .attr('data-series', series.Name)
+          .attr('role', 'button')
+          .attr('aria-label', `${series.Name}, ${cat}: ${this.formatCompactNumber(rawVal)}`);
+
+        const node = rectSel.node();
+        if (node) {
+          this.bindInteractiveMark(node, focusMarks, cat, series.Name, rawVal, [
+            { Label: series.Name, ValueText: this.formatNumber(rawVal), Color: color, Active: true },
+          ]);
+        }
+      });
+    });
+  }
+
+  private drawHorizontalBars(
+    svg: d3.Selection<SVGSVGElement, unknown, null, undefined>,
+    projection: ChartProjection,
+    width: number,
+    height: number,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
+    const categories = projection.Categories;
+    const barSeries = projection.Series;
+    if (categories.length === 0 || barSeries.length === 0) return;
+
+    const margins: ChartMargins = {
+      Top: PAD_TOP,
+      Right: PAD_RIGHT + 16,
+      Bottom: PAD_BOTTOM_FLAT,
+      Left: PAD_LEFT_HORIZONTAL,
+    };
+    const plotW = Math.max(40, width - margins.Left - margins.Right);
+    const plotH = Math.max(40, height - margins.Top - margins.Bottom);
+
+    const g = svg.append('g').attr('transform', `translate(${margins.Left},${margins.Top})`);
+    const yScale = d3
+      .scaleBand<string>()
+      .domain(categories)
+      .range([0, plotH])
+      .paddingInner(BAND_PADDING_INNER)
+      .paddingOuter(BAND_PADDING_OUTER);
+
+    const maxVal = this.computeMaxValue(barSeries, false);
+    const xScale = d3.scaleLinear().domain([0, maxVal]).nice(Y_TICK_COUNT).range([0, plotW]);
+
+    g.append('g')
+      .attr('class', 'mj-chart-grid')
+      .attr('aria-hidden', 'true')
+      .call(
+        d3
+          .axisBottom(xScale)
+          .ticks(Y_TICK_COUNT)
+          .tickSize(plotH)
+          .tickFormat(() => ''),
+      );
+
+    g.append('g')
+      .attr('class', 'mj-chart-axis')
+      .attr('transform', `translate(0,${plotH})`)
+      .call(
+        d3
+          .axisBottom(xScale)
+          .ticks(Y_TICK_COUNT)
+          .tickFormat((d) => this.formatCompactNumber(Number(d))),
+      );
+
+    const yAxisG = g.append('g').attr('class', 'mj-chart-axis').call(d3.axisLeft(yScale).tickSizeOuter(0));
+    yAxisG.selectAll<SVGTextElement, string>('text').each((datum, idx, nodes) => {
+      const textEl = nodes[idx];
+      if (!textEl) return;
+      textEl.textContent = this.truncateLabel(String(datum), MAX_LABEL_CHARS);
+    });
+
+    const subScale = d3
+      .scaleBand<string>()
+      .domain(barSeries.map((s) => s.Name))
+      .range([0, yScale.bandwidth()])
+      .padding(SUB_BAR_PADDING);
+    const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
+
+    categories.forEach((cat, cIdx) => {
+      const bandY = yScale(cat) ?? 0;
+      barSeries.forEach((series) => {
+        const rawVal = series.Data[cIdx] ?? 0;
+        const val = Math.max(0, rawVal);
+        const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[0]!;
+        const barW = Math.max(1, xScale(val));
+        const barY = bandY + (subScale(series.Name) ?? 0);
+        const barH = Math.max(2, subScale.bandwidth());
+
+        const rectSel = g
+          .append('rect')
+          .attr('class', 'mj-chart-mark mj-chart-bar')
+          .attr('x', '0')
+          .attr('y', barY.toFixed(2))
+          .attr('width', barW.toFixed(2))
+          .attr('height', barH.toFixed(2))
+          .attr('rx', String(BAR_CORNER_RADIUS))
+          .attr('fill', color)
+          .attr('data-category', cat)
+          .attr('data-series', series.Name)
+          .attr('role', 'button')
+          .attr('aria-label', `${series.Name}, ${cat}: ${this.formatCompactNumber(rawVal)}`);
+
+        const node = rectSel.node();
+        if (node) {
+          this.bindInteractiveMark(node, focusMarks, cat, series.Name, rawVal, [
+            { Label: series.Name, ValueText: this.formatNumber(rawVal), Color: color, Active: true },
+          ]);
+        }
+      });
+    });
+  }
+
+  private drawLineOrArea(
+    svg: d3.Selection<SVGSVGElement, unknown, null, undefined>,
+    projection: ChartProjection,
+    width: number,
+    height: number,
+    isArea: boolean,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
+    const categories = projection.Categories;
+    const seriesList = projection.Series;
+    if (categories.length === 0 || seriesList.length === 0) return;
+
+    const shouldRotate = this.shouldRotateCategoryLabels(categories, width - PAD_LEFT_CARTESIAN - PAD_RIGHT);
+    const margins: ChartMargins = {
+      Top: PAD_TOP,
+      Right: PAD_RIGHT,
+      Bottom: shouldRotate ? PAD_BOTTOM_ROTATED : PAD_BOTTOM_FLAT,
+      Left: PAD_LEFT_CARTESIAN,
+    };
+    const plotW = Math.max(40, width - margins.Left - margins.Right);
+    const plotH = Math.max(40, height - margins.Top - margins.Bottom);
+
+    const g = svg.append('g').attr('transform', `translate(${margins.Left},${margins.Top})`);
+    const xScale = d3.scalePoint<string>().domain(categories).range([0, plotW]).padding(0.25);
+    const maxVal = this.computeMaxValue(seriesList, false);
+    const yScale = d3.scaleLinear().domain([0, maxVal]).nice(Y_TICK_COUNT).range([plotH, 0]);
+
+    this.renderHorizontalGrid(g, yScale, plotW);
+    this.renderYAxis(g, yScale);
+    this.renderPointXAxis(g, xScale, plotH, shouldRotate);
+
+    const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
+
+    seriesList.forEach((series) => {
+      const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[0]!;
+      const pts = categories.map((cat, idx) => ({
+        Cat: cat,
+        Val: series.Data[idx] ?? 0,
+        X: xScale(cat) ?? 0,
+        Y: yScale(Math.max(0, series.Data[idx] ?? 0)),
+      }));
+
+      if (isArea && pts.length > 0) {
+        const areaGen = d3
+          .area<{ X: number; Y: number }>()
+          .x((d) => d.X)
+          .y0(plotH)
+          .y1((d) => d.Y)
+          .curve(d3.curveMonotoneX);
+        const areaPath = areaGen(pts);
+        if (areaPath) {
+          g.append('path').attr('class', 'mj-chart-area-fill').attr('d', areaPath).attr('fill', color);
+        }
+      }
+
+      const lineGen = d3
+        .line<{ X: number; Y: number }>()
+        .x((d) => d.X)
+        .y((d) => d.Y)
+        .curve(d3.curveMonotoneX);
+      const linePath = lineGen(pts);
+      if (linePath) {
+        g.append('path')
+          .attr('class', 'mj-chart-line')
+          .attr('d', linePath)
+          .attr('stroke', color)
+          .attr('data-series', series.Name);
+      }
+
+      pts.forEach((p) => {
+        const dotSel = g
+          .append('circle')
+          .attr('class', 'mj-chart-mark mj-chart-point')
+          .attr('cx', p.X.toFixed(2))
+          .attr('cy', p.Y.toFixed(2))
+          .attr('r', String(POINT_RADIUS))
+          .attr('stroke', color)
+          .attr('data-point-mark', 'true')
+          .attr('data-category', p.Cat)
+          .attr('data-series', series.Name)
+          .attr('role', 'button')
+          .attr('aria-label', `${series.Name}, ${p.Cat}: ${this.formatCompactNumber(p.Val)}`);
+
+        const node = dotSel.node();
+        if (node) {
+          this.bindInteractiveMark(node, focusMarks, p.Cat, series.Name, p.Val, [
+            { Label: series.Name, ValueText: this.formatNumber(p.Val), Color: color, Active: true },
+          ]);
+        }
+      });
+    });
+  }
+
+  private drawCombo(
+    svg: d3.Selection<SVGSVGElement, unknown, null, undefined>,
+    projection: ChartProjection,
+    width: number,
+    height: number,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
+    const categories = projection.Categories;
+    const barSeries = projection.Series.filter((s) => s.SeriesRenderType !== 'line');
+    const lineSeries = projection.Series.filter((s) => s.SeriesRenderType === 'line');
+    if (categories.length === 0) return;
+
+    const shouldRotate = this.shouldRotateCategoryLabels(categories, width - PAD_LEFT_CARTESIAN - PAD_RIGHT_COMBO);
+    const margins: ChartMargins = {
+      Top: PAD_TOP,
+      Right: lineSeries.length > 0 ? PAD_RIGHT_COMBO : PAD_RIGHT,
+      Bottom: shouldRotate ? PAD_BOTTOM_ROTATED : PAD_BOTTOM_FLAT,
+      Left: PAD_LEFT_CARTESIAN,
+    };
+    const plotW = Math.max(40, width - margins.Left - margins.Right);
+    const plotH = Math.max(40, height - margins.Top - margins.Bottom);
+
+    const g = svg.append('g').attr('transform', `translate(${margins.Left},${margins.Top})`);
+    const xScale = d3
+      .scaleBand<string>()
+      .domain(categories)
+      .range([0, plotW])
+      .paddingInner(BAND_PADDING_INNER)
+      .paddingOuter(BAND_PADDING_OUTER);
+
+    const maxBar = this.computeMaxValue(barSeries.length > 0 ? barSeries : projection.Series, false);
+    const yLeft = d3.scaleLinear().domain([0, maxBar]).nice(Y_TICK_COUNT).range([plotH, 0]);
+
+    const maxLine = this.computeMaxValue(lineSeries.length > 0 ? lineSeries : barSeries, false);
+    const yRight = d3.scaleLinear().domain([0, maxLine]).nice(Y_TICK_COUNT).range([plotH, 0]);
+
+    this.renderHorizontalGrid(g, yLeft, plotW);
+    this.renderYAxis(g, yLeft);
+    if (lineSeries.length > 0) {
+      g.append('g')
+        .attr('class', 'mj-chart-axis')
+        .attr('transform', `translate(${plotW},0)`)
+        .call(
+          d3
+            .axisRight(yRight)
+            .ticks(Y_TICK_COUNT)
+            .tickFormat((d) => this.formatCompactNumber(Number(d))),
+        );
+    }
+    this.renderCategoryXAxis(g, xScale, plotH, shouldRotate);
+
+    const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
+    const subScale = d3
+      .scaleBand<string>()
+      .domain(barSeries.map((s) => s.Name))
+      .range([0, xScale.bandwidth()])
+      .padding(SUB_BAR_PADDING);
+
+    categories.forEach((cat, cIdx) => {
+      const bandX = xScale(cat) ?? 0;
+      barSeries.forEach((series) => {
+        const rawVal = series.Data[cIdx] ?? 0;
+        const val = Math.max(0, rawVal);
+        const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[0]!;
+        const x = bandX + (subScale(series.Name) ?? 0);
+        const barW = Math.max(2, subScale.bandwidth());
+        const y1 = yLeft(val);
+        const barH = Math.max(0, plotH - y1);
+
+        const rectSel = g
+          .append('rect')
+          .attr('class', 'mj-chart-mark mj-chart-bar')
+          .attr('x', x.toFixed(2))
+          .attr('y', y1.toFixed(2))
+          .attr('width', barW.toFixed(2))
+          .attr('height', barH.toFixed(2))
+          .attr('rx', String(BAR_CORNER_RADIUS))
+          .attr('fill', color)
+          .attr('data-category', cat)
+          .attr('data-series', series.Name)
+          .attr('role', 'button')
+          .attr('aria-label', `${series.Name}, ${cat}: ${this.formatCompactNumber(rawVal)}`);
+
+        const node = rectSel.node();
+        if (node) {
+          this.bindInteractiveMark(node, focusMarks, cat, series.Name, rawVal, [
+            { Label: series.Name, ValueText: this.formatNumber(rawVal), Color: color, Active: true },
+          ]);
+        }
+      });
+    });
+
+    lineSeries.forEach((series) => {
+      const color = seriesColorMap.get(series.Name) ?? DEFAULT_SERIES_TOKENS[1]!;
+      const pts = categories.map((cat, idx) => ({
+        Cat: cat,
+        Val: series.Data[idx] ?? 0,
+        X: (xScale(cat) ?? 0) + xScale.bandwidth() / 2,
+        Y: yRight(Math.max(0, series.Data[idx] ?? 0)),
+      }));
+
+      const lineGen = d3
+        .line<{ X: number; Y: number }>()
+        .x((d) => d.X)
+        .y((d) => d.Y)
+        .curve(d3.curveMonotoneX);
+      const pathData = lineGen(pts);
+      if (pathData) {
+        g.append('path')
+          .attr('class', 'mj-chart-combo-line')
+          .attr('d', pathData)
+          .attr('stroke', color)
+          .attr('data-series', series.Name);
+      }
+
+      pts.forEach((p) => {
+        const dotSel = g
+          .append('circle')
+          .attr('class', 'mj-chart-mark mj-chart-combo-dot')
+          .attr('cx', p.X.toFixed(2))
+          .attr('cy', p.Y.toFixed(2))
+          .attr('r', String(POINT_RADIUS))
+          .attr('stroke', color)
+          .attr('data-point-mark', 'true')
+          .attr('data-category', p.Cat)
+          .attr('data-series', series.Name)
+          .attr('role', 'button')
+          .attr('aria-label', `${series.Name}, ${p.Cat}: ${this.formatCompactNumber(p.Val)}`);
+
+        const node = dotSel.node();
+        if (node) {
+          this.bindInteractiveMark(node, focusMarks, p.Cat, series.Name, p.Val, [
+            { Label: series.Name, ValueText: this.formatNumber(p.Val), Color: color, Active: true },
+          ]);
+        }
+      });
+    });
+  }
+
+  private drawPieOrDonut(
+    svg: d3.Selection<SVGSVGElement, unknown, null, undefined>,
+    projection: ChartProjection,
+    width: number,
+    height: number,
+    isDonut: boolean,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
+    const cx = width / 2;
+    const cy = height / 2;
+    const outerRadius = Math.max(40, Math.min(width, height) / 2 - PIE_PADDING_PX);
+    const innerRadius = isDonut ? outerRadius * DONUT_INNER_RATIO : 0;
+
+    interface SliceDatum {
+      Category: string;
+      Value: number;
+      Index: number;
+    }
+
+    const slices: SliceDatum[] = projection.Categories.map((cat, idx) => ({
+      Category: cat,
+      Value: Math.max(0, projection.Series[0]?.Data[idx] ?? 0),
+      Index: idx,
+    }));
+    const total = slices.reduce((acc, s) => acc + s.Value, 0);
+    const seriesName = projection.Series[0]?.Name ?? 'Value';
+
+    const pieGen = d3
+      .pie<SliceDatum>()
+      .value((d) => d.Value)
+      .sort(null);
+    const arcGen = d3
+      .arc<d3.PieArcDatum<SliceDatum>>()
+      .innerRadius(innerRadius)
+      .outerRadius(outerRadius)
+      .cornerRadius(isDonut ? 3 : 1);
+    const labelArcGen = d3
+      .arc<d3.PieArcDatum<SliceDatum>>()
+      .innerRadius(isDonut ? (innerRadius + outerRadius) / 2 : outerRadius * 0.62)
+      .outerRadius(isDonut ? (innerRadius + outerRadius) / 2 : outerRadius * 0.62);
+
+    const g = svg.append('g').attr('transform', `translate(${cx.toFixed(1)},${cy.toFixed(1)})`);
+    const arcs = pieGen(slices);
+
+    for (const datum of arcs) {
+      const color = DEFAULT_SERIES_TOKENS[datum.data.Index % DEFAULT_SERIES_TOKENS.length]!;
+      const pct = total > 0 ? (datum.data.Value / total) * 100 : 0;
+      const dPath = arcGen(datum) ?? '';
+
+      const pathSel = g
+        .append('path')
+        .attr('class', 'mj-chart-mark mj-chart-slice')
+        .attr('d', dPath)
+        .attr('fill', color)
+        .attr('data-category', datum.data.Category)
+        .attr('data-series', seriesName)
+        .attr('role', 'button')
+        .attr(
+          'aria-label',
+          `${datum.data.Category}: ${this.formatCompactNumber(datum.data.Value)} (${pct.toFixed(1)}%)`,
+        );
+
+      const node = pathSel.node();
+      if (node) {
+        this.bindInteractiveMark(node, focusMarks, datum.data.Category, seriesName, datum.data.Value, [
+          {
+            Label: seriesName,
+            ValueText: `${this.formatNumber(datum.data.Value)} (${pct.toFixed(1)}%)`,
+            Color: color,
+            Active: true,
+          },
+        ]);
+      }
+
+      if (pct >= MIN_SLICE_LABEL_PCT) {
+        const [lx, ly] = labelArcGen.centroid(datum);
+        g.append('text')
+          .attr('class', 'mj-chart-percent-label')
+          .attr('x', lx.toFixed(1))
+          .attr('y', ly.toFixed(1))
+          .attr('dy', '0.35em')
+          .text(`${Math.round(pct)}%`);
+      }
+    }
+
+    if (isDonut) {
+      g.append('text')
+        .attr('class', 'mj-chart-center-value')
+        .attr('dy', '-0.05em')
+        .text(this.formatCompactNumber(total));
+      g.append('text')
+        .attr('class', 'mj-chart-center-label')
+        .attr('dy', '1.35em')
+        .text('Total');
+    }
+  }
+
+  private drawScatter(
+    svg: d3.Selection<SVGSVGElement, unknown, null, undefined>,
+    projection: ChartProjection,
+    width: number,
+    height: number,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
+    const pts = projection.ScatterPoints ?? [];
+    if (pts.length === 0) return;
+
+    const margins: ChartMargins = {
+      Top: PAD_TOP,
+      Right: PAD_RIGHT,
+      Bottom: PAD_BOTTOM_FLAT,
+      Left: PAD_LEFT_CARTESIAN,
+    };
+    const plotW = Math.max(40, width - margins.Left - margins.Right);
+    const plotH = Math.max(40, height - margins.Top - margins.Bottom);
+
+    const xExtent = d3.extent(pts, (p) => p.X);
+    const yExtent = d3.extent(pts, (p) => p.Y);
+    const xMin = xExtent[0] ?? 0;
+    const xMax = xExtent[1] ?? 1;
+    const yMin = yExtent[0] ?? 0;
+    const yMax = yExtent[1] ?? 1;
+    const xPad = xMax === xMin ? 1 : (xMax - xMin) * 0.08;
+    const yPad = yMax === yMin ? 1 : (yMax - yMin) * 0.08;
+
+    const xScale = d3.scaleLinear().domain([xMin - xPad, xMax + xPad]).nice(Y_TICK_COUNT).range([0, plotW]);
+    const yScale = d3.scaleLinear().domain([yMin - yPad, yMax + yPad]).nice(Y_TICK_COUNT).range([plotH, 0]);
+
+    const g = svg.append('g').attr('transform', `translate(${margins.Left},${margins.Top})`);
+    this.renderHorizontalGrid(g, yScale, plotW);
+    this.renderYAxis(g, yScale);
+    g.append('g')
+      .attr('class', 'mj-chart-axis')
+      .attr('transform', `translate(0,${plotH})`)
+      .call(
+        d3
+          .axisBottom(xScale)
+          .ticks(Y_TICK_COUNT)
+          .tickFormat((d) => this.formatCompactNumber(Number(d))),
+      );
+
+    const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
+
+    pts.forEach((p, idx) => {
+      const cat = String(p.X);
+      const color = seriesColorMap.get(p.Series) ?? DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!;
+      const dotSel = g
+        .append('circle')
+        .attr('class', 'mj-chart-mark mj-chart-scatter-dot')
+        .attr('cx', xScale(p.X).toFixed(2))
+        .attr('cy', yScale(p.Y).toFixed(2))
+        .attr('r', String(SCATTER_RADIUS))
+        .attr('fill', color)
+        .attr('data-scatter-point', String(idx))
+        .attr('data-category', cat)
+        .attr('data-series', p.Series)
+        .attr('role', 'button')
+        .attr('aria-label', `${p.Series}: (${p.X}, ${p.Y})`);
+
+      const node = dotSel.node();
+      if (node) {
+        this.bindInteractiveMark(
+          node,
+          focusMarks,
+          `(${this.formatNumber(p.X)}, ${this.formatNumber(p.Y)})`,
+          p.Series,
+          p.Y,
+          [{ Label: p.Series, ValueText: `Y = ${this.formatNumber(p.Y)}`, Color: color, Active: true }],
+        );
+      }
+    });
+
+    if (projection.Trendline) {
+      const t = projection.Trendline;
+      g.append('line')
+        .attr('class', 'mj-chart-trendline')
+        .attr('x1', xScale(t.StartX).toFixed(2))
+        .attr('y1', yScale(t.StartY).toFixed(2))
+        .attr('x2', xScale(t.EndX).toFixed(2))
+        .attr('y2', yScale(t.EndY).toFixed(2))
+        .attr('data-mj-trendline', 'true');
+
+      const r2Text = `R² = ${t.R2.toFixed(2)}`;
+      const badgeW = 74;
+      const badgeH = 22;
+      const badgeG = g.append('g').attr('transform', `translate(${Math.max(4, plotW - badgeW - 6)}, 4)`);
+      badgeG
+        .append('rect')
+        .attr('class', 'mj-chart-r2-bg')
+        .attr('width', String(badgeW))
+        .attr('height', String(badgeH))
+        .attr('rx', '4');
+      badgeG
+        .append('text')
+        .attr('class', 'mj-chart-r2-text')
+        .attr('x', String(badgeW / 2))
+        .attr('y', '15')
+        .attr('text-anchor', 'middle')
+        .text(r2Text);
+    }
+  }
+
+  private renderHorizontalGrid(
+    g: d3.Selection<SVGGElement, unknown, null, undefined>,
+    yScale: d3.ScaleLinear<number, number>,
+    plotW: number,
+  ): void {
+    g.append('g')
+      .attr('class', 'mj-chart-grid')
+      .attr('aria-hidden', 'true')
+      .call(
+        d3
+          .axisLeft(yScale)
+          .ticks(Y_TICK_COUNT)
+          .tickSize(-plotW)
+          .tickFormat(() => ''),
+      );
+  }
+
+  private renderYAxis(
+    g: d3.Selection<SVGGElement, unknown, null, undefined>,
+    yScale: d3.ScaleLinear<number, number>,
+  ): void {
+    g.append('g')
+      .attr('class', 'mj-chart-axis')
+      .call(
+        d3
+          .axisLeft(yScale)
+          .ticks(Y_TICK_COUNT)
+          .tickFormat((d) => this.formatCompactNumber(Number(d))),
+      );
+  }
+
+  private renderCategoryXAxis(
+    g: d3.Selection<SVGGElement, unknown, null, undefined>,
+    xScale: d3.ScaleBand<string>,
+    plotH: number,
+    rotate: boolean,
+  ): void {
+    const axisG = g
+      .append('g')
+      .attr('class', 'mj-chart-axis')
+      .attr('transform', `translate(0,${plotH})`)
+      .call(d3.axisBottom(xScale).tickSizeOuter(0));
+    this.styleCategoryTickLabels(axisG, rotate);
+  }
+
+  private renderPointXAxis(
+    g: d3.Selection<SVGGElement, unknown, null, undefined>,
+    xScale: d3.ScalePoint<string>,
+    plotH: number,
+    rotate: boolean,
+  ): void {
+    const axisG = g
+      .append('g')
+      .attr('class', 'mj-chart-axis')
+      .attr('transform', `translate(0,${plotH})`)
+      .call(d3.axisBottom(xScale).tickSizeOuter(0));
+    this.styleCategoryTickLabels(axisG, rotate);
+  }
+
+  private styleCategoryTickLabels(
+    axisG: d3.Selection<SVGGElement, unknown, null, undefined>,
+    rotate: boolean,
+  ): void {
+    axisG.selectAll<SVGTextElement, string>('text').each((datum, idx, nodes) => {
+      const textEl = nodes[idx];
+      if (!textEl) return;
+      textEl.textContent = this.truncateLabel(String(datum), MAX_LABEL_CHARS);
+      if (rotate) {
+        textEl.setAttribute('transform', `rotate(${ROTATE_DEG})`);
+        textEl.setAttribute('text-anchor', 'end');
+        textEl.setAttribute('dx', '-0.5em');
+        textEl.setAttribute('dy', '0.15em');
+      }
+    });
   }
 
   private bindInteractiveMark(
@@ -261,9 +1049,13 @@ export class MJChartController extends BaseDisplayController<
     category: string,
     seriesName: string,
     value: number | null,
+    tooltipRows: readonly TooltipRow[],
   ): void {
     mark.setAttribute('data-mj-roving-group', 'chart-marks');
     this.Listen(mark, 'click', () => this.SelectPoint(category, seriesName, value));
+    this.Listen(mark, 'mouseenter', (ev) => this.showTooltip(category, tooltipRows, ev as MouseEvent));
+    this.Listen(mark, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
+    this.Listen(mark, 'mouseleave', () => this.hideTooltip());
     this.Listen(mark, 'keydown', (ev) => {
       if (!this.keyboardNavigation) return;
       const ke = ev as KeyboardEvent;
@@ -290,243 +1082,92 @@ export class MJChartController extends BaseDisplayController<
     focusMarks.push(mark);
   }
 
-  private drawBars(
-    doc: Document,
-    svg: SVGSVGElement,
-    projection: ChartProjection,
-    stacked: boolean,
-    focusMarks: Array<HTMLElement | SVGElement>,
-  ): void {
-    const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
-    const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
-    const catCount = Math.max(1, projection.Categories.length);
-    const barSeries = projection.Series.filter((s) => s.SeriesRenderType !== 'line');
-    const maxVal = this.computeMaxValue(barSeries, stacked);
-    const slotW = plotW / catCount;
-
-    projection.Categories.forEach((cat, cIdx) => {
-      let stackTop = 0;
-      const barW = stacked ? slotW * 0.6 : (slotW * 0.7) / Math.max(1, barSeries.length);
-      barSeries.forEach((series, sIdx) => {
-        const val = series.Data[cIdx] ?? 0;
-        const h = (Math.max(0, val) / maxVal) * plotH;
-        const x = stacked
-          ? CHART_PAD_LEFT + cIdx * slotW + slotW * 0.2
-          : CHART_PAD_LEFT + cIdx * slotW + slotW * 0.15 + sIdx * barW;
-        const y = CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM - h - stackTop;
-        if (stacked) stackTop += h;
-        const rect = CreateSvgElement(doc, 'rect', {
-          x: String(Number(x.toFixed(2))),
-          y: String(Number(y.toFixed(2))),
-          width: String(Number(Math.max(1, barW - 2).toFixed(2))),
-          height: String(Number(h.toFixed(2))),
-          fill: DEFAULT_SERIES_TOKENS[sIdx % DEFAULT_SERIES_TOKENS.length]!,
-          'data-category': cat,
-          'data-series': series.Name,
-          role: 'button',
-          'aria-label': `${series.Name}, ${cat}: ${val}`,
-        });
-        this.bindInteractiveMark(rect, focusMarks, cat, series.Name, val);
-        svg.appendChild(rect);
+  private showTooltip(title: string, rows: readonly TooltipRow[], ev: MouseEvent): void {
+    const tt = this.tooltipElement;
+    if (!tt) return;
+    const doc = tt.ownerDocument;
+    tt.textContent = '';
+    tt.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-chart-tooltip-title' }, title));
+    for (const row of rows) {
+      const rowEl = CreateHtmlElement(doc, 'div', {
+        class: `mj-chart-tooltip-row${row.Active ? ' mj-chart-tooltip-row-active' : ''}`,
       });
-    });
-  }
-
-  private drawHorizontalBars(
-    doc: Document,
-    svg: SVGSVGElement,
-    projection: ChartProjection,
-    focusMarks: Array<HTMLElement | SVGElement>,
-  ): void {
-    const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
-    const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
-    const maxVal = this.computeMaxValue(projection.Series, false);
-    const slotH = plotH / Math.max(1, projection.Categories.length);
-
-    projection.Categories.forEach((cat, cIdx) => {
-      const s = projection.Series[0];
-      const val = s?.Data[cIdx] ?? 0;
-      const w = (Math.max(0, val) / maxVal) * plotW;
-      const seriesName = s?.Name ?? 'Value';
-      const rect = CreateSvgElement(doc, 'rect', {
-        x: String(CHART_PAD_LEFT),
-        y: String(Number((CHART_PAD_TOP + cIdx * slotH + slotH * 0.2).toFixed(2))),
-        width: String(Number(w.toFixed(2))),
-        height: String(Number(Math.max(2, slotH * 0.6).toFixed(2))),
-        fill: DEFAULT_SERIES_TOKENS[0]!,
-        'data-category': cat,
-        'data-series': seriesName,
-        role: 'button',
-        'aria-label': `${cat}: ${val}`,
-      });
-      this.bindInteractiveMark(rect, focusMarks, cat, seriesName, val);
-      svg.appendChild(rect);
-    });
-  }
-
-  private drawLineOrArea(
-    doc: Document,
-    svg: SVGSVGElement,
-    projection: ChartProjection,
-    isArea: boolean,
-    secondaryOnly: boolean,
-    focusMarks: Array<HTMLElement | SVGElement>,
-  ): void {
-    const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
-    const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
-    const list = secondaryOnly
-      ? projection.Series.filter((s) => s.SeriesRenderType === 'line')
-      : projection.Series;
-    const maxVal = this.computeMaxValue(list, false);
-    const stepX = projection.Categories.length > 1 ? plotW / (projection.Categories.length - 1) : 0;
-
-    list.forEach((series, sIdx) => {
-      const color = DEFAULT_SERIES_TOKENS[sIdx % DEFAULT_SERIES_TOKENS.length]!;
-      const coords = projection.Categories.map((cat, idx) => {
-        const val = series.Data[idx] ?? 0;
-        const x = CHART_PAD_LEFT + idx * stepX;
-        const y = CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM - (Math.max(0, val) / maxVal) * plotH;
-        return { cat, val, x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) };
-      });
-      const pts = coords.map((c) => `${c.x},${c.y}`);
-      if (isArea && pts.length > 0) {
-        const baseY = CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM;
-        const firstX = CHART_PAD_LEFT;
-        const lastX = CHART_PAD_LEFT + Math.max(0, projection.Categories.length - 1) * stepX;
-        svg.appendChild(CreateSvgElement(doc, 'polygon', {
-          points: `${firstX},${baseY} ${pts.join(' ')} ${lastX},${baseY}`,
-          fill: color,
-          'fill-opacity': '0.2',
-        }));
-      }
-      svg.appendChild(CreateSvgElement(doc, 'polyline', {
-        points: pts.join(' '),
-        fill: 'none',
-        stroke: color,
-        'stroke-width': '2',
-        'data-series': series.Name,
-      }));
-      coords.forEach((c) => {
-        const dot = CreateSvgElement(doc, 'circle', {
-          cx: String(c.x),
-          cy: String(c.y),
-          r: '4',
-          fill: color,
-          'data-point-mark': 'true',
-          'data-category': c.cat,
-          'data-series': series.Name,
-          role: 'button',
-          'aria-label': `${series.Name}, ${c.cat}: ${c.val}`,
-        });
-        this.bindInteractiveMark(dot, focusMarks, c.cat, series.Name, c.val);
-        svg.appendChild(dot);
-      });
-    });
-  }
-
-  private drawPieOrDonut(
-    doc: Document,
-    svg: SVGSVGElement,
-    projection: ChartProjection,
-    isDonut: boolean,
-    focusMarks: Array<HTMLElement | SVGElement>,
-  ): void {
-    const cx = CHART_VIEWPORT_WIDTH / 2;
-    const cy = CHART_VIEWPORT_HEIGHT / 2;
-    const values = projection.Categories.map((_, i) => Math.max(0, projection.Series[0]?.Data[i] ?? 0));
-    const total = Math.max(1e-9, values.reduce((a, b) => a + b, 0));
-    const seriesName = projection.Series[0]?.Name ?? 'Value';
-    let startAngle = -Math.PI / 2;
-
-    values.forEach((val, idx) => {
-      const cat = projection.Categories[idx] ?? '';
-      const angle = (val / total) * Math.PI * 2;
-      const endAngle = startAngle + angle;
-      const x1 = cx + PIE_RADIUS * Math.cos(startAngle);
-      const y1 = cy + PIE_RADIUS * Math.sin(startAngle);
-      const x2 = cx + PIE_RADIUS * Math.cos(endAngle);
-      const y2 = cy + PIE_RADIUS * Math.sin(endAngle);
-      const largeArc = angle > Math.PI ? 1 : 0;
-      const d = isDonut
-        ? `M ${cx + DONUT_INNER_RADIUS * Math.cos(startAngle)} ${cy + DONUT_INNER_RADIUS * Math.sin(startAngle)} L ${x1} ${y1} A ${PIE_RADIUS} ${PIE_RADIUS} 0 ${largeArc} 1 ${x2} ${y2} L ${cx + DONUT_INNER_RADIUS * Math.cos(endAngle)} ${cy + DONUT_INNER_RADIUS * Math.sin(endAngle)} A ${DONUT_INNER_RADIUS} ${DONUT_INNER_RADIUS} 0 ${largeArc} 0 ${cx + DONUT_INNER_RADIUS * Math.cos(startAngle)} ${cy + DONUT_INNER_RADIUS * Math.sin(startAngle)} Z`
-        : `M ${cx} ${cy} L ${x1} ${y1} A ${PIE_RADIUS} ${PIE_RADIUS} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-      const path = CreateSvgElement(doc, 'path', {
-        d,
-        fill: DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!,
-        'data-category': cat,
-        'data-series': seriesName,
-        role: 'button',
-        'aria-label': `${cat}: ${val}`,
-      });
-      this.bindInteractiveMark(path, focusMarks, cat, seriesName, val);
-      svg.appendChild(path);
-      startAngle = endAngle;
-    });
-  }
-
-  private drawScatter(
-    doc: Document,
-    svg: SVGSVGElement,
-    projection: ChartProjection,
-    focusMarks: Array<HTMLElement | SVGElement>,
-  ): void {
-    const pts = projection.ScatterPoints ?? [];
-    if (pts.length === 0) return;
-    const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
-    const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
-    const minX = Math.min(...pts.map((p) => p.X));
-    const maxX = Math.max(...pts.map((p) => p.X));
-    const minY = Math.min(...pts.map((p) => p.Y));
-    const maxY = Math.max(...pts.map((p) => p.Y));
-    const mapX = (x: number) => CHART_PAD_LEFT + ((x - minX) / Math.max(1e-9, maxX - minX)) * plotW;
-    const mapY = (y: number) => CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM - ((y - minY) / Math.max(1e-9, maxY - minY)) * plotH;
-
-    pts.forEach((p, idx) => {
-      const cat = String(p.X);
-      const circle = CreateSvgElement(doc, 'circle', {
-        cx: String(Number(mapX(p.X).toFixed(2))),
-        cy: String(Number(mapY(p.Y).toFixed(2))),
-        r: '5',
-        fill: DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!,
-        'data-scatter-point': String(idx),
-        'data-category': cat,
-        'data-series': p.Series,
-        role: 'button',
-        'aria-label': `${p.Series}: (${p.X}, ${p.Y})`,
-      });
-      this.bindInteractiveMark(circle, focusMarks, cat, p.Series, p.Y);
-      svg.appendChild(circle);
-    });
-    if (projection.Trendline) {
-      const t = projection.Trendline;
-      svg.appendChild(CreateSvgElement(doc, 'line', {
-        x1: String(Number(mapX(t.StartX).toFixed(2))),
-        y1: String(Number(mapY(t.StartY).toFixed(2))),
-        x2: String(Number(mapX(t.EndX).toFixed(2))),
-        y2: String(Number(mapY(t.EndY).toFixed(2))),
-        stroke: 'var(--mj-text-secondary)',
-        'stroke-dasharray': '4 4',
-        'data-mj-trendline': 'true',
-      }));
+      const swatch = CreateHtmlElement(doc, 'span', { class: 'mj-chart-swatch' });
+      swatch.style.backgroundColor = row.Color;
+      rowEl.appendChild(swatch);
+      rowEl.appendChild(CreateHtmlElement(doc, 'span', undefined, row.Label));
+      rowEl.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-chart-tooltip-value' }, row.ValueText));
+      tt.appendChild(rowEl);
     }
+    tt.classList.add('visible');
+    tt.setAttribute('aria-hidden', 'false');
+    this.positionTooltip(ev);
   }
 
-  private renderLegend(doc: Document, seriesNames: readonly string[]): HTMLElement {
-    const legend = CreateHtmlElement(doc, 'div', { role: 'group', 'aria-label': 'Chart legend', 'data-mj-chart-legend': 'true' });
+  private positionTooltip(ev: MouseEvent): void {
+    const tt = this.tooltipElement;
+    const host = this.plotHostElement;
+    if (!tt || !host) return;
+    const hostRect = host.getBoundingClientRect();
+    const ttWidth = tt.offsetWidth || 160;
+    const ttHeight = tt.offsetHeight || 56;
+    let x = ev.clientX - hostRect.left + TOOLTIP_OFFSET_PX;
+    let y = ev.clientY - hostRect.top - ttHeight / 2;
+    if (x + ttWidth > hostRect.width && hostRect.width > 0) {
+      x = Math.max(4, ev.clientX - hostRect.left - ttWidth - TOOLTIP_OFFSET_PX);
+    }
+    if (y < 4) y = 4;
+    if (hostRect.height > 0 && y + ttHeight > hostRect.height - 4) {
+      y = Math.max(4, hostRect.height - ttHeight - 4);
+    }
+    tt.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+  }
+
+  private hideTooltip(): void {
+    if (!this.tooltipElement) return;
+    this.tooltipElement.classList.remove('visible');
+    this.tooltipElement.setAttribute('aria-hidden', 'true');
+  }
+
+  private renderLegend(doc: Document, projection: ChartProjection): HTMLElement {
+    const legend = CreateHtmlElement(doc, 'div', {
+      class: 'mj-chart-legend',
+      role: 'group',
+      'aria-label': 'Chart legend',
+      'data-mj-chart-legend': 'true',
+    });
+    const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
+    const isLineStyle = this.chartVariant === 'line' || this.chartVariant === 'area';
     const buttons: HTMLButtonElement[] = [];
-    seriesNames.forEach((name) => {
+
+    projection.AllSeriesNames.forEach((name) => {
       const hidden = this.hiddenSeries.has(name);
+      const color = seriesColorMap.get(name) ?? DEFAULT_SERIES_TOKENS[0]!;
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
+        class: `mj-chart-legend-btn${hidden ? ' mj-chart-legend-btn-muted' : ''}`,
         'aria-pressed': String(!hidden),
         'data-series-toggle': name,
-      }, name);
+      });
+      const swatch = CreateHtmlElement(doc, 'span', {
+        class: `mj-chart-swatch${isLineStyle ? ' mj-chart-swatch-line' : ''}`,
+        'aria-hidden': 'true',
+      });
+      swatch.style.backgroundColor = color;
+      btn.appendChild(swatch);
+      btn.appendChild(CreateHtmlElement(doc, 'span', undefined, name));
+
       this.Listen(btn, 'click', () => this.ToggleSeries(name));
       this.Listen(btn, 'keydown', (ev) => {
         const key = (ev as KeyboardEvent).key;
         const pos = buttons.indexOf(btn);
-        if (key === 'ArrowRight') { ev.preventDefault(); MoveRovingFocus(buttons, pos, 1); }
-        else if (key === 'ArrowLeft') { ev.preventDefault(); MoveRovingFocus(buttons, pos, -1); }
+        if (key === 'ArrowRight') {
+          ev.preventDefault();
+          MoveRovingFocus(buttons, pos, 1);
+        } else if (key === 'ArrowLeft') {
+          ev.preventDefault();
+          MoveRovingFocus(buttons, pos, -1);
+        }
       });
       buttons.push(btn);
       legend.appendChild(btn);
@@ -544,7 +1185,75 @@ export class MJChartController extends BaseDisplayController<
     return BuildAccessibleDataTable(doc, `${this.ariaLabel} data table`, headers, rows);
   }
 
-  private computeMaxValue(seriesList: readonly { Data: Array<number | null> }[], stacked: boolean): number {
+  private ensureResizeObserver(target: HTMLElement): void {
+    if (this.resizeObserver || typeof ResizeObserver === 'undefined') return;
+    this.resizeObserver = new ResizeObserver((entries) => {
+      if (this.destroyed) return;
+      const entry = entries[0];
+      if (!entry) return;
+      const nextW = Math.max(MIN_CHART_WIDTH, Math.round(entry.contentRect.width - 32));
+      const nextH = Math.max(MIN_CHART_HEIGHT, Math.round(entry.contentRect.height - 64));
+      if (
+        Math.abs(nextW - this.measuredWidth) >= RESIZE_EPSILON_PX ||
+        Math.abs(nextH - this.measuredHeight) >= RESIZE_EPSILON_PX
+      ) {
+        this.measuredWidth = nextW;
+        this.measuredHeight = nextH;
+        if (this.IsMounted) this.Refresh();
+      }
+    });
+    this.resizeObserver.observe(target);
+  }
+
+  private measureDimensions(content: HTMLElement): { width: number; height: number } {
+    const rect = content.getBoundingClientRect?.();
+    const rawW = rect && rect.width > MIN_CHART_WIDTH ? Math.round(rect.width - 32) : this.measuredWidth;
+    const rawH = rect && rect.height > MIN_CHART_HEIGHT ? Math.round(rect.height - 64) : this.measuredHeight;
+    return {
+      width: Math.max(MIN_CHART_WIDTH, rawW || DEFAULT_WIDTH),
+      height: Math.max(MIN_CHART_HEIGHT, rawH || DEFAULT_HEIGHT),
+    };
+  }
+
+  private shouldRotateCategoryLabels(categories: readonly string[], plotWidth: number): boolean {
+    if (categories.length <= 1) return false;
+    const slotWidth = plotWidth / categories.length;
+    const longest = categories.reduce((max, c) => Math.max(max, Math.min(c.length, MAX_LABEL_CHARS)), 0);
+    return longest * AVG_CHAR_WIDTH_PX > slotWidth * 0.92;
+  }
+
+  private truncateLabel(label: string, maxChars: number): string {
+    if (label.length <= maxChars) return label;
+    return `${label.slice(0, Math.max(1, maxChars - 1))}…`;
+  }
+
+  private formatCompactNumber(value: number): string {
+    if (!Number.isFinite(value)) return '0';
+    const abs = Math.abs(value);
+    if (abs >= MILLION_THRESHOLD) {
+      return `${(value / MILLION_THRESHOLD).toFixed(abs >= 10 * MILLION_THRESHOLD ? 0 : 1)}M`;
+    }
+    if (abs >= THOUSAND_THRESHOLD) {
+      return `${(value / THOUSAND_THRESHOLD).toFixed(abs >= 10 * THOUSAND_THRESHOLD ? 0 : 1)}K`;
+    }
+    if (Number.isInteger(value)) return value.toLocaleString();
+    return Number(value.toFixed(2)).toLocaleString();
+  }
+
+  private formatNumber(value: number): string {
+    if (!Number.isFinite(value)) return '0';
+    return Number.isInteger(value) ? value.toLocaleString() : Number(value.toFixed(2)).toLocaleString();
+  }
+
+  private buildSeriesColorMap(seriesNames: readonly string[]): Map<string, string> {
+    const map = new Map<string, string>();
+    seriesNames.forEach((name, idx) => {
+      map.set(name, DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!);
+    });
+    return map;
+  }
+
+  private computeMaxValue(seriesList: readonly Pick<ChartDataSeries, 'Data'>[], stacked: boolean): number {
     let maxVal = 1;
     if (stacked) {
       const len = seriesList[0]?.Data.length ?? 0;
