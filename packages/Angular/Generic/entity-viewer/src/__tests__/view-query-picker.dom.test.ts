@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComponentFixture } from '@angular/core/testing';
-import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { ResourcePermissionEngine } from '@memberjunction/core-entities';
+import { RunView, type EntityInfo, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import { QueryEngine, ResourcePermissionEngine } from '@memberjunction/core-entities';
 import { RenderComponentFixture, Query, QueryAll } from '@memberjunction/ng-test-utils';
 import {
   ViewQueryPickerComponent,
@@ -287,5 +287,130 @@ describe('ViewQueryPickerComponent (DOM, WCAG 2.1 AA, Restricted-User Exclusion)
     } finally {
       outsideButton.remove();
     }
+  });
+
+  it('keeps the panel open when pressing non-focusable panel content or a scope chip (AlwaysOpen=false) and activates the chip', () => {
+    const f = render({ AlwaysOpen: false });
+    const input = Query(f, '[data-testid="vqp-search-input"]') as HTMLInputElement;
+
+    // Open panel via focus
+    input.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    const panel = Query(f, '[data-testid="vqp-panel"]') as HTMLElement;
+    expect(panel).not.toBeNull();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+
+    // Pressing non-focusable panel padding/content focuses the panel (tabindex="-1"), keeping it open
+    panel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    input.dispatchEvent(new FocusEvent('focusout', { relatedTarget: panel, bubbles: true }));
+    f.detectChanges();
+    expect(f.componentInstance.IsOpen).toBe(true);
+    expect(Query(f, '[data-testid="vqp-panel"]')).not.toBeNull();
+
+    // Pressing a scope chip prevents input blur via mousedown.preventDefault(), keeps panel open, and activates the chip
+    const myViewsChip = Query(f, '[data-testid="vqp-scope-my-views"]') as HTMLButtonElement;
+    const mousedownEv = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    myViewsChip.dispatchEvent(mousedownEv);
+    expect(mousedownEv.defaultPrevented).toBe(true);
+    myViewsChip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    f.detectChanges();
+
+    expect(f.componentInstance.IsOpen).toBe(true);
+    expect(Query(f, '[data-testid="vqp-panel"]')).not.toBeNull();
+    expect(f.componentInstance.ScopeFilter).toBe('my-views');
+    expect(myViewsChip.getAttribute('aria-pressed')).toBe('true');
+
+    const listboxText = Query(f, '[data-testid="vqp-listbox"]')?.textContent ?? '';
+    expect(listboxText).toContain('My Donut Revenue');
+    expect(listboxText).not.toContain('Shared Regional Map');
+  });
+
+  it('pushes owned/shared ExtraFilter server-side on Reload() without a silent 500-row cap on MJ: User Views', async () => {
+    const userWithQuote = { ID: "10000000-0000-0000-0000-00000000'001", Name: 'Quoted User', UserRoles: [] } as unknown as UserInfo;
+    const runViewsSpy = vi.fn(async (params: RunViewParams[]) => params.map(() => ({ Success: true, Results: [] })));
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunViews: runViewsSpy,
+    } as unknown as RunView);
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue({
+      Queries: [],
+      Config: vi.fn(async () => undefined),
+    } as unknown as QueryEngine);
+
+    const f = RenderComponentFixture(ViewQueryPickerComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ViewQueryPickerComponent],
+      inputs: {
+        Provider: mockProvider,
+        CurrentUserOverride: userWithQuote,
+        AlwaysOpen: true,
+      },
+      autoDetect: true,
+    });
+    await f.whenStable();
+    await f.componentInstance.Reload();
+
+    const lastCall = runViewsSpy.mock.calls[runViewsSpy.mock.calls.length - 1][0];
+    const viewsReq = lastCall.find((r) => r.EntityName === 'MJ: User Views');
+    expect(viewsReq).toBeDefined();
+    expect(viewsReq?.ExtraFilter).toBe("UserID = '10000000-0000-0000-0000-00000000''001' OR IsShared = 1");
+    expect(viewsReq?.MaxRows).toBeUndefined();
+
+    // Mode='queries' skips MJ: User Views and MJ: User View Categories completely
+    f.componentInstance.Mode = 'queries';
+    await f.componentInstance.Reload();
+    const queriesOnlyCall = runViewsSpy.mock.calls[runViewsSpy.mock.calls.length - 1][0];
+    expect(queriesOnlyCall.find((r) => r.EntityName === 'MJ: User Views')).toBeUndefined();
+    expect(queriesOnlyCall.find((r) => r.EntityName === 'MJ: User View Categories')).toBeUndefined();
+    expect(queriesOnlyCall.find((r) => r.EntityName === 'MJ: Query Categories')).toBeDefined();
+  });
+
+  it('preserves semantic-only hits from the last hybrid search when scope or facet filters change', async () => {
+    vi.useFakeTimers();
+    const semanticProvider = {
+      ...mockProvider,
+      SearchEntity: vi.fn(async (params: { entityName: string }) => {
+        if (params.entityName === 'MJ: User Views') {
+          return [
+            // Semantic-only hit for "territory" (does not lexically match "Shared Regional Map")
+            { entityRecordDocumentId: 'doc-sem', recordId: 'v-shared-allowed', score: 0.94, matchType: 'semantic', components: { semantic: 0.94 } },
+          ];
+        }
+        return [];
+      }),
+    } as unknown as IMetadataProvider;
+
+    const f = render({ Provider: semanticProvider });
+    const input = Query(f, '[data-testid="vqp-search-input"]') as HTMLInputElement;
+
+    input.value = 'territory';
+    input.dispatchEvent(new Event('input'));
+    f.detectChanges();
+
+    await vi.advanceTimersByTimeAsync(250);
+    f.detectChanges();
+
+    expect(f.componentInstance.UsedRemoteSemantic).toBe(true);
+    expect(Query(f, '[data-testid="vqp-listbox"]')?.textContent).toContain('Shared Regional Map');
+
+    // Applying scope filter keeps the semantic-only hit
+    f.componentInstance.SelectScope('shared-views');
+    f.detectChanges();
+    expect(Query(f, '[data-testid="vqp-listbox"]')?.textContent).toContain('Shared Regional Map');
+
+    // Applying a matching facet filter also keeps the semantic-only hit
+    f.componentInstance.OnViewTypeFilterChange('Map');
+    f.detectChanges();
+    expect(Query(f, '[data-testid="vqp-listbox"]')?.textContent).toContain('Shared Regional Map');
+
+    // Applying a non-matching scope filter hides it
+    f.componentInstance.SelectScope('my-views');
+    f.detectChanges();
+    expect(f.componentInstance.DisplayedItems).toHaveLength(0);
+
+    // Switching back to a matching scope restores the semantic-only hit from the cached hybrid result
+    f.componentInstance.SelectScope('shared-views');
+    f.detectChanges();
+    expect(Query(f, '[data-testid="vqp-listbox"]')?.textContent).toContain('Shared Regional Map');
+    expect(f.componentInstance.DisplayedItems[0].MatchType).toBe('semantic');
   });
 });

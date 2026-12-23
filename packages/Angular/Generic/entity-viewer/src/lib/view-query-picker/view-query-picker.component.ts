@@ -11,7 +11,7 @@ import {
   Output,
   inject,
 } from '@angular/core';
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { RunView, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -74,7 +74,6 @@ export interface ViewQueryPickerSelectionEvent {
 export class ViewQueryPickerComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private static nextInstanceId = 0;
   private static readonly SEMANTIC_DEBOUNCE_MS = 220; // Debounce window before issuing remote SearchEntity calls
-  private static readonly CATALOG_MAX_ROWS = 500; // Caps single metadata fetch while covering typical catalogs
 
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -104,6 +103,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSequence = 0;
+  private lastHybridSearchText: string | null = null;
+  private lastHybridResultItems: ViewQueryPickerItem[] | null = null;
 
   // ─── Public State (PascalCase per MJ rules) ─────────────────────────────────
   public SearchText = '';
@@ -218,6 +219,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
   set Items(value: ViewQueryPickerItem[] | null) {
     this._items = value;
     if (value !== null) {
+      this.clearHybridCache();
+      this.UsedRemoteSemantic = false;
       this.AuthorizedItems = [...value];
       this.refreshFacets();
       this.recomputeDisplayedItems();
@@ -458,39 +461,47 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
       const loadViews = this._mode === 'both' || this._mode === 'views';
       const loadQueries = this._mode === 'both' || this._mode === 'queries';
+      const escapedUserId = currentUser.ID.replace(/'/g, "''");
 
-      const [viewsRes, viewTypesRes, viewCatsRes, queryCatsRes] = await rv.RunViews(
-        [
-          {
+      const runViewRequests: RunViewParams[] = [
+        {
+          EntityName: 'MJ: View Types',
+          Fields: ['ID', 'Name', 'DisplayName', 'Icon', 'Configuration'],
+          OrderBy: 'Sequence ASC',
+          ResultType: 'simple',
+        },
+      ];
+      const viewsIdx = loadViews
+        ? runViewRequests.push({
             EntityName: 'MJ: User Views',
             Fields: ['ID', 'Name', 'UserID', 'EntityID', 'Entity', 'CategoryID', 'Category', 'ViewTypeID', 'Description', 'IsShared', 'IsDefault', 'DisplayState', 'SmartFilterPrompt'],
+            ExtraFilter: `UserID = '${escapedUserId}' OR IsShared = 1`,
             OrderBy: 'Name ASC',
-            MaxRows: loadViews ? ViewQueryPickerComponent.CATALOG_MAX_ROWS : 0,
             ResultType: 'simple',
-          },
-          {
-            EntityName: 'MJ: View Types',
-            Fields: ['ID', 'Name', 'DisplayName', 'Icon', 'Configuration'],
-            OrderBy: 'Sequence ASC',
-            ResultType: 'simple',
-          },
-          {
+          }) - 1
+        : -1;
+      const viewCatsIdx = loadViews
+        ? runViewRequests.push({
             EntityName: 'MJ: User View Categories',
             Fields: ['ID', 'Name'],
             OrderBy: 'Name ASC',
-            MaxRows: loadViews ? ViewQueryPickerComponent.CATALOG_MAX_ROWS : 0,
             ResultType: 'simple',
-          },
-          {
+          }) - 1
+        : -1;
+      const queryCatsIdx = loadQueries
+        ? runViewRequests.push({
             EntityName: 'MJ: Query Categories',
             Fields: ['ID', 'Name'],
             OrderBy: 'Name ASC',
-            MaxRows: loadQueries ? ViewQueryPickerComponent.CATALOG_MAX_ROWS : 0,
             ResultType: 'simple',
-          },
-        ],
-        currentUser,
-      );
+          }) - 1
+        : -1;
+
+      const results = await rv.RunViews(runViewRequests, currentUser);
+      const viewTypesRes = results[0];
+      const viewsRes = viewsIdx >= 0 ? results[viewsIdx] : null;
+      const viewCatsRes = viewCatsIdx >= 0 ? results[viewCatsIdx] : null;
+      const queryCatsRes = queryCatsIdx >= 0 ? results[queryCatsIdx] : null;
 
       let authorizedQueries: ViewQueryQueryInput[] = [];
       if (loadQueries) {
@@ -505,6 +516,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
       const rawViews = loadViews ? ((viewsRes?.Results ?? []) as ViewQueryUserViewInput[]) : [];
       const authorizedViews = FilterAuthorizedUserViews(rawViews, currentUser, permissionEngine, provider);
 
+      this.clearHybridCache();
+      this.UsedRemoteSemantic = false;
       this.AuthorizedItems = BuildViewQueryPickerItems(
         authorizedViews,
         authorizedQueries,
@@ -518,6 +531,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
       this.recomputeDisplayedItems();
     } catch (err) {
       this.LoadError = err instanceof Error ? err.message : 'Failed to load views and queries.';
+      this.clearHybridCache();
+      this.UsedRemoteSemantic = false;
       this.AuthorizedItems = [];
       this.DisplayedItems = [];
     } finally {
@@ -539,6 +554,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     this.SearchText = value;
     this.IsOpen = true;
     this.ActiveOptionIndex = -1;
+    this.clearHybridCache();
     this.UsedRemoteSemantic = false;
     this.recomputeDisplayedItems();
     this.scheduleSemanticSearch(value);
@@ -668,6 +684,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     this.clearDebounce();
     this.searchSequence++;
     this.SearchText = '';
+    this.clearHybridCache();
     this.IsSearchingSemantic = false;
     this.UsedRemoteSemantic = false;
     this.ActiveOptionIndex = -1;
@@ -682,6 +699,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     this._categoryFilter = '';
     this._viewTypeFilter = '';
     this._scopeFilter = this._mode === 'queries' ? 'approved-queries' : 'all';
+    this.clearHybridCache();
     this.IsSearchingSemantic = false;
     this.UsedRemoteSemantic = false;
     this.ActiveOptionIndex = -1;
@@ -692,6 +710,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     this._selectedItemId = item.Id;
     this._selectedItemKind = item.Kind;
     this.SearchText = '';
+    this.clearHybridCache();
+    this.UsedRemoteSemantic = false;
     if (!this.AlwaysOpen) {
       this.IsOpen = false;
     }
@@ -739,6 +759,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
   }
 
   private buildFromProvidedSources(): void {
+    this.clearHybridCache();
+    this.UsedRemoteSemantic = false;
     if (this._items !== null) {
       this.AuthorizedItems = [...this._items];
       this.refreshFacets();
@@ -780,13 +802,29 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
   }
 
   private recomputeDisplayedItems(): void {
-    const faceted = ApplyPickerFacetFilters(this.AuthorizedItems, {
-      Entity: this._entityFilter,
-      Category: this._categoryFilter,
-      ViewType: this._viewTypeFilter,
-      Scope: this._scopeFilter,
-    });
-    this.DisplayedItems = FilterPickerItemsLocally(faceted, this.SearchText);
+    const trimmedSearch = this.SearchText.trim();
+    const cachedHybrid =
+      trimmedSearch.length > 0 && this.lastHybridSearchText === trimmedSearch
+        ? this.lastHybridResultItems
+        : null;
+
+    if (cachedHybrid) {
+      this.DisplayedItems = ApplyPickerFacetFilters(cachedHybrid, {
+        Entity: this._entityFilter,
+        Category: this._categoryFilter,
+        ViewType: this._viewTypeFilter,
+        Scope: this._scopeFilter,
+      });
+    } else {
+      const faceted = ApplyPickerFacetFilters(this.AuthorizedItems, {
+        Entity: this._entityFilter,
+        Category: this._categoryFilter,
+        ViewType: this._viewTypeFilter,
+        Scope: this._scopeFilter,
+      });
+      this.DisplayedItems = FilterPickerItemsLocally(faceted, this.SearchText);
+    }
+
     if (this.ActiveOptionIndex >= this.DisplayedItems.length) {
       this.ActiveOptionIndex = this.DisplayedItems.length > 0 ? 0 : -1;
     }
@@ -843,16 +881,14 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
     this.IsSearchingSemantic = false;
     this.UsedRemoteSemantic = result.UsedRemoteSemantic;
-    this.DisplayedItems = ApplyPickerFacetFilters(result.Items, {
-      Entity: this._entityFilter,
-      Category: this._categoryFilter,
-      ViewType: this._viewTypeFilter,
-      Scope: this._scopeFilter,
-    });
-    if (this.ActiveOptionIndex >= this.DisplayedItems.length) {
-      this.ActiveOptionIndex = this.DisplayedItems.length > 0 ? 0 : -1;
-    }
-    this.cdr.markForCheck();
+    this.lastHybridSearchText = query;
+    this.lastHybridResultItems = result.Items;
+    this.recomputeDisplayedItems();
+  }
+
+  private clearHybridCache(): void {
+    this.lastHybridSearchText = null;
+    this.lastHybridResultItems = null;
   }
 
   private closePanel(): void {

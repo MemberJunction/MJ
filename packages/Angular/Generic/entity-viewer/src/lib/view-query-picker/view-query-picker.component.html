@@ -67,7 +67,7 @@
 
   <!-- Expandable Discovery Panel -->
   @if (IsListboxExpanded) {
-    <div class="mj-vqp__panel" data-testid="vqp-panel">
+    <div class="mj-vqp__panel" tabindex="-1" data-testid="vqp-panel">
       @if (ShowScopeTabs && AvailableScopeTabs.length > 1) {
         <div class="mj-vqp__scopes" role="group" aria-label="Filter by scope">
           @for (tab of AvailableScopeTabs; track tab.Value) {
@@ -77,6 +77,7 @@
               [class.mj-vqp__scope-chip--active]="ScopeFilter === tab.Value"
               [attr.aria-pressed]="ScopeFilter === tab.Value"
               [attr.data-testid]="'vqp-scope-' + tab.Value"
+              (mousedown)="$event.preventDefault()"
               (click)="SelectScope(tab.Value)"
             >
               <span>{{ tab.Label }}</span>
