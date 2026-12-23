@@ -1021,6 +1021,17 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     }
   }
 
+  public get ActiveCriterionNodes(): RubricNodeSnapshot[] {
+    return this.ActiveRubricNodes.filter((n) => n.nodeType === 'Criterion');
+  }
+
+  public OpenEffectiveRubricRecord(): void {
+    if (!this.EffectiveRubricId) {
+      return;
+    }
+    this.navigationService.OpenEntityRecord('MJ: Rubrics', CompositeKey.FromID(this.EffectiveRubricId));
+  }
+
   public OnToggleReplayHooks(): void {
     this.ShowReplayHooks = !this.ShowReplayHooks;
     if (this.ShowReplayHooks) {

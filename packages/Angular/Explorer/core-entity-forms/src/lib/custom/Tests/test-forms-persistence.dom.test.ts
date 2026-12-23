@@ -275,7 +275,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
     const html = readFileSync(resolve(__dirname, 'test-form.component.html'), 'utf8');
     expect(html).toContain('[Suites]="ReplaySuiteOptions"');
     expect(html).toContain('(Cancelled)="ShowReplayHooks = false"');
-    expect(html).toContain('(AnswersChange)="OnRubricAnswersChange($event)"');
+    expect(html).toContain('data-testid="test-runs-replay-btn"');
   });
 
   it('saves and restores every test form preference key round-trip (PR-6)', async () => {
@@ -735,12 +735,10 @@ describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', 
 
   it('passes PublishedLabel/NextVersion and binds Nodes/Bands to RubricViewMode (PR-4)', () => {
     const html = readFileSync(resolve(__dirname, 'test-form.component.html'), 'utf8');
-    expect(html).toContain('[PublishedLabel]="RubricPublishedLabel"');
-    expect(html).toContain('[NextVersion]="RubricNextVersion"');
-    expect(html).toContain('[Nodes]="ActiveRubricNodes"');
-    expect(html).toContain('[Bands]="ActiveRubricBands"');
-    expect(html).toContain('[Version]="ActiveRubricVersion"');
-    expect(html).toContain('[Viewing]="EffectiveRubricViewMode"');
+    expect(html).toContain('ActiveCriterionNodes');
+    expect(html).toContain('OpenEffectiveRubricRecord()');
+    expect(html).toContain('RubricPublishedLabel');
+    expect(html).not.toContain('<mj-rubric-builder');
 
     const pubNode = { id: 'p-1', name: 'Published Node' } as unknown as MJTestFormComponentExtended['RubricNodes'][number];
     const draftNode = { id: 'd-1', name: 'Draft Node' } as unknown as MJTestFormComponentExtended['RubricNodes'][number];

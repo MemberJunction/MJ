@@ -468,6 +468,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   public SuiteDraftRubricVersion: RubricVersionSnapshot | null = null;
   public ShowSuiteRubricDiff = false;
   public ShowHarborPanel = false;
+  public ExportMenuOpen = false;
   public HarborPreview: HarborImportPreviewData | null = null;
   public HarborJsonDraft = '';
   public HarborErrorMessage: string | null = null;
@@ -930,7 +931,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   private triggerTabDataLoad(tab: string): void {
     if ((tab === 'tests' || tab === 'rubric') && !this.TestsLoaded) void this.loadTests();
     if (tab === 'rubric' && !this.SuiteRubricLoaded) void this.LoadSuiteRubricData();
-    if (tab === 'runs' && !this.RunsLoaded) void this.loadRuns();
+    if ((tab === 'runs' || tab === 'compare') && !this.RunsLoaded) void this.loadRuns();
     if (tab === 'analytics') void this.loadAnalyticsAndMatrixIfNeeded();
   }
 
@@ -1008,7 +1009,13 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     this.cdr.markForCheck();
   }
 
+  public OnToggleExportMenu(): void {
+    this.ExportMenuOpen = !this.ExportMenuOpen;
+    this.cdr.markForCheck();
+  }
+
   public OnToggleHarborPanel(): void {
+    this.ExportMenuOpen = false;
     this.ShowHarborPanel = !this.ShowHarborPanel;
     this.cdr.markForCheck();
   }

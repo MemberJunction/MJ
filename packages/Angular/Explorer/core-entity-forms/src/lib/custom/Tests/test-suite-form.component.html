@@ -50,13 +50,24 @@
         </div>
       </div>
       <div class="header-actions">
-        <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
         <button mjButton variant="outline" (click)="OpenCanaryDraftDialog()" title="Graduate this suite into a live AI Canary Split Test">
           <i class="fas fa-heart-pulse"></i> Canary via Split Test
         </button>
-        <button mjButton (click)="exportToExcel()" title="Export to CSV">
-          <i class="fas fa-file-excel"></i> Export
-        </button>
+        <div class="suite-export-menu">
+          <button type="button" mjButton variant="outline" (click)="OnToggleExportMenu()" [attr.aria-expanded]="ExportMenuOpen" title="Export or Harbor Import/Export">
+            <i class="fas fa-file-export"></i> Export <i class="fas fa-caret-down"></i>
+          </button>
+          @if (ExportMenuOpen) {
+            <div class="suite-export-dropdown" role="menu">
+              <button type="button" mjButton size="sm" variant="flat" role="menuitem" (click)="ExportMenuOpen = false; exportToExcel()">
+                <i class="fas fa-file-csv"></i> Export Suite Runs (CSV)
+              </button>
+              <button type="button" mjButton size="sm" variant="flat" role="menuitem" (click)="OnToggleHarborPanel()">
+                <i class="fa-solid fa-box-archive"></i> Harbor Import / Export
+              </button>
+            </div>
+          }
+        </div>
         <button mjButton (click)="runSuite()" variant="primary">
           <i class="fas fa-play"></i> Run Suite
         </button>
@@ -205,6 +216,24 @@
     </div>
   }
 
+  @if (ShowHarborPanel) {
+          <section class="suite-v5-card" data-testid="suite-form-harbor-panel">
+            <h3><i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import / Export Preview</h3>
+            <p class="suite-v5-muted">Harbor bundle storage RPC is not yet configured on this server. Paste output from <code>mj harbor import --json</code> to preview.</p>
+            <textarea class="config-input" rows="3" [(ngModel)]="HarborJsonDraft" placeholder="Paste mj harbor import --json payload..."></textarea>
+            <div class="suite-v5-actions">
+              <button type="button" mjButton size="sm" variant="primary" (click)="OnParseHarborPreview()">Preview JSON</button>
+            </div>
+            @if (HarborErrorMessage) {
+              <p class="suite-v5-error" role="alert">{{ HarborErrorMessage }}</p>
+            }
+            <mj-harbor-import-preview
+              [Preview]="HarborPreview"
+              [ShowActions]="false">
+            </mj-harbor-import-preview>
+          </section>
+        }
+
   <!-- Tab Content -->
   <div class="tab-content" [class.has-savebar]="isDirty">
     <!-- Suite Rubric & Defaults Tab (real @memberjunction/ng-rubrics widgets + inheritance indicators) -->
@@ -218,9 +247,6 @@
           <div class="suite-v5-actions">
             <button type="button" mjButton size="sm" variant="outline" (click)="ShowSuiteRubricDiff = !ShowSuiteRubricDiff">
               <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Version Diff
-            </button>
-            <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleHarborPanel()">
-              <i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import/Export
             </button>
           </div>
         </div>
@@ -412,24 +438,6 @@
             </div>
           }
         </section>
-
-        @if (ShowHarborPanel) {
-          <section class="suite-v5-card" data-testid="suite-form-harbor-panel">
-            <h3><i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import / Export Preview</h3>
-            <p class="suite-v5-muted">Harbor bundle storage RPC is not yet configured on this server. Paste output from <code>mj harbor import --json</code> to preview.</p>
-            <textarea class="config-input" rows="3" [(ngModel)]="HarborJsonDraft" placeholder="Paste mj harbor import --json payload..."></textarea>
-            <div class="suite-v5-actions">
-              <button type="button" mjButton size="sm" variant="primary" (click)="OnParseHarborPreview()">Preview JSON</button>
-            </div>
-            @if (HarborErrorMessage) {
-              <p class="suite-v5-error" role="alert">{{ HarborErrorMessage }}</p>
-            }
-            <mj-harbor-import-preview
-              [Preview]="HarborPreview"
-              [ShowActions]="false">
-            </mj-harbor-import-preview>
-          </section>
-        }
       </div>
     }
 
@@ -704,6 +712,7 @@
 
     <!-- Runs Tab -->
     @if (activeTab === 'runs') {
+      <div class="suite-runs-eval-toggle"><app-evaluation-mode-toggle></app-evaluation-mode-toggle></div>
       <div class="runs-tab">
         <!-- Loading State -->
         @if (loadingRuns) {
@@ -1249,6 +1258,11 @@
         <div class="compare-selection">
           <div class="compare-run-selector">
             <h4>Run A (Baseline)</h4>
+            @if (loadingRuns) {
+              <div class="compare-empty-note"><i class="fas fa-spinner fa-spin"></i> Loading suite runs…</div>
+            } @else if (suiteRuns.length === 0) {
+              <div class="compare-empty-note">No completed suite runs yet. Run this suite to compare executions.</div>
+            }
             @if (!loadingRuns && suiteRuns.length > 0) {
               <div class="run-selector-list">
                 @for (run of suiteRuns; track run) {

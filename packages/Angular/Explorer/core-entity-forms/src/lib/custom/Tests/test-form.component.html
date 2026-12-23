@@ -50,7 +50,6 @@
         </div>
       </div>
       <div class="header-actions">
-        <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
         <button mjButton (click)="runTest()" variant="primary">
           <i class="fas fa-play"></i> Run Test
         </button>
@@ -204,9 +203,11 @@
               (click)="ShowRubricPublishDialog = !ShowRubricPublishDialog">
               <i class="fa-solid fa-rocket" aria-hidden="true"></i> Quick Publish
             </button>
-            <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleReplayHooks()">
-              <i class="fa-solid fa-film" aria-hidden="true"></i> Replay &amp; Promotion
-            </button>
+            @if (EffectiveRubricId) {
+              <button type="button" mjButton size="sm" variant="primary" (click)="OpenEffectiveRubricRecord()" data-testid="test-form-edit-rubric-btn">
+                <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Edit Rubric
+              </button>
+            }
           </div>
         </div>
 
@@ -249,43 +250,58 @@
             </mj-rubric-publish-dialog>
           </section>
         }
-
-        <section class="rubric-card">
-          <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Rubric Builder</h3>
-          <mj-rubric-builder
-            [Nodes]="ActiveRubricNodes"
-            [Scales]="RubricScales"
-            [Bands]="ActiveRubricBands"
-            [BaseBands]="RubricBaseBands"
-            [Version]="ActiveRubricVersion"
-            [PublishedLabel]="RubricPublishedLabel"
-            [NextVersion]="RubricNextVersion"
-            [SampleAnswers]="RubricSampleAnswers"
-            [Viewing]="EffectiveRubricViewMode"
-            [ReadOnly]="true"
-            (ViewingChange)="OnRubricViewingChange($event)">
-          </mj-rubric-builder>
+        <section class="rubric-card" data-testid="test-form-rubric-summary">
+          <div class="rubric-summary-header">
+            <h3><i class="fa-solid fa-list-check" aria-hidden="true"></i> Active Rubric Criteria ({{ ActiveCriterionNodes.length }})</h3>
+            <div class="rubric-summary-meta">
+              @if (RubricPublishedLabel) {
+                <span class="rubric-version-chip">Published v{{ RubricPublishedLabel }}</span>
+              }
+              @if (EffectiveRubricId) {
+                <button type="button" mjButton size="sm" variant="outline" (click)="OpenEffectiveRubricRecord()">
+                  <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Open in Rubric Author
+                </button>
+              }
+            </div>
+          </div>
+          @if (ActiveCriterionNodes.length === 0) {
+            <p class="rubric-empty-state">No rubric criteria attached to this test yet. Pin a rubric or inherit one from a parent suite, then author criteria in <strong>MJ: Rubrics</strong>.</p>
+          } @else {
+            <div class="rubric-criteria-table-wrap">
+              <table class="rubric-criteria-table">
+                <thead>
+                  <tr>
+                    <th>Criterion</th>
+                    <th>Key</th>
+                    <th class="num">Weight</th>
+                    <th>Gate</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (node of ActiveCriterionNodes; track node.key) {
+                    <tr>
+                      <td>
+                        <div class="criterion-name">{{ node.name }}</div>
+                        @if (node.description) {
+                          <div class="criterion-desc">{{ node.description }}</div>
+                        }
+                      </td>
+                      <td><code>{{ node.key }}</code></td>
+                      <td class="num">{{ node.weight }}</td>
+                      <td>
+                        @if (node.isGate) {
+                          <span class="gate-pill gate-pill--enforced">Gate ≥ {{ node.gateMinimumScore ?? 0 }}</span>
+                        } @else {
+                          <span class="gate-pill">Advisory</span>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
         </section>
-
-        <div class="rubric-split-grid">
-          <section class="rubric-card">
-            <h3><i class="fa-solid fa-clipboard-check" aria-hidden="true"></i> Human Scoring Preview</h3>
-            <mj-rubric-scoring-form
-              [Version]="RubricPublishedVersion"
-              [Answers]="RubricSampleAnswers"
-              (AnswersChange)="OnRubricAnswersChange($event)">
-            </mj-rubric-scoring-form>
-          </section>
-
-          <section class="rubric-card">
-            <h3><i class="fa-solid fa-square-poll-vertical" aria-hidden="true"></i> Rubric Result Preview</h3>
-            <mj-rubric-result
-              [Version]="RubricPublishedVersion"
-              [Result]="RubricScoreResult"
-              [Answers]="RubricSampleAnswers">
-            </mj-rubric-result>
-          </section>
-        </div>
 
         <section class="rubric-card">
           <h3><i class="fa-solid fa-table-columns" aria-hidden="true"></i> DecisionJudge ↔ LLMJudge ↔ Human Matrix</h3>
@@ -317,30 +333,6 @@
             </mj-rubric-comparison-matrix>
           }
         </section>
-
-        @if (ShowReplayHooks) {
-          <div class="rubric-split-grid" data-testid="test-form-replay-hooks">
-            <section class="rubric-card">
-              <h3><i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape Viewer</h3>
-              <mj-run-tape-viewer
-                [Provider]="ProviderToUse"
-                [SourceEntity]="ReplaySourceEntity"
-                [SourceRunId]="ReplaySourceRunId">
-              </mj-run-tape-viewer>
-            </section>
-            <section class="rubric-card">
-              <h3><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote Run to Test</h3>
-              <mj-test-promotion-dialog
-                [Provider]="ProviderToUse"
-                [SourceEntity]="ReplaySourceEntity"
-                [SourceRunId]="ReplaySourceRunId"
-                [Suites]="ReplaySuiteOptions"
-                [Open]="true"
-                (Cancelled)="ShowReplayHooks = false">
-              </mj-test-promotion-dialog>
-            </section>
-          </div>
-        }
       </div>
     }
 
@@ -679,6 +671,35 @@
 
     <!-- Test Runs Tab -->
     @if (activeTab === 'runs') {
+      <div class="test-runs-toolbar">
+        <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
+        <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleReplayHooks()" data-testid="test-runs-replay-btn">
+          <i class="fa-solid fa-film" aria-hidden="true"></i> Replay &amp; Promotion
+        </button>
+      </div>
+      @if (ShowReplayHooks) {
+          <div class="rubric-split-grid" data-testid="test-form-replay-hooks">
+            <section class="rubric-card">
+              <h3><i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape Viewer</h3>
+              <mj-run-tape-viewer
+                [Provider]="ProviderToUse"
+                [SourceEntity]="ReplaySourceEntity"
+                [SourceRunId]="ReplaySourceRunId">
+              </mj-run-tape-viewer>
+            </section>
+            <section class="rubric-card">
+              <h3><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote Run to Test</h3>
+              <mj-test-promotion-dialog
+                [Provider]="ProviderToUse"
+                [SourceEntity]="ReplaySourceEntity"
+                [SourceRunId]="ReplaySourceRunId"
+                [Suites]="ReplaySuiteOptions"
+                [Open]="true"
+                (Cancelled)="ShowReplayHooks = false">
+              </mj-test-promotion-dialog>
+            </section>
+          </div>
+        }
       <div class="runs-tab">
         <!-- Loading State -->
         @if (loadingRuns) {
