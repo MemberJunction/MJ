@@ -9,13 +9,13 @@ import { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity } fr
 import { UUIDsEqual } from '@memberjunction/global';
 import type { MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
-import { ChatMessage, type AIErrorInfo } from '@memberjunction/ai';
+import { ChatMessage } from '@memberjunction/ai';
 import { BaseTestDriver } from './BaseTestDriver';
 import { BuildJudgeOutputEvidence, JudgeOutputEvidence } from '../utils/judge-evidence';
 import type { JudgeCriterionInput } from '../oracles/judge-trace';
 import { ComponentRegistryFetcher, LoadJudgeArtifacts } from './agent-run-evidence';
 import { EnsureImplicitRubricOracle, PublishedVersionPin, ResolveRubric, WeightsForImplicitRubric, type RubricSuiteRow } from '../oracles/rubric-resolution';
-import { BuildErrorInfoDiagnostics, BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
+import { BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
 import {
     BenchmarkDiagnosticInfo,
     DriverExecutionContext,
@@ -267,52 +267,8 @@ export function MessageWhenNoOracleJudged(results: unknown[]): string | undefine
     return results.length === 0 ? 'No oracle judged this run.' : undefined;
 }
 
-type AgentRunErrorInfoLike = Pick<AIErrorInfo, 'httpStatusCode' | 'errorType'>;
-
-interface StructuredErrorCarrier {
-    errorInfo?: AgentRunErrorInfoLike;
-    ErrorInfo?: AgentRunErrorInfoLike;
-    chatResult?: { errorInfo?: AgentRunErrorInfoLike };
-}
-
 function isAgentRunFailed(agentRun: MJAIAgentRunEntity): boolean {
     return !agentRun.Success || agentRun.Status === 'Failed' || agentRun.Status === 'Cancelled';
-}
-
-function readErrorInfoLike(value: unknown): AgentRunErrorInfoLike | undefined {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return undefined;
-    }
-    const candidate = value as Record<string, unknown>;
-    const httpStatusCode =
-        typeof candidate.httpStatusCode === 'number' && Number.isFinite(candidate.httpStatusCode)
-            ? candidate.httpStatusCode
-            : typeof candidate.HttpStatusCode === 'number' && Number.isFinite(candidate.HttpStatusCode)
-              ? candidate.HttpStatusCode
-              : undefined;
-    const errorType =
-        typeof candidate.errorType === 'string' && candidate.errorType.trim().length > 0
-            ? candidate.errorType.trim()
-            : typeof candidate.AIErrorType === 'string' && candidate.AIErrorType.trim().length > 0
-              ? candidate.AIErrorType.trim()
-              : undefined;
-    if (httpStatusCode === undefined && errorType === undefined) {
-        return undefined;
-    }
-    return {
-        httpStatusCode,
-        errorType: errorType as AIErrorInfo['errorType'],
-    };
-}
-
-function extractCarrierErrorDiagnostics(
-    carrier: StructuredErrorCarrier | undefined,
-): Partial<BenchmarkDiagnosticInfo> | undefined {
-    if (!carrier) {
-        return undefined;
-    }
-    const rawInfo = carrier.errorInfo ?? carrier.ErrorInfo ?? carrier.chatResult?.errorInfo;
-    return BuildErrorInfoDiagnostics(readErrorInfoLike(rawInfo));
 }
 
 function extractStepOutputErrorDiagnostics(
@@ -325,9 +281,19 @@ function extractStepOutputErrorDiagnostics(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return undefined;
     }
-    const record = parsed as Record<string, unknown>;
-    const nested = readErrorInfoLike(record.errorInfo ?? record.ErrorInfo);
-    return BuildErrorInfoDiagnostics(nested ?? readErrorInfoLike(record));
+    const errorInfo = (parsed as Record<string, unknown>).errorInfo;
+    if (!errorInfo || typeof errorInfo !== 'object' || Array.isArray(errorInfo)) {
+        return undefined;
+    }
+    const candidate = errorInfo as Record<string, unknown>;
+    const diag: Partial<BenchmarkDiagnosticInfo> = {};
+    if (typeof candidate.httpStatusCode === 'number' && Number.isFinite(candidate.httpStatusCode)) {
+        diag.HttpStatusCode = candidate.httpStatusCode;
+    }
+    if (typeof candidate.errorType === 'string' && candidate.errorType.trim().length > 0) {
+        diag.AIErrorType = candidate.errorType.trim();
+    }
+    return Object.keys(diag).length > 0 ? diag : undefined;
 }
 
 function extractAgentRunErrorDiagnostics(
@@ -339,18 +305,15 @@ function extractAgentRunErrorDiagnostics(
     }
     visited.add(agentRun);
 
-    let errorDiag = extractCarrierErrorDiagnostics(agentRun as MJAIAgentRunEntity & StructuredErrorCarrier);
+    let errorDiag: Partial<BenchmarkDiagnosticInfo> | undefined;
     const steps = (agentRun as Partial<MJAIAgentRunEntityExtended>).Steps ?? [];
     for (const step of steps) {
-        const promptDiag = extractCarrierErrorDiagnostics(
-            step.PromptRun as (typeof step.PromptRun & StructuredErrorCarrier) | undefined,
-        );
         const outputDiag = extractStepOutputErrorDiagnostics(step.OutputData);
         const subDiag =
             step.SubAgentRun && isAgentRunFailed(step.SubAgentRun)
                 ? extractAgentRunErrorDiagnostics(step.SubAgentRun, visited)
                 : undefined;
-        errorDiag = MergeDiagnostics(errorDiag, promptDiag, outputDiag, subDiag);
+        errorDiag = MergeDiagnostics(errorDiag, outputDiag, subDiag);
         if (errorDiag?.HttpStatusCode !== undefined && errorDiag?.AIErrorType !== undefined) {
             break;
         }

@@ -155,13 +155,13 @@ export interface BenchmarkExecutionSummary {
 }
 
 const MISSING_CREDENTIALS_PATTERN =
-    /(?:missing|unset|no|invalid\s+empty)\s+(?:vendor\s+)?(?:api[\s_-]?key|credentials)|api[\s_-]?key\s+(?:is\s+)?(?:missing|not\s+set|required|unset)|AI_VENDOR_API_KEY|credentials\s+(?:are\s+)?(?:missing|not\s+configured|unavailable)/i;
+    /(?:missing|unset|no|invalid\s+empty)\s+(?:vendor\s+)?(?:api[\s_-]?key|credentials)|api[\s_-]?key\s+(?:is\s+)?(?:missing|not\s+set|required|unset)|AI_VENDOR_API_KEY|credentials\s+(?:are\s+)?(?:missing|not\s+configured|unavailable)|no\s+valid\s+api\s+credentials(?:\/keys)?\s+(?:are\s+)?configured|no\s+credentials\s+found|no\s+api[\s_-]?keys?\s+found|no\s+suitable\s+model\s+found/i;
 const AUTH_401_PATTERN =
-    /\bHTTP(?:\/\d(?:\.\d)?)?\s+401\b|\bstatus(?:\s+code)?[\s:=]+401\b|\b401\s+Unauthorized\b/i;
+    /(?:^|(?:error|failed):\s+)401(?:\s|$)|\bHTTP(?:\/\d(?:\.\d)?)?\s+401\b|\bstatus(?:\s+code)?[\s:=]+401\b|\b401\s+Unauthorized\b|\bincorrect\s+api[\s_-]?key\s+provided\b|\binvalid[\s_-]+(?:x-)?api[\s_-]?key\b|\bapi[\s_-]?key\s+(?:not\s+valid|is\s+invalid|expired)\b|\bapi_key_(?:invalid|expired)\b|\bauthentication_error\b/i;
 const RATE_LIMIT_429_PATTERN =
-    /\bHTTP(?:\/\d(?:\.\d)?)?\s+429\b|\bstatus(?:\s+code)?[\s:=]+429\b|\b429\s+Too\s+Many\s+Requests\b|\brate[\s_-]?limit(?:ed|\s+exceeded)\b|\bquota\s+exceeded\b/i;
+    /(?:^|(?:error|failed):\s+)429(?:\s|$)|\bHTTP(?:\/\d(?:\.\d)?)?\s+429\b|\bstatus(?:\s+code)?[\s:=]+429\b|\b429\s+Too\s+Many\s+Requests\b|\btoo\s+many\s+requests\b|\brate[\s_-]?limit(?:ed|\s+exceeded|\s+reached|[\s_-]?error)\b|\bquota\s+exceeded\b|\bexceeded\s+(?:your\s+)?(?:current\s+)?quota\b/i;
 const SERVER_5XX_PATTERN =
-    /\bHTTP(?:\/\d(?:\.\d)?)?\s+5\d{2}\b|\bstatus(?:\s+code)?[\s:=]+5\d{2}\b|\b5\d{2}\s+(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b|\b(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b/i;
+    /(?:^|(?:error|failed):\s+)5\d{2}(?:\s|$)|\bHTTP(?:\/\d(?:\.\d)?)?\s+5\d{2}\b|\bstatus(?:\s+code)?[\s:=]+5\d{2}\b|\b5\d{2}\s+(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b|\b(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b|\boverloaded_error\b/i;
 const NETWORK_TIMEOUT_PATTERN =
     /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b|fetch\s+failed|network\s+timeout|request\s+timed?\s+out|socket\s+hang\s+up|aborted\s+due\s+to\s+timeout/i;
 const MALFORMED_JUDGE_PATTERN =

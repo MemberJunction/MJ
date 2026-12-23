@@ -5,6 +5,7 @@ import {
     type TestRunResult,
 } from '@memberjunction/testing-engine';
 import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
+import { BuildNoModelFoundMessage } from '../../../../AI/Prompts/src/no-model-found-message';
 import {
     PerfBaselineStore,
     type MachineProfile,
@@ -357,10 +358,29 @@ describe('benchmark calibration & inconclusive verdict', () => {
         });
     });
 
-    describe('F-6: end-to-end failed agent run -> ExtractDiagnosticsFromTestResults -> ClassifyBenchmarkOutcome', () => {
+    describe('F-6 / F-1 / F-2: end-to-end failed agent run -> ExtractDiagnosticsFromTestResults -> ClassifyBenchmarkOutcome', () => {
+        const realNoModelFoundMessage = BuildNoModelFoundMessage('Test Prompt', {
+            modelsConsidered: [
+                {
+                    model: { Name: 'Claude Sonnet 4' },
+                    vendor: { Name: 'Anthropic' },
+                    available: false,
+                    driverClass: 'AnthropicLLM',
+                },
+            ],
+        });
+
         it.each([
-            ['provider 429', 'Provider returned HTTP 429 Too Many Requests', 'provider-rate-limit-429'],
-            ['missing API key', 'Missing vendor API key AI_VENDOR_API_KEY__OPENAI', 'missing-credentials'],
+            ['real BuildNoModelFoundMessage', realNoModelFoundMessage, 'missing-credentials'],
+            ['real No credentials found', 'No credentials found for any model-vendor combination. Tried: gpt-4o/OpenAI', 'missing-credentials'],
+            ['SDK 429 Rate limit reached', '429 Rate limit reached for gpt-4o in organization org-123', 'provider-rate-limit-429'],
+            ['SDK 429 exceeded your current quota', '429 You exceeded your current quota, please check your plan and billing details.', 'provider-rate-limit-429'],
+            ['SDK 429 rate_limit_error JSON', '429 {"type":"error","error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}', 'provider-rate-limit-429'],
+            ['SDK 429 rate_limit_error only', '429 {"type":"error","error":{"type":"rate_limit_error"}}', 'provider-rate-limit-429'],
+            ['SDK 401 Incorrect API key provided', '401 Incorrect API key provided: sk-test...', 'provider-auth-401'],
+            ['SDK 503 overloaded_error JSON', '503 {"type":"error","error":{"type":"overloaded_error"}}', 'provider-server-5xx'],
+            ['prefixed 502 Bad Gateway', 'Prompt execution failed: 502 Bad Gateway', 'provider-server-5xx'],
+            ['provider 429 HTTP', 'Provider returned HTTP 429 Too Many Requests', 'provider-rate-limit-429'],
             ['timeout', 'TypeError: fetch failed ETIMEDOUT', 'network-timeout'],
         ] as const)('classifies failed agent run (%s) as inconclusive (exit 2)', (_label, errText, expectedReason) => {
             const failedAgentRun = {
@@ -399,7 +419,7 @@ describe('benchmark calibration & inconclusive verdict', () => {
             expect(outcome.InconclusiveReason).toBe(expectedReason);
         });
 
-        it('classifies structured prompt-run errorInfo on failed agent run as inconclusive (exit 2) without text fallback', () => {
+        it('classifies structured errorInfo persisted in step.OutputData as inconclusive (exit 2) without text fallback', () => {
             const failedAgentRun = {
                 Success: false,
                 Status: 'Failed',
@@ -408,16 +428,18 @@ describe('benchmark calibration & inconclusive verdict', () => {
                     {
                         Success: false,
                         Status: 'Failed',
-                        PromptRun: {
-                            Success: false,
-                            ErrorMessage: 'Opaque failure',
-                            chatResult: {
-                                errorInfo: {
-                                    httpStatusCode: 429,
-                                    errorType: 'RateLimit',
-                                },
+                        ErrorMessage: 'Opaque failure',
+                        OutputData: JSON.stringify({
+                            errorInfo: {
+                                httpStatusCode: 429,
+                                errorType: 'RateLimit',
                             },
-                        },
+                            context: {
+                                success: false,
+                                durationMs: 42,
+                                errorMessage: 'Opaque failure',
+                            },
+                        }),
                     },
                 ],
             } as unknown as MJAIAgentRunEntity;

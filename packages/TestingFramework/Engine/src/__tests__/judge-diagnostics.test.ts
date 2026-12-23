@@ -242,8 +242,8 @@ describe('F-6: typed diagnostics emitted by real drivers and judge oracles', () 
             expect(diag?.ActualModel).toBe('Fallback Model');
         });
 
-        it('F-6: emits structured HttpStatusCode and AIErrorType from failed agent run prompt steps, OutputData, and sub-agent runs', () => {
-            const promptStepRun = {
+        it('F-2/F-6: emits structured HttpStatusCode and AIErrorType only from step.OutputData errorInfo (including sub-agent runs)', () => {
+            const outputDataRun = {
                 Success: false,
                 Status: 'Failed',
                 ErrorMessage: 'Rate limit exceeded',
@@ -251,41 +251,17 @@ describe('F-6: typed diagnostics emitted by real drivers and judge oracles', () 
                     {
                         Success: false,
                         Status: 'Failed',
-                        PromptRun: {
-                            Success: false,
-                            chatResult: {
-                                errorInfo: {
-                                    httpStatusCode: 429,
-                                    errorType: 'RateLimit',
-                                },
-                            },
-                        },
-                    },
-                ],
-            } as unknown as MJAIAgentRunEntityExtended;
-
-            const promptDiag = BuildAgentRunDiagnostics([promptStepRun as MJAIAgentRunEntity]);
-            expect(promptDiag?.HttpStatusCode).toBe(429);
-            expect(promptDiag?.AIErrorType).toBe('RateLimit');
-            expect(promptDiag?.IsExecutionError).toBe(true);
-
-            const outputDataRun = {
-                Success: false,
-                Status: 'Failed',
-                Steps: [
-                    {
-                        Success: false,
-                        Status: 'Failed',
                         OutputData: JSON.stringify({
-                            errorInfo: { httpStatusCode: 503, errorType: 'ServiceUnavailable' },
+                            errorInfo: { httpStatusCode: 429, errorType: 'RateLimit' },
+                            context: { success: false, durationMs: 120, errorMessage: 'Rate limit exceeded' },
                         }),
                     },
                 ],
             } as unknown as MJAIAgentRunEntityExtended;
 
             const outputDiag = BuildAgentRunDiagnostics([outputDataRun as MJAIAgentRunEntity]);
-            expect(outputDiag?.HttpStatusCode).toBe(503);
-            expect(outputDiag?.AIErrorType).toBe('ServiceUnavailable');
+            expect(outputDiag?.HttpStatusCode).toBe(429);
+            expect(outputDiag?.AIErrorType).toBe('RateLimit');
             expect(outputDiag?.IsExecutionError).toBe(true);
 
             const subAgentRun = {
@@ -299,8 +275,16 @@ describe('F-6: typed diagnostics emitted by real drivers and judge oracles', () 
                             Success: false,
                             Status: 'Failed',
                             ErrorMessage: 'Upstream auth error',
-                            errorInfo: { httpStatusCode: 401, errorType: 'Authentication' },
-                            Steps: [],
+                            Steps: [
+                                {
+                                    Success: false,
+                                    Status: 'Failed',
+                                    OutputData: JSON.stringify({
+                                        errorInfo: { httpStatusCode: 401, errorType: 'Authentication' },
+                                        context: { success: false, durationMs: 80, errorMessage: 'Upstream auth error' },
+                                    }),
+                                },
+                            ],
                         },
                     },
                 ],
