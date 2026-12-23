@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as publicApi from '../public-api';
 import {
   MJAccordionModule,
+  MJAnnouncerService,
   MJDialogComponent,
   MJDialogService,
   MJLayerComponent,
@@ -21,6 +22,7 @@ describe('@memberjunction/ng-ui-components', () => {
 
   it('exports its load-bearing classes as constructors', () => {
     expect(MJAccordionModule).toBeTypeOf('function');
+    expect(MJAnnouncerService).toBeTypeOf('function');
     expect(MJDialogComponent).toBeTypeOf('function');
     expect(MJDialogService).toBeTypeOf('function');
     expect(MJLayerComponent).toBeTypeOf('function');

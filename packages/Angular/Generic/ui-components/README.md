@@ -73,6 +73,25 @@ Three things hold across all six:
 
 **A control that renders with no accessible name warns in dev mode** (`WarnIfUnnamed`, alongside the existing `mjButton` and `mjClickable` guards) and is silent in production. It fires when the name would be genuinely empty — including an `aria-labelledby` whose ids resolve to nothing, which names the control no better than no attribute at all. A `placeholder` does **not** count as a name for a form control, since it disappears the moment the user types; `mj-page-search` is the one control that opts into counting it, because its placeholder is the caller's statement of what the box searches.
 
+## Screen reader announcements (`MJAnnouncerService`)
+
+`MJAnnouncerService` is one shared live region for the whole app, built on `@angular/cdk/a11y`'s `LiveAnnouncer`, so a component does not need its own live-region markup:
+
+```typescript
+private announcer = inject(MJAnnouncerService);
+void this.announcer.Announce('Moved card to position 2 of 4');
+```
+
+Announcements are `polite` unless you pass `'assertive'`. Messages sent close together are queued and each is announced in turn; an assertive one goes ahead of the polite ones waiting.
+
+For a value that changes quickly, such as a position while reordering or a result count while typing, use `AnnounceLatest(key, message)`. A newer message with the same key replaces one still waiting, so the user hears where things ended up and not every step on the way:
+
+```typescript
+void this.announcer.AnnounceLatest('card-grid-reorder', 'Moved card to position 4 of 4');
+```
+
+Two limits. Code that calls CDK's `LiveAnnouncer` directly shares the same region and can cut a message short, so send announcements through this service. And a message announced while an `mj-dialog` is open may not be read: the live region sits outside the dialog, and screen readers can ignore content outside an open modal. `mj-layer` does not have this limit.
+
 ---
 
 # Component catalog
