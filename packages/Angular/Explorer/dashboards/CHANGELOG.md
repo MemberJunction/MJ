@@ -1,5 +1,265 @@
 # @memberjunction/ng-dashboards
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- a9792ef: Redesign the MemberJunction Admin application into four authorization-gated tabs (`Overview`, `Analytics & Audit`, `Identity & Access`, `System & Dev`), move ERD into Data Explorer, add `AuthorizationName` nav-item gating, add accordion support to `<mj-left-nav>`, add the `inline` variant to `<mj-page-header>`, and add fluid wide layouts, responsive mobile support, a resizable slide-in user drawer, deep linking, and `UserInfoEngine` preference persistence.
+
+  **Upgrade note:** Built-in `Developer` and `Integration` roles are granted `Admin: Access` and `Data Explorer: ERD` automatically. Custom roles that have access to the Admin application (or need the ERD tab in Data Explorer) will see no Admin tabs until they are granted `Admin: Access` (or one of the granular `Admin: Overview`, `Admin: Analytics`, `Admin: Identity & Access`, `Admin: System & Dev` authorizations). Additionally, the `SystemHealthWidget` dashboard widget (available on Home and custom dashboards) now requires `Admin: Overview` or `Admin: System & Dev` authorization; users without either will see a permission message in place of telemetry metrics.
+
+- 4d21f51: Stop `Entity Vector Sync - Daily` from failing on Canon's Entity Documents (#7923). Canon vectorizes those documents itself and they have no vector index, but they shipped as `Search` documents, so the daily job tried to sync them, reported `Failed`, and skipped the real `Search` document of any entity that had both. They now have their own `Canon` Entity Document Type.
+
+  `EntityVectorSyncer.GetActiveEntityDocuments` returns every Active document of the requested type instead of silently keeping one per entity. Where one document must be chosen for an entity (`SearchEntity`, the check for duplicates at record entry, duplicate runs, and clustering), the choice now prefers a document that has a vector index, through the new `PickPreferredEntityDocument` in `@memberjunction/core`.
+
+  Documents that name no vector store are no longer offered where their vectors would be read: the Duplicates, Visualize and Cluster pickers and the Knowledge Hub threshold settings leave them out (`HasVectorStore`, `KnowledgeHubMetadataEngine.GetVectorBackedEntityDocuments`), and the Vectors page disables Sync for them. `DuplicateRecordDetector.FindCandidatesForValues` uses an entity's `Record Duplicate` document when it has one, so MJ Peer Sync's duplicate check now matches against that document's index even where an older `Search` document exists. `Entity Vector Sync - Daily` does not refresh `Record Duplicate` documents, so schedule `Vectorize Entity` for them to keep that index current. When an entity has only `Canon` or `Context` documents the method returns no candidates instead of throwing; a `Record Duplicate` or `Search` document with no vector store still throws.
+
+  The metadata sync in this release sets the six shipped Canon documents to `Active`, type `Canon`, with no vector index, vector database or AI model. An install that deactivated them, or gave them an index, to stop the daily job from failing has that edit overwritten; neither workaround is needed any more.
+
+- 22fe5de: Upgraded the Communications workspace and supporting backend capabilities to the unified Communications compliance infrastructure:
+  - **Communication Types, Engine & SendGrid**: Extended `CreateDomainAuthParams` with `AutomaticSecurity`, `CustomDkimSelector`, `CustomSpf`, and `Default`, updated `SendGridProvider` to forward all DNS provisioning options and map manual-security records (`mail_server`, `dkim`, `subdomain_spf`), and exposed `CommunicationLogID` on `MessageResult`.
+  - **CoreActions (`Send To Audience`)**: Extended `SendToAudienceAction` and its metadata parameters to support `SendingEnvelope` + `MessagePayload` dispatch (`SenderID`, `PreferenceID`, `MessageClass`, `ChannelID`, `ProviderID`, `TemplateID`, `ExcludeSources`, `ScheduledAt`, `IsDryRun`, `DeliveryGuarantee`, `HTMLBody`) alongside redacted `PreviewRecipients` and compliance outcome outputs.
+  - **MJCoreEntitiesServer (`MJJurisdictionMemberEntityServer`)**: Added server-side DAG integrity validation on `MJ: Jurisdiction Members` saves to prevent self-membership, duplicate edges, and multi-hop cycles.
+  - **MJServer (`Communications.EraseEndpointPII`, `Communications.SendTestMessage`, `Communications.InspectJurisdiction`, `Communications.GetLogAggregates`, `Communications.TransitionPrincipalPreference`, Sending Domain DNS, Sandboxed Test Preview Routes)**: Exposed `Communications.EraseEndpointPII` (dry-run preview + live GDPR PII erasure), `Communications.SendTestMessage` (Preview, DryRun, and live single-recipient test sends with template rendering, optional FLS-projected Preview-as-Person hydration, automatic sandboxed preview unsubscribe/preference URLs, and optional compliance gate), `Communications.InspectJurisdiction` (authoritative transitive rollup, effective regimes, active rule counts, and quiet-hours IANA timezones), `Communications.GetLogAggregates` (server-side `count_only` aggregations for Monitor, Providers, and Bulk Runs), `Communications.TransitionPrincipalPreference` (atomic preference state transition + consent audit log write inside `RunInEntityTransaction`), non-mutating `preview` / `preview-<senderId>` token support on `/comms/unsubscribe/:token` and `/comms/preferences/:token` (returning allowlisted sender branding and static sample preferences without querying `MJ: Communication Preferences`), forwarded full DNS provisioning options in `Communications.CreateSendingDomain`, and added live DNS verification fallback (`VerifyDnsRecordsLive`) for custom/manual DNS records in `Communications.VerifySendingDomain`.
+  - **Generic Communications (`@memberjunction/ng-communications`)**: Added `PreviewMode` test-send banner and simulated save/unsubscribe messaging to `CommsPreferenceCenterComponent` so test-send links render the real hosted preference center without mutating consent records.
+  - **Explorer Dashboards (`Communication`)**: Upgraded New Message (with Audience vs. Single/Test Email mode and HTML body support), Monitor, Logs & Threads, Providers & Ingress (with Test Send modal), Templates (with Send Test Email modal), Bulk Runs, and Compliance & Admin (with full Sending Domains & DNS inline editor, provisioning options, custom DNS record CRUD, DMARC helper, copy buttons, validation error diagnostics, revoke confirmation modal, and Hybrid Jurisdictions & Hierarchy inspector with vanilla-form New/Edit links, parent/child membership management, transitive effective regimes/timezones rollup, and Gate Simulator handoff).
+  - **Sending domain, erasure and audience-send hardening**: `MJCommunicationSendingDomainEntityServer` puts a saved sending domain back to `Pending` (clearing `VerifiedAt` and DNS record validation) when its domain name, provider, credential or provider domain ID changes; `Communications.VerifySendingDomain` and `Communications.CreateSendingDomain` refuse a `Revoked` domain, and live-DNS verification of hand-entered records is refused for a provider that issues its own domain-authentication records; `BaseEngine.StartLog` records `RecipientAddress`, and erasure also finds older classic-send logs by the `To` value in `MessageContent`; a templated `SendToAudience` loads and stores only the record fields its template references; Communication tabs embedded in the shell ignore other tabs' query-param changes.
+  - **Sending domain status rules and reinstate**: `MJCommunicationSendingDomainEntityServer` now refuses a save that creates or changes a row to `Verified` outside `Communications.VerifySendingDomain`, refuses any change to a `Revoked` row, resets a row to `Pending` when its DNS records change, and clears a provider domain ID left over from a changed domain name, provider or credential. Added `Communications.ReinstateSendingDomain` (Communications admins only), which moves a `Revoked` domain back to `Pending` with its earlier verification and provider domain ID cleared, and a Reinstate action in the Sending Domains tab; settings and DNS records of a revoked domain are locked there. `Communications.DeleteSendingDomain` reports success for a domain that is already revoked.
+
+- bdedecb: Add the Guided Tours framework primitive (Phases 0–3) and extract `@memberjunction/graph` as a standalone zero-dependency graph engine.
+  - **`@memberjunction/graph`**: Extract generic DAG/state-machine traversal (`IGraphRepository`, `FindEligibleNodes`, `EvaluateOutgoingEdges`, `IsJoinSatisfied`, `DetectCycle`), topological/reachability/dominator algorithms, and pure Sugiyama layered layout (`LayoutGraphNodes`, `RankGraphNodes`, `GraphLayoutBounds`) from `@memberjunction/ai-core-plus` into a standalone L0 package shared by Flow agents, TaskGraph, and Guided Tours.
+  - **Guided Tours schema, JSONTypes & Remote Operations**: Add the 14-table Guided Tours schema (`Tour`, `TourVersion`, `TourStep`, `TourStepPath`, `TourStepType`, `TourTrigger`, `TourPrerequisite`, `TourSurface`, `TourSurfaceTour`, `LearningPath`, `LearningPathTour`, `TourRun`, `TourRunStep`, `TourOverride`), strongly typed `Configuration` / `Anchor` / `Completion` / `Goal` / `Prepare` / `LaunchPolicy` / `Definition` `JSONType` interfaces, and 5 `Tours.*` Remote Operations (`RecordEvents`, `EvaluatePredicates`, `GetSurfaceTours`, `ClaimGuestRuns`, `PublishTour`).
+  - **`@memberjunction/tours-runtime` & `TourEngine`**: Add the pure TypeScript `TourSession` runtime with pluggable step logic (`Spotlight`, `Action`, `Modal`, `Banner`, `Beacon`, `Choice`, `Media`, `AskAgent`, `EmbeddedComponent`), 13 anchor strategies, 10 completion checks, 7 smart triggers, eligibility & interruption-budget chain, `Visual` / `Verify` / `Recorder` directors, `TourAgentToolkit`, and `TourEngine` client metadata/progress cache with optimistic run overlays.
+  - **`@memberjunction/ng-tours` & `<mj-tour-host>` web element**: Add Light DOM tour overlays isolated via `@layer mj-tours-defaults` + `mjt-` classes + `--mj-z-tour-*` tokens, SVG `evenodd` spotlight cutout, `SiblingInertManager` / `TourFocusManager` (including `ArrowLeft`/`ArrowRight` navigation), runtime `ComponentSpec` interactive steps (`<mj-react-component>`), and a two-stage standalone `<mj-tour-host>` custom element (`mj-tours.js` shell + lazy `mj-tours-session.js` + split step chunks).
+  - **`@memberjunction/tours-server` & shared embed sessions**: Add `MJTourEntityServer` / `MJTourStepEntityServer` / `MJTourVersionEntityServer` immutability & canonical SHA-256 snapshotting, server predicates, Remote Operations (with automatic initial v1 snapshotting on first run and `UI`-role ownership enforcement), Actions, `TourSurface` (`ts_*`) guest session support in `WidgetSessionService` with RV4 guest-to-user claim and RV5 erasure, 36 core shipped tours (155 steps), 2 interactive `ComponentSpec` tour widgets, 11 learning paths, and deterministic server integration bundle `IT244` (`guided-tours`).
+  - **MJ Explorer, Tour Studio, Embedded Sage (`Chrome="bar"`) & `tour-anchors` check**: Integrate `ExplorerTourHost`, shell User Menu Tours & Learning Paths launcher, Omnibar tour search & `"how do I"` signal, 4-tab `TourStudioDashboard`, compact `Chrome="bar"` mode on `<mj-realtime-session-overlay>` & `<mj-realtime-widget>` gated behind `Tours.SageVoiceGuide.Enabled` (default `false`), headless `TourChannel` driving verbs (`highlight`, `selectChoice`, `advanceStep`, `goBack`, `demonstrateStep`) with a 3-tier safety gate, `FormAnchorNavigator`, and the `tour-anchors` static standards check.
+
+- Modernize the Integrations application into a 4-tab layout (`Overview`, `Integrations`, `Activity`, `Schedules`) built on the composable Card Grid dashboard architecture, consolidate Activity and Connector Analytics into one **Activity & Telemetry** workspace, improve error visibility, and expose additional integration framework operations in `GraphQLIntegrationClient`:
+  - **`@memberjunction/graphql-dataprovider`**: Expand `GraphQLIntegrationClient` with `ProbeCredentials`, `ReactivateConnection`, `EnqueueSync`, `ListSchedules`, `ListCustomColumnCandidates`, `PromoteCustomColumns`, `GetSyncConfig`, `SetSyncConfig`, `GetConnectorSettingsSchema`, `GenerateAction`, `StartSchemaRefresh`, `SchemaEvolution`, `ListRuns`, and `TailRunEvents`, and extend `DeactivateConnection`, `StartSync`, `CreateSchedule`, and `GetSyncHistory`.
+  - **`@memberjunction/ng-integration-analytics`**: Guard `ParseConnectorRunAnalytics`, `HTTPStatusCounts`, and `BuildConnectorDriftRows` against partial `AnalyticsJSON` payloads, normalize shorthand `P50Ms`/`P95Ms` latency fields, prevent `null ms` rendering, and add an optional `[ShowHeader]` input on `<mj-connector-run-detail>`.
+  - **`@memberjunction/ng-dashboards` (`Integration`)**:
+    - Replace the hardcoded Overview view with `<mj-dashboard-editor>` in `card-grid` mode backed by `Integrations Overview` dashboard metadata, a 5-card live KPI header strip, a shared `IntegrationOverviewDataService`, and 8 standalone compiled `BaseDashboardPart` widgets (`IntegrationKpiSummaryWidget`, `IntegrationHealthGridWidget`, `IntegrationRecentActivityWidget`, `IntegrationSyncVolumeWidget`, `IntegrationScheduleTimelineWidget`, `IntegrationDriftAlertsWidget`, `IntegrationConnectorHealthWidget`, `IntegrationActiveOpsWidget`).
+    - Consolidate `Activity` and `Connector analytics` into one **Activity & Telemetry** tab (`All Runs | Connector Telemetry` mode switcher, 4-card telemetry KPI strip, 4-tab Run Inspector with `Entities`, `Telemetry`, `API Logs`, and `Live Tail`, and `Share Preview`, gated by `UserCanViewConnectorAnalytics()`). Retain `ConnectorAnalyticsComponent` registered for backward-compatible deep links.
+    - Compact Integrations Directory cards (Cards/Table view toggle, fixed footer wrapping and clipping, dark-mode delete dialog, null-credential fix, full run status badges), reorganize the Integration Detail toolbar into 4 sub-tabs (`Entity Maps`, `Schema, Drift & Actions`, `Schedules`, `Tuning & Settings`), and fix `VisualFieldEditorComponent` visible-index selection and save error checks.
+    - Rebuild Schedules into a compact 52px fleet table, collision-free dynamic-lane 24-hour timeline, and shared `IntegrationScheduleDrawerComponent` backed by `MJ: Scheduled Jobs` GraphQL mutations.
+    - Add `IntegrationFeedbackService`, `IntegrationToastHostComponent`, and `IntegrationErrorBannerComponent` across all tabs, fix `IntegrationDataService.ComputeKPIs` error-rate calculation, and remove 4 unused legacy components (`PipelinesComponent`, `MappingWorkspaceComponent`, `IntegrationCardComponent`, `RunHistoryPanelComponent`).
+  - **`@memberjunction/ng-shared`**: Add `MOVED_NAV_ITEMS` redirect from `Integrations / Connector analytics` to `Integrations / Activity?view=telemetry` so legacy URLs and Home pins continue to open.
+  - **`@memberjunction/ng-explorer-core` & `@memberjunction/ng-bootstrap`**: Update generated class registration and lazy feature manifests for the new Integration widgets and removed legacy components.
+
+- 786c6fe: Add the Postmark communication provider (`@memberjunction/communication-postmark`) as a peer of SendGrid, including outbound email sending (`POST /email`), DryRun support, inbound webhook subscription management and inline JSON parsing, outbound event webhook authentication and normalization, sending domain authentication (DKIM, Return-Path, and DMARC verification), suppression removal, MJServer inbound routing, ServerBootstrap registration, dashboard icon/color mappings, and declarative Postmark provider and credential-type metadata.
+
+  Postmark inbound email is always treated as sender-unverified (`SenderAuthVerified = false`): Postmark supplies no tamper-proof `Authentication-Results` header, so none is trusted.
+
+  Cross-provider changes in `@memberjunction/server` that apply to every communication provider, not only Postmark:
+  - The inbound (`/comms/inbound/...`) and event-webhook (`/comms/webhooks/...`) routes now answer with the provider's `SuggestedResponseStatus` when it is 2xx instead of a fixed `202` (for example `200` for SendGrid/Twilio inbound, `204` for Gmail push).
+  - Sending-domain operations for a domain linked to a credential set `disableEnvironmentFallback: true`, so a credential missing its key fails instead of silently using the deployment-wide environment key.
+  - Webhook request headers are no longer stored in `comms.activity` work-queue payloads for dynamically resolved providers.
+  - The event-webhook route loads `CommunicationEngine` on first use instead of answering 404 while the engine is cold.
+
+  `@memberjunction/communication-types` adds the optional `CreateDomainAuthParams.ExistingProviderDomainID`.
+
+- d760c66: Add namespace-aware Dashboard Widget Picker and Dashboard Studio Left-Rail Palette (`<mj-widget-namespace-browser>`) with Option A hierarchical `/` namespace tree sidebar, Option B responsive drill-down fallback below 640px, `MJ: Applications`-derived root icons/colors/descriptions, `UserInfoEngine`-persisted grouping/pinned/recent preferences, and zero-migration hybrid semantic search via a new `Components Search` EntityDocument (`gte-small (Local)`).
+
+### Patch Changes
+
+- 08ca097: Add Agent Computer Egress Governance & Swarm-Collusion Guard: 5-tier hierarchical egress policy resolver with immutable Org Ceiling SSRF/private/direct-mesh invariants, category presets & wildcard compiler built on `CompileSubstrateEgressRules`, per-actor asymmetric upload quotas & non-destructive `quarantine_egress` circuit breakers, fleet-wide cross-actor dead-drop collusion detector, out-of-band fail-closed small decision-model auditor, and a composable **Agent Egress & Safety** panel inside the Unified Admin app (`Admin → System & Dev → Governance & Schema`) with operator configuration guide and cropped UI screenshots.
+- 735d927: Polish MJExplorer responsive mobile/tablet UX and PWA support while preserving the full responsive Explorer shell (ADR-7):
+  - Add PWA web app manifest, neutral MemberJunction 192px/512px PNG icons, `viewport-fit=cover`, `theme-color`, and `env(safe-area-inset-*)` spacing across shell header, mobile drawer, app launcher, filter sheet, login theme toggle, and chat overlay.
+  - Raise mobile (`<= 768px`) header and login interactive touch targets to `>= 44×44px` with zero horizontal overflow.
+  - Fix search input border overflow on narrow phone viewports (`<= 430px`), fix raw lowercase route slug display in Data Explorer headers, add safe-area FAB clearance to prevent corner-badge overlap, and unify inconsistent `700px` breakpoints to `768px`.
+  - Default `ng-entity-viewer` to Card view on phone viewports (`<= 768px`) when no view mode was explicitly chosen while preserving explicit user switches back to Grid view, and add responsive `@media (max-width: 768px)` rules across remaining Explorer dashboards using MJ semantic design tokens.
+  - Resolve the `<mj-card>` selector collision between `@memberjunction/ng-ui-components` and `@memberjunction/ui-primitives-core` by renaming the expandable grid card selector to `<mj-grid-card>`, delegating base surface/ARIA state to `ComputeCardProps`, and removing the `:has(> .mj-card)` CSS hack.
+- a3a8385: Fix `APIKeyListComponent` hanging on "Loading API keys..." in zoneless Angular mode by invoking `ChangeDetectorRef.markForCheck()` when `LoadKeys()` and `ApplyFilters()` complete, and mark view dirty on view/dialog state transitions in `APIKeysResourceComponent`.
+- 519d751: Send session credentials on every authenticated Connected Accounts request, and surface `errorMessage`, `error`, or `message` from a failed response — including the HTTP status — when the organization enablement toggle or another connected-account call is rejected.
+- 7b1a4d9: Keep the Data Explorer next-page control clear of the floating chat bubble, and trim two duplicated graphs out of the mobile Hermes bundle.
+
+  `mj-pagination` reads `--mj-pagination-padding-right`, which defaults to `--mj-space-3`, so grids and modals that do not set it stay compact. Data Explorer sets the variable on the entity canvas: the desktop inset is the bubble's right margin plus its diameter plus a small gap, and only while the record drawer is closed (the drawer already covers that corner). At 768px and below the split pane stacks, so the smaller phone bubble's inset applies whether or not the drawer is open. The sticky grid totals bar uses the same variable. The pager wraps instead of clipping when the inset and the controls no longer fit on one line.
+
+  The iOS Hermes entry already includes the ADR-3 entity trim. Two further cuts stay on the existing diet: `rxjs` and `rxjs/operators` both resolve to the esm5 entry (the cjs operator graph was a second copy of the same Observable), and `@memberjunction/viewing-core` modules that MobileApp does not call — pulled in only by the package barrel's `export *` — resolve to an empty ESM module. `FieldFormatterCore`, `ViewerQueryPlanner`, and the two modules they import stay intact. The package specifier itself is not stubbed.
+
+- e87e567: Fixes live integration sync progress reporting across the engine, ownership persistence, GraphQL layer, and Explorer dashboard:
+  - Adds `SyncProgressAggregator` to aggregate per-map, per-phase (`Pull` and `Push`) totals, count `EntityMapsCompleted` strictly from completed maps, format multi-map `CurrentEntity` labels, and persist bounded `Maps` summaries in `ProgressJSON`.
+  - Serializes `RunOwnershipService.WriteProgress` with leading/trailing coalesced flushes, drains in-flight progress writes and heartbeat renewals via `FlushProgress()` before terminal saves, and preserves `ProgressJSON` across full-row entity saves.
+  - Seeds resumed runs from completed map entries without double-counting interrupted maps, preserves `StartedAt` and prior `TotalRecords`, wires `SyncLogger`/`IntegrationProgressEmitter`/run recorder on resume, and reports progress from PeerSync (`MemberJunctionConnector.RunPipeline`).
+  - Exposes `RunID`, `Status`, `RecordsDeleted`, and `Maps` on `IntegrationGetSyncProgress` / `IntegrationGetActiveOperations` and adds typed `GetSyncProgress` and `GetActiveOperations` methods to `GraphQLIntegrationClient`. Note for external API consumers: `GetSyncProgressAsync` and `IntegrationGetSyncProgress` now return `IsRunning: true` with `Status: 'Queued'` for queued runs (measuring elapsed time from enqueue `StartedAt`).
+  - Enriches only `In Progress` runs with `ProgressJSON` in Explorer's `IntegrationDataService` and `ActivityComponent` so live record counts display without downloading `ProgressJSON` for historical runs.
+
+- 26d8f46: Explorer loads Chat folders and conversations during idle time for users with Chat access. Opening Chat reuses the same request, including shared folder permissions.
+
+  The floating live call now has one header, labeled controls and a shared panel for screen visibility and optional tab control. Its minimized bar keeps a green call indicator on a softer, theme-aware background.
+
+  Users can mute and unmute the microphone from the minimized live call bar. The floating bar and expanded controls share the same microphone state.
+
+  Realtime agents prefer direct app tools during screen sharing. Users can stop sharing and revoke control from the source indicator without leaving the call.
+
+  Agents can list, add, and move sections in an editable Card Grid dashboard on Home or in the dashboard editor. Changes stay in the draft until the user saves.
+
+  ComponentSpec dashboards use their own data provider. An unavailable AI method no longer prevents the rest of a dashboard from rendering.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [d0bb415]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [80eec02]
+- Updated dependencies [735d927]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [fcf5588]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [38d7d9e]
+- Updated dependencies [68bdbe5]
+- Updated dependencies [186da38]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [2512dbb]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [cb4a668]
+- Updated dependencies [5dc7470]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [c022714]
+- Updated dependencies [9289779]
+- Updated dependencies [c514159]
+- Updated dependencies [40fd7bd]
+- Updated dependencies [7b1a4d9]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [6483f0b]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [e87e567]
+- Updated dependencies
+- Updated dependencies [8b60706]
+- Updated dependencies [3c97651]
+- Updated dependencies [aaa781e]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [786c6fe]
+- Updated dependencies [7724bcc]
+- Updated dependencies [0f27f10]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [ae3ac16]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ng-base-application@6.3.0-edge.7
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.7
+  - @memberjunction/ng-shared@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/ng-clustering@6.3.0-edge.7
+  - @memberjunction/communication-types@6.3.0-edge.7
+  - @memberjunction/ng-conversations@6.3.0-edge.7
+  - @memberjunction/interactive-component-types@6.3.0-edge.7
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.7
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ng-notifications@6.3.0-edge.7
+  - @memberjunction/ng-search@6.3.0-edge.7
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.7
+  - @memberjunction/credentials@6.3.0-edge.7
+  - @memberjunction/feature-pipelines@6.3.0-edge.7
+  - @memberjunction/ng-auth-services@6.3.0-edge.7
+  - @memberjunction/ng-base-forms@6.3.0-edge.7
+  - @memberjunction/ng-artifacts@6.3.0-edge.7
+  - @memberjunction/testing-engine-base@6.3.0-edge.7
+  - @memberjunction/ng-testing@6.3.0-edge.7
+  - @memberjunction/ng-tabstrip@6.3.0-edge.7
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.7
+  - @memberjunction/graph@6.3.0-edge.7
+  - @memberjunction/tours-runtime@6.3.0-edge.7
+  - @memberjunction/ng-tours@6.3.0-edge.7
+  - @memberjunction/ng-shared-generic@6.3.0-edge.7
+  - @memberjunction/ng-task-graph-editor@6.3.0-edge.7
+  - @memberjunction/ui-primitives-core@6.3.0-edge.7
+  - @memberjunction/ng-integration-analytics@6.3.0-edge.7
+  - @memberjunction/public-pages-core@6.3.0-edge.7
+  - @memberjunction/tag-engine-base@6.3.0-edge.7
+  - @memberjunction/api-keys-base@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/ng-action-gallery@6.3.0-edge.7
+  - @memberjunction/ng-actions@6.3.0-edge.7
+  - @memberjunction/ng-agent-requests@6.3.0-edge.7
+  - @memberjunction/ng-agents@6.3.0-edge.7
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.7
+  - @memberjunction/ng-archive-manager@6.3.0-edge.7
+  - @memberjunction/ng-base-types@6.3.0-edge.7
+  - @memberjunction/ng-brand-kits@6.3.0-edge.7
+  - @memberjunction/ng-code-editor@6.3.0-edge.7
+  - @memberjunction/ng-composer@6.3.0-edge.7
+  - @memberjunction/ng-container-directives@6.3.0-edge.7
+  - @memberjunction/ng-credentials@6.3.0-edge.7
+  - @memberjunction/ng-entity-relationship-diagram@6.3.0-edge.7
+  - @memberjunction/ng-export-service@6.3.0-edge.7
+  - @memberjunction/ng-filter-builder@6.3.0-edge.7
+  - @memberjunction/ng-flow-editor@6.3.0-edge.7
+  - @memberjunction/ng-list-management@6.3.0-edge.7
+  - @memberjunction/ng-media-player@6.3.0-edge.7
+  - @memberjunction/ng-messaging-apps@6.3.0-edge.7
+  - @memberjunction/ng-map-view@6.3.0-edge.7
+  - @memberjunction/ng-pages@6.3.0-edge.7
+  - @memberjunction/ng-query-viewer@6.3.0-edge.7
+  - @memberjunction/ng-react@6.3.0-edge.7
+  - @memberjunction/ng-record-process-studio@6.3.0-edge.7
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.7
+  - @memberjunction/ng-rubrics@6.3.0-edge.7
+  - @memberjunction/ng-scheduling@6.3.0-edge.7
+  - @memberjunction/ng-trees@6.3.0-edge.7
+  - @memberjunction/ng-user-routines@6.3.0-edge.7
+  - @memberjunction/ng-versions@6.3.0-edge.7
+  - @memberjunction/integration-engine-base@6.3.0-edge.7
+  - @memberjunction/record-set-processor-base@6.3.0-edge.7
+  - @memberjunction/rubrics-base@6.3.0-edge.7
+  - @memberjunction/templates-base-types@6.3.0-edge.7
+  - @memberjunction/viewing-core@6.3.0-edge.7
+  - @memberjunction/work-queue-base@6.3.0-edge.7
+  - @memberjunction/export-engine@6.3.0-edge.7
+  - @memberjunction/ng-graph-view@6.3.0-edge.7
+  - @memberjunction/predictive-studio-core@6.3.0-edge.7
+  - @memberjunction/ng-markdown@6.3.0-edge.7
+  - @memberjunction/ng-word-cloud@6.3.0-edge.7
+  - @memberjunction/video-studio-core@6.3.0-edge.7
+  - @memberjunction/lists-base@6.3.0-edge.7
+  - @memberjunction/theme-engine@6.3.0-edge.7
+  - @memberjunction/work-queue-core@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

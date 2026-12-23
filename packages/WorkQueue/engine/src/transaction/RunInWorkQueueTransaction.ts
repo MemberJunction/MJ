@@ -11,10 +11,11 @@ export interface TransactionOutcome<T> {
  * Runs work inside one provider-arbitrated transaction. With a caller executor the work joins the caller's
  * transaction (a savepoint when one is already open). Without one, it runs on an independent instance with its
  * own transaction stack, so concurrent units of work on the shared server provider never interleave (03 §11).
+ * `isNested` tells the work whether it joined a transaction that was already open.
  */
 export async function RunInWorkQueueTransaction<T>(
     source: WorkQueueExecutorSource,
-    work: (tx: WorkQueueTransactionalExecutor) => Promise<TransactionOutcome<T>>,
+    work: (tx: WorkQueueTransactionalExecutor, isNested: boolean) => Promise<TransactionOutcome<T>>,
     callerExecutor: WorkQueueTransactionalExecutor | null = null,
 ): Promise<T> {
     if (callerExecutor) {
@@ -30,11 +31,11 @@ export async function RunInWorkQueueTransaction<T>(
 
 async function RunScoped<T>(
     tx: WorkQueueTransactionalExecutor,
-    work: (tx: WorkQueueTransactionalExecutor) => Promise<TransactionOutcome<T>>,
+    work: (tx: WorkQueueTransactionalExecutor, isNested: boolean) => Promise<TransactionOutcome<T>>,
 ): Promise<T> {
     const scope = await tx.BeginEntityTransaction();
     try {
-        const outcome = await work(tx);
+        const outcome = await work(tx, scope.IsNested);
         if (outcome.Commit) {
             await scope.Commit();
         } else {
@@ -59,17 +60,21 @@ async function RollbackQuietly(scope: EntityTransactionScope): Promise<void> {
 const defaultWait = (attempt: number): Promise<void> =>
     new Promise(resolve => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 80)));
 
-/** Retries an operation that failed with a deadlock, serialization error or lock timeout. Other errors propagate at once. */
+/**
+ * Retries an operation that failed with a deadlock, serialization error or lock timeout. Other errors propagate at once,
+ * and so does every error while `canRetry` returns false.
+ */
 export async function RetryTransient<T>(
     operation: () => Promise<T>,
     attempts = 3,
     wait: (attempt: number) => Promise<void> = defaultWait,
+    canRetry: () => boolean = () => true,
 ): Promise<T> {
     for (let attempt = 1; ; attempt++) {
         try {
             return await operation();
         } catch (error) {
-            if (attempt >= attempts || !IsTransientDatabaseError(error)) {
+            if (attempt >= attempts || !canRetry() || !IsTransientDatabaseError(error)) {
                 throw error;
             }
             await wait(attempt);

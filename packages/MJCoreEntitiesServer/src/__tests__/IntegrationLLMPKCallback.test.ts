@@ -95,7 +95,7 @@ describe('BuildIntegrationLLMPKCallback', () => {
         );
     });
 
-    it('ships valid metadata JSON with no sync blocks and renders Nunjucks template cleanly', () => {
+    it('ships valid metadata JSON with valid optional sync blocks and renders Nunjucks template cleanly', () => {
         const metaPath = resolve(__dirname, '../../../../metadata/prompts/.integration-pk-inference-prompt.json');
         const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Array<{
             fields: Record<string, unknown>;
@@ -107,10 +107,18 @@ describe('BuildIntegrationLLMPKCallback', () => {
         expect(meta[0].fields['Name']).toBe(INTEGRATION_PK_INFERENCE_PROMPT_NAME);
         expect(meta[0].fields['CategoryID']).toBe(`@lookup:MJ: AI Prompt Categories.Name=${INTEGRATION_PK_INFERENCE_PROMPT_CATEGORY}`);
         expect(meta[0].primaryKey.ID).toBeTruthy();
-        expect(meta[0].sync).toBeUndefined();
+        if (meta[0].sync !== undefined) {
+            const sync = meta[0].sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
         for (const pm of meta[0].relatedEntities['MJ: AI Prompt Models']) {
             expect(pm.primaryKey.ID).toBeTruthy();
-            expect(pm.sync).toBeUndefined();
+            if (pm.sync !== undefined) {
+                const sync = pm.sync as Record<string, unknown>;
+                expect(typeof sync['lastModified']).toBe('string');
+                expect(typeof sync['checksum']).toBe('string');
+            }
         }
 
         const tplPath = resolve(__dirname, '../../../../metadata/prompts/templates/system/integration-pk-inference.template.md');

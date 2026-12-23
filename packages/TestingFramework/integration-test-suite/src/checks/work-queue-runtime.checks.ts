@@ -1,13 +1,14 @@
 /**
- * work-queue-runtime.checks.ts — the 'work-queue-runtime' bundle (WR1–WR19): the durable work queue's MJ runtime
+ * work-queue-runtime.checks.ts — the 'work-queue-runtime' bundle (WR1–WR24): the durable work queue's MJ runtime
  * against the live database — WorkQueueHost (long-running and one-shot), direct Database consumers, the operator
- * Remote Operations, the sweeper, the deduplication ledger, cancel, and the REST publish endpoint. Deterministic,
+ * Remote Operations, the sweeper, the deduplication ledger, publish lock order, cancel, and the REST publish endpoint. Deterministic,
  * no model calls, server transport; runs on SQL Server and PostgreSQL.
  *
  * Every fixture is named 'mj-it-wq-…'. Setup removes leftovers from an interrupted run before creating fresh
  * fixtures; Teardown removes them again. Checks run in array order; each settles or discards what it creates.
  */
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DatabaseProviderBase, RunView, type RemoteOpResult, type UserInfo } from '@memberjunction/core';
@@ -28,8 +29,8 @@ import {
     type WorkMessage, type WorkOutcome,
 } from '@memberjunction/work-queue-core';
 import {
-    BaseWorkHandler, CreateDatabaseConformanceHarness, MJWorkLogger, SharedProviderSource, WorkQueueEngine,
-    WorkQueueHost, WorkQueueSweeper, type DeadLetteredEvent,
+    BaseWorkHandler, CreateDatabaseConformanceHarness, DatabaseTransportDriver, DeduplicationLedger, IsTransientDatabaseError,
+    MJWorkLogger, SharedProviderSource, WorkQueueEngine, WorkQueueHost, WorkQueueSweeper, type DeadLetteredEvent,
 } from '@memberjunction/work-queue-engine';
 import { RunConformanceChecks } from '@memberjunction/work-queue-core/testing';
 import {
@@ -45,6 +46,15 @@ const WAIT_TIMEOUT_MS = 20000;
 const CANCEL_LEASE_SECONDS = 15;
 /** WR16: the cancelled row must be Discarded well before its 15 s lease could have expired. */
 const CANCEL_DISCARDED_WITHIN_MS = 12000;
+
+/** Long enough for a competing publish to reach its blocking statement, and past PostgreSQL's 1 s deadlock_timeout. */
+const BLOCKED_PUBLISH_MS = 2000;
+/** WR22 and WR23: each round is one race, so several rounds make a wrong lock order show up reliably. */
+const CONTENTION_ROUNDS = 10;
+/** WR24: long enough for the batch to wait for its second key, but under PostgreSQL's 1 s deadlock_timeout, which picks the batch as the victim. */
+const BATCH_WAITING_MS = 500;
+/** WR24: tries at a deadlock that ends the batch, for a slow machine where the batch or the test is late. */
+const DEADLOCK_ATTEMPTS = 5;
 
 const NAMES = {
     EventsTopic: `${PREFIX}events`,
@@ -168,6 +178,108 @@ async function settleAll(consumer: ITransportConsumer, deliveries: ReceivedDeliv
     }
 }
 
+/**
+ * Runs `work` on an independent provider whose open transaction holds the publish-order lock of `partitionKey` on the
+ * Ordered topic, then rolls back unless `work` committed.
+ */
+async function withPublishOrderLock(
+    user: UserInfo, partitionKey: string, work: (caller: DatabaseProviderBase, commit: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+    const engine = WorkQueueEngine.Instance;
+    const driver = await engine.GetDriver(DATABASE_TRANSPORT_ID);
+    if (!(driver instanceof DatabaseTransportDriver)) {
+        throw new Error('the seeded Database transport did not resolve to DatabaseTransportDriver');
+    }
+    const caller = await fx().Provider.CreateIndependentInstance();
+    try {
+        const scope = await caller.BeginEntityTransaction();
+        try {
+            const orderedTopic = topic(NAMES.OrderedTopic);
+            const lockMessage: WorkMessage = {
+                MessageID: randomUUID(), Topic: orderedTopic.Name, PartitionKey: partitionKey, Attributes: {}, PublishedAt: new Date().toISOString(),
+            };
+            await driver.AcquirePublishOrderLocks(
+                engine.BuildTopicBinding(orderedTopic), [lockMessage], [engine.BuildSubscriptionBinding(subscription(NAMES.OrderedSub))], caller);
+            await work(caller, () => scope.Commit());
+        } finally {
+            await scope.Rollback();
+        }
+    } finally {
+        await caller.ReleaseIndependentInstance();
+    }
+}
+
+/** Publishes one batch through its own provider, which has no open transaction. */
+async function publishThroughProvider(user: UserInfo, topicName: string, requests: PublishRequest[]): Promise<PublishResult[]> {
+    const provider = await fx().Provider.CreateIndependentInstance();
+    try {
+        return await WorkQueueEngine.Instance.PublishAs(topicName, requests, { ContextUser: user, Provider: provider });
+    } finally {
+        await provider.ReleaseIndependentInstance();
+    }
+}
+
+interface BatchOutcome {
+    Statuses: string[];
+    /** Transactions the batch opened: more than one means it was retried. */
+    Transactions: number;
+}
+
+/** Publishes one batch through its own provider and counts the transactions it opens. */
+async function publishCountingTransactions(user: UserInfo, topicName: string, requests: PublishRequest[]): Promise<BatchOutcome> {
+    const provider = await fx().Provider.CreateIndependentInstance();
+    const begin = provider.BeginEntityTransaction.bind(provider);
+    let transactions = 0;
+    provider.BeginEntityTransaction = async () => {
+        const scope = await begin();
+        transactions += scope.IsNested ? 0 : 1;
+        return scope;
+    };
+    try {
+        const results = await WorkQueueEngine.Instance.PublishAs(topicName, requests, { ContextUser: user, Provider: provider });
+        return { Statuses: results.map(r => r.Status), Transactions: transactions };
+    } finally {
+        await provider.ReleaseIndependentInstance();
+    }
+}
+
+/**
+ * Makes one deadlock between a Provider batch and a transaction of this test. The test holds the batch's last key, the
+ * batch reserves its first key and waits, then the test asks for that first key. The test holds more keys than the batch
+ * because SQL Server ends the transaction that did the least work. The test always rolls back, so the batch can then
+ * publish both messages. Key 2 already exists: a SQL Server reservation also locks the next existing key, so without it
+ * the batch would wait before it held anything.
+ */
+async function deadlockWithBatch(user: UserInfo): Promise<BatchOutcome> {
+    const topicID = topic(NAMES.RunOnceTopic).ID;
+    const prefix = `wr24-${randomUUID()}`;
+    await publishOne(user, NAMES.RunOnceTopic, { DeduplicationKey: `${prefix}-2` });
+    const holder = await fx().Provider.CreateIndependentInstance();
+    try {
+        const scope = await holder.BeginEntityTransaction();
+        let batch: Promise<BatchOutcome>;
+        try {
+            const ledger = new DeduplicationLedger(holder, user);
+            for (const key of [3, 4, 5, 6, 7]) {
+                await ledger.Reserve(topicID, `${prefix}-${key}`, randomUUID());
+            }
+            batch = publishCountingTransactions(user, NAMES.RunOnceTopic, [{ DeduplicationKey: `${prefix}-1` }, { DeduplicationKey: `${prefix}-3` }]);
+            batch.catch(() => undefined); // awaited below, after the rollback
+            await delay(BATCH_WAITING_MS);
+            await ledger.Reserve(topicID, `${prefix}-1`, randomUUID()).catch((error: unknown) => {
+                if (!IsTransientDatabaseError(error)) {
+                    throw error;
+                }
+            });
+        } finally {
+            await scope.Rollback();
+        }
+        return await batch;
+    } finally {
+        await holder.ReleaseIndependentInstance();
+    }
+}
+
 function onlyMessage(deliveries: ReceivedDelivery[], messageID: string, label: string): ReceivedDelivery {
     const matches = deliveries.filter(d => UUIDsEqual(d.Message.MessageID, messageID));
     AssertEqual(matches.length, 1, `${label}: deliveries for message ${messageID}`);
@@ -219,6 +331,10 @@ async function waitFor<T>(label: string, probe: () => Promise<T | null>, timeout
         await new Promise(resolve => setTimeout(resolve, 100));
     }
     throw new Error(`timed out after ${timeoutMs} ms waiting for ${label}`);
+}
+
+function delay(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 function table(provider: DatabaseProviderBase, name: string): string {
@@ -882,6 +998,90 @@ export const WorkQueueRuntimeChecks: NamedCheck[] = [
                 ), 'WorkQueue.DiscardDelivery');
                 Assert(cleanup.discarded, `cleanup discard: ${JSON.stringify(cleanup)}`);
             }
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR20',
+        Name: 'WR20: enlisted and independent publishes of one partition and deduplication key wait for each other instead of deadlocking',
+        Fn: async (ctx) => {
+            const partitionKey = `wr20-${randomUUID()}`;
+            const request: PublishRequest = { PartitionKey: partitionKey, DeduplicationKey: partitionKey };
+            await withPublishOrderLock(ctx.User, partitionKey, async (caller, commit) => {
+                const independent = WorkQueueEngine.Instance.PublishAs(NAMES.OrderedTopic, [request], { ContextUser: ctx.User });
+                await delay(BLOCKED_PUBLISH_MS);
+                const [enlisted] = await WorkQueueEngine.Instance.PublishAs(NAMES.OrderedTopic, [request], { ContextUser: ctx.User, Provider: caller });
+                AssertEqual(enlisted.Status, 'Accepted', `enlisted publish: ${enlisted.Error?.Message ?? ''}`);
+                await commit();
+                const [waited] = await independent;
+                AssertEqual(waited.Status, 'Duplicate', `independent publish: ${waited.Error?.Message ?? ''}`);
+                Assert(UUIDsEqual(waited.MessageID, enlisted.MessageID), 'the independent publish reports the enlisted message as the owner');
+            });
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR21',
+        Name: 'WR21: a confirmed DeduplicationKey returns Duplicate while another transaction holds the partition publish-order lock',
+        Fn: async (ctx) => {
+            const partitionKey = `wr21-${randomUUID()}`;
+            const request: PublishRequest = { PartitionKey: partitionKey, DeduplicationKey: partitionKey };
+            const ownerID = await publishOne(ctx.User, NAMES.OrderedTopic, request);
+            await withPublishOrderLock(ctx.User, partitionKey, async () => {
+                const repeat = WorkQueueEngine.Instance.PublishAs(NAMES.OrderedTopic, [request], { ContextUser: ctx.User });
+                const results = await Promise.race([repeat, delay(BLOCKED_PUBLISH_MS).then(() => null)]);
+                Assert(results !== null, `the repeated publish was still waiting after ${BLOCKED_PUBLISH_MS} ms`);
+                AssertEqual(results?.[0].Status, 'Duplicate', `repeated publish: ${results?.[0].Error?.Message ?? ''}`);
+                Assert(UUIDsEqual(results?.[0].MessageID ?? '', ownerID), 'the repeated publish reports the original message');
+            });
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR22',
+        Name: 'WR22: publishes through a Provider with no open transaction do not deadlock with independent publishes of the same keys',
+        Fn: async (ctx) => {
+            for (let round = 0; round < CONTENTION_ROUNDS; round++) {
+                const partitionKey = `wr22-${randomUUID()}`;
+                const request: PublishRequest = { PartitionKey: partitionKey, DeduplicationKey: partitionKey };
+                const publishes = Array.from({ length: 3 }, () => [
+                    WorkQueueEngine.Instance.PublishAs(NAMES.OrderedTopic, [request], { ContextUser: ctx.User }),
+                    publishThroughProvider(ctx.User, NAMES.OrderedTopic, [request]),
+                ]).flat();
+                const settled = await Promise.allSettled(publishes);
+                const errors = settled.flatMap(s => s.status === 'rejected' ? [String(s.reason)] : []);
+                AssertEqual(errors.join('; '), '', `round ${round}: publishes that threw`);
+                const statuses = settled.flatMap(s => s.status === 'fulfilled' ? s.value.map(r => r.Status) : []).sort();
+                AssertEqual(statuses.join(','), 'Accepted,Duplicate,Duplicate,Duplicate,Duplicate,Duplicate', `round ${round}: statuses`);
+            }
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR23',
+        Name: 'WR23: two Provider batches with the same deduplication keys in opposite orders do not deadlock',
+        Fn: async (ctx) => {
+            for (let round = 0; round < CONTENTION_ROUNDS; round++) {
+                const prefix = `wr23-${randomUUID()}`;
+                const requests: PublishRequest[] = Array.from({ length: 8 }, (_unused, i) => ({ DeduplicationKey: `${prefix}-${i}` }));
+                const batches = await Promise.all([
+                    publishThroughProvider(ctx.User, NAMES.RunOnceTopic, requests),
+                    publishThroughProvider(ctx.User, NAMES.RunOnceTopic, [...requests].reverse()),
+                ]);
+                const statuses = batches.flat().map(r => r.Status);
+                AssertEqual(statuses.filter(s => s === 'Accepted').length, requests.length, `round ${round}: each key is accepted once`);
+                AssertEqual(statuses.filter(s => s === 'Duplicate').length, requests.length, `round ${round}: each key is a duplicate once`);
+            }
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR24',
+        Name: 'WR24: a Provider batch with no open transaction is retried after a deadlock and publishes every message',
+        Fn: async (ctx) => {
+            for (let attempt = 1; attempt <= DEADLOCK_ATTEMPTS; attempt++) {
+                const batch = await deadlockWithBatch(ctx.User);
+                AssertEqual(batch.Statuses.join(','), 'Accepted,Accepted', `attempt ${attempt}: statuses`);
+                if (batch.Transactions > 1) {
+                    return;
+                }
+            }
+            throw new Error(`the batch was not the deadlock victim in ${DEADLOCK_ATTEMPTS} attempts, so its retry was not tested`);
         },
     },
 ];

@@ -5,8 +5,8 @@
  *
  *   VP1: a view run by ViewID with a property value returns only the rows that value matches,
  *        and with no value (and no default) every row of the view.
- *   VP2: a client value for a property that does not allow override is refused, with an error
- *        naming the property, and no rows come back.
+ *   VP2: a client value for a property that does not allow override is refused with the fixed
+ *        view-failure message, and no rows come back.
  *   VP3: with no value, the server works out a token default (Context.UserID) for the wire
  *        identity, so only that identity's rows come back.
  *   VP4: row-level security still applies on top: the seeded scoped user it-rls-a, run through
@@ -30,6 +30,9 @@ import { UUIDSet } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck, SEEDED_SCOPED_A_EMAIL, SEEDED_SCOPED_B_EMAIL, SEED_FIXTURES_COMMAND } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 import { BuildUserKeyProviderWithRetry, DeleteMintedUserKeys, MintFullAccessUserKey, MintedUserKeyIds } from './fls-client.checks';
+
+/** The message MJServer returns to a client for a failed view query. */
+const VIEW_QUERY_FAILED_MESSAGE = 'The view query failed. Details are in the server log.';
 
 const BUNDLE = 'view-properties-client';
 const RUNS_ENTITY = 'MJ: AI Agent Runs';
@@ -209,12 +212,12 @@ export const ViewPropertiesClientChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.VP2`,
-        Name: 'VP2: a client value for a property that does not allow override is refused, naming the property',
+        Name: 'VP2: a client value for a property that does not allow override is refused with the fixed message',
         Fn: async (ctx: IntegrationCheckContext) => {
             const fx = usableFixture();
             const result = await runView(ctx.Provider, fx.LockedViewID!, { Owner: fx.RunIDs.BCompleted });
             Assert(!result.Success, 'VP2: a client value for the locked Owner property was ACCEPTED');
-            Assert((result.ErrorMessage ?? '').includes('View property "Owner"'), `VP2: the refusal does not name the property: ${result.ErrorMessage}`);
+            AssertEqual(result.ErrorMessage, VIEW_QUERY_FAILED_MESSAGE, 'VP2: the refusal is not the fixed view-failure message');
             AssertEqual(result.Results?.length ?? 0, 0, 'VP2: a refused run returned rows');
         },
     },
