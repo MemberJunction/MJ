@@ -64,9 +64,11 @@ export class GroqLLM extends BaseLLM {
     protected setGroqParamsEffortLevel(groqParams: any, params: ChatParams): void {
         let convertedEffortLevel = params.effortLevel;
         if (convertedEffortLevel) {
+            const trimmed = convertedEffortLevel.trim().toLowerCase();
             const isGptOSSModel = params.model.toLowerCase().includes("gpt-oss");
             const isQwenModel = params.model.toLowerCase().includes("qwen");
-            const numericEffortLevel = Number.isNaN(params.effortLevel) ? null : Number.parseInt(params.effortLevel);
+            const parsed = Number.parseInt(trimmed, 10);
+            const numericEffortLevel = Number.isNaN(parsed) ? null : parsed;
             if (isGptOSSModel) {
                 // map our efforts as follows:
                 // 0-33 = "low"
@@ -80,12 +82,30 @@ export class GroqLLM extends BaseLLM {
                     } else if (numericEffortLevel > 66 && numericEffortLevel <= 100) {
                         convertedEffortLevel = "high";
                     }
+                } else {
+                    convertedEffortLevel = trimmed;
                 }
-            }
-            else if (isQwenModel) {
-                // either default or none, map any non numeric value other than default as well as the number 0, to "none" and map anything else to "default"
-                if (convertedEffortLevel.trim().toLowerCase() !== "default") {
-                    convertedEffortLevel = numericEffortLevel ? "default" : "none";
+            } else if (isQwenModel) {
+                // Groq Qwen3 models only support 'none' (disable reasoning) or 'default' (enable reasoning).
+                if (trimmed === "none" || numericEffortLevel === 0) {
+                    convertedEffortLevel = "none";
+                } else if (trimmed === "default" || (numericEffortLevel !== null && numericEffortLevel > 0)) {
+                    convertedEffortLevel = "default";
+                } else if (
+                    trimmed === "minimal" ||
+                    trimmed === "low" ||
+                    trimmed === "medium" ||
+                    trimmed === "high" ||
+                    trimmed === "xhigh" ||
+                    trimmed === "max"
+                ) {
+                    convertedEffortLevel = "default";
+                    console.warn(
+                        `GroqLLM: mapping effortLevel='${params.effortLevel}' to 'default' for '${params.model}' ` +
+                        `(Groq Qwen models only support 'none' or 'default').`
+                    );
+                } else {
+                    convertedEffortLevel = "none";
                 }
             }
             if (isGptOSSModel || isQwenModel){
@@ -533,6 +553,13 @@ export class GroqLLM extends BaseLLM {
         if (chunk?.choices && chunk.choices.length > 0) {
             const choice = chunk.choices[0];
             
+            if (typeof choice?.delta?.reasoning === 'string' && choice.delta.reasoning.length > 0) {
+                if (!this._thinkingExtractor) {
+                    this.initializeThinkingStreamState();
+                }
+                this._thinkingExtractor?.AppendThinking(choice.delta.reasoning);
+            }
+
             if (choice?.delta?.content) {
                 const rawContent = choice.delta.content;
                 

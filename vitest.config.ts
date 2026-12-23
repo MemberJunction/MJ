@@ -47,7 +47,16 @@ export default defineConfig({
       // Vectors/Providers/<X>, which silently dropped 4 tested packages from coverage.
       'packages/AI/Vectors/Providers/*/vitest.config.ts',
       'packages/AI/AgentManager/*/vitest.config.ts',
+      'packages/AI/DatabaseDesigner/*/vitest.config.ts',
+      'packages/AI/FormBuilder/*/vitest.config.ts',
+      'packages/AI/Knowledge/*/vitest.config.ts',
+      'packages/AI/PredictiveStudio/*/vitest.config.ts',
+      'packages/AI/RealtimeBridge/*/vitest.config.ts',
+      'packages/AI/RealtimeBridge/Providers/*/vitest.config.ts',
       'packages/AI/Recommendations/*/vitest.config.ts',
+      'packages/AI/RemoteBrowser/*/vitest.config.ts',
+      'packages/AI/RemoteBrowser/Providers/*/vitest.config.ts',
+      'packages/AI/VideoStudio/*/vitest.config.ts',
       'packages/AI/Reranker',
       // Actions
       'packages/Actions/*/vitest.config.ts',
@@ -61,6 +70,21 @@ export default defineConfig({
       // Auth, Keys, Credentials
       'packages/APIKeys/*/vitest.config.ts',
       'packages/Credentials/*/vitest.config.ts',
+      // OpenApp, WorkQueue, Integration, ExternalDataSources, and other node-tier subsystems
+      'packages/OpenApp/*/vitest.config.ts',
+      'packages/WorkQueue/*/vitest.config.ts',
+      'packages/Integration/*/vitest.config.ts',
+      'packages/ExternalDataSources/*/vitest.config.ts',
+      'packages/ExternalDataSources/Providers/*/vitest.config.ts',
+      'packages/Archiving/*/vitest.config.ts',
+      'packages/ContentPipeline/*/vitest.config.ts',
+      'packages/Diagnostics/*/vitest.config.ts',
+      'packages/Lists/*/vitest.config.ts',
+      'packages/RecordCloning/*/vitest.config.ts',
+      'packages/RecordSetProcessor/*/vitest.config.ts',
+      'packages/eSignature/*/vitest.config.ts',
+      'packages/eSignature/Providers/*/vitest.config.ts',
+      'packages/geo/*/vitest.config.ts',
       // Testing, React
       'packages/TestingFramework/*/vitest.config.ts',
       'packages/React/*/vitest.config.ts',
