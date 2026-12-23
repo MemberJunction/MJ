@@ -5,6 +5,7 @@ import {
 import { EscapeSQLString } from '@memberjunction/global';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { ProjectRowsForCaller } from '../generic/fieldSecurityTransport.js';
+import { ClientSafeViewFailure, ClientSafeViewResult } from '../generic/viewQueryFailure.js';
 
 /**
  * View Operations Implementation for REST endpoints
@@ -40,7 +41,7 @@ export class ViewOperationsHandler {
             this.sanitizeRunViewParams(params, md, runView.ProviderToUse, user);
             
             // Execute the view
-            const result = await runView.RunView(params, user);
+            const result = await runView.RunView(params, user).catch((err: unknown) => ClientSafeViewFailure(err, entity.Name));
             
             return { success: true, result: this.projectResult(result, entity, user, md) };
         } catch (error) {
@@ -88,7 +89,10 @@ export class ViewOperationsHandler {
             }
             
             // Execute the views
-            const results = await runView.RunViews(paramsArray, user);
+            const results = await runView.RunViews(paramsArray, user).catch((err: unknown) => {
+                const failed = ClientSafeViewFailure(err);
+                return paramsArray.map(() => failed);
+            });
             
             const projected = results?.map((r, i) => this.projectResult(r, entities[i], user, md));
             return { success: true, results: projected?.some((r, i) => r !== results[i]) ? projected : results };
@@ -125,7 +129,8 @@ export class ViewOperationsHandler {
             this.sanitizeRunViewParams(params, md, runView.ProviderToUse, user);
             
             // Execute the view
-            return this.projectResult(await runView.RunView(params, user), entity, user, md);
+            const result = await runView.RunView(params, user).catch((err: unknown) => ClientSafeViewFailure(err, entity.Name));
+            return this.projectResult(result, entity, user, md);
         } catch (error) {
             LogError(error);
             throw error;
@@ -168,7 +173,10 @@ export class ViewOperationsHandler {
             };
             
             const runView = new RunView();
-            const result = await runView.RunView(params, user);
+            const result = ClientSafeViewResult(
+                await runView.RunView(params, user).catch((err: unknown) => ClientSafeViewFailure(err, 'MJ: User Views')),
+                'MJ: User Views',
+            );
             
             if (!result.Success) {
                 return { 
@@ -204,6 +212,7 @@ export class ViewOperationsHandler {
      * same result object comes back when no row needed changing.
      */
     private static projectResult(result: RunViewResult, entity: EntityInfo, user: UserInfo, md: Metadata): RunViewResult {
+        result = ClientSafeViewResult(result, entity.Name);
         if (!result?.Results?.length) {
             return result;
         }
