@@ -435,8 +435,8 @@ describe('TransactionGroupBase & DatabaseProviderBase TransactionGroup lifecycle
             'begin',
             'execute',
             'onSaveCompleted',
-            'onAfterSaveExecute',
             'commit',
+            'onAfterSaveExecute',
         ]);
     });
 

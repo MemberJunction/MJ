@@ -1314,19 +1314,21 @@ type RecordSnapshot = {
  */
 type UnitOfWork = {
     Snapshots: RecordSnapshot[];
+    SnapshotEntities: Set<BaseEntity>;
     DeletedRecords: BaseEntity[];
+    DeferredDeleteEvents: Array<{ record: BaseEntity; oldValues: unknown }>;
+    AcceptedOwners: BaseEntity[];
+    DeferredPostSaveRoots: BaseEntity[];
 };
 
-/**
- * One unit of work's part in a {@link UnitOfWork}: the unit it owns, or the enclosing unit it joined.
- * It keeps its own snapshots, and how many deleted records the unit held when it began, so that it can
- * settle its own share if it rolls back inside a unit that goes on.
- */
 type UnitOfWorkPart = {
     unit: UnitOfWork;
     owns: boolean;
     snapshots: RecordSnapshot[];
     deletedMark: number;
+    deleteEventMark: number;
+    acceptedMark: number;
+    postSaveMark: number;
 };
 
 /**
@@ -1619,14 +1621,13 @@ export abstract class BaseEntity<T = unknown> {
     private _childEntities: { entityName: string }[] | null = null;
 
     /**
-     * The active transaction scope owned by this entity, when it is the participant that opened (or
-     * joined) one for a multi-record unit of work — an IS-A parent chain or a composite save graph.
-     *
-     * Only the *initiator* holds a scope; other participants in the same unit of work simply write
-     * into the provider's ambient transaction without knowing it exists. That is the whole point of
-     * routing through the provider: participants stay ignorant of one another.
+     * True when the attached unsaved `_childEntity` was chosen by subtype resolution, and so follows
+     * the record's type. False for a child the caller attached by name.
      */
-    private _entityTransactionScope: EntityTransactionScope | null = null;
+    private _childAttachedProspectively: boolean = false;
+
+    /** True while this record's save is choosing the chain's subtype, before it hands over to the leaf. */
+    private _reconcilingSubtype: boolean = false;
 
     /**
      * The unit of work this record is saved or deleted in, while it runs as part of a larger one: an
@@ -1776,6 +1777,7 @@ export abstract class BaseEntity<T = unknown> {
             return;
         }
         this._parentEntity._childEntity = this;
+        this._parentEntity._childAttachedProspectively = false;
     }
 
     /**
@@ -1845,10 +1847,18 @@ export abstract class BaseEntity<T = unknown> {
             name: pk.Name,
             value: this._parentEntity!.Get(pk.Name) as unknown,
         }));
-        // The parent's subtype rule isn't asked for a load hint here: it would name the child this
-        // promotion is adding, whose row doesn't exist yet, and the miss would cost a round trip.
-        // Mark the load as a probe so a missing parent row returns false quietly instead of logging
-        // a spurious "Error in BaseEntity.Load(...)" (thrown DB/key errors still propagate).
+        const restoreFreshParentChain = (): void => {
+            this._parentEntity!.NewRecord();
+            this.linkParentBackToThisChild();
+            for (const pk of freshPkValues) {
+                if (pk.value != null) {
+                    this._parentEntity!.Set(pk.name, pk.value);
+                    this.mirrorSharedKey(pk.name, pk.value);
+                }
+            }
+            this._compositeKey = null;
+        };
+
         this._parentEntity._skipSubtypeLoadHint = true;
         const probe: SubtypeHintProbe = { RowReadFailed: false };
         this._parentEntity._subtypeHintProbe = probe;
@@ -1856,23 +1866,24 @@ export abstract class BaseEntity<T = unknown> {
         try {
             loaded = await this._parentEntity.InnerLoad(parentKey);
         }
+        catch (err) {
+            restoreFreshParentChain();
+            throw err;
+        }
         finally {
             this._parentEntity._subtypeHintProbe = null;
             this._parentEntity._skipSubtypeLoadHint = false;
         }
         if (!loaded) {
-            // Restore the fresh chain the failed load destroyed: re-seed the parent chain, then put
-            // the ORIGINAL minted key back (Set routes to the root), so the record the caller holds
-            // is bit-for-bit the fresh record they built. Re-seed nulls the parent's back-link.
-            this._parentEntity.NewRecord();
-            this.linkParentBackToThisChild();
-            for (const pk of freshPkValues) {
-                if (pk.value != null) {
-                    this._parentEntity.Set(pk.name, pk.value);
-                    this.mirrorSharedKey(pk.name, pk.value);
-                }
-            }
+            restoreFreshParentChain();
             return false;
+        }
+        if (!this._parentEntity.EntityInfo.AllowMultipleSubtypes) {
+            const discovered = this._parentEntity._childEntity;
+            if (discovered && discovered !== this) {
+                discovered._parentEntity = null;
+            }
+            this.linkParentBackToThisChild();
         }
         for (const pk of parentPks) {
             const parentValue = this._parentEntity.Get(pk.Name);
@@ -1880,21 +1891,18 @@ export abstract class BaseEntity<T = unknown> {
                 this.mirrorSharedKey(pk.Name, parentValue);
             }
         }
+        this._compositeKey = null;
         return true;
     }
 
-    /**
-     * Writes one shared-key value onto this child's LOCAL mirror, when a same-named field exists —
-     * a schema that leaves the shared key entirely to routing has no mirror to maintain, and that
-     * is fine. Restores `_NeverSet` exactly as `NewRecord()`'s adoption path does, so the ReadOnly
-     * mirror stays writable for the rest of the lifecycle.
-     */
     private mirrorSharedKey(name: string, value: unknown): void {
-        if (!this.GetFieldByName(name)) {
+        const field = this.GetFieldByName(name);
+        if (!field) {
             return;
         }
+        field.ResetNeverSetFlag();
         this.setLocal(name, value);
-        this.GetFieldByName(name)?.ResetNeverSetFlag();
+        field.ResetNeverSetFlag();
     }
 
     /**
@@ -2039,36 +2047,39 @@ export abstract class BaseEntity<T = unknown> {
      *   empty, in which case the link is undone.
      */
     private async linkAndLoadChildEntity(childEntity: BaseEntity): Promise<boolean> {
-        // Wire up the shared instance chain: child's parent IS this entity (same object)
-        // We need to replace the child's auto-initialized parent with our existing instance
         this.replaceChildParentChain(childEntity);
 
         this._childEntity = childEntity;
+        this._childAttachedProspectively = false;
 
-        // Capture any pending modifications on this entity or its ancestors before child InnerLoad
         const dirtySnapshots = this.captureChainDirtyState();
 
-        // Load the child's record using our shared PK without wiping virtual columns on the
-        // already-loaded parent chain (child views join parent base tables, not parent views).
         childEntity._skipParentChainHydration = true;
         let loaded: boolean;
         try {
             loaded = await childEntity.InnerLoad(this.PrimaryKey);
+        } catch (err) {
+            this._childEntity = null;
+            childEntity._parentEntity = null;
+            throw err;
         } finally {
             childEntity._skipParentChainHydration = false;
         }
         if (!loaded) {
-            // Load failed — clean up the link
             this._childEntity = null;
+            childEntity._parentEntity = null;
             return false;
         }
 
-        // Re-apply any pending modifications so child hydration does not overwrite unsaved in-memory edits
         this.restoreChainDirtyState(dirtySnapshots);
 
-        // Recursively discover grandchildren (child may also be a parent type)
-        // InitializeChildEntity is idempotent via _childEntityDiscoveryDone flag
-        await childEntity.InitializeChildEntity();
+        try {
+            await childEntity.InitializeChildEntity();
+        } catch (err) {
+            this._childEntity = null;
+            childEntity._parentEntity = null;
+            throw err;
+        }
         return true;
     }
 
@@ -2497,14 +2508,22 @@ export abstract class BaseEntity<T = unknown> {
      * that is the create case. Idempotent. Defaults to ResolveSubtypeEntityName()
      * when no name is passed.
      *
+     * A child attached by name is kept and saved while the record's type names no subtype. A child
+     * chosen by resolution follows the type, and is detached when the type stops naming it.
+     *
      * @param entityName Optional explicit child entity name. If omitted, resolved via ResolveSubtypeEntityName().
      * @returns The linked child BaseEntity, or null if no subtype applies.
      */
     public async EnsureISAChild(entityName?: string): Promise<BaseEntity | null> {
-        return this.runExclusiveISAChildOp(() => this.ensureISAChildInternal(entityName));
+        return this.runExclusiveISAChildOp(() => this.ensureISAChildInternal(entityName, !entityName));
     }
 
-    private async ensureISAChildInternal(entityName?: string): Promise<BaseEntity | null> {
+    /** Attaches the child entity that subtype resolution named. See {@link EnsureISAChild}. */
+    private attachResolvedISAChild(resolvedName: string): Promise<BaseEntity | null> {
+        return this.runExclusiveISAChildOp(() => this.ensureISAChildInternal(resolvedName, true));
+    }
+
+    private async ensureISAChildInternal(entityName: string | undefined, prospective: boolean): Promise<BaseEntity | null> {
         if (!entityName) {
             entityName = await this.ResolveSubtypeEntityName();
         }
@@ -2522,6 +2541,9 @@ export abstract class BaseEntity<T = unknown> {
             // Disjoint hierarchy
             if (this._childEntity) {
                 if (this._childEntity.EntityInfo.Name.trim().toLowerCase() === resolvedName.trim().toLowerCase()) {
+                    if (!prospective) {
+                        this._childAttachedProspectively = false;
+                    }
                     return this._childEntity; // Idempotent
                 }
                 throw new Error(
@@ -2535,29 +2557,27 @@ export abstract class BaseEntity<T = unknown> {
                 this._contextCurrentUser
             );
 
-            // Wire up shared instance chain
             this.replaceChildParentChain(childEntity);
             this._childEntity = childEntity;
+            this._childAttachedProspectively = prospective;
 
-            const dirtySnapshots = this.captureChainDirtyState();
-            await this.loadOrMirrorChildRow(childEntity);
-            this.restoreChainDirtyState(dirtySnapshots);
+            try {
+                const dirtySnapshots = this.captureChainDirtyState();
+                await this.loadOrMirrorChildRow(childEntity);
+                this.restoreChainDirtyState(dirtySnapshots);
 
-            // Recursively discover grandchildren if the child is also a parent type
-            if (childEntity.EntityInfo.IsParentType) {
-                await childEntity.EnsureISAChild();
+                if (childEntity.EntityInfo.IsParentType) {
+                    await childEntity.EnsureISAChild();
+                }
+            } catch (err) {
+                this._childEntity = null;
+                this._childAttachedProspectively = false;
+                childEntity._parentEntity = null;
+                throw err;
             }
 
             return childEntity;
         } else {
-            // Overlapping hierarchy (AllowMultipleSubtypes = true)
-            if (!this._childEntities) {
-                this._childEntities = [];
-            }
-            if (!this._childEntities.some(c => c.entityName.trim().toLowerCase() === resolvedName.trim().toLowerCase())) {
-                this._childEntities.push({ entityName: resolvedName });
-            }
-
             const childProvider = this.ProviderToUse as unknown as IMetadataProvider;
             const childEntity = await childProvider.GetEntityObject<BaseEntity>(
                 resolvedName,
@@ -2565,12 +2585,24 @@ export abstract class BaseEntity<T = unknown> {
             );
             this.replaceChildParentChain(childEntity);
 
-            const dirtySnapshots = this.captureChainDirtyState();
-            await this.loadOrMirrorChildRow(childEntity);
-            this.restoreChainDirtyState(dirtySnapshots);
+            try {
+                const dirtySnapshots = this.captureChainDirtyState();
+                await this.loadOrMirrorChildRow(childEntity);
+                this.restoreChainDirtyState(dirtySnapshots);
 
-            if (childEntity.EntityInfo.IsParentType) {
-                await childEntity.EnsureISAChild();
+                if (childEntity.EntityInfo.IsParentType) {
+                    await childEntity.EnsureISAChild();
+                }
+            } catch (err) {
+                childEntity._parentEntity = null;
+                throw err;
+            }
+
+            if (!this._childEntities) {
+                this._childEntities = [];
+            }
+            if (!this._childEntities.some(c => c.entityName.trim().toLowerCase() === resolvedName.trim().toLowerCase())) {
+                this._childEntities.push({ entityName: resolvedName });
             }
 
             return childEntity;
@@ -2811,11 +2843,7 @@ export abstract class BaseEntity<T = unknown> {
             if (this._childEntity.IsSaved) {
                 return this._childEntity;
             }
-            // Detach unsaved prospective child when type changed to another subtype or to no subtype
-            const selectorPath = this.EntityInfo.SubtypeSelectorConfig?.Path;
-            const firstHopVal = selectorPath ? this.getSubtypeSelectorFirstHopValue(selectorPath) : undefined;
-            const shouldDetach = resolvedName !== null || (firstHopVal !== null && firstHopVal !== undefined && firstHopVal !== '');
-            if (shouldDetach) {
+            if (this.shouldDetachUnsavedChild(resolvedName)) {
                 this.detachUnsavedChildSubtree();
             } else {
                 return this._childEntity;
@@ -2824,11 +2852,24 @@ export abstract class BaseEntity<T = unknown> {
         if (!resolvedName) {
             return null;
         }
-        const ensured = await this.ensureISAChildInternal(resolvedName);
+        const ensured = await this.ensureISAChildInternal(resolvedName, true);
         if (ensured && ensured.EntityInfo.IsParentType) {
             await ensured.ReconcileISAChild();
         }
         return ensured;
+    }
+
+    /**
+     * True when the attached unsaved child doesn't fit the record's type: resolution names another
+     * subtype, it chose this child and no longer names it, or the type is set to one with no subtype.
+     */
+    private shouldDetachUnsavedChild(resolvedName: string | null): boolean {
+        if (resolvedName !== null || this._childAttachedProspectively) {
+            return true;
+        }
+        const selectorPath = this.EntityInfo.SubtypeSelectorConfig?.Path;
+        const firstHopVal = selectorPath ? this.getSubtypeSelectorFirstHopValue(selectorPath) : undefined;
+        return firstHopVal !== null && firstHopVal !== undefined && firstHopVal !== '';
     }
 
     private detachUnsavedChildSubtree(): void {
@@ -2838,6 +2879,7 @@ export abstract class BaseEntity<T = unknown> {
         }
         child._parentEntity = null;
         this._childEntity = null;
+        this._childAttachedProspectively = false;
     }
 
     private getSubtypeSelectorFirstHopField(path: string): EntityField | null {
@@ -3965,22 +4007,46 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Executes a multi-node plan by handing the entire unit of work to the server.
-     *
-     * Used when the provider cannot open a local transaction — i.e. from the browser. The client
-     * does not orchestrate the cascade; it ships intent, and the server runs the *same*
-     * `executeGraphLocal` path inside a real transaction. One cascade implementation, two possible
-     * locations.
-     *
-     * @param plan - The planned unit of work. Used for its node count in events and diagnostics;
-     *               the server rebuilds its own plan from the payload.
-     * @param _options - Save options. Not forwarded over the wire: they describe local execution
-     *                   preferences, and the server applies its own.
-     * @returns True when the server reports the graph committed.
+     * Stages authoritative result deserialization across all companions before mutating state.
+     * Returns synchronous commit callbacks for companions supporting staged hydration.
      */
+    public async PrepareResultDeserializeCompanions(
+        payloads: EntityCompanionPayload[],
+        snapshots?: Map<string, unknown>,
+    ): Promise<Array<() => void>> {
+        if (!payloads || payloads.length === 0) {
+            return [];
+        }
+        const commits: Array<() => void> = [];
+        for (const payload of payloads) {
+            const companion = this.GetCompanion(payload.Name);
+            if (!companion) {
+                LogDebug(
+                    `BaseEntity.PrepareResultDeserializeCompanions: no companion named '${payload.Name}' on ` +
+                    `${this.EntityInfo?.Name}; ignoring.`,
+                );
+                continue;
+            }
+            if (companion.PrepareResultDeserialize) {
+                const commit = await companion.PrepareResultDeserialize(payload.Data, snapshots?.get(companion.Name));
+                commits.push(commit);
+            } else {
+                await companion.Deserialize(payload.Data, 'result');
+            }
+        }
+        return commits;
+    }
+
     private async executeGraphRemote(plan: EntitySavePlan, _options?: EntitySaveOptions): Promise<boolean> {
+        let operation: BaseRemotableOperation<SaveEntityGraphInput, SaveEntityGraphOutput> | null = null;
+        let preRpcSnapshot: {
+            rootFields: Map<string, unknown>;
+            companions: Map<string, unknown>;
+        };
+        let result: Awaited<ReturnType<BaseRemotableOperation<SaveEntityGraphInput, SaveEntityGraphOutput>['Execute']>>;
+
         try {
-            const operation = MJGlobal.Instance.ClassFactory.CreateInstance<
+            operation = MJGlobal.Instance.ClassFactory.CreateInstance<
                 BaseRemotableOperation<SaveEntityGraphInput, SaveEntityGraphOutput>
             >(BaseRemotableOperation, SAVE_ENTITY_GRAPH_OPERATION_KEY);
 
@@ -3991,11 +4057,22 @@ export abstract class BaseEntity<T = unknown> {
                 );
             }
 
-            const result = await operation.Execute(
+            const companionSnapshots = new Map<string, unknown>();
+            if (this.HasCompanions) {
+                for (const companion of this.Companions) {
+                    if (companion.CapturePreRpcSnapshot) {
+                        companionSnapshots.set(companion.Name, companion.CapturePreRpcSnapshot());
+                    }
+                }
+            }
+            preRpcSnapshot = {
+                rootFields: new Map<string, unknown>(this.Fields.map(f => [f.Name, f.Value])),
+                companions: companionSnapshots,
+            };
+
+            result = await operation.Execute(
                 {
                     EntityName: this.EntityInfo.Name,
-                    // Without the fields this user may not read: the server refuses a restricted
-                    // caller's input that names one, as the transaction-group serializer knows.
                     Fields: OmitFieldsUnreadableByActiveUser(this, this.GetAll()),
                     Companions: await this.SerializeCompanions(),
                     IsExistingRecord: this.IsSaved,
@@ -4005,17 +4082,10 @@ export abstract class BaseEntity<T = unknown> {
 
             if (!result.Success || !result.Output?.Success) {
                 const detail = result.ErrorMessage ?? result.Output?.ErrorMessage ?? 'unknown error';
-                // The structured refusal rides alongside the prose so a form can paint the fields a
-                // server-side ValidateAsync named — the same thing a plain save gets from the
-                // GraphQL error's `extensions.validationErrors`.
                 this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors, result.Output?.ConstraintViolation);
                 this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: detail });
                 return false;
             }
-
-            await this.applyGraphResult(result.Output);
-            this.RaiseEvent('graph_save', { Success: true, NodeCount: plan.NodeCount });
-            return true;
         } catch (e) {
             const detail = e instanceof Error ? e.message : String(e);
             LogError(`BaseEntity.executeGraphRemote failed for ${this.EntityInfo?.Name}: ${detail}`);
@@ -4023,41 +4093,88 @@ export abstract class BaseEntity<T = unknown> {
             this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: detail });
             return false;
         }
+
+        try {
+            await this.applyGraphResult(result.Output, preRpcSnapshot);
+            this.RaiseEvent('graph_save', { Success: true, NodeCount: plan.NodeCount });
+            return true;
+        } catch (hydrationErr) {
+            const detail = hydrationErr instanceof Error ? hydrationErr.message : String(hydrationErr);
+            const message = `Server committed ${this.EntityInfo?.Name}, but local result hydration failed: ${detail}`;
+            LogError(`BaseEntity.executeGraphRemote: ${message}`);
+            this.registerGraphFailure(message);
+            this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: message, ServerCommitted: true });
+            return false;
+        }
     }
 
-    /**
-     * Adopts the post-save state the server returned for the whole graph.
-     *
-     * Both halves matter. Refreshing only the header would leave the client holding children that
-     * still look unsaved — they would be re-inserted on the next save, silently duplicating rows.
-     *
-     * @param output - The server's result graph.
-     */
-    private async applyGraphResult(output: SaveEntityGraphOutput): Promise<void> {
-        // Captured at entry — the last moment the create-vs-update distinction exists on this
-        // object, since `_everSaved` is stamped true a few lines down. The result history and the
-        // 'save' event both carry it; hardcoding 'update' here made every remote graph CREATE
-        // report (and notify subscribers) as an update.
+    private async applyGraphResult(
+        output: SaveEntityGraphOutput,
+        preRpcSnapshot?: {
+            rootFields: Map<string, unknown>;
+            companions: Map<string, unknown>;
+        },
+    ): Promise<void> {
         const saveSubType: BaseEntityEvent['saveSubType'] = this.IsSaved ? 'update' : 'create';
 
         const changedFieldNames = this.dirtyFieldNames();
         const postSaveChangedFields = this.computePostSaveChangedFieldNames(saveSubType, changedFieldNames);
 
-        // Root: rebase field values and dirty state onto what the database now holds.
-        this.init();
-        const fields = this.narrowHydrationSource(output.Fields);
-        this.SetMany(fields, false, true, true);
-        // A hydration source like any other: a field the result omitted (the server withheld it, or
-        // this user may not hold it) is not loaded, so its construction state is never resent as data.
-        this.markFieldsOmittedBySourceAsNotLoaded(fields);
-        this._recordLoaded = true;
-        this._everSaved = true;
+        // Stage companion result hydration before mutating root or any companion.
+        const stagedPayloads: EntityCompanionPayload[] = [];
+        const fallbackPayloads: EntityCompanionPayload[] = [];
+        for (const payload of output.Companions ?? []) {
+            const companion = this.GetCompanion(payload.Name);
+            if (!companion) {
+                continue;
+            }
+            if (companion.PrepareResultDeserialize) {
+                stagedPayloads.push(payload);
+            } else {
+                fallbackPayloads.push(payload);
+            }
+        }
+        const stagedCommits = await this.PrepareResultDeserializeCompanions(stagedPayloads, preRpcSnapshot?.companions);
 
-        // Children: adopt server-assigned primary keys and computed values. 'result' mode adopts the
-        // returned state verbatim — these rows were just persisted by the sender, so re-loading them
-        // would be one wasted round trip per record for data we already hold.
-        await this.DeserializeCompanions(output.Companions ?? [], 'result');
-        this.acceptCompanionChanges();
+        // Identify root fields concurrently edited during the RPC await.
+        const concurrentRootEdits: Array<{ name: string; value: unknown }> = [];
+        if (preRpcSnapshot) {
+            for (const f of this.Fields) {
+                const prev = preRpcSnapshot.rootFields.get(f.Name);
+                if (!baseEntityFieldValuesEqual(f.Value, prev)) {
+                    concurrentRootEdits.push({ name: f.Name, value: f.Value });
+                }
+            }
+        }
+
+        const preApplySnapshot = fallbackPayloads.length > 0 ? BaseEntity.captureChains([this]) : null;
+        try {
+            // Rebase root fields onto server values, then re-apply any concurrent local edits.
+            this.init();
+            const fields = this.narrowHydrationSource(output.Fields);
+            this.SetMany(fields, false, true, true);
+            this.markFieldsOmittedBySourceAsNotLoaded(fields);
+            this._recordLoaded = true;
+            this._everSaved = true;
+
+            for (const edit of concurrentRootEdits) {
+                this.Set(edit.name, edit.value);
+            }
+
+            for (const commit of stagedCommits) {
+                commit();
+            }
+            if (fallbackPayloads.length > 0) {
+                await this.DeserializeCompanions(fallbackPayloads, 'result');
+            }
+            this.acceptCompanionChangesAfterRpc(preRpcSnapshot?.companions);
+        } catch (err) {
+            if (preApplySnapshot) {
+                this._finalizeGeneration++;
+                BaseEntity.restoreChains(preApplySnapshot);
+            }
+            throw err;
+        }
 
         const result = new BaseEntityResult();
         result.Success = true;
@@ -4229,29 +4346,32 @@ export abstract class BaseEntity<T = unknown> {
         }
     }
 
+    private acceptCompanionChangesAfterRpc(snapshots?: Map<string, unknown>): void {
+        if (!this.HasCompanions) {
+            return;
+        }
+        for (const companion of this.Companions) {
+            if (companion.AcceptChangesAfterRpc) {
+                companion.AcceptChangesAfterRpc(snapshots?.get(companion.Name));
+            } else {
+                companion.AcceptChanges();
+            }
+        }
+    }
+
     /**
      * Opens a transaction scope for a multi-record unit of work rooted at this entity, when this
      * entity is the initiator and is not already inside a `TransactionGroup`.
-     *
-     * Participants never ask whether a transaction is already open — the provider arbitrates and
-     * either starts one or joins the one in flight. See {@link EntityTransactionScope}.
-     *
-     * @param isInitiator - Whether this entity is the one orchestrating the unit of work. Non-
-     *                      initiators never open a scope; they write into the ambient transaction.
-     * @returns True if a scope was opened (or joined) and is now held by this entity.
      */
-    private async beginEntityTransactionScope(isInitiator: boolean): Promise<boolean> {
-        // A TransactionGroup manages its own atomicity and defers every save until Submit(); opening
-        // a provider transaction underneath it would wrap statements that have not run yet.
+    private async beginEntityTransactionScope(isInitiator: boolean): Promise<EntityTransactionScope | null> {
         if (!isInitiator || this.TransactionGroup) {
-            return false;
+            return null;
         }
         const provider = this.ProviderToUse;
         if (provider?.SupportsEntityTransactions !== true || !provider.BeginEntityTransaction) {
-            return false; // client-side provider — no local transaction to open
+            return null;
         }
-        this._entityTransactionScope = await provider.BeginEntityTransaction();
-        return true;
+        return provider.BeginEntityTransaction();
     }
 
     /**
@@ -4438,7 +4558,14 @@ export abstract class BaseEntity<T = unknown> {
                         : entity.Delete === BaseEntity.prototype.Delete,
             });
             if (!result.Success) {
-                await scope?.Rollback();
+                try {
+                    await scope?.Rollback();
+                } catch (rollbackError) {
+                    LogError(
+                        `BaseEntity.executeGraphLocal: rollback failed after graph error for ` +
+                        `${this.EntityInfo?.Name}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+                    );
+                }
                 BaseEntity.settleRollback(part);
                 this.registerGraphFailure(result.ErrorMessage, operation);
                 this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: result.ErrorMessage });
@@ -4446,8 +4573,12 @@ export abstract class BaseEntity<T = unknown> {
             }
 
             await scope?.Commit();
-            BaseEntity.settleCommit(part);
-            this.acceptCompanionChanges();
+            if (part) {
+                part.unit.AcceptedOwners.push(this);
+                await BaseEntity.settleCommit(part);
+            } else {
+                this.acceptCompanionChanges();
+            }
             this.RaiseEvent('graph_save', { Success: true, NodeCount: plan.NodeCount });
             return true;
         } catch (e) {
@@ -4522,8 +4653,8 @@ export abstract class BaseEntity<T = unknown> {
      * Puts back, after a rollback, what the unit of work changed in memory. See {@link restoreSnapshot}.
      */
     private static restoreChains(snapshots: RecordSnapshot[]): void {
-        for (const snapshot of snapshots) {
-            snapshot.entity.restoreSnapshot(snapshot);
+        for (let i = snapshots.length - 1; i >= 0; i--) {
+            snapshots[i].entity.restoreSnapshot(snapshots[i]);
         }
     }
 
@@ -4607,31 +4738,17 @@ export abstract class BaseEntity<T = unknown> {
         this.RegisterResultHistoryEntry(result);
     }
 
-    /**
-     * Commits the transaction scope held by this entity, if any. Safe to call unconditionally — a
-     * no-op when this entity holds no scope.
-     */
-    private async commitEntityTransactionScope(): Promise<void> {
-        const scope = this._entityTransactionScope;
+    private async commitEntityTransactionScope(scope: EntityTransactionScope | null): Promise<void> {
         if (!scope) {
             return;
         }
-        this._entityTransactionScope = null;
         await scope.Commit();
     }
 
-    /**
-     * Rolls back the transaction scope held by this entity, if any. Safe to call unconditionally.
-     *
-     * Rollback failures are logged and swallowed: this runs on the failure path, and throwing here
-     * would replace the caller's real error with a secondary one that explains less.
-     */
-    private async rollbackEntityTransactionScope(): Promise<void> {
-        const scope = this._entityTransactionScope;
+    private async rollbackEntityTransactionScope(scope: EntityTransactionScope | null): Promise<void> {
         if (!scope) {
             return;
         }
-        this._entityTransactionScope = null;
         try {
             await scope.Rollback();
         } catch (rollbackError) {
@@ -4644,37 +4761,42 @@ export abstract class BaseEntity<T = unknown> {
         saveSubType: 'create' | 'update';
     } | null = null;
 
-    /**
-     * The failure path of a save: rolls back the transaction scope this entity holds, if any, then
-     * settles this save's part in its unit of work (see {@link settleRollback}). `part` is null when
-     * this save took none (see `_innerSave`), and then only the scope is rolled back.
-     */
-    private async rollbackChainSave(part: UnitOfWorkPart | null): Promise<void> {
+    private async rollbackChainSave(scope: EntityTransactionScope | null, part: UnitOfWorkPart | null): Promise<void> {
         let cur: BaseEntity | null = this.RootEntity;
         while (cur) {
             cur._pendingPostSave = null;
             cur = cur._childEntity;
         }
-        await this.rollbackEntityTransactionScope();
+        await this.rollbackEntityTransactionScope(scope);
         BaseEntity.settleRollback(part);
     }
 
-    /**
-     * Starts a unit of work's part in a {@link UnitOfWork}: joins `enclosing` when the unit runs
-     * inside one, and owns a new one when it doesn't. `snapshots` are the unit's records as they are
-     * before it writes them. They join the unit's, so that the outermost unit can put them back.
-     */
     private static beginUnitOfWork(enclosing: UnitOfWork | null, snapshots: RecordSnapshot[]): UnitOfWorkPart {
-        const unit = enclosing ?? { Snapshots: [], DeletedRecords: [] };
-        unit.Snapshots.push(...snapshots);
-        return { unit, owns: !enclosing, snapshots, deletedMark: unit.DeletedRecords.length };
+        const unit: UnitOfWork = enclosing ?? {
+            Snapshots: [],
+            SnapshotEntities: new Set<BaseEntity>(),
+            DeletedRecords: [],
+            DeferredDeleteEvents: [],
+            AcceptedOwners: [],
+            DeferredPostSaveRoots: [],
+        };
+        for (const snap of snapshots) {
+            if (!unit.SnapshotEntities.has(snap.entity)) {
+                unit.SnapshotEntities.add(snap.entity);
+                unit.Snapshots.push(snap);
+            }
+        }
+        return {
+            unit,
+            owns: !enclosing,
+            snapshots,
+            deletedMark: unit.DeletedRecords.length,
+            deleteEventMark: unit.DeferredDeleteEvents.length,
+            acceptedMark: unit.AcceptedOwners.length,
+            postSaveMark: unit.DeferredPostSaveRoots.length,
+        };
     }
 
-    /**
-     * Runs `work` on `record` as part of `unit` (see {@link UnitOfWork}), and gives the record back
-     * the unit it was in before, however `work` ends. Used for an IS-A parent's delete, which runs
-     * inside its child's chain, along with the graph of its companions if it has any.
-     */
     private static async inUnitOfWork<T>(
         record: BaseEntity,
         unit: UnitOfWork | null,
@@ -4690,27 +4812,38 @@ export abstract class BaseEntity<T = unknown> {
         }
     }
 
-    /**
-     * After a unit of work rolls back: puts its records back as they were before it wrote them, and
-     * drops the deletes the rollback undid, so that nothing resets their records. The owner does this
-     * for everything the unit and the units nested in it wrote. A nested part does it for its own
-     * records only; when the owner then rolls back too, restoring them again changes nothing.
-     */
     private static settleRollback(part: UnitOfWorkPart | null): void {
         if (!part) {
             return;
         }
         BaseEntity.restoreChains(part.owns ? part.unit.Snapshots : part.snapshots);
+        const postSaveStart = part.owns ? 0 : part.postSaveMark;
+        for (let i = postSaveStart; i < part.unit.DeferredPostSaveRoots.length; i++) {
+            let cur: BaseEntity | null = part.unit.DeferredPostSaveRoots[i].RootEntity;
+            while (cur) {
+                cur._pendingPostSave = null;
+                cur = cur._childEntity;
+            }
+        }
+        part.unit.DeferredPostSaveRoots.length = postSaveStart;
         part.unit.DeletedRecords.length = part.owns ? 0 : part.deletedMark;
+        part.unit.DeferredDeleteEvents.length = part.owns ? 0 : part.deleteEventMark;
+        part.unit.AcceptedOwners.length = part.owns ? 0 : part.acceptedMark;
     }
 
-    /**
-     * After a unit of work commits: its owner resets the records it deleted. A nested part leaves
-     * them to the owner, since the enclosing unit can still roll back.
-     */
-    private static settleCommit(part: UnitOfWorkPart | null): void {
-        if (part?.owns) {
-            BaseEntity.resetDeletedRecords(part.unit.DeletedRecords);
+    private static async settleCommit(part: UnitOfWorkPart | null): Promise<void> {
+        if (!part?.owns) {
+            return;
+        }
+        for (const entry of part.unit.DeferredDeleteEvents) {
+            entry.record.RaiseEvent('delete', { OldValues: entry.oldValues });
+        }
+        BaseEntity.resetDeletedRecords(part.unit.DeletedRecords);
+        for (const owner of part.unit.AcceptedOwners) {
+            owner.acceptCompanionChanges();
+        }
+        for (const root of part.unit.DeferredPostSaveRoots) {
+            await root.runChainPostSaveHooks();
         }
     }
 
@@ -4871,10 +5004,19 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Returns true if a Save operation is currently in progress. This is useful for UI components to show loading indicators or disable buttons while saving.
+     * Returns true if a Save operation is currently in progress on this record or on another level of its IS-A chain. This is useful for UI components to show loading indicators or disable buttons while saving.
      */
     get IsSaving(): boolean {
-        return this._pendingSave$ !== null;
+        let level: BaseEntity | null = this;
+        while (level._parentEntity?._childEntity === level) {
+            level = level._parentEntity;
+        }
+        for (; level; level = level._childEntity) {
+            if (level._pendingSave$) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -5997,6 +6139,7 @@ export abstract class BaseEntity<T = unknown> {
 
         // Clear child entity state — new records don't have children yet
         this._childEntity = null;
+        this._childAttachedProspectively = false;
         this._childEntities = null;
         this._childEntityDiscoveryDone = false;
         // Primary-key assignment for a new record.
@@ -6405,11 +6548,6 @@ export abstract class BaseEntity<T = unknown> {
         // this entity, its IS-A chain, and its companions BEFORE dirty evaluation or plan building.
         this.flushChainAndCompanionsJSONFieldObjects();
 
-        // IS-A parent chain saves bypass the debounce to prevent deadlock:
-        // Root.Save() → delegates to Leaf.Save() → Leaf saves parent chain →
-        // calls Root.Save(IsParentEntitySave=true). Without this bypass, the second
-        // Root.Save() would wait on the first _pendingSave$ (which is itself waiting
-        // for the leaf chain), creating a circular wait that hangs forever.
         if (options?.IsParentEntitySave) {
             return this._innerSave(options);
         }
@@ -6431,10 +6569,12 @@ export abstract class BaseEntity<T = unknown> {
             return firstResult;
         }
 
-        // Composite routing: when companions contribute work, this save is a multi-record unit of
-        // work rather than a single row. Building the plan is cheap and, crucially, a plan with one
-        // node falls straight through to the ordinary path below — so entities without companions,
-        // and composites whose collections happen to be empty, behave exactly as they did before.
+        const chainSave$ = this.findChainSaveToShare();
+        if (chainSave$ && !this._childEntity) {
+            // A parent's save that reaches this leaf by calling its Save(), companions included.
+            return firstValueFrom(chainSave$);
+        }
+
         if (this.HasCompanions) {
             const plan = this.BuildSavePlan(true, options);
             if (plan.NodeCount > 1) {
@@ -6447,12 +6587,48 @@ export abstract class BaseEntity<T = unknown> {
                         `or detach it from the TransactionGroup first.`,
                     );
                 }
-                return this.runDebouncedSave(() => this.saveGraph(plan, options));
+                // The chain save in flight doesn't write this level's companions, so this graph follows it.
+                return this.runDebouncedSave(async () => {
+                    if (chainSave$) {
+                        await firstValueFrom(chainSave$);
+                    }
+                    return this.saveGraph(plan, options);
+                });
             }
         }
 
+        if (chainSave$) {
+            return firstValueFrom(chainSave$);
+        }
         return this.runDebouncedSave(() => this._innerSave(options));
-    }    
+    }
+
+    /**
+     * Finds a save in flight on another level of this record's IS-A chain that also covers a save of
+     * this record.
+     *
+     * - A parent hands its save to its leaf, so it shares a save already running below it.
+     * - A child shares a parent's save only while that save is still choosing the subtype. After that
+     *   the parent waits for the child, so a child that waited for the parent would never finish.
+     *
+     * A parent that allows several subtypes isn't linked to them, so it and each of its subtypes
+     * save independently.
+     */
+    private findChainSaveToShare(): Observable<boolean> | null {
+        for (let below = this._childEntity; below; below = below._childEntity) {
+            if (below._pendingSave$) {
+                return below._pendingSave$;
+            }
+        }
+        let level: BaseEntity = this;
+        while (level._parentEntity?._childEntity === level) {
+            level = level._parentEntity;
+            if (level._reconcilingSubtype) {
+                return level._pendingSave$;
+            }
+        }
+        return null;
+    }
     
     /**
      * Private, internal method to handle saving the current state of the object to the database. This method is called by the public facing Save() method
@@ -6464,12 +6640,9 @@ export abstract class BaseEntity<T = unknown> {
         const startResultSeq = this._resultHistorySequence;
         const newResult = new BaseEntityResult();
         newResult.StartedAt = new Date();
-        // The unit of work this save runs inside, if any (see UnitOfWork), and this save's own part
-        // in one, taken only when this entity starts an IS-A chain save whose writes a failure undoes.
         const enclosing = this._unitOfWork;
         let part: UnitOfWorkPart | null = null;
-        let activeSaveOptions: EntitySaveOptions | null = null;
-        let reconciledChainRoot: BaseEntity | null = null;
+        let scope: EntityTransactionScope | null = null;
         let ownRowFinalized = false;
 
         try {
@@ -6477,42 +6650,44 @@ export abstract class BaseEntity<T = unknown> {
             const initialDirtyState = this.Dirty; // save this because parent entity save cycle, if any, will clear their dirty flags
 
             const _options: EntitySaveOptions = options ? options : new EntitySaveOptions();
-            activeSaveOptions = _options;
 
-            // Generic SubtypeSelector orchestration (AutoEnsureOnSave & OnSubtypeChange: 'Refuse' | 'Replace').
-            // Runs once on the initiating Save() across the IS-A chain from root downward before leaf
-            // delegation, so newly-ensured children participate in the leaf's single atomic transaction.
             if (
                 !_options.IsParentEntitySave &&
                 !_options.ReplayOnly &&
                 !BaseEntity.hasReconciledSaveChain(_options, this.RootEntity)
             ) {
-                reconciledChainRoot = this.RootEntity;
-                BaseEntity.markReconciledSaveChain(_options, reconciledChainRoot);
-                const reconcileOutcome = await this.reconcileISAChainBeforeSave(_options);
+                let reconcileOutcome: SubtypeChainReconcileOutcome;
+                this._reconcilingSubtype = true;
+                try {
+                    reconcileOutcome = await this.reconcileISAChainBeforeSave(_options);
+                } finally {
+                    this._reconcilingSubtype = false;
+                }
                 if (reconcileOutcome.kind === 'handled') {
                     return reconcileOutcome.result;
                 }
             }
 
-            // IS-A leaf delegation: if this entity has a child entity and we are NOT
-            // already being called as part of a parent chain save, delegate to the leaf.
-            // The leaf's Save() will then save the full chain (root → branch → leaf)
-            // using the existing IS-A parent chain orchestration.
             if (this._childEntity && !_options.IsParentEntitySave) {
                 if (this.hasActiveProvenanceContext()) {
                     this.propagateProvenanceContexts();
                 }
                 const leaf = this.LeafEntity;
-                const leafSaved = await leaf.Save(_options);
+                const root = this.RootEntity;
+                const delegatedOptions = Object.assign(new EntitySaveOptions(), _options);
+                BaseEntity.markReconciledSaveChain(delegatedOptions, root);
+                let leafSaved: boolean;
+                try {
+                    leafSaved = await leaf.Save(delegatedOptions);
+                } finally {
+                    BaseEntity.unmarkReconciledSaveChain(delegatedOptions, root);
+                }
                 if (!leafSaved && startResultSeq === this._resultHistorySequence && leaf.LatestResult) {
                     this.copyFailureResultFrom(leaf.LatestResult);
                 }
                 return leafSaved;
             }
 
-            // IS-A orchestration: determine if this is the initiating save in a parent chain
-            // (or a standalone entity whose active SubtypeSelector.Driver resolves to a registered driver)
             const hasActiveDriver =
                 !this._parentEntity &&
                 !_options.IsParentEntitySave &&
@@ -6520,22 +6695,9 @@ export abstract class BaseEntity<T = unknown> {
                 (await this.ResolveSubtypeDriver()) !== null;
             const isISAInitiator = (Boolean(this._parentEntity) || hasActiveDriver) && !_options.IsParentEntitySave;
 
-            // Open (or join) a transaction scope for the parent chain. The provider arbitrates:
-            // if a transaction is already in flight — an application cascade, an enclosing graph
-            // save — this joins it as a savepoint rather than starting a second physical
-            // transaction. Before 6.2 this path called BeginISATransaction(), which was blind to
-            // any existing transaction and produced torn writes; see EntityTransactionScope.
-            const scopeOpened = await this.beginEntityTransactionScope(isISAInitiator);
+            scope = await this.beginEntityTransactionScope(isISAInitiator);
+            const scopeOpened = scope !== null;
 
-            // Each level of the chain is finalized as saved and clean when its own write returns,
-            // before the chain commits. A failure that undoes those writes has to put the chain
-            // back in memory too, so the chain save is a unit of work, captured before the parents
-            // save. The writes are undone when this save holds a scope, and on a provider without
-            // entity transactions, which doesn't talk to a database directly: there each parent's
-            // save is recorded in memory and the leaf's one write carries the chain
-            // (GraphQLDataProvider). Anywhere else a level may really have written (in a
-            // TransactionGroup, a level outside the group does), and marking it unsaved would make
-            // the retry insert it twice.
             if (isISAInitiator && !this.TransactionGroup &&
                 (scopeOpened || this.ProviderToUse?.SupportsEntityTransactions !== true)) {
                 part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([this]));
@@ -6588,9 +6750,9 @@ export abstract class BaseEntity<T = unknown> {
                     const parentLatest = this._parentEntity.LatestResult;
                     const parentErrors = parentLatest?.Errors ?? [];
 
-                    // Parent save failed — roll back if we started the transaction, and put back
-                    // the levels above it that had already saved
-                    await this.rollbackChainSave(part);
+                    const scopeToRollback = scope;
+                    scope = null;
+                    await this.rollbackChainSave(scopeToRollback, part);
 
                     if (startResultSeq === this._resultHistorySequence) {
                         // A failed parent commonly reports its detail ONLY in Errors (validation
@@ -6622,6 +6784,19 @@ export abstract class BaseEntity<T = unknown> {
                     }
 
                     return false;
+                }
+
+                // Mirror parent primary keys downward so DB-generated or server-overridden PKs
+                // are present on this child before disjoint checks and child Save().
+                for (const pk of this._parentEntity.EntityInfo.PrimaryKeys) {
+                    const parentVal = this._parentEntity.Get(pk.Name);
+                    if (parentVal !== null && parentVal !== undefined) {
+                        const localPkField = this.GetFieldByName(pk.Name);
+                        if (localPkField && localPkField.Value !== parentVal) {
+                            this.mirrorSharedKey(pk.Name, parentVal);
+                            this._compositeKey = null;
+                        }
+                    }
                 }
             }
 
@@ -6795,14 +6970,22 @@ export abstract class BaseEntity<T = unknown> {
                                 if (!_options.ReplayOnly) {
                                     await this.runSubtypeDriverAfterSave(wasNewBeforeFinalize);
                                 }
-                                await this.commitEntityTransactionScope();
-                                BaseEntity.settleCommit(part);
+                                const scopeToCommit = scope;
+                                scope = null;
+                                await this.commitEntityTransactionScope(scopeToCommit);
+                                await BaseEntity.settleCommit(part);
                                 if (!_options.IsParentEntitySave && !_options.ReplayOnly) {
-                                    await this.runChainPostSaveHooks();
+                                    if (enclosing) {
+                                        enclosing.DeferredPostSaveRoots.push(this);
+                                    } else {
+                                        await this.runChainPostSaveHooks();
+                                    }
                                 }
                             }
                             else {
-                                await this.rollbackChainSave(part);
+                                const scopeToRollback = scope;
+                                scope = null;
+                                await this.rollbackChainSave(scopeToRollback, part);
                             }
 
                             return result;
@@ -6880,19 +7063,24 @@ export abstract class BaseEntity<T = unknown> {
                 // ambient transaction: every subsequent write joined a transaction nobody would ever
                 // commit, so later "successful" saves were silently non-durable. Committing an
                 // empty scope writes nothing; it only releases the transaction.
-                await this.commitEntityTransactionScope();
-                BaseEntity.settleCommit(part);
+                const scopeToCommit = scope;
+                scope = null;
+                await this.commitEntityTransactionScope(scopeToCommit);
+                await BaseEntity.settleCommit(part);
                 if (!_options.IsParentEntitySave && !_options.ReplayOnly) {
-                    await this.runChainPostSaveHooks();
+                    if (enclosing) {
+                        enclosing.DeferredPostSaveRoots.push(this);
+                    } else {
+                        await this.runChainPostSaveHooks();
+                    }
                 }
                 return true; // nothing to save since we're not dirty
             }
         }
         catch (e: any) {
-            // Roll back the scope this entity opened, if any (a no-op when it holds none), and put
-            // back what the chain's saves changed in memory, this entity included when the commit
-            // is what threw. Before the result below, which reads IsSaved and the old values.
-            await this.rollbackChainSave(part);
+            const scopeToRollback = scope;
+            scope = null;
+            await this.rollbackChainSave(scopeToRollback, part);
 
             if (ownRowFinalized || startResultSeq === this._resultHistorySequence) {
                 // this means that NO new results were added to the history anywhere
@@ -6907,11 +7095,6 @@ export abstract class BaseEntity<T = unknown> {
             }
 
             return false;
-        }
-        finally {
-            if (activeSaveOptions && reconciledChainRoot) {
-                BaseEntity.unmarkReconciledSaveChain(activeSaveOptions, reconciledChainRoot);
-            }
         }
     }
 
@@ -6977,37 +7160,28 @@ export abstract class BaseEntity<T = unknown> {
                         return { kind: 'handled', result: replaced };
                     }
                 } else if (currentChild && !currentChild.IsSaved) {
-                    // Unsaved prospective child attached for promotion on a saved parent
                     if (!resolvedSubtype || !sameEntityName(currentChild.EntityInfo.Name, resolvedSubtype)) {
-                        const firstHopVal = level.getSubtypeSelectorFirstHopValue(selector.Path);
-                        const shouldDetach =
-                            resolvedSubtype !== null || (firstHopVal !== null && firstHopVal !== undefined && firstHopVal !== '');
-                        if (shouldDetach) {
+                        if (level.shouldDetachUnsavedChild(resolvedSubtype)) {
                             level.detachUnsavedChildSubtree();
                         }
                     }
                     if (!level._childEntity && resolvedSubtype && selector.AutoEnsureOnSave) {
-                        await level.EnsureISAChild(resolvedSubtype);
+                        await level.attachResolvedISAChild(resolvedSubtype);
                     }
                 } else if (!currentChild && resolvedSubtype && selector.AutoEnsureOnSave) {
-                    // Saved parent had no extension row; promoting from null -> ExtensionEntity is always allowed
-                    await level.EnsureISAChild(resolvedSubtype);
+                    await level.attachResolvedISAChild(resolvedSubtype);
                 }
             } else {
-                // Unsaved parent record
                 const resolvedSubtype = await level.ResolveSubtypeEntityName();
                 if (level._childEntity && !level._childEntity.IsSaved) {
                     if (!resolvedSubtype || !sameEntityName(level._childEntity.EntityInfo.Name, resolvedSubtype)) {
-                        const firstHopVal = level.getSubtypeSelectorFirstHopValue(selector.Path);
-                        const shouldDetach =
-                            resolvedSubtype !== null || (firstHopVal !== null && firstHopVal !== undefined && firstHopVal !== '');
-                        if (shouldDetach) {
+                        if (level.shouldDetachUnsavedChild(resolvedSubtype)) {
                             level.detachUnsavedChildSubtree();
                         }
                     }
                 }
                 if (!level._childEntity && resolvedSubtype && selector.AutoEnsureOnSave) {
-                    await level.EnsureISAChild(resolvedSubtype);
+                    await level.attachResolvedISAChild(resolvedSubtype);
                 }
             }
 
@@ -7034,20 +7208,63 @@ export abstract class BaseEntity<T = unknown> {
         let scope: EntityTransactionScope | null = null;
         let part: UnitOfWorkPart | null = null;
         let attachedNewChild: BaseEntity | null = null;
+        let oldChildDeleted = false;
+        let scopeOpened = false;
+        let committed = false;
+
+        const rollbackScopeSafely = async (): Promise<void> => {
+            if (!scope) {
+                return;
+            }
+            const scopeToRollback = scope;
+            scope = null;
+            try {
+                await scopeToRollback.Rollback();
+            } catch (rbErr) {
+                LogError(`Error rolling back subtype replacement scope on '${root.EntityInfo?.Name}': ${BaseEntity.errorText(rbErr)}`);
+            }
+        };
+
+        const restoreChildAttachmentOnFailure = (): void => {
+            if (attachedNewChild) {
+                attachedNewChild._parentEntity = null;
+                levelWithReplacement._childEntity = null;
+                levelWithReplacement._childAttachedProspectively = false;
+            } else if (levelWithReplacement._childEntity && levelWithReplacement._childEntity !== oldChild) {
+                levelWithReplacement._childEntity._parentEntity = null;
+                levelWithReplacement._childEntity = null;
+                levelWithReplacement._childAttachedProspectively = false;
+            }
+            // Reattach oldChild only when its row still exists: never deleted, or the delete rolls back.
+            const deleteRollsBack = (scopeOpened && !committed) || enclosing !== null;
+            if (!oldChildDeleted || deleteRollsBack) {
+                oldChild._parentEntity = levelWithReplacement;
+                levelWithReplacement._childEntity = oldChild;
+                levelWithReplacement._childAttachedProspectively = false;
+            } else {
+                oldChild._parentEntity = null;
+                levelWithReplacement._childEntity = null;
+                levelWithReplacement._childAttachedProspectively = false;
+                if (oldChild.IsSaved) {
+                    oldChild.NewRecord();
+                }
+            }
+        };
 
         try {
             if (!root.TransactionGroup && provider?.SupportsEntityTransactions === true && provider.BeginEntityTransaction) {
                 scope = await provider.BeginEntityTransaction();
             }
-            if (!root.TransactionGroup && (scope || provider?.SupportsEntityTransactions !== true)) {
+            if (scope) {
+                scopeOpened = true;
                 part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([root, oldChild]));
             }
             const unit = part?.unit ?? enclosing;
 
-            // Detach oldChild from levelWithReplacement so deleting oldChild deletes only the old
-            // child subtree (logging Record Changes for the deleted child row(s)) and never cascades
-            // upward to levelWithReplacement.
+            // From here on this save waits for other records, whose hooks may save a level of this chain.
+            this._reconcilingSubtype = false;
             levelWithReplacement._childEntity = null;
+            levelWithReplacement._childAttachedProspectively = false;
             oldChild._parentEntity = null;
 
             const deleteOptions = new EntityDeleteOptions();
@@ -7057,9 +7274,8 @@ export abstract class BaseEntity<T = unknown> {
 
             const deleted = await BaseEntity.inUnitOfWork(oldChild, unit, c => c.Delete(deleteOptions));
             if (!deleted) {
-                oldChild._parentEntity = levelWithReplacement;
-                levelWithReplacement._childEntity = oldChild;
-                await scope?.Rollback();
+                restoreChildAttachmentOnFailure();
+                await rollbackScopeSafely();
                 BaseEntity.settleRollback(part);
                 const errMsg =
                     oldChild.LatestResult?.Message ||
@@ -7070,17 +7286,17 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 return false;
             }
+            oldChildDeleted = true;
 
             if (resolvedSubtype) {
-                attachedNewChild = await levelWithReplacement.EnsureISAChild(resolvedSubtype);
-                // Recursively reconcile deeper levels if the newly attached child is also a parent type
+                attachedNewChild = await levelWithReplacement.attachResolvedISAChild(resolvedSubtype);
                 let sub: BaseEntity | null = attachedNewChild;
                 while (sub) {
                     const subSelector = sub.EntityInfo?.SubtypeSelectorConfig;
                     if (sub.EntityInfo?.IsParentType && !sub.EntityInfo.AllowMultipleSubtypes && !sub._childEntity && subSelector?.AutoEnsureOnSave) {
                         const grandChildName = await sub.ResolveSubtypeEntityName();
                         if (grandChildName) {
-                            await sub.EnsureISAChild(grandChildName);
+                            await sub.attachResolvedISAChild(grandChildName);
                         }
                     }
                     sub = sub._childEntity;
@@ -7098,13 +7314,8 @@ export abstract class BaseEntity<T = unknown> {
                 BaseEntity.unmarkReconciledSaveChain(saveOpts, root);
             }
             if (!saved) {
-                if (attachedNewChild) {
-                    attachedNewChild._parentEntity = null;
-                    levelWithReplacement._childEntity = null;
-                }
-                oldChild._parentEntity = levelWithReplacement;
-                levelWithReplacement._childEntity = oldChild;
-                await scope?.Rollback();
+                restoreChildAttachmentOnFailure();
+                await rollbackScopeSafely();
                 BaseEntity.settleRollback(part);
                 if (leafToSave.LatestResult) {
                     if (levelWithReplacement !== leafToSave) {
@@ -7117,21 +7328,15 @@ export abstract class BaseEntity<T = unknown> {
                 return false;
             }
 
-            await scope?.Commit();
-            BaseEntity.settleCommit(part);
+            const scopeToCommit = scope;
+            scope = null;
+            await scopeToCommit?.Commit();
+            committed = true;
+            await BaseEntity.settleCommit(part);
             return true;
         } catch (err) {
-            if (attachedNewChild) {
-                attachedNewChild._parentEntity = null;
-                levelWithReplacement._childEntity = null;
-            }
-            oldChild._parentEntity = levelWithReplacement;
-            levelWithReplacement._childEntity = oldChild;
-            try {
-                await scope?.Rollback();
-            } catch (rbErr) {
-                LogError(`Error rolling back subtype replacement scope on '${root.EntityInfo?.Name}': ${BaseEntity.errorText(rbErr)}`);
-            }
+            restoreChildAttachmentOnFailure();
+            await rollbackScopeSafely();
             BaseEntity.settleRollback(part);
             const msg = BaseEntity.errorText(err);
             const errors = (err as { Errors?: ValidationErrorInfo[] })?.Errors;
@@ -7155,16 +7360,17 @@ export abstract class BaseEntity<T = unknown> {
         this.RegisterResultHistoryEntry(entry);
     }
 
-    private copyFailureResultFrom(source: BaseEntityResult): void {
+    private copyFailureResultFrom(source: BaseEntityResult, operationType?: BaseEntityResult['Type']): void {
+        const defaultMsg = operationType === 'delete' ? 'Child entity delete failed' : 'Child entity save failed';
         const detail =
             source.Message ||
             (source.Errors ?? []).map(e => e?.Message ?? String(e)).filter(Boolean).join('; ') ||
-            'Child entity save failed';
+            defaultMsg;
         const entry = new BaseEntityResult();
         entry.StartedAt = source.StartedAt ?? new Date();
         entry.EndedAt = source.EndedAt ?? new Date();
         entry.Success = false;
-        entry.Type = this.IsSaved ? 'update' : 'create';
+        entry.Type = operationType ?? (this.IsSaved ? 'update' : 'create');
         entry.Message = detail;
         entry.Errors = source.Errors ? [...source.Errors] : [];
         entry.MessageIncludesErrors = !source.Message && entry.Errors.length > 0;
@@ -7310,24 +7516,25 @@ export abstract class BaseEntity<T = unknown> {
 
         const parentInfo = this._parentEntity.EntityInfo;
         if (!parentInfo.AllowMultipleSubtypes) {
-            // Disjoint: always cascade delete to parent (existing behavior)
             return true;
         }
 
-        // Overlapping: check if other children still reference this parent
         const provider = this.ProviderToUse;
         if (!provider?.FindISAChildEntities) {
-            // Provider doesn't support child discovery — err on the side of caution
-            return true;
+            return false;
+        }
+
+        const pkValue = this.PrimaryKey.Values();
+        if (provider.LockISAParentRow) {
+            await provider.LockISAParentRow(parentInfo, pkValue, this._contextCurrentUser);
         }
 
         const remainingChildren = await provider.FindISAChildEntities(
             parentInfo,
-            this.PrimaryKey.Values(),
+            pkValue,
             this._contextCurrentUser
         );
 
-        // If no remaining children, safe to delete parent
         return remainingChildren.length === 0;
     }
 
@@ -9946,57 +10153,55 @@ export abstract class BaseEntity<T = unknown> {
         const startResultSeq = this._resultHistorySequence;
         const newResult = new BaseEntityResult();
         newResult.StartedAt = new Date();
-        // The unit of work this delete runs inside, if any (see UnitOfWork), and this delete's own
-        // part in one, taken when it opens a scope for an IS-A chain.
         const enclosing = this._unitOfWork;
         let part: UnitOfWorkPart | null = null;
-        // Set once this record's own row is deleted. From then on its history holds the provider's
-        // entry for that delete, which doesn't report a failure later in the chain.
+        let scope: EntityTransactionScope | null = null;
         let ownRowDeleted = false;
 
         try {
             const _options: EntityDeleteOptions = options ? options : new EntityDeleteOptions();
 
-            // IS-A leaf delegation: if this entity has a child entity and we are NOT
-            // already being called as part of a parent chain delete, delegate to the leaf.
-            // The leaf's Delete() handles the correct order: leaf first → parent chain.
-            // This check runs BEFORE provider validation so delegation works even when
-            // this entity's provider is not directly set (the leaf has its own provider).
             if (this._childEntity && !_options.IsParentEntityDelete) {
                 if (this.hasActiveProvenanceContext()) {
                     this.propagateProvenanceContexts();
                 }
-                return this.LeafEntity.Delete(_options);
+                const leaf = this.LeafEntity;
+                const leafDeleted = await BaseEntity.inUnitOfWork(leaf, this._unitOfWork, target => target.Delete(_options));
+                if (!leafDeleted && startResultSeq === this._resultHistorySequence && leaf.LatestResult) {
+                    this.copyFailureResultFrom(leaf.LatestResult, 'delete');
+                }
+                return leafDeleted;
             }
 
             if (!this.ProviderToUse) {
                 throw new Error('No provider set');
             }
             else{
-
-                // IS-A orchestration: determine if this is the initiating delete
                 const hasParentChain = this._parentEntity != null;
                 const isISAInitiator = hasParentChain && !_options.IsParentEntityDelete;
 
-                // IS-A parent delete protection: prevent deleting a parent record
-                // that has child records — FK constraints require child deletion first.
-                // This is a fallback for cases where _childEntity was not populated
-                // (e.g., entity created without Load, or child discovery is not available).
-                // If CascadeDeletes is enabled, auto-delete child records through the chain.
                 if (this.EntityInfo.IsParentType && !_options.IsParentEntityDelete && !this._childEntity) {
                     const childCheck = await this.CheckForChildRecords();
                     if (childCheck.HasChildren) {
                         if (this.EntityInfo.CascadeDeletes) {
-                            // CascadeDeletes enabled: auto-delete the child record
-                            // This will recursively cascade through the IS-A chain
-                            const cascadeResult = await this.CascadeDeleteChildRecord(childCheck, _options);
+                            if (!scope) {
+                                scope = await this.beginEntityTransactionScope(true);
+                                if (scope) {
+                                    part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([this]));
+                                }
+                            }
+                            const cascadeUnit = part?.unit ?? enclosing;
+                            const cascadeResult = await BaseEntity.inUnitOfWork(
+                                this,
+                                cascadeUnit,
+                                () => this.CascadeDeleteChildRecord(childCheck, _options)
+                            );
                             if (!cascadeResult) {
                                 throw new Error(
                                     `Cascade delete failed for ${childCheck.ChildEntityName} child record ` +
                                     `of ${this.EntityInfo.Name} '${this.PrimaryKey.Values()}'.`
                                 );
                             }
-                            // After cascade, proceed with our own delete (parent chain will be handled)
                         } else {
                             throw new Error(
                                 `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
@@ -10008,21 +10213,15 @@ export abstract class BaseEntity<T = unknown> {
                     }
                 }
 
-                // Open (or join) a transaction scope for the parent chain — see the matching
-                // comment in _InnerSave and EntityTransactionScope for why this is provider-
-                // arbitrated rather than IS-A-specific.
-                const scopeOpened = await this.beginEntityTransactionScope(isISAInitiator);
-
-                // A chain delete that holds a scope is a unit of work. Each parent is deleted inside
-                // it and isn't reset when its delete returns: the unit resets the chain once it
-                // commits, so a failure that rolls it back leaves every level as it was. Without a
-                // scope each delete stands as it runs and resets its record at once, as before.
-                if (scopeOpened) {
-                    part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([this]));
+                if (!scope) {
+                    scope = await this.beginEntityTransactionScope(isISAInitiator);
+                    if (scope) {
+                        part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([this]));
+                    }
                 }
                 const unit = part?.unit ?? enclosing;
 
-                this.CheckPermissions(EntityPermissionType.Delete, true); // this will throw an error and exit out if we don't have permission
+                this.CheckPermissions(EntityPermissionType.Delete, true);
 
                 if (!_options.ReplayOnly) {
                     const gateError = EntityLifecyclePolicyEngine.Instance.CheckWritePermissionGate(
@@ -10037,10 +10236,8 @@ export abstract class BaseEntity<T = unknown> {
                     await this.runPreDeleteHooks();
                 }
 
-                // Raise delete_started event before the actual delete operation begins
                 this.RaiseEvent('delete_started', null);
 
-                // stash the old values for the event
                 const oldVals =  await this.GetDataObject({
                     oldValues: false,
                     omitNullValues: false,
@@ -10050,7 +10247,6 @@ export abstract class BaseEntity<T = unknown> {
                     relatedEntityList: null
                 });
 
-                // Delete OWN row first (FK constraint: child must be deleted before parent)
                 const deleteTelemetryId = TelemetryManager.Instance.StartEvent(
                     'Custom',
                     'BaseEntity.Delete',
@@ -10073,10 +10269,7 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 if (deletedOwnRow) {
                     ownRowDeleted = true;
-                    // IS-A: after own delete succeeds, cascade to parent chain
                     if (hasParentChain) {
-                        // For overlapping subtypes, check if other children still reference
-                        // the parent before deleting it. If siblings exist, preserve the parent.
                         const shouldDeleteParent = await this.shouldDeleteParentAfterChildDelete();
 
                         if (shouldDeleteParent) {
@@ -10097,22 +10290,13 @@ export abstract class BaseEntity<T = unknown> {
                             const parentResult = await BaseEntity.inUnitOfWork(this._parentEntity, unit,
                                 parent => parent.Delete(parentDeleteOptions));
                             if (!parentResult) {
-                                // Parent delete failed — rollback if we started the transaction
-                                await this.rollbackEntityTransactionScope();
+                                const scopeToRollback = scope;
+                                scope = null;
+                                await this.rollbackEntityTransactionScope(scopeToRollback);
                                 BaseEntity.settleRollback(part);
 
-                                // RECORD the failure on THIS entity's ResultHistory before returning —
-                                // symmetric with the parent-SAVE-failure path in _InnerSave. Every result
-                                // for the parent's failure was written to the PARENT object, which callers
-                                // have no reference to (`_parentEntity` is private). THIS entity's own row
-                                // was already deleted successfully above, and the only entry its history
-                                // gained is the provider's for that delete, which the rollback just undid.
-                                // So the failure is recorded whatever that entry says: skipping it when
-                                // the history had grown left the caller holding the provider's entry.
                                 const parentLatest = this._parentEntity.LatestResult;
                                 const parentErrors = parentLatest?.Errors ?? [];
-                                // A failed parent commonly reports its detail ONLY in Errors, so fall
-                                // back to the error text rather than a message that says nothing.
                                 const detail =
                                     parentLatest?.Message ||
                                     parentErrors.map(e => e?.Message ?? String(e)).filter(Boolean).join('; ') ||
@@ -10121,10 +10305,7 @@ export abstract class BaseEntity<T = unknown> {
                                 newResult.Type = 'delete';
                                 newResult.Message =
                                     `Failed to delete parent entity '${this._parentEntity.EntityInfo?.Name}': ${detail}`;
-                                // Surface the parent's field-level errors so the caller can act on them.
                                 newResult.Errors = parentErrors;
-                                // When `detail` was built from `parentErrors` (no parent Message), `Message` already renders
-                                // them — say so, or CompleteMessage repeats every one.
                                 newResult.MessageIncludesErrors = !parentLatest?.Message && parentErrors.length > 0;
                                 newResult.OriginalValues = this.Fields.map(f => { return {FieldName: f.CodeName, Value: f.OldValue} });
                                 newResult.EndedAt = new Date();
@@ -10135,36 +10316,33 @@ export abstract class BaseEntity<T = unknown> {
                         }
                     }
 
-                    // Commit the scope this entity opened, if any (only the initiator holds one).
-                    await this.commitEntityTransactionScope();
+                    const scopeToCommit = scope;
+                    scope = null;
+                    await this.commitEntityTransactionScope(scopeToCommit);
                     this._lifecycleEpoch++;
 
                     if (!this.TransactionGroup) {
-                        // NOT part of a transaction - raise event immediately
-
-                        // record deleted correctly
-                        this.RaiseEvent('delete', {OldValues: oldVals});
-
                         if (unit) {
-                            // Deleted inside a unit of work, which resets the record once it commits:
-                            // now, when this delete owns the unit and has just committed it.
+                            unit.DeferredDeleteEvents.push({ record: this, oldValues: oldVals });
                             unit.DeletedRecords.push(this);
-                            BaseEntity.settleCommit(part);
+                            await BaseEntity.settleCommit(part);
                         }
                         else {
-                            // wipe out the current data to flush out the DIRTY flags by calling NewRecord()
-                            this.NewRecord(); // will trigger a new record event here too
+                            this.RaiseEvent('delete', {OldValues: oldVals});
+                            this.NewRecord();
                         }
                     }
                     else {
-                        // part of a transaction, wait for the transaction to submit successfully and then
-                        // raise the event
+                        const enclosingUnit = unit;
                         this.TransactionGroup.TransactionNotifications$.subscribe(({ success, results, error }) => {
                             if (success) {
-                                this.RaiseEvent('delete', {OldValues: oldVals});
-
-                                // wipe out the current data to flush out the DIRTY flags by calling NewRecord()
-                                this.NewRecord(); // will trigger a new record event here too
+                                if (enclosingUnit) {
+                                    enclosingUnit.DeferredDeleteEvents.push({ record: this, oldValues: oldVals });
+                                    enclosingUnit.DeletedRecords.push(this);
+                                } else {
+                                    this.RaiseEvent('delete', {OldValues: oldVals});
+                                    this.NewRecord();
+                                }
                             }
                             else {
                                 // Transaction group failed / rolled back. RECORD the failure instead of
@@ -10173,7 +10351,7 @@ export abstract class BaseEntity<T = unknown> {
                                 // failure by RETURNING failed result items (no thrown error), so the old
                                 // `error.Errors` was a TypeError, which rxjs re-throws on a fresh tick as an
                                 // uncaughtException that exits the host process. Treat `error` as
-                                // possibly-absent, and guard on currentResultCount so a provider that already
+                                // possibly-absent, and guard on startResultSeq so a provider that already
                                 // recorded the failure (real providers do, before the notification fires)
                                 // isn't double-recorded.
                                 if (startResultSeq === this._resultHistorySequence) {
@@ -10191,21 +10369,18 @@ export abstract class BaseEntity<T = unknown> {
                     return true;
                 }
                 else {
-                    // Record didn't delete. This path is ordinary, not exotic: the provider reports
-                    // essentially every delete failure — RLS denial, FK violation, zero rows
-                    // affected — by RETURNING false rather than throwing. The scope opened above
-                    // must be settled here or the provider's ambient transaction leaks open and
-                    // every subsequent "committed" write on this provider silently never commits.
-                    // (Also: don't wipe out the entity like we do when the Delete() worked.)
-                    await this.rollbackEntityTransactionScope();
+                    const scopeToRollback = scope;
+                    scope = null;
+                    await this.rollbackEntityTransactionScope(scopeToRollback);
                     BaseEntity.settleRollback(part);
                     return false;
                 }
             }
         }
         catch (e) {
-            // Roll back the scope this entity opened, if any. No-op when it holds none.
-            await this.rollbackEntityTransactionScope();
+            const scopeToRollback = scope;
+            scope = null;
+            await this.rollbackEntityTransactionScope(scopeToRollback);
             BaseEntity.settleRollback(part);
 
             // Record the failure when nothing else did. Once this record's own row was deleted, its
@@ -10317,18 +10492,18 @@ export abstract class BaseEntity<T = unknown> {
         );
         if (!childEntity) return false;
 
-        // Load the child record using the same PK as this parent
         const loaded = await childEntity.InnerLoad(this.PrimaryKey);
         if (!loaded) return false;
 
-        // If the child entity itself is a parent with cascade, its delete will
-        // handle its own children recursively through _InnerDelete
+        // Detach the parent chain on the loaded child so deleting the child subtree
+        // does not cascade up and double-delete this parent row before our own delete runs.
+        childEntity._parentEntity = null;
+
         const deleteOptions = new EntityDeleteOptions();
         deleteOptions.SkipEntityAIActions = parentOptions.SkipEntityAIActions;
         deleteOptions.SkipEntityActions = parentOptions.SkipEntityActions;
         deleteOptions.ReplayOnly = parentOptions.ReplayOnly;
-        // Note: do NOT set IsParentEntityDelete — the child is the chain initiator
-        return childEntity.Delete(deleteOptions);
+        return BaseEntity.inUnitOfWork(childEntity, this._unitOfWork, c => c.Delete(deleteOptions));
     }
 
     /**
@@ -10983,5 +11158,12 @@ export abstract class BaseEntity<T = unknown> {
 
         return result.Success ? (result.Results ?? []) : [];
     }
+}
+
+function baseEntityFieldValuesEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (a == null && b == null) return true;
+    return false;
 }
 

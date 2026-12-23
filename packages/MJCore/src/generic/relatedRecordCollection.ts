@@ -1215,6 +1215,144 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
     }
 
     /** @inheritdoc */
+    public override CapturePreRpcSnapshot(): unknown {
+        const items = new Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>();
+        this.items.forEach((item, index) => {
+            items.set(item, {
+                index,
+                pkKey: this.itemLookupKey(item),
+                fields: new Map(item.Fields.map(f => [f.Name, f.Value])),
+            });
+        });
+        return {
+            items,
+            removed: new Set<T>(this.removed),
+        };
+    }
+
+    /** @inheritdoc */
+    public override AcceptChangesAfterRpc(preRpcSnapshot?: unknown): void {
+        const snap = preRpcSnapshot as {
+            items: Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>;
+            removed: Set<T>;
+        } | undefined;
+        if (!snap) {
+            this.AcceptChanges();
+            return;
+        }
+        this.removed = this.removed.filter(r => !snap.removed.has(r));
+        if (this.options.ClearAfterSave) {
+            this.items = this.items.filter(i => !snap.items.has(i));
+            if (this.items.length === 0) {
+                this.loaded = false;
+            }
+        }
+    }
+
+    /** @inheritdoc */
+    public override async PrepareResultDeserialize(
+        data: RelatedRecordCollectionWire,
+        preRpcSnapshot?: unknown,
+    ): Promise<() => void> {
+        const provider = this.Owner.ProviderToUse as unknown as IMetadataProvider;
+        if (!provider) {
+            throw new Error(`RelatedRecordCollection '${this.Name}': owner has no provider; cannot deserialize.`);
+        }
+
+        const rehydrated = await this.rehydrateItems(provider, data?.Items ?? [], 'result');
+        return () => {
+            const snap = preRpcSnapshot as {
+                items: Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>;
+                removed: Set<T>;
+            } | undefined;
+
+            if (!snap) {
+                this.items = rehydrated;
+                this.removed = [];
+                this.loaded = true;
+                this.sharesEngineInstances = false;
+                return;
+            }
+
+            const currentSet = new Set<T>(this.items);
+            const addedDuringRpc = this.items.filter(i => !snap.items.has(i));
+            const removedDuringRpc = this.removed.filter(r => !snap.removed.has(r));
+
+            const removedKeys = new Set<string>();
+            const removedIndices = new Set<number>();
+            for (const [sentItem, meta] of snap.items.entries()) {
+                if (!currentSet.has(sentItem)) {
+                    if (meta.pkKey) {
+                        removedKeys.add(meta.pkKey);
+                    }
+                    removedIndices.add(meta.index);
+                }
+            }
+            for (const r of removedDuringRpc) {
+                const k = this.itemLookupKey(r);
+                if (k) {
+                    removedKeys.add(k);
+                }
+            }
+
+            const editsByKey = new Map<string, Array<{ name: string; value: unknown }>>();
+            const editsByIndex = new Map<number, Array<{ name: string; value: unknown }>>();
+            for (const item of this.items) {
+                const meta = snap.items.get(item);
+                if (!meta) {
+                    continue;
+                }
+                const edits: Array<{ name: string; value: unknown }> = [];
+                for (const f of item.Fields) {
+                    const prev = meta.fields.get(f.Name);
+                    if (!rrcFieldValuesEqual(f.Value, prev)) {
+                        edits.push({ name: f.Name, value: f.Value });
+                    }
+                }
+                if (edits.length > 0) {
+                    if (meta.pkKey) {
+                        editsByKey.set(meta.pkKey, edits);
+                    } else {
+                        editsByIndex.set(meta.index, edits);
+                    }
+                }
+            }
+
+            const merged: T[] = [];
+            rehydrated.forEach((item, index) => {
+                const key = this.itemLookupKey(item);
+                if ((key && removedKeys.has(key)) || (!key && removedIndices.has(index))) {
+                    return;
+                }
+                const edits = (key ? editsByKey.get(key) : undefined) ?? editsByIndex.get(index);
+                if (edits) {
+                    for (const edit of edits) {
+                        item.Set(edit.name, edit.value);
+                    }
+                }
+                merged.push(item);
+            });
+
+            this.items = [...merged, ...addedDuringRpc];
+            this.removed = removedDuringRpc;
+            this.loaded = true;
+            this.sharesEngineInstances = false;
+        };
+    }
+
+    private itemLookupKey(child: T): string {
+        const pks = child.EntityInfo?.PrimaryKeys ?? [];
+        if (pks.length === 0) {
+            return '';
+        }
+        const record: Record<string, unknown> = {};
+        for (const pk of pks) {
+            record[pk.Name] = child.Get(pk.Name);
+        }
+        return normalizePrimaryKeyLookup(pks, record);
+    }
+
+    /** @inheritdoc */
     public override async Serialize(mode: EntityCompanionDeserializeMode = 'request'): Promise<RelatedRecordCollectionWire | null> {
         // A read-only collection ships nothing, for the same reason it contributes no save work:
         // it is a projection over records this parent does not own. Serializing it put the donor
@@ -1675,4 +1813,11 @@ function normalizePrimaryKeyLookup(pks: EntityFieldInfo[], record: Record<string
             return (pk.IsUniqueIdentifier || UUID_PATTERN.test(str)) ? NormalizeUUID(str) : str;
         })
         .join('\u0000');
+}
+
+function rrcFieldValuesEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (a == null && b == null) return true;
+    return false;
 }
