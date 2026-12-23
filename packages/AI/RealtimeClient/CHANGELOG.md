@@ -1,5 +1,44 @@
 # @memberjunction/ai-realtime-client
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 8edf32e: Polish the Electron desktop app, Gemini Live audio-turn handling, and opt-in Desktop Control end-to-end:
+  - **DesktopApp**: allow `blob:` in `script-src` for `AudioWorklet.addModule(blobUrl)`, fix `:host` flex containment and rail scrolling, make the entire empty titlebar draggable with macOS `hiddenInset` overflow safety, and add collapsible/drag-resizable primary rail and Conversations panels persisted via `UserInfoEngine`.
+  - **GeminiRealtimeClient**: default omitted scheduling on non-blocking tool responses with scheduling support to `WHEN_IDLE`, queue DeepThinking non-blocking tool results behind active speech unless `'interrupt'` is explicit, and defer queued sends until buffered PCM playout finishes.
+  - **Desktop Control & voice session ergonomics**: remove the arbitrary step cap in favor of lease TTL / mouse-takeover / abort / repeat guards, add deterministic micro-batch action planning, parallelize `snapshot` + `getActiveWindowInfo`, lower default planner effort to `'minimal'`, promote `Gemini 3.5 Flash-Lite` ahead of `Gemini Helium` (with auto-escalation to `Gemini Helium` at `'minimal'` effort on near-duplicate clicks), add closed-loop `visualGuidance`, wake the live realtime session on `pending → active` / `denied` consent transitions, add `stop` verb and `stop_screen_share`, expose `EndVoiceCall` via `ContextTool` across web and desktop calls, and tighten narration guidance in realtime prompt templates.
+
+- 15b8d88: Implement the remaining GPT-Live 1.2 WebRTC follow-ups:
+  - **WebRTC H.264 inbound video / screen sharing (`@memberjunction/ai-realtime-client`):** `OpenAILiveClient` negotiates a `sendonly` video transceiver before `createOffer()` for `gpt-live-1.2` (preferring H.264 via `setCodecPreferences` when available), supports mid-call `SetVideoTrack` / `ReplaceVideoStream` / `StopVideoSharing` via `sender.replaceTrack` with automatic `ended` cleanup, preserves video across reconnects, and emits `session.thinking.append` / `session.instructions.append` context-sync events (deferring sync during standby until `session.resumed`).
+  - **Instant Connect pre-negotiated WebRTC tickets (`@memberjunction/ai`, `@memberjunction/ai-openai`, `@memberjunction/ai-realtime-client`, `@memberjunction/server`):** Adds `CreateInstantConnectTicket` (`POST /v1/live/connections`) and `RefreshInstantConnectTicket` (`POST /v1/live/connections/{id}`, handling `200 OK` kept and `201 Created` replaced), opt-in `PrepareInstantConnect` / `RefreshInstantConnect` / `ActivateInstantConnect` on `OpenAILiveClient` (with optional fallback to `POST /v1/live/sessions`), and broker routing with `Cache-Control: private, no-store` while leaving the standard `/v1/live/sessions` flow as the default.
+  - **Video surcharge & standby duration pricing (`@memberjunction/ai`, `@memberjunction/ai-engine-base`, `@memberjunction/ai-openai-live-protocol`, `@memberjunction/core-entities-server`, `metadata/`):** Tracks `ActiveVideoSeconds` and `StandbySeconds` (handling `session.paused` / `session.resumed` and nested `event.session.id` on `session.started`), adds `Realtime.Pricing.VideoInput` (`+$0.02/min` video surcharge) and `Realtime.Pricing.Standby` (`$0.02/min` standby rate) to `RealtimePricingSettings` / `IAIConfiguration.ts` and `gpt-live-1.2` metadata, and prices mixed active audio-only (`$0.05/min`), active audio+video (`$0.07/min`), and standby (`$0.02/min`) segments via `PriceLiveDurationBreakdown` and `CalculateOpenAILiveCost`.
+
+- d25b154: Fix Gemini Live non-blocking tool protocol mismatch, lift voice hang-up and capture-stop tools to L0 `RealtimeSessionRuntime`, add async fire-and-return desktop `run_goal` with instant auto-preemption and ambient frame pausing, reduce slow-tool dead air, fold desktop control instructions at session mint, and parallelize realtime startup on client and server.
+
+### Patch Changes
+
+- c514159: Fixes two realtime screen-share issues:
+  - **Adaptive frame scaling & SCTP-safe pacing for `gemini-live-duplex-1`:** Adds `MaxInboundVideoFrameBytes` on `BaseRealtimeClient` (overridden on `GeminiDuplexClient` from the active/fallback SCTP message limit minus the `AppendVideo` JSON envelope and a safety margin), adds adaptive JPEG quality step-down and dimension downscaling (to a 320 px longer-side floor) in `FrameSampler` via `MaxFrameBytes`, switches `GeminiDuplexClient.SendVideoFrame` to `MinVideoFrameSpacingMs` for jitter headroom, adds a throttled warning when oversize frames are dropped, and configures `RealtimeCaptures` with `1280` px (screen) / `640` px (camera) caps and a live `MaxFrameBytes` getter.
+  - **Capture consent prompt visibility in compact floating calls:** Adds `HasPendingCapturePrompt` on `RealtimeSessionOverlayComponent` (with zone-safe subscription to active `RealtimeCaptureChannel` view status changes) and drops `.compact-call` while a `ScreenShare` or `Camera` prompt is in the `'asked'` state so the floating call card expands to show the prompt and returns to compact when dismissed.
+
+- 5b7ece6: Reduce realtime voice/screen-share token burn and initial mint prompt size:
+  - Lower `DEFAULT_SCREEN_MAX_DIMENSION` from `1280` to `768` px (~64% fewer pixels per frame; on-demand vision planning remains at `1280` px) and lower the default screen-share sampling rate to `1/3` fps (1 frame every 3 seconds, clamped by provider `InboundVideoRate` and configurable via `ScreenCaptureRate` / `ScreenMaxDimension`).
+  - Add unchanged-frame deduplication for screen-share captures with a configurable 18s keepalive (`ScreenKeepaliveIntervalMs`), plus `OnFrameSkipped` activity signaling so idle screens do not trip the stall watchdog.
+  - Expose `CaptureNow()` on `FrameSampler` / `IRealtimeFrameSampler` and `ForceSendScreenFrame()` on `RealtimeCaptures` / `RealtimeSessionRuntime` so callers can push one fresh screen frame immediately after an action completes.
+  - Tighten redundant prose in `Whiteboard_*`, `browser_*`, and `Media_*` tool definitions and omit empty duplicated parameter descriptions in `RealtimeClientSessionService.mapActionToToolDefinition`, trimming 9,548 serialized JSON chars (~2.4K estimated tokens, 37.2% reduction across those 37 tools) from the session mint payload without removing tools or safety guidance.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [567e89a]
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ai-openai-live-protocol@6.3.0-edge.7
+  - @memberjunction/ai-gemini-live-protocol@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

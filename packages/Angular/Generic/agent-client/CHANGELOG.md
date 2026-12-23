@@ -1,5 +1,15 @@
 # @memberjunction/ng-agent-client
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [15b8d88]
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ai-agent-client@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

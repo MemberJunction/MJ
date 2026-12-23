@@ -62,6 +62,10 @@
           },
           "primaryKey": {
             "ID": "5046D71B-4618-4B9B-93CE-EFC75419DF69"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.588Z",
+            "checksum": "70966219ea2b48a3bad1f3739eb96f7bcb628518e2851640bb53ff78c2c5ab83"
           }
         },
         {
@@ -89,6 +93,10 @@
           },
           "primaryKey": {
             "ID": "D294B38F-757C-497E-870F-81F6DDAFB9AE"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.611Z",
+            "checksum": "167b40d4e5516a4b212722c822dbaf635d62ecbcee8d9cce26573a767ce7850b"
           }
         },
         {
@@ -116,6 +124,10 @@
           },
           "primaryKey": {
             "ID": "490CF34E-1BFC-4400-9A79-06CE4FCD5340"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.627Z",
+            "checksum": "8814c771242b8bb1f850b7cf79fa76b0cfb93215ecb6606a56613853cf560339"
           }
         },
         {
@@ -141,6 +153,10 @@
           },
           "primaryKey": {
             "ID": "A0A3687E-59BD-4E9F-A843-FFD14087DA64"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.648Z",
+            "checksum": "5ee6355501591bbbc9feff9fdddc3cd59f6bfefc191af57a02c99ef6627fea65"
           }
         }
       ],
@@ -159,9 +175,17 @@
           },
           "primaryKey": {
             "ID": "16FB29F9-5112-439C-A18B-54BF0093D578"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.690Z",
+            "checksum": "0cf44f0537d8c05a22abb6a2d5c168b5a748dbf6c43f1263816198c76ecfe4cf"
           }
         }
       ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.495Z",
+      "checksum": "6f96981a163c8530ed58f23ebd41e5b3dc392bde330eef0074c6ef8c1806d2af"
     }
   },
   {
@@ -227,6 +251,10 @@
           },
           "primaryKey": {
             "ID": "94DC5D3F-F60D-4B2E-9FC3-391DF04354D7"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.707Z",
+            "checksum": "a7129ff7802a0a2a4c12c3109be69335f197472f53a5ab814b424e5500be7ab4"
           }
         },
         {
@@ -254,6 +282,10 @@
           },
           "primaryKey": {
             "ID": "07699A95-0B0B-44E4-81D8-E7DF8825D9CB"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.720Z",
+            "checksum": "d9986dc20c8b91badb66bc860af59dfb13a688ac5374cecdeb1ae3da65bfb860"
           }
         },
         {
@@ -281,6 +313,10 @@
           },
           "primaryKey": {
             "ID": "521285D6-7231-48D3-A556-0C787EED1F55"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.734Z",
+            "checksum": "2b72e6e3b0d907654a35dbc9723a73b9d7df5c605290ab4b4b90fe596fe75151"
           }
         },
         {
@@ -306,9 +342,17 @@
           },
           "primaryKey": {
             "ID": "67692143-2A13-4B55-BE8F-0557D8979A1E"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.749Z",
+            "checksum": "80684c0318bd78f069ddae0219bb4b68cae4453573645c734ecdba1cb1256545"
           }
         }
       ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.509Z",
+      "checksum": "4e6d5386045ee5449f2af225790928b59f24b9096efde448c87ca67f180ed543"
     }
   },
   {
@@ -374,6 +418,10 @@
           },
           "primaryKey": {
             "ID": "71BB602F-F130-4A31-BAC7-6BD0C6AF28E5"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.764Z",
+            "checksum": "9f3ca49c5609a6c3e7e774e2c67848dd6c8f4b6125a298f698761c17877c8c2e"
           }
         },
         {
@@ -401,6 +449,10 @@
           },
           "primaryKey": {
             "ID": "4028A8A4-F505-4A70-8A30-E98FA8CFA8D9"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.778Z",
+            "checksum": "ac523d25a2bca27df713e74bd6e530d82f674c9779e5a7a336efe83c82c28ee4"
           }
         },
         {
@@ -428,6 +480,10 @@
           },
           "primaryKey": {
             "ID": "DDF25965-56E0-4399-ACDC-56A23865FBAC"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.791Z",
+            "checksum": "cb26ab555d041572b3201f1385226c5d609df80d505890e2d2bd1b73dbf2b3b8"
           }
         },
         {
@@ -452,6 +508,10 @@
           },
           "primaryKey": {
             "ID": "781311B2-AE48-458A-9F7C-D0DA087DB5E9"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.805Z",
+            "checksum": "42b561cca8b87587bcf797893ee8b25d1fbc469191a96bed95940b1a4f074399"
           }
         }
       ],
@@ -470,9 +530,17 @@
           },
           "primaryKey": {
             "ID": "359FF11A-FFF8-4E54-815D-F1875BCAE58D"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:17.811Z",
+            "checksum": "54c98560c97ad5a3769b907eaaf5a8925f7cf928462235e5a3a1d42c4d3a2a24"
           }
         }
       ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.521Z",
+      "checksum": "51dd3b8b3ae2a72f530b70665550377e2556ef77d3a5bc42de342e8de87d422c"
     }
   }
 ]
