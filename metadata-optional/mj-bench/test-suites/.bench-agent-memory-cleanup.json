@@ -1,0 +1,71 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Memory Cleanup Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for Memory Cleanup Agent (System and Ops Agents, targetId: agent-memory-cleanup).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-memory-cleanup",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "EE739C54-817C-4588-B2E4-0DD4992538A0"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Memory Cleanup — 01 Prune vs Retain Analysis",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-memory-cleanup",
+              "pillar-3",
+              "memory-cleanup",
+              "safety"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "17BC18EB-FF3D-47FC-8E13-9DE7D2FAAFC0"
+        }
+      }
+    ]
+  }
+}

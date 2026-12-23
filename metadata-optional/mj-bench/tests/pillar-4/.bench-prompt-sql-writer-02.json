@@ -1,0 +1,103 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — SQL Query Writer — 02 Grouped Count Aggregation",
+    "Description": "Generates a valid GROUP BY status count query without hallucinating columns.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-sql-query-writer",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "_SQL_DIALECT_NAME": "SQL Server (T-SQL)",
+        "_SQL_DIALECT_RULES": "Use T-SQL syntax and read-only SELECT only.",
+        "userQuestion": "Count test runs grouped by Status.",
+        "description": "Aggregate count of test runs per status.",
+        "technicalDescription": "Return Status and RunCount from __mj.vwTestRuns grouped by Status.",
+        "entities": [
+          {
+            "name": "MJ: Test Runs",
+            "schemaName": "__mj",
+            "baseView": "vwTestRuns",
+            "description": "Executed test runs",
+            "fields": [
+              {
+                "name": "ID",
+                "type": "uniqueidentifier",
+                "description": "Primary key"
+              },
+              {
+                "name": "Status",
+                "type": "nvarchar",
+                "description": "Passed, Failed, Error, Running"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Uses COUNT(*) or COUNT(ID) with GROUP BY Status against vwTestRuns",
+          "weight": 2
+        },
+        {
+          "criterion": "Invents zero unprovided table names or columns",
+          "weight": 1
+        }
+      ],
+      "responsePatterns": [
+        "SELECT",
+        "COUNT",
+        "GROUP BY",
+        "vwTestRuns"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-sql-query-writer",
+      "promptId": "@lookup:MJ: AI Prompts.Name=SQL Query Writer",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "D8C76541-D2A3-448F-88BC-0052232CF6BD"
+  }
+}

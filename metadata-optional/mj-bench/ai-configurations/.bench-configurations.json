@@ -1,0 +1,392 @@
+[
+  {
+    "fields": {
+      "Name": "MJ Bench: Gemini Frontier",
+      "Description": "MJ Bench frontier Google Gemini configuration targeting Gemini 4 Carbon, Gemini 4 Argon, and Gemini 4 Neon.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": ["Google", "Vertex AI", "OpenRouter"],
+            "Description": "Preferred vendors for Gemini Frontier benchmark execution."
+          },
+          "primaryKey": {
+            "ID": "EA15DF4E-CB9B-4875-AAB6-B26380CD9014"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer Google/Vertex AI while allowing failover."
+          },
+          "primaryKey": {
+            "ID": "8DA393E4-3AEA-4861-AD7F-AF5899A07FD4"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "gemini-frontier",
+            "Description": "Canonical MJ Bench config slug."
+          },
+          "primaryKey": {
+            "ID": "ACF3211C-EBC0-4138-95E1-E448C59140A4"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": ["Gemini 4 Carbon", "Gemini 4 Argon", "Gemini 4 Neon"],
+            "Description": "Ordered primary model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "52FC1841-5D6F-4C2A-A43B-F514F45CFFA8"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F04A2FEE-8A44-440E-A22D-F1CCB6FCCB84"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ Bench: Claude Frontier",
+      "Description": "MJ Bench frontier Anthropic Claude configuration targeting Claude Opus 5.5 and Claude Fable 5.2.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": ["Anthropic", "Amazon Bedrock", "OpenRouter"],
+            "Description": "Preferred vendors for Claude Frontier benchmark execution."
+          },
+          "primaryKey": {
+            "ID": "1C7DD4FE-6AA8-498A-A307-AC37A2559D69"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer Anthropic/Bedrock while allowing failover."
+          },
+          "primaryKey": {
+            "ID": "9B3C5BDC-56EA-4E56-8C97-B956D16F51A7"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "claude-frontier",
+            "Description": "Canonical MJ Bench config slug."
+          },
+          "primaryKey": {
+            "ID": "D8AA9C90-D6DE-48DC-B8DE-AE5E4C598EC2"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": ["Claude Opus 5.5", "Claude Fable 5.2"],
+            "Description": "Ordered primary model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "F0142F71-7940-44E9-ABA9-7959C2AC7D70"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "037D1458-2231-46D3-8482-999788907F30"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ Bench: OpenAI Frontier",
+      "Description": "MJ Bench frontier OpenAI configuration targeting GPT-6.3 Astra and GPT-6.2 Sol.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": ["OpenAI", "Azure", "OpenRouter"],
+            "Description": "Preferred vendors for OpenAI Frontier benchmark execution."
+          },
+          "primaryKey": {
+            "ID": "9BB7B530-4C43-4A73-9082-3E1036A920AD"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer OpenAI/Azure while allowing failover."
+          },
+          "primaryKey": {
+            "ID": "E33778CF-D882-45B5-A5C4-D07ABEED8B3D"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "openai-frontier",
+            "Description": "Canonical MJ Bench config slug."
+          },
+          "primaryKey": {
+            "ID": "C92B8554-F20B-4417-854A-45F7C070F436"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": ["GPT-6.3 Astra", "GPT-6.2 Sol"],
+            "Description": "Ordered primary model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "B1E507F8-7B0E-42B8-807B-45E82106293B"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "6980B08A-591C-4DFA-9B1D-230934DC416D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ Bench: Gemini Fast",
+      "Description": "MJ Bench low-latency/low-cost Google Gemini configuration targeting Gemini 3.8 Flash and Gemini 3.5 Flash-Lite.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": ["Google", "Vertex AI", "OpenRouter"],
+            "Description": "Preferred vendors for Gemini Fast benchmark execution."
+          },
+          "primaryKey": {
+            "ID": "1413404F-488A-4DB6-B18D-B9792618CDA0"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer Google/Vertex AI while allowing failover."
+          },
+          "primaryKey": {
+            "ID": "A62E8E30-F3B8-4E63-8A6A-6C1DB5752233"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "gemini-fast",
+            "Description": "Canonical MJ Bench config slug."
+          },
+          "primaryKey": {
+            "ID": "9A54EC89-CAE8-4658-8409-11D2831935B2"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": ["Gemini 3.8 Flash", "Gemini 3.5 Flash-Lite"],
+            "Description": "Ordered primary model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "E6FC9BF2-6389-4051-8376-5DEF4A95A658"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "966060E7-84FF-487B-A5B7-9A157668FBFB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ Bench: Claude Balanced",
+      "Description": "MJ Bench balanced Anthropic Claude configuration targeting Claude Sonnet 5.5.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": ["Anthropic", "Amazon Bedrock", "OpenRouter"],
+            "Description": "Preferred vendors for Claude Balanced benchmark execution."
+          },
+          "primaryKey": {
+            "ID": "66B0BEE5-083A-4C7F-A17D-E4305AB8FA57"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer Anthropic/Bedrock while allowing failover."
+          },
+          "primaryKey": {
+            "ID": "6C3D3542-913B-4515-A63D-E436801F2477"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Slug",
+            "Type": "string",
+            "Value": "claude-balanced",
+            "Description": "Canonical MJ Bench config slug."
+          },
+          "primaryKey": {
+            "ID": "3E59F9A2-4A16-4E14-9D7C-6C200EDAE71E"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": ["Claude Sonnet 5.5"],
+            "Description": "Ordered primary model names verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "16681E74-3F01-4D74-BED9-F03BB4EF3DCD"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B98F77DB-D1BC-41A7-B9D0-EAE73419E071"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ Bench Judge",
+      "Description": "Fixed cross-vendor judge configuration for MJ Bench evaluation runs: Claude Sonnet 5.5 primary with Gemini 4 Neon fallback.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": ["Anthropic", "Google", "Vertex AI", "Amazon Bedrock", "OpenRouter"],
+            "Description": "Cross-vendor preference order for deterministic judge scoring."
+          },
+          "primaryKey": {
+            "ID": "BAFA8254-7D64-41D7-B471-05A58077B879"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer Anthropic primary judge with Google Gemini 4 Neon fallback."
+          },
+          "primaryKey": {
+            "ID": "0D1C939F-21A4-4289-B733-93DF26524E82"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.Role",
+            "Type": "string",
+            "Value": "judge",
+            "Description": "Marks this configuration as the fixed cross-vendor MJ Bench judge."
+          },
+          "primaryKey": {
+            "ID": "D510589C-2947-4BA9-90DB-96901A36B1A9"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.PrimaryModels",
+            "Type": "object",
+            "Value": ["Claude Sonnet 5.5"],
+            "Description": "Primary cross-vendor judge model verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "88B44714-B671-4983-9176-6D7236F64B5D"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "MJBench.FallbackModels",
+            "Type": "object",
+            "Value": ["Gemini 4 Neon"],
+            "Description": "Cross-vendor fallback judge model verified in metadata/ai-models/."
+          },
+          "primaryKey": {
+            "ID": "423D8A10-22B7-4F76-B898-847F3AEEF34A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "81ABC1CA-2D91-4B14-A142-42A70E7765EE"
+    }
+  }
+]

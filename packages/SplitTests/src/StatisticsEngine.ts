@@ -21,6 +21,8 @@ export interface VariantGoalMetricInput {
   ConversionsCount: number;
   /** Sum of extracted numeric conversion values. */
   ValueSum: number;
+  /** Optional evaluated denominator for sampled AI canary snapshots (overrides ExposedCount/AssignedCount when non-null). */
+  EvaluatedDenominator?: number | null;
   /** Optional Beta distribution alpha prior (defaults to 1). */
   AlphaPrior?: number | null;
   /** Optional Beta distribution beta prior (defaults to 1). */
@@ -62,6 +64,28 @@ export interface VariantGoalStatisticsOutput {
   CredibleIntervalLow: number | null;
   /** Upper bound of Bayesian credible interval for conversion rate. */
   CredibleIntervalHigh: number | null;
+  /** Optional evaluated denominator persisted for sampled AI canary snapshots (omitted/null for standard split tests). */
+  EvaluatedDenominator?: number | null;
+}
+
+/** Input and result types for pre-sampling Sample Ratio Mismatch (SRM) chi-square diagnostics. */
+export interface SampleRatioMismatchResult {
+  /** Pearson chi-square test statistic across active variants. */
+  ChiSquare: number;
+  /** Degrees of freedom (`variantCount - 1`). */
+  DegreesOfFreedom: number;
+  /** Upper-tail chi-square p-value in `[0, 1]` (null when fewer than 2 variants or zero total observations). */
+  PValue: number | null;
+  /** True when `PValue < Alpha` and total observed count is positive. */
+  AlertTriggered: boolean;
+  /** Significance threshold used for `AlertTriggered` (defaults to 0.01). */
+  Alpha: number;
+  /** Total observed count summed across variants. */
+  TotalObserved: number;
+  /** Per-variant observed counts matching input order. */
+  ObservedCounts: number[];
+  /** Per-variant expected counts derived from normalized weights. */
+  ExpectedCounts: number[];
 }
 
 /** Options controlling statistical computation. */
@@ -111,6 +135,9 @@ const DECIMAL_PRECISION_SCALE = 1_000_000; // 6 decimal places matching SQL deci
 const KILL_REASON_CHAR_BUDGET = 500; // SQL nvarchar(500) column width on SplitTest.KillReason
 const UNINFORMATIVE_PRIOR = 1; // Beta(1, 1) uniform prior when AlphaPrior/BetaPrior are unset
 const DEFAULT_GUARDRAIL_MIN_SAMPLE_SIZE = 100; // Default minimum exposed sample size before a guardrail breach can kill (matches SQL MinSampleSizePerVariant default)
+const DEFAULT_SRM_ALPHA = 0.01; // Standard strict significance threshold (p < 0.01) for Sample Ratio Mismatch alerts
+const CHI_SQUARE_MAX_ITERATIONS = 200; // Series/continued-fraction iteration ceiling for regularized gamma evaluation
+const CHI_SQUARE_EPSILON = 1e-12; // Convergence tolerance for regularized gamma evaluation
 
 /** Rounds a finite numeric value to 6 decimal places matching `decimal(9, 6)`. */
 export function RoundToSixDecimals(value: number): number {
@@ -225,6 +252,147 @@ function erfc(x: number): number {
 }
 
 /**
+ * Resolves the effective denominator for a variant: uses `EvaluatedDenominator` when supplied
+ * (non-null, finite, non-negative) for sampled AI canary snapshots; otherwise preserves the
+ * standard split-test behavior (`AssignedCount` for holdouts, `ExposedCount` for active arms).
+ */
+export function ResolveEffectiveDenominator(
+  variant: Pick<VariantGoalMetricInput, 'IsHoldout' | 'AssignedCount' | 'ExposedCount' | 'EvaluatedDenominator'>,
+): number {
+  if (
+    variant.EvaluatedDenominator !== null &&
+    variant.EvaluatedDenominator !== undefined &&
+    Number.isFinite(variant.EvaluatedDenominator)
+  ) {
+    return Math.max(0, Math.floor(variant.EvaluatedDenominator));
+  }
+  return variant.IsHoldout ? Math.max(0, variant.AssignedCount) : Math.max(0, variant.ExposedCount);
+}
+
+/** Lanczos log-gamma approximation (accurate to ~1e-12 across positive reals). */
+function logGamma(z: number): number {
+  const coefficients = [
+    676.5203681218851,
+    -1259.1392167224028,
+    771.32342877765313,
+    -176.61502916214059,
+    12.507343278686905,
+    -0.13857109526572012,
+    9.9843695780195716e-6,
+    1.5056327351493116e-7,
+  ];
+  if (z < 0.5) {
+    return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  }
+  const shifted = z - 1;
+  let accumulator = 0.99999999999980993;
+  for (let i = 0; i < coefficients.length; i++) {
+    accumulator += coefficients[i] / (shifted + i + 1);
+  }
+  const t = shifted + coefficients.length - 0.5;
+  return 0.5 * Math.log(2 * Math.PI) + (shifted + 0.5) * Math.log(t) - t + Math.log(accumulator);
+}
+
+/** Upper regularized incomplete gamma function `Q(a, x)` for chi-square p-values. */
+function regularizedGammaQ(a: number, x: number): number {
+  if (x <= 0) {
+    return 1;
+  }
+  if (a <= 0) {
+    return 0;
+  }
+  const gln = logGamma(a);
+  if (x < a + 1) {
+    // Lower gamma series P(a, x), returning 1 - P(a, x).
+    let ap = a;
+    let sum = 1 / a;
+    let delta = sum;
+    for (let n = 1; n <= CHI_SQUARE_MAX_ITERATIONS; n++) {
+      ap += 1;
+      delta *= x / ap;
+      sum += delta;
+      if (Math.abs(delta) < Math.abs(sum) * CHI_SQUARE_EPSILON) {
+        break;
+      }
+    }
+    return Math.max(0, Math.min(1, 1 - sum * Math.exp(-x + a * Math.log(x) - gln)));
+  }
+  // Lentz continued fraction for Q(a, x).
+  let b = x + 1 - a;
+  let c = 1 / 1e-30;
+  let d = 1 / b;
+  let h = d;
+  for (let i = 1; i <= CHI_SQUARE_MAX_ITERATIONS; i++) {
+    const an = -i * (i - a);
+    b += 2;
+    d = an * d + b;
+    if (Math.abs(d) < 1e-30) d = 1e-30;
+    c = b + an / c;
+    if (Math.abs(c) < 1e-30) c = 1e-30;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < CHI_SQUARE_EPSILON) {
+      break;
+    }
+  }
+  return Math.max(0, Math.min(1, Math.exp(-x + a * Math.log(x) - gln) * h));
+}
+
+/**
+ * Computes a Pearson chi-square Sample Ratio Mismatch (SRM) test comparing observed variant
+ * counts against expected traffic weights. For `df === 1`, uses `erfc(sqrt(chi2 / 2))` for
+ * direct numerical parity with the two-sided z-test.
+ */
+export function ComputeSampleRatioMismatch(
+  observed: readonly number[],
+  expectedWeights: readonly number[],
+  alpha: number = DEFAULT_SRM_ALPHA,
+): SampleRatioMismatchResult {
+  const count = Math.min(observed.length, expectedWeights.length);
+  const safeObserved = observed.slice(0, count).map((n) => (Number.isFinite(n) && n > 0 ? n : 0));
+  const safeWeights = expectedWeights.slice(0, count).map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  const totalObserved = safeObserved.reduce((sum, n) => sum + n, 0);
+  const totalWeight = safeWeights.reduce((sum, w) => sum + w, 0);
+  const df = Math.max(0, count - 1);
+
+  if (count < 2 || totalObserved <= 0 || totalWeight <= 0) {
+    return {
+      ChiSquare: 0,
+      DegreesOfFreedom: df,
+      PValue: null,
+      AlertTriggered: false,
+      Alpha: alpha,
+      TotalObserved: totalObserved,
+      ObservedCounts: safeObserved,
+      ExpectedCounts: safeWeights.map(() => 0),
+    };
+  }
+
+  const expectedCounts = safeWeights.map((w) => (w / totalWeight) * totalObserved);
+  let chiSquare = 0;
+  for (let i = 0; i < count; i++) {
+    const exp = expectedCounts[i];
+    if (exp > 0) {
+      const diff = safeObserved[i] - exp;
+      chiSquare += (diff * diff) / exp;
+    }
+  }
+  const rawP = df === 1 ? erfc(Math.sqrt(chiSquare / 2)) : regularizedGammaQ(df / 2, chiSquare / 2);
+  const pValue = RoundToSixDecimals(Math.max(0, Math.min(1, rawP)));
+  return {
+    ChiSquare: RoundToSixDecimals(chiSquare),
+    DegreesOfFreedom: df,
+    PValue: pValue,
+    AlertTriggered: pValue < alpha,
+    Alpha: alpha,
+    TotalObserved: totalObserved,
+    ObservedCounts: safeObserved,
+    ExpectedCounts: expectedCounts.map((e) => RoundToSixDecimals(e)),
+  };
+}
+
+/**
  * Computes the frequentist two-tailed two-proportion z-test p-value comparing a
  * treatment arm against the control arm.
  *
@@ -321,9 +489,8 @@ function isActiveArm(input: VariantGoalMetricInput): boolean {
 
 function buildPosteriors(variants: readonly VariantGoalMetricInput[], sampleCount: number): VariantPosterior[] {
   return variants.map((v) => {
-    const safeAssigned = Math.max(0, v.AssignedCount);
     const safeExposed = Math.max(0, v.ExposedCount);
-    const denominator = v.IsHoldout ? safeAssigned : safeExposed;
+    const denominator = ResolveEffectiveDenominator(v);
     const safeConversions = Math.max(0, Math.min(denominator, v.ConversionsCount));
     const alphaPrior = v.AlphaPrior != null && v.AlphaPrior > 0 ? v.AlphaPrior : UNINFORMATIVE_PRIOR;
     const betaPrior = v.BetaPrior != null && v.BetaPrior > 0 ? v.BetaPrior : UNINFORMATIVE_PRIOR;
@@ -505,16 +672,16 @@ function computeDecisionMetrics(
 
 function computeControlPValue(
   p: VariantPosterior,
-  controlVariant: VariantGoalMetricInput | null,
+  controlPosterior: VariantPosterior | null,
 ): number | null {
-  if (p.Input.IsHoldout || !controlVariant || UUIDsEqual(p.Input.VariantID, controlVariant.VariantID)) {
+  if (p.Input.IsHoldout || !controlPosterior || UUIDsEqual(p.Input.VariantID, controlPosterior.Input.VariantID)) {
     return null;
   }
   return ComputeTwoProportionZTestPValue(
     p.SafeConversions,
-    p.SafeExposed,
-    Math.max(0, Math.min(controlVariant.ExposedCount, controlVariant.ConversionsCount)),
-    Math.max(0, controlVariant.ExposedCount),
+    p.Denominator,
+    controlPosterior.SafeConversions,
+    controlPosterior.Denominator,
   );
 }
 
@@ -526,13 +693,13 @@ function buildVariantOutput(
     SampleCount: number;
     WinCounts: Map<number, number>;
     ExpectedLosses: Map<number, number>;
-    ControlVariant: VariantGoalMetricInput | null;
+    ControlPosterior: VariantPosterior | null;
   },
 ): VariantGoalStatisticsOutput {
   const sorted = [...p.Samples].sort((a, b) => a - b);
   const ci = computeCredibleIntervalFromSamples(sorted, ctx.CredibleLevel);
   const active = isActiveArm(p.Input);
-  return {
+  const output: VariantGoalStatisticsOutput = {
     VariantID: p.Input.VariantID,
     VariantKey: p.Input.VariantKey,
     AssignedCount: p.Input.AssignedCount,
@@ -544,10 +711,14 @@ function buildVariantOutput(
     PosteriorBeta: p.Beta,
     BayesianProbBeatBest: active ? RoundToSixDecimals((ctx.WinCounts.get(idx) ?? 0) / ctx.SampleCount) : null,
     ExpectedLoss: active ? RoundToSixDecimals(ctx.ExpectedLosses.get(idx) ?? 0) : null,
-    FrequentistPValue: computeControlPValue(p, ctx.ControlVariant),
+    FrequentistPValue: computeControlPValue(p, ctx.ControlPosterior),
     CredibleIntervalLow: ci.Low,
     CredibleIntervalHigh: ci.High,
   };
+  if (p.Input.EvaluatedDenominator !== undefined) {
+    output.EvaluatedDenominator = p.Input.EvaluatedDenominator;
+  }
+  return output;
 }
 
 /**
@@ -574,12 +745,15 @@ export function ComputeGoalStatisticsDetailed(
 
   const posteriors = buildPosteriors(variants, sampleCount);
   drawPosteriorSamples(posteriors, sampleCount, rand);
+  const controlPosterior = controlVariant
+    ? (posteriors.find((p) => UUIDsEqual(p.Input.VariantID, controlVariant.VariantID)) ?? null)
+    : null;
 
   const activeIndices = posteriors.map((p, idx) => ({ p, idx })).filter(({ p }) => isActiveArm(p.Input)).map(({ idx }) => idx);
   const winCounts = computeWinCounts(posteriors, activeIndices, sampleCount, minimize);
   const expectedLosses = computeExpectedLosses(posteriors, activeIndices, sampleCount, minimize);
 
-  const ctx = { CredibleLevel: credibleLevel, SampleCount: sampleCount, WinCounts: winCounts, ExpectedLosses: expectedLosses, ControlVariant: controlVariant };
+  const ctx = { CredibleLevel: credibleLevel, SampleCount: sampleCount, WinCounts: winCounts, ExpectedLosses: expectedLosses, ControlPosterior: controlPosterior };
   const rawExpectedLossByVariant = new UUIDMap<number>();
   for (const idx of activeIndices) {
     rawExpectedLossByVariant.Set(posteriors[idx].Input.VariantID, expectedLosses.get(idx) ?? 0);

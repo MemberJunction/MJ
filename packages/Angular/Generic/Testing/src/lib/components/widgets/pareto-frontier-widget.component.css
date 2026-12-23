@@ -1,0 +1,238 @@
+:host {
+  display: block;
+  width: 100%;
+  color: var(--mj-text-primary);
+}
+
+.pfw-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+}
+
+.pfw-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.pfw-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pfw-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+}
+
+.pfw-title-icon {
+  color: var(--mj-brand-primary);
+}
+
+.pfw-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pfw-badge {
+  padding: 2px 8px;
+  border-radius: var(--mj-radius-full);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+}
+
+.pfw-badge-optimal {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+}
+
+.pfw-badge-muted {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+
+.pfw-badge-excluded {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+}
+
+.pfw-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pfw-k-group {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.pfw-chart-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.pfw-svg {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+}
+
+.pfw-grid line {
+  stroke: var(--mj-border-default);
+  stroke-width: 1;
+  stroke-dasharray: 3, 3;
+}
+
+.pfw-axis {
+  stroke: var(--mj-border-strong);
+  stroke-width: 1.5;
+}
+
+.pfw-tick-labels text {
+  fill: var(--mj-text-muted);
+  font-size: 10px;
+  font-family: var(--mj-font-family);
+}
+
+.pfw-axis-caption {
+  fill: var(--mj-text-secondary);
+  font-weight: var(--mj-font-semibold);
+}
+
+.pfw-frontier-line {
+  fill: none;
+  stroke: var(--mj-brand-primary);
+  stroke-width: 2;
+  stroke-dasharray: 5, 4;
+}
+
+.pfw-point {
+  cursor: pointer;
+  outline: none;
+}
+
+.pfw-point:focus-visible .pfw-halo {
+  stroke: var(--mj-focus-ring-color);
+  stroke-width: 2;
+}
+
+.pfw-dot {
+  stroke: var(--mj-bg-surface);
+  stroke-width: 2;
+}
+
+.pfw-halo {
+  fill-opacity: 0.18;
+}
+
+.pfw-optimal .pfw-dot,
+.pfw-optimal .pfw-halo {
+  fill: var(--mj-brand-primary);
+}
+
+.pfw-dominated .pfw-dot,
+.pfw-dominated .pfw-halo {
+  fill: var(--mj-text-muted);
+}
+
+.pfw-excluded .pfw-dot,
+.pfw-excluded .pfw-halo {
+  fill: var(--mj-status-error);
+}
+
+.pfw-selected .pfw-dot,
+.pfw-selected .pfw-halo {
+  fill: var(--mj-status-success);
+}
+
+.pfw-point-label {
+  fill: var(--mj-text-primary);
+  font-size: 10.5px;
+  font-weight: var(--mj-font-semibold);
+  font-family: var(--mj-font-family);
+}
+
+.pfw-tooltip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--mj-surface-overlay-bg);
+  border: 1px solid var(--mj-surface-overlay-border);
+  border-radius: var(--mj-radius-md);
+  box-shadow: var(--mj-shadow-md);
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-primary);
+  pointer-events: none;
+}
+
+.pfw-tip-optimal {
+  color: var(--mj-status-success-text);
+  font-weight: var(--mj-font-medium);
+}
+
+.pfw-tip-dominated {
+  color: var(--mj-text-muted);
+}
+
+.pfw-tip-excluded {
+  color: var(--mj-status-error-text);
+  font-weight: var(--mj-font-medium);
+}
+
+.pfw-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 4px;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}
+
+.pfw-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pfw-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--mj-radius-full);
+}
+
+.pfw-swatch-optimal {
+  background: var(--mj-brand-primary);
+}
+
+.pfw-swatch-dominated {
+  background: var(--mj-text-muted);
+}
+
+.pfw-swatch-excluded {
+  background: var(--mj-status-error);
+}
+
+.pfw-swatch-selected {
+  background: var(--mj-status-success);
+}

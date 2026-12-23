@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT249 - HarborTaskDriver Substrate Isolation",
+    "Description": "Contract C/S-2 deterministic integration checks for HarborTaskDriver over a strict fake SubstrateSandboxProvider (zero real Docker, shell, network, or LLM execution). HSD1 ClassFactory resolves HarborTaskDriver under BaseTestDriver; HSD2 fail-closed rejection of network egress, unpinned images, host mounts, privileged flags, and local fallback; HSD3 missing/non-Substrate provider returns explicit infrastructure error with zero local fallback; HSD4 C-S1 imported Harbor bundle runs across separate clean agent and verifier sandboxes, strips secrets, parses reward.json, and records ConfigurationObject.sandbox provenance; HSD5 Finalize cleanup always runs on verifier exception and agent timeout; HSD6 actor collision fails closed and finalizes both handles.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "HarborTaskDriver enforces every fail-closed Substrate isolation invariant and executes C-S1 Harbor bundles cleanly across separate agent and verifier sandboxes."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "harbor-substrate-driver"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "FB15E1BC-DDED-40AE-9BFA-6C493389D82D"
+  }
+}

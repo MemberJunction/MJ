@@ -38,7 +38,7 @@ import { RubricRunView } from '@memberjunction/ng-testing';
           <div class="metrics-section">
             <div class="metric-card">
               <div class="metric-label">Score</div>
-              <app-score-indicator [score]="testRun.score" [showBar]="true" [showIcon]="true"></app-score-indicator>
+              @if (testRun.status === 'Running') { <span>In progress</span> } @else if (testRun.score == null) { <span>—</span> } @else { <app-score-indicator [score]="testRun.score" [showBar]="true" [showIcon]="true"></app-score-indicator> }
             </div>
             <div class="metric-card">
               <div class="metric-label">Cost</div>

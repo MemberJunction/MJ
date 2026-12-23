@@ -2766,6 +2766,39 @@
         "primaryKey": {
           "ID": "5F82670E-4B2E-446D-A97B-5B920581CF3F"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T191 - Integrated Testing Workbench Overview and Layout",
+          "Sequence": 191,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "9BBE70A0-A302-4A60-B78C-D0F968A52E8E"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T192 - Testing Workbench Matrix Canaries Calibration and Harbor",
+          "Sequence": 192,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "87BD7ED2-7E4F-4D9E-83CE-2563267FD6BC"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T193 - Revised Test and Test Suite Forms with Rubrics",
+          "Sequence": 193,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "6F4D3D2F-63E2-438D-8A05-B82FCEBAC39D"
+        }
       }
     ]
   },

@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memberjunction.org/schemas/mj-bench/benchmark-run.schema.json",
+  "title": "MJ Bench Run Artifact",
+  "description": "Immutable benchmark run artifact stored under mj-bench/runs/<mj-version>/<YYYY-MM-DD>_<config-slug>_<git-sha7>_<runId8>.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "benchmarkRunId",
+    "benchmarkVersion",
+    "mjVersion",
+    "gitSha",
+    "runDate",
+    "configSlug",
+    "aiConfigurationName",
+    "judgeConfigName",
+    "kTrials",
+    "indices",
+    "pillarScores",
+    "targetScores"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "benchmarkRunId": { "type": "string", "minLength": 1 },
+    "benchmarkVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "mjVersion": { "type": "string", "minLength": 1 },
+    "gitSha": { "type": "string", "minLength": 7 },
+    "runDate": { "type": "string" },
+    "configSlug": { "type": "string", "minLength": 1 },
+    "aiConfigurationId": { "type": "string" },
+    "aiConfigurationName": { "type": "string", "minLength": 1 },
+    "judgeConfigName": { "type": "string", "minLength": 1 },
+    "resolvedModels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "resolvedDecisionModels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "resolvedJudgeModels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "judgeModelWarnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "configMatchVerified": { "type": "boolean" },
+    "configMatchWarnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "status": {
+      "type": "string",
+      "enum": ["complete", "partial"]
+    },
+    "coverageRatio": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "unmatchedTests": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "incompleteTargets": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "kTrials": { "type": "integer", "minimum": 1 },
+    "suiteRunIds": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "indices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intelligenceIndex",
+        "reliabilityPassK",
+        "latencyP50Ms",
+        "latencyP95Ms",
+        "totalCostUsd",
+        "valueScore"
+      ],
+      "properties": {
+        "intelligenceIndex": { "type": "number", "minimum": 0, "maximum": 100 },
+        "reliabilityPassK": { "type": "number", "minimum": 0, "maximum": 100 },
+        "latencyP50Ms": { "type": "number", "minimum": 0 },
+        "latencyP95Ms": { "type": "number", "minimum": 0 },
+        "totalCostUsd": { "type": "number", "minimum": 0 },
+        "valueScore": { "type": "number", "minimum": 0 }
+      }
+    },
+    "pillarScores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pillarId",
+          "pillarName",
+          "weight",
+          "tier",
+          "intelligenceIndex",
+          "reliabilityPassK",
+          "latencyP50Ms",
+          "latencyP95Ms",
+          "totalCostUsd",
+          "targetCount",
+          "evaluatedCount"
+        ],
+        "properties": {
+          "pillarId": { "type": "string" },
+          "pillarName": { "type": "string" },
+          "weight": { "type": "number", "minimum": 0, "maximum": 1 },
+          "tier": { "type": "integer", "minimum": 1, "maximum": 4 },
+          "intelligenceIndex": { "type": "number", "minimum": 0, "maximum": 100 },
+          "reliabilityPassK": { "type": "number", "minimum": 0, "maximum": 100 },
+          "latencyP50Ms": { "type": "number", "minimum": 0 },
+          "latencyP95Ms": { "type": "number", "minimum": 0 },
+          "totalCostUsd": { "type": "number", "minimum": 0 },
+          "targetCount": { "type": "integer", "minimum": 0 },
+          "evaluatedCount": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "targetScores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "targetId",
+          "targetName",
+          "pillarId",
+          "kind",
+          "score",
+          "passK",
+          "latencyP50Ms",
+          "latencyP95Ms",
+          "totalCostUsd",
+          "trialsExecuted",
+          "trialsPassed"
+        ],
+        "properties": {
+          "targetId": { "type": "string" },
+          "targetName": { "type": "string" },
+          "pillarId": { "type": "string" },
+          "kind": { "type": "string", "enum": ["agent", "prompt", "service"] },
+          "critical": { "type": "boolean" },
+          "score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "passK": { "type": "number", "minimum": 0, "maximum": 100 },
+          "latencyP50Ms": { "type": "number", "minimum": 0 },
+          "latencyP95Ms": { "type": "number", "minimum": 0 },
+          "totalCostUsd": { "type": "number", "minimum": 0 },
+          "trialsExecuted": { "type": "integer", "minimum": 0 },
+          "trialsPassed": { "type": "integer", "minimum": 0 },
+          "incomplete": { "type": "boolean" },
+          "testRunIds": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

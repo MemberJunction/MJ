@@ -507,4 +507,50 @@ describe('RecordedReplayDriver', () => {
         expect(serializedResult).not.toContain(leakedEmail);
         expect(serializedResult).not.toContain('leaked-inline-password');
     });
+
+    it('threads context.provider instead of driver.Provider to entity lookup and oracles', async () => {
+        const tape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: '{}',
+                FinalPayload: JSON.stringify({ ok: true }),
+            },
+            Steps: [],
+        });
+        const driverProvider = {
+            EntityByName: vi.fn(() => ({ ID: 'wrong-entity-id' })),
+        } as unknown as IMetadataProvider;
+        const contextProvider = {
+            EntityByName: vi.fn((name: string) => (name === 'MJ: AI Agent Runs' ? { ID: 'context-entity-id' } : undefined)),
+        } as unknown as IMetadataProvider;
+
+        const driver = new RecordedReplayDriver();
+        driver.Provider = driverProvider;
+
+        let seenOracleProvider: IMetadataProvider | undefined;
+        const registry = new Map<string, IOracle>([
+            [
+                'exact-match',
+                {
+                    type: 'exact-match',
+                    evaluate: vi.fn(async (input) => {
+                        seenOracleProvider = input.provider;
+                        return { oracleType: 'exact-match', passed: true, score: 1, message: 'ok' };
+                    }),
+                } as IOracle,
+            ],
+        ]);
+
+        const ctx = buildContext({ tape, oracles: [{ type: 'exact-match' }] }, registry);
+        ctx.provider = contextProvider;
+        const result = await driver.Execute(ctx);
+
+        expect(result.status).toBe('Passed');
+        expect(result.targetLogEntityId).toBe('context-entity-id');
+        expect(seenOracleProvider).toBe(contextProvider);
+        expect(seenOracleProvider).not.toBe(driverProvider);
+        expect(driverProvider.EntityByName).not.toHaveBeenCalled();
+    });
 });

@@ -163,10 +163,16 @@ export class PromptEvalDriver extends BaseTestDriver {
         const oracleResults = await this.runOracles(config, actualOutput, result, expected, context);
 
         const passedChecks = oracleResults.filter((r) => r.passed).length;
+        const resolvedModel = result.promptRun?.Model?.trim() || result.modelInfo?.modelName?.trim();
+        // Only persist TargetLogID when AIPromptRun was actually saved to __mj.AIPromptRun
+        // (avoids storing orphaned client-only UUIDs that break Run Tape inspection).
+        const persistedPromptRunId = result.promptRun?.IsSaved && result.promptRun.ID
+            ? result.promptRun.ID
+            : '';
         return {
             targetType: 'AI Prompt',
-            targetLogEntityId: this.getPromptRunsEntityId() ?? undefined,
-            targetLogId: result.promptRun?.ID ?? '',
+            targetLogEntityId: persistedPromptRunId ? (this.getPromptRunsEntityId() ?? undefined) : undefined,
+            targetLogId: persistedPromptRunId,
             status: this.determineStatus(oracleResults),
             score: this.calculateScore(oracleResults, config.scoringWeights),
             oracleResults,
@@ -177,7 +183,8 @@ export class PromptEvalDriver extends BaseTestDriver {
             expectedOutput: expected,
             actualOutput,
             totalCost: result.promptRun?.TotalCost ?? 0,
-            durationMs
+            durationMs,
+            ...(resolvedModel ? { resolvedModels: [resolvedModel] } : {})
         };
     }
 
@@ -228,10 +235,10 @@ export class PromptEvalDriver extends BaseTestDriver {
             conversationMessages: EncodeHistoryForArm(input.conversationMessages ?? [], config.nativeToolResults === true),
             // The corpus states a starting payload; the loop templates read it as _CURRENT_PAYLOAD.
             templateData: { ...(input.templateData ?? {}), _CURRENT_PAYLOAD: input.payload ?? {} },
-            configurationId: config.configurationId,
+            configurationId: context.options.aiConfigurationId ?? config.configurationId,
             effortLevel: config.effortLevel,
             systemPromptOverride: config.systemPromptOverride,
-            timeoutMS: this.getEffectiveTimeout(context.test, config)
+            timeoutMS: this.getEffectiveTimeout(context.test, config, context.options.configOverride)
         };
         if (config.modelId || config.vendorId) {
             built.override = { modelId: config.modelId, vendorId: config.vendorId };
@@ -287,7 +294,7 @@ export class PromptEvalDriver extends BaseTestDriver {
         } as ExecuteAgentParams);
 
         params.TestRunID = context.testRun?.ID;
-        params.timeoutMS = this.getEffectiveTimeout(context.test, config);
+        params.timeoutMS = this.getEffectiveTimeout(context.test, config, context.options.configOverride);
         if (config.systemPromptOverride) {
             params.systemPromptOverride = config.systemPromptOverride;
         }
@@ -314,8 +321,9 @@ export class PromptEvalDriver extends BaseTestDriver {
         if (config.effortLevel !== undefined) {
             params.effortLevel = config.effortLevel;
         }
-        if (config.configurationId) {
-            params.configurationId = config.configurationId;
+        const effectiveConfigurationId = context.options.aiConfigurationId ?? config.configurationId;
+        if (effectiveConfigurationId) {
+            params.configurationId = effectiveConfigurationId;
         }
         this.applyToolCallingMode(params, config, context);
         return params;
@@ -447,7 +455,8 @@ export class PromptEvalDriver extends BaseTestDriver {
                     oracleType: oracleConfig.type,
                     passed: false,
                     score: 0,
-                    message: `Oracle '${oracleConfig.type}' is not registered — its weight cannot be scored`
+                    message: `Oracle '${oracleConfig.type}' is not registered — its weight cannot be scored`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -457,7 +466,8 @@ export class PromptEvalDriver extends BaseTestDriver {
                 expectedOutput: expected,
                 actualOutput,
                 targetEntity: result.promptRun,
-                contextUser: context.contextUser
+                contextUser: context.contextUser,
+                judgeConfigurationId: context.options.judgeConfigurationId,
             };
             try {
                 results.push(await oracle.evaluate(oracleInput, oracleConfig.config ?? {}));
@@ -466,7 +476,8 @@ export class PromptEvalDriver extends BaseTestDriver {
                     oracleType: oracleConfig.type,
                     passed: false,
                     score: 0,
-                    message: `Oracle execution failed: ${(error as Error).message}`
+                    message: `Oracle execution failed: ${(error as Error).message}`,
+                    evaluationFailed: true,
                 });
             }
         }
