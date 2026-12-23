@@ -834,6 +834,19 @@ On the release PR:
    - `changes.yml` — validates migration filenames, version patterns, schema placeholder usage. **This is the only workflow that triggers on the release PR itself** (it's the one workflow listening on PRs into `main`).
 
      > **Because it listens on PRs into `main` only, it has never seen any migration that merged to `next`** — and it diffs the release PR against `main`, so it inspects *every* migration in the release at once, not just the ones prep added. A migration authored weeks ago can therefore fail here for the first time. v6.1.0-edge.2 hit exactly this: `Retire_Workflows_Application` had hard-coded `[__mj]` in all eight statements since it merged to `next`. **Do not assume a failure here is yours.** A file not yet on `main` has not shipped, so its Flyway checksum is not load-bearing and correcting it in the release branch is safe; a file already on `main` is immutable and needs a forward fix instead.
+     >
+     > **Pre-clear the `changes.yml` migration gates before cutting the release branch** (also swept in report-only mode by `.github/workflows/migration-gates-audit.yml`):
+     >
+     > ```bash
+     > BASE=$(git rev-parse origin/main); HEAD=$(git rev-parse origin/next)
+     > node .github/scripts/check-migration-entityfield-sequence.mjs "$BASE" "$HEAD"
+     > node .github/scripts/check-migration-no-prune.mjs "$BASE" "$HEAD"
+     > node .github/scripts/check-codegen-tail.mjs
+     > .github/scripts/check-migration-id-determinism.sh "$BASE" "$HEAD"
+     > ./.github/scripts/validate-migration-filenames.sh
+     > ```
+     >
+     > Check each command's real exit code directly — piping these to `tail` masks failures because `EXIT=$?` after a pipe is `tail`'s status, not the script's.
    - Everything else you see on the PR is **surfaced from the run on the same head SHA** — `test.yml` (unit tests), `integration.yml` ("Integration Tier", deterministic suite), `build.yml`, and `migrations.yml` / `pg-migrations.yml` when migrations changed. If any of those are missing rather than green, that commit never got a clean run — go back to Step 1.
 
    > Two traps in this list: the hardcoded-UUID scan for migrations is now an **advisory, non-blocking** step *inside* `changes.yml` (the old `claude.yml` workflow was deleted) — it posts a sticky PR comment plus a `::warning` and **never fails the job**, so you must read it, not just wait for green. And `dependency-check.yml` only triggers on PRs into `next`, so it will not appear on this PR at all.
