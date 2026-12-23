@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
+import { FlushLiveAnnouncements, GetLastLiveAnnouncement } from '@memberjunction/ui-primitives-core/core';
 import type { IDatasetSchema } from '../../types/dataset-schema.js';
 import { MJGanttController, MJGridController } from '../index.js';
 
@@ -180,7 +181,9 @@ describe('Cycle 3 Regression Suite (High F-7, F-8, F-11, F-12)', () => {
     expect(roRow.getAttribute('aria-keyshortcuts')).toBeNull();
     roRow.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
     expect(roGantt.Records[0]?.ProgressPct).toBe(40);
-    expect(roHost.querySelector('[data-mj-live-region="true"]')?.textContent).toContain('read-only');
+    FlushLiveAnnouncements(document);
+    expect(roHost.querySelector('[aria-live]')).toBeNull();
+    expect(GetLastLiveAnnouncement('polite', document)).toContain('read-only');
 
     const roInstructionsId = roHost.querySelector('table[role="treegrid"]')?.getAttribute('aria-describedby');
     expect(roInstructionsId).toBeTruthy();
@@ -244,12 +247,15 @@ describe('Cycle 3 Regression Suite (High F-7, F-8, F-11, F-12)', () => {
     row.focus();
     row.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
     expect(editGantt.Records[0]?.ProgressPct).toBe(45);
-    expect(editHost.querySelector('[data-mj-live-region="true"]')?.textContent).toContain('45%');
+    FlushLiveAnnouncements(document);
+    expect(editHost.querySelector('[aria-live]')).toBeNull();
+    expect(GetLastLiveAnnouncement('polite', document)).toContain('45%');
 
     const rowAfter = editHost.querySelector('tr[data-task-id="t1"]') as HTMLElement;
     rowAfter.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
     expect(editGantt.Records[0]?.ProgressPct).toBe(40);
-    expect(editHost.querySelector('[data-mj-live-region="true"]')?.textContent).toContain('40%');
+    FlushLiveAnnouncements(document);
+    expect(GetLastLiveAnnouncement('polite', document)).toContain('40%');
 
     editGantt.Destroy();
   });

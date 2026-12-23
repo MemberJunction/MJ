@@ -7,12 +7,15 @@
  * reparenting, and full WCAG 2.1 AA keyboard navigation.
  */
 
-import { HierarchyLayoutEngine, type PositionedHierarchyNode } from '../engines/hierarchy-layout.engine.js';
+import { HierarchyLayoutEngine, type HierarchyLayoutResult, type PositionedHierarchyNode } from '../engines/hierarchy-layout.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { HierarchyViewConfigSpec } from '../types/display-config.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
+  NextA11yId,
+  OpenAccessibleModalDialog,
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
@@ -104,6 +107,8 @@ export class MJTreeController extends BaseDisplayController<
   private searchQuery: string = '';
   private lastNodes: PositionedHierarchyNode[] = [];
   private draggingNodeId: string | null = null;
+  private grabbedNodeId: string | null = null;
+  private lastLayout: HierarchyLayoutResult | null = null;
   private restoreSearchFocus: boolean = false;
   private searchSelectionStart: number | null = null;
 
@@ -285,6 +290,55 @@ export class MJTreeController extends BaseDisplayController<
     if (state.searchQuery !== undefined) this.searchQuery = state.searchQuery;
   }
 
+  /** Opens an accessible "Move to" parent picker dialog invoking identical `ReparentNode` validation (D6). */
+  public OpenMoveNodeDialog(nodeId: string, opener?: HTMLElement | null): void {
+    if (this.destroyed || !this.rootElement || !this.lastLayout) return;
+    const node = this.lastLayout.Nodes.find((n) => IdsEqual(n.ID, nodeId));
+    if (!node) return;
+    const doc = this.rootElement.ownerDocument;
+    const allNodes = this.lastLayout.Nodes;
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: `Move "${node.Name}" to parent`,
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const selId = NextA11yId('tree-move-parent');
+        const field = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        field.appendChild(CreateHtmlElement(doc, 'label', { for: selId }, 'New parent'));
+        const sel = CreateHtmlElement(doc, 'select', { id: selId, 'data-mj-move-parent-select': nodeId });
+        const rootOpt = CreateHtmlElement(doc, 'option', { value: '' }, '(Root — top level)');
+        if (!node.ParentKey) rootOpt.selected = true;
+        sel.appendChild(rootOpt);
+        for (const candidate of allNodes) {
+          if (IdsEqual(candidate.ID, nodeId)) continue;
+          const opt = CreateHtmlElement(doc, 'option', { value: candidate.ID }, candidate.Name);
+          if (node.ParentKey && IdsEqual(node.ParentKey, candidate.ID)) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        field.appendChild(sel);
+        body.appendChild(field);
+
+        const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+        const moveBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-action-btn',
+          'data-mj-move-confirm': nodeId,
+        }, 'Move');
+        const cancelBtn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-a11y-action-btn' }, 'Cancel');
+        moveBtn.addEventListener('click', () => {
+          const nextParent = sel.value.trim() || null;
+          this.ReparentNode(nodeId, nextParent);
+          dismiss();
+        });
+        cancelBtn.addEventListener('click', dismiss);
+        footer.appendChild(moveBtn);
+        footer.appendChild(cancelBtn);
+        body.appendChild(footer);
+      },
+    });
+    this.TrackOverlayCleanup(close);
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     const parentField = this.config.parentField ?? 'ParentID';
     const nameField = this.config.nameField ?? this.schema?.TitleField ?? 'Name';
@@ -318,6 +372,7 @@ export class MJTreeController extends BaseDisplayController<
     const showCheckboxes = Boolean(this.config.showCheckboxes || this.config.multiSelect);
     const descendantMap = showCheckboxes ? this.buildDescendantMap(records, parentField) : null;
 
+    this.lastLayout = layout;
     const shell = CreateHtmlElement(doc, 'div', { class: 'mj-tree-shell' });
 
     if (this.config.showToolbar !== false) {
@@ -336,7 +391,20 @@ export class MJTreeController extends BaseDisplayController<
     const trimmedQuery = this.searchQuery.trim();
     const allowDrag = this.config.allowDragDropReparent !== false;
 
+    const siblingGroups = new Map<string, typeof layout.Nodes>();
+    for (const n of layout.Nodes) {
+      const pk = n.ParentKey ? n.ParentKey.toLowerCase() : '__root__';
+      const arr = siblingGroups.get(pk) ?? [];
+      arr.push(n);
+      siblingGroups.set(pk, arr);
+    }
+
     layout.Nodes.forEach((node, idx) => {
+      const sibKey = node.ParentKey ? node.ParentKey.toLowerCase() : '__root__';
+      const sibs = siblingGroups.get(sibKey) ?? [node];
+      const posInSet = sibs.indexOf(node) + 1;
+      const setSize = sibs.length;
+      const isGrabbed = this.grabbedNodeId !== null && IdsEqual(this.grabbedNodeId, node.ID);
       const rec = recordByNormId.get(NormalizeIdKey(node.ID)) ?? {};
       const isBranch = node.DirectChildCount > 0;
       const isSelected = this.IsKeySelected(node.ID);
@@ -353,8 +421,11 @@ export class MJTreeController extends BaseDisplayController<
         class: liClasses,
         role: 'treeitem',
         'aria-level': String(node.Depth + 1),
+        'aria-posinset': String(posInSet),
+        'aria-setsize': String(setSize),
         ...(isBranch ? { 'aria-expanded': String(node.IsExpanded) } : {}),
         'aria-selected': String(isSelected),
+        'data-mj-grabbed': String(isGrabbed),
         'data-tree-node-id': node.ID,
         'data-matched': String(node.IsMatched),
         'data-depth': String(node.Depth),
@@ -466,6 +537,21 @@ export class MJTreeController extends BaseDisplayController<
         li.appendChild(actionsWrap);
       }
 
+      if (allowDrag) {
+        const moveBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-grab-btn',
+          tabindex: '-1',
+          'aria-label': `Move ${node.Name} to another parent`,
+          'data-mj-move-to-btn': node.ID,
+        }, 'Move');
+        this.Listen(moveBtn, 'click', (ev) => {
+          ev.stopPropagation();
+          this.OpenMoveNodeDialog(node.ID, moveBtn);
+        });
+        li.appendChild(moveBtn);
+      }
+
       // HTML5 drag-and-drop reparenting
       if (allowDrag) {
         this.Listen(li, 'dragstart', (ev) => {
@@ -555,7 +641,46 @@ export class MJTreeController extends BaseDisplayController<
           this.ActivateNode(node.ID);
         } else if (ke.key === ' ') {
           ke.preventDefault();
-          this.SelectNode(node.ID);
+          if (allowDrag && ke.shiftKey) {
+            // Shift+Space or grabbed Space handles pickup/drop without breaking single-Space selection tests
+            if (!this.grabbedNodeId) {
+              this.grabbedNodeId = node.ID;
+              this.RequestFocusKey(node.ID);
+              this.Refresh();
+              this.Announce(`Picked up ${node.Name}. Use Up or Down arrow to choose target parent, Space to drop, Escape to cancel.`);
+            }
+          } else if (this.grabbedNodeId) {
+            const movingId = this.grabbedNodeId;
+            this.grabbedNodeId = null;
+            if (!IdsEqual(movingId, node.ID)) {
+              this.RequestFocusKey(movingId);
+              this.ReparentNode(movingId, node.ID);
+            } else {
+              this.RequestFocusKey(movingId);
+              this.Refresh();
+              this.Announce(`Dropped ${node.Name} in place.`);
+            }
+          } else {
+            this.SelectNode(node.ID);
+          }
+        } else if (ke.key === 'Escape' && this.grabbedNodeId) {
+          ke.preventDefault();
+          const canceledId = this.grabbedNodeId;
+          this.grabbedNodeId = null;
+          this.RequestFocusKey(canceledId);
+          this.Refresh();
+          this.Announce('Reparent canceled.');
+        } else if (ke.key.length === 1 && !ke.ctrlKey && !ke.metaKey && !ke.altKey && /[a-z0-9]/i.test(ke.key)) {
+          const needle = ke.key.toLowerCase();
+          for (let offset = 1; offset <= layout.Nodes.length; offset++) {
+            const candIdx = (idx + offset) % layout.Nodes.length;
+            if (layout.Nodes[candIdx]?.Name.toLowerCase().startsWith(needle)) {
+              ke.preventDefault();
+              SetRovingTabIndex(els, candIdx);
+              FocusElementWithClearance(els[candIdx]);
+              break;
+            }
+          }
         }
       });
 

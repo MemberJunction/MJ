@@ -733,6 +733,30 @@ export class BeforeEventMoveEventArgs extends MJCancellableEventArgs {
   }
 }
 
+export class BeforeEventResizeEventArgs extends MJCancellableEventArgs {
+  public readonly EventKey: string;
+  public readonly PreviousEnd: Date;
+  public readonly NextEnd: Date;
+  constructor(source: unknown, eventKey: string, previousEnd: Date, nextEnd: Date) {
+    super(source);
+    this.EventKey = eventKey;
+    this.PreviousEnd = previousEnd;
+    this.NextEnd = nextEnd;
+  }
+}
+
+export class AfterEventResizeEventArgs extends MJEventArgs {
+  public readonly EventKey: string;
+  public readonly PreviousEnd: Date;
+  public readonly NextEnd: Date;
+  constructor(source: unknown, eventKey: string, previousEnd: Date, nextEnd: Date) {
+    super(source);
+    this.EventKey = eventKey;
+    this.PreviousEnd = previousEnd;
+    this.NextEnd = nextEnd;
+  }
+}
+
 export class AfterEventMoveEventArgs extends MJEventArgs {
   public readonly EventKey: string;
   public readonly DeltaDays: number;

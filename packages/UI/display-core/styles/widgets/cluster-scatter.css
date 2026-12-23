@@ -169,7 +169,8 @@
 }
 
 .data-point:focus-visible {
-  outline: none;
+  outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-border-focus, var(--mj-brand-primary)));
+  outline-offset: 2px;
   stroke: var(--mj-border-focus, var(--mj-brand-primary));
   stroke-width: 2.5;
 }

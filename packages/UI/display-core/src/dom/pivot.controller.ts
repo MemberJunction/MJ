@@ -30,6 +30,9 @@ import type {
 import { NormalizePivotCellVisualization } from '../types/view-type-config-schemas.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
+  NextA11yId,
+  OpenAccessibleModalDialog,
   EscapeCsvCell,
   MoveRovingFocus,
   SetRovingTabIndex,
@@ -224,6 +227,84 @@ export class MJPivotController extends BaseDisplayController<
       return [matrix.Headers.join('\t'), ...matrix.Rows.map((r) => r.map((v) => v ?? '').join('\t'))].join('\n');
     }
     return [matrix.Headers.map(EscapeCsvCell).join(','), ...matrix.Rows.map((r) => r.map(EscapeCsvCell).join(','))].join('\n');
+  }
+
+  /** Moves a field to rows, columns, or values for keyboard pivot reconfiguration (K4/K5). */
+  public MoveFieldToZone(fieldName: string, zone: 'rows' | 'columns' | 'values'): void {
+    const nextRowFields = (this.config.rowFields ?? []).filter((f) => f !== fieldName);
+    const nextColFields = (this.config.columnFields ?? []).filter((f) => f !== fieldName);
+    const nextValueFields = (this.config.values ?? []).filter((v) => v.field !== fieldName);
+    if (zone === 'rows') {
+      nextRowFields.push(fieldName);
+    } else if (zone === 'columns') {
+      nextColFields.push(fieldName);
+    } else {
+      nextValueFields.push({ field: fieldName, op: 'sum' });
+    }
+    this.config = {
+      ...this.config,
+      rowFields: nextRowFields,
+      columnFields: nextColFields,
+      values: nextValueFields.length > 0 ? nextValueFields : this.config.values,
+    };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Moved field ${fieldName} to ${zone}.`);
+  }
+
+  /** Opens an accessible dialog to move fields between Rows, Columns, and Values (K4/K5). */
+  public OpenFieldReorderDialog(opener?: HTMLElement | null): void {
+    if (!this.rootElement) return;
+    const doc = this.rootElement.ownerDocument;
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: 'Reorder pivot fields',
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const renderFields = (): void => {
+          body.textContent = '';
+          const visibleFields = this.GetVisibleFields();
+          const rowSet = new Set(this.config.rowFields ?? []);
+          const colSet = new Set(this.config.columnFields ?? []);
+          const valSet = new Set((this.config.values ?? []).map((v) => v.field));
+
+          for (const field of visibleFields) {
+            const currentZone = rowSet.has(field.Name)
+              ? 'rows'
+              : colSet.has(field.Name)
+                ? 'columns'
+                : valSet.has(field.Name)
+                  ? 'values'
+                  : 'rows';
+            const row = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+            const selectId = NextA11yId('pivot-zone');
+            row.appendChild(CreateHtmlElement(doc, 'label', { for: selectId }, field.DisplayName));
+            const sel = CreateHtmlElement(doc, 'select', {
+              id: selectId,
+              'data-mj-pivot-field-zone': field.Name,
+            });
+            for (const z of ['rows', 'columns', 'values'] as const) {
+              const opt = CreateHtmlElement(doc, 'option', { value: z }, z[0]!.toUpperCase() + z.slice(1));
+              if (z === currentZone) opt.selected = true;
+              sel.appendChild(opt);
+            }
+            sel.addEventListener('change', () => {
+              this.MoveFieldToZone(field.Name, sel.value as 'rows' | 'columns' | 'values');
+              renderFields();
+            });
+            row.appendChild(sel);
+            body.appendChild(row);
+          }
+
+          const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+          const done = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-a11y-action-btn' }, 'Done');
+          done.addEventListener('click', dismiss);
+          footer.appendChild(done);
+          body.appendChild(footer);
+        };
+        renderFields();
+      },
+    });
+    this.TrackOverlayCleanup(close);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -429,6 +510,26 @@ export class MJPivotController extends BaseDisplayController<
             } else if (ke.key === 'ArrowLeft') {
               ke.preventDefault();
               MoveRovingFocus(dataCells, cIdx, -1);
+            } else if (ke.key === 'ArrowDown' || ke.key === 'ArrowUp') {
+              ke.preventDefault();
+              const cellsPerRow = Math.max(1, projection.ColumnKeys.length * projection.MetricLabels.length);
+              const nextIdx = cIdx + (ke.key === 'ArrowDown' ? cellsPerRow : -cellsPerRow);
+              if (nextIdx >= 0 && nextIdx < dataCells.length) {
+                SetRovingTabIndex(dataCells, nextIdx);
+                FocusElementWithClearance(dataCells[nextIdx]);
+              }
+            } else if (ke.key === 'Home') {
+              ke.preventDefault();
+              const cellsPerRow = Math.max(1, projection.ColumnKeys.length * projection.MetricLabels.length);
+              const rowStart = Math.floor(cIdx / cellsPerRow) * cellsPerRow;
+              SetRovingTabIndex(dataCells, rowStart);
+              FocusElementWithClearance(dataCells[rowStart]);
+            } else if (ke.key === 'End') {
+              ke.preventDefault();
+              const cellsPerRow = Math.max(1, projection.ColumnKeys.length * projection.MetricLabels.length);
+              const rowEnd = Math.min(dataCells.length - 1, Math.floor(cIdx / cellsPerRow) * cellsPerRow + cellsPerRow - 1);
+              SetRovingTabIndex(dataCells, rowEnd);
+              FocusElementWithClearance(dataCells[rowEnd]);
             }
           });
           dataCells.push(td);
@@ -444,6 +545,7 @@ export class MJPivotController extends BaseDisplayController<
           class: `mj-pivot-row-total mj-pivot-sticky-right${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}`,
           role: 'gridcell',
           'data-pivot-row-total': 'true',
+          'aria-label': `${row.IsSubtotal ? 'Subtotal' : 'Row total'} for ${row.RowLabels.join(' / ') || row.Key}: ${formatted}`,
         });
         totalTd.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-value' }, formatted));
         tr.appendChild(totalTd);
@@ -474,8 +576,12 @@ export class MJPivotController extends BaseDisplayController<
       tbody.appendChild(tr);
     }
 
-    SetRovingTabIndex(rowElements, 0);
-    SetRovingTabIndex(dataCells, 0);
+    if (dataCells.length > 0) {
+      for (const r of rowElements) r.setAttribute('tabindex', '-1');
+      SetRovingTabIndex(dataCells, 0);
+    } else {
+      SetRovingTabIndex(rowElements, 0);
+    }
     table.appendChild(tbody);
 
     if (this.config.showGrandTotals !== false && projection.Rows.length > 0) {
@@ -541,6 +647,20 @@ export class MJPivotController extends BaseDisplayController<
       vizGroup.appendChild(btn);
     }
     right.appendChild(vizGroup);
+
+    const reorderBtn = CreateHtmlElement(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'mj-a11y-action-btn',
+        'aria-label': 'Reorder pivot fields between rows, columns, and values',
+        'data-mj-pivot-reorder': 'true',
+      },
+      'Reorder fields',
+    );
+    this.Listen(reorderBtn, 'click', () => this.OpenFieldReorderDialog(reorderBtn));
+    right.appendChild(reorderBtn);
 
     if (hasHierarchyControls) {
       const expandBtn = CreateHtmlElement(

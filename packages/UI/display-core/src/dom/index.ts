@@ -9,6 +9,7 @@
 
 export * from './dom-events.js';
 export * from './dom-a11y.js';
+export * from './keyboard-map.js';
 export * from './dom-controller-base.js';
 export * from './layer-xray.js';
 

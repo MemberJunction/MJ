@@ -17,12 +17,16 @@ import type { MJEventArgs, MJCancellableEventArgs } from '../events/index.js';
 import type { DisplayFieldValue, DisplayRecord, IDatasetSchema, IDataFieldSchema } from '../types/dataset-schema.js';
 import { GridFormattingEngine } from '../engines/grid-formatting.engine.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
+import type { LivePoliteness } from '@memberjunction/ui-primitives-core/core';
 import {
-  AnnounceToLiveRegion,
+  AnnounceViaSharedRegion,
+  BuildAccessibleDataTable,
+  BuildVisibleDataTable,
   CreateHtmlElement,
-  CreateLiveRegion,
   EscapeCsvCell,
+  FocusElementWithClearance,
   FormatPlainValue,
+  NextA11yId,
   PrefersReducedMotion,
   ResolveRecordKey,
 } from './dom-a11y.js';
@@ -70,9 +74,34 @@ export interface BaseDisplayControllerOptions<TConfig> {
   KeyField?: string;
   DeniedFields?: ReadonlySet<string> | readonly string[];
   AriaLabel?: string;
+  AriaLabelledBy?: string;
+  /** Optional custom accessible summary overriding the generated summary for visual widgets (T1). */
+  Summary?: string;
+  /** When true, hides the built-in "View as table" toggle button (e.g. inside DataViewer when Grid is enabled, D1). */
+  HideTableToggle?: boolean;
+  /** Marks the widget busy (`aria-busy="true"`) and announces completion once when cleared (A3). */
+  Loading?: boolean;
+  /** Optional error message rendered with `role="alert"` and announced assertively (A4). */
+  ErrorMessage?: string | null;
   KeyboardNavigation?: boolean;
   EmptyMessage?: string;
   Slots?: Partial<DisplaySlotHooks>;
+}
+
+/** Parameters for {@link BaseDisplayController.RenderVisualA11yHost}. */
+export interface VisualA11yHostOptions {
+  /** Generated plain-language summary (overridden by `this.Summary` if supplied by host). */
+  SummaryText: string;
+  /** Caption for the plain semantic HTML table view. */
+  TableCaption: string;
+  /** Column headers for the table view. */
+  Headers: readonly string[];
+  /** Cell rows for the table view. */
+  Rows: ReadonlyArray<ReadonlyArray<string>>;
+  /** Optional extra accessible action buttons placed in the visual bar (e.g. Pause/Resume, Select cluster). */
+  ExtraActions?: readonly HTMLElement[];
+  /** Renders the primary visual representation into `visualContainer` when table mode is inactive. */
+  RenderVisual: (visualContainer: HTMLElement) => void;
 }
 
 /** Tracked DOM event listener entry removed deterministically on `Destroy()`. */
@@ -86,6 +115,7 @@ interface RegisteredDomListener {
 /** Captured focus target restored after `Refresh()` rebuilds `contentElement`. */
 interface FocusSnapshot {
   ItemKey: string | null;
+  ItemIndex: number;
   SubControlAttr: string | null;
   SubControlValue: string | null;
   SecondaryAttr: string | null;
@@ -104,6 +134,12 @@ const FOCUS_SUBCONTROL_ATTRS: readonly string[] = [
   'data-pin-key',
   'data-point-id',
   'data-tag',
+  'data-mj-table-toggle',
+  'data-mj-grab-btn',
+  'data-mj-move-select',
+  'data-mj-col-menu',
+  'data-mj-detail-toggle',
+  'data-mj-graph-pause',
 ];
 
 /** Optional minimum zoom floor. */
@@ -127,6 +163,12 @@ export abstract class BaseDisplayController<
   protected keyField: string;
   protected deniedFields: Set<string>;
   protected ariaLabel: string;
+  protected ariaLabelledBy: string | null;
+  protected summary: string | null;
+  protected hideTableToggle: boolean;
+  protected loading: boolean;
+  protected errorMessage: string | null;
+  protected isTableViewActive: boolean = false;
   protected keyboardNavigation: boolean;
   protected emptyMessage: string;
   protected slots: Partial<DisplaySlotHooks>;
@@ -137,9 +179,13 @@ export abstract class BaseDisplayController<
   protected container: HTMLElement | null = null;
   protected rootElement: HTMLElement | null = null;
   protected contentElement: HTMLElement | null = null;
-  protected liveRegion: HTMLElement | null = null;
+  protected errorBannerElement: HTMLElement | null = null;
   protected destroyed: boolean = false;
   protected reducedMotion: boolean = false;
+  private hasExplicitAriaName: boolean;
+  private warnedMissingAriaName: boolean = false;
+  private orderedItemKeys: string[] = [];
+  private activeOverlayCloseFns: Array<() => void> = [];
 
   private readonly eventHandlers = new Map<keyof TEventMap, Set<DisplayEventHandler<MJEventArgs>>>();
   private readonly domListeners: RegisteredDomListener[] = [];
@@ -154,7 +200,16 @@ export abstract class BaseDisplayController<
     this.config = { ...defaultConfig, ...(options.Config ?? {}) };
     this.keyField = options.KeyField ?? this.schema?.KeyFields?.[0] ?? 'ID';
     this.deniedFields = new Set(Array.from(options.DeniedFields ?? []).map((f) => f.trim().toLowerCase()));
-    this.ariaLabel = options.AriaLabel ?? 'Data display';
+    this.hasExplicitAriaName = Boolean(
+      (options.AriaLabel && options.AriaLabel.trim().length > 0) ||
+      (options.AriaLabelledBy && options.AriaLabelledBy.trim().length > 0),
+    );
+    this.ariaLabel = options.AriaLabel?.trim() || 'Data display';
+    this.ariaLabelledBy = options.AriaLabelledBy?.trim() || null;
+    this.summary = options.Summary?.trim() || null;
+    this.hideTableToggle = Boolean(options.HideTableToggle);
+    this.loading = Boolean(options.Loading);
+    this.errorMessage = options.ErrorMessage ?? null;
     this.keyboardNavigation = options.KeyboardNavigation !== false;
     this.emptyMessage = options.EmptyMessage ?? 'No records to display.';
     this.slots = { ...(options.Slots ?? {}) };
@@ -221,8 +276,89 @@ export abstract class BaseDisplayController<
 
   public set AriaLabel(value: string) {
     this.ariaLabel = value;
+    if (value.trim().length > 0) {
+      this.hasExplicitAriaName = true;
+    }
+    this.syncRootAccessibleName();
+  }
+
+  public get AriaLabelledBy(): string | null {
+    return this.ariaLabelledBy;
+  }
+
+  public set AriaLabelledBy(value: string | null) {
+    this.ariaLabelledBy = value?.trim() || null;
+    if (this.ariaLabelledBy) {
+      this.hasExplicitAriaName = true;
+    }
+    this.syncRootAccessibleName();
+  }
+
+  public get Summary(): string | null {
+    return this.summary;
+  }
+
+  public set Summary(value: string | null) {
+    this.summary = value?.trim() || null;
+    if (this.IsMounted) this.Refresh();
+  }
+
+  public get HideTableToggle(): boolean {
+    return this.hideTableToggle;
+  }
+
+  public set HideTableToggle(value: boolean) {
+    this.hideTableToggle = Boolean(value);
+    if (this.hideTableToggle) {
+      this.isTableViewActive = false;
+    }
+    if (this.IsMounted) this.Refresh();
+  }
+
+  public get IsTableViewActive(): boolean {
+    return this.isTableViewActive;
+  }
+
+  /** Toggles between visual and plain semantic HTML table mode (T2-T3). */
+  public ToggleTableView(active?: boolean): void {
+    const next = active !== undefined ? active : !this.isTableViewActive;
+    if (this.isTableViewActive === next) return;
+    this.isTableViewActive = next;
+    if (this.IsMounted) {
+      this.Refresh();
+      this.Announce(next ? 'Switched to data table view.' : 'Switched to visual view.');
+    }
+  }
+
+  public get Loading(): boolean {
+    return this.loading;
+  }
+
+  /** Sets `aria-busy` while loading and announces completion once when loading finishes (A3). */
+  public SetLoading(loading: boolean, completionMessage?: string): void {
+    const wasLoading = this.loading;
+    this.loading = Boolean(loading);
     if (this.rootElement) {
-      this.rootElement.setAttribute('aria-label', value);
+      this.rootElement.setAttribute('aria-busy', String(this.loading));
+    }
+    if (wasLoading && !this.loading) {
+      const count = this.GetFilteredRecords().length;
+      this.Announce(completionMessage ?? `Loaded ${count} item(s).`, 'polite');
+    }
+  }
+
+  public get ErrorMessage(): string | null {
+    return this.errorMessage;
+  }
+
+  /** Displays or clears an accessible alert banner and announces errors assertively (A4). */
+  public SetError(message: string | null): void {
+    const normalized = message?.trim() || null;
+    const changed = normalized !== this.errorMessage;
+    this.errorMessage = normalized;
+    this.syncErrorBanner();
+    if (normalized && changed) {
+      this.Announce(normalized, 'assertive');
     }
   }
 
@@ -266,7 +402,26 @@ export abstract class BaseDisplayController<
     }
     if (patch.AriaLabel !== undefined) {
       this.ariaLabel = patch.AriaLabel;
-      if (this.rootElement) this.rootElement.setAttribute('aria-label', patch.AriaLabel);
+      if (patch.AriaLabel.trim().length > 0) this.hasExplicitAriaName = true;
+      this.syncRootAccessibleName();
+    }
+    if (patch.AriaLabelledBy !== undefined) {
+      this.ariaLabelledBy = patch.AriaLabelledBy?.trim() || null;
+      if (this.ariaLabelledBy) this.hasExplicitAriaName = true;
+      this.syncRootAccessibleName();
+    }
+    if (patch.Summary !== undefined) {
+      this.summary = patch.Summary?.trim() || null;
+    }
+    if (patch.HideTableToggle !== undefined) {
+      this.hideTableToggle = Boolean(patch.HideTableToggle);
+      if (this.hideTableToggle) this.isTableViewActive = false;
+    }
+    if (patch.Loading !== undefined) {
+      this.SetLoading(patch.Loading);
+    }
+    if (patch.ErrorMessage !== undefined) {
+      this.SetError(patch.ErrorMessage);
     }
     if (patch.KeyboardNavigation !== undefined) this.keyboardNavigation = patch.KeyboardNavigation;
     if (patch.EmptyMessage !== undefined) this.emptyMessage = patch.EmptyMessage;
@@ -326,6 +481,7 @@ export abstract class BaseDisplayController<
       this.eventHandlers.set(eventName, set);
     }
     set.add(handler as DisplayEventHandler<MJEventArgs>);
+    this.OnEventSubscriptionChanged(eventName);
   }
 
   /** Unsubscribes a previously registered handler. */
@@ -339,6 +495,18 @@ export abstract class BaseDisplayController<
     if (set.size === 0) {
       this.eventHandlers.delete(eventName);
     }
+    this.OnEventSubscriptionChanged(eventName);
+  }
+
+  /** Returns true when at least one listener is registered for `eventName`. */
+  protected HasEventListeners<K extends keyof TEventMap>(eventName: K): boolean {
+    const set = this.eventHandlers.get(eventName);
+    return Boolean(set && set.size > 0);
+  }
+
+  /** Optional subclass hook invoked whenever a listener is added or removed. */
+  protected OnEventSubscriptionChanged(_eventName: keyof TEventMap): void {
+    // Optional subclass hook
   }
 
   /** Synchronously emits a `Before*` cancelable event; returns `false` when canceled. */
@@ -352,7 +520,12 @@ export abstract class BaseDisplayController<
         handler(args);
       }
     }
-    return !args.Cancel;
+    if (args.Cancel) {
+      const reason = args.CancelReason?.trim() || 'Action canceled';
+      this.Announce(reason, 'polite');
+      return false;
+    }
+    return true;
   }
 
   /** Synchronously emits an `After*` notification event. */
@@ -384,18 +557,20 @@ export abstract class BaseDisplayController<
     this.reducedMotion = PrefersReducedMotion(doc.defaultView);
     this.observeReducedMotion(doc.defaultView);
 
+    const rootRole = this.GetRootRole();
     const root = CreateHtmlElement(doc, 'div', {
       class: `mj-display-root mj-display-${this.Modality.toLowerCase()}`,
       'data-mj-display': this.Modality.toLowerCase(),
       'data-mj-ui-layer': 'L1',
       'data-mj-ui-name': `MJ${this.Modality}Controller`,
       'data-reduced-motion': String(this.reducedMotion),
-      'aria-label': this.ariaLabel,
+      role: rootRole,
+      'aria-busy': String(this.loading),
     });
     root.style.setProperty('--mj-display-active-zoom', String(this.zoom));
-
-    this.liveRegion = CreateLiveRegion(doc, 'polite');
-    root.appendChild(this.liveRegion);
+    this.rootElement = root;
+    this.syncRootAccessibleName();
+    this.warnIfMissingAccessibleName();
 
     if (this.slots.RenderToolbar) {
       const toolbar = CreateHtmlElement(doc, 'div', { 'data-mj-slot': 'toolbar', role: 'toolbar' });
@@ -419,7 +594,7 @@ export abstract class BaseDisplayController<
     }
 
     container.appendChild(root);
-    this.rootElement = root;
+    this.syncErrorBanner();
     this.Refresh();
   }
 
@@ -613,8 +788,9 @@ export abstract class BaseDisplayController<
       this.rootElement.remove();
       this.rootElement = null;
     }
+    this.CloseActiveOverlays();
+    this.errorBannerElement = null;
     this.contentElement = null;
-    this.liveRegion = null;
     this.container = null;
   }
 
@@ -676,6 +852,7 @@ export abstract class BaseDisplayController<
   ): void {
     this.pendingFocusSnapshot = {
       ItemKey: itemKey,
+      ItemIndex: this.orderedItemKeys.findIndex((k) => IdsEqual(k, itemKey)),
       SubControlAttr: subControlAttr,
       SubControlValue: subControlValue,
       SecondaryAttr: null,
@@ -764,8 +941,118 @@ export abstract class BaseDisplayController<
 
   /** Registers a focusable item element for `ScrollToItem` and selection aria syncing. */
   protected RegisterItemElement(key: string, el: HTMLElement): void {
-    this.itemElements.set(NormalizeIdKey(key), el);
+    const norm = NormalizeIdKey(key);
+    if (!this.itemElements.has(norm)) {
+      this.orderedItemKeys.push(key);
+    }
+    this.itemElements.set(norm, el);
     el.setAttribute('data-mj-item-key', key);
+  }
+
+  /**
+   * Returns the landmark/semantic role for the widget root element.
+   * Per WCAG/N6, widget roots default to `region` (or `figure` for charts/clusters) and NEVER `application`.
+   */
+  protected GetRootRole(): 'region' | 'group' | 'figure' {
+    return 'region';
+  }
+
+  /** Tracks an open dialog/popover cleanup callback so Escape / Refresh / Destroy closes it cleanly (K3). */
+  protected TrackOverlayCleanup(closeFn: () => void): void {
+    this.activeOverlayCloseFns.push(closeFn);
+  }
+
+  /** Closes any open controller-owned dialogs or popovers. */
+  protected CloseActiveOverlays(): void {
+    while (this.activeOverlayCloseFns.length > 0) {
+      const fn = this.activeOverlayCloseFns.pop();
+      fn?.();
+    }
+  }
+
+  /**
+   * Renders shared accessible summary (`aria-describedby`, T1) and visible "View as table"
+   * toggle (T2-T3, hidden when `HideTableToggle` is true per D1) for visual widgets.
+   */
+  protected RenderVisualA11yHost(
+    doc: Document,
+    content: HTMLElement,
+    options: VisualA11yHostOptions,
+  ): void {
+    const summaryId = NextA11yId(`${this.Modality.toLowerCase()}-summary`);
+    const summaryText = this.summary ?? options.SummaryText;
+
+    const bar = CreateHtmlElement(doc, 'div', {
+      class: 'mj-a11y-visual-bar',
+      'data-mj-a11y-bar': 'true',
+    });
+    const summaryEl = CreateHtmlElement(
+      doc,
+      'p',
+      { id: summaryId, class: 'mj-a11y-summary-text', 'data-mj-summary': 'true' },
+      summaryText,
+    );
+    bar.appendChild(summaryEl);
+
+    if (this.rootElement) {
+      this.rootElement.setAttribute('aria-describedby', summaryId);
+    }
+
+    const actions = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-bar-actions' });
+    if (options.ExtraActions) {
+      for (const actionEl of options.ExtraActions) {
+        actions.appendChild(actionEl);
+      }
+    }
+
+    if (!this.hideTableToggle) {
+      const toggleBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: 'mj-a11y-table-toggle',
+          'aria-pressed': String(this.isTableViewActive),
+          'data-mj-table-toggle': 'true',
+        },
+        this.isTableViewActive ? 'View as visual' : 'View as table',
+      );
+      this.Listen(toggleBtn, 'click', () => {
+        this.ToggleTableView();
+      });
+      actions.appendChild(toggleBtn);
+    }
+
+    if (actions.childNodes.length > 0) {
+      bar.appendChild(actions);
+    }
+    content.appendChild(bar);
+
+    if (this.isTableViewActive && !this.hideTableToggle) {
+      content.appendChild(
+        BuildVisibleDataTable(doc, options.TableCaption, options.Headers, options.Rows),
+      );
+      return;
+    }
+
+    const visualHost = CreateHtmlElement(doc, 'div', {
+      class: 'mj-display-visual-host',
+      'data-mj-visual-host': 'true',
+    });
+    visualHost.style.display = 'flex';
+    visualHost.style.flexDirection = 'column';
+    visualHost.style.flex = '1 1 auto';
+    visualHost.style.minHeight = '0';
+    visualHost.style.width = '100%';
+    options.RenderVisual(visualHost);
+    content.appendChild(visualHost);
+
+    // Always expose semantic SR table fallback when visual is displayed (unless subclass already appended one)
+    if (!visualHost.querySelector('[data-mj-sr-fallback="true"]')) {
+      content.appendChild(
+        BuildAccessibleDataTable(doc, options.TableCaption, options.Headers, options.Rows),
+      );
+    }
   }
 
   /** Returns true when `key` is currently selected (case-insensitive for UUIDs). */
@@ -784,9 +1071,9 @@ export abstract class BaseDisplayController<
     return false;
   }
 
-  /** Announces a dynamic status change to screen readers via the live region. */
-  protected Announce(message: string): void {
-    AnnounceToLiveRegion(this.liveRegion, message);
+  /** Announces a dynamic status change to screen readers via the shared singleton live-region announcer (A1). */
+  protected Announce(message: string, politeness: LivePoliteness = 'polite'): void {
+    AnnounceViaSharedRegion(message, politeness, this.container?.ownerDocument);
   }
 
   /** Default RFC-4180 CSV / formula-safe JSON / TSV / SVG serializer respecting denied fields. */
@@ -863,8 +1150,10 @@ export abstract class BaseDisplayController<
   }
 
   private clearRenderListenersAndItems(): void {
+    this.CloseActiveOverlays();
     this.detachDomListeners();
     this.itemElements.clear();
+    this.orderedItemKeys = [];
   }
 
   private detachDomListeners(): void {
@@ -884,14 +1173,17 @@ export abstract class BaseDisplayController<
 
     const itemAncestor = this.findClosestItemAncestor(active);
     const itemKey = itemAncestor?.getAttribute('data-mj-item-key') ?? null;
+    const itemIndex = itemKey
+      ? this.orderedItemKeys.findIndex((k) => IdsEqual(k, itemKey))
+      : -1;
     if (active === itemAncestor && itemKey) {
-      return { ItemKey: itemKey, SubControlAttr: null, SubControlValue: null, SecondaryAttr: null, SecondaryValue: null };
+      return { ItemKey: itemKey, ItemIndex: itemIndex, SubControlAttr: null, SubControlValue: null, SecondaryAttr: null, SecondaryValue: null };
     }
 
     for (const attr of FOCUS_SUBCONTROL_ATTRS) {
       const val = active.getAttribute(attr);
       if (val !== null) {
-        return { ItemKey: itemKey, SubControlAttr: attr, SubControlValue: val, SecondaryAttr: null, SecondaryValue: null };
+        return { ItemKey: itemKey, ItemIndex: itemIndex, SubControlAttr: attr, SubControlValue: val, SecondaryAttr: null, SecondaryValue: null };
       }
     }
 
@@ -899,6 +1191,7 @@ export abstract class BaseDisplayController<
     if (colKey !== null) {
       return {
         ItemKey: itemKey,
+        ItemIndex: itemIndex,
         SubControlAttr: 'data-col-key',
         SubControlValue: colKey,
         SecondaryAttr: 'data-metric-idx',
@@ -910,6 +1203,7 @@ export abstract class BaseDisplayController<
     if (cat !== null) {
       return {
         ItemKey: itemKey,
+        ItemIndex: itemIndex,
         SubControlAttr: 'data-category',
         SubControlValue: cat,
         SecondaryAttr: 'data-series',
@@ -917,7 +1211,7 @@ export abstract class BaseDisplayController<
       };
     }
 
-    return itemKey ? { ItemKey: itemKey, SubControlAttr: null, SubControlValue: null, SecondaryAttr: null, SecondaryValue: null } : null;
+    return itemKey ? { ItemKey: itemKey, ItemIndex: itemIndex, SubControlAttr: null, SubControlValue: null, SecondaryAttr: null, SecondaryValue: null } : null;
   }
 
   private findClosestItemAncestor(el: Element): Element | null {
@@ -945,18 +1239,38 @@ export abstract class BaseDisplayController<
     if (!targetEl) {
       targetEl = itemEl;
     }
+    // F3: If the previously focused item was removed, move focus to next -> previous -> container (never body).
+    let resolvedItemEl = itemEl;
+    if (!targetEl && snapshot.ItemKey) {
+      if (this.orderedItemKeys.length > 0) {
+        const fallbackIdx = snapshot.ItemIndex >= 0
+          ? Math.min(snapshot.ItemIndex, this.orderedItemKeys.length - 1)
+          : 0;
+        const fallbackKey = this.orderedItemKeys[fallbackIdx];
+        if (fallbackKey !== undefined) {
+          resolvedItemEl = this.findItemElement(fallbackKey);
+          targetEl = resolvedItemEl;
+        }
+      }
+      if (!targetEl && this.rootElement) {
+        if (!this.rootElement.hasAttribute('tabindex')) {
+          this.rootElement.setAttribute('tabindex', '-1');
+        }
+        targetEl = this.rootElement;
+      }
+    }
     if (!targetEl) return;
 
-    if (itemEl) {
+    if (resolvedItemEl) {
       for (const candidate of this.itemElements.values()) {
         if (candidate.getAttribute('tabindex') === '0') {
           candidate.setAttribute('tabindex', '-1');
         }
       }
-      itemEl.setAttribute('tabindex', targetEl === itemEl ? '0' : '-1');
+      resolvedItemEl.setAttribute('tabindex', targetEl === resolvedItemEl ? '0' : '-1');
     }
 
-    if (targetEl !== itemEl) {
+    if (targetEl !== resolvedItemEl && targetEl !== this.rootElement) {
       const group = targetEl.getAttribute('data-mj-roving-group');
       if (group) {
         const siblings = this.contentElement.querySelectorAll(`[data-mj-roving-group="${this.escapeSelectorValue(group)}"]`);
@@ -965,9 +1279,7 @@ export abstract class BaseDisplayController<
       targetEl.setAttribute('tabindex', '0');
     }
 
-    if (typeof targetEl.focus === 'function') {
-      targetEl.focus();
-    }
+    FocusElementWithClearance(targetEl);
   }
 
   private findMatchingSubControl(scope: Element, snapshot: FocusSnapshot): HTMLElement | null {
@@ -981,6 +1293,46 @@ export abstract class BaseDisplayController<
 
   private escapeSelectorValue(value: string): string {
     return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  private syncRootAccessibleName(): void {
+    if (!this.rootElement) return;
+    if (this.ariaLabelledBy) {
+      this.rootElement.setAttribute('aria-labelledby', this.ariaLabelledBy);
+      this.rootElement.removeAttribute('aria-label');
+    } else {
+      this.rootElement.removeAttribute('aria-labelledby');
+      this.rootElement.setAttribute('aria-label', this.ariaLabel);
+    }
+  }
+
+  private warnIfMissingAccessibleName(): void {
+    if (this.hasExplicitAriaName || this.warnedMissingAriaName) return;
+    const isProd = typeof process !== 'undefined' && process.env?.['NODE_ENV'] === 'production';
+    if (isProd) return;
+    this.warnedMissingAriaName = true;
+    console.warn(
+      `[MJ Display A11y] ${this.Modality} controller mounted without explicit AriaLabel or AriaLabelledBy. Provide one for WCAG 4.1.2 compliance.`,
+    );
+  }
+
+  private syncErrorBanner(): void {
+    if (!this.rootElement) return;
+    const doc = this.rootElement.ownerDocument;
+    if (!this.errorMessage) {
+      this.errorBannerElement?.remove();
+      this.errorBannerElement = null;
+      return;
+    }
+    if (!this.errorBannerElement) {
+      this.errorBannerElement = CreateHtmlElement(doc, 'div', {
+        class: 'mj-display-error-banner',
+        role: 'alert',
+        'data-mj-error-banner': 'true',
+      });
+      this.rootElement.insertBefore(this.errorBannerElement, this.contentElement);
+    }
+    this.errorBannerElement.textContent = this.errorMessage;
   }
 
   private observeReducedMotion(win: Window | null): void {

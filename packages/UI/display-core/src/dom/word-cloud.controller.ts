@@ -18,6 +18,7 @@ import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
   CreateSvgElement,
+  FocusElementWithClearance,
   MoveRovingFocus,
   SetRovingTabIndex,
 } from './dom-a11y.js';
@@ -276,12 +277,22 @@ export class MJWordCloudController extends BaseDisplayController<
     });
     stage.appendChild(tooltip);
 
+    // Keep tooltip open while hovered (V4)
+    this.Listen(tooltip, 'mouseenter', () => {
+      tooltip.classList.add('is-visible');
+      tooltip.setAttribute('aria-hidden', 'false');
+    });
+    this.Listen(tooltip, 'mouseleave', () => {
+      tooltip.classList.remove('is-visible');
+      tooltip.setAttribute('aria-hidden', 'true');
+    });
+
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-wc-svg',
       viewBox: ViewBox,
       preserveAspectRatio: 'xMidYMid meet',
       role: 'list',
-      'aria-label': this.ariaLabel,
+      'aria-label': `${this.ariaLabel} (ordered by weight descending)`,
     });
 
     const wordEls: SVGGElement[] = [];
@@ -290,11 +301,12 @@ export class MJWordCloudController extends BaseDisplayController<
       const isSelected = this.selectedTag !== null && this.selectedTag.toLowerCase() === pt.Tag.toLowerCase();
       const shareLabel = `${pt.SharePct.toFixed(1)}%`;
 
+      const itemWrapper = CreateSvgElement(doc, 'g', { role: 'listitem' });
       const group = CreateSvgElement(doc, 'g', {
         class: `mj-wc-word${isSelected ? ' is-selected' : ''}`,
         role: 'button',
         'aria-pressed': String(isSelected),
-        'aria-label': `${pt.Tag}: ${pt.RecordCount} record(s), ${shareLabel} share, weight ${pt.Weight}`,
+        'aria-label': `${pt.Tag}, ${pt.Weight} (${pt.RecordCount} record(s), ${shareLabel} share)`,
         'data-tag': pt.Tag,
         'data-weight': String(pt.Weight),
         'data-count': String(pt.RecordCount),
@@ -384,14 +396,28 @@ export class MJWordCloudController extends BaseDisplayController<
         } else if (ke.key === 'Enter' || ke.key === ' ') {
           ke.preventDefault();
           this.SelectTag(pt.Tag, pt.Weight, pt.RecordCount);
-        } else if (ke.key === 'Escape' && this.selectedTag !== null) {
+        } else if (ke.key === 'Home') {
           ke.preventDefault();
-          this.ClearTagSelection();
+          SetRovingTabIndex(wordEls, 0);
+          FocusElementWithClearance(wordEls[0]);
+        } else if (ke.key === 'End') {
+          ke.preventDefault();
+          SetRovingTabIndex(wordEls, wordEls.length - 1);
+          FocusElementWithClearance(wordEls[wordEls.length - 1]);
+        } else if (ke.key === 'Escape') {
+          if (tooltip.getAttribute('aria-hidden') === 'false') {
+            ke.preventDefault();
+            hideTooltip();
+          } else if (this.selectedTag !== null) {
+            ke.preventDefault();
+            this.ClearTagSelection();
+          }
         }
       });
 
       wordEls.push(group);
-      svg.appendChild(group);
+      itemWrapper.appendChild(group);
+      svg.appendChild(itemWrapper);
     });
 
     SetRovingTabIndex(wordEls, 0);

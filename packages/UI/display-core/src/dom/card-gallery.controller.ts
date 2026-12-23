@@ -14,12 +14,14 @@
  *   Angular `<mj-entity-card>` share the exact same DOM structure & CSS.
  */
 
+import { ResolveGridRovingIndex } from '@memberjunction/ui-primitives-core/core';
 import { CardTemplateEngine, type CardTemplate } from '../engines/card-template.engine.js';
 import type { DisplayFieldValue, DisplayRecord, IDatasetSchema } from '../types/dataset-schema.js';
 import type { CardsLayoutMode, CardsViewConfigSpec, PivotNumberFormat } from '../types/display-config.js';
 import { FieldFormatterEngine } from '../utils/field-formatter.engine.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
   FormatPlainValue,
   MoveRovingFocus,
   ResolveRecordKey,
@@ -231,6 +233,7 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
   const effectiveVariant = variant ?? (layout === 'compact' ? 'compact' : 'card');
   const card = CreateHtmlElement(doc, 'article', {
     class: `mj-card mj-card--${effectiveVariant}${isSelected ? ' is-selected' : ''}`,
+    role: 'listitem',
     'aria-label': title,
     'data-testid': 'cg-card',
     'data-card-key': cardKey,
@@ -528,9 +531,8 @@ export class MJCardGalleryController extends BaseDisplayController<
 
     const wrapper = CreateHtmlElement(doc, 'div', {
       class: `mj-card-gallery mj-card-gallery--${layout}`,
-      role: 'listbox',
+      role: 'list',
       'aria-label': this.ariaLabel,
-      'aria-multiselectable': String(Boolean(this.config.enableMultiSelect)),
       'data-layout': layout,
       'data-mj-card-gallery': 'true',
     });
@@ -560,7 +562,7 @@ export class MJCardGalleryController extends BaseDisplayController<
       wrapper.appendChild(section);
     }
 
-    SetRovingTabIndex(cardElements, Math.max(0, cardElements.findIndex((el) => el.getAttribute('aria-selected') === 'true')));
+    SetRovingTabIndex(cardElements, Math.max(0, cardElements.findIndex((el) => el.getAttribute('data-selected') === 'true')));
     content.appendChild(wrapper);
   }
 
@@ -628,6 +630,26 @@ export class MJCardGalleryController extends BaseDisplayController<
     this.EmitAfter('AfterItemActivate', new AfterItemActivateEventArgs(this, cardKey, rec));
   }
 
+  private resolveVisualColumnCount(cardElements: readonly HTMLElement[]): number {
+    if (cardElements.length >= 2) {
+      const firstRect = cardElements[0]!.getBoundingClientRect();
+      if (firstRect.width > 0) {
+        let cols = 1;
+        for (let i = 1; i < cardElements.length; i++) {
+          const r = cardElements[i]!.getBoundingClientRect();
+          if (Math.abs(r.top - firstRect.top) < 8) {
+            cols += 1;
+          } else {
+            break;
+          }
+        }
+        if (cols >= 1) return cols;
+      }
+    }
+    const configuredCols = (this.config as { columns?: number }).columns;
+    return typeof configuredCols === 'number' && configuredCols > 0 ? configuredCols : 3;
+  }
+
   private handleCardKeydown(
     ev: KeyboardEvent,
     cardKey: string,
@@ -637,23 +659,26 @@ export class MJCardGalleryController extends BaseDisplayController<
   ): void {
     if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
     const idx = cardElements.indexOf(card);
-    if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Home' || ev.key === 'End') {
       ev.preventDefault();
-      MoveRovingFocus(cardElements, idx, 1);
-    } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
+      const cols = this.resolveVisualColumnCount(cardElements);
+      const nextIdx = ResolveGridRovingIndex({
+        Key: ev.key,
+        CurrentIndex: idx,
+        ItemCount: cardElements.length,
+        Columns: cols,
+      });
+      if (nextIdx !== null && cardElements[nextIdx]) {
+        SetRovingTabIndex(cardElements, nextIdx);
+        FocusElementWithClearance(cardElements[nextIdx]);
+      }
+    } else if (ev.key === ' ') {
       ev.preventDefault();
-      MoveRovingFocus(cardElements, idx, -1);
-    } else if (ev.key === 'Home') {
-      ev.preventDefault();
-      SetRovingTabIndex(cardElements, 0);
-      cardElements[0]?.focus();
-    } else if (ev.key === 'End') {
-      ev.preventDefault();
-      SetRovingTabIndex(cardElements, cardElements.length - 1);
-      cardElements[cardElements.length - 1]?.focus();
-    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      this.toggleCardSelection(cardKey, rec);
+    } else if (ev.key === 'Enter') {
       ev.preventDefault();
       this.selectCard(cardKey, rec);
+      this.activateCard(cardKey, rec);
     } else if (ev.key === 'Escape') {
       ev.preventDefault();
       this.ClearSelection();

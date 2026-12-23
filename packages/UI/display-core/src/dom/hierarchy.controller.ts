@@ -30,6 +30,9 @@ import { IdsEqual } from '../utils/id-compare.util.js';
 import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
+  FocusElementWithClearance,
+  NextA11yId,
+  OpenAccessibleModalDialog,
   CreateSvgElement,
   MoveRovingFocus,
   ResolveRecordKey,
@@ -134,6 +137,8 @@ export class MJHierarchyController extends BaseDisplayController<
   private searchQuery: string = '';
   private lastLayout: HierarchyLayoutResult | null = null;
   private draggingNodeId: string | null = null;
+  private grabbedNodeId: string | null = null;
+  private restoreSearchFocus: boolean = false;
   private detailNodeId: string | null = null;
   private canvasHostEl: HTMLElement | null = null;
   private svgSelection: d3.Selection<SVGSVGElement, unknown, null, undefined> | null = null;
@@ -167,7 +172,61 @@ export class MJHierarchyController extends BaseDisplayController<
   /** Sets the real-time path search query (auto-expanding matching ancestors). */
   public SetSearchQuery(query: string): void {
     this.searchQuery = query;
+    this.restoreSearchFocus = true;
     if (this.IsMounted) this.Refresh();
+    if (query.trim().length > 0 && this.lastLayout) {
+      const count = this.lastLayout.MatchedNodeIds.length;
+      this.Announce(`${count} matching ${count === 1 ? 'node' : 'nodes'} for "${query.trim()}".`);
+    }
+  }
+
+  /** Opens an accessible "Move to" parent picker dialog invoking identical `ReparentNode` validation (D6). */
+  public OpenMoveNodeDialog(nodeId: string, opener?: HTMLElement | null): void {
+    if (this.destroyed || !this.rootElement || !this.lastLayout) return;
+    const node = this.lastLayout.Nodes.find((n) => IdsEqual(n.ID, nodeId));
+    if (!node) return;
+    const doc = this.rootElement.ownerDocument;
+    const allNodes = this.lastLayout.Nodes;
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: `Move "${node.Name}" to parent`,
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const selId = NextA11yId('hc-move-parent');
+        const field = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        field.appendChild(CreateHtmlElement(doc, 'label', { for: selId }, 'New parent'));
+        const sel = CreateHtmlElement(doc, 'select', { id: selId, 'data-mj-move-parent-select': nodeId });
+        const rootOpt = CreateHtmlElement(doc, 'option', { value: '' }, '(Root — top level)');
+        if (!node.ParentKey) rootOpt.selected = true;
+        sel.appendChild(rootOpt);
+        for (const candidate of allNodes) {
+          if (IdsEqual(candidate.ID, nodeId)) continue;
+          const opt = CreateHtmlElement(doc, 'option', { value: candidate.ID }, candidate.Name);
+          if (node.ParentKey && IdsEqual(node.ParentKey, candidate.ID)) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        field.appendChild(sel);
+        body.appendChild(field);
+
+        const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+        const moveBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-action-btn',
+          'data-mj-move-confirm': nodeId,
+        }, 'Move');
+        const cancelBtn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-a11y-action-btn' }, 'Cancel');
+        moveBtn.addEventListener('click', () => {
+          const nextParent = sel.value.trim() || null;
+          this.ReparentNode(nodeId, nextParent);
+          dismiss();
+        });
+        cancelBtn.addEventListener('click', dismiss);
+        footer.appendChild(moveBtn);
+        footer.appendChild(cancelBtn);
+        body.appendChild(footer);
+      },
+    });
+    this.TrackOverlayCleanup(close);
   }
 
   /** Sets subtree focus root node ID. */
@@ -257,6 +316,15 @@ export class MJHierarchyController extends BaseDisplayController<
   public override FitToView(): void {
     super.FitToView();
     this.applyFitToViewTransform();
+    if (this.restoreSearchFocus) {
+      this.restoreSearchFocus = false;
+      const searchEl = this.contentElement?.querySelector<HTMLInputElement>('.mj-hc-search-input');
+      if (searchEl) {
+        searchEl.focus();
+        const len = searchEl.value.length;
+        try { searchEl.setSelectionRange(len, len); } catch { /* ignore */ }
+      }
+    }
   }
 
   public override ZoomIn(): void {
@@ -368,7 +436,20 @@ export class MJHierarchyController extends BaseDisplayController<
     });
     const nodeEls: HTMLElement[] = [];
 
+    const siblingGroups = new Map<string, PositionedHierarchyNode[]>();
+    for (const n of layout.Nodes) {
+      const pk = n.ParentKey ? n.ParentKey.toLowerCase() : '__root__';
+      const arr = siblingGroups.get(pk) ?? [];
+      arr.push(n);
+      siblingGroups.set(pk, arr);
+    }
+
     layout.Nodes.forEach((node, idx) => {
+      const sibKey = node.ParentKey ? node.ParentKey.toLowerCase() : '__root__';
+      const sibs = siblingGroups.get(sibKey) ?? [node];
+      const posInSet = sibs.indexOf(node) + 1;
+      const setSize = sibs.length;
+      const isGrabbed = this.grabbedNodeId !== null && IdsEqual(this.grabbedNodeId, node.ID);
       const fo = CreateSvgElement(doc, 'foreignObject', {
         class: 'mj-hc-fo',
         x: String(Number(node.X.toFixed(1))),
@@ -390,8 +471,12 @@ export class MJHierarchyController extends BaseDisplayController<
         class: cardClasses,
         role: 'treeitem',
         'aria-level': String(node.Depth + 1),
+        'aria-posinset': String(posInSet),
+        'aria-setsize': String(setSize),
+        'aria-label': node.Name,
         ...(node.DirectChildCount > 0 ? { 'aria-expanded': String(node.IsExpanded) } : {}),
         'aria-selected': String(this.IsKeySelected(node.ID)),
+        'data-mj-grabbed': String(isGrabbed),
         'data-node-id': node.ID,
         'data-matched': String(node.IsMatched),
         ...(this.config.allowDragDropReparent ? { draggable: 'true' } : {}),
@@ -666,6 +751,21 @@ export class MJHierarchyController extends BaseDisplayController<
     footer.appendChild(pills);
 
     const nodeActions = CreateHtmlElement(doc, 'div', { class: 'mj-node-actions' });
+    if (this.config.allowDragDropReparent) {
+      const moveBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-node-action-btn',
+        'aria-label': `Move ${node.Name} to another parent`,
+        'data-mj-move-to-btn': node.ID,
+        title: 'Move to...',
+      }, 'Move');
+      this.Listen(moveBtn, 'click', (ev) => {
+        ev.stopPropagation();
+        this.OpenMoveNodeDialog(node.ID, moveBtn);
+      });
+      nodeActions.appendChild(moveBtn);
+    }
+
     const focusBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
       class: 'mj-node-action-btn',

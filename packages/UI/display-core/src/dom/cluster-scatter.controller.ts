@@ -20,6 +20,7 @@ import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
   CreateSvgElement,
+  FocusElementWithClearance,
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
@@ -212,6 +213,25 @@ export class MJClusterScatterController extends BaseDisplayController<
     this.CleanupBeforeRender();
   }
 
+  protected override GetRootRole(): 'figure' {
+    return 'figure';
+  }
+
+  private buildClusterMarkerPath(shapeIndex: number, cx: number, cy: number, r: number): string {
+    switch (shapeIndex % 5) {
+      case 1: // Square
+        return `M ${(cx - r).toFixed(2)} ${(cy - r).toFixed(2)} H ${(cx + r).toFixed(2)} V ${(cy + r).toFixed(2)} H ${(cx - r).toFixed(2)} Z`;
+      case 2: // Triangle
+        return `M ${cx.toFixed(2)} ${(cy - r * 1.15).toFixed(2)} L ${(cx + r * 1.1).toFixed(2)} ${(cy + r).toFixed(2)} L ${(cx - r * 1.1).toFixed(2)} ${(cy + r).toFixed(2)} Z`;
+      case 3: // Diamond
+        return `M ${cx.toFixed(2)} ${(cy - r * 1.15).toFixed(2)} L ${(cx + r * 1.15).toFixed(2)} ${cy.toFixed(2)} L ${cx.toFixed(2)} ${(cy + r * 1.15).toFixed(2)} L ${(cx - r * 1.15).toFixed(2)} ${cy.toFixed(2)} Z`;
+      case 4: // Cross
+        return `M ${(cx - r).toFixed(2)} ${(cy - r * 0.35).toFixed(2)} H ${(cx - r * 0.35).toFixed(2)} V ${(cy - r).toFixed(2)} H ${(cx + r * 0.35).toFixed(2)} V ${(cy - r * 0.35).toFixed(2)} H ${(cx + r).toFixed(2)} V ${(cy + r * 0.35).toFixed(2)} H ${(cx + r * 0.35).toFixed(2)} V ${(cy + r).toFixed(2)} H ${(cx - r * 0.35).toFixed(2)} V ${(cy + r * 0.35).toFixed(2)} H ${(cx - r).toFixed(2)} Z`;
+      default: // Circle approximated as path
+        return `M ${(cx - r).toFixed(2)} ${cy.toFixed(2)} a ${r} ${r} 0 1 0 ${(r * 2).toFixed(2)} 0 a ${r} ${r} 0 1 0 ${(-r * 2).toFixed(2)} 0`;
+    }
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     const allPts = this.extractPoints(records);
     const allHulls = ClusterGeometryEngine.ComputeClusterHulls(allPts);
@@ -374,12 +394,21 @@ export class MJClusterScatterController extends BaseDisplayController<
         }
       }
 
-      // Scatter points
+      // Scatter points grouped deterministically by cluster with distinct shapes per cluster (V3)
       const pointsGroup = zoomLayer.append('g').attr('class', 'mj-cluster-points');
       const focusEls: Array<HTMLElement | SVGElement> = [];
-      const pointById = new Map(visiblePts.map((p) => [p.Id, p]));
+      const clusterOrder: number[] = [];
+      const clusterIndexMap = new Map<number, number[]>();
+      const groupedPts = [...visiblePts].sort((a, b) => a.ClusterId - b.ClusterId);
+      const pointById = new Map(groupedPts.map((p) => [p.Id, p]));
 
-      visiblePts.forEach((p, idx) => {
+      groupedPts.forEach((p, idx) => {
+        if (!clusterIndexMap.has(p.ClusterId)) {
+          clusterIndexMap.set(p.ClusterId, []);
+          clusterOrder.push(p.ClusterId);
+        }
+        clusterIndexMap.get(p.ClusterId)!.push(idx);
+        const clusterShapeIdx = clusterOrder.indexOf(p.ClusterId);
         const isOutlier = outlierIds.has(p.Id);
         const sx = xScale(p.X);
         const sy = yScale(p.Y);
@@ -397,18 +426,17 @@ export class MJClusterScatterController extends BaseDisplayController<
         }
 
         const dotSel = pointsGroup
-          .append('circle')
+          .append('path')
           .attr('class', `data-point${this.IsKeySelected(p.Id) ? ' is-selected' : ''}`)
-          .attr('cx', sx.toFixed(2))
-          .attr('cy', sy.toFixed(2))
-          .attr('r', String(r))
+          .attr('d', this.buildClusterMarkerPath(clusterShapeIdx, sx, sy, r))
           .attr('fill', color)
           .attr('data-point-id', p.Id)
           .attr('data-cluster-id', String(p.ClusterId))
+          .attr('data-cluster-shape', String(clusterShapeIdx % 5))
           .attr('data-outlier', String(isOutlier))
           .attr('role', 'button')
-          .attr('aria-selected', String(this.IsKeySelected(p.Id)))
-          .attr('aria-label', `${p.Label}, ${this.clusterLabel(p.ClusterId)}${isOutlier ? ' (outlier)' : ''}`);
+          .attr('aria-pressed', String(this.IsKeySelected(p.Id)))
+          .attr('aria-label', `${p.Label}, ${this.clusterLabel(p.ClusterId)}, X ${p.X.toFixed(2)}, Y ${p.Y.toFixed(2)}${isOutlier ? ' (outlier)' : ''}`);
 
         const dotNode = dotSel.node();
         if (dotNode) {
@@ -417,7 +445,7 @@ export class MJClusterScatterController extends BaseDisplayController<
             this.SelectClusterPoint(p.ClusterId, p.Id, me.metaKey || me.ctrlKey);
           });
           this.Listen(dotNode, 'mouseenter', (ev) => {
-            this.renderKnnConnectors(knnGroup, p, visiblePts, pointById, xScale, yScale);
+            this.renderKnnConnectors(knnGroup, p, groupedPts, pointById, xScale, yScale);
             this.showTooltip(p, isOutlier, ev as MouseEvent);
           });
           this.Listen(dotNode, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
@@ -425,17 +453,57 @@ export class MJClusterScatterController extends BaseDisplayController<
             knnGroup.selectAll('*').remove();
             this.hideTooltip();
           });
+          this.Listen(dotNode, 'focus', () => {
+            this.renderKnnConnectors(knnGroup, p, groupedPts, pointById, xScale, yScale);
+            this.showTooltip(p, isOutlier);
+          });
+          this.Listen(dotNode, 'blur', () => {
+            knnGroup.selectAll('*').remove();
+            this.hideTooltip();
+          });
           this.Listen(dotNode, 'keydown', (ev) => {
             const ke = ev as KeyboardEvent;
-            if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+            const clusterIndices = clusterIndexMap.get(p.ClusterId) ?? [idx];
+            const posInCluster = clusterIndices.indexOf(idx);
+            const cOrdIdx = clusterOrder.indexOf(p.ClusterId);
+            if (ke.key === 'ArrowRight') {
               ke.preventDefault();
-              MoveRovingFocus(focusEls, idx, 1);
-            } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+              const nextClusterIdx = clusterIndices[(posInCluster + 1) % clusterIndices.length]!;
+              SetRovingTabIndex(focusEls, nextClusterIdx);
+              FocusElementWithClearance(focusEls[nextClusterIdx]);
+            } else if (ke.key === 'ArrowLeft') {
               ke.preventDefault();
-              MoveRovingFocus(focusEls, idx, -1);
+              const prevClusterIdx = clusterIndices[(posInCluster - 1 + clusterIndices.length) % clusterIndices.length]!;
+              SetRovingTabIndex(focusEls, prevClusterIdx);
+              FocusElementWithClearance(focusEls[prevClusterIdx]);
+            } else if (ke.key === 'ArrowDown' || ke.key === 'PageDown') {
+              ke.preventDefault();
+              const nextCId = clusterOrder[(cOrdIdx + 1) % clusterOrder.length]!;
+              const targetIdx = clusterIndexMap.get(nextCId)?.[0] ?? 0;
+              SetRovingTabIndex(focusEls, targetIdx);
+              FocusElementWithClearance(focusEls[targetIdx]);
+            } else if (ke.key === 'ArrowUp' || ke.key === 'PageUp') {
+              ke.preventDefault();
+              const prevCId = clusterOrder[(cOrdIdx - 1 + clusterOrder.length) % clusterOrder.length]!;
+              const targetIdx = clusterIndexMap.get(prevCId)?.[0] ?? 0;
+              SetRovingTabIndex(focusEls, targetIdx);
+              FocusElementWithClearance(focusEls[targetIdx]);
+            } else if (ke.key === 'Home') {
+              ke.preventDefault();
+              const firstInCluster = clusterIndices[0] ?? 0;
+              SetRovingTabIndex(focusEls, firstInCluster);
+              FocusElementWithClearance(focusEls[firstInCluster]);
+            } else if (ke.key === 'End') {
+              ke.preventDefault();
+              const lastInCluster = clusterIndices[clusterIndices.length - 1] ?? focusEls.length - 1;
+              SetRovingTabIndex(focusEls, lastInCluster);
+              FocusElementWithClearance(focusEls[lastInCluster]);
             } else if (ke.key === 'Enter' || ke.key === ' ') {
               ke.preventDefault();
               this.SelectClusterPoint(p.ClusterId, p.Id, ke.metaKey || ke.ctrlKey);
+            } else if (ke.key === 'Escape') {
+              ke.preventDefault();
+              this.hideTooltip();
             }
           });
           focusEls.push(dotNode);
@@ -489,7 +557,37 @@ export class MJClusterScatterController extends BaseDisplayController<
         visiblePts.map((p) => [p.Id, String(p.ClusterId), String(p.X), String(p.Y), outlierIds.has(p.Id) ? 'Yes' : 'No']),
       ),
     );
-    content.appendChild(wrap);
+    const clusterBreakdown = visibleHulls
+      .map((h) => `${this.clusterLabel(h.ClusterId)} (${h.PointCount})`)
+      .join(', ');
+    const summaryText = `${this.ariaLabel}: ${visibleHulls.length} cluster(s) across ${visiblePts.length} point(s)${clusterBreakdown ? `: ${clusterBreakdown}` : ''}.`;
+    const selectClusterBtns: HTMLElement[] = visibleHulls.map((h) => {
+      const btn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-a11y-action-btn',
+        'aria-pressed': String(this.selectedClusterId === h.ClusterId),
+        'data-mj-select-cluster': String(h.ClusterId),
+      }, `Select ${this.clusterLabel(h.ClusterId)}`);
+      this.Listen(btn, 'click', () => this.SelectClusterPoint(h.ClusterId, null));
+      return btn;
+    });
+
+    this.RenderVisualA11yHost(doc, content, {
+      SummaryText: summaryText,
+      TableCaption: `${this.ariaLabel} cluster assignments`,
+      Headers: ['Point', 'Cluster', 'X', 'Y', 'Outlier'],
+      Rows: visiblePts.map((p) => [
+        p.Label,
+        this.clusterLabel(p.ClusterId),
+        p.X.toFixed(2),
+        p.Y.toFixed(2),
+        outlierIds.has(p.Id) ? 'Yes' : 'No',
+      ]),
+      ExtraActions: selectClusterBtns,
+      RenderVisual: (visualHost) => {
+        visualHost.appendChild(wrap);
+      },
+    });
   }
 
   private renderZoomToolbar(doc: Document): HTMLElement {
@@ -573,7 +671,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     }
   }
 
-  private showTooltip(point: EnrichedScatterPoint, isOutlier: boolean, ev: MouseEvent): void {
+  private showTooltip(point: EnrichedScatterPoint, isOutlier: boolean, ev?: MouseEvent): void {
     const tt = this.tooltipEl;
     if (!tt) return;
     const doc = tt.ownerDocument;
@@ -593,7 +691,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     }
     tt.classList.add('visible');
     tt.setAttribute('aria-hidden', 'false');
-    this.positionTooltip(ev);
+    if (ev) if (ev) this.positionTooltip(ev);
   }
 
   private positionTooltip(ev: MouseEvent): void {

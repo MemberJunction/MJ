@@ -26,6 +26,8 @@ import {
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
+  NextA11yId,
   FormatPlainValue,
   MoveRovingFocus,
   ResolveRecordKey,
@@ -351,7 +353,7 @@ export class MJTimelineController extends BaseDisplayController<
 
     const feed = CreateHtmlElement(doc, 'div', {
       class: 'mj-tl-feed',
-      role: 'feed',
+      role: 'group',
       'aria-label': this.ariaLabel,
       'data-mj-timeline': 'true',
       'data-zoom-level': this.zoomLevel,
@@ -465,13 +467,18 @@ export class MJTimelineController extends BaseDisplayController<
 
           const li = CreateHtmlElement(doc, 'li', {
             class: liClasses,
-            role: 'article',
-            'aria-selected': String(isSelected),
-            'aria-label': `${resolvedTitle} on ${formattedDate}`,
-            'data-timeline-key': key,
+            role: 'listitem',
             'data-selected': String(isSelected),
           });
-          this.RegisterItemElement(key, li);
+          const article = CreateHtmlElement(doc, 'article', {
+            class: 'mj-tl-article',
+            'aria-label': `${formattedDate}: ${resolvedTitle}${resolvedSubtitle ? `, ${resolvedSubtitle}` : ''}`,
+            ...(isSelected ? { 'aria-current': 'true' } : {}),
+            'data-timeline-key': key,
+            'data-timeline-article': key,
+          });
+          li.appendChild(article);
+          this.RegisterItemElement(key, article);
 
           // Circular marker node on the spine
           const marker = CreateHtmlElement(doc, 'div', {
@@ -480,12 +487,12 @@ export class MJTimelineController extends BaseDisplayController<
           });
           marker.style.setProperty('--mj-tl-item-accent', accent);
           marker.appendChild(CreateHtmlElement(doc, 'i', { class: `${iconClass} mj-tl-marker-icon` }));
-          li.appendChild(marker);
+          article.appendChild(marker);
 
           // Opposite-side date callout (visible in alternating vertical mode)
           if (layout === 'alternating' && orientation === 'vertical') {
             const sideDate = CreateHtmlElement(doc, 'div', { class: 'mj-tl-side-date' }, formattedDate);
-            li.appendChild(sideDate);
+            article.appendChild(sideDate);
           }
 
           // Event card
@@ -566,7 +573,7 @@ export class MJTimelineController extends BaseDisplayController<
             }
           }
 
-          li.appendChild(card);
+          article.appendChild(card);
 
           this.Listen(li, 'click', () => {
             this.SelectItems([key]);
@@ -574,11 +581,11 @@ export class MJTimelineController extends BaseDisplayController<
           this.Listen(li, 'dblclick', () => {
             this.ActivateItem(key);
           });
-          this.Listen(li, 'keydown', (ev) => {
+          this.Listen(article, 'keydown', (ev) => {
             if (!this.keyboardNavigation) return;
             const ke = ev as KeyboardEvent;
             if (ShouldIgnoreItemKeydown(ke)) return;
-            const pos = itemEls.indexOf(li);
+            const pos = itemEls.indexOf(article);
             if (ke.altKey && ke.key === 'ArrowRight') {
               ke.preventDefault();
               this.RescheduleItem(key, 1);
@@ -601,7 +608,7 @@ export class MJTimelineController extends BaseDisplayController<
             }
           });
 
-          itemEls.push(li);
+          itemEls.push(article);
           list.appendChild(li);
           globalIndex++;
         });

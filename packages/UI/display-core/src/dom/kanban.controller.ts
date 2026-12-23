@@ -27,6 +27,7 @@ import { BARE_DATE_PATTERN, DayKey, StartOfDay, ToCalendarDate } from '../utils/
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
   FormatPlainValue,
   MoveRovingFocus,
   ResolveRecordKey,
@@ -114,6 +115,9 @@ export class MJKanbanController extends BaseDisplayController<
   private collapsedColumns: string[];
   private collapsedSwimlanes: string[];
   private draggingCardId: string | null = null;
+  private grabbedCardId: string | null = null;
+  private grabbedTargetColKey: string | null = null;
+  private grabbedOriginColKey: string | null = null;
   private activeQuickAddCellKey: string | null = null;
 
   constructor(options: MJKanbanControllerOptions = {}) {
@@ -394,7 +398,8 @@ export class MJKanbanController extends BaseDisplayController<
 
     const colEl = CreateHtmlElement(doc, 'section', {
       class: colClasses,
-      'aria-label': col.Label,
+      role: 'group',
+      'aria-label': `${col.Label} (${col.Count} cards)`,
       'data-column-key': col.Key,
       'data-collapsed': String(col.IsCollapsed),
     });
@@ -656,11 +661,13 @@ export class MJKanbanController extends BaseDisplayController<
     const isSelected = this.IsKeySelected(cardId);
     const draggable = this.config.allowCardDrag !== false;
 
+    const isGrabbed = this.grabbedCardId !== null && IdsEqual(this.grabbedCardId, cardId);
     const card = CreateHtmlElement(doc, 'article', {
       class: `mj-kb-card${isSelected ? ' is-selected' : ''}`,
       role: 'listitem',
       'data-selected': String(isSelected),
-      'aria-label': `${title}. Use Alt+Left or Alt+Right to move across columns.`,
+      'data-mj-grabbed': String(isGrabbed),
+      'aria-label': `${title}, in column ${columnKey}`,
       'data-card-id': cardId,
       'data-column-key': columnKey,
       ...(draggable ? { draggable: 'true' } : {}),
@@ -672,6 +679,57 @@ export class MJKanbanController extends BaseDisplayController<
       customCardRenderer(card, this.StripDeniedFields(rec), cardId);
     } else {
       this.renderDefaultCardBody(doc, card, rec, title, draggable);
+    }
+
+    if (draggable && columnKeys.length > 1) {
+      const a11yMoveBar = CreateHtmlElement(doc, 'div', {
+        class: 'mj-a11y-bar-actions',
+        'data-mj-kb-move-controls': cardId,
+      });
+
+      const grabBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-a11y-grab-btn',
+        'aria-pressed': String(isGrabbed),
+        'aria-label': isGrabbed
+          ? `Drop ${title} in ${this.grabbedTargetColKey ?? columnKey}`
+          : `Pick up ${title} to move across columns`,
+        'data-mj-grab-btn': cardId,
+      }, isGrabbed ? 'Drop' : 'Grab');
+
+      this.Listen(grabBtn, 'click', (e) => {
+        e.stopPropagation();
+        this.toggleGrabCard(cardId, title, columnKey, columnKeys, swimlaneKey);
+      });
+      this.Listen(grabBtn, 'keydown', (e) => {
+        const ke = e as KeyboardEvent;
+        ke.stopPropagation();
+        this.handleGrabKeydown(ke, cardId, title, columnKey, columnKeys, swimlaneKey);
+      });
+      a11yMoveBar.appendChild(grabBtn);
+
+      const moveSelect = CreateHtmlElement(doc, 'select', {
+        class: 'mj-a11y-move-select',
+        'aria-label': `Move ${title} to column`,
+        'data-mj-move-select': cardId,
+      });
+      for (const colKey of columnKeys) {
+        const opt = CreateHtmlElement(doc, 'option', { value: colKey }, colKey);
+        if (IdsEqual(colKey, columnKey)) opt.selected = true;
+        moveSelect.appendChild(opt);
+      }
+      this.Listen(moveSelect, 'click', (e) => e.stopPropagation());
+      this.Listen(moveSelect, 'keydown', (e) => e.stopPropagation());
+      this.Listen(moveSelect, 'change', (e) => {
+        e.stopPropagation();
+        const nextCol = moveSelect.value;
+        if (nextCol && !IdsEqual(nextCol, columnKey)) {
+          this.RequestFocusKey(cardId);
+          this.MoveCard(cardId, nextCol, swimlaneKey);
+        }
+      });
+      a11yMoveBar.appendChild(moveSelect);
+      card.appendChild(a11yMoveBar);
     }
 
     if (draggable) {
@@ -818,6 +876,77 @@ export class MJKanbanController extends BaseDisplayController<
     }
   }
 
+  private toggleGrabCard(
+    cardId: string,
+    title: string,
+    columnKey: string,
+    columnKeys: readonly string[],
+    swimlaneKey: string | undefined,
+  ): void {
+    if (this.grabbedCardId && IdsEqual(this.grabbedCardId, cardId)) {
+      const target = this.grabbedTargetColKey ?? columnKey;
+      this.grabbedCardId = null;
+      this.grabbedTargetColKey = null;
+      this.grabbedOriginColKey = null;
+      if (!IdsEqual(target, columnKey)) {
+        this.RequestFocusKey(cardId);
+        this.MoveCard(cardId, target, swimlaneKey);
+      } else {
+        this.RequestFocusKey(cardId, 'data-mj-grab-btn', cardId);
+        if (this.IsMounted) this.Refresh();
+        this.Announce(`Dropped ${title} in ${target}.`);
+      }
+      return;
+    }
+    this.grabbedCardId = cardId;
+    this.grabbedOriginColKey = columnKey;
+    this.grabbedTargetColKey = columnKey;
+    this.RequestFocusKey(cardId, 'data-mj-grab-btn', cardId);
+    if (this.IsMounted) this.Refresh();
+    const colIdx = columnKeys.findIndex((k) => IdsEqual(k, columnKey));
+    this.Announce(
+      `Picked up ${title} from ${columnKey} (column ${colIdx + 1} of ${columnKeys.length}). Use Left or Right arrow to choose a column, Space to drop, Escape to cancel.`,
+    );
+  }
+
+  private handleGrabKeydown(
+    ev: KeyboardEvent,
+    cardId: string,
+    title: string,
+    columnKey: string,
+    columnKeys: readonly string[],
+    swimlaneKey: string | undefined,
+  ): void {
+    const isGrabbed = this.grabbedCardId !== null && IdsEqual(this.grabbedCardId, cardId);
+    if (ev.key === ' ') {
+      ev.preventDefault();
+      this.toggleGrabCard(cardId, title, columnKey, columnKeys, swimlaneKey);
+      return;
+    }
+    if (!isGrabbed) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      this.grabbedCardId = null;
+      this.grabbedTargetColKey = null;
+      this.grabbedOriginColKey = null;
+      this.RequestFocusKey(cardId, 'data-mj-grab-btn', cardId);
+      if (this.IsMounted) this.Refresh();
+      this.Announce(`Move canceled for ${title}.`);
+      return;
+    }
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      const activeCol = this.grabbedTargetColKey ?? columnKey;
+      const idx = columnKeys.findIndex((k) => IdsEqual(k, activeCol));
+      const nextIdx = Math.max(0, Math.min(columnKeys.length - 1, idx + (ev.key === 'ArrowRight' ? 1 : -1)));
+      const targetCol = columnKeys[nextIdx];
+      if (targetCol) {
+        this.grabbedTargetColKey = targetCol;
+        this.Announce(`${title} over column ${targetCol} (column ${nextIdx + 1} of ${columnKeys.length}). Press Space to drop.`);
+      }
+    }
+  }
+
   private handleCardKeydown(
     ev: KeyboardEvent,
     cardId: string,
@@ -845,13 +974,47 @@ export class MJKanbanController extends BaseDisplayController<
       if (targetLane) this.MoveCard(cardId, columnKey, targetLane);
       return;
     }
-    const pos = allCards.indexOf(card);
-    if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
+
+    const colCards = allCards.filter((el) => IdsEqual(el.getAttribute('data-column-key') ?? '', columnKey));
+    const colPos = colCards.indexOf(card);
+
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
-      MoveRovingFocus(allCards, pos, 1);
-    } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
+      if (colCards.length > 0) {
+        const nextColPos = Math.max(0, Math.min(colCards.length - 1, colPos + (ev.key === 'ArrowDown' ? 1 : -1)));
+        const target = colCards[nextColPos];
+        if (target) {
+          SetRovingTabIndex(allCards, allCards.indexOf(target));
+          FocusElementWithClearance(target);
+        }
+      }
+    } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
       ev.preventDefault();
-      MoveRovingFocus(allCards, pos, -1);
+      const curColIdx = columnKeys.findIndex((k) => IdsEqual(k, columnKey));
+      const step = ev.key === 'ArrowRight' ? 1 : -1;
+      for (let i = curColIdx + step; i >= 0 && i < columnKeys.length; i += step) {
+        const candidateCards = allCards.filter((el) => IdsEqual(el.getAttribute('data-column-key') ?? '', columnKeys[i]!));
+        if (candidateCards.length > 0) {
+          const target = candidateCards[Math.min(Math.max(0, colPos), candidateCards.length - 1)]!;
+          SetRovingTabIndex(allCards, allCards.indexOf(target));
+          FocusElementWithClearance(target);
+          break;
+        }
+      }
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      const target = colCards[0];
+      if (target) {
+        SetRovingTabIndex(allCards, allCards.indexOf(target));
+        FocusElementWithClearance(target);
+      }
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      const target = colCards[colCards.length - 1];
+      if (target) {
+        SetRovingTabIndex(allCards, allCards.indexOf(target));
+        FocusElementWithClearance(target);
+      }
     } else if (ev.key === 'Enter') {
       ev.preventDefault();
       this.SelectItems([cardId]);
@@ -859,6 +1022,13 @@ export class MJKanbanController extends BaseDisplayController<
     } else if (ev.key === ' ') {
       ev.preventDefault();
       this.SelectItems([cardId]);
+    } else if (ev.key === 'Escape' && this.grabbedCardId) {
+      ev.preventDefault();
+      this.grabbedCardId = null;
+      this.grabbedTargetColKey = null;
+      this.grabbedOriginColKey = null;
+      this.Refresh();
+      this.Announce('Card move canceled.');
     }
   }
 

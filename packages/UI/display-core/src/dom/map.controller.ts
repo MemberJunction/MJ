@@ -16,11 +16,17 @@ import MapCoreImport, {
   type RegionClickEvent,
   type RenderCompleteEvent,
 } from '@memberjunction/geo-maps';
+import { IdsEqual } from '../utils/id-compare.util.js';
 import { SpatialFilterEngine } from '../engines/spatial-filter.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { MapBoundingBoxFilter, MapViewConfigSpec, MapViewRenderMode } from '../types/display-config.js';
 import {
   BuildAccessibleDataTable,
+  BuildVisibleDataTable,
+  FocusElementWithClearance,
+  NextA11yId,
+  OpenAccessibleModalDialog,
+  SetRovingTabIndex,
   CreateHtmlElement,
   CreateSvgElement,
   ResolveRecordKey,
@@ -186,6 +192,11 @@ export class MJMapController extends BaseDisplayController<
   private legendTextEl: HTMLElement | null = null;
   private legendScaleEl: HTMLElement | null = null;
   private srTableHostEl: HTMLElement | null = null;
+  private mapSummaryEl: HTMLElement | null = null;
+  private mapTableHostEl: HTMLElement | null = null;
+  private mapStageEl: HTMLElement | null = null;
+  private mapTableToggleBtn: HTMLButtonElement | null = null;
+  private mapPopupEl: HTMLElement | null = null;
   private modeButtons: Map<ExtendedMapRenderMode, HTMLButtonElement> = new Map();
 
   private geoEngine: MapEngine | null = null;
@@ -341,7 +352,100 @@ export class MJMapController extends BaseDisplayController<
     this.legendTextEl = null;
     this.legendScaleEl = null;
     this.srTableHostEl = null;
+    this.mapSummaryEl = null;
+    this.mapTableHostEl = null;
+    this.mapStageEl = null;
+    this.mapTableToggleBtn = null;
+    this.mapPopupEl = null;
     this.modeButtons.clear();
+  }
+
+  /** Opens an accessible "Select by list" dialog as a keyboard alternative to map lasso selection (D4). */
+  public OpenFeatureListDialog(opener?: HTMLElement | null): void {
+    if (this.destroyed || !this.rootElement) return;
+    const doc = this.rootElement.ownerDocument;
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: `Select features (${this.lastVisiblePins.length})`,
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const list = CreateHtmlElement(doc, 'div', { role: 'list', 'aria-label': 'Map features' });
+        for (const pin of this.lastVisiblePins) {
+          const item = CreateHtmlElement(doc, 'div', { role: 'listitem', class: 'mj-a11y-dialog-field' });
+          const cbId = NextA11yId('map-feat');
+          const label = CreateHtmlElement(doc, 'label', { for: cbId });
+          const cb = CreateHtmlElement(doc, 'input', {
+            id: cbId,
+            type: 'checkbox',
+            'data-mj-map-list-select': pin.Key,
+          });
+          cb.checked = this.IsKeySelected(pin.Key);
+          cb.addEventListener('change', () => {
+            const next = cb.checked
+              ? Array.from(new Set([...this.SelectedKeys, pin.Key]))
+              : this.SelectedKeys.filter((k) => !IdsEqual(k, pin.Key));
+            this.SelectItems(next);
+          });
+          label.appendChild(cb);
+          label.appendChild(doc.createTextNode(` ${pin.Label} (${pin.Lat.toFixed(3)}, ${pin.Lng.toFixed(3)})`));
+          item.appendChild(label);
+          list.appendChild(item);
+        }
+        body.appendChild(list);
+        const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+        const doneBtn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-a11y-action-btn' }, 'Done');
+        doneBtn.addEventListener('click', dismiss);
+        footer.appendChild(doneBtn);
+        body.appendChild(footer);
+      },
+    });
+    this.TrackOverlayCleanup(close);
+  }
+
+  private openMarkerPopup(doc: Document, pin: MappedPin, markerEl: HTMLElement | SVGElement | null): void {
+    this.closeMarkerPopup(false);
+    if (!this.mapStageEl) return;
+    const popup = CreateHtmlElement(doc, 'div', {
+      class: 'mj-a11y-popover',
+      role: 'dialog',
+      'aria-label': `Details for ${pin.Label}`,
+      'data-mj-map-popup': pin.Key,
+      tabindex: '-1',
+    });
+    popup.appendChild(CreateHtmlElement(doc, 'strong', undefined, pin.Label));
+    popup.appendChild(CreateHtmlElement(doc, 'div', undefined, `Lat: ${pin.Lat.toFixed(4)}, Lng: ${pin.Lng.toFixed(4)}`));
+    const closeBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn',
+      'aria-label': `Close ${pin.Label} details`,
+    }, 'Close');
+    const dismiss = (): void => {
+      this.closeMarkerPopup(false);
+      FocusElementWithClearance(markerEl);
+    };
+    closeBtn.addEventListener('click', dismiss);
+    popup.addEventListener('keydown', (ev) => {
+      if ((ev as KeyboardEvent).key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dismiss();
+      }
+    });
+    popup.appendChild(closeBtn);
+    this.mapStageEl.appendChild(popup);
+    this.mapPopupEl = popup;
+    FocusElementWithClearance(closeBtn);
+    this.Announce(`${pin.Label}: latitude ${pin.Lat.toFixed(3)}, longitude ${pin.Lng.toFixed(3)}.`);
+  }
+
+  private closeMarkerPopup(returnToViewport: boolean): void {
+    if (this.mapPopupEl) {
+      this.mapPopupEl.remove();
+      this.mapPopupEl = null;
+    }
+    if (returnToViewport && this.mapHostEl) {
+      FocusElementWithClearance(this.mapHostEl);
+    }
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -382,6 +486,36 @@ export class MJMapController extends BaseDisplayController<
     }
 
     this.updateLegend(visiblePins.length);
+
+    this.lastVisiblePins = [...visiblePins];
+    const generatedSummary = `${this.ariaLabel} (${this.renderMode} mode): ${visiblePins.length} mapped location(s) of ${health.TotalRecords} record(s).`;
+    if (this.mapSummaryEl) {
+      this.mapSummaryEl.textContent = this.summary ?? generatedSummary;
+    }
+    if (this.mapTableToggleBtn) {
+      this.mapTableToggleBtn.style.display = this.hideTableToggle ? 'none' : '';
+      this.mapTableToggleBtn.setAttribute('aria-pressed', String(this.isTableViewActive));
+      this.mapTableToggleBtn.textContent = this.isTableViewActive ? 'View as map' : 'View as table';
+    }
+    if (this.mapStageEl && this.mapTableHostEl) {
+      if (this.isTableViewActive && !this.hideTableToggle) {
+        this.mapStageEl.style.display = 'none';
+        this.mapTableHostEl.style.display = '';
+        this.mapTableHostEl.textContent = '';
+        this.mapTableHostEl.appendChild(
+          BuildVisibleDataTable(
+            doc,
+            `${this.ariaLabel} coordinates`,
+            ['Label', 'Latitude', 'Longitude'],
+            visiblePins.map((p) => [p.Label, p.Lat.toFixed(4), p.Lng.toFixed(4)]),
+          ),
+        );
+      } else {
+        this.mapStageEl.style.display = '';
+        this.mapTableHostEl.style.display = 'none';
+        this.mapTableHostEl.textContent = '';
+      }
+    }
 
     // Render either real @memberjunction/geo-maps Leaflet engine (browser) or accessible SVG fallback (jsdom)
     if (this.mapHostEl) {
@@ -465,6 +599,8 @@ export class MJMapController extends BaseDisplayController<
       class: 'mj-map-mode-btn',
       title: 'Fit all mapped locations in view',
       'data-map-action': 'fit',
+      'data-mj-map-recenter': 'true',
+      'aria-label': 'Recenter and fit all pins to view',
     });
     fitBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-expand', 'aria-hidden': 'true' }));
     fitBtn.appendChild(doc.createTextNode(' Fit'));
@@ -493,17 +629,105 @@ export class MJMapController extends BaseDisplayController<
     this.clearBoundsBtn = clearBoundsBtn;
     rightGroup.appendChild(clearBoundsBtn);
 
+    const zoomInBtn = CreateHtmlElement(
+      doc,
+      'button',
+      { type: 'button', class: 'mj-map-mode-btn', 'aria-label': 'Zoom in map', 'data-mj-map-zoom-in': 'true' },
+      '+',
+    );
+    this.Listen(zoomInBtn, 'click', () => this.ZoomIn());
+    rightGroup.appendChild(zoomInBtn);
+
+    const zoomOutBtn = CreateHtmlElement(
+      doc,
+      'button',
+      { type: 'button', class: 'mj-map-mode-btn', 'aria-label': 'Zoom out map', 'data-mj-map-zoom-out': 'true' },
+      '−',
+    );
+    this.Listen(zoomOutBtn, 'click', () => this.ZoomOut());
+    rightGroup.appendChild(zoomOutBtn);
+
+    const selectListBtn = CreateHtmlElement(
+      doc,
+      'button',
+      { type: 'button', class: 'mj-map-mode-btn', 'aria-label': 'Select map features by list', 'data-mj-map-select-list': 'true' },
+      'Select by list',
+    );
+    this.Listen(selectListBtn, 'click', () => this.OpenFeatureListDialog(selectListBtn));
+    rightGroup.appendChild(selectListBtn);
+
+    const tableToggleBtn = CreateHtmlElement(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'mj-a11y-table-toggle',
+        'aria-pressed': String(this.isTableViewActive),
+        'data-mj-table-toggle': 'true',
+      },
+      'View as table',
+    );
+    this.Listen(tableToggleBtn, 'click', () => this.ToggleTableView());
+    this.mapTableToggleBtn = tableToggleBtn;
+    rightGroup.appendChild(tableToggleBtn);
+
     toolbar.appendChild(rightGroup);
     wrap.appendChild(toolbar);
 
+    const summaryId = NextA11yId('map-summary');
+    const summaryBar = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-visual-bar' });
+    const summaryP = CreateHtmlElement(doc, 'p', { id: summaryId, class: 'mj-a11y-summary-text', 'data-mj-summary': 'true' }, '');
+    this.mapSummaryEl = summaryP;
+    summaryBar.appendChild(summaryP);
+    wrap.appendChild(summaryBar);
+    if (this.rootElement) {
+      this.rootElement.setAttribute('aria-describedby', summaryId);
+    }
+
+    const tableHost = CreateHtmlElement(doc, 'div', { 'data-mj-map-table-host': 'true' });
+    tableHost.style.display = 'none';
+    this.mapTableHostEl = tableHost;
+    wrap.appendChild(tableHost);
+
+    const stage = CreateHtmlElement(doc, 'div', { class: 'mj-map-stage' });
+    this.mapStageEl = stage;
     const mapHost = CreateHtmlElement(doc, 'div', {
       class: 'mj-map-container mj-map-leaflet-canvas',
-      role: 'region',
-      'aria-label': this.ariaLabel,
+      role: 'group',
+      tabindex: '0',
+      'aria-label': `${this.ariaLabel} viewport. Arrow keys pan, plus or minus zoom, Enter or M browses markers.`,
       'data-mj-map-canvas': 'true',
+      'data-mj-map-viewport': 'true',
+    });
+    this.Listen(mapHost, 'keydown', (ev) => {
+      if (!this.keyboardNavigation) return;
+      const ke = ev as KeyboardEvent;
+      if (ke.target !== mapHost) return;
+      if (ke.key === 'ArrowUp' || ke.key === 'ArrowDown' || ke.key === 'ArrowLeft' || ke.key === 'ArrowRight') {
+        ke.preventDefault();
+        const dx = ke.key === 'ArrowLeft' ? -60 : ke.key === 'ArrowRight' ? 60 : 0;
+        const dy = ke.key === 'ArrowUp' ? -60 : ke.key === 'ArrowDown' ? 60 : 0;
+        this.leafletMap?.panBy([dx, dy], { animate: !this.reducedMotion });
+        this.Announce(`Panned map ${ke.key.replace('Arrow', '').toLowerCase()}.`);
+      } else if (ke.key === '+' || ke.key === '=') {
+        ke.preventDefault();
+        this.ZoomIn();
+      } else if (ke.key === '-' || ke.key === '_') {
+        ke.preventDefault();
+        this.ZoomOut();
+      } else if (ke.key === 'Enter' || ke.key === 'm' || ke.key === 'M') {
+        ke.preventDefault();
+        const pins = Array.from(mapHost.querySelectorAll<HTMLElement | SVGElement>('[data-pin-key]'));
+        if (pins.length > 0) {
+          SetRovingTabIndex(pins, 0);
+          FocusElementWithClearance(pins[0]);
+          this.Announce(`Entered marker list with ${pins.length} markers. Use arrows to browse, Enter for details, Escape to return to map viewport.`);
+        }
+      }
     });
     this.mapHostEl = mapHost;
-    wrap.appendChild(mapHost);
+    stage.appendChild(mapHost);
+    wrap.appendChild(stage);
 
     const legend = CreateHtmlElement(doc, 'div', {
       class: 'mj-map-legend',
