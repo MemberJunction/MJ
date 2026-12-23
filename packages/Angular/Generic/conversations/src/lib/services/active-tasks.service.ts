@@ -207,7 +207,7 @@ export class ActiveTasksService {
    */
   GetByConversationDetailId(conversationDetailId: string): ActiveTask | undefined {
     const tasks = Array.from(this._tasks$.value.values());
-    return tasks.find(task => task.conversationDetailId === conversationDetailId);
+    return tasks.find(task => UUIDsEqual(task.conversationDetailId, conversationDetailId));
   }
 
   /** @deprecated Use {@link GetByConversationDetailId}. */
@@ -242,7 +242,7 @@ export class ActiveTasksService {
    */
   GetByAgentRunId(agentRunId: string): ActiveTask | undefined {
     const tasks = Array.from(this._tasks$.value.values());
-    return tasks.find(task => task.agentRunId === agentRunId);
+    return tasks.find(task => UUIDsEqual(task.agentRunId, agentRunId));
   }
 
   /** @deprecated Use {@link GetByAgentRunId}. */
@@ -290,6 +290,7 @@ export class ActiveTasksService {
    */
   Clear(): void {
     this._tasks$.next(new Map());
+    this.updateConversationIdsSet();
   }
 
   /** @deprecated Use {@link Clear}. */

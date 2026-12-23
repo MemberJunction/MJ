@@ -1978,7 +1978,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     const safeConvTypeId = EscapeSQLString(CONVERSATIONS_RESOURCE_TYPE_ID);
     this.SharedWithMeEntries ??= [];
     this.SharedByMeEntries ??= [];
-    const baseArtifactSharedWithMe = this.SharedWithMeEntries.filter((e) => e.ItemKind === 'artifact');
 
     try {
       const results = await rv.RunViews(
@@ -2254,7 +2253,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         });
       }
 
-      this.SharedWithMeEntries = [...baseArtifactSharedWithMe, ...sharedWithMeConversations].sort(
+      const currentArtifactSharedWithMe = (this.SharedWithMeEntries ?? []).filter(
+        (e) => e.ItemKind === 'artifact',
+      );
+      this.SharedWithMeEntries = [...currentArtifactSharedWithMe, ...sharedWithMeConversations].sort(
         (a, b) => b.ShareDate.getTime() - a.ShareDate.getTime(),
       );
       this.SharedByMeEntries = sharedByMeEntries.sort(

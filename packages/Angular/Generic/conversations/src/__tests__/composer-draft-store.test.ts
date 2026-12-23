@@ -124,4 +124,24 @@ describe('ComposerDraftStore', () => {
         store.Flush();
         expect(setImmediate).toHaveBeenCalledTimes(1);
     });
+
+    it('Flush skips persisting when the instance read drafts without mutating them', () => {
+        settings.set(KEY, JSON.stringify({ c1: 'initial draft' }));
+        const overlay = new ComposerDraftStore();
+        const workspace = new ComposerDraftStore();
+
+        // Overlay reads before workspace edits.
+        expect(overlay.GetDraft('c1')).toBe('initial draft');
+
+        // Workspace edits and flushes the draft.
+        workspace.SetDraft('c1', 'updated in workspace');
+        workspace.Flush();
+        expect(storedMap()['c1']).toBe('updated in workspace');
+        setImmediate.mockClear();
+
+        // Overlay flushes on conversation switch without having edited anything — must not clobber.
+        overlay.Flush();
+        expect(setImmediate).not.toHaveBeenCalled();
+        expect(storedMap()['c1']).toBe('updated in workspace');
+    });
 });
