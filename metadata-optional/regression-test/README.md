@@ -272,6 +272,8 @@ LLM tier pending live recording on the booted `:4095`/`:4295` regression stack:
   - `T081` — Admin Developer Tools
   - `T181` — MJ Pages Draft Page And Domain Records
   - `T182` — Split Tests Experiment And Variants
+- **31 new `REG-MJ` tests** (no `Configuration.ReplayScript` yet; run on the LLM tier until recorded live on the booted stack):
+  - `REG-MJ-0194`–`REG-MJ-0211` and `REG-MJ-0213`–`REG-MJ-0225`
 
 ## What makes a test hard to script
 

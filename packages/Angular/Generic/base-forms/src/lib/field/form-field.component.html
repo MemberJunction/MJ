@@ -601,9 +601,9 @@
                 <i class="fa-solid fa-chevron-down mj-custom-select-chevron" [class.mj-custom-select-chevron--open]="ShowSelectDropdown"></i>
               </div>
               @if (ShowSelectDropdown && PossibleValues.length > 0) {
-                <div class="mj-fk-dropdown" role="listbox" [attr.aria-label]="DisplayName + ' options'" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
+                <div class="mj-fk-dropdown" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
                   @for (option of PossibleValues; track option) {
-                    <div class="mj-fk-option" role="option" [attr.aria-selected]="FormatValue() === option" [attr.data-testid]="'form-field-option-' + FieldName + '-' + option" [class.mj-fk-option--selected]="FormatValue() === option" (mousedown)="OnSelectOptionClick(option, $event)">
+                    <div class="mj-fk-option" [attr.data-testid]="'form-field-option-' + FieldName + '-' + option" [class.mj-fk-option--selected]="FormatValue() === option" (mousedown)="OnSelectOptionClick(option, $event)">
                       {{ option }}
                     </div>
                   }
@@ -623,9 +623,9 @@
                   placeholder="Type to search...">
                 <i class="fa-solid fa-magnifying-glass mj-fk-search-icon"></i>
                 @if (ShowValueListDropdown && FilteredPossibleValues.length > 0) {
-                  <div class="mj-fk-dropdown" role="listbox" [attr.aria-label]="DisplayName + ' options'" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
+                  <div class="mj-fk-dropdown" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
                     @for (option of FilteredPossibleValues; track option) {
-                      <div class="mj-fk-option" role="option" (mousedown)="OnValueListSelect(option, $event)">
+                      <div class="mj-fk-option" (mousedown)="OnValueListSelect(option, $event)">
                         {{ option }}
                       </div>
                     }

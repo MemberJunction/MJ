@@ -153,23 +153,22 @@ describe('ui-coverage-map.json audit', () => {
         expect(expected.judgeValidationCriteria.join(' ')).toMatch(/absent/i);
     });
 
-    it('keeps recorded replay scripts intact and leaves unrecorded tests on the LLM tier', () => {
+    it('keeps recorded replay scripts intact and validates every present ReplayScript resolves on disk', () => {
         const recordedIds = ['T172', 'T173', 'T174', 'T176'];
-        const unrecordedIds = ['T171', 'T175', 'T177', 'T178', 'T179', 'T180', 'T190'];
         for (const tid of recordedIds) {
             const test = testsById.get(tid);
             expect(test, `${tid} test file missing`).toBeDefined();
             const cfg = test.record.fields.Configuration;
             expect(typeof cfg.ReplayScript, `${tid} missing Configuration.ReplayScript`).toBe('string');
-            const rel = cfg.ReplayScript.replace(/^@file:/, '');
-            const fullPath = join(REG_DIR, 'tests', rel);
-            expect(existsSync(fullPath), `${tid} replay script missing on disk: ${fullPath}`).toBe(true);
         }
-        for (const tid of unrecordedIds) {
-            const test = testsById.get(tid);
-            expect(test, `${tid} test file missing`).toBeDefined();
+        for (const [tid, test] of testsById) {
             const cfg = test.record.fields.Configuration;
-            expect(cfg.ReplayScript, `${tid} should stay on the LLM tier until recorded live`).toBeUndefined();
+            if (cfg.ReplayScript !== undefined) {
+                expect(typeof cfg.ReplayScript, `${tid} ReplayScript must be a string`).toBe('string');
+                const rel = cfg.ReplayScript.replace(/^@file:/, '');
+                const fullPath = join(REG_DIR, 'tests', rel);
+                expect(existsSync(fullPath), `${tid} replay script missing on disk: ${fullPath}`).toBe(true);
+            }
             expect(cfg.needsLiveReplayVerify, `${tid} should not carry unused needsLiveReplayVerify flag`).toBeUndefined();
         }
     });
