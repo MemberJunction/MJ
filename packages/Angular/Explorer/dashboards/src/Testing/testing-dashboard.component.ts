@@ -1,7 +1,7 @@
 import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, inject } from '@angular/core';
 import { BaseDashboard, BaseResourceComponent, SharedService } from '@memberjunction/ng-shared';
 import { CompositeKey } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { ResourceData } from '@memberjunction/core-entities';
@@ -432,7 +432,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
 
       const savedCanary = this.WorkbenchFilters.Canary.SelectedCanaryId;
       const defaultCanary =
-        this.CanaryOptions.find((c) => c.SplitTestID === savedCanary) ??
+        this.CanaryOptions.find((c) => UUIDsEqual(c.SplitTestID, savedCanary)) ??
         this.CanaryOptions.find((c) => c.Status === 'Running') ??
         this.CanaryOptions[0] ??
         null;
@@ -440,6 +440,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       if (this.ActiveCanarySplitTestId) {
         void this.loadCanaryReport(this.ActiveCanarySplitTestId);
       } else {
+        this.canaryLoadSeq++;
         this.ActiveCanaryReport = null;
       }
     } catch (error) {

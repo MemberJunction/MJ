@@ -211,19 +211,30 @@ interface TestAlert {
                   <div class="suite-health-row">
                     <div class="suite-health-info">
                       <span class="suite-health-name">{{ suite.name }}</span>
-                      <span class="suite-health-count">{{ suite.testCount }} tests</span>
+                      <span class="suite-health-count">
+                        {{ suite.testCount }} {{ suite.testCount === 1 ? 'test' : 'tests' }}
+                        @if ((suite.RunCount ?? 0) > 0) {
+                          · {{ suite.RunCount }} {{ suite.RunCount === 1 ? 'run' : 'runs' }}
+                        }
+                      </span>
                     </div>
                     <div class="suite-health-bar-wrapper">
-                      <div class="suite-health-bar">
-                        <div
-                          class="suite-health-bar-fill"
-                          [style.width.%]="suite.passRate"
-                          [style.background]="GetPassRateColor(suite.passRate)">
+                      @if ((suite.RunCount ?? 0) > 0) {
+                        <div class="suite-health-bar">
+                          <div
+                            class="suite-health-bar-fill"
+                            [style.width.%]="suite.passRate"
+                            [style.background]="GetPassRateColor(suite.passRate)">
+                          </div>
                         </div>
-                      </div>
-                      <mj-badge class="suite-health-pct" [Tone]="suite.passRate >= 80 ? 'success' : suite.passRate >= 50 ? 'warning' : 'error'" Variant="subtle" Size="xs" Pill>
-                        {{ suite.passRate | number:'1.0-0' }}%
-                      </mj-badge>
+                        <mj-badge class="suite-health-pct" [Tone]="suite.passRate >= 80 ? 'success' : suite.passRate >= 50 ? 'warning' : 'error'" Variant="subtle" Size="xs" Pill>
+                          {{ suite.passRate | number:'1.0-0' }}%
+                        </mj-badge>
+                      } @else {
+                        <mj-badge class="suite-health-pct" Tone="neutral" Variant="subtle" Size="xs" Pill>
+                          No runs
+                        </mj-badge>
+                      }
                     </div>
                   </div>
                 } @empty {
@@ -1121,7 +1132,24 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
   private flattenAndSort(nodes: SuiteHierarchyNode[]): SuiteHierarchyNode[] {
     const flat: SuiteHierarchyNode[] = [];
     this.collectNodes(nodes, flat);
-    return flat.sort((a, b) => a.passRate - b.passRate);
+    return flat.sort((a, b) => {
+      const aHasRuns = (a.RunCount ?? 0) > 0 ? 1 : 0;
+      const bHasRuns = (b.RunCount ?? 0) > 0 ? 1 : 0;
+      if (aHasRuns !== bHasRuns) {
+        return bHasRuns - aHasRuns;
+      }
+      if (aHasRuns === 1) {
+        const runDiff = (b.RunCount ?? 0) - (a.RunCount ?? 0);
+        if (runDiff !== 0) {
+          return runDiff;
+        }
+        return a.passRate - b.passRate;
+      }
+      if (b.testCount !== a.testCount) {
+        return b.testCount - a.testCount;
+      }
+      return a.name.localeCompare(b.name);
+    });
   }
 
   private collectNodes(nodes: SuiteHierarchyNode[], out: SuiteHierarchyNode[]): void {

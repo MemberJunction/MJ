@@ -9,6 +9,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: hidden;
   background: var(--mj-bg-surface);
   border: 1px solid var(--mj-border-default);
   border-radius: 10px;
@@ -72,9 +75,11 @@
 
 .rdt-controls {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
   padding: 12px;
+  box-sizing: border-box;
+  max-width: 100%;
   border-radius: 8px;
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-subtle);
@@ -84,11 +89,16 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .rdt-control-action {
+  grid-column: 1 / -1;
   display: flex;
-  align-items: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  padding-top: 2px;
 }
 
 .rdt-label {
@@ -99,6 +109,9 @@
 
 .rdt-input,
 .rdt-select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 6px 9px;
   border-radius: 6px;
   border: 1px solid var(--mj-border-default);

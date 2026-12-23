@@ -3,6 +3,7 @@ import { Observable, BehaviorSubject, from, combineLatest } from 'rxjs';
 import { map, switchMap, shareReplay, tap } from 'rxjs/operators';
 import { RunView, Metadata, IMetadataProvider } from '@memberjunction/core';
 import { MJTestRunFeedbackEntity } from '@memberjunction/core-entities';
+import { GroupByUUID, UUIDMap } from '@memberjunction/global';
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
 
 export interface TestingDashboardKPIs {
@@ -48,6 +49,7 @@ export interface SuiteHierarchyNode {
   passRate: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   totalCost: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   averageScore: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  RunCount?: number;
   expanded?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
@@ -669,12 +671,17 @@ export class TestingInstrumentationService {
     const { start, end } = this._dateRange$.value;
     const rv = RunView.FromMetadataProvider(this.Provider);
 
-    // Get Test Suites from TestEngineBase cache instead of querying DB
+    // Get Test Suites & TestSuiteTests membership from TestEngineBase cache
     const engine = TestEngineBase.Instance;
+    await engine.Config(false);
     const suites = engine.TestSuites.filter(s => s.Status === 'Active');
+    const suiteTests = engine.TestSuiteTests ?? [];
+    const suiteTestsByTestId = GroupByUUID(suiteTests, st => st.TestID);
+    const suiteTestsBySuiteId = GroupByUUID(suiteTests, st => st.SuiteID);
 
-    // Only load test runs via RunView (not cached in engine) - use simple result type
-    const testRunsResult = await rv.RunView<{ID: string; TestID: string; Status: string; Score: number; CostUSD: number}>({
+    // Load test runs in period (simple result type)
+    type SimpleTestRun = {ID: string; TestID: string; Status: string; Score: number | null; CostUSD: number | null};
+    const testRunsResult = await rv.RunView<SimpleTestRun>({
       EntityName: 'MJ: Test Runs',
       ExtraFilter: `StartedAt >= '${start.toISOString()}' AND StartedAt <= '${end.toISOString()}'`,
       Fields: ['ID', 'TestID', 'Status', 'Score', 'CostUSD'],
@@ -684,54 +691,57 @@ export class TestingInstrumentationService {
 
     const testRuns = testRunsResult.Results || [];
 
-    // Build hierarchy
-    const nodes: SuiteHierarchyNode[] = suites.map(suite => ({
-      id: suite.ID,
-      name: suite.Name,
-      parentID: suite.ParentID || null,
-      level: 0,
-      children: [],
-      testCount: 0,
-      passRate: 0,
-      totalCost: 0,
-      averageScore: 0,
-      expanded: false
-    }));
-
-    // Calculate metrics for each suite (simplified - would need TestSuiteTest join for accuracy)
-    type SimpleTestRun = {ID: string; TestID: string; Status: string; Score: number; CostUSD: number};
-    const suiteTestRuns = new Map<string, SimpleTestRun[]>();
-
-    testRuns.forEach(run => {
-      // This is simplified - would need to query TestSuiteTest to get actual suite membership
-      const suiteID = run.TestID; // Placeholder
-      if (!suiteTestRuns.has(suiteID)) {
-        suiteTestRuns.set(suiteID, []);
+    // Join each test run to its parent suite(s) via TestSuiteTests in O(n) using UUIDMap
+    const runsBySuite = new UUIDMap<SimpleTestRun[]>();
+    for (const run of testRuns) {
+      if (run.Status === 'Running') {
+        continue;
       }
-      suiteTestRuns.get(suiteID)!.push(run);
+      const memberships = suiteTestsByTestId.Get(run.TestID);
+      if (!memberships || memberships.length === 0) {
+        continue;
+      }
+      for (const st of memberships) {
+        const list = runsBySuite.Get(st.SuiteID) ?? [];
+        list.push(run);
+        runsBySuite.Set(st.SuiteID, list);
+      }
+    }
+
+    // Build hierarchy nodes with real member testCount, RunCount, and passRate
+    const nodes: SuiteHierarchyNode[] = suites.map(suite => {
+      const members = suiteTestsBySuiteId.Get(suite.ID) ?? [];
+      const runs = runsBySuite.Get(suite.ID) ?? [];
+      const scoredRuns = runs.filter((r): r is SimpleTestRun & { Score: number } => r.Score != null);
+      return {
+        id: suite.ID,
+        name: suite.Name,
+        parentID: suite.ParentID || null,
+        level: 0,
+        children: [],
+        testCount: members.length,
+        RunCount: runs.length,
+        passRate: runs.length > 0
+          ? (runs.filter(r => r.Status === 'Passed').length / runs.length) * 100
+          : 0,
+        totalCost: runs.reduce((sum, r) => sum + (r.CostUSD || 0), 0),
+        averageScore: scoredRuns.length > 0
+          ? scoredRuns.reduce((sum, r) => sum + r.Score, 0) / scoredRuns.length
+          : 0,
+        expanded: false
+      };
     });
 
-    nodes.forEach(node => {
-      const runs = suiteTestRuns.get(node.id) || [];
-      node.testCount = runs.length;
-      node.passRate = runs.length > 0
-        ? (runs.filter(r => r.Status === 'Passed').length / runs.length) * 100
-        : 0;
-      node.totalCost = runs.reduce((sum, r) => sum + (r.CostUSD || 0), 0);
-      node.averageScore = runs.length > 0
-        ? runs.reduce((sum, r) => sum + (r.Score || 0), 0) / runs.length
-        : 0;
-    });
-
-    // Build tree structure
+    // Build tree structure using case-insensitive UUIDMap
     const rootNodes: SuiteHierarchyNode[] = [];
-    const nodeMap = new Map<string, SuiteHierarchyNode>();
+    const nodeMap = new UUIDMap<SuiteHierarchyNode>();
+    for (const node of nodes) {
+      nodeMap.Set(node.id, node);
+    }
 
-    nodes.forEach(node => nodeMap.set(node.id, node));
-
-    nodes.forEach(node => {
+    for (const node of nodes) {
       if (node.parentID) {
-        const parent = nodeMap.get(node.parentID);
+        const parent = nodeMap.Get(node.parentID);
         if (parent) {
           parent.children.push(node);
           node.level = parent.level + 1;
@@ -741,7 +751,7 @@ export class TestingInstrumentationService {
       } else {
         rootNodes.push(node);
       }
-    });
+    }
 
     return rootNodes;
   }
