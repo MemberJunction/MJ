@@ -213,17 +213,16 @@ export default class Migrate extends Command {
   }
 
   /**
-   * Gives the tour versions of the core schema the ID that the pending migrations use for them, so
-   * that a migration updates a version that this database already has. When this fails, the run
-   * proceeds and Skyway reports any problem itself.
+   * Gives tour versions the ID that the pending migrations use for them, so that a migration updates
+   * a version that this database already has. When this fails, the run proceeds and Skyway reports
+   * any problem itself.
    *
    * SIDE EFFECTS: reads and changes the database through a separate provider.
    */
   private async alignTourVersionIDs(config: MJConfig, schema: string | undefined, sourceDir: string | undefined): Promise<void> {
     const probe = await GetSkywayConfig(config, undefined, schema, sourceDir);
-    if (isOpenAppSchema(probe.Migrations.DefaultSchema, config.coreSchema ?? '__mj')) return;
     try {
-      const changed = await AlignTourVersionIDs(probe);
+      const changed = await AlignTourVersionIDs(probe, config.coreSchema ?? '__mj');
       if (changed > 0) this.log(`Gave ${changed} tour version(s) the ID that the pending migrations use.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

@@ -106,16 +106,17 @@ describe('AlignTourVersionIDs', () => {
   });
 
   it.each([
-    ['SQL Server', SQL_SERVER_CREATE],
-    ['PostgreSQL', POSTGRESQL_CREATE],
-  ])('gives a version the ID of the pending %s migration and moves the tour and its runs to it', async (_dialect, create) => {
+    ['core migration on SQL Server', '__mj', SQL_SERVER_CREATE],
+    ['core migration on PostgreSQL', '__mj', POSTGRESQL_CREATE],
+    ['Open App migration', '__mj_App', SQL_SERVER_CREATE],
+  ])('gives a version the ID of a pending %s and moves the tour and its runs to it', async (_name, historySchema, create) => {
     writeFileSync(path.join(migrationsDir, 'V202612221907__v6.3.x__Metadata_Sync.sql'), create);
     const probe: SkywayConfig = {
       Provider: makeProvider(db),
-      Migrations: { Locations: [migrationsDir], DefaultSchema: '__mj' },
+      Migrations: { Locations: [migrationsDir], DefaultSchema: historySchema },
     };
 
-    expect(await AlignTourVersionIDs(probe)).toBe(1);
+    expect(await AlignTourVersionIDs(probe, '__mj')).toBe(1);
 
     expect(db.prepare('SELECT * FROM __mj.TourVersion ORDER BY VersionNumber').all()).toEqual([
       { ID: RELEASED_ID, TourID: TOUR_ID, VersionNumber: 1, Definition: 'first' },

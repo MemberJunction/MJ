@@ -38,20 +38,22 @@ const RECORDED_VALUE_PATTERN = /(?:@|\bp_)(ID|TourID|VersionNumber)_(\w+)\s*:?=\
  *
  * SIDE EFFECTS: connects with `skywayProbe.Provider`, changes the rows in one transaction, and
  * disconnects. Pass a probe config, not the one the migration will use.
+ *
+ * @param coreSchema - The schema of the tour tables. An Open App's migrations also write their tours there.
  */
-export async function AlignTourVersionIDs(skywayProbe: SkywayConfig): Promise<number> {
+export async function AlignTourVersionIDs(skywayProbe: SkywayConfig, coreSchema: string): Promise<number> {
   const recorded = readRecordedVersions(await ReadPendingMigrationSql(skywayProbe));
   const provider = skywayProbe.Provider;
   if (!provider || recorded.length === 0) return 0;
 
-  const schema = skywayProbe.Migrations.DefaultSchema ?? '__mj';
   await provider.Connect();
   try {
-    const columns = await readVersionColumns(provider, schema);
+    const columns = await readVersionColumns(provider, coreSchema);
     if (columns.length === 0) return 0;
-    const changes = await findChanges(provider, schema, recorded);
-    if (changes.length > 0) await applyChanges(provider, changes.map((change) => buildChangeSQL(schema, columns, change)));
-    return changes.length;
+    const changes = await findChanges(provider, coreSchema, recorded);
+    const scripts = changes.map((change) => buildChangeSQL(coreSchema, columns, change));
+    if (scripts.length > 0) await applyChanges(provider, scripts);
+    return scripts.length;
   } finally {
     await provider.Disconnect();
   }
@@ -101,7 +103,10 @@ function tourAndNumber(version: TourVersionKey): string {
 function buildChangeSQL(schema: string, columns: readonly string[], change: TourVersionIDChange): string {
   const { ID: oldID, TourID, VersionNumber } = change.Version;
   const versions = `"${schema}"."TourVersion"`;
-  const copied = columns.filter((name) => name !== 'ID' && name !== 'VersionNumber').map((name) => `"${name}"`).join(', ');
+  const copied = columns
+    .filter((name) => name !== 'ID' && name !== 'VersionNumber')
+    .map((name) => `"${name}"`)
+    .join(', ');
   return `
     UPDATE ${versions} SET "VersionNumber" = (SELECT MAX("VersionNumber") + 1 FROM ${versions} WHERE "TourID" = '${TourID}') WHERE "ID" = '${oldID}';
     INSERT INTO ${versions} ("ID", "VersionNumber", ${copied}) SELECT '${change.NewID}', ${VersionNumber}, ${copied} FROM ${versions} WHERE "ID" = '${oldID}';
