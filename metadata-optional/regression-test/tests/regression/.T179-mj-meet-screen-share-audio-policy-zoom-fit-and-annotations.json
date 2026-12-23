@@ -42,7 +42,9 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t179-mj-meet-screen-share-audio-policy-zoom-fit-and-annotations.json",
+      "needsLiveReplayVerify": true
     },
     "Status": "Active",
     "Tags": "P1,regression,mj-meet,livekit,screen-share,annotations",

@@ -233,6 +233,8 @@
               class="mj-forms-field-input"
               [class.mj-forms-field-input--linked]="FKHasLinkedValue"
               [value]="FKSearchText"
+              [attr.aria-label]="DisplayName"
+              [attr.data-testid]="'form-field-fk-' + FieldName"
               (input)="OnFKInput($event)"
               (focus)="OnFKFocus($event)"
               (blur)="OnFKBlur()"
@@ -550,36 +552,50 @@
             @case ('textbox') {
               <input type="text"
                 class="mj-forms-field-input"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="FormatValue()"
                 (input)="OnInputChange($event)">
             }
             @case ('textarea') {
               <textarea
                 class="mj-forms-field-input mj-forms-field-input--textarea"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="FormatValue()"
                 (input)="OnInputChange($event)"></textarea>
             }
             @case ('number') {
               <input type="number"
                 class="mj-forms-field-input mj-forms-field-input--number"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="Value"
                 (change)="OnNumberChange($event)">
             }
             @case ('datepicker') {
               <input type="date"
                 class="mj-forms-field-input mj-forms-field-input--date"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="DateInputValue"
                 (change)="OnDateChange($event)">
             }
             @case ('checkbox') {
               <div class="mj-forms-field-checkbox">
                 <input type="checkbox"
+                  [attr.aria-label]="DisplayName"
+                  [attr.data-testid]="'form-field-' + FieldName"
                   [checked]="!!Value"
                   (change)="OnCheckboxChange($event)">
               </div>
             }
             @case ('select') {
               <div class="mj-custom-select-trigger"
+                role="combobox"
+                [attr.aria-label]="DisplayName"
+                [attr.aria-expanded]="ShowSelectDropdown"
+                [attr.data-testid]="'form-field-select-' + FieldName"
                 tabindex="0"
                 (click)="OnSelectTriggerClick($event)"
                 (blur)="OnSelectTriggerBlur()">
@@ -589,9 +605,9 @@
                 <i class="fa-solid fa-chevron-down mj-custom-select-chevron" [class.mj-custom-select-chevron--open]="ShowSelectDropdown"></i>
               </div>
               @if (ShowSelectDropdown && PossibleValues.length > 0) {
-                <div class="mj-fk-dropdown" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
+                <div class="mj-fk-dropdown" role="listbox" [attr.aria-label]="DisplayName + ' options'" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
                   @for (option of PossibleValues; track option) {
-                    <div class="mj-fk-option" [class.mj-fk-option--selected]="FormatValue() === option" (mousedown)="OnSelectOptionClick(option, $event)">
+                    <div class="mj-fk-option" role="option" [attr.aria-selected]="FormatValue() === option" [attr.data-testid]="'form-field-option-' + FieldName + '-' + option" [class.mj-fk-option--selected]="FormatValue() === option" (mousedown)="OnSelectOptionClick(option, $event)">
                       {{ option }}
                     </div>
                   }
@@ -602,6 +618,8 @@
               <div class="mj-fk-search">
                 <input type="text"
                   class="mj-forms-field-input"
+                  [attr.aria-label]="DisplayName"
+                  [attr.data-testid]="'form-field-autocomplete-' + FieldName"
                   [value]="FormatValue()"
                   (input)="OnValueListInput($event)"
                   (focus)="OnValueListFocus($event)"
@@ -609,9 +627,9 @@
                   placeholder="Type to search...">
                 <i class="fa-solid fa-magnifying-glass mj-fk-search-icon"></i>
                 @if (ShowValueListDropdown && FilteredPossibleValues.length > 0) {
-                  <div class="mj-fk-dropdown" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
+                  <div class="mj-fk-dropdown" role="listbox" [attr.aria-label]="DisplayName + ' options'" [ngStyle]="DropdownPositionStyle" [class.mj-fk-dropdown--above]="OpenAbove">
                     @for (option of FilteredPossibleValues; track option) {
-                      <div class="mj-fk-option" (mousedown)="OnValueListSelect(option, $event)">
+                      <div class="mj-fk-option" role="option" (mousedown)="OnValueListSelect(option, $event)">
                         {{ option }}
                       </div>
                     }
@@ -622,6 +640,8 @@
             @default {
               <input type="text"
                 class="mj-forms-field-input"
+                [attr.aria-label]="DisplayName"
+                [attr.data-testid]="'form-field-' + FieldName"
                 [value]="FormatValue()"
                 (change)="OnInputChange($event)">
             }

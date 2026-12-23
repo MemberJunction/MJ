@@ -1,0 +1,226 @@
+[
+  {
+    "AppName": "Rubrics",
+    "DashboardOrResource": "RubricsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0194"
+    ]
+  },
+  {
+    "AppName": "Notetaker",
+    "DashboardOrResource": "NotetakerStudioResource",
+    "RequiredTestIds": [
+      "REG-MJ-0195"
+    ]
+  },
+  {
+    "AppName": "Web Studio",
+    "DashboardOrResource": "PagesResource",
+    "RequiredTestIds": [
+      "REG-MJ-0196"
+    ]
+  },
+  {
+    "AppName": "Appearance Studio",
+    "DashboardOrResource": "ThemeStudioResource",
+    "RequiredTestIds": [
+      "REG-MJ-0197"
+    ]
+  },
+  {
+    "AppName": "Tour Studio",
+    "DashboardOrResource": "TourStudioDashboard",
+    "RequiredTestIds": [
+      "REG-MJ-0198"
+    ]
+  },
+  {
+    "AppName": "Work Queue",
+    "DashboardOrResource": "WorkQueueDashboard",
+    "RequiredTestIds": [
+      "REG-MJ-0199"
+    ]
+  },
+  {
+    "AppName": "Scheduling",
+    "DashboardOrResource": "SchedulingDashboardResource",
+    "RequiredTestIds": [
+      "REG-MJ-0200"
+    ]
+  },
+  {
+    "AppName": "Realtime Recordings",
+    "DashboardOrResource": "RealtimeRecordingsDashboard",
+    "RequiredTestIds": [
+      "REG-MJ-0201"
+    ]
+  },
+  {
+    "AppName": "Login Studio",
+    "DashboardOrResource": "LoginStudioResource",
+    "RequiredTestIds": [
+      "REG-MJ-0202"
+    ]
+  },
+  {
+    "AppName": "My Connected Accounts",
+    "DashboardOrResource": "ConnectedAccountsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0203"
+    ]
+  },
+  {
+    "AppName": "Agent Feedback",
+    "DashboardOrResource": "AgentFeedback",
+    "RequiredTestIds": [
+      "REG-MJ-0204"
+    ]
+  },
+  {
+    "AppName": "Field Notes (Sample)",
+    "DashboardOrResource": "FieldNotesSample",
+    "RequiredTestIds": [
+      "REG-MJ-0205"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "APIKeysResource",
+    "RequiredTestIds": [
+      "REG-MJ-0206"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "AdminEgressGovernanceResource",
+    "RequiredTestIds": [
+      "REG-MJ-0207"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "AdminLimitsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0208"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "AdminMetadataOverridesResource",
+    "RequiredTestIds": [
+      "REG-MJ-0209"
+    ]
+  },
+  {
+    "AppName": "Dashboards",
+    "DashboardOrResource": "DashboardEditor",
+    "RequiredTestIds": [
+      "REG-MJ-0210"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "HealthObservatoryResource",
+    "RequiredTestIds": [
+      "REG-MJ-0211"
+    ]
+  },
+  {
+    "AppName": "Communication",
+    "DashboardOrResource": "TelephonyOperationsDashboard",
+    "RequiredTestIds": [
+      "REG-MJ-0212"
+    ]
+  },
+  {
+    "AppName": "Video Studio",
+    "DashboardOrResource": "VideoStudioProductionsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0213"
+    ]
+  },
+  {
+    "AppName": "Video Studio",
+    "DashboardOrResource": "VideoStudioArchetypesResource",
+    "RequiredTestIds": [
+      "REG-MJ-0214"
+    ]
+  },
+  {
+    "AppName": "Video Studio",
+    "DashboardOrResource": "VideoStudioBrandKitsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0215"
+    ]
+  },
+  {
+    "AppName": "Rubrics",
+    "DashboardOrResource": "RubricScalesDashboard",
+    "RequiredTestIds": [
+      "REG-MJ-0216"
+    ]
+  },
+  {
+    "AppName": "Rubrics",
+    "DashboardOrResource": "RubricDriftResource",
+    "RequiredTestIds": [
+      "REG-MJ-0217"
+    ]
+  },
+  {
+    "AppName": "Appearance Studio",
+    "DashboardOrResource": "ThemeManagerDashboard",
+    "RequiredTestIds": [
+      "REG-MJ-0218"
+    ]
+  },
+  {
+    "AppName": "Web Studio",
+    "DashboardOrResource": "BrandKitsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0219"
+    ]
+  },
+  {
+    "AppName": "Web Studio",
+    "DashboardOrResource": "SplitTestsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0220"
+    ]
+  },
+  {
+    "AppName": "Web Studio",
+    "DashboardOrResource": "VisitorsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0221"
+    ]
+  },
+  {
+    "AppName": "Web Studio",
+    "DashboardOrResource": "PagesResource",
+    "RequiredTestIds": [
+      "REG-MJ-0222"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "AdminAuthorizationsResource",
+    "RequiredTestIds": [
+      "REG-MJ-0223"
+    ]
+  },
+  {
+    "AppName": "Admin",
+    "DashboardOrResource": "AdminDeveloperTools",
+    "RequiredTestIds": [
+      "REG-MJ-0224"
+    ]
+  },
+  {
+    "AppName": "Routines",
+    "DashboardOrResource": "UserRoutines",
+    "RequiredTestIds": [
+      "REG-MJ-0225"
+    ]
+  }
+]

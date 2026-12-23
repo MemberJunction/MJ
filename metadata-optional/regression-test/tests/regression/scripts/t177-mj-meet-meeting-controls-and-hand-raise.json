@@ -1,0 +1,101 @@
+{
+  "TestId": "423E7E5B-CCFC-4E2E-8813-9CDA38D27258",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "a0bf419e",
+  "RecordedAt": "2026-12-23T00:00:00.000Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Wait for MJ Meet meetings list to load.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 2000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Click Meet Now to open a meeting room.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Meet Now",
+          "Selector": "[data-testid=\"meet-now-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Toggle Raise Hand in the meeting control bar.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Raise hand",
+          "Selector": "[data-testid=\"toggle-hand-raise\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Open the emoji reactions menu to verify accessible reaction controls.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reactions",
+          "Selector": "[data-testid=\"toggle-reactions-menu\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "^http://localhost:4200/app/meet",
+      "Description": "Remains in MJ Meet room"
+    },
+    {
+      "Kind": "visible",
+      "Target": {
+        "Selector": "[data-testid=\"toggle-hand-raise\"]"
+      },
+      "Description": "Raise Hand control is visible"
+    }
+  ]
+}

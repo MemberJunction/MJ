@@ -1,0 +1,117 @@
+{
+  "TestId": "277B78D7-46C6-4BE6-B12E-5933CFFEFE7F",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "5647160c",
+  "RecordedAt": "2026-12-23T00:00:00.000Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Wait for Data Explorer to finish loading the MJ: AI Agents grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 2000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents"
+      }
+    },
+    {
+      "Instruction": "Open the application switcher dropdown as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Selector": "[data-testid=\"app-switcher-trigger\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents"
+      }
+    },
+    {
+      "Instruction": "Click the Dashboards application to reuse the active workspace tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Dashboards",
+          "Selector": "[data-testid=\"app-switcher-item-Dashboards\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/dashboards"
+      }
+    },
+    {
+      "Instruction": "Open the application switcher dropdown again as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/dashboards",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Selector": "[data-testid=\"app-switcher-trigger\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards"
+      }
+    },
+    {
+      "Instruction": "Click Data Explorer to return the reused tab back to Data Explorer with query params preserved.",
+      "UrlBefore": "http://localhost:4200/app/dashboards",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "[data-testid=\"app-switcher-item-Data Explorer\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "^http://localhost:4200/app/data-explorer.*[?&]entity=MJ(?:%3A|:)(?:%20|\\+)AI(?:%20|\\+)Agents",
+      "Description": "Data Explorer entity query parameter is preserved after A -> B -> A tab reuse"
+    }
+  ]
+}

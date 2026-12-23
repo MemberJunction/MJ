@@ -42,7 +42,9 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t180-mj-meet-chat-captions-and-whiteboard.json",
+      "needsLiveReplayVerify": true
     },
     "Status": "Active",
     "Tags": "P1,regression,mj-meet,livekit,chat,captions,whiteboard",

@@ -1,0 +1,120 @@
+{
+  "TestId": "C1527117-A792-401C-A0E0-C4AFA85667C0",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "bc1ae11e",
+  "RecordedAt": "2026-12-23T00:00:00.000Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Wait for MJ Meet meetings list to load.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 2000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Click Meet Now to enter a room.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Meet Now",
+          "Selector": "[data-testid=\"meet-now-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Toggle Live Captions panel open.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Captions",
+          "Selector": "[data-testid=\"toggle-captions-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Toggle Raise Hand to populate the chronological FIFO raise-hand queue.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Raise hand",
+          "Selector": "[data-testid=\"toggle-hand-raise\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Open the Reactions menu and send a reaction burst.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reactions",
+          "Selector": "[data-testid=\"toggle-reactions-menu\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "^http://localhost:4200/app/meet",
+      "Description": "Remains in MJ Meet"
+    },
+    {
+      "Kind": "visible",
+      "Target": {
+        "Selector": "[data-testid=\"captions-panel\"]"
+      },
+      "Description": "Live Captions panel is visible"
+    }
+  ]
+}

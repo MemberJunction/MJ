@@ -1,0 +1,118 @@
+{
+  "TestId": "A8E78EA8-EC91-4B85-A7A6-2CC9F718A36D",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "a629e863",
+  "RecordedAt": "2026-12-23T00:00:00.000Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Wait for MJ Meet meetings list to load.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 2000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Click Meet Now to enter a room.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Meet Now",
+          "Selector": "[data-testid=\"meet-now-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Open the More menu to inspect screen share audio and policy options.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More",
+          "Selector": "[data-testid=\"dock-more-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Toggle Share audio checkbox in the Screen share options section.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "[data-testid=\"mj-share-audio-toggle\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Select motion content hint in the Screen share options section.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "select",
+        "Text": "motion",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Screen share content hint",
+          "Selector": "[data-testid=\"mj-share-content-hint\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "^http://localhost:4200/app/meet",
+      "Description": "Remains in MJ Meet"
+    },
+    {
+      "Kind": "visible",
+      "Target": {
+        "Selector": "[data-testid=\"mj-share-policy-bar\"]"
+      },
+      "Description": "Screen share policy controls are visible"
+    }
+  ]
+}

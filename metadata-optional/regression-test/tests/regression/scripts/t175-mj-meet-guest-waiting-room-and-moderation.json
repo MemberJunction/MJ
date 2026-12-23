@@ -1,0 +1,120 @@
+{
+  "TestId": "B1ACD87E-93E8-4AD0-8472-4BB959E3D167",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "7d10486f",
+  "RecordedAt": "2026-12-23T00:00:00.000Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Wait for MJ Meet meetings list to load.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 2000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Click Meet Now to start an instant Live room.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Meet Now",
+          "Selector": "[data-testid=\"meet-now-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Open the meeting More menu to access Copy link and moderation controls.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More",
+          "Selector": "[data-testid=\"dock-more-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Click Copy link to generate the standalone /meet/:code guest URL.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Copy link",
+          "Selector": "[data-testid=\"copy-link-btn\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    },
+    {
+      "Instruction": "Open the Waiting Room panel to verify host admission controls.",
+      "UrlBefore": "http://localhost:4200/app/meet",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Waiting room",
+          "Selector": "[data-testid=\"mj-host-waiting-room-toggle\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/meet"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "^http://localhost:4200/(app/meet|meet/)",
+      "Description": "Remains in MJ Meet or guest /meet/:code view"
+    },
+    {
+      "Kind": "visible",
+      "Target": {
+        "Selector": "[data-testid=\"mj-host-waiting-room-panel\"]"
+      },
+      "Description": "Waiting room moderation panel is visible"
+    }
+  ]
+}

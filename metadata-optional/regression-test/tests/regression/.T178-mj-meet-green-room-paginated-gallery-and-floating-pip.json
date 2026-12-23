@@ -42,7 +42,9 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t178-mj-meet-green-room-paginated-gallery-and-floating-pip.json",
+      "needsLiveReplayVerify": true
     },
     "Status": "Active",
     "Tags": "P1,regression,mj-meet,livekit,green-room,gallery,floating-pip",
