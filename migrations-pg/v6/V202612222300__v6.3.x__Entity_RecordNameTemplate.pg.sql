@@ -67,6 +67,12 @@ WHERE
     'MJ: Entity Action Params'
   );
 
+-- PostgreSQL only: here MJ: Entities marks both Name and DisplayName as name fields; on SQL Server
+-- only Name is one. A template that reads an entity's name would show both
+-- ("MJ: AI Prompts AI Prompts · ..."), so this must run before the views below are generated.
+UPDATE __mj."EntityField" SET "IsNameField" = FALSE
+WHERE "ID" = 'D8FC1AEC-A3A9-4240-B9FE-0F84D3B46D1F' AND "IsNameField";
+
 -- ============================================================================
 -- HAND-FINISHED — the two residues the converter reported for this migration.
 --
@@ -1031,26 +1037,26 @@ END $vw_regen$;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_Integration"';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentPersonas" FROM "cdp_UI"';
+    END IF;
 END $$;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentPersonas" TO "cdp_UI"';
     END IF;
 END $$;
 REVOKE SELECT ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
@@ -1069,14 +1075,14 @@ BEGIN
               WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
           )
     ) THEN
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
         END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
         END IF;
     END IF;
 END $$;
@@ -1161,11 +1167,6 @@ END $$;
 REVOKE INSERT ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_Developer"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
@@ -1175,6 +1176,11 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1256,11 +1262,6 @@ END $$;
 REVOKE UPDATE ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID", "AgentID", "PersonaID", "IsDefault", "Sequence", "IsAllowed", "StyleOverride") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_Developer"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
@@ -1270,6 +1271,11 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID", "AgentID", "PersonaID", "IsDefault", "Sequence", "IsAllowed", "StyleOverride") ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "AgentID", "PersonaID", "IsDefault", "Sequence", "IsAllowed", "StyleOverride") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1355,11 +1361,6 @@ END $$;
 REVOKE DELETE ON TABLE "__mj"."AIAgentPersona" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_Developer"';
         EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Developer"';
@@ -1369,6 +1370,11 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT DELETE ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."AIAgentPersona" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -4269,7 +4275,7 @@ SELECT
     a.*,
     MJAction_ActionID."Name" AS "Action",
     MJUser_UserID."Name" AS "User",
-    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
+    CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
     MJEntityActionInvocationType_EntityActionInvocationTypeID."Name" AS "EntityActionInvocationType",
     MJEntity_TargetEntityID."Name" AS "TargetEntity"
 FROM
@@ -4805,26 +4811,26 @@ END $vw_regen$;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwActionExecutionLogs" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionExecutionLogs" FROM "cdp_Developer"';
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionExecutionLogs" FROM "cdp_UI"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionExecutionLogs" FROM "cdp_Integration"';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionExecutionLogs" FROM "cdp_UI"';
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwActionExecutionLogs" FROM "cdp_Developer"';
     END IF;
 END $$;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwActionExecutionLogs" TO "cdp_Developer"';
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwActionExecutionLogs" TO "cdp_UI"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwActionExecutionLogs" TO "cdp_Integration"';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwActionExecutionLogs" TO "cdp_UI"';
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwActionExecutionLogs" TO "cdp_Developer"';
     END IF;
 END $$;
 REVOKE SELECT ON TABLE "__mj"."ActionExecutionLog" FROM PUBLIC;
@@ -4843,14 +4849,14 @@ BEGIN
               WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
           )
     ) THEN
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_UI"';
         END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Integration"';
         END IF;
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_UI"';
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
         END IF;
     END IF;
 END $$;
@@ -4975,15 +4981,15 @@ BEGIN
 END $$;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateActionExecutionLog" TO "cdp_Developer"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
-        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateActionExecutionLog" TO "cdp_Integration"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateActionExecutionLog" TO "cdp_Developer"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
+        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
     END IF;
 END $$;
 
@@ -5098,15 +5104,15 @@ BEGIN
 END $$;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateActionExecutionLog" TO "cdp_Developer"';
-        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
-        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "ActionID", "StartedAt", "EndedAt", "Params", "ResultCode", "UserID", "RetentionPeriod", "Message", "EntityActionID", "EntityActionInvocationTypeID", "TargetEntityID", "TargetRecordID", "ResultParams") ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateActionExecutionLog" TO "cdp_Integration"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "ActionID", "StartedAt", "EndedAt", "Params", "ResultCode", "UserID", "RetentionPeriod", "Message", "EntityActionID", "EntityActionInvocationTypeID", "TargetEntityID", "TargetRecordID", "ResultParams") ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateActionExecutionLog" TO "cdp_Developer"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
+        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "ActionID", "StartedAt", "EndedAt", "Params", "ResultCode", "UserID", "RetentionPeriod", "Message", "EntityActionID", "EntityActionInvocationTypeID", "TargetEntityID", "TargetRecordID", "ResultParams") ON TABLE "__mj"."ActionExecutionLog" TO "cdp_Developer"';
     END IF;
 END $$;
 
@@ -6743,7 +6749,7 @@ DECLARE
 AS
 SELECT
     e.*,
-    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
+    CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
     MJActionFilter_ActionFilterID."UserDescription" AS "ActionFilter"
 FROM
     "__mj"."EntityActionFilter" AS e
@@ -7668,9 +7674,9 @@ DECLARE
 AS
 SELECT
     e.*,
-    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
+    CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
     MJEntityActionInvocationType_InvocationTypeID."Name" AS "InvocationType",
-    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJEntityActionInvocationType_InvocationTypeID."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJEntityActionInvocationType_InvocationTypeID."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(MJEntityActionInvocationType_InvocationTypeID."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "RecordName"
+    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJEntityActionInvocationType_InvocationTypeID."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJEntityActionInvocationType_InvocationTypeID."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(MJEntityActionInvocationType_InvocationTypeID."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "RecordName"
 FROM
     "__mj"."EntityActionInvocation" AS e
 LEFT OUTER JOIN
@@ -8596,7 +8602,7 @@ DECLARE
 AS
 SELECT
     e.*,
-    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(__mj_rn_1."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
+    CASE WHEN NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(__mj_rn_1."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(__mj_rn_2."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "EntityAction",
     MJActionParam_ActionParamID."Name" AS "ActionParam"
 FROM
     "__mj"."EntityActionParam" AS e
@@ -9580,7 +9586,7 @@ SELECT
     MJEntity_EntityID."Name" AS "Entity",
     MJAction_ActionID."Name" AS "Action",
     MJEntity_ScopeEntityID."Name" AS "ScopeEntity",
-    CASE WHEN NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJAction_ActionID."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJAction_ActionID."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL THEN ' ' END, NULLIF(TRIM(CAST(MJEntity_EntityID."DisplayName" AS TEXT)), '')) AS VARCHAR(450)) END AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(MJAction_ActionID."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "RecordName"
+    CASE WHEN NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL OR NULLIF(TRIM(CAST(MJAction_ActionID."Name" AS TEXT)), '') IS NOT NULL THEN CAST(CONCAT(NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), ''), CASE WHEN NULLIF(TRIM(CAST(MJAction_ActionID."Name" AS TEXT)), '') IS NOT NULL AND NULLIF(TRIM(CAST(MJEntity_EntityID."Name" AS TEXT)), '') IS NOT NULL THEN ' · ' END, NULLIF(TRIM(CAST(MJAction_ActionID."Name" AS TEXT)), '')) AS VARCHAR(450)) END AS "RecordName"
 FROM
     "__mj"."EntityAction" AS e
 LEFT OUTER JOIN
