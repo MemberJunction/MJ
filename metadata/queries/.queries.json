@@ -142,7 +142,24 @@
       "Status": "Approved",
       "QualityRank": 9,
       "ExecutionCostRank": 3,
-      "UsesTemplate": false
+      "UsesTemplate": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Timeline",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Timeline",
+            "config": {
+              "layoutMode": "feed",
+              "dateFieldName": "installed_on",
+              "colorByField": "type",
+              "orientation": "vertical",
+              "sortOrder": "desc",
+              "segmentGrouping": "month",
+              "showTodayMarker": false
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

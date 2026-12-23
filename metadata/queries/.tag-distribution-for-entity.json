@@ -11,7 +11,24 @@
       "QualityRank": 8,
       "ExecutionCostRank": 2,
       "Reusable": true,
-      "UsesTemplate": true
+      "UsesTemplate": true,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=TagCloud",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=TagCloud",
+            "config": {
+              "sourceMode": "field",
+              "fieldName": "TagDisplayName",
+              "weightField": "RecordCount",
+              "weightOp": "sum",
+              "maxTags": 50,
+              "minFrequency": 1,
+              "colorScheme": "brand"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
