@@ -35,6 +35,10 @@ Pure `L1A` standalone Angular data grid built on **MIT `ag-grid-community`** (**
 - `GetState`, `ApplyState`
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `grid` · Item `row`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown / ArrowLeft / ArrowRight` | Move focus between grid cells and headers |

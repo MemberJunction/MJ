@@ -32,6 +32,11 @@ Pure `L1A` standalone Angular cluster scatter plot widget powered by `@memberjun
 `Refresh()`, `ZoomIn()`, `ZoomOut()`, `FitToView()`, `ResetViewport()`, `ResetRotation()`, `ZoomToCluster()`, `SelectItems()`, `ClearSelection()`, `HighlightCluster()`, `GetVisiblePoints()`, `GetViewportTransform()`, `SetViewportTransform()`, `ExportSVG()`, `ToggleAccessibleTable()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `figure` · Collection `group` · Item `button`
+- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowLeft / ArrowRight` | Step across points within the active cluster |

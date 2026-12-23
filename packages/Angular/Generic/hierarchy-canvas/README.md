@@ -31,6 +31,10 @@ Pure `L1A` standalone Angular interactive hierarchy & org-chart canvas powered b
 `Refresh()`, `SetOrientation()`, `ExpandAll()`, `CollapseAll()`, `ExpandNode()`, `CollapseNode()`, `ToggleNodeExpansion()`, `ExpandToNode()`, `SetFocusRoot()`, `ResetFocus()`, `SelectItems()`, `ClearSelection()`, `Search()`, `ClearSearch()`, `ZoomIn()`, `ZoomOut()`, `SetZoomLevel()`, `FitToView()`, `ResetViewport()`, `CenterOnNode()`, `ReparentNode()`, `StartKeyboardMove()`, `CancelKeyboardMove()`, `ToggleAccessibleTable()`, `ExportAsSVG()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `tree` · Item `treeitem`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Move focus to previous or next visible tree node (preserved across tree, org-chart, and radial layouts) |

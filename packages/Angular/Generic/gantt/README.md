@@ -33,6 +33,10 @@ Pure `L1A` standalone Angular Gantt chart powered 100% by `@memberjunction/displ
 `Refresh()`, `FitToView()`, `ZoomIn()`, `ZoomOut()`, `SetZoomLevel()`, `ScrollToTask()`, `ScrollToToday()`, `ExpandAll()`, `CollapseAll()`, `ToggleTask()`, `SelectTask()`, `CreateLink()`, `DeleteLink()`, `AddQuickTask()`, `Export()`, `ToggleGridPane()`, `ToggleCriticalPath()`, `ToggleBaselines()`, `ToggleDependencies()`, `ToggleResourceLoad()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `treegrid` · Item `row`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Move focus between task rows in the WBS treegrid |

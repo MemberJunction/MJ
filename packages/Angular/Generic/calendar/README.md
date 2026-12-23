@@ -34,6 +34,10 @@ Pure `L1A` standalone Angular calendar wrapping `@memberjunction/display-core`'s
 `Previous()`, `Next()`, `Today()`, `JumpToDate()`, `ShiftMiniMonth()`, `SetMode()`, `SelectEvent()`, `ClearSelection()`, `MoveEventByDays()`, `ResizeEventByDays()`, `Refresh()`, `ToggleMiniMonth()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `grid` · Item `gridcell`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowLeft / ArrowRight` | Move focus by one day |

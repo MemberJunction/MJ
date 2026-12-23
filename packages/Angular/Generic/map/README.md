@@ -33,6 +33,11 @@ Pure `L1A` standalone Angular map widget wrapping `@memberjunction/geo-maps` and
 `Refresh()`, `Reinitialize()`, `SetRenderMode()`, `SelectMarker()`, `ClearSelection()`, `ZoomIn()`, `ZoomOut()`, `ResetViewport()`, `FitToView()`, `ToggleAccessibleTable()`, `ContainerPointToLatLng()`, `PixelRectToGeoBounds()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `list` · Item `listitem`
+- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown / ArrowLeft / ArrowRight` | Pan map viewport when viewport is focused; step markers in roving marker mode |

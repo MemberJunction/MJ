@@ -110,6 +110,11 @@ Call these directly via `@ViewChild(GraphViewComponent)`:
 - Full `@media (prefers-reduced-motion: reduce)` support disabling animations and simulation pre-tick jitter.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `group` · Item `button`
+- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Cycle ordered neighbors and incident edges of the active node |

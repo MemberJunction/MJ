@@ -47,6 +47,10 @@ Pure `L1A` generic Kanban board component for Angular applications. Zero `@membe
 - `GetState()` / `ApplyState(state)` — serialize or restore selected IDs and collapse states.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `list` · Item `listitem`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Move focus between cards inside the current column (or reorder while grabbed) |

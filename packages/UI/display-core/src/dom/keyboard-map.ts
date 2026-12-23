@@ -285,14 +285,29 @@ export const WIDGET_KEYBOARD_MAP: Readonly<Record<string, WidgetKeyboardSpec>> =
   },
 };
 
-/** Generates a Markdown keyboard shortcut table for a widget spec (consumed by README/guide generation). */
+/** Generates the canonical WCAG 2.1 AA accessibility & keyboard Markdown section for a widget spec. */
 export function FormatWidgetKeyboardMarkdown(spec: WidgetKeyboardSpec): string {
   const lines: string[] = [
-    '| Key / Control | Action |',
-    '| --- | --- |',
+    '## Accessibility & Keyboard Navigation (WCAG 2.1 AA)',
+    '',
+    `- **ARIA Roles:** Root \`${spec.RootRole}\` · Collection \`${spec.CollectionRole}\` · Item \`${spec.ItemRole}\``,
   ];
+  if (spec.SupportsTableToggle) {
+    lines.push(
+      '- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).',
+    );
+  }
+  lines.push('', '| Key / Control | Action |', '| --- | --- |');
   for (const b of spec.Bindings) {
     lines.push(`| \`${b.Keys}\` | ${b.Action} |`);
+  }
+  if (spec.VariantBindings && spec.VariantBindings.length > 0) {
+    lines.push('', '### Per-Variant Keyboard Mapping', '', '| Variant | Key / Control | Action |', '| --- | --- | --- |');
+    for (const v of spec.VariantBindings) {
+      for (const b of v.Bindings) {
+        lines.push(`| ${v.Variant} | \`${b.Keys}\` | ${b.Action} |`);
+      }
+    }
   }
   return lines.join('\n');
 }

@@ -33,6 +33,10 @@ Pure `L1A` standalone Angular pivot table wrapping `@memberjunction/display-core
 `Refresh()`, `ToggleGroup()`, `ExpandAll()`, `CollapseAll()`, `SetSortDirection()`, `ToggleSort()`, `SetCellVisualization()`, `ExportMatrix()`, `ExportCsv()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `treegrid` · Item `gridcell`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown / ArrowLeft / ArrowRight` | Move focus cell-by-cell across rows and columns |

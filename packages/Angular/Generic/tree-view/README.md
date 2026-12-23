@@ -31,6 +31,10 @@ Pure `L1A` standalone Angular TreeView widget with WAI-ARIA tree keyboard naviga
 `GetSelectedNodes()`, `GetSelectedIDs()`, `SelectItems()`, `ClearSelection()`, `ExpandAll()`, `CollapseAll()`, `ExpandToNode()`, `FindNode()`, `FindNodes()`, `Filter()`, `ResetFilter()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `tree` · Item `treeitem`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Move focus to previous or next visible tree node |

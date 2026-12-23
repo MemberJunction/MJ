@@ -183,6 +183,11 @@ Documented soft caps: bar ≤ 200 categories × 10 series; area ≤ 2,000 catego
 Each chart is one tab stop (`role="group"`). Arrow keys move between values, Home/End jump to the ends, Enter/Space activates. Escape closes the tooltip — from anywhere on the page, for as long as the tooltip is open. A visually hidden data table carries every value for screen readers, up to the first 500 rows; the legend is text plus a swatch.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `figure` · Collection `group` · Item `button`
+- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowLeft / ArrowRight` | Step across data marks within the active series (when click action attached) |
@@ -193,4 +198,25 @@ Each chart is one tab stop (`role="group"`). Arrow keys move between values, Hom
 | `View as table button` | Toggle plain semantic HTML data table alternative |
 | `Legend buttons` | Toggle individual series visibility (aria-pressed) |
 | `Zoom In / Zoom Out / Reset buttons` | Keyboard zoom and viewport reset controls |
+
+### Per-Variant Keyboard Mapping
+
+| Variant | Key / Control | Action |
+| --- | --- | --- |
+| bar | `ArrowUp / ArrowDown` | Step across horizontal category bars |
+| bar | `ArrowLeft / ArrowRight` | Step across series within category |
+| column | `ArrowLeft / ArrowRight` | Step across vertical category columns |
+| column | `ArrowUp / ArrowDown` | Step across series within category |
+| line | `ArrowLeft / ArrowRight` | Step chronologically along line points |
+| line | `ArrowUp / ArrowDown` | Switch active series |
+| area | `ArrowLeft / ArrowRight` | Step along area points |
+| area | `ArrowUp / ArrowDown` | Switch stacked/layered series |
+| pie | `ArrowLeft / ArrowRight` | Step clockwise / counter-clockwise around slices |
+| donut | `ArrowLeft / ArrowRight` | Step clockwise / counter-clockwise around donut slices |
+| scatter | `ArrowLeft / ArrowRight` | Step across points ordered by X value |
+| scatter | `ArrowUp / ArrowDown` | Switch series |
+| bubble | `ArrowLeft / ArrowRight` | Step across bubbles ordered by X value |
+| bubble | `ArrowUp / ArrowDown` | Switch series |
+| combo | `ArrowLeft / ArrowRight` | Step across categories |
+| combo | `ArrowUp / ArrowDown` | Toggle between bar and line series marks |
 <!-- WIDGET_KEYBOARD_MAP:END -->

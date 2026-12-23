@@ -32,6 +32,10 @@ Pure `L1A` standalone Angular card gallery wrapping `@memberjunction/display-cor
 `Refresh()`, `SelectCard()`, `SelectCards()`, `ClearSelection()`, `OpenCard()`, `TriggerCardAction()`, `FocusCard()`, `ScrollToCard()`, `GetState()`, `ApplyState()`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `list` · Item `listitem`
+
 | Key / Control | Action |
 | --- | --- |
 | `ArrowLeft / ArrowRight` | Move focus horizontally across cards in the visual row |
