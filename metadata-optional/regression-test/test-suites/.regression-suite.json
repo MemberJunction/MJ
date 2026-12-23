@@ -2770,54 +2770,66 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-<<<<<<< HEAD
-          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0194 - Rubrics App Catalog Navigation",
-=======
           "TestID": "@lookup:MJ: Tests.Name=T191 - Integrated Testing Workbench Overview and Layout",
->>>>>>> fc581c63b3
           "Sequence": 191,
           "Status": "Active"
         },
         "primaryKey": {
-<<<<<<< HEAD
-          "ID": "1D9659DE-B7E1-4E60-8C0C-3D672A0DAF09"
-=======
           "ID": "9BBE70A0-A302-4A60-B78C-D0F968A52E8E"
->>>>>>> fc581c63b3
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
-<<<<<<< HEAD
-          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0195 - Notetaker App Studio Entry",
-=======
           "TestID": "@lookup:MJ: Tests.Name=T192 - Testing Workbench Matrix Canaries Calibration and Harbor",
->>>>>>> fc581c63b3
           "Sequence": 192,
           "Status": "Active"
         },
         "primaryKey": {
-<<<<<<< HEAD
-          "ID": "49F24692-081C-42E9-AFF2-3E667F74C8B3"
-=======
           "ID": "87BD7ED2-7E4F-4D9E-83CE-2563267FD6BC"
->>>>>>> fc581c63b3
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
-<<<<<<< HEAD
-          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0196 - Web Studio App Navigation",
-=======
           "TestID": "@lookup:MJ: Tests.Name=T193 - Revised Test and Test Suite Forms with Rubrics",
->>>>>>> fc581c63b3
           "Sequence": 193,
           "Status": "Active"
         },
         "primaryKey": {
-<<<<<<< HEAD
+          "ID": "6F4D3D2F-63E2-438D-8A05-B82FCEBAC39D"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0194 - Rubrics App Catalog Navigation",
+          "Sequence": 194,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1D9659DE-B7E1-4E60-8C0C-3D672A0DAF09"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0195 - Notetaker App Studio Entry",
+          "Sequence": 195,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "49F24692-081C-42E9-AFF2-3E667F74C8B3"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0196 - Web Studio App Navigation",
+          "Sequence": 196,
+          "Status": "Active"
+        },
+        "primaryKey": {
           "ID": "8A95BEE4-7D84-489E-96A3-40F619025DAB"
         }
       },
@@ -2825,7 +2837,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0197 - Appearance Studio Theme Workspace",
-          "Sequence": 194,
+          "Sequence": 197,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2836,7 +2848,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0198 - Tour Studio Dashboard Load",
-          "Sequence": 195,
+          "Sequence": 198,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2847,7 +2859,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0199 - Work Queue Operations Dashboard",
-          "Sequence": 196,
+          "Sequence": 199,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2858,7 +2870,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0200 - Scheduling App Navigation Smoke",
-          "Sequence": 197,
+          "Sequence": 200,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2869,7 +2881,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0201 - Realtime Recordings App Load",
-          "Sequence": 198,
+          "Sequence": 201,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2880,7 +2892,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0202 - Login Studio Designer Load",
-          "Sequence": 199,
+          "Sequence": 202,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2891,7 +2903,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0203 - My Connected Accounts App Load",
-          "Sequence": 200,
+          "Sequence": 203,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2902,7 +2914,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0204 - Agent Feedback App Load",
-          "Sequence": 201,
+          "Sequence": 204,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2913,7 +2925,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0205 - Field Notes Sample Disabled Guard",
-          "Sequence": 202,
+          "Sequence": 205,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2924,7 +2936,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0206 - API Keys Dashboard Load",
-          "Sequence": 203,
+          "Sequence": 206,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2935,7 +2947,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0207 - Admin Egress Governance Load",
-          "Sequence": 204,
+          "Sequence": 207,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2946,7 +2958,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0208 - Admin Limits Dashboard Load",
-          "Sequence": 205,
+          "Sequence": 208,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2957,7 +2969,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0209 - Admin Metadata Overrides Load",
-          "Sequence": 206,
+          "Sequence": 209,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2968,7 +2980,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0210 - Dashboard Editor Load",
-          "Sequence": 207,
+          "Sequence": 210,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2979,7 +2991,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0211 - Health Observatory Dashboard Load",
-          "Sequence": 208,
+          "Sequence": 211,
           "Status": "Active"
         },
         "primaryKey": {
@@ -2990,7 +3002,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0213 - Video Studio Productions Load",
-          "Sequence": 210,
+          "Sequence": 212,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3001,7 +3013,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0214 - Video Studio Archetypes Load",
-          "Sequence": 211,
+          "Sequence": 213,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3012,7 +3024,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0215 - Video Studio Brand Kits Load",
-          "Sequence": 212,
+          "Sequence": 214,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3023,7 +3035,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0216 - Rubrics Scales Dashboard Load",
-          "Sequence": 213,
+          "Sequence": 215,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3034,7 +3046,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0217 - Rubrics Drift Dashboard Load",
-          "Sequence": 214,
+          "Sequence": 216,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3045,7 +3057,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0218 - Appearance Studio Theme Manager Load",
-          "Sequence": 215,
+          "Sequence": 217,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3056,7 +3068,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0219 - Web Studio Brand Kits Load",
-          "Sequence": 216,
+          "Sequence": 218,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3067,7 +3079,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0220 - Web Studio Split Tests Load",
-          "Sequence": 217,
+          "Sequence": 219,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3078,7 +3090,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0221 - Web Studio Visitors Load",
-          "Sequence": 218,
+          "Sequence": 220,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3089,7 +3101,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0222 - Web Studio Pages Composer Load",
-          "Sequence": 219,
+          "Sequence": 221,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3100,7 +3112,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0223 - Admin Authorizations Load",
-          "Sequence": 220,
+          "Sequence": 222,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3111,7 +3123,7 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0224 - Admin Developer Tools Load",
-          "Sequence": 221,
+          "Sequence": 223,
           "Status": "Active"
         },
         "primaryKey": {
@@ -3122,14 +3134,11 @@
         "fields": {
           "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0225 - User Routines Dashboard Load",
-          "Sequence": 222,
+          "Sequence": 224,
           "Status": "Active"
         },
         "primaryKey": {
           "ID": "72E1A14B-9BD8-4EBD-9398-9BDABCCF3B80"
-=======
-          "ID": "6F4D3D2F-63E2-438D-8A05-B82FCEBAC39D"
->>>>>>> fc581c63b3
         }
       }
     ]
