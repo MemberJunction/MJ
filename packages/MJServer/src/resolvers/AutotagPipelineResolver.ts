@@ -376,7 +376,15 @@ export class AutotagPipelineResolver extends ResolverBase {
             run.CancellationRequested = false;
             run.Status = 'Running';
             try {
-                await run.Save();
+                const saved = await run.Save();
+                if (!saved) {
+                    ClearPipelineRunOwner(pipelineRunID);
+                    return {
+                        Success: false,
+                        Status: 'Error',
+                        ErrorMessage: run.LatestResult?.CompleteMessage ?? 'Failed to update pipeline run status',
+                    };
+                }
             } catch (saveError) {
                 ClearPipelineRunOwner(pipelineRunID);
                 throw saveError;

@@ -5,6 +5,7 @@ import { DuplicateRecordDetector } from "@memberjunction/ai-vector-dupe";
 
 const PIPELINE_PROGRESS_TOPIC = 'PIPELINE_PROGRESS';
 const PIPELINE_RUN_OWNERS_REGISTER_KEY = '___PipelineProgressRunOwnersRegister';
+const PIPELINE_RUN_OWNERS_CLEAR_KEY = '___PipelineProgressRunOwnersClear';
 
 /** Entity Document Type name of documents built for duplicate detection. */
 const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
@@ -124,6 +125,8 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
      */
     private async runDetectionAsync(): Promise<void> {
         const startTime = Date.now();
+        const runId = this.ID;
+        let ownerRegistered = false;
         try {
             // Thread this entity's provider (request-scoped — each MJAPI call binds its own
             // connection) down the detection stack instead of letting it fall back to the
@@ -161,7 +164,7 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
             request.Options = detectionOptions;
 
             // Publish initial progress (registers owner in the shared PipelineProgress registry).
-            this.registerPipelineRunOwner();
+            ownerRegistered = this.registerPipelineRunOwner();
             this.publishPipelineNotification('extract', 0, 0, 0, startTime, 'Starting duplicate detection...');
 
             const response = await detector.GetDuplicateRecords(request, this.ContextCurrentUser);
@@ -188,6 +191,10 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
                 await super.Save();
             } catch (updateError) {
                 LogError(`Failed to update run ${this.ID} after detection error`, undefined, updateError);
+            }
+        } finally {
+            if (ownerRegistered) {
+                this.clearPipelineRunOwner(runId);
             }
         }
     }
@@ -275,21 +282,42 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
      * in the shared single-process PipelineProgress owner registry via the global object store so
      * `@memberjunction/core-entities-server` stays decoupled from `@memberjunction/server`.
      */
-    private registerPipelineRunOwner(): void {
+    private registerPipelineRunOwner(): boolean {
         const ownerUserID = this.resolveOwnerUserID();
         if (!ownerUserID || !this.ID || !IsValidUUID(this.ID)) {
-            return;
+            return false;
         }
         try {
             const globalStore = GetGlobalObjectStore();
             const registerFn = globalStore[PIPELINE_RUN_OWNERS_REGISTER_KEY];
             if (typeof registerFn !== 'function') {
                 LogError(`Pipeline progress owner registrar is not installed; skipping registration for duplicate run ${this.ID}`);
-                return;
+                return false;
             }
             (registerFn as (runId: string, ownerId: string) => void)(this.ID, ownerUserID);
+            return true;
         } catch (error) {
             LogError(`Failed to register pipeline progress owner for duplicate run ${this.ID}`, undefined, error);
+            return false;
+        }
+    }
+
+    /**
+     * Marks this duplicate run's owner entry as a tombstone in the shared PipelineProgress
+     * registry via the global object store once detection completes or fails.
+     */
+    private clearPipelineRunOwner(runId: string): void {
+        if (!runId || !IsValidUUID(runId)) {
+            return;
+        }
+        try {
+            const globalStore = GetGlobalObjectStore();
+            const clearFn = globalStore[PIPELINE_RUN_OWNERS_CLEAR_KEY];
+            if (typeof clearFn === 'function') {
+                (clearFn as (id: string) => void)(runId);
+            }
+        } catch (error) {
+            LogError(`Failed to clear pipeline progress owner for duplicate run ${runId}`, undefined, error);
         }
     }
 

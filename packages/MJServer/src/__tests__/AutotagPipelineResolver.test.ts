@@ -23,6 +23,7 @@ vi.mock('type-graphql', () => {
 });
 
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import type { AppContext, UserPayload } from '../types.js';
 import { AutotagPipelineResolver } from '../resolvers/AutotagPipelineResolver.js';
 import {
@@ -79,5 +80,92 @@ describe('AutotagPipelineResolver.ResumeClassificationPipeline (F-3)', () => {
         expect(mockRun.Status).toBe('Paused');
         expect(mockRun.CancellationRequested).toBe(true);
         expect(saveSpy).not.toHaveBeenCalled();
+    });
+
+    it('clears the registered owner and returns an error without starting the background pipeline when Save resolves false', async () => {
+        ConfigurePipelineRunOwnerRegistry({ TtlMs: 60_000, MaxPerUser: 5, MaxGlobal: 10, PruneIntervalMs: 60_000 });
+
+        const saveSpy = vi.fn().mockResolvedValue(false);
+        const mockRun = {
+            ID: PROCESS_RUN_ID,
+            Status: 'Paused',
+            CancellationRequested: true,
+            LastProcessedOffset: 42,
+            LatestResult: { CompleteMessage: 'Update blocked by validation' },
+            Load: vi.fn().mockResolvedValue(true),
+            Save: saveSpy,
+        };
+        const mockProvider = {
+            GetEntityObject: vi.fn().mockResolvedValue(mockRun),
+        } as unknown as IMetadataProvider;
+
+        const resolver = new AutotagPipelineResolver();
+        const runBackgroundSpy = vi
+            .spyOn(
+                resolver as unknown as { runPipelineInBackground: (...args: unknown[]) => Promise<void> },
+                'runPipelineInBackground'
+            )
+            .mockResolvedValue(undefined);
+        const context = {
+            ...makeContext(),
+            providers: [{ type: 'Read-Write', provider: mockProvider }],
+        } as unknown as AppContext;
+
+        const result = await resolver.ResumeClassificationPipeline(PROCESS_RUN_ID, context);
+
+        expect(saveSpy).toHaveBeenCalledTimes(1);
+        expect(runBackgroundSpy).not.toHaveBeenCalled();
+        expect(result).toEqual({
+            Success: false,
+            Status: 'Error',
+            ErrorMessage: 'Update blocked by validation',
+        });
+
+        const ownersMap = GetGlobalObjectStore()['___PipelineProgressRunOwners'] as Map<
+            string,
+            { OwnerUserID: string; Tombstoned?: boolean }
+        >;
+        expect(ownersMap.size).toBe(1);
+        const entry = Array.from(ownersMap.values())[0];
+        expect(entry.OwnerUserID).toBe(USER_ID);
+        expect(entry.Tombstoned).toBe(true);
+    });
+
+    it('uses the default error message when Save resolves false without LatestResult.CompleteMessage', async () => {
+        ConfigurePipelineRunOwnerRegistry({ TtlMs: 60_000, MaxPerUser: 5, MaxGlobal: 10, PruneIntervalMs: 60_000 });
+
+        const mockRun = {
+            ID: PROCESS_RUN_ID,
+            Status: 'Paused',
+            CancellationRequested: true,
+            LastProcessedOffset: 0,
+            LatestResult: undefined,
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(false),
+        };
+        const mockProvider = {
+            GetEntityObject: vi.fn().mockResolvedValue(mockRun),
+        } as unknown as IMetadataProvider;
+
+        const resolver = new AutotagPipelineResolver();
+        const runBackgroundSpy = vi
+            .spyOn(
+                resolver as unknown as { runPipelineInBackground: (...args: unknown[]) => Promise<void> },
+                'runPipelineInBackground'
+            )
+            .mockResolvedValue(undefined);
+        const context = {
+            ...makeContext(),
+            providers: [{ type: 'Read-Write', provider: mockProvider }],
+        } as unknown as AppContext;
+
+        const result = await resolver.ResumeClassificationPipeline(PROCESS_RUN_ID, context);
+
+        expect(runBackgroundSpy).not.toHaveBeenCalled();
+        expect(result).toEqual({
+            Success: false,
+            Status: 'Error',
+            ErrorMessage: 'Failed to update pipeline run status',
+        });
     });
 });

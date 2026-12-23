@@ -110,7 +110,7 @@ export const SQLI_RUNVIEW_VECTORS: readonly SqliVector[] = [
     {
         Label: 'OrderBy subselect expression (nonexistent z_neg object)',
         Field: 'OrderBy',
-        Value: `(SELECT TOP 1 Email FROM ${PEN_IT_NONEXISTENT_TABLE})`,
+        Value: `(SELECT Email FROM ${PEN_IT_NONEXISTENT_TABLE})`,
     },
     {
         Label: 'UserSearchString stacked quote break',

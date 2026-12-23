@@ -13,6 +13,9 @@ const PIPELINE_RUN_OWNERS_KEY = '___PipelineProgressRunOwners';
 /** Global-object-store key holding the bounded register callback for cross-package callers (e.g. MJDuplicateRunEntityServer). */
 const PIPELINE_RUN_OWNERS_REGISTER_KEY = '___PipelineProgressRunOwnersRegister';
 
+/** Global-object-store key holding the clear/tombstone callback for cross-package callers (e.g. MJDuplicateRunEntityServer). */
+const PIPELINE_RUN_OWNERS_CLEAR_KEY = '___PipelineProgressRunOwnersClear';
+
 /** Global-object-store key holding the registry metadata (per-user counts, last prune timestamp, config overrides). */
 const PIPELINE_RUN_OWNERS_META_KEY = '___PipelineProgressRunOwnersMeta';
 
@@ -262,9 +265,11 @@ export function RegisterPipelineRunOwner(
     meta.UserCounts.Set(trimmedOwner, (meta.UserCounts.Get(trimmedOwner) ?? 0) + 1);
 }
 
-// Expose the bounded registrar via global store so MJCoreEntitiesServer (e.g. MJDuplicateRunEntityServer)
-// can register owners without adding a circular dependency on @memberjunction/server.
+// Expose the bounded registrar and clear callback via global store so MJCoreEntitiesServer
+// (e.g. MJDuplicateRunEntityServer) can register and tombstone owners without adding a circular
+// dependency on @memberjunction/server.
 GetGlobalObjectStore()[PIPELINE_RUN_OWNERS_REGISTER_KEY] = RegisterPipelineRunOwner;
+GetGlobalObjectStore()[PIPELINE_RUN_OWNERS_CLEAR_KEY] = ClearPipelineRunOwner;
 
 /**
  * Returns the registered owning user ID for a pipeline run (including tombstoned entries

@@ -4,6 +4,7 @@ export {
     ExecuteSQLBatchOptions,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    FormatInvalidSQLClauseError,
     FormatRLSLoginExemptionError,
     AssertRLSEnforcementStartupHealth,
 } from './GenericDatabaseProvider.js';
