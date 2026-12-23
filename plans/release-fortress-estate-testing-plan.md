@@ -26,6 +26,10 @@
    - Certification databases (SQL Server and PostgreSQL) are **ephemeral/throwaway** once the full pipeline finishes.
    - Every IT check leaves its created and mutated records in place (`noTeardown: true`) so both human engineers and downstream suites can inspect and build directly on live data.
    - **Hardcoded PK UUIDs:** Every canonical record emitted into `world-manifest.<app>.json` MUST use a **deterministic, hardcoded RFC-4122 primary-key UUID** (validated mechanically), enabling intra-repo and downstream BizApp IT and UI Regression suites to tie straight to upstream records via real foreign keys.
+   - **Atomic Cross-Process Fixture Claiming (`world.claim()` / `world.claimGraph()`):** Parallel mutating tests never collide on the same world record. `SuiteFixtureContext` gains an optional `WorldClaimClient` backed by a throwaway-DB claim table using row-level lock-and-skip semantics (`UPDLOCK, READPAST` on SQL Server; `FOR UPDATE SKIP LOCKED` on PostgreSQL; atomic in-memory/file lease adapter for unit/non-DB runs):
+     - **Canonical vs. Claimable Separation:** Canonical read-only `Scratch: false` records remain immutable and shared; mutating tests draw from claimable pool records (`available | claimed | mutated | released`).
+     - **Post-Mutation Eligibility:** `markMutated()` / `release({ updatedFields })` updates predicate eligibility so subsequent claims never receive invalidated state.
+     - **Pool Exhaustion & Related Graphs:** Explicit pool-exhaustion handling (fail fast with typed `WorldPoolExhaustedError` or invoke an optional on-demand `mint` callback) plus atomic multi-entity claiming via `world.claimGraph(...)` so parent/child graphs are claimed together.
    - **`more-cheese` stays separate:** `more-cheese` remains our curated demo database built with `loom` and is not conflated with the IT test world.
 
 4. **Weekly Edge Release Rule — "Unchanged BizApps Skip Publishing, NEVER Skip Testing":**
@@ -75,6 +79,11 @@ flowchart TD
 | **Tier 3: Weekly Edge Release Certification** | Weekly `edge.X` cut (mandatory on Build Machine) | `mj test estate-certify --ref next --tier edge --dialects mssql,postgres --bench` across **Core MJ + ALL 24 BizApps** (even unchanged!) + Full-Estate UI Regression + **Full Live `MJ Bench v1.0`** (`Fast` + `Standard`, `k=2`). | **YES — Full `MJ Bench`** (`k=2`) | **YES — ALL 24 tested** *(only changed release)* | ~2–4 hrs · `~$50–$120` |
 | **Tier 4: Stable / LTS Release Certification** | Stable `v6.X` / `LTS` release cuts | Everything in Tier 3 + Full Adversarial GraphQL/Pen Sweep + Multi-Config `MJ Bench` (`Fast`, `Standard`, `High Power`, `k=3`) + GitHub Issue HITL Sign-Off. | **YES — Multi-Config `k=3`** | **YES — ALL 24 tested** | ~3–5 hrs · `~$100–$200` |
 
+### `MJ Bench` Natural Variance Calibration & `Inconclusive` Verdict
+- **`inconclusive` vs. `regression`:** Provider HTTP `401`/`429`/`5xx`, network timeouts, missing vendor API keys, unexpected model substitution, and judge execution errors are classified as **`inconclusive`** (triggering retry / ops alerting) — **never** mislabeled as a code `regression`.
+- **Empirical Variance Calibration (`mj test benchmark --calibrate N`):** Before enforcing `3-pt` headline / `2-pt` critical release-gate drops as blocking, run repeated passes against identical commit, model, and judge configs to measure empirical **mean**, **σ**, **min/max**, and **false-positive rate** at the candidate thresholds.
+- **Shadow / Advisory Gate Mode:** Keep `MJ Bench` release-gate thresholds in **shadow/advisory mode** (`--advisory` / `ShadowMode: true`) until empirical calibration validates or tunes the `k` and drop thresholds (wired cleanly into `#8198` `MJBenchEngine` once merged).
+
 ---
 
 ## 4. Audit Findings Addressed by This Plan
@@ -98,7 +107,13 @@ A full read-only audit of Core MJ (`origin/next`), all 30 downstream ecosystem r
 ## 5. Build Engineer Integration & Phase Next (AI Release Engineer Agent)
 
 - **Build Machine Invocation:** A single command (`mj test estate-certify --ref next --tier edge --dialects mssql,postgres --bench`) orchestrates the throwaway SQL Server + PostgreSQL containers, DAG execution, `MJ Bench`, Full-Estate UI Regression, and emits a **SHA-bound `release-cert-receipt.json`**.
-- **Release Gate:** `.github/workflows/publish.yml` and `guides/RELEASE_ENGINEERING_RUNBOOK.md` verify a green `release-cert-receipt.json` matching the target commit SHA (with an audited emergency override for P0 hotfixes).
+- **Two Explicit, Machine-Enforced Release Invariants:**
+  1. **Invariant 1 — *Did we test everything we were supposed to test?*** Before execution begins, `mj test estate-certify` resolves an **immutable `release-manifest.json`** (hashed via canonical SHA-256 `ManifestHash`) pinning every participating repo (including unchanged BizApps), exact 40-hex git SHAs, required test suites, AI configurations, and dialects (`mssql`, `postgres`). Completeness is verified independently against:
+     - **(a)** the authoritative OpenApp registry / catalog (`--registry-file`),
+     - **(b)** `mj-app.json` dependency graph resolution, and
+     - **(c)** a **coverage ratchet** against the previous successful certification receipt (`--previous-receipt`), requiring an explicit documented waiver entry for any removed repo, suite, AI config, or dialect.
+  2. **Invariant 2 — *Are we releasing exactly what we tested?*** The final `release-cert-receipt.json` binds to `ManifestHash` and proves **100% pass/waived coverage** against the validated manifest. At publish time, **`mj test estate-certify verify-publish --manifest ... --receipt ...`** blocks publishing if any target repo/package SHA or version deviates from the certified manifest or receipt.
+- **Release Gate:** `.github/workflows/publish.yml` and `guides/RELEASE_ENGINEERING_RUNBOOK.md` verify a green `release-cert-receipt.json` + `verify-publish` match against the target commit SHA and package versions (with an audited emergency override for P0 hotfixes).
 - **Phase Next — Autonomous AI Build & Release Engineer Agent (Weekly Edge + LTS + GitHub Issues HITL):** Because `mj test estate-certify` is 100% deterministic and CLI-driven, our next phase turns Build Engineer into an autonomous AI agent that runs the weekly/LTS certification gauntlet, bisects upstream vs. downstream failures automatically, and opens a structured **GitHub Release Certification Issue** with `MJ Bench` deltas, unified test scorecards, and visual proof — pausing cleanly for authorized HITL `/approve-release` sign-off before tagging and publishing.
 
 ---
