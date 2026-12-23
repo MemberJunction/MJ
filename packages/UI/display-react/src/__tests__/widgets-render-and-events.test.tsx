@@ -158,7 +158,7 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
         OnAfterTagSelect={onTagAfter}
       />,
     );
-    fireEvent.click(screen.getByRole('listitem', { name: /react/i }));
+    fireEvent.click(screen.getByRole('button', { name: /react/i }));
     expect(onTagCancel).toHaveBeenCalledTimes(1);
     expect(onTagAfter).not.toHaveBeenCalled();
     cleanup();

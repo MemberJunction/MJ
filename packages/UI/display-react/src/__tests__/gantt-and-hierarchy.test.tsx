@@ -152,10 +152,10 @@ describe('GanttChart, HierarchyTree & TreeView', () => {
     expect(container.querySelector('svg')?.getAttribute('aria-label')).toContain('radial');
 
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search hierarchy' }), { target: { value: 'Engineer' } });
-    expect(screen.getByRole('treeitem', { name: /Engineer/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Engineer/i })).toBeTruthy();
 
-    fireEvent.keyDown(screen.getByRole('treeitem', { name: /Engineer/i }), { key: 'm' });
-    fireEvent.keyDown(screen.getByRole('treeitem', { name: /CEO/i }), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('button', { name: /Engineer/i }), { key: 'm' });
+    fireEvent.keyDown(screen.getByRole('button', { name: /CEO/i }), { key: 'Enter' });
     expect(onAfterReparent).toHaveBeenCalledTimes(1);
     expect(onAfterReparent.mock.calls[0]![0].NewParentId).toBe('root');
   });

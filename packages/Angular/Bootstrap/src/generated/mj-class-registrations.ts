@@ -2043,13 +2043,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
     AIAgentFormPolicy,
-    AIPromptCategoryHierarchyPanel,
-    ActionCategoryHierarchyPanel,
-    AgentCapabilitiesPanel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AIPromptCategoryHierarchyPanel,
+    ActionCategoryHierarchyPanel,
+    AgentCapabilitiesPanel,
     AgentGovernancePanel,
     AgentGuardrailsPayloadPanel,
     AgentKnowledgeMemoryPanel,
@@ -2247,13 +2247,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GraphQLConsoleComponent,
     GridWidthLabComponent,
     HealthObservatoryComponent,
-    HomeApplication,
-    HomeDashboardComponent,
-    HomeNotificationsSummaryWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    HomeApplication,
+    HomeDashboardComponent,
+    HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     IntegrationActiveOpsWidgetComponent,
@@ -2370,7 +2370,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1100;
+export const CLASS_REGISTRATIONS_COUNT = 1103;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -181,13 +181,15 @@
             @if (!IsGridCollapsed) {
                 <div
                     class="mj-gantt-grid-pane"
-                    [style.width.px]="CurrentGridWidth"
-                    role="treegrid"
-                    [attr.aria-label]="AriaLabel + ' task hierarchy'"
-                    [attr.aria-rowcount]="VisibleRows.length"
-                    [attr.aria-colcount]="EffectiveColumns.length"
-                    data-testid="mj-gantt-treegrid">
-                    <div class="mj-gantt-grid-header" role="row">
+                    [style.width.px]="CurrentGridWidth">
+                    <div
+                        class="mj-gantt-grid-table"
+                        role="treegrid"
+                        [attr.aria-label]="AriaLabel + ' task hierarchy'"
+                        [attr.aria-rowcount]="VisibleRows.length"
+                        [attr.aria-colcount]="EffectiveColumns.length"
+                        data-testid="mj-gantt-treegrid">
+                        <div class="mj-gantt-grid-header" role="row">
                         @for (col of EffectiveColumns; track col.Name) {
                             <div
                                 class="mj-gantt-col-header"
@@ -342,6 +344,7 @@
                             }
                         </div>
                     </div>
+                    </div>
 
                     @if (!ReadOnly && EnableQuickAdd) {
                         <div class="mj-gantt-quick-add">
@@ -471,6 +474,18 @@
                                     </line>
                                 }
                             </g>
+
+                            <!-- Today vertical marker line (drawn behind dependency arrows, bars, and labels) -->
+                            @if (ShowTodayMarker && Scale.TodayMarkerX !== null) {
+                                <line
+                                    class="mj-gantt-today-line"
+                                    [attr.x1]="Scale.TodayMarkerX"
+                                    y1="0"
+                                    [attr.x2]="Scale.TodayMarkerX"
+                                    [attr.y2]="TotalBodyHeight"
+                                    data-testid="mj-gantt-today-line">
+                                </line>
+                            }
 
                             <!-- Curved Bezier dependency links -->
                             @if (ShowDependencies) {
@@ -676,16 +691,9 @@
                                 }
                             </g>
 
-                            <!-- Today vertical marker -->
+                            <!-- Today marker header badge (kept on top of row 0 for crisp readability) -->
                             @if (ShowTodayMarker && Scale.TodayMarkerX !== null) {
                                 <g class="mj-gantt-today-marker" data-testid="mj-gantt-today-marker">
-                                    <line
-                                        class="mj-gantt-today-line"
-                                        [attr.x1]="Scale.TodayMarkerX"
-                                        y1="0"
-                                        [attr.x2]="Scale.TodayMarkerX"
-                                        [attr.y2]="TotalBodyHeight">
-                                    </line>
                                     <rect
                                         class="mj-gantt-today-badge"
                                         [attr.x]="Scale.TodayMarkerX - 20"

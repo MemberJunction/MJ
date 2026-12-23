@@ -10,7 +10,7 @@
     --mj-display-border: var(--mj-border-default);
     --mj-display-border-strong: var(--mj-border-strong);
     --mj-display-text: var(--mj-text-primary);
-    --mj-display-text-muted: var(--mj-text-muted);
+    --mj-display-text-muted: var(--mj-text-secondary);
     --mj-display-accent: var(--mj-brand-primary);
     --mj-display-radius: var(--mj-radius-md);
     --mj-display-transition-ms: 160ms;

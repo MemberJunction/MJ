@@ -388,7 +388,7 @@ describe('PivotViewRendererComponent (DOM)', () => {
     // 2 subtotal rows (Midwest, West) + 3 leaf rows = 5 rows
     expect(comp.Projection.Rows).toHaveLength(5);
     expect(QueryAll(fixture, 'tr.pivot-subtotal-row')).toHaveLength(2);
-    expect(Query(fixture, '.pivot-grand-total-cell')?.textContent?.trim()).toBe('$2,900');
+    expect(Query(fixture, '.pivot-grand-total-cell')?.textContent?.trim()).toBe('$2,900.00');
 
     // Collapse Midwest subtotal row -> hides its 2 child rows leaving 3 rows total
     const collapseBtns = QueryAll(fixture, '[data-testid="pivot-collapse-toggle"]');

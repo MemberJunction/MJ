@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { RunView, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ALL_BUILT_IN_VIEW_TYPE_NAMES,
@@ -102,6 +102,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
   private _isInitialized = false;
 
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private reloadSequence = 0;
   private searchSequence = 0;
   private lastHybridSearchText: string | null = null;
   private lastHybridResultItems: ViewQueryPickerItem[] | null = null;
@@ -452,16 +453,18 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
     this.IsLoading = true;
     this.LoadError = null;
+    const seq = ++this.reloadSequence;
     this.cdr.markForCheck();
 
     try {
       const rv = RunView.FromMetadataProvider(provider);
       const permissionEngine = GetResourcePermissionEngineForProvider(provider);
       await permissionEngine.Config(false, currentUser, provider);
+      if (seq !== this.reloadSequence) return;
 
       const loadViews = this._mode === 'both' || this._mode === 'views';
       const loadQueries = this._mode === 'both' || this._mode === 'queries';
-      const escapedUserId = currentUser.ID.replace(/'/g, "''");
+      const escapedUserId = EscapeSQLString(currentUser.ID);
 
       const runViewRequests: RunViewParams[] = [
         {
@@ -498,15 +501,24 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
         : -1;
 
       const results = await rv.RunViews(runViewRequests, currentUser);
+      if (seq !== this.reloadSequence) return;
       const viewTypesRes = results[0];
       const viewsRes = viewsIdx >= 0 ? results[viewsIdx] : null;
       const viewCatsRes = viewCatsIdx >= 0 ? results[viewCatsIdx] : null;
       const queryCatsRes = queryCatsIdx >= 0 ? results[queryCatsIdx] : null;
 
+      if (viewTypesRes && !viewTypesRes.Success) {
+        throw new Error(viewTypesRes.ErrorMessage || 'Failed to load View Types.');
+      }
+      if (viewsRes && !viewsRes.Success) {
+        throw new Error(viewsRes.ErrorMessage || 'Failed to load User Views.');
+      }
+
       let authorizedQueries: ViewQueryQueryInput[] = [];
       if (loadQueries) {
         const queryEngine = QueryEngine.GetProviderInstance<QueryEngine>(provider, QueryEngine) as QueryEngine;
         await queryEngine.Config(false, currentUser, provider);
+        if (seq !== this.reloadSequence) return;
         const rawQueries = (queryEngine.Queries ?? []) as unknown as ViewQueryQueryInput[];
         authorizedQueries = FilterAuthorizedQueries(rawQueries, currentUser, {
           IncludeNonApprovedQueries: this._includeNonApprovedQueries,
@@ -530,14 +542,17 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
       this.refreshFacets();
       this.recomputeDisplayedItems();
     } catch (err) {
+      if (seq !== this.reloadSequence) return;
       this.LoadError = err instanceof Error ? err.message : 'Failed to load views and queries.';
       this.clearHybridCache();
       this.UsedRemoteSemantic = false;
       this.AuthorizedItems = [];
       this.DisplayedItems = [];
     } finally {
-      this.IsLoading = false;
-      this.cdr.markForCheck();
+      if (seq === this.reloadSequence) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 

@@ -377,6 +377,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     private lastPersistedDisplayJson: string | null = null;
     private persistDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     private recordSaveChain: Promise<boolean> = Promise.resolve(true);
+    private lastCoalescedRecordSaveResult = true;
     private pendingRecordSave: { queryId: string; viewTypeId: string; serialized: string | null } | null = null;
     private destroy$ = new Subject<void>();
     private destroyed = false;
@@ -492,6 +493,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.clearPersistDebounce();
         this.lastPersistedDisplayJson = null;
         this.pendingRecordSave = null;
+        this.lastCoalescedRecordSaveResult = true;
         this._queryInfo = null;
         this.QuerySchema = null;
         this.QueryDataSource = null;
@@ -683,10 +685,15 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         displayConfig: IDisplayConfiguration | null,
         saveToRecord: boolean = false,
     ): Promise<boolean> {
-        if (!this._queryId || !this.PersistState) {
+        const queryId = this._queryId;
+        const queryInfo = this._queryInfo;
+        if (!queryId || !this.PersistState) {
             return false;
         }
         await this.ensureViewTypesLoaded();
+        if (this.destroyed || !UUIDsEqual(queryId, this._queryId) || queryInfo !== this._queryInfo) {
+            return false;
+        }
         const resolvedViewTypeId = ResolveQueryViewTypeIdForPersistence(viewTypeKey, this.ViewTypes);
         const persistableConfig = StripTransientUniversalSettings(displayConfig);
         const serialized = SerializeQueryDisplayState(persistableConfig);
@@ -695,23 +702,28 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             const provider = this.ProviderToUse;
             const canSaveRecord =
                 this.PersistQueryRecord &&
-                CanPersistQueryDisplayToRecord(this._queryInfo, provider?.CurrentUser ?? null, provider);
+                CanPersistQueryDisplayToRecord(queryInfo, provider?.CurrentUser ?? null, provider);
 
-            if (canSaveRecord && this._queryInfo) {
-                const ok = await this.enqueueQueryRecordSave(this._queryId, resolvedViewTypeId, serialized);
+            if (canSaveRecord && queryInfo) {
+                const ok = await this.enqueueQueryRecordSave(queryId, resolvedViewTypeId, serialized);
                 if (!ok) {
                     return false;
                 }
-                this._queryInfo.ViewTypeID = resolvedViewTypeId || null;
-                this._queryInfo.DisplayState = serialized;
-                this.lastPersistedDisplayJson = serialized;
-                await this.persistPerUserDisplayState(this._queryId, resolvedViewTypeId, serialized, true);
+                if (UUIDsEqual(queryId, this._queryId) && queryInfo === this._queryInfo) {
+                    queryInfo.ViewTypeID = resolvedViewTypeId || null;
+                    queryInfo.DisplayState = serialized;
+                    this.lastPersistedDisplayJson = serialized;
+                }
+                const perUserSaved = await this.persistPerUserDisplayState(queryId, resolvedViewTypeId, serialized, true);
+                if (!perUserSaved) {
+                    console.warn(`QueryViewer: shared record saved for ${queryId}, but per-user display settings cache did not persist.`);
+                }
                 return true;
             }
         }
 
         this.lastPersistedDisplayJson = serialized;
-        return this.persistPerUserDisplayState(this._queryId, resolvedViewTypeId, serialized);
+        return this.persistPerUserDisplayState(queryId, resolvedViewTypeId, serialized);
     }
 
     private async persistPerUserDisplayState(
@@ -721,15 +733,19 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         clearIfNull: boolean = false,
     ): Promise<boolean> {
         try {
+            let allSaved = true;
             if (resolvedViewTypeId) {
-                await this.setUserSetting(GetQueryViewTypeIdKey(queryId), resolvedViewTypeId);
+                const savedType = await this.setUserSetting(GetQueryViewTypeIdKey(queryId), resolvedViewTypeId);
+                allSaved = allSaved && savedType;
             }
             if (serialized) {
-                await this.setUserSetting(GetQueryDisplayStateKey(queryId), serialized);
+                const savedState = await this.setUserSetting(GetQueryDisplayStateKey(queryId), serialized);
+                allSaved = allSaved && savedState;
             } else if (clearIfNull) {
-                await this.setUserSetting(GetQueryDisplayStateKey(queryId), '');
+                const clearedState = await this.setUserSetting(GetQueryDisplayStateKey(queryId), '');
+                allSaved = allSaved && clearedState;
             }
-            return true;
+            return allSaved;
         } catch (error) {
             console.warn('Error saving per-user query display state:', error);
             return false;
@@ -746,14 +762,24 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         serializedDisplayState: string | null,
     ): Promise<boolean> {
         this.pendingRecordSave = { queryId, viewTypeId, serialized: serializedDisplayState };
-        this.recordSaveChain = this.recordSaveChain.then(async () => {
-            const next = this.pendingRecordSave;
-            if (!next) {
-                return true;
-            }
-            this.pendingRecordSave = null;
-            return this.saveQueryRecordDisplayMetadata(next.queryId, next.viewTypeId, next.serialized);
-        });
+        this.recordSaveChain = this.recordSaveChain
+            .catch(() => false)
+            .then(async () => {
+                const next = this.pendingRecordSave;
+                if (!next) {
+                    return this.lastCoalescedRecordSaveResult;
+                }
+                this.pendingRecordSave = null;
+                try {
+                    const result = await this.saveQueryRecordDisplayMetadata(next.queryId, next.viewTypeId, next.serialized);
+                    this.lastCoalescedRecordSaveResult = result;
+                    return result;
+                } catch (error) {
+                    LogError(`QueryViewer: unexpected error saving query display state: ${error instanceof Error ? error.message : String(error)}`);
+                    this.lastCoalescedRecordSaveResult = false;
+                    return false;
+                }
+            });
         return this.recordSaveChain;
     }
 
@@ -833,8 +859,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return this.userInfoEngine.GetSetting(key);
     }
 
-    private async setUserSetting(key: string, value: string): Promise<void> {
-        await this.userInfoEngine.SetSetting(key, value);
+    private async setUserSetting(key: string, value: string): Promise<boolean> {
+        const result = await this.userInfoEngine.SetSetting(key, value);
+        return result !== false;
     }
 
     // ========================================

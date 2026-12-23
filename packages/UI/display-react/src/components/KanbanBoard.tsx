@@ -400,7 +400,7 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
                       tabIndex={0}
                       draggable={!ReadOnly && mergedConfig.allowCardDrag !== false}
                       aria-label={`${cardTitle}. Press Shift+Arrow keys to move.`}
-                      aria-selected={activeSelected.has(cardId)}
+                      aria-current={activeSelected.has(cardId) ? 'true' : undefined}
                       onClick={(e) => {
                         const target = e.target as HTMLElement | null;
                         if (target && target.closest('button, input, select, textarea, a')) return;

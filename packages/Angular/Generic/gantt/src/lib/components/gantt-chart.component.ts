@@ -106,7 +106,7 @@ import {
 const DEFAULT_COLUMNS: GanttColumnDef[] = [
     { Name: 'text', Label: 'Task', Kind: 'tree', Tree: true, Width: 220 },
     { Name: 'status', Label: 'Status', Kind: 'status', Align: 'center', Width: 96 },
-    { Name: 'assignee', Label: 'Owner', Kind: 'assignee', Width: 118 },
+    { Name: 'assignee', Label: 'Owner', Kind: 'assignee', Width: 148 },
     { Name: 'duration', Label: 'Dur', Kind: 'duration', Align: 'center', Width: 56 },
     { Name: 'progress', Label: '%', Kind: 'progress', Align: 'center', Width: 84 },
 ];

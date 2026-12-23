@@ -595,7 +595,6 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
                       className={`mj-grid-row${isSelected ? ' mj-grid-row--selected' : ''}`}
                       style={{ height: `${rowHeightPx}px` }}
                       aria-selected={isSelected}
-                      aria-expanded={rowCanExpand ? isExpanded : undefined}
                       tabIndex={0}
                       onClick={(e) => {
                         if (editingCell) return;

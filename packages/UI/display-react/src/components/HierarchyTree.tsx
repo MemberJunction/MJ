@@ -404,7 +404,7 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
               ref={svgRef}
               viewBox={`${viewMinX} ${viewMinY} ${viewW} ${viewH}`}
               style={{ width: `${Math.round(zoomScale * 100)}%`, height: 'auto', display: 'block' }}
-              role="img"
+              role="group"
               aria-label={`${AriaLabel} (${orientation})`}
             >
               {layout.Links.map((link) => (
@@ -427,12 +427,11 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
                 return (
                   <g
                     key={node.ID}
-                    role="treeitem"
+                    role="button"
                     tabIndex={0}
                     data-node-id={node.ID}
-                    aria-level={node.Depth + 1}
                     aria-expanded={node.DirectChildCount > 0 ? node.IsExpanded : undefined}
-                    aria-selected={isSelected}
+                    aria-pressed={isSelected}
                     aria-label={`${node.Name}${node.DirectChildCount > 0 ? `, ${node.DirectChildCount} children` : ''}`}
                     onClick={() => selectNode(node)}
                     onPointerDown={() => {
@@ -471,11 +470,12 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
                           strokeWidth={node.IsMatched || isSelected ? 2.5 : 1.5}
                         />
                         <text x={node.X} y={node.Y - 4} textAnchor="middle" fontSize={13} fontWeight={600} fill="var(--mj-display-text)">
-                          {node.Name}
+                          {node.Name.length > 20 ? `${node.Name.slice(0, 19)}…` : node.Name}
                         </text>
                         {node.Subtitle && (
                           <text x={node.X} y={node.Y + 14} textAnchor="middle" fontSize={11} fill="var(--mj-display-text-muted)">
-                            {node.Subtitle}
+                            <title>{node.Subtitle}</title>
+                            {node.Subtitle.length > 24 ? `${node.Subtitle.slice(0, 23)}…` : node.Subtitle}
                           </text>
                         )}
                       </>

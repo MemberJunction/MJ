@@ -232,7 +232,7 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
               ref={svgRef}
               viewBox={`0 0 ${CANVAS_WIDTH} ${CANVAS_HEIGHT}`}
               style={{ width: `${Math.round(zoomScale * 100)}%`, height: 'auto', display: 'block' }}
-              role="img"
+              role="group"
               aria-label={`${AriaLabel} with ${filteredPoints.length} points across ${hulls.length} clusters`}
             >
               {/* Convex hulls */}

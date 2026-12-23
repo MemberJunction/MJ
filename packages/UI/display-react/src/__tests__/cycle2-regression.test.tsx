@@ -265,7 +265,7 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
         OnAfterPivotCellClick={onPivotClick}
       />,
     );
-    const pivotCell = screen.getAllByRole('cell')[0]!;
+    const pivotCell = screen.getAllByRole('gridcell')[0]!;
     expect(pivotCell.getAttribute('tabindex')).toBe('0');
     fireEvent.keyDown(pivotCell, { key: 'Enter' });
     expect(onPivotClick).toHaveBeenCalledTimes(1);
@@ -364,21 +364,21 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     );
 
     // Leaf is initially collapsed behind depth 1
-    expect(screen.queryByRole('treeitem', { name: /Engineer/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Engineer/i })).toBeNull();
 
     // Expand VP via Space -> Engineer becomes visible
-    fireEvent.keyDown(screen.getByRole('treeitem', { name: /VP/i }), { key: ' ' });
-    expect(screen.getByRole('treeitem', { name: /Engineer/i })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('button', { name: /VP/i }), { key: ' ' });
+    expect(screen.getByRole('button', { name: /Engineer/i })).toBeTruthy();
 
     // CollapseAll then ExpandAll also expands everything
     act(() => {
       ref.current!.CollapseAll();
     });
-    expect(screen.queryByRole('treeitem', { name: /Engineer/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Engineer/i })).toBeNull();
     act(() => {
       ref.current!.ExpandAll();
     });
-    expect(screen.getByRole('treeitem', { name: /Engineer/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Engineer/i })).toBeTruthy();
   });
 
   it('F-8: MapDisplay, TimelineFeed, GanttChart, KanbanBoard, ChartDisplay, CalendarDisplay, and PivotTable honor advertised config keys', () => {

@@ -680,6 +680,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
           <div className="mj-gantt-split" role="region" aria-label={AriaLabel}>
             <div className="mj-gantt-pane-left" role="treegrid" aria-label={`${AriaLabel} task list`} style={{ width: `${splitWidthPx}px` }}>
               <div
+                role="row"
                 style={{
                   height: `${HEADER_HEIGHT_PX}px`,
                   display: 'flex',
@@ -693,10 +694,10 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                   gap: '8px',
                 }}
               >
-                <span>Task / WBS</span>
+                <span role="columnheader">Task / WBS</span>
                 <span style={{ display: 'flex', gap: '8px', color: 'var(--mj-display-text-muted)' }}>
                   {extraColumns.map((col) => (
-                    <span key={col}>{col}</span>
+                    <span key={col} role="columnheader">{col}</span>
                   ))}
                 </span>
               </div>
@@ -718,7 +719,8 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                         borderBottom: '1px solid var(--mj-display-border)',
                       }}
                     >
-                      <button
+                      <span role="gridcell">
+                        <button
                         type="button"
                         className="mj-display-btn"
                         aria-expanded={!collapsed}
@@ -733,6 +735,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                       >
                         {collapsed ? '▸' : '▾'} {row.Label} ({row.Count})
                       </button>
+                      </span>
                     </div>
                   );
                 }
@@ -765,7 +768,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                         : undefined,
                     }}
                   >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                    <span role="gridcell" style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
                       {node.IsSummary && (
                         <button
                           type="button"
@@ -833,7 +836,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                 width={chartWidth}
                 height={chartHeight}
                 viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-                role="img"
+                role="group"
                 aria-label={`${AriaLabel} timeline bars`}
               >
                 {holidayBands.map((dayIdx) => (

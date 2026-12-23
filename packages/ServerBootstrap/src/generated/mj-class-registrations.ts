@@ -2155,7 +2155,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (237 classes)
+// @memberjunction/core-actions (241 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2197,13 +2197,13 @@ import {
     CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
-    CreateSavedQueryAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction as CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -4185,13 +4185,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreatePlatformMeetingAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
-    CreateSavedQueryAction,
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -4345,12 +4345,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ScheduledGeocodingAction,
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -4490,7 +4490,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1917;
+export const CLASS_REGISTRATIONS_COUNT = 1921;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

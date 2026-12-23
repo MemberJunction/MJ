@@ -1,6 +1,6 @@
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
 
-export const GANTT_DEFAULT_GRID_WIDTH = 380; // Default left WBS table width balancing columns and timeline
+export const GANTT_DEFAULT_GRID_WIDTH = 470; // Default left WBS table width so Task/Status/Owner fit cleanly without clipping
 export const GANTT_MIN_GRID_WIDTH = 160; // Minimum usable WBS pane width before labels collapse
 export const GANTT_MAX_GRID_WIDTH = 720; // Maximum left WBS pane width reserving space for timeline
 const MIN_COLUMN_WIDTH_PX = 40; // Minimum readable column width when sanitizing persisted widths

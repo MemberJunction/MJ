@@ -1734,13 +1734,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ModalStepRenderer,
     OverlayTourPresenterComponent,
     SidePanelTourPresenterComponent,
-    SpotlightStepRenderer,
-    ConnectedAccountOAuthConsentCommandHandler,
-    DashboardResource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    SpotlightStepRenderer,
+    ConnectedAccountOAuthConsentCommandHandler,
+    DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
     ListDetailResource,
@@ -1767,7 +1767,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 811;
+export const CLASS_REGISTRATIONS_COUNT = 814;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

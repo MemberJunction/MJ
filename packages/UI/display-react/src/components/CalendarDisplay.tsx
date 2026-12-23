@@ -349,15 +349,15 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
       ) : (
         <div role="grid" aria-label={AriaLabel}>
           {mode === 'month' || mode === 'week' ? (
-            <div className="mj-calendar-grid">
+            <div className="mj-calendar-grid" role="row">
               {CALENDAR_WEEK_DAYS.map((day) => (
-                <div key={day} style={{ padding: '6px', fontWeight: 600, fontSize: '0.75rem', background: 'var(--mj-display-bg-elevated)' }}>
+                <div key={day} role="columnheader" style={{ padding: '6px', fontWeight: 600, fontSize: '0.75rem', background: 'var(--mj-display-bg-elevated)' }}>
                   {day}
                 </div>
               ))}
             </div>
           ) : null}
-          <div className="mj-calendar-grid" style={mode === 'day' ? { gridTemplateColumns: '1fr' } : undefined}>
+          <div className="mj-calendar-grid" role="row" style={mode === 'day' ? { gridTemplateColumns: '1fr' } : undefined}>
             {visibleDays.map((day) => {
               const dk = DayKey(day);
               const dayItems = items.filter((it) => DayKey(it.FirstDay) <= dk && DayKey(it.LastDay) >= dk);

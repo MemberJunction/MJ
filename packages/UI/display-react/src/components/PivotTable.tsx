@@ -278,6 +278,7 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
                       return (
                         <td
                           key={`${row.Key}-${cKey}-${mIdx}`}
+                          role="gridcell"
                           className={`mj-grid-td${isSelected ? ' mj-grid-row--selected' : ''}`}
                           style={cellStyle}
                           tabIndex={0}

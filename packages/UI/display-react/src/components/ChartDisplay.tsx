@@ -526,7 +526,7 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
               ref={svgRef}
               viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
               style={{ width: `${Math.round(zoomScale * 100)}%`, height: 'auto', display: 'block' }}
-              role="img"
+              role="group"
               aria-label={`${AriaLabel} (${chartType})`}
             >
               <line x1={PAD_LEFT} y1={PAD_TOP + plotH} x2={PAD_LEFT + plotW} y2={PAD_TOP + plotH} stroke="var(--mj-display-border-strong)" />

@@ -177,22 +177,22 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
               const isSelected = selectedTags.has(item.Tag);
               const fontSizeRem = (MIN_FONT_REM + item.NormalizedWeight * (MAX_FONT_REM - MIN_FONT_REM)) * zoomScale;
               return (
-                <button
-                  key={item.Tag}
-                  type="button"
-                  role="listitem"
-                  className="mj-wordcloud-tag"
-                  aria-pressed={isSelected}
-                  aria-label={`${item.Tag}, weight ${item.Weight}, ${item.RecordCount} records`}
-                  style={{
-                    fontSize: `${fontSizeRem.toFixed(2)}rem`,
-                    fontWeight: item.NormalizedWeight > 0.6 ? 700 : 500,
-                    color: getTagColor(idx, item.NormalizedWeight),
-                  }}
-                  onClick={() => selectTag(item)}
-                >
-                  {RenderTag ? RenderTag(item, isSelected) : item.Tag}
-                </button>
+                <span key={item.Tag} role="listitem">
+                  <button
+                    type="button"
+                    className="mj-wordcloud-tag"
+                    aria-pressed={isSelected}
+                    aria-label={`${item.Tag}, weight ${item.Weight}, ${item.RecordCount} records`}
+                    style={{
+                      fontSize: `${fontSizeRem.toFixed(2)}rem`,
+                      fontWeight: item.NormalizedWeight > 0.6 ? 700 : 500,
+                      color: getTagColor(idx, item.NormalizedWeight),
+                    }}
+                    onClick={() => selectTag(item)}
+                  >
+                    {RenderTag ? RenderTag(item, isSelected) : item.Tag}
+                  </button>
+                </span>
               );
             })}
           </div>

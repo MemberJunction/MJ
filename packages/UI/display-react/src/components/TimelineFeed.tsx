@@ -224,7 +224,7 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
         <div
           className={`mj-timeline-feed${isHorizontal ? ' mj-timeline-feed--horizontal' : ''}`}
           style={{ gap: `${zoomGapPx * 2}px` }}
-          role="feed"
+          role="region"
           aria-label={AriaLabel}
           data-zoom-grouping={effectiveGrouping}
         >
@@ -264,7 +264,7 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
                             className={`mj-timeline-item${isSelected ? ' mj-timeline-item--selected' : ''}`}
                             role="article"
                             tabIndex={0}
-                            aria-selected={isSelected}
+                            aria-current={isSelected ? 'true' : undefined}
                             onClick={() => handleItemClick(item, key)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {

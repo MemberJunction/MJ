@@ -286,7 +286,7 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
               ref={svgRef}
               viewBox={`0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`}
               style={{ width: `${Math.round(zoomScale * 100)}%`, height: 'auto', display: 'block' }}
-              role="img"
+              role="group"
               aria-label={`${AriaLabel} (${layoutMode} layout)`}
             >
               <defs>

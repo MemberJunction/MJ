@@ -80,7 +80,14 @@ export function RecordCard(props: RecordCardProps) {
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-          <span className="mj-record-card-avatar" style={{ background: avatarBg }} aria-hidden="true">
+          <span
+            className="mj-record-card-avatar"
+            style={{
+              background: `color-mix(in srgb, ${avatarBg} 22%, var(--mj-bg-surface))`,
+              border: `1px solid color-mix(in srgb, ${avatarBg} 45%, transparent)`,
+            }}
+            aria-hidden="true"
+          >
             {initials}
           </span>
           <div style={{ minWidth: 0 }}>

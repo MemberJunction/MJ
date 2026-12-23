@@ -335,7 +335,7 @@ export const MapDisplay = forwardRef<DisplayWidgetHandle, MapDisplayProps>(funct
                 display: 'block',
                 background: 'var(--mj-display-bg-subtle)',
               }}
-              role="img"
+              role="group"
               aria-label={`${AriaLabel} (${renderMode}) with ${mappedPoints.length} points`}
             >
               {[-60, -30, 0, 30, 60].map((lat) => {
