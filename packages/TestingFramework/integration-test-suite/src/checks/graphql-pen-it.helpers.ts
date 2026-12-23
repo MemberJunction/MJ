@@ -307,20 +307,34 @@ function isExplicitAuthError(err: GraphQLErrorItem): boolean {
     return false;
 }
 
+export interface AuthRefusalOptions {
+    /**
+     * Set to `true` ONLY when a verified positive control has already proven that the exact
+     * same operation succeeds for the owner or privileged caller, allowing a bare `false`
+     * return value to be accepted as an authorization refusal.
+     */
+    HasVerifiedPositiveControl?: boolean;
+}
+
 /**
  * Returns true ONLY when the response carries an explicit authentication/authorization
  * refusal signature:
  *   - HTTP 401 or 403 (never 400, 404, or 5xx).
  *   - HTTP 200 with a GraphQL error carrying an explicit auth code or refusal message
  *     (and NO validation/parse/internal-server errors).
- *   - HTTP 200 with zero errors where the operation field is strictly `false` or an object
- *     with `Success: false` and an auth/permission/not-found refusal code or message.
+ *   - HTTP 200 with zero errors where the operation field is an object with `Success: false`
+ *     and an auth/permission refusal code or message.
+ *   - HTTP 200 with zero errors where the operation field is strictly `false` ONLY when
+ *     `options.HasVerifiedPositiveControl === true` (bare `false` alone conflates `not found`
+ *     with authorization refusal).
  *
- * Dead servers, 404s, 500s, validation errors, and missing `data` all return `false`.
+ * Dead servers, 404s, 500s, validation errors, bare `false` without a verified positive
+ * control, and missing `data` all return `false`.
  */
 export function IsAuthRefusal(
     response: GraphQLWireResponse,
-    operationField?: string
+    operationField?: string,
+    options?: AuthRefusalOptions
 ): boolean {
     if (response.Status === HTTP_UNAUTHORIZED || response.Status === HTTP_FORBIDDEN) {
         return true;
@@ -339,7 +353,7 @@ export function IsAuthRefusal(
     }
     const fieldVal = response.Data[operationField];
     if (fieldVal === false) {
-        return true;
+        return options?.HasVerifiedPositiveControl === true;
     }
     if (isRecord(fieldVal) && fieldVal.Success === false) {
         const resultCode = typeof fieldVal.ResultCode === 'string' ? fieldVal.ResultCode.toUpperCase() : undefined;
@@ -378,9 +392,10 @@ export function HasGraphQLErrorCode(response: GraphQLWireResponse, expectedCode:
  */
 export function IsFailClosedRefusal(
     response: GraphQLWireResponse,
-    operationField?: string
+    operationField?: string,
+    options?: AuthRefusalOptions
 ): boolean {
-    return IsAuthRefusal(response, operationField);
+    return IsAuthRefusal(response, operationField, options);
 }
 
 /**

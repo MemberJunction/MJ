@@ -42,11 +42,23 @@ export interface CoverageDebtBaseline {
     operations: string[];
 }
 
+export type ResolverFileCategory = 'generated-crud' | 'generated-base-extension' | 'hand-written';
+
+export interface ResolverInventoryBreakdown {
+    GeneratedCrudCount: number;
+    GeneratedBaseExtensionCount: number;
+    HandWrittenCount: number;
+    GeneratedCrudFiles: string[];
+    GeneratedBaseExtensionFiles: string[];
+    HandWrittenFiles: string[];
+}
+
 export interface ResolverCoverageManifest {
     schemaVersion: number;
     resolverDirectories: string[];
     resolverFileCount: number;
     operationCount: number;
+    burnDownQuotaPerRelease?: number;
     debtBaseline: CoverageDebtBaseline;
     operations: Record<string, ManifestOperationEntry>;
 }
@@ -99,6 +111,7 @@ export type CoverageViolationCode =
     | 'NEW_COVERAGE_DEBT'
     | 'DEBT_BASELINE_EXCEEDED'
     | 'DEBT_BASELINE_GREW'
+    | 'BURN_DOWN_QUOTA_NOT_MET'
     | 'STALE_DEBT_ENTRY'
     | 'INVALID_PUBLIC_ALLOWLIST'
     | 'DUPLICATE_OPERATION'
@@ -128,6 +141,7 @@ export interface CoverageRatchetResult {
     MissingAuthNegativeCount: number;
     DebtOperationCount: number;
     SchemaOperationCount: number;
+    Inventory?: ResolverInventoryBreakdown;
     Violations: CoverageViolation[];
 }
 
@@ -140,6 +154,8 @@ export interface EvaluateResolverCoverageInput {
     IntrospectionOps?: SchemaOperationRecord[];
     ExcludeSchemaPattern?: RegExp;
     BaseManifest?: ResolverCoverageManifest;
+    BurnDownQuota?: number;
+    Inventory?: ResolverInventoryBreakdown;
 }
 
 export interface GitBaseManifestResult {
@@ -159,6 +175,7 @@ export interface CheckResolverCoverageOptions {
     BaseRef?: string;
     SkipGitBase?: boolean;
     FailOnMissingBaseRef?: boolean;
+    BurnDownQuota?: number;
 }
 
 export interface CheckResolverCoverageOutput extends CoverageRatchetResult {
@@ -178,24 +195,32 @@ export declare function ScanResolverSource(
     sourceDir?: ResolverSourceDir
 ): ResolverOperationRecord[];
 
+export declare function ClassifyResolverFile(
+    sourceDir: ResolverSourceDir | 'generated',
+    source: string
+): ResolverFileCategory;
+
 export declare function ScanResolversDirectory(
     resolversDir: string,
     sourceDir?: ResolverSourceDir
 ): {
     ResolverFiles: string[];
     Operations: ResolverOperationRecord[];
+    Inventory: ResolverInventoryBreakdown;
 };
 
 export declare function ScanAllMJServerResolvers(repoRoot: string): {
     ResolverFiles: string[];
     Operations: ResolverOperationRecord[];
+    Inventory: ResolverInventoryBreakdown;
 };
 
 export declare function LoadKnownTestIds(repoRoot: string): Set<string>;
 export declare function ExtractBundleProbeInventory(source: string): BundleProbeInventory;
 export declare function CompareAgainstBaseManifest(
     currentManifest: ResolverCoverageManifest,
-    baseManifest: ResolverCoverageManifest
+    baseManifest: ResolverCoverageManifest,
+    options?: { BurnDownQuota?: number }
 ): CoverageViolation[];
 
 export declare function LoadBaseManifestFromGit(

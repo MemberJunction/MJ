@@ -56,6 +56,10 @@
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
     },
+    "./resolver-base": {
+      "types": "./dist/generic/ResolverBase.d.ts",
+      "default": "./dist/generic/ResolverBase.js"
+    },
     "./messaging-app-operations": {
       "types": "./dist/operations/MessagingAppOperations.d.ts",
       "default": "./dist/operations/MessagingAppOperations.js"

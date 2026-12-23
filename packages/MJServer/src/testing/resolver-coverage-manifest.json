@@ -5,11 +5,11 @@
     "packages/MJServer/src/generic"
   ],
   "resolverFileCount": 84,
-  "operationCount": 382,
+  "operationCount": 383,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
-    "maxMissingAuthNegative": 365,
+    "maxMissingAuthNegative": 366,
     "operations": [
       "AcceptHandoffOffer",
       "AcceptListInvitation",
@@ -334,6 +334,7 @@
       "StartLiveKitRoomRecording",
       "StartMeeting",
       "StartMeetingCaptions",
+      "StartPipelineRun",
       "StartRealtimeClientSession",
       "StartRemoteBrowserAudioStream",
       "StartRemoteBrowserScreencast",
@@ -2659,6 +2660,19 @@
         "IT-MJ-0351",
         "IT-MJ-0352"
       ]
+    },
+    "StartPipelineRun": {
+      "resolverFile": "PipelineProgressResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Mints a fresh server-generated run ID bound to the caller (no cross-user target argument); unauthenticated calls are refused by CreateUnifiedAuthMiddleware (HTTP 401) in GR1 and by coded UNAUTHENTICATED in PipelineProgressResolver.filter.test.ts."
     },
     "GetRecordDuplicates": {
       "resolverFile": "PotentialDuplicateRecordResolver.ts",

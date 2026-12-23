@@ -267,12 +267,57 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-2, F-
         }
     });
 
-    it('registers owner on first publish, stamps OwnerUserID, and rejects cross-user publish with FORBIDDEN (F-2)', async () => {
+    it('requires StartPipelineRun before PublishPipelineProgress, rejects unregistered attacker-claims-first with FORBIDDEN, and enforces owner isolation (P1 #10b)', async () => {
         const resolver = new PipelineProgressResolver();
         const publish = vi.fn().mockResolvedValue(undefined);
 
+        // Unauthenticated StartPipelineRun fails closed with UNAUTHENTICATED.
+        await expect(resolver.StartPipelineRun(makeContext(undefined, false))).rejects.toMatchObject({
+            extensions: { code: 'UNAUTHENTICATED' },
+        });
+
+        // Attacker-claims-first: non-system User B cannot claim an arbitrary unregistered run ID.
+        await expect(
+            resolver.PublishPipelineProgress(
+                RUN_ID,
+                'error',
+                1,
+                0,
+                'claim-first',
+                10,
+                undefined,
+                { publish } as unknown as PubSubEngine,
+                makeContext(OTHER_USER_ID)
+            )
+        ).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+        expect(GetPipelineRunOwner(RUN_ID)).toBeUndefined();
+        expect(publish).not.toHaveBeenCalled();
+
+        // System user publishing to an unregistered run succeeds without claiming ownership.
+        const sysOk = await resolver.PublishPipelineProgress(
+            OTHER_RUN_ID,
+            'extract',
+            2,
+            1,
+            undefined,
+            10,
+            undefined,
+            { publish } as unknown as PubSubEngine,
+            makeContext(undefined, true)
+        );
+        expect(sysOk).toBe(true);
+        expect(GetPipelineRunOwner(OTHER_RUN_ID)).toBeUndefined();
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(publish.mock.calls[0][1]).not.toHaveProperty('OwnerUserID');
+
+        // Legitimate owner allocates a server-generated, owner-bound run via StartPipelineRun.
+        const started = await resolver.StartPipelineRun(makeContext(OWNER_USER_ID));
+        expect(started.Success).toBe(true);
+        expect(started.PipelineRunID).toMatch(/^[0-9a-f-]{36}$/i);
+        expect(GetPipelineRunOwner(started.PipelineRunID)).toBe(OWNER_USER_ID);
+
         const ok = await resolver.PublishPipelineProgress(
-            RUN_ID,
+            started.PipelineRunID,
             'extract',
             10,
             5,
@@ -283,11 +328,10 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-2, F-
             makeContext(OWNER_USER_ID)
         );
         expect(ok).toBe(true);
-        expect(GetPipelineRunOwner(RUN_ID)).toBe(OWNER_USER_ID);
-        expect(publish).toHaveBeenCalledWith(
+        expect(publish).toHaveBeenLastCalledWith(
             'PIPELINE_PROGRESS',
             expect.objectContaining({
-                PipelineRunID: RUN_ID,
+                PipelineRunID: started.PipelineRunID,
                 OwnerUserID: OWNER_USER_ID,
                 PercentComplete: 50,
             })
@@ -296,7 +340,7 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-2, F-
         let caught: unknown;
         try {
             await resolver.PublishPipelineProgress(
-                RUN_ID.toLowerCase(),
+                started.PipelineRunID.toLowerCase(),
                 'error',
                 10,
                 0,
@@ -311,7 +355,7 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-2, F-
         }
         expect(caught).toBeInstanceOf(GraphQLError);
         expect((caught as GraphQLError).extensions?.code).toBe('FORBIDDEN');
-        expect(publish).toHaveBeenCalledTimes(1);
+        expect(publish).toHaveBeenCalledTimes(2);
     });
 
     it('keeps owner entry as a tombstone until TTL expires so User B cannot hijack completed runs (F-6)', async () => {

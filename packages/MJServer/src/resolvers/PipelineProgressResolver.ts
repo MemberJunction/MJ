@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql';
 import { Resolver, Subscription, Root, ObjectType, Field, Float, Mutation, Arg, Ctx, PubSub, PubSubEngine } from 'type-graphql';
+import { v4 as uuidv4 } from 'uuid';
 import { AppContext } from '../types.js';
 import { LogStatus, LogError } from '@memberjunction/core';
 import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
@@ -136,10 +137,50 @@ export class PipelineProgressResolver extends ResolverBase {
     }
 
     /**
-     * Publish a pipeline progress update. Requires an authenticated caller who either
-     * owns the target `pipelineRunID` or holds system-user privileges.
+     * Allocate a server-generated, owner-bound `pipelineRunID` for an authenticated caller.
      *
-     * **Single-process limitation**: Ownership checks consult this process's global object store.
+     * Clients MUST obtain a run ID through this mutation (or through a server-initiated pipeline
+     * such as `VectorizeEntity` / `RunAutotagPipeline`) before calling `PublishPipelineProgress`.
+     * Arbitrary client-chosen IDs cannot be claimed via `PublishPipelineProgress`, preventing
+     * attacker-claims-first hijacking of another user's run ID.
+     *
+     * **Multi-node cluster caveat**: Ownership entries live in this Node process's global object
+     * store. In multi-replica deployments without a shared backing store (e.g. Redis), route sticky
+     * traffic or back `pipelineRunOwnerRegistry` with shared state so run creation and progress
+     * publishing see the same owner record.
+     */
+    @Mutation(() => PipelineStartResult)
+    async StartPipelineRun(
+        @Ctx() { userPayload }: AppContext = {} as AppContext
+    ): Promise<PipelineStartResult> {
+        const isSystemUser = userPayload?.isSystemUser === true;
+        const callerUserID = userPayload?.userRecord?.ID;
+        if (!isSystemUser && !callerUserID) {
+            throw new GraphQLError('Authentication required to start a pipeline run', {
+                extensions: { code: 'UNAUTHENTICATED' },
+            });
+        }
+
+        const pipelineRunID = uuidv4();
+        if (callerUserID) {
+            RegisterPipelineRunOwner(pipelineRunID, callerUserID, { ServerGenerated: true });
+        }
+
+        return {
+            Success: true,
+            PipelineRunID: pipelineRunID,
+        };
+    }
+
+    /**
+     * Publish a pipeline progress update. Requires an authenticated caller who either
+     * holds system-user privileges OR is the pre-registered owner of `pipelineRunID`
+     * (allocated via `StartPipelineRun` or a server-initiated pipeline).
+     *
+     * Client-initiated calls targeting an **unregistered** `pipelineRunID` from non-system
+     * callers are rejected with `FORBIDDEN` so attackers cannot claim arbitrary run IDs first.
+     *
+     * **Multi-node cluster caveat**: Ownership checks consult this process's global object store.
      */
     @Mutation(() => Boolean)
     async PublishPipelineProgress(
@@ -167,16 +208,23 @@ export class PipelineProgressResolver extends ResolverBase {
         }
 
         const registeredOwner = GetPipelineRunOwner(pipelineRunID);
-        if (!isSystemUser && registeredOwner && !UUIDsEqual(registeredOwner, callerUserID)) {
-            throw new GraphQLError(`Forbidden: caller does not own pipeline run ${pipelineRunID}`, {
-                extensions: { code: 'FORBIDDEN' },
-            });
+        if (!isSystemUser) {
+            if (!registeredOwner) {
+                throw new GraphQLError(`Forbidden: pipeline run ${pipelineRunID} is not registered to caller`, {
+                    extensions: { code: 'FORBIDDEN' },
+                });
+            }
+            if (!UUIDsEqual(registeredOwner, callerUserID)) {
+                throw new GraphQLError(`Forbidden: caller does not own pipeline run ${pipelineRunID}`, {
+                    extensions: { code: 'FORBIDDEN' },
+                });
+            }
         }
 
-        const ownerUserID = registeredOwner ?? callerUserID;
-        if (!registeredOwner && ownerUserID) {
-            RegisterPipelineRunOwner(pipelineRunID, ownerUserID);
-        }
+        // Preserve the registered owner when present (including for system-user publishes).
+        // When a system user publishes to an unregistered run, leave OwnerUserID unset so
+        // PipelineProgressFilter delivers only to system subscribers and never claims the run slot.
+        const ownerUserID = registeredOwner;
 
         try {
             const percentComplete = totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;

@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import 'reflect-metadata';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { Duplex } from 'node:stream';
@@ -6,7 +7,25 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseProviderBase, ResolveAlternateBaseView } from '@memberjunction/core';
 import { FormatInvalidSQLClauseError } from '@memberjunction/generic-database-provider';
-import { ResolverBase } from '@memberjunction/server';
+
+// Prevent MJServer's config.ts from running LoadConfig() on module load so clean checkouts
+// without DB_* env vars can run this unit suite without crashing (P0 #8c).
+vi.mock('../../../../MJServer/src/config.js', () => ({
+    configInfo: {
+        databaseSettings: {},
+        userHandling: {},
+        authProviders: [],
+        magicLink: {},
+        restApiOptions: {},
+        devAuth: { enabled: false },
+        serverExtensions: [],
+        graphqlRootPath: '/',
+    },
+    DEFAULT_SERVER_CONFIG: {},
+    LoadConfig: () => ({}),
+}));
+
+import { ResolverBase } from '../../../../MJServer/src/generic/ResolverBase.js';
 import {
     AssertPositiveControl,
     Base64UrlEncode,
@@ -299,8 +318,14 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             IdentityClaimID: '22222222-0000-4000-8000-000000000002',
             PipelineRunID: '33333333-0000-4000-8000-000000000003',
         });
-        expect(victimProbes.length).toBe(3);
-        expect(victimProbes.find((p) => p.OperationField === 'PublishPipelineProgress')?.ExpectedErrorCode).toBe('FORBIDDEN');
+        expect(victimProbes.length).toBe(4);
+        expect(victimProbes.filter((p) => p.OperationField === 'PublishPipelineProgress').length).toBe(2);
+        for (const pp of victimProbes.filter((p) => p.OperationField === 'PublishPipelineProgress')) {
+            expect(pp.ExpectedErrorCode).toBe('FORBIDDEN');
+        }
+        const claimFirstProbe = victimProbes.find((p) => p.Label.includes('attacker-claims-first'));
+        expect(claimFirstProbe).toBeDefined();
+        expect(claimFirstProbe?.Variables?.id).not.toBe('33333333-0000-4000-8000-000000000003');
 
         // Explicit COVERAGE_MANIFEST_CLAIMS must match real probe inventories (F-3, F-4, F-8).
         expect(GR_CLAIMS.authNegative).not.toContain('Info');
@@ -316,8 +341,10 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(GR_CLAIMS.authNegative).not.toContain('GetMyPendingIdentityClaims');
         expect(GR_CLAIMS.authNegative).not.toContain('AutoClaimPendingIdentityClaims');
         expect(GR_CLAIMS.authNegative).toContain('PublishPipelineProgress');
+        expect(GR_CLAIMS.happyPath).toContain('StartPipelineRun');
         expect(WA_CLAIMS.authNegative).toContain('PipelineProgress');
         expect(WA_CLAIMS.authNegative).toContain('PublishPipelineProgress');
+        expect(WA_CLAIMS.happyPath).toContain('StartPipelineRun');
         expect(WA_CLAIMS.authNegative).not.toContain('CurrentUser');
         expect(WA_CLAIMS.authNegative).not.toContain('MJStartUserImpersonation');
         expect(FS_CLAIMS.authNegative).not.toContain('ExecuteAdhocQuery');
@@ -366,6 +393,48 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                 Data: { RedeemIdentityClaim: { Success: false, ErrorMessage: 'This claim requires either a matching verified email on the signed-in account or the verification token from the claim email' } },
                 Errors: [],
             }, 'RedeemIdentityClaim')
+        ).toBe(true);
+
+        // P1 #11: bare `false` without coded error or verified positive control MUST return false.
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '{"data":{"UpdateClientToolDefinitions":false}}',
+                Data: { UpdateClientToolDefinitions: false },
+                Errors: [],
+            }, 'UpdateClientToolDefinitions')
+        ).toBe(false);
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '{"data":{"Op":false}}',
+                Data: { Op: false },
+                Errors: [],
+            }, 'Op', { HasVerifiedPositiveControl: false })
+        ).toBe(false);
+        expect(
+            IsFailClosedRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '{"data":{"Op":false}}',
+                Data: { Op: false },
+                Errors: [],
+            }, 'Op')
+        ).toBe(false);
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '{"data":{"Op":false}}',
+                Data: { Op: false },
+                Errors: [],
+            }, 'Op', { HasVerifiedPositiveControl: true })
         ).toBe(true);
 
         // False-positive cases that MUST return false:
@@ -538,8 +607,28 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect((await RunResolverUnauthMatrix(ep404)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
         expect((await RunPublicBoundaryProbes(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(5);
         expect((await RunSystemOnlyNoGrantMatrix(ep404, { 'x-api-key': 'mj_sk_x' })).length).toBe(SYSTEM_ONLY_PROBES.length);
-        expect((await RunIdorVictimMatrix(ep404, { 'x-api-key': 'mj_sk_x' }, victimTargets)).length).toBe(3);
+        expect((await RunIdorVictimMatrix(ep404, { 'x-api-key': 'mj_sk_x' }, victimTargets)).length).toBe(4);
         expect((await RunSqliRunViewMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBeGreaterThan(0);
+
+        // P1 #11: bare `false` from UpdateClientToolDefinitions fails RunIdorVictimMatrix unless
+        // VerifiedPositiveControlFields explicitly marks it as verified.
+        const bareFalseUrl = await startMockGraphQLServer((_req, body, res) => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            if (body.includes('UpdateClientToolDefinitions')) {
+                res.end(JSON.stringify({ data: { UpdateClientToolDefinitions: false } }));
+            } else if (body.includes('RedeemIdentityClaim')) {
+                res.end(JSON.stringify({ data: { RedeemIdentityClaim: { Success: false, ResultCode: 'FORBIDDEN' } } }));
+            } else {
+                res.end(JSON.stringify({ errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }] }));
+            }
+        });
+        const epBareFalse = { Url: bareFalseUrl, WsUrl: 'ws://127.0.0.1:1/', ApiKey: 'test-key' };
+        expect((await RunIdorVictimMatrix(epBareFalse, { 'x-api-key': 'mj_sk_x' }, victimTargets)).length).toBe(1);
+        expect(
+            await RunIdorVictimMatrix(epBareFalse, { 'x-api-key': 'mj_sk_x' }, victimTargets, {
+                VerifiedPositiveControlFields: new Set(['UpdateClientToolDefinitions']),
+            })
+        ).toEqual([]);
         expect((await RunQueryEscapeMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(3);
         await expect(AssertPositiveControl(ep404, { 'x-mj-api-key': 'sys' }, 'test')).rejects.toThrow(/Positive control failed/);
 

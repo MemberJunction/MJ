@@ -67,7 +67,7 @@ const EXPIRED_TEST_SECRET = 'rf-mj-2-ephemeral-expired-jwt-signing-key';
  * Only operations actually covered by real authenticated probes are listed here (F-3, F-4, F-8).
  */
 export const WA_COVERAGE_MANIFEST_CLAIMS = {
-    happyPath: ['CurrentUser', 'PipelineProgress', 'PublishPipelineProgress'],
+    happyPath: ['CurrentUser', 'PipelineProgress', 'PublishPipelineProgress', 'StartPipelineRun'],
     authNegative: ['PipelineProgress', 'PublishPipelineProgress'],
 } as const;
 
@@ -619,12 +619,13 @@ export async function RunTwoUserSubscriptionIsolationMatrix(
     publishTrigger: (channelId: string) => Promise<void>,
     targetSub: SubscriptionIsolationTarget = ALL_RESOLVER_SUBSCRIPTIONS.find((s) => s.OperationName === 'PipelineProgress')!,
     waitMs: number = 1_500,
-    crossUserPublishCheck?: (channelId: string) => Promise<boolean>
+    crossUserPublishCheck?: (channelId: string) => Promise<boolean>,
+    allocateChannelId?: () => Promise<string>
 ): Promise<string[]> {
     const findings: string[] = [];
     const sessionA = openAuthenticatedWsSession(endpoint.WsUrl, userAInit);
     const sessionB = openAuthenticatedWsSession(endpoint.WsUrl, userBInit);
-    const victimChannelId = randomUUID();
+    const victimChannelId = allocateChannelId ? await allocateChannelId() : randomUUID();
 
     try {
         await Promise.all([sessionA.WaitForAck(), sessionB.WaitForAck()]);
@@ -777,6 +778,24 @@ export async function CheckWa4SubscriptionIsolationMatrix(ctx: IntegrationCheckC
                     Headers: userBHeaders,
                 });
                 return IsAuthRefusal(forgeRes, 'PublishPipelineProgress');
+            },
+            async () => {
+                const startRes = await SendRawGraphQLRequest(endpoint.Url, {
+                    Query: 'mutation { StartPipelineRun { Success PipelineRunID ErrorMessage } }',
+                    Headers: userAHeaders,
+                });
+                const startPayload = startRes.Data?.StartPipelineRun as
+                    | { Success?: boolean; PipelineRunID?: string; ErrorMessage?: string }
+                    | undefined;
+                Assert(
+                    startRes.Status === 200 &&
+                        startRes.Errors.length === 0 &&
+                        startPayload?.Success === true &&
+                        typeof startPayload.PipelineRunID === 'string' &&
+                        startPayload.PipelineRunID.length > 0,
+                    `StartPipelineRun (owner User A) failed: HTTP ${startRes.Status} ${startRes.RawBody.slice(0, 160)}`
+                );
+                return startPayload!.PipelineRunID!;
             }
         );
 

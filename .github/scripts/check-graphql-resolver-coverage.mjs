@@ -32,6 +32,7 @@ export function checkResolverCoverage({
     baseManifestPath = undefined,
     baseRef = undefined,
     skipGitBase = false,
+    burnDownQuota = undefined,
 } = {}) {
     const res = CheckResolverCoverage({
         RootDir: rootDir,
@@ -42,6 +43,7 @@ export function checkResolverCoverage({
         BaseManifestPath: baseManifestPath,
         BaseRef: baseRef,
         SkipGitBase: skipGitBase,
+        BurnDownQuota: burnDownQuota,
     });
     return {
         ok: res.Ok,
@@ -56,6 +58,18 @@ export function checkResolverCoverage({
         missingAuthNegativeCount: res.MissingAuthNegativeCount,
         debtOperationCount: res.DebtOperationCount,
         schemaOperationCount: res.SchemaOperationCount,
+        ...(res.Inventory
+            ? {
+                  inventory: {
+                      generatedCrudCount: res.Inventory.GeneratedCrudCount,
+                      generatedBaseExtensionCount: res.Inventory.GeneratedBaseExtensionCount,
+                      handWrittenCount: res.Inventory.HandWrittenCount,
+                      generatedCrudFiles: res.Inventory.GeneratedCrudFiles,
+                      generatedBaseExtensionFiles: res.Inventory.GeneratedBaseExtensionFiles,
+                      handWrittenFiles: res.Inventory.HandWrittenFiles,
+                  },
+              }
+            : {}),
         baseComparisonNote: res.BaseComparisonNote,
         baseComparisonRef: res.BaseComparisonRef,
         violations: res.Violations.map((v) => ({
@@ -77,6 +91,7 @@ function parseArgs(argv) {
     let baseManifestPath = undefined;
     let baseRef = undefined;
     let skipGitBase = false;
+    let burnDownQuota = undefined;
     let json = false;
 
     for (let i = 0; i < argv.length; i++) {
@@ -88,12 +103,18 @@ function parseArgs(argv) {
         else if (arg === '--exclude-schema-pattern' && argv[i + 1]) excludeSchemaPattern = argv[++i];
         else if (arg === '--base-manifest' && argv[i + 1]) baseManifestPath = resolve(argv[++i]);
         else if (arg === '--base-ref' && argv[i + 1]) baseRef = argv[++i];
-        else if (arg === '--skip-git-base') skipGitBase = true;
+        else if (arg === '--burn-down-quota' && argv[i + 1]) {
+            const raw = argv[++i];
+            if (!/^\d+$/.test(raw)) {
+                throw new Error(`Invalid --burn-down-quota value "${raw}": expected a non-negative integer.`);
+            }
+            burnDownQuota = Number.parseInt(raw, 10);
+        } else if (arg === '--skip-git-base') skipGitBase = true;
         else if (arg === '--json') json = true;
         else throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
 
-    return { rootDir, resolversPath, manifestPath, schemaPath, excludeSchemaPattern, baseManifestPath, baseRef, skipGitBase, json };
+    return { rootDir, resolversPath, manifestPath, schemaPath, excludeSchemaPattern, baseManifestPath, baseRef, skipGitBase, burnDownQuota, json };
 }
 
 function main() {

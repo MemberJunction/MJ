@@ -280,6 +280,52 @@ export function ScanResolverSource(resolverFile, source, sourceDir = 'resolvers'
     return operations;
 }
 
+const AUTO_GENERATED_HEADER_RE = /\b(?:auto[- ]?generated|do not edit)\b/i;
+const GENERATED_BASE_IMPORT_RE = /from\s+['"]\.\.\/generated\/generated(?:\.js)?['"]/;
+const HEADER_INSPECT_LINES = 20;
+
+/**
+ * Classifies a resolver source file as `'generated-crud'`, `'generated-base-extension'`,
+ * or `'hand-written'` so the coverage report exposes true burn-down leverage.
+ */
+export function ClassifyResolverFile(sourceDir, source) {
+    if (sourceDir === 'generated') {
+        return 'generated-crud';
+    }
+    const header = source.split('\n', HEADER_INSPECT_LINES).join('\n');
+    if (AUTO_GENERATED_HEADER_RE.test(header)) {
+        return 'generated-crud';
+    }
+    if (GENERATED_BASE_IMPORT_RE.test(source)) {
+        return 'generated-base-extension';
+    }
+    return 'hand-written';
+}
+
+function createEmptyInventory() {
+    return {
+        GeneratedCrudCount: 0,
+        GeneratedBaseExtensionCount: 0,
+        HandWrittenCount: 0,
+        GeneratedCrudFiles: [],
+        GeneratedBaseExtensionFiles: [],
+        HandWrittenFiles: [],
+    };
+}
+
+function addFileToInventory(inventory, category, qualifiedPath) {
+    if (category === 'generated-crud') {
+        inventory.GeneratedCrudFiles.push(qualifiedPath);
+        inventory.GeneratedCrudCount++;
+    } else if (category === 'generated-base-extension') {
+        inventory.GeneratedBaseExtensionFiles.push(qualifiedPath);
+        inventory.GeneratedBaseExtensionCount++;
+    } else {
+        inventory.HandWrittenFiles.push(qualifiedPath);
+        inventory.HandWrittenCount++;
+    }
+}
+
 /**
  * Scans all `*Resolver.ts` files directly inside `resolversDir` in deterministic sorted order.
  */
@@ -294,12 +340,14 @@ export function ScanResolversDirectory(resolversDir, sourceDir = 'resolvers') {
         .sort();
 
     const operations = [];
+    const inventory = createEmptyInventory();
     for (const file of resolverFiles) {
         const source = readFileSync(join(resolversDir, file), 'utf8');
         operations.push(...ScanResolverSource(file, source, sourceDir));
+        addFileToInventory(inventory, ClassifyResolverFile(sourceDir, source), `${sourceDir}/${file}`);
     }
 
-    return { ResolverFiles: resolverFiles, Operations: operations };
+    return { ResolverFiles: resolverFiles, Operations: operations, Inventory: inventory };
 }
 
 /**
@@ -313,6 +361,7 @@ export function ScanAllMJServerResolvers(repoRoot) {
     ];
     const resolverFiles = [];
     const operations = [];
+    const inventory = createEmptyInventory();
     for (const entry of dirs) {
         if (!existsSync(entry.dir)) continue;
         const scanned = ScanResolversDirectory(entry.dir, entry.sourceDir);
@@ -320,8 +369,14 @@ export function ScanAllMJServerResolvers(repoRoot) {
             resolverFiles.push(`${entry.sourceDir}/${f}`);
         }
         operations.push(...scanned.Operations);
+        for (const f of scanned.Inventory.GeneratedCrudFiles) addFileToInventory(inventory, 'generated-crud', f);
+        for (const f of scanned.Inventory.GeneratedBaseExtensionFiles) addFileToInventory(inventory, 'generated-base-extension', f);
+        for (const f of scanned.Inventory.HandWrittenFiles) addFileToInventory(inventory, 'hand-written', f);
     }
-    return { ResolverFiles: resolverFiles.sort(), Operations: operations };
+    inventory.GeneratedCrudFiles.sort();
+    inventory.GeneratedBaseExtensionFiles.sort();
+    inventory.HandWrittenFiles.sort();
+    return { ResolverFiles: resolverFiles.sort(), Operations: operations, Inventory: inventory };
 }
 
 /**
@@ -419,9 +474,11 @@ export function ExtractBundleProbeInventory(source) {
 
 /**
  * Compares the current manifest's transitional `debtBaseline` against a base-branch manifest
- * to enforce real shrink-only ceilings and prevent adding newly uncovered operations.
+ * to enforce real shrink-only ceilings, prevent adding newly uncovered operations, and
+ * optionally enforce a per-release burn-down quota (`--burn-down-quota` or
+ * `burnDownQuotaPerRelease` on the manifest).
  */
-export function CompareAgainstBaseManifest(currentManifest, baseManifest) {
+export function CompareAgainstBaseManifest(currentManifest, baseManifest, options = {}) {
     const violations = [];
     const curDebt = currentManifest.debtBaseline;
     const baseDebt = baseManifest.debtBaseline;
@@ -447,6 +504,30 @@ export function CompareAgainstBaseManifest(currentManifest, baseManifest) {
                 OperationName: opName,
                 Message: `Operation "${opName}" was added to debtBaseline.operations relative to the base branch manifest (debtBaseline is shrink-only).`,
             });
+        }
+    }
+
+    const quota =
+        options.BurnDownQuota !== undefined
+            ? options.BurnDownQuota
+            : (currentManifest.burnDownQuotaPerRelease ?? baseManifest.burnDownQuotaPerRelease);
+    if (quota !== undefined && quota !== null) {
+        if (typeof quota !== 'number' || !Number.isInteger(quota) || quota < 0) {
+            violations.push({
+                Code: 'INVALID_MANIFEST',
+                Message: `burnDownQuotaPerRelease must be a non-negative integer, got ${String(quota)}.`,
+            });
+        } else if (quota > 0) {
+            const baseCount = baseDebt.operations.length;
+            const currentCount = curDebt.operations.length;
+            const requiredShrink = Math.min(quota, baseCount);
+            const actualShrink = baseCount - currentCount;
+            if (actualShrink < requiredShrink) {
+                violations.push({
+                    Code: 'BURN_DOWN_QUOTA_NOT_MET',
+                    Message: `Burn-down quota not met: debtBaseline.operations shrank by ${actualShrink} (${baseCount} -> ${currentCount}), required >= ${requiredShrink} (quota=${quota}).`,
+                });
+            }
         }
     }
     return violations;
@@ -670,13 +751,24 @@ function validateManifestShape(manifest, violations) {
         });
         return false;
     }
+    if (
+        manifest.burnDownQuotaPerRelease !== undefined &&
+        (typeof manifest.burnDownQuotaPerRelease !== 'number' ||
+            !Number.isInteger(manifest.burnDownQuotaPerRelease) ||
+            manifest.burnDownQuotaPerRelease < 0)
+    ) {
+        violations.push({
+            Code: 'INVALID_MANIFEST',
+            Message: `Manifest burnDownQuotaPerRelease must be a non-negative integer, got ${String(manifest.burnDownQuotaPerRelease)}.`,
+        });
+    }
     return true;
 }
 
 /**
  * Evaluates resolver source operations, metadata test-ID existence, bundle probe
- * inventories, shrink-only debt ceilings, and optional introspection schema fields
- * against the coverage manifest.
+ * inventories, shrink-only debt ceilings, optional burn-down quota, and optional
+ * introspection schema fields against the coverage manifest.
  */
 export function EvaluateResolverCoverage(input) {
     const {
@@ -688,6 +780,8 @@ export function EvaluateResolverCoverage(input) {
         IntrospectionOps: introspectionOps,
         ExcludeSchemaPattern: excludeSchemaPattern,
         BaseManifest: baseManifest,
+        BurnDownQuota: burnDownQuota,
+        Inventory: inventory,
     } = input;
     const violations = [];
 
@@ -705,6 +799,7 @@ export function EvaluateResolverCoverage(input) {
             MissingAuthNegativeCount: 0,
             DebtOperationCount: 0,
             SchemaOperationCount: introspectionOps?.length ?? 0,
+            ...(inventory ? { Inventory: inventory } : {}),
             Violations: violations,
         };
     }
@@ -981,7 +1076,7 @@ export function EvaluateResolverCoverage(input) {
     }
 
     if (baseManifest) {
-        violations.push(...CompareAgainstBaseManifest(manifest, baseManifest));
+        violations.push(...CompareAgainstBaseManifest(manifest, baseManifest, { BurnDownQuota: burnDownQuota }));
     }
 
     const coveredResolverFileCount = resolverFiles.filter((f) => coveredFiles.has(f)).length;
@@ -999,11 +1094,15 @@ export function EvaluateResolverCoverage(input) {
         MissingAuthNegativeCount: missingAuthNegativeCount,
         DebtOperationCount: opsWithDebt.size,
         SchemaOperationCount: checkedSchemaOps,
+        ...(inventory ? { Inventory: inventory } : {}),
         Violations: violations,
     };
 }
 
 export function FormatCoverageReport(result) {
+    const inventorySuffix = result.Inventory
+        ? ` | inventory: ${result.Inventory.GeneratedCrudCount} generated CRUD, ${result.Inventory.GeneratedBaseExtensionCount} generated-base extension(s), ${result.Inventory.HandWrittenCount} hand-written`
+        : '';
     if (result.Ok) {
         const schemaSuffix =
             result.SchemaOperationCount > 0
@@ -1015,12 +1114,12 @@ export function FormatCoverageReport(result) {
             `${result.OperationCount} operation(s) tracked ` +
             `(happyPath: ${result.HappyPathCoveredCount} covered / ${result.MissingHappyPathCount} debt; ` +
             `authNegative: ${result.AuthNegativeCoveredCount} covered / ${result.AllowlistedPublicCount} public-allowlisted / ${result.MissingAuthNegativeCount} debt)` +
-            `${schemaSuffix}.`
+            `${schemaSuffix}${inventorySuffix}.`
         );
     }
 
     return [
-        `GraphQL resolver coverage ratchet FAILED (${result.Violations.length} violation${result.Violations.length === 1 ? '' : 's'}):`,
+        `GraphQL resolver coverage ratchet FAILED (${result.Violations.length} violation${result.Violations.length === 1 ? '' : 's'}${inventorySuffix}):`,
         ...result.Violations.map((v) => `  - [${v.Code}] ${v.Message}`),
     ].join('\n');
 }
@@ -1032,12 +1131,17 @@ export function FormatCoverageReport(result) {
 export function CheckResolverCoverage(options = {}) {
     const rootDir = options.RootDir ? resolve(options.RootDir) : process.cwd();
     const resolvedManifestPath = options.ManifestPath ? resolve(options.ManifestPath) : join(rootDir, DEFAULT_MANIFEST_REL);
-    const { ResolverFiles: resolverFiles, Operations: operations } = options.ResolversPath
+    const {
+        ResolverFiles: resolverFiles,
+        Operations: operations,
+        Inventory: inventory,
+    } = options.ResolversPath
         ? (() => {
               const scanned = ScanResolversDirectory(resolve(options.ResolversPath), 'resolvers');
               return {
                   ResolverFiles: scanned.ResolverFiles.map((f) => `resolvers/${f}`),
                   Operations: scanned.Operations,
+                  Inventory: scanned.Inventory,
               };
           })()
         : ScanAllMJServerResolvers(rootDir);
@@ -1081,6 +1185,8 @@ export function CheckResolverCoverage(options = {}) {
         IntrospectionOps: introspectionOps,
         ExcludeSchemaPattern: excludeRegex,
         BaseManifest: baseManifest,
+        BurnDownQuota: options.BurnDownQuota,
+        Inventory: inventory,
     });
 
     const combinedViolations = [...result.Violations, ...extraViolations];

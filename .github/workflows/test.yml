@@ -210,6 +210,12 @@ jobs:
             .github/scripts/check-mj-cli-resolution.mjs
             # Same again for the PR-scope manifest regeneration (Build job).
             .github/scripts/regenerate-manifests-in-scope.mjs
+            # Same again for the GraphQL resolver coverage ratchet guard (guards job). Its core
+            # module and vitest suite live under .github/scripts/, so an edit to either alone must
+            # trigger the workflow and run the ratchet's tests.
+            .github/scripts/check-graphql-resolver-coverage.mjs
+            .github/scripts/lib/graphql-resolver-coverage-core.mjs
+            .github/scripts/lib/graphql-resolver-coverage-core.d.ts
             # And again for the App-token-never-merges guard (guards job). It encodes an agreement
             # the platform cannot enforce — the release bot is a `next-protect` bypass actor, so a
             # workflow that both mints its token and merges a PR writes to next unreviewed — which

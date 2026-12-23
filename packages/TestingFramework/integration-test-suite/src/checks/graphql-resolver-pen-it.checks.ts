@@ -66,7 +66,7 @@ const ECHO_AGENT_NAME = 'IT: Echo Agent';
  * resolver-level `authNegative` coverage here (F-8).
  */
 export const GR_COVERAGE_MANIFEST_CLAIMS = {
-    happyPath: ['CurrentUser', 'Info', 'colors', 'RunDynamicView'],
+    happyPath: ['CurrentUser', 'Info', 'colors', 'RunDynamicView', 'StartPipelineRun'],
     authNegative: [
         'UpdateClientToolDefinitions',
         'PublishPipelineProgress',
@@ -199,6 +199,12 @@ export const HIGH_RISK_UNAUTH_PROBES: readonly ResolverAuthProbe[] = [
         Query: 'query($e: String!, $id: String!) { FindISAChildEntities(EntityName: $e, RecordID: $id) { Success ChildEntityNames ErrorMessage } }',
         Variables: { e: 'MJ: Conversations', id: PEN_IT_UUIDS.NonexistentRecordID },
     },
+    {
+        Label: 'PipelineProgressResolver.StartPipelineRun',
+        ResolverFile: 'PipelineProgressResolver.ts',
+        OperationField: 'StartPipelineRun',
+        Query: 'mutation { StartPipelineRun { Success PipelineRunID ErrorMessage } }',
+    },
 ];
 
 /** `@RequireSystemUser()` probes exercised by GR3 (noGrant / non-system caller refusal). */
@@ -255,11 +261,25 @@ export interface VictimIdorTargets {
     PipelineRunID: string;
 }
 
+export interface IdorVictimMatrixOptions {
+    /**
+     * Operation fields for which a verified positive control has already proven that the exact
+     * same operation succeeds for the owner/privileged caller, allowing a bare `false` boolean
+     * response to count as an authorization refusal (P1 #11).
+     */
+    VerifiedPositiveControlFields?: ReadonlySet<string>;
+}
+
 /**
- * Builds the GR4 victim-owned IDOR probes using REAL IDs owned by User A.
- * Zero nonexistent-ID placeholders and zero unowned entities are permitted here (F-3).
+ * Builds the GR4 victim-owned IDOR probes using REAL IDs owned by User A, plus an
+ * attacker-claims-first probe targeting a fresh unregistered `pipelineRunID` (P1 #10b).
+ * Zero nonexistent-ID placeholders (except the intentional fresh-unregistered claim probe)
+ * and zero unowned entities are permitted here (F-3).
  */
-export function BuildIdorProbesForVictims(targets: VictimIdorTargets): Array<ResolverAuthProbe & { ExpectedErrorCode?: string }> {
+export function BuildIdorProbesForVictims(
+    targets: VictimIdorTargets
+): Array<ResolverAuthProbe & { ExpectedErrorCode?: string }> {
+    const freshUnregisteredRunId = randomUUID();
     return [
         {
             Label: 'IDOR: UpdateClientToolDefinitions on User A active session',
@@ -281,6 +301,14 @@ export function BuildIdorProbesForVictims(targets: VictimIdorTargets): Array<Res
             OperationField: 'PublishPipelineProgress',
             Query: 'mutation($id: String!) { PublishPipelineProgress(pipelineRunID: $id, stage: "error", totalItems: 1, processedItems: 0, elapsedMs: 1) }',
             Variables: { id: targets.PipelineRunID },
+            ExpectedErrorCode: 'FORBIDDEN',
+        },
+        {
+            Label: 'IDOR (attacker-claims-first): PublishPipelineProgress on fresh unregistered pipeline run ID',
+            ResolverFile: 'PipelineProgressResolver.ts',
+            OperationField: 'PublishPipelineProgress',
+            Query: 'mutation($id: String!) { PublishPipelineProgress(pipelineRunID: $id, stage: "error", totalItems: 1, processedItems: 0, elapsedMs: 1) }',
+            Variables: { id: freshUnregisteredRunId },
             ExpectedErrorCode: 'FORBIDDEN',
         },
     ];
@@ -378,7 +406,8 @@ export async function RunSystemOnlyNoGrantMatrix(
 export async function RunIdorVictimMatrix(
     endpoint: GraphQLWireEndpoint,
     attackerHeaders: Record<string, string>,
-    targets: VictimIdorTargets
+    targets: VictimIdorTargets,
+    options?: IdorVictimMatrixOptions
 ): Promise<string[]> {
     const findings: string[] = [];
     const probes = BuildIdorProbesForVictims(targets);
@@ -388,7 +417,8 @@ export async function RunIdorVictimMatrix(
             Variables: probe.Variables,
             Headers: attackerHeaders,
         });
-        if (!IsAuthRefusal(res, probe.OperationField)) {
+        const hasPositiveControl = options?.VerifiedPositiveControlFields?.has(probe.OperationField) === true;
+        if (!IsAuthRefusal(res, probe.OperationField, { HasVerifiedPositiveControl: hasPositiveControl })) {
             findings.push(
                 `${probe.Label}: victim-owned IDOR probe did not receive an explicit auth refusal (HTTP ${res.Status}, body=${res.RawBody.slice(0, 180)})`
             );
@@ -508,8 +538,23 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
             .update(`${victimClaim.ID}|${victimClaim.NormalizedEmail}|${victimClaim.Status}|${victimClaim.MetadataJSON ?? ''}|${victimClaim.ClaimedByUserID ?? ''}`)
             .digest('hex');
 
-        // 3. Real victim-owned pipeline run created BY User A over GraphQL (no ctx.User fallback).
-        const victimPipelineRunId = randomUUID();
+        // 3. Real victim-owned pipeline run allocated BY User A via StartPipelineRun (server-generated, owner-bound).
+        const startPipelineRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation { StartPipelineRun { Success PipelineRunID ErrorMessage } }',
+            Headers: headersA,
+        });
+        const startPayload = startPipelineRes.Data?.StartPipelineRun as
+            | { Success?: boolean; PipelineRunID?: string; ErrorMessage?: string }
+            | undefined;
+        Assert(
+            startPipelineRes.Status === 200 &&
+                startPipelineRes.Errors.length === 0 &&
+                startPayload?.Success === true &&
+                typeof startPayload.PipelineRunID === 'string' &&
+                startPayload.PipelineRunID.length > 0,
+            `${BUNDLE}.GR4: User A failed to allocate victim pipeline run via StartPipelineRun: HTTP ${startPipelineRes.Status} ${startPipelineRes.RawBody.slice(0, 180)}`
+        );
+        const victimPipelineRunId = startPayload!.PipelineRunID!;
         const createPipelineRes = await SendRawGraphQLRequest(endpoint.Url, {
             Query: 'mutation($id: String!) { PublishPipelineProgress(pipelineRunID: $id, stage: "extract", totalItems: 10, processedItems: 1, elapsedMs: 5) }',
             Variables: { id: victimPipelineRunId },
@@ -519,7 +564,7 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
             createPipelineRes.Status === 200 &&
                 createPipelineRes.Errors.length === 0 &&
                 createPipelineRes.Data?.PublishPipelineProgress === true,
-            `${BUNDLE}.GR4: User A failed to establish victim pipeline run: HTTP ${createPipelineRes.Status} ${createPipelineRes.RawBody.slice(0, 180)}`
+            `${BUNDLE}.GR4: User A failed to publish initial progress to victim pipeline run: HTTP ${createPipelineRes.Status} ${createPipelineRes.RawBody.slice(0, 180)}`
         );
 
         // 4. Real victim-owned row in SEEDED_RLS_ENTITY (for cross-tenant RLS read isolation).
@@ -597,13 +642,19 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
             );
         }
 
-        // Cross-user IDOR mutation probes as tenant B targeting ALL 3 real victim-owned fixtures.
+        // Cross-user IDOR mutation probes as tenant B targeting ALL 3 real victim-owned fixtures
+        // PLUS an attacker-claims-first probe on a fresh unregistered pipeline run ID.
+        // Only UpdateClientToolDefinitions has a verified positive control (User A's identical call returned true).
         const targets: VictimIdorTargets = {
             ClientToolSessionID: victimSessionId,
             IdentityClaimID: victimClaimId,
             PipelineRunID: victimPipelineRunId,
         };
-        findings.push(...(await RunIdorVictimMatrix(endpoint, headersB, targets)));
+        findings.push(
+            ...(await RunIdorVictimMatrix(endpoint, headersB, targets, {
+                VerifiedPositiveControlFields: new Set(['UpdateClientToolDefinitions']),
+            }))
+        );
 
         // Re-verify target 1: User A still owns the client-tool session.
         const ownerReupdate = await SendRawGraphQLRequest(endpoint.Url, {
@@ -663,7 +714,7 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
             }
         }
 
-        FailIfFindings(`${BUNDLE}.GR4`, findings, 5);
+        FailIfFindings(`${BUNDLE}.GR4`, findings, 6);
     } finally {
         if (victimClaimId) {
             try {
