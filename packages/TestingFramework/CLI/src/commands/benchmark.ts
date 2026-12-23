@@ -33,13 +33,18 @@ import { SpinnerManager } from '../utils/spinner-manager';
 import { GetTestVariablesSchema, ParseVariableFlags } from '../utils/variable-parser';
 import { EvaluateSuiteSkipGate } from './suite-skip-gate';
 import {
-    EvaluateBenchmarkExitCode,
+    ClassifyBenchmarkOutcome,
+    ComputeBenchmarkVarianceCalibration,
     ExtractBenchmarkMetricsFromSuiteResult,
     ExtractBenchmarkMetricsFromTestResults,
+    ExtractDiagnosticsFromTestResults,
     FormatBenchmarkReport,
     ResolveBenchmarkConfig,
     ResolveGitCommitShortSha,
     type BenchmarkExecutionSummary,
+    type BenchmarkOutcomeClassification,
+    type BenchmarkRunDiagnostics,
+    type BenchmarkVarianceCalibrationResult,
     type ResolvedBenchmarkConfig,
 } from './benchmark-helpers';
 
@@ -55,6 +60,9 @@ interface BenchmarkTargetOutcome {
     SkipGatePassed: boolean;
     SkipGateReport?: string;
     Metrics: PerfBenchmarkMetricInput[];
+    ScorePct?: number;
+    Diagnostics: BenchmarkRunDiagnostics;
+    Calibration?: BenchmarkVarianceCalibrationResult;
 }
 
 /**
@@ -91,12 +99,15 @@ export class BenchmarkCommand {
                 await LoadOraclesModule(flags.oraclesModule, engine);
             }
 
-            const runOutcome = await this.executeTarget(engine, cfg, flags, user, machineProfile);
-            const { Comparison, BaselineUpdated, BaselineUpdateRefusedReason } = this.evaluateAndPersist(
+            const runOutcome = await this.executeWithOptionalCalibration(
+                engine,
                 cfg,
-                machineProfile,
-                runOutcome
+                flags,
+                user,
+                machineProfile
             );
+            const { Comparison, Classification, BaselineUpdated, BaselineUpdateRefusedReason } =
+                this.evaluateAndPersist(cfg, machineProfile, runOutcome);
 
             const executionSummary: BenchmarkExecutionSummary = {
                 Mode: cfg.Mode,
@@ -109,6 +120,16 @@ export class BenchmarkCommand {
                 TotalTests: runOutcome.TotalTests,
                 DurationMs: runOutcome.DurationMs,
                 SkipGatePassed: runOutcome.SkipGatePassed,
+                Verdict: Classification.Verdict,
+                ...(Classification.InconclusiveReason
+                    ? { InconclusiveReason: Classification.InconclusiveReason }
+                    : {}),
+                ...(Classification.RecommendedAction
+                    ? { RecommendedAction: Classification.RecommendedAction }
+                    : {}),
+                AdvisoryOnly: Classification.AdvisoryOnly,
+                ShadowMode: cfg.ShadowMode,
+                ...(runOutcome.Calibration ? { Calibration: runOutcome.Calibration } : {}),
                 BaselineUpdated,
                 ...(BaselineUpdateRefusedReason ? { BaselineUpdateRefusedReason } : {}),
                 BaselineFile: cfg.BaselineFile,
@@ -122,15 +143,8 @@ export class BenchmarkCommand {
             }
             OutputFormatter.writeToFile(rendered, flags.output);
 
-            const exitCode = EvaluateBenchmarkExitCode(
-                runOutcome.FailedTests === 0,
-                Comparison.Passed,
-                cfg.Compare,
-                runOutcome.SkipGatePassed
-            );
-
             await CloseMJProvider();
-            await FlushAndExit(exitCode);
+            await FlushAndExit(Classification.ExitCode);
         } catch (error) {
             this.spinner.fail();
             console.error(OutputFormatter.formatError('Failed to run benchmark', error as Error));
@@ -175,6 +189,37 @@ export class BenchmarkCommand {
             DbHostType: cfg.DbHostType,
             SkipDbCalibration: cfg.SkipDbCalibration,
         });
+    }
+
+    private async executeWithOptionalCalibration(
+        engine: TestEngine,
+        cfg: ResolvedBenchmarkConfig,
+        flags: BenchmarkFlags,
+        user: UserInfo,
+        machineProfile: MachineProfile
+    ): Promise<BenchmarkTargetOutcome> {
+        const iterations = cfg.CalibrateRuns ?? 1;
+        if (iterations <= 1 && !cfg.CalibrateRuns) {
+            return this.executeTarget(engine, cfg, flags, user, machineProfile);
+        }
+
+        const calibrationScores: number[] = [];
+        let lastOutcome: BenchmarkTargetOutcome | undefined;
+        for (let i = 0; i < iterations; i += 1) {
+            const outcome = await this.executeTarget(engine, cfg, flags, user, machineProfile);
+            lastOutcome = outcome;
+            if (outcome.ScorePct !== undefined && Number.isFinite(outcome.ScorePct)) {
+                calibrationScores.push(outcome.ScorePct);
+            }
+        }
+        const calibration = ComputeBenchmarkVarianceCalibration(calibrationScores);
+        if (!lastOutcome) {
+            throw new Error('Benchmark calibration executed zero iterations.');
+        }
+        return {
+            ...lastOutcome,
+            Calibration: calibration,
+        };
     }
 
     private async executeTarget(
@@ -235,6 +280,13 @@ export class BenchmarkCommand {
             FormatSkipGateReport(skipGate) ||
             (allSkipped ? 'Skip gate failed: all benchmark tests in the suite were skipped (zero metrics measured).' : undefined);
 
+        const executedResults = suiteResult.testResults.filter((r) => r.status !== 'Skipped');
+        const scorePct = Number.isFinite(suiteResult.averageScore)
+            ? suiteResult.averageScore * 100
+            : executedResults.length > 0
+              ? (executedResults.reduce((sum, r) => sum + r.score, 0) / executedResults.length) * 100
+              : undefined;
+
         return {
             TargetName: suiteResult.suiteName,
             RunId: suiteResult.suiteRunId,
@@ -247,6 +299,8 @@ export class BenchmarkCommand {
             SkipGatePassed: skipGatePassed,
             SkipGateReport: skipGateReport,
             Metrics: ExtractBenchmarkMetricsFromSuiteResult(suiteResult),
+            ScorePct: scorePct,
+            Diagnostics: ExtractDiagnosticsFromTestResults(suiteResult.testResults),
         };
     }
 
@@ -287,6 +341,12 @@ export class BenchmarkCommand {
         const primary = results[0];
         const allSkipped = results.length === 0 || executed === 0;
 
+        const executedResults = results.filter((r) => r.status !== 'Skipped');
+        const scorePct =
+            executedResults.length > 0
+                ? (executedResults.reduce((sum, r) => sum + r.score, 0) / executedResults.length) * 100
+                : undefined;
+
         return {
             TargetName: primary?.testName ?? test.Name,
             RunId: primary?.testRunId ?? '',
@@ -301,6 +361,8 @@ export class BenchmarkCommand {
                 ? `Skip gate failed: benchmark test '${test.Name}' was skipped (zero metrics measured).`
                 : undefined,
             Metrics: metrics,
+            ScorePct: scorePct,
+            Diagnostics: ExtractDiagnosticsFromTestResults(results),
         };
     }
 
@@ -310,6 +372,7 @@ export class BenchmarkCommand {
         runOutcome: BenchmarkTargetOutcome
     ): {
         Comparison: PerfBaselineComparisonResult;
+        Classification: BenchmarkOutcomeClassification;
         BaselineUpdated: boolean;
         BaselineUpdateRefusedReason?: string;
     } {
@@ -320,8 +383,23 @@ export class BenchmarkCommand {
             StrictTiming: cfg.StrictTiming,
         });
 
+        const classification = ClassifyBenchmarkOutcome({
+            ExecutionPassed: runOutcome.FailedTests === 0,
+            ComparisonPassed: comparison.Passed,
+            CompareEnabled: cfg.Compare,
+            SkipGatePassed: runOutcome.SkipGatePassed,
+            ShadowMode: cfg.ShadowMode,
+            ErrorMessages: runOutcome.Diagnostics.ErrorMessages,
+            HttpStatusCodes: runOutcome.Diagnostics.HttpStatusCodes,
+            ExpectedModel: runOutcome.Diagnostics.ExpectedModel,
+            ActualModel: runOutcome.Diagnostics.ActualModel,
+            JudgeError: runOutcome.Diagnostics.JudgeError,
+            MalformedJudgeOutput: runOutcome.Diagnostics.MalformedJudgeOutput,
+        });
+
         const overallPassed =
-            runOutcome.FailedTests === 0 && runOutcome.SkipGatePassed && comparison.Passed;
+            classification.Verdict === 'pass' ||
+            (classification.Verdict === 'regression' && !cfg.Compare && runOutcome.FailedTests === 0 && runOutcome.SkipGatePassed);
 
         PerfBaselineStore.AppendHistory(cfg.HistoryFile, comparison, {
             SuiteName: cfg.Mode === 'suite' ? runOutcome.TargetName : undefined,
@@ -331,6 +409,11 @@ export class BenchmarkCommand {
                 RunId: runOutcome.RunId,
                 ExecutionPassed: runOutcome.FailedTests === 0,
                 SkipGatePassed: runOutcome.SkipGatePassed,
+                Verdict: classification.Verdict,
+                ...(classification.InconclusiveReason
+                    ? { InconclusiveReason: classification.InconclusiveReason }
+                    : {}),
+                AdvisoryOnly: classification.AdvisoryOnly,
             },
         });
 
@@ -338,7 +421,11 @@ export class BenchmarkCommand {
         let baselineUpdateRefusedReason: string | undefined;
 
         if (cfg.UpdateBaseline) {
-            baselineUpdateRefusedReason = this.resolveBaselineUpdateRefusalReason(runOutcome, comparison);
+            baselineUpdateRefusedReason = this.resolveBaselineUpdateRefusalReason(
+                runOutcome,
+                comparison,
+                classification
+            );
             if (baselineUpdateRefusedReason) {
                 console.warn(
                     `Refusing --update-baseline to prevent baseline poisoning: ${baselineUpdateRefusedReason}`
@@ -358,6 +445,7 @@ export class BenchmarkCommand {
 
         return {
             Comparison: comparison,
+            Classification: classification,
             BaselineUpdated: baselineUpdated,
             BaselineUpdateRefusedReason: baselineUpdateRefusedReason,
         };
@@ -365,8 +453,12 @@ export class BenchmarkCommand {
 
     private resolveBaselineUpdateRefusalReason(
         runOutcome: BenchmarkTargetOutcome,
-        comparison: PerfBaselineComparisonResult
+        comparison: PerfBaselineComparisonResult,
+        classification: BenchmarkOutcomeClassification
     ): string | undefined {
+        if (classification.Verdict === 'inconclusive') {
+            return `run classified inconclusive (${classification.InconclusiveReason ?? 'unknown'})`;
+        }
         if (runOutcome.FailedTests > 0) {
             return `${runOutcome.FailedTests} benchmark test(s) failed`;
         }

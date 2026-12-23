@@ -25,6 +25,10 @@ export interface EstateLayerConfig {
   DependsOn: string[];
   /** Optional git repository identifier. */
   Repo?: string;
+  /** Optional package version recorded in the immutable release manifest. */
+  PackageVersion?: string;
+  /** Optional AI configuration identifiers certified for this layer. */
+  AiConfigurations?: string[];
   /** Optional absolute path to the cloned repository directory (used as step cwd and per-repo git SHA/diff). */
   RepoDir?: string;
   /** Optional isolated database name (`DB_DATABASE` / `PG_DATABASE`) enabling parallel DB-mutating steps across same-level layers. */
@@ -148,6 +152,16 @@ export interface EstatePlannedLayer {
   WorldManifestPath?: string;
   /** Optional cloned repository directory for this layer. */
   RepoDir?: string;
+  /** Optional git repository identifier for release manifest emission. */
+  Repo?: string;
+  /** Optional package version for release manifest emission. */
+  PackageVersion?: string;
+  /** Optional integration suite names certified for this layer. */
+  SuiteNames?: string[];
+  /** Optional UI regression suite name certified for this layer. */
+  RegressionSuiteName?: string;
+  /** Optional AI configuration identifiers certified for this layer. */
+  AiConfigurations?: string[];
   Steps: EstatePlannedStep[];
 }
 
@@ -196,6 +210,10 @@ export interface EstateLayerReceipt {
   CleanTree?: boolean;
   /** Explicit non-empty justification recorded when this layer waived integration `SuiteNames`. */
   SuiteWaiverReason?: string;
+  /** Integration suite names certified for this layer (used by coverage ratchet). */
+  SuiteNames?: string[];
+  /** AI configuration identifiers certified for this layer (used by coverage ratchet). */
+  AiConfigurations?: string[];
   HasNewCommitsSincePriorEdge: boolean;
   ReleaseAction: EstateReleaseAction;
   TestAction: EstateTestAction;
@@ -228,6 +246,10 @@ export interface EstateCertReceipt {
   BenchEnabled: boolean;
   BenchRunsPerTier: number;
   UiRegressionStatus: 'passed' | 'failed' | 'skipped' | 'planned';
+  /** Optional sorted AI configuration identifiers certified across this run (used by coverage ratchet). */
+  AiConfigurations?: string[];
+  /** Optional SHA-256 hash of the immutable `release-manifest.json` bound to this receipt (covered by `ReceiptHash`). */
+  ReleaseManifestHash?: string;
   /** Present when loading, composing, or writing `world-manifest.json` failed. */
   ManifestError?: string;
   /** Present when `--ref` or working-tree verification failed before execution. */

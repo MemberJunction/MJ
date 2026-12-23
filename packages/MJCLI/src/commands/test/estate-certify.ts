@@ -6,25 +6,34 @@ import {
   ApplyEstateLayerOverrides,
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
+  BuildReleaseManifestFromPlan,
   CreateDefaultEstateStepRunner,
   DEFAULT_ESTATE_CONCURRENCY,
   DEFAULT_ESTATE_DAG,
   DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
   FULL_GIT_SHA_PATTERN,
+  LoadEstateCertReceiptFile,
   LoadEstateDagConfig,
   LoadEstateLayerOverrides,
+  LoadOpenAppRegistryFile,
+  LoadReleaseWaiversFile,
   ParseConcurrency,
   ParseDialects,
   RedactPlanSecrets,
   SelectEstateLayersWithUpstream,
   SortEstateLayers,
+  VerifyReleaseManifestCompleteness,
+  WriteReleaseManifestFile,
   type EstateCertPlan,
   type EstateDagConfig,
   type EstateLayerConfig,
   type EstateLayerReceipt,
   type EstateStepRunner,
   type EstateTier,
+  type OpenAppRegistry,
+  type ReleaseCoverageWaiver,
+  type ReleaseManifest,
 } from '../../lib/estate-certify/index.js';
 
 /** Runs a git command (optionally inside `cwd`) and returns trimmed stdout (throws on failure). */
@@ -289,6 +298,18 @@ export default class TestEstateCertify extends Command {
     'receipt-out': Flags.string({
       description: 'Output path for SHA-bound release-cert-receipt.json',
     }),
+    'release-manifest-out': Flags.string({
+      description: 'Output path for immutable SHA-bound release-manifest.json',
+    }),
+    'registry-file': Flags.string({
+      description: 'Path to authoritative OpenApp registry JSON ({ SchemaVersion: 1, Apps: [{ AppSlug, Required? }] }) for completeness verification',
+    }),
+    'previous-receipt': Flags.string({
+      description: 'Path to previous successful release-cert-receipt.json for coverage ratchet verification',
+    }),
+    'waivers-file': Flags.string({
+      description: 'Path to JSON array (or { CoverageWaivers: [...] }) of explicit ReleaseCoverageWaiver entries',
+    }),
     'dry-run': Flags.boolean({
       description: 'Emit the full execution plan and planned receipt without executing live steps',
       default: false,
@@ -468,6 +489,83 @@ export default class TestEstateCertify extends Command {
       return;
     }
 
+    let releaseManifest: ReleaseManifest | undefined;
+    const shouldBuildReleaseManifest = Boolean(
+      flags['release-manifest-out'] ||
+        flags['registry-file'] ||
+        flags['previous-receipt'] ||
+        flags['waivers-file'],
+    );
+    if (shouldBuildReleaseManifest) {
+      try {
+        const waivers: ReleaseCoverageWaiver[] = flags['waivers-file']
+          ? await LoadReleaseWaiversFile(flags['waivers-file'])
+          : [];
+        const registry: OpenAppRegistry | undefined = flags['registry-file']
+          ? await LoadOpenAppRegistryFile(flags['registry-file'])
+          : undefined;
+        const previousReceipt = flags['previous-receipt']
+          ? await LoadEstateCertReceiptFile(flags['previous-receipt'])
+          : undefined;
+        releaseManifest = BuildReleaseManifestFromPlan(plan, { CoverageWaivers: waivers });
+        const completeness = VerifyReleaseManifestCompleteness({
+          Manifest: releaseManifest,
+          Registry: registry,
+          DagLayers: dag.Layers,
+          PreviousReceipt: previousReceipt,
+        });
+        if (!completeness.Valid) {
+          const errorMessage = `Release manifest completeness check failed: ${completeness.Errors.join(' | ')}`;
+          const failedReceipt = BuildEstateCertReceipt(
+            plan,
+            [],
+            'skipped',
+            'failed',
+            undefined,
+            errorMessage,
+            dryRun,
+            releaseManifest.ManifestHash,
+          );
+          if (flags['release-manifest-out']) {
+            await WriteReleaseManifestFile(flags['release-manifest-out'], releaseManifest);
+          }
+          if (flags['receipt-out']) {
+            await writeReceiptFile(flags['receipt-out'], failedReceipt);
+          }
+          this.log(
+            JSON.stringify(
+              { Plan: RedactPlanSecrets(plan), Receipt: failedReceipt, ReleaseManifest: releaseManifest },
+              null,
+              2,
+            ),
+          );
+          this.exit(1);
+          return;
+        }
+        if (flags['release-manifest-out']) {
+          await WriteReleaseManifestFile(flags['release-manifest-out'], releaseManifest);
+        }
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const failedReceipt = BuildEstateCertReceipt(
+          plan,
+          [],
+          'skipped',
+          'failed',
+          undefined,
+          errorMessage,
+          dryRun,
+          releaseManifest?.ManifestHash,
+        );
+        if (flags['receipt-out']) {
+          await writeReceiptFile(flags['receipt-out'], failedReceipt);
+        }
+        this.log(JSON.stringify({ Plan: RedactPlanSecrets(plan), Receipt: failedReceipt }, null, 2));
+        this.exit(1);
+        return;
+      }
+    }
+
     const stepRunner = dryRun ? undefined : this.createStepRunner();
     const receipt = await ExecuteEstateCertPlan(plan, {
       DryRun: dryRun,
@@ -475,9 +573,20 @@ export default class TestEstateCertify extends Command {
       ReceiptOutPath: flags['receipt-out'],
       StepRunner: stepRunner,
       Concurrency: concurrency,
+      ...(releaseManifest ? { ReleaseManifestHash: releaseManifest.ManifestHash } : {}),
     });
 
-    this.log(JSON.stringify({ Plan: RedactPlanSecrets(plan), Receipt: receipt }, null, 2));
+    this.log(
+      JSON.stringify(
+        {
+          Plan: RedactPlanSecrets(plan),
+          Receipt: receipt,
+          ...(releaseManifest ? { ReleaseManifest: releaseManifest } : {}),
+        },
+        null,
+        2,
+      ),
+    );
     if (receipt.OverallStatus === 'failed' || (!dryRun && receipt.OverallStatus !== 'passed')) {
       this.exit(1);
     }

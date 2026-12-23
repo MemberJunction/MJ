@@ -102,6 +102,8 @@ export interface ExecuteEstateCertPlanOptions {
   Concurrency?: number;
   /** Base environment merged under each step's `Env` when computing DB lock keys (defaults to `process.env`). */
   BaseEnv?: NodeJS.ProcessEnv;
+  /** Optional SHA-256 hash of the immutable `release-manifest.json` bound into the emitted receipt. */
+  ReleaseManifestHash?: string;
 }
 
 const DEFAULT_CLI_BIN_PATH = resolve(
@@ -1267,6 +1269,10 @@ async function executeSingleLayer(
       GitSha: layer.GitSha,
       ...(layer.CleanTree !== undefined ? { CleanTree: layer.CleanTree } : {}),
       ...(layer.SuiteWaiverReason !== undefined ? { SuiteWaiverReason: layer.SuiteWaiverReason } : {}),
+      ...(layer.SuiteNames && layer.SuiteNames.length > 0 ? { SuiteNames: [...layer.SuiteNames] } : {}),
+      ...(layer.AiConfigurations && layer.AiConfigurations.length > 0
+        ? { AiConfigurations: [...layer.AiConfigurations] }
+        : {}),
       HasNewCommitsSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
       ReleaseAction: layer.ReleaseAction,
       TestAction: layer.TestAction,
@@ -1365,6 +1371,7 @@ export async function ExecuteEstateCertPlan(
       collisionError,
       undefined,
       options.DryRun,
+      options.ReleaseManifestHash,
     );
     if (options.ReceiptOutPath) {
       await writeJsonFile(options.ReceiptOutPath, failedReceipt);
@@ -1480,6 +1487,7 @@ export async function ExecuteEstateCertPlan(
     manifestError,
     undefined,
     options.DryRun,
+    options.ReleaseManifestHash,
   );
   if (options.ReceiptOutPath) {
     await writeJsonFile(options.ReceiptOutPath, receipt);

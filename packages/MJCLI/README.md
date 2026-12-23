@@ -1406,11 +1406,15 @@ mj test compare --from-json baseline.json --from-json latest.json
 mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./benchmark-logs/baselines.json
 mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
 mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
+mj test benchmark --suite="Performance Benchmarks" --calibrate=5 --advisory
 
 # Plan or execute layered OpenApp estate certification (world seeding, no-teardown IT, tiered bench, SHA-bound receipt)
 mj test estate-certify --ref=HEAD --tier=edge --dry-run
 mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
-mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
+mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --release-manifest-out=./release-manifest.json --registry-file=./openapp-registry.json --previous-receipt=./prev-receipt.json --dry-run
+
+# Verify publish targets against an untampered, passed certification receipt and release manifest
+mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
 
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>

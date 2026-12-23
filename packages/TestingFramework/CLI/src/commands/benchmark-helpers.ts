@@ -1,5 +1,7 @@
 /**
- * @fileoverview Pure helpers for `mj test benchmark` flag resolution, metric extraction, and output formatting.
+ * @fileoverview Pure helpers for `mj test benchmark` flag resolution, metric extraction,
+ * outcome classification (`pass` / `regression` / `inconclusive`), empirical variance
+ * calibration, shadow/advisory gating, and output formatting.
  * @module @memberjunction/testing-cli
  */
 
@@ -17,6 +19,85 @@ import type { BenchmarkFlags, OutputFormat } from '../types';
 export const DEFAULT_BENCHMARK_BASELINE_FILE = './benchmark-logs/baselines.json';
 /** Default path to the append-only benchmark `history.jsonl` log. */
 export const DEFAULT_BENCHMARK_HISTORY_FILE = './benchmark-logs/history.jsonl';
+/** Default headline score drop threshold (points on a 0–100 scale) for variance calibration. */
+export const DEFAULT_HEADLINE_DROP_THRESHOLD = 3; // Default headline threshold from @cadam11 review #5027665361
+/** Default critical score drop threshold (points on a 0–100 scale) for variance calibration. */
+export const DEFAULT_CRITICAL_DROP_THRESHOLD = 2; // Default critical threshold from @cadam11 review #5027665361
+/** Maximum empirical false-positive rate allowed before threshold validation fails. */
+export const MAX_CALIBRATION_FALSE_POSITIVE_RATE = 0.05; // 5% FP ceiling required to validate thresholds
+/** Minimum repeated identical-config runs required to validate variance thresholds. */
+export const MIN_CALIBRATION_SAMPLE_COUNT = 3; // Minimum sample count for statistical variance estimate
+
+/** High-level benchmark verdict distinguishing real regressions from infrastructure noise. */
+export type BenchmarkVerdict = 'pass' | 'regression' | 'inconclusive';
+
+/** Machine-readable reason why a benchmark run was classified as `inconclusive`. */
+export type BenchmarkInconclusiveReason =
+    | 'provider-auth-401'
+    | 'provider-rate-limit-429'
+    | 'provider-server-5xx'
+    | 'network-timeout'
+    | 'missing-credentials'
+    | 'model-substitution'
+    | 'judge-error'
+    | 'malformed-judge-output';
+
+/** Inputs evaluated by {@link ClassifyBenchmarkOutcome}. */
+export interface BenchmarkOutcomeClassificationInput {
+    ExecutionPassed: boolean;
+    ComparisonPassed: boolean;
+    CompareEnabled: boolean;
+    SkipGatePassed?: boolean;
+    ShadowMode?: boolean;
+    ErrorMessages?: readonly string[];
+    HttpStatusCodes?: readonly number[];
+    ExpectedModel?: string;
+    ActualModel?: string;
+    JudgeError?: string;
+    MalformedJudgeOutput?: boolean;
+}
+
+/** Structured outcome classification returned by {@link ClassifyBenchmarkOutcome}. */
+export interface BenchmarkOutcomeClassification {
+    Verdict: BenchmarkVerdict;
+    ExitCode: 0 | 1 | 2;
+    InconclusiveReason?: BenchmarkInconclusiveReason;
+    RecommendedAction?: 'retry-or-alert-ops';
+    AdvisoryOnly: boolean;
+    Reason?: string;
+}
+
+/** Optional thresholds for {@link ComputeBenchmarkVarianceCalibration}. */
+export interface BenchmarkVarianceCalibrationOptions {
+    HeadlineDropThreshold?: number;
+    CriticalDropThreshold?: number;
+}
+
+/** Empirical variance calibration summary across N identical-config runs. */
+export interface BenchmarkVarianceCalibrationResult {
+    SampleCount: number;
+    Mean: number;
+    StdDev: number;
+    Min: number;
+    Max: number;
+    Median: number;
+    MaxObservedDrop: number;
+    HeadlineDropThreshold: number;
+    CriticalDropThreshold: number;
+    HeadlineFalsePositiveRate: number;
+    CriticalFalsePositiveRate: number;
+    ThresholdValidated: boolean;
+}
+
+/** Structured diagnostic signals extracted from {@link TestRunResult} entries. */
+export interface BenchmarkRunDiagnostics {
+    ErrorMessages: string[];
+    HttpStatusCodes: number[];
+    ExpectedModel?: string;
+    ActualModel?: string;
+    JudgeError?: string;
+    MalformedJudgeOutput: boolean;
+}
 
 /**
  * Validated and normalized configuration derived from `mj test benchmark` arguments and flags.
@@ -35,6 +116,8 @@ export interface ResolvedBenchmarkConfig {
     DbHostType?: 'local-docker' | 'ci-container' | 'local-native' | 'remote';
     SkipDbCalibration: boolean;
     Transport?: 'server' | 'client' | 'all';
+    CalibrateRuns?: number;
+    ShadowMode: boolean;
 }
 
 /**
@@ -51,11 +134,29 @@ export interface BenchmarkExecutionSummary {
     TotalTests: number;
     DurationMs: number;
     SkipGatePassed?: boolean;
+    Verdict?: BenchmarkVerdict;
+    InconclusiveReason?: BenchmarkInconclusiveReason;
+    RecommendedAction?: 'retry-or-alert-ops';
+    AdvisoryOnly?: boolean;
+    ShadowMode?: boolean;
+    Calibration?: BenchmarkVarianceCalibrationResult;
     BaselineUpdated: boolean;
     BaselineUpdateRefusedReason?: string;
     BaselineFile: string;
     HistoryFile: string;
 }
+
+const MISSING_CREDENTIALS_PATTERN =
+    /(?:missing|unset|no|invalid\s+empty)\s+(?:vendor\s+)?(?:api[\s_-]?key|credentials)|api[\s_-]?key\s+(?:is\s+)?(?:missing|not\s+set|required|unset)|AI_VENDOR_API_KEY|credentials\s+(?:are\s+)?(?:missing|not\s+configured|unavailable)/i;
+const AUTH_401_PATTERN = /\b(?:HTTP\s*)?401\b|\bUnauthorized\b/i;
+const RATE_LIMIT_429_PATTERN = /\b(?:HTTP\s*)?429\b|rate[\s_-]?limit|too\s+many\s+requests|quota\s+exceeded/i;
+const SERVER_5XX_PATTERN =
+    /\b(?:HTTP\s*)?5\d{2}\b|\b(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b/i;
+const NETWORK_TIMEOUT_PATTERN =
+    /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b|fetch\s+failed|network\s+timeout|request\s+timed?\s+out|socket\s+hang\s+up|aborted\s+due\s+to\s+timeout/i;
+const MALFORMED_JUDGE_PATTERN =
+    /malformed\s+judge(?:\s+output)?|invalid\s+json\s+(?:from|in)\s+judge|unparseable\s+judge/i;
+const JUDGE_ERROR_PATTERN = /judge\s+(?:execution\s+)?(?:error|failed|crashed|exception)/i;
 
 /**
  * Validates and resolves CLI arguments and flags for `mj test benchmark`.
@@ -75,6 +176,11 @@ export function ResolveBenchmarkConfig(
     ) {
         throw new Error(
             `Invalid --transport value '${String(flags.Transport)}': expected 'server', 'client', or 'all'.`
+        );
+    }
+    if (flags.Calibrate !== undefined && (!Number.isInteger(flags.Calibrate) || flags.Calibrate < 1)) {
+        throw new Error(
+            `Invalid --calibrate value '${String(flags.Calibrate)}': expected a positive integer >= 1.`
         );
     }
 
@@ -98,6 +204,330 @@ export function ResolveBenchmarkConfig(
         DbHostType: flags.DbHostType,
         SkipDbCalibration: Boolean(flags.SkipDbCalibration),
         Transport: flags.Transport,
+        CalibrateRuns: flags.Calibrate,
+        ShadowMode: Boolean(flags.Advisory),
+    };
+}
+
+/**
+ * Detects whether structured fields or diagnostic messages indicate an `inconclusive`
+ * infrastructure/provider/judge condition rather than a genuine benchmark regression.
+ */
+export function DetectInconclusiveReason(
+    input: Pick<
+        BenchmarkOutcomeClassificationInput,
+        | 'ErrorMessages'
+        | 'HttpStatusCodes'
+        | 'ExpectedModel'
+        | 'ActualModel'
+        | 'JudgeError'
+        | 'MalformedJudgeOutput'
+    >
+): { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined {
+    const modelMismatch = detectModelSubstitution(input.ExpectedModel, input.ActualModel);
+    if (modelMismatch) {
+        return modelMismatch;
+    }
+    if (input.MalformedJudgeOutput) {
+        return { Reason: 'malformed-judge-output', Detail: 'Judge produced malformed output' };
+    }
+    if (input.JudgeError && input.JudgeError.trim().length > 0) {
+        return { Reason: 'judge-error', Detail: input.JudgeError.trim() };
+    }
+    const statusMatch = detectInconclusiveHttpStatus(input.HttpStatusCodes ?? []);
+    if (statusMatch) {
+        return statusMatch;
+    }
+    return detectInconclusiveErrorMessage(input.ErrorMessages ?? []);
+}
+
+function detectModelSubstitution(
+    expectedModel: string | undefined,
+    actualModel: string | undefined
+): { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined {
+    const expected = expectedModel?.trim();
+    const actual = actualModel?.trim();
+    if (expected && actual && expected !== actual) {
+        return {
+            Reason: 'model-substitution',
+            Detail: `Unexpected model substitution: expected '${expected}', got '${actual}'`,
+        };
+    }
+    return undefined;
+}
+
+function detectInconclusiveHttpStatus(
+    codes: readonly number[]
+): { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined {
+    for (const code of codes) {
+        if (code === 401) {
+            return { Reason: 'provider-auth-401', Detail: 'Provider returned HTTP 401 Unauthorized' };
+        }
+        if (code === 429) {
+            return { Reason: 'provider-rate-limit-429', Detail: 'Provider returned HTTP 429 Rate Limit' };
+        }
+        if (code >= 500 && code <= 599) {
+            return { Reason: 'provider-server-5xx', Detail: `Provider returned HTTP ${code}` };
+        }
+    }
+    return undefined;
+}
+
+function detectInconclusiveErrorMessage(
+    messages: readonly string[]
+): { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined {
+    for (const raw of messages) {
+        const message = raw.trim();
+        if (!message) {
+            continue;
+        }
+        if (MISSING_CREDENTIALS_PATTERN.test(message)) {
+            return { Reason: 'missing-credentials', Detail: message };
+        }
+        if (AUTH_401_PATTERN.test(message)) {
+            return { Reason: 'provider-auth-401', Detail: message };
+        }
+        if (RATE_LIMIT_429_PATTERN.test(message)) {
+            return { Reason: 'provider-rate-limit-429', Detail: message };
+        }
+        if (SERVER_5XX_PATTERN.test(message)) {
+            return { Reason: 'provider-server-5xx', Detail: message };
+        }
+        if (NETWORK_TIMEOUT_PATTERN.test(message)) {
+            return { Reason: 'network-timeout', Detail: message };
+        }
+        if (MALFORMED_JUDGE_PATTERN.test(message)) {
+            return { Reason: 'malformed-judge-output', Detail: message };
+        }
+        if (JUDGE_ERROR_PATTERN.test(message)) {
+            return { Reason: 'judge-error', Detail: message };
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Classifies a benchmark run as `'pass'`, `'regression'`, or `'inconclusive'`:
+ * - Exit `0`: pass, or baseline regression when `ShadowMode` (advisory) is enabled.
+ * - Exit `1`: confirmed test failure, skip-gate failure, or non-advisory regression.
+ * - Exit `2`: `inconclusive` infra/provider/judge/model-substitution failure (never blamed as regression).
+ */
+export function ClassifyBenchmarkOutcome(
+    input: BenchmarkOutcomeClassificationInput
+): BenchmarkOutcomeClassification {
+    const skipGatePassed = input.SkipGatePassed ?? true;
+    const shadowMode = Boolean(input.ShadowMode);
+
+    const inconclusive = DetectInconclusiveReason(input);
+    if (inconclusive) {
+        return {
+            Verdict: 'inconclusive',
+            ExitCode: 2,
+            InconclusiveReason: inconclusive.Reason,
+            RecommendedAction: 'retry-or-alert-ops',
+            AdvisoryOnly: false,
+            Reason: inconclusive.Detail,
+        };
+    }
+
+    if (!input.ExecutionPassed || !skipGatePassed) {
+        return {
+            Verdict: 'regression',
+            ExitCode: 1,
+            AdvisoryOnly: false,
+            Reason: !input.ExecutionPassed
+                ? 'One or more benchmark tests failed execution'
+                : 'Skip gate failed (disallowed skip or zero executed tests)',
+        };
+    }
+
+    if (input.CompareEnabled && !input.ComparisonPassed) {
+        return {
+            Verdict: 'regression',
+            ExitCode: shadowMode ? 0 : 1,
+            AdvisoryOnly: shadowMode,
+            Reason: shadowMode
+                ? 'Benchmark regression detected in advisory/shadow mode'
+                : 'Benchmark regression detected against baseline',
+        };
+    }
+
+    return {
+        Verdict: 'pass',
+        ExitCode: 0,
+        AdvisoryOnly: false,
+    };
+}
+
+/**
+ * Computes empirical variance calibration across N repeated identical-config benchmark scores.
+ * Uses sample standard deviation (`n - 1` denominator for `n >= 2`) and evaluates the pairwise
+ * ordered false-positive rate `P(score_i - score_j >= threshold)` for `i !== j`.
+ */
+export function ComputeBenchmarkVarianceCalibration(
+    scores: readonly number[],
+    options: BenchmarkVarianceCalibrationOptions = {}
+): BenchmarkVarianceCalibrationResult {
+    const headlineThreshold = options.HeadlineDropThreshold ?? DEFAULT_HEADLINE_DROP_THRESHOLD;
+    const criticalThreshold = options.CriticalDropThreshold ?? DEFAULT_CRITICAL_DROP_THRESHOLD;
+
+    if (!Number.isFinite(headlineThreshold) || headlineThreshold < 0) {
+        throw new Error(`Invalid HeadlineDropThreshold '${headlineThreshold}': expected a non-negative finite number.`);
+    }
+    if (!Number.isFinite(criticalThreshold) || criticalThreshold < 0) {
+        throw new Error(`Invalid CriticalDropThreshold '${criticalThreshold}': expected a non-negative finite number.`);
+    }
+    for (const score of scores) {
+        if (!Number.isFinite(score)) {
+            throw new Error(`Invalid calibration score '${score}': all scores must be finite numbers.`);
+        }
+    }
+
+    const sampleCount = scores.length;
+    if (sampleCount === 0) {
+        return {
+            SampleCount: 0,
+            Mean: 0,
+            StdDev: 0,
+            Min: 0,
+            Max: 0,
+            Median: 0,
+            MaxObservedDrop: 0,
+            HeadlineDropThreshold: headlineThreshold,
+            CriticalDropThreshold: criticalThreshold,
+            HeadlineFalsePositiveRate: 0,
+            CriticalFalsePositiveRate: 0,
+            ThresholdValidated: false,
+        };
+    }
+
+    const sorted = [...scores].sort((a, b) => a - b);
+    const min = sorted[0];
+    const max = sorted[sampleCount - 1];
+    const mean = scores.reduce((sum, s) => sum + s, 0) / sampleCount;
+    const variance =
+        sampleCount >= 2
+            ? scores.reduce((sum, s) => sum + (s - mean) ** 2, 0) / (sampleCount - 1)
+            : 0;
+    const stdDev = Math.sqrt(variance);
+    const mid = Math.floor(sampleCount / 2);
+    const median = sampleCount % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    const maxObservedDrop = max - min;
+
+    const { HeadlineFpRate, CriticalFpRate } = computePairwiseFalsePositiveRates(
+        scores,
+        headlineThreshold,
+        criticalThreshold
+    );
+    const thresholdValidated =
+        sampleCount >= MIN_CALIBRATION_SAMPLE_COUNT &&
+        HeadlineFpRate <= MAX_CALIBRATION_FALSE_POSITIVE_RATE &&
+        CriticalFpRate <= MAX_CALIBRATION_FALSE_POSITIVE_RATE;
+
+    return {
+        SampleCount: sampleCount,
+        Mean: mean,
+        StdDev: stdDev,
+        Min: min,
+        Max: max,
+        Median: median,
+        MaxObservedDrop: maxObservedDrop,
+        HeadlineDropThreshold: headlineThreshold,
+        CriticalDropThreshold: criticalThreshold,
+        HeadlineFalsePositiveRate: HeadlineFpRate,
+        CriticalFalsePositiveRate: CriticalFpRate,
+        ThresholdValidated: thresholdValidated,
+    };
+}
+
+function computePairwiseFalsePositiveRates(
+    scores: readonly number[],
+    headlineThreshold: number,
+    criticalThreshold: number
+): { HeadlineFpRate: number; CriticalFpRate: number } {
+    const n = scores.length;
+    if (n < 2) {
+        return { HeadlineFpRate: 0, CriticalFpRate: 0 };
+    }
+    let totalPairs = 0;
+    let headlineFp = 0;
+    let criticalFp = 0;
+    for (let i = 0; i < n; i += 1) {
+        for (let j = 0; j < n; j += 1) {
+            if (i === j) {
+                continue;
+            }
+            totalPairs += 1;
+            const drop = scores[i] - scores[j];
+            if (drop >= headlineThreshold) {
+                headlineFp += 1;
+            }
+            if (drop >= criticalThreshold) {
+                criticalFp += 1;
+            }
+        }
+    }
+    return {
+        HeadlineFpRate: headlineFp / totalPairs,
+        CriticalFpRate: criticalFp / totalPairs,
+    };
+}
+
+/**
+ * Extracts diagnostic signals (error messages, HTTP statuses, model mismatches, judge errors)
+ * from one or more {@link TestRunResult} entries for {@link ClassifyBenchmarkOutcome}.
+ */
+export function ExtractDiagnosticsFromTestResults(
+    testResults: ReadonlyArray<TestRunResult>
+): BenchmarkRunDiagnostics {
+    const errorMessages: string[] = [];
+    const httpStatusCodes: number[] = [];
+    let expectedModel: string | undefined;
+    let actualModel: string | undefined;
+    let judgeError: string | undefined;
+    let malformedJudgeOutput = false;
+
+    for (const testResult of testResults) {
+        if (testResult.errorMessage && testResult.errorMessage.trim().length > 0) {
+            errorMessages.push(testResult.errorMessage.trim());
+        }
+        for (const oracle of testResult.oracleResults ?? []) {
+            if (!oracle.passed && oracle.message && oracle.message.trim().length > 0) {
+                errorMessages.push(oracle.message.trim());
+            }
+            const details = oracle.details;
+            if (!details || typeof details !== 'object') {
+                continue;
+            }
+            const rec = details as Record<string, unknown>;
+            if (typeof rec.HttpStatus === 'number' && Number.isFinite(rec.HttpStatus)) {
+                httpStatusCodes.push(rec.HttpStatus);
+            }
+            if (typeof rec.StatusCode === 'number' && Number.isFinite(rec.StatusCode)) {
+                httpStatusCodes.push(rec.StatusCode);
+            }
+            if (!expectedModel && typeof rec.ExpectedModel === 'string' && rec.ExpectedModel.trim()) {
+                expectedModel = rec.ExpectedModel.trim();
+            }
+            if (!actualModel && typeof rec.ActualModel === 'string' && rec.ActualModel.trim()) {
+                actualModel = rec.ActualModel.trim();
+            }
+            if (!judgeError && typeof rec.JudgeError === 'string' && rec.JudgeError.trim()) {
+                judgeError = rec.JudgeError.trim();
+            }
+            if (rec.MalformedJudgeOutput === true) {
+                malformedJudgeOutput = true;
+            }
+        }
+    }
+
+    return {
+        ErrorMessages: errorMessages,
+        HttpStatusCodes: httpStatusCodes,
+        ...(expectedModel ? { ExpectedModel: expectedModel } : {}),
+        ...(actualModel ? { ActualModel: actualModel } : {}),
+        ...(judgeError ? { JudgeError: judgeError } : {}),
+        MalformedJudgeOutput: malformedJudgeOutput,
     };
 }
 
@@ -145,23 +575,25 @@ export function ExtractBenchmarkMetricsFromTestResult(
 }
 
 /**
- * Computes the CLI exit code for `mj test benchmark`: returns `0` only when test execution
- * succeeded, the skip gate passed (at least one test executed with no disallowed skips), and
- * (if comparison is enabled) no Layer 1 structural or Layer 2 calibrated latency regression occurred.
+ * Computes the CLI exit code for `mj test benchmark`:
+ * - `0`: pass, or regression when `shadowMode` is enabled
+ * - `1`: test failure, skip-gate failure, or confirmed regression
+ * - `2`: `inconclusive` infrastructure/provider/judge condition
  */
 export function EvaluateBenchmarkExitCode(
     executionPassed: boolean,
     comparisonPassed: boolean,
     compareEnabled: boolean,
-    skipGatePassed: boolean = true
+    skipGatePassed: boolean = true,
+    shadowMode: boolean = false
 ): number {
-    if (!executionPassed || !skipGatePassed) {
-        return 1;
-    }
-    if (compareEnabled && !comparisonPassed) {
-        return 1;
-    }
-    return 0;
+    return ClassifyBenchmarkOutcome({
+        ExecutionPassed: executionPassed,
+        ComparisonPassed: comparisonPassed,
+        CompareEnabled: compareEnabled,
+        SkipGatePassed: skipGatePassed,
+        ShadowMode: shadowMode,
+    }).ExitCode;
 }
 
 /**
@@ -186,17 +618,7 @@ export function FormatBenchmarkReport(
     }
 
     if (format === 'markdown') {
-        const lines = [
-            `# Benchmark Run: ${execution.TargetName}`,
-            ``,
-            `- **Mode**: \`${execution.Mode}\` | **Run ID**: \`${execution.RunId}\` | **Status**: **${execution.Status}**`,
-            `- **Tests**: ${execution.PassedTests}/${execution.TotalTests} passed (${execution.FailedTests} failed) in ${execution.DurationMs}ms`,
-            `- **Baseline File**: \`${execution.BaselineFile}\`${execution.BaselineUpdated ? ' *(updated)*' : ''}`,
-            `- **History File**: \`${execution.HistoryFile}\``,
-            ``,
-            comparison.SummaryMarkdown,
-        ];
-        return lines.join('\n');
+        return formatMarkdownReport(comparison, execution);
     }
 
     return formatConsoleReport(comparison, execution);
@@ -220,6 +642,47 @@ export function ResolveGitCommitShortSha(override?: string): string | undefined 
     }
 }
 
+function formatVerdictBadge(execution: BenchmarkExecutionSummary): string {
+    if (execution.Verdict === 'inconclusive') {
+        return ' [INCONCLUSIVE]';
+    }
+    if (execution.AdvisoryOnly) {
+        return ' [ADVISORY]';
+    }
+    return '';
+}
+
+function formatMarkdownReport(
+    comparison: PerfBaselineComparisonResult,
+    execution: BenchmarkExecutionSummary
+): string {
+    const badge = formatVerdictBadge(execution);
+    const lines = [
+        `# Benchmark Run: ${execution.TargetName}${badge}`,
+        ``,
+        `- **Mode**: \`${execution.Mode}\` | **Run ID**: \`${execution.RunId}\` | **Status**: **${execution.Status}**`,
+        `- **Tests**: ${execution.PassedTests}/${execution.TotalTests} passed (${execution.FailedTests} failed) in ${execution.DurationMs}ms`,
+        `- **Baseline File**: \`${execution.BaselineFile}\`${execution.BaselineUpdated ? ' *(updated)*' : ''}`,
+        `- **History File**: \`${execution.HistoryFile}\``,
+    ];
+    if (execution.Verdict) {
+        lines.push(`- **Verdict**: \`${execution.Verdict}\`${execution.AdvisoryOnly ? ' (`[ADVISORY]` shadow mode)' : ''}`);
+    }
+    if (execution.InconclusiveReason) {
+        lines.push(
+            `- **Inconclusive Reason**: \`${execution.InconclusiveReason}\` | **Recommended Action**: \`${execution.RecommendedAction ?? 'retry-or-alert-ops'}\``
+        );
+    }
+    if (execution.Calibration) {
+        const cal = execution.Calibration;
+        lines.push(
+            `- **Variance Calibration**: n=${cal.SampleCount}, mean=${cal.Mean.toFixed(2)}, σ=${cal.StdDev.toFixed(2)}, range=[${cal.Min.toFixed(2)}, ${cal.Max.toFixed(2)}], median=${cal.Median.toFixed(2)}, maxDrop=${cal.MaxObservedDrop.toFixed(2)}, headlineFP=${(cal.HeadlineFalsePositiveRate * 100).toFixed(1)}%, criticalFP=${(cal.CriticalFalsePositiveRate * 100).toFixed(1)}%, ThresholdValidated=${cal.ThresholdValidated}`
+        );
+    }
+    lines.push(``, comparison.SummaryMarkdown);
+    return lines.join('\n');
+}
+
 function formatConsoleReport(
     comparison: PerfBaselineComparisonResult,
     execution: BenchmarkExecutionSummary
@@ -229,15 +692,27 @@ function formatConsoleReport(
         : execution.BaselineUpdateRefusedReason
           ? ` [UPDATE REFUSED: ${execution.BaselineUpdateRefusedReason}]`
           : '';
+    const badge = formatVerdictBadge(execution);
     const lines: string[] = [
         '',
-        `=== MJ Benchmark: ${execution.TargetName} (${execution.Mode}) ===`,
+        `=== MJ Benchmark: ${execution.TargetName} (${execution.Mode})${badge} ===`,
         `  Run ID   : ${execution.RunId} | Status: ${execution.Status} (${execution.PassedTests}/${execution.TotalTests} passed, ${execution.DurationMs}ms)`,
         `  Baseline : ${execution.BaselineFile}${baselineStatusNote}`,
         `  History  : ${execution.HistoryFile}`,
-        '',
-        comparison.SummaryTable,
-        '',
     ];
+    if (execution.Verdict === 'inconclusive') {
+        lines.push(
+            `  Verdict  : INCONCLUSIVE (${execution.InconclusiveReason ?? 'unknown'}) — recommended action: ${execution.RecommendedAction ?? 'retry-or-alert-ops'}`
+        );
+    } else if (execution.AdvisoryOnly) {
+        lines.push('  Verdict  : [ADVISORY] regression reported in shadow mode (exit 0)');
+    }
+    if (execution.Calibration) {
+        const cal = execution.Calibration;
+        lines.push(
+            `  Calib    : n=${cal.SampleCount}, mean=${cal.Mean.toFixed(2)}, σ=${cal.StdDev.toFixed(2)}, maxDrop=${cal.MaxObservedDrop.toFixed(2)}, headlineFP=${(cal.HeadlineFalsePositiveRate * 100).toFixed(1)}%, criticalFP=${(cal.CriticalFalsePositiveRate * 100).toFixed(1)}%, validated=${cal.ThresholdValidated}`
+        );
+    }
+    lines.push('', comparison.SummaryTable, '');
     return lines.join('\n');
 }
