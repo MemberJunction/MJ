@@ -57,7 +57,7 @@ import {
 } from './graphql-pen-it.helpers';
 
 const BUNDLE = 'graphql-resolver-pen-it';
-const ECHO_AGENT_NAME = 'Echo Test Agent';
+const ECHO_AGENT_NAME = 'IT: Echo Agent';
 
 /**
  * Explicit coverage declarations consumed by the GraphQL resolver coverage ratchet.
@@ -571,7 +571,7 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
         const ownerCount = (ownerRead.Data?.RunDynamicView as { RowCount?: number } | undefined)?.RowCount;
         if (ownerRead.Status !== 200 || ownerRead.Errors.length > 0 || ownerCount !== 1) {
             findings.push(
-                `RLS positive control failed: tenant A could not read its own fixture ${victimRunId} (HTTP ${ownerRead.Status}, RowCount=${String(ownerCount)})`
+                `RLS positive control failed: tenant A could not read its own fixture ${victimRunId} (HTTP ${ownerRead.Status}, RowCount=${String(ownerCount)}, Body=${ownerRead.RawBody.slice(0, 320)})`
             );
         }
 

@@ -62,6 +62,51 @@ const BUNDLE = 'graphql-fls-sqli-xss-pen-it';
 const SEEDED_PARAMETERIZED_QUERY_NAME = 'Entity Records By Tag';
 const FLS_PROPAGATION_TIMEOUT_MS = 60_000;
 const FLS_PROPAGATION_POLL_MS = 500;
+export const SYSTEM_USER_ANTI_LOCKOUT_MESSAGE = 'leave the MJ system user unable to';
+
+export interface SnapshotPermissionRowHandle {
+    Delete(): Promise<boolean>;
+    readonly LatestResult?: { readonly CompleteMessage?: string } | null;
+}
+
+/**
+ * Returns true only when deleting a snapshot permission row was blocked by the
+ * intentional system-user anti-lockout guard (`systemUserFieldAccess.ts`).
+ */
+export function IsSystemUserAntiLockoutError(message: string | undefined): boolean {
+    return typeof message === 'string' && message.includes(SYSTEM_USER_ANTI_LOCKOUT_MESSAGE);
+}
+
+/**
+ * Deletes snapshot `MJ: Entity Field Permissions` rows created during FS3 teardown.
+ * Unexpected delete failures or thrown exceptions are always appended to `cleanupErrors`.
+ * Only when `flsDisabled` is true is the exact system-user anti-lockout message tolerated,
+ * because disabling FLS keeps those inert System-role snapshot rows by design
+ * (`fls-client.checks.ts`, `systemUserFieldAccess.ts`).
+ */
+export async function DeleteSnapshotPermissionRows(
+    loadRow: (permId: string) => Promise<SnapshotPermissionRowHandle | null>,
+    createdPermIds: readonly string[],
+    cleanupErrors: string[],
+    flsDisabled: boolean
+): Promise<void> {
+    for (const permId of createdPermIds) {
+        try {
+            const permRow = await loadRow(permId);
+            if (permRow && !(await permRow.Delete())) {
+                const message = permRow.LatestResult?.CompleteMessage ?? 'unknown';
+                if (!flsDisabled || !IsSystemUserAntiLockoutError(message)) {
+                    cleanupErrors.push(`Failed deleting snapshot permission row ${permId}: ${message}`);
+                }
+            }
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (!flsDisabled || !IsSystemUserAntiLockoutError(message)) {
+                cleanupErrors.push(`Exception deleting snapshot permission row ${permId}: ${message}`);
+            }
+        }
+    }
+}
 
 /**
  * Explicit coverage declarations consumed by the GraphQL resolver coverage ratchet.
@@ -539,6 +584,7 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
                 const company = await ctx.Provider.GetEntityObject<MJCompanyEntity>('MJ: Companies', ctx.User);
                 company.NewRecord();
                 company.Name = `${PEN_IT_TAG_PREFIX}fs3_co`;
+                company.Description = 'Temporary pen-IT fixture';
                 Assert(await company.Save(), `${BUNDLE}.FS3: failed creating z_neg_* company: ${company.LatestResult?.CompleteMessage}`);
                 createdCompanyId = company.ID;
                 companyId = company.ID;
@@ -607,9 +653,13 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         });
         FailIfFindings(`${BUNDLE}.FS3`, findings, 5);
     } finally {
-        // 1. Disable EnableFieldLevelSecurity on MJ: Employees FIRST and refresh provider metadata
-        // so the server's anti-lockout guard allows deleting the snapshot System Allow rows below.
+        // 1. Disable EnableFieldLevelSecurity on MJ: Employees FIRST and refresh provider metadata.
+        // Per systemUserFieldAccess.ts, the anti-lockout guard still blocks deleting System-role
+        // Allow rows even when EnableFieldLevelSecurity === false (those rows remain inert per
+        // fls-client.checks.ts's "disable keeps rows" semantic).
+        let flsDisabled = false;
         if (entityRow && !priorFlsFlag) {
+            let saveSucceeded = false;
             try {
                 const restoreEnt = ClientEntityRecord(ctx);
                 if (!(await restoreEnt.Load(entityRow.ID))) {
@@ -618,33 +668,36 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
                     restoreEnt.EnableFieldLevelSecurity = false;
                     if (!(await restoreEnt.Save())) {
                         cleanupErrors.push(`Failed restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${restoreEnt.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    } else {
+                        saveSucceeded = true;
                     }
                 }
             } catch (err) {
                 cleanupErrors.push(`Exception restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${err instanceof Error ? err.message : String(err)}`);
             }
+            let refreshSucceeded = false;
             try {
                 await ctx.Provider.Refresh();
+                refreshSucceeded = true;
             } catch (err) {
                 cleanupErrors.push(`Failed refreshing provider metadata after disabling FLS: ${err instanceof Error ? err.message : String(err)}`);
             }
+            flsDisabled = saveSucceeded && refreshSucceeded;
         }
         // 2. Delete all snapshot permission rows created by this run (F-12), isolated per row.
         if (targetFieldIds.length > 0) {
             try {
                 const currentPermIds = await listEntityFieldPermissionIds(ctx, targetFieldIds);
                 const createdPermIds = currentPermIds.filter((id) => !preExistingPermIds.has(id));
-                for (const permId of createdPermIds) {
-                    try {
+                await DeleteSnapshotPermissionRows(
+                    async (permId) => {
                         const permRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
-                        const loaded = await permRow.Load(permId);
-                        if (loaded && !(await permRow.Delete())) {
-                            cleanupErrors.push(`Failed deleting snapshot permission row ${permId}: ${permRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
-                        }
-                    } catch (err) {
-                        cleanupErrors.push(`Exception deleting snapshot permission row ${permId}: ${err instanceof Error ? err.message : String(err)}`);
-                    }
-                }
+                        return (await permRow.Load(permId)) ? permRow : null;
+                    },
+                    createdPermIds,
+                    cleanupErrors,
+                    flsDisabled
+                );
             } catch (err) {
                 cleanupErrors.push(`Failed enumerating snapshot permission rows for cleanup: ${err instanceof Error ? err.message : String(err)}`);
             }

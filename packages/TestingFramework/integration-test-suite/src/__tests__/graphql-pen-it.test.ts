@@ -45,12 +45,15 @@ import {
     RunWebSocketAuthMatrix,
 } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import {
+    DeleteSnapshotPermissionRows,
     FS_COVERAGE_MANIFEST_CLAIMS as FS_CLAIMS,
+    IsSystemUserAntiLockoutError,
     RunFlsExfiltrationMatrix,
     RunQueryEscapeMatrix,
     RunSqliRunViewMatrix,
     RunXssOutputSafetyMatrix,
     SQLI_RUNVIEW_VECTORS,
+    SYSTEM_USER_ANTI_LOCKOUT_MESSAGE,
     XSS_PAYLOAD_VECTORS,
 } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 
@@ -912,6 +915,72 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(errors.some((e) => e.includes('scope delete denied'))).toBe(true);
         expect(errors.some((e) => e.includes('key load boom'))).toBe(true);
         expect(errors.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('DeleteSnapshotPermissionRows tolerates exact anti-lockout message only after FLS is disabled and keeps reporting unexpected errors (Sonnet F-1)', async () => {
+        const antiLockoutMsg =
+            `This change would ${SYSTEM_USER_ANTI_LOCKOUT_MESSAGE} read field 'Email' on 'MJ: Employees'.`;
+        expect(IsSystemUserAntiLockoutError(antiLockoutMsg)).toBe(true);
+        expect(IsSystemUserAntiLockoutError('FK constraint violation')).toBe(false);
+        expect(IsSystemUserAntiLockoutError(undefined)).toBe(false);
+
+        const rows = new Map<string, { Delete: () => Promise<boolean>; LatestResult: { CompleteMessage: string } }>([
+            [
+                'perm-system-lockout',
+                {
+                    Delete: async () => false,
+                    LatestResult: { CompleteMessage: antiLockoutMsg },
+                },
+            ],
+            [
+                'perm-unexpected-fail',
+                {
+                    Delete: async () => false,
+                    LatestResult: { CompleteMessage: 'database deadlock deleting row' },
+                },
+            ],
+            [
+                'perm-deleted-ok',
+                {
+                    Delete: async () => true,
+                    LatestResult: { CompleteMessage: '' },
+                },
+            ],
+        ]);
+
+        const loadRow = async (permId: string) => {
+            if (permId === 'perm-throws') {
+                throw new Error('permission row load boom');
+            }
+            return rows.get(permId) ?? null;
+        };
+
+        // After EnableFieldLevelSecurity=false is restored: anti-lockout message is tolerated,
+        // while unexpected delete failures and thrown exceptions still push to cleanupErrors.
+        const errorsAfterDisable: string[] = [];
+        await DeleteSnapshotPermissionRows(
+            loadRow,
+            ['perm-system-lockout', 'perm-unexpected-fail', 'perm-deleted-ok', 'perm-throws', 'perm-missing'],
+            errorsAfterDisable,
+            true
+        );
+        expect(errorsAfterDisable).toHaveLength(2);
+        expect(errorsAfterDisable[0]).toContain('perm-unexpected-fail');
+        expect(errorsAfterDisable[0]).toContain('database deadlock deleting row');
+        expect(errorsAfterDisable[1]).toContain('perm-throws');
+        expect(errorsAfterDisable[1]).toContain('permission row load boom');
+
+        // If EnableFieldLevelSecurity=false was NOT confirmed restored, even anti-lockout fails loudly.
+        const errorsWithoutDisable: string[] = [];
+        await DeleteSnapshotPermissionRows(
+            loadRow,
+            ['perm-system-lockout'],
+            errorsWithoutDisable,
+            false
+        );
+        expect(errorsWithoutDisable).toHaveLength(1);
+        expect(errorsWithoutDisable[0]).toContain('perm-system-lockout');
+        expect(errorsWithoutDisable[0]).toContain(SYSTEM_USER_ANTI_LOCKOUT_MESSAGE);
     });
 
     it.each(['sqlserver', 'postgresql'] as const)(
