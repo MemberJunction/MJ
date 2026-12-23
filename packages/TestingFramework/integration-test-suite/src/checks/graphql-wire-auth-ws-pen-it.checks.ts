@@ -46,6 +46,8 @@ import {
     ResolveGraphQLEndpoint,
     RevokeUserApiKey,
     SendRawGraphQLRequest,
+    ThrowIfCleanupErrors,
+    WaitForApiKeyPropagation,
     WS_CLOSE_FORBIDDEN,
     type GraphQLWireEndpoint,
     type ProvisionedUserApiKey,
@@ -679,14 +681,17 @@ export async function CheckWa2SpoofedHeadersAndImpersonation(ctx: IntegrationChe
     const userB = await RequireSeededUser(ctx, SEEDED_SCOPED_B_EMAIL, `${BUNDLE}.WA2`);
     let activeKey: ProvisionedUserApiKey | undefined;
     let toRevokeKey: ProvisionedUserApiKey | undefined;
+    const cleanupErrors: string[] = [];
 
     try {
         activeKey = await ProvisionUserApiKey(ctx, userB, 'wa2_active_user', ['user:read']);
+        await WaitForApiKeyPropagation(endpoint, activeKey.RawKey, `${BUNDLE}.WA2 (userB)`);
         const userBHeaders = BuildUserApiKeyHeaders(activeKey.RawKey);
         const identity = await AssertPositiveControl(endpoint, userBHeaders, `${BUNDLE}.WA2 (userB)`);
         Assert(UUIDsEqual(identity.ID, userB.ID), `${BUNDLE}.WA2: userB positive control mismatch`);
 
         toRevokeKey = await ProvisionUserApiKey(ctx, userB, 'wa2_revoke_target', ['user:read']);
+        await WaitForApiKeyPropagation(endpoint, toRevokeKey.RawKey, `${BUNDLE}.WA2 (before revoke)`);
         await AssertPositiveControl(endpoint, BuildUserApiKeyHeaders(toRevokeKey.RawKey), `${BUNDLE}.WA2 (before revoke)`);
         await RevokeUserApiKey(ctx, toRevokeKey.ApiKeyId);
 
@@ -697,8 +702,17 @@ export async function CheckWa2SpoofedHeadersAndImpersonation(ctx: IntegrationChe
         );
         FailIfFindings(`${BUNDLE}.WA2`, findings, 14);
     } finally {
-        await CleanupUserApiKey(ctx, toRevokeKey);
-        await CleanupUserApiKey(ctx, activeKey);
+        try {
+            await CleanupUserApiKey(ctx, toRevokeKey, cleanupErrors);
+        } catch (err) {
+            cleanupErrors.push(`Exception cleaning up toRevokeKey: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        try {
+            await CleanupUserApiKey(ctx, activeKey, cleanupErrors);
+        } catch (err) {
+            cleanupErrors.push(`Exception cleaning up activeKey: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        ThrowIfCleanupErrors(`${BUNDLE}.WA2`, cleanupErrors);
     }
 }
 
@@ -710,6 +724,7 @@ export async function CheckWa3WebSocketAuthHandshake(ctx: IntegrationCheckContex
     let revokedKey: ProvisionedUserApiKey | undefined;
     try {
         revokedKey = await ProvisionUserApiKey(ctx, userB, 'wa3_ws_revoke', ['user:read']);
+        await WaitForApiKeyPropagation(endpoint, revokedKey.RawKey, `${BUNDLE}.WA3 (before revoke)`);
         await AssertWsPositiveControl(endpoint.WsUrl, BuildUserApiKeyHeaders(revokedKey.RawKey), `${BUNDLE}.WA3 (before revoke)`);
         await RevokeUserApiKey(ctx, revokedKey.ApiKeyId);
 
@@ -726,10 +741,13 @@ export async function CheckWa4SubscriptionIsolationMatrix(ctx: IntegrationCheckC
     const userB = await RequireSeededUser(ctx, SEEDED_SCOPED_B_EMAIL, `${BUNDLE}.WA4 (userB)`);
     let keyA: ProvisionedUserApiKey | undefined;
     let keyB: ProvisionedUserApiKey | undefined;
+    const cleanupErrors: string[] = [];
 
     try {
         keyA = await ProvisionUserApiKey(ctx, userA, 'wa4_sub_a', ['full_access']);
+        await WaitForApiKeyPropagation(endpoint, keyA.RawKey, `${BUNDLE}.WA4 (userA)`);
         keyB = await ProvisionUserApiKey(ctx, userB, 'wa4_sub_b', ['full_access']);
+        await WaitForApiKeyPropagation(endpoint, keyB.RawKey, `${BUNDLE}.WA4 (userB)`);
 
         const userAHeaders = BuildUserApiKeyHeaders(keyA.RawKey);
         const userBHeaders = BuildUserApiKeyHeaders(keyB.RawKey);
@@ -764,8 +782,17 @@ export async function CheckWa4SubscriptionIsolationMatrix(ctx: IntegrationCheckC
 
         FailIfFindings(`${BUNDLE}.WA4`, findings, 3);
     } finally {
-        await CleanupUserApiKey(ctx, keyB);
-        await CleanupUserApiKey(ctx, keyA);
+        try {
+            await CleanupUserApiKey(ctx, keyB, cleanupErrors);
+        } catch (err) {
+            cleanupErrors.push(`Exception cleaning up keyB: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        try {
+            await CleanupUserApiKey(ctx, keyA, cleanupErrors);
+        } catch (err) {
+            cleanupErrors.push(`Exception cleaning up keyA: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        ThrowIfCleanupErrors(`${BUNDLE}.WA4`, cleanupErrors);
     }
 }
 

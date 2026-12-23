@@ -53,6 +53,7 @@ import {
     ResolveGraphQLEndpoint,
     SendRawGraphQLRequest,
     ThrowIfCleanupErrors,
+    WaitForApiKeyPropagation,
     type GraphQLWireEndpoint,
     type ProvisionedUserApiKey,
 } from './graphql-pen-it.helpers';
@@ -388,13 +389,14 @@ export async function RunXssOutputSafetyMatrix(
     const findings: string[] = [];
 
     for (const payload of XSS_PAYLOAD_VECTORS) {
-        const res = roundTripReader
-            ? await roundTripReader(payload)
-            : await SendRawGraphQLRequest(endpoint.Url, {
-                  Query: 'query($q: String!) { ResolveCountry(input: $q) { Success CountryName ErrorMessage } }',
-                  Variables: { q: payload },
-                  Headers: authHeaders,
-              });
+        const roundTripRes = roundTripReader ? await roundTripReader(payload) : undefined;
+        const res =
+            roundTripRes ??
+            (await SendRawGraphQLRequest(endpoint.Url, {
+                Query: 'query($q: String!) { ResolveCountry(input: $q) { Success CountryName ErrorMessage } }',
+                Variables: { q: payload },
+                Headers: authHeaders,
+            }));
 
         const lowerType = res.ContentType.toLowerCase();
         if (lowerType.includes('text/html')) {
@@ -409,8 +411,12 @@ export async function RunXssOutputSafetyMatrix(
         } catch {
             findings.push('XSS vector broke JSON serialization of the GraphQL response');
         }
-        if ('EchoedValue' in res && res.EchoedValue !== undefined && res.EchoedValue !== payload) {
-            findings.push('Stored-XSS round-trip payload did not survive JSON serialization intact');
+        if (roundTripRes) {
+            if (roundTripRes.EchoedValue === undefined) {
+                findings.push('Stored-XSS payload was not read back');
+            } else if (roundTripRes.EchoedValue !== payload) {
+                findings.push('Stored-XSS round-trip payload did not survive JSON serialization intact');
+            }
         }
     }
     return findings;
@@ -548,6 +554,7 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         }
 
         readerKey = await ProvisionUserApiKey(ctx, readerUser, 'fs3_fls_reader', ['full_access']);
+        await WaitForApiKeyPropagation(endpoint, readerKey.RawKey, `${BUNDLE}.FS3 (FLS reader)`);
         const readerHeaders = BuildUserApiKeyHeaders(readerKey.RawKey);
         await AssertPositiveControl(endpoint, readerHeaders, `${BUNDLE}.FS3 (FLS reader)`);
 
@@ -600,25 +607,29 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         });
         FailIfFindings(`${BUNDLE}.FS3`, findings, 5);
     } finally {
-        // Restore field-level security on MJ: Employees FIRST (before API key cleanup or fixture deletion)
-        // and isolate every teardown step in its own try/catch so one failure never skips the rest (F-9).
-        if (modifiedRuleId && priorReadAccess !== undefined) {
+        // 1. Disable EnableFieldLevelSecurity on MJ: Employees FIRST and refresh provider metadata
+        // so the server's anti-lockout guard allows deleting the snapshot System Allow rows below.
+        if (entityRow && !priorFlsFlag) {
             try {
-                const ruleRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
-                const loaded = await ruleRow.Load(modifiedRuleId);
-                if (!loaded) {
-                    cleanupErrors.push(`Failed reloading modified permission row ${modifiedRuleId} for restore`);
+                const restoreEnt = ClientEntityRecord(ctx);
+                if (!(await restoreEnt.Load(entityRow.ID))) {
+                    cleanupErrors.push(`Failed reloading '${SEEDED_FLS_ENTITY}' to restore EnableFieldLevelSecurity=false`);
                 } else {
-                    ruleRow.ReadAccess = priorReadAccess;
-                    if (!(await ruleRow.Save())) {
-                        cleanupErrors.push(`Failed restoring ReadAccess on ${modifiedRuleId}: ${ruleRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    restoreEnt.EnableFieldLevelSecurity = false;
+                    if (!(await restoreEnt.Save())) {
+                        cleanupErrors.push(`Failed restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${restoreEnt.LatestResult?.CompleteMessage ?? 'unknown'}`);
                     }
                 }
             } catch (err) {
-                cleanupErrors.push(`Exception restoring modified permission row ${modifiedRuleId}: ${err instanceof Error ? err.message : String(err)}`);
+                cleanupErrors.push(`Exception restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${err instanceof Error ? err.message : String(err)}`);
+            }
+            try {
+                await ctx.Provider.Refresh();
+            } catch (err) {
+                cleanupErrors.push(`Failed refreshing provider metadata after disabling FLS: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
-        // Delete all snapshot permission rows created by this run (F-12).
+        // 2. Delete all snapshot permission rows created by this run (F-12), isolated per row.
         if (targetFieldIds.length > 0) {
             try {
                 const currentPermIds = await listEntityFieldPermissionIds(ctx, targetFieldIds);
@@ -638,26 +649,22 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
                 cleanupErrors.push(`Failed enumerating snapshot permission rows for cleanup: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
-        // Restore EnableFieldLevelSecurity flag loudly (F-12).
-        if (entityRow && !priorFlsFlag) {
+        // 3. Restore pre-existing modified permission rule, temp fixtures, and API key.
+        if (modifiedRuleId && priorReadAccess !== undefined) {
             try {
-                const restoreEnt = ClientEntityRecord(ctx);
-                if (!(await restoreEnt.Load(entityRow.ID))) {
-                    cleanupErrors.push(`Failed reloading '${SEEDED_FLS_ENTITY}' to restore EnableFieldLevelSecurity=false`);
+                const ruleRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+                const loaded = await ruleRow.Load(modifiedRuleId);
+                if (!loaded) {
+                    cleanupErrors.push(`Failed reloading modified permission row ${modifiedRuleId} for restore`);
                 } else {
-                    restoreEnt.EnableFieldLevelSecurity = false;
-                    if (!(await restoreEnt.Save())) {
-                        cleanupErrors.push(`Failed restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${restoreEnt.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    ruleRow.ReadAccess = priorReadAccess;
+                    if (!(await ruleRow.Save())) {
+                        cleanupErrors.push(`Failed restoring ReadAccess on ${modifiedRuleId}: ${ruleRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
                     }
                 }
             } catch (err) {
-                cleanupErrors.push(`Exception restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${err instanceof Error ? err.message : String(err)}`);
+                cleanupErrors.push(`Exception restoring modified permission row ${modifiedRuleId}: ${err instanceof Error ? err.message : String(err)}`);
             }
-        }
-        try {
-            await ctx.Provider.Refresh();
-        } catch (err) {
-            cleanupErrors.push(`Failed refreshing provider metadata after FS3 FLS restore: ${err instanceof Error ? err.message : String(err)}`);
         }
 
         if (createdEmployeeId) {
@@ -686,6 +693,11 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
             await CleanupUserApiKey(ctx, readerKey, cleanupErrors);
         } catch (err) {
             cleanupErrors.push(`Exception cleaning up FS3 reader API key: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        try {
+            await ctx.Provider.Refresh();
+        } catch (err) {
+            cleanupErrors.push(`Failed refreshing provider metadata after FS3 FLS restore: ${err instanceof Error ? err.message : String(err)}`);
         }
 
         ThrowIfCleanupErrors(`${BUNDLE}.FS3`, cleanupErrors);
@@ -721,7 +733,16 @@ export async function CheckFs4StoredXssOutputSafetyProbes(ctx: IntegrationCheckC
                 },
                 Headers: systemHeaders,
             });
-            const firstRow = (res.Data?.RunDynamicView as { Results?: Array<{ Data?: string }> } | undefined)?.Results?.[0];
+            const rv = res.Data?.RunDynamicView as { Success?: boolean; Results?: Array<{ Data?: string }> } | undefined;
+            Assert(
+                res.Status === 200 && res.Errors.length === 0,
+                `${BUNDLE}.FS4: read-back failed for XSS scratch row ${cat.ID}: HTTP ${res.Status} body=${res.RawBody.slice(0, 180)}`
+            );
+            Assert(
+                rv?.Success === true && Array.isArray(rv.Results) && rv.Results.length === 1,
+                `${BUNDLE}.FS4: expected Success=true and exactly 1 row reading back XSS scratch row ${cat.ID}, got HTTP ${res.Status} body=${res.RawBody.slice(0, 180)}`
+            );
+            const firstRow = rv!.Results![0];
             let echoedValue: string | undefined;
             if (typeof firstRow?.Data === 'string') {
                 const parsedRow = JSON.parse(firstRow.Data) as Record<string, unknown>;

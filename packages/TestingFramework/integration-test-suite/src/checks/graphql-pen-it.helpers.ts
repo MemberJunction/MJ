@@ -20,6 +20,7 @@ import {
     SEED_FIXTURES_COMMAND,
     type IntegrationCheckContext,
 } from '@memberjunction/testing-integration';
+import { WaitUntil } from './wait-until';
 
 /** Canonical hardcoded RFC-4122 v4 UUIDs used exclusively for non-destructive scratch probes. */
 export const PEN_IT_UUIDS = {
@@ -51,6 +52,11 @@ const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_FORBIDDEN = 403;
+
+/** Default upper bound (15s) waiting for MJAPI's async API key scope cache to accept a new key. */
+const DEFAULT_API_KEY_PROPAGATION_TIMEOUT_MS = 15_000;
+/** Polling interval (250ms) between `CurrentUser` probes while waiting for API key scope propagation. */
+const DEFAULT_API_KEY_PROPAGATION_POLL_MS = 250;
 
 /** Default WebSocket probe timeout (5s). */
 export const DEFAULT_WS_TIMEOUT_MS = 5_000;
@@ -166,6 +172,13 @@ export interface ProvisionedUserApiKey {
     ScopeIds: string[];
     UserId: string;
     Email: string;
+}
+
+export interface ApiKeyPropagationOptions {
+    /** Upper bound in milliseconds before throwing with the last response. Defaults to 15000ms. */
+    TimeoutMs?: number;
+    /** Interval in milliseconds between `CurrentUser` polls. Defaults to 250ms. */
+    PollMs?: number;
 }
 
 export function ResolveGraphQLEndpoint(): GraphQLWireEndpoint {
@@ -461,6 +474,37 @@ export async function AssertPositiveControl(
         ID: currentUser.ID,
         Email: typeof currentUser.Email === 'string' ? currentUser.Email : '',
     };
+}
+
+/**
+ * Polls `CurrentUser` using a newly provisioned user API key (`x-api-key`) until MJAPI's
+ * separate-process scope cache picks up the saved scope rule (HTTP 200, zero GraphQL errors,
+ * non-empty `CurrentUser.ID`). Throws loudly with the last response if `TimeoutMs` elapses.
+ */
+export async function WaitForApiKeyPropagation(
+    endpoint: GraphQLWireEndpoint,
+    rawUserApiKey: string,
+    label: string,
+    options: ApiKeyPropagationOptions = {}
+): Promise<CurrentUserIdentity> {
+    const headers = BuildUserApiKeyHeaders(rawUserApiKey);
+    const timeoutMs = options.TimeoutMs ?? DEFAULT_API_KEY_PROPAGATION_TIMEOUT_MS;
+    const pollMs = options.PollMs ?? DEFAULT_API_KEY_PROPAGATION_POLL_MS;
+    let resolved: CurrentUserIdentity | undefined;
+
+    await WaitUntil(
+        async () => {
+            resolved = await AssertPositiveControl(endpoint, headers, label);
+            return true;
+        },
+        `API key propagation for ${label}`,
+        { TimeoutMs: timeoutMs, PollMs: pollMs }
+    );
+
+    if (!resolved) {
+        throw new Error(`WaitForApiKeyPropagation completed without a resolved identity for ${label}`);
+    }
+    return resolved;
 }
 
 /**

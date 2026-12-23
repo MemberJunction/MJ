@@ -51,6 +51,7 @@ import {
     ResolveGraphQLEndpoint,
     SendRawGraphQLRequest,
     ThrowIfCleanupErrors,
+    WaitForApiKeyPropagation,
     type GraphQLWireEndpoint,
     type ProvisionedUserApiKey,
 } from './graphql-pen-it.helpers';
@@ -420,6 +421,7 @@ export async function CheckGr3SystemOnlyNoGrantRefusal(ctx: IntegrationCheckCont
     let noGrantKey: ProvisionedUserApiKey | undefined;
     try {
         noGrantKey = await ProvisionUserApiKey(ctx, noGrantUser, 'gr3_nogrant', ['user:read']);
+        await WaitForApiKeyPropagation(endpoint, noGrantKey.RawKey, `${BUNDLE}.GR3 (noGrant)`);
         const noGrantHeaders = BuildUserApiKeyHeaders(noGrantKey.RawKey);
         const identity = await AssertPositiveControl(endpoint, noGrantHeaders, `${BUNDLE}.GR3 (noGrant)`);
         Assert(
@@ -446,7 +448,9 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
 
     try {
         keyA = await ProvisionUserApiKey(ctx, userA, 'gr4_tenant_a', ['full_access']);
+        await WaitForApiKeyPropagation(endpoint, keyA.RawKey, `${BUNDLE}.GR4 (rlsTenantA)`);
         keyB = await ProvisionUserApiKey(ctx, userB, 'gr4_tenant_b', ['full_access']);
+        await WaitForApiKeyPropagation(endpoint, keyB.RawKey, `${BUNDLE}.GR4 (rlsTenantB)`);
         const headersA = BuildUserApiKeyHeaders(keyA.RawKey);
         const headersB = BuildUserApiKeyHeaders(keyB.RawKey);
 

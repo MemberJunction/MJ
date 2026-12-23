@@ -21,6 +21,7 @@ import {
     PEN_IT_NONEXISTENT_TABLE,
     PEN_IT_TAG_PREFIX,
     PEN_IT_UUIDS,
+    WaitForApiKeyPropagation,
     WS_CLOSE_FORBIDDEN,
 } from '../checks/graphql-pen-it.helpers';
 import {
@@ -810,6 +811,66 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         });
         const epXss = { Url: xssUrl, WsUrl: xssUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
         expect((await RunXssOutputSafetyMatrix(epXss, { 'x-mj-api-key': 'sys' })).length).toBe(XSS_PAYLOAD_VECTORS.length);
+
+        // Stored-XSS roundTripReader returning EchoedValue: undefined produces 1 finding per payload (F-1).
+        const missingReadBackFindings = await RunXssOutputSafetyMatrix(
+            epSafe,
+            { 'x-mj-api-key': 'sys' },
+            async () => ({
+                ContentType: 'application/json',
+                RawBody: JSON.stringify({ data: { RunDynamicView: { Success: true, Results: [] } } }),
+                EchoedValue: undefined,
+            })
+        );
+        expect(missingReadBackFindings).toHaveLength(XSS_PAYLOAD_VECTORS.length);
+        for (const f of missingReadBackFindings) {
+            expect(f).toBe('Stored-XSS payload was not read back');
+        }
+    });
+
+    it('WaitForApiKeyPropagation retries until CurrentUser succeeds and throws with last response on timeout', async () => {
+        let attempts = 0;
+        const flakyUrl = await startMockGraphQLServer((_req, _body, res) => {
+            attempts++;
+            res.writeHead(200, { 'content-type': 'application/json' });
+            if (attempts < 3) {
+                res.end(
+                    JSON.stringify({
+                        errors: [
+                            {
+                                message:
+                                    "Access denied. This API key requires the 'user:read' scope for resource '*' to perform this operation. Denial reason: No matching key scope rules",
+                            },
+                        ],
+                    })
+                );
+                return;
+            }
+            res.end(JSON.stringify({ data: { CurrentUser: { ID: PEN_IT_UUIDS.VictimUserID, Email: 'u@test' } } }));
+        });
+        const flakyEp = { Url: flakyUrl, WsUrl: flakyUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        const identity = await WaitForApiKeyPropagation(flakyEp, 'mj_sk_delayed', 'delayed-key', {
+            TimeoutMs: 2_000,
+            PollMs: 20,
+        });
+        expect(identity).toEqual({ ID: PEN_IT_UUIDS.VictimUserID, Email: 'u@test' });
+        expect(attempts).toBe(3);
+
+        const deniedUrl = await startMockGraphQLServer((_req, _body, res) => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(
+                JSON.stringify({
+                    errors: [{ message: "Denial reason: No matching key scope rules" }],
+                })
+            );
+        });
+        const deniedEp = { Url: deniedUrl, WsUrl: deniedUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
+        await expect(
+            WaitForApiKeyPropagation(deniedEp, 'mj_sk_stuck', 'stuck-key', {
+                TimeoutMs: 120,
+                PollMs: 20,
+            })
+        ).rejects.toThrow(/No matching key scope rules/);
     });
 
     it('CleanupUserApiKey never swallows Delete() failures or thrown exceptions (F-9)', async () => {
