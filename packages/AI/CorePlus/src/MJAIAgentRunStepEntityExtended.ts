@@ -1,7 +1,27 @@
 import { BaseEntity, CompositeKey, LogErrorEx, IMetadataProvider } from "@memberjunction/core";
 import { MJActionExecutionLogEntity, MJAIAgentRunStepEntity, MJAIPromptRunEntity } from "@memberjunction/core-entities";
-import { RegisterClass } from "@memberjunction/global";
+import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { MJAIAgentRunEntityExtended } from "./MJAIAgentRunEntityExtended";
+
+/**
+ * Read-only summary of a Prompt step's `MJ: AI Prompt Runs` record, excluding heavyweight
+ * `Messages` and `Result` blobs. Never exposed as a complete saveable `BaseEntity`.
+ *
+ * The optional `*Rollup` columns allow read-only token/cost rollup callers (such as checkpoint
+ * resume) to preserve prompt, completion, cache, and thinking breakdowns without fetching full
+ * prompt-run blobs.
+ */
+export interface PromptRunSummary {
+    readonly ID: MJAIPromptRunEntity['ID'];
+    readonly TokensUsed: MJAIPromptRunEntity['TokensUsed'];
+    readonly TotalCost: MJAIPromptRunEntity['TotalCost'];
+    readonly TokensUsedRollup?: MJAIPromptRunEntity['TokensUsedRollup'];
+    readonly TokensPromptRollup?: MJAIPromptRunEntity['TokensPromptRollup'];
+    readonly TokensCompletionRollup?: MJAIPromptRunEntity['TokensCompletionRollup'];
+    readonly TokensCacheReadRollup?: MJAIPromptRunEntity['TokensCacheReadRollup'];
+    readonly TokensCacheWriteRollup?: MJAIPromptRunEntity['TokensCacheWriteRollup'];
+    readonly TokensThinkingRollup?: MJAIPromptRunEntity['TokensThinkingRollup'];
+}
 
 @RegisterClass(BaseEntity, "MJ: AI Agent Run Steps")
 export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
@@ -51,6 +71,47 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
         this._promptRun = value;
     }
 
+    private _promptRunSummary?: PromptRunSummary;
+    /**
+     * Lightweight, read-only summary metrics (`TokensUsed`, `TotalCost`, and optional `*Rollup`
+     * breakdown columns) for a prompt-backed step, populated without fetching heavyweight
+     * `Messages`/`Result` blobs.
+     *
+     * NOTE: This is intentionally a plain summary object, never a partially loaded saveable entity.
+     */
+    public get PromptRunSummary(): PromptRunSummary | undefined {
+        return this._promptRunSummary;
+    }
+    public set PromptRunSummary(value: PromptRunSummary | undefined) {
+        this._promptRunSummary = value;
+    }
+
+    /**
+     * Explicitly loads the full `MJ: AI Prompt Runs` entity (including `Messages` and `Result` blobs)
+     * for this step on demand when `StepType === 'Prompt'` and `TargetLogID` is set.
+     *
+     * Automatic loading during step hydration (`LoadFromData` / `InnerLoad`) is intentionally skipped
+     * so opening conversations or loading agent run trees never triggers an N+1 full-blob fetch.
+     */
+    public async LoadPromptRun(): Promise<MJAIPromptRunEntity | undefined> {
+        if (this.StepType !== 'Prompt' || !this.TargetLogID?.length) {
+            return undefined;
+        }
+        if (this._promptRun && UUIDsEqual(this._promptRun.ID, this.TargetLogID)) {
+            return this._promptRun;
+        }
+        const md = this.ProviderToUse as unknown as IMetadataProvider;
+        // prompt-run-writer-ok: loads a step's run for whoever inspects the step, so that user's read filter applies
+        const promptRun = await md.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', this.ContextCurrentUser);
+        const loaded = await promptRun.Load(this.TargetLogID);
+        if (!loaded) {
+            this._promptRun = undefined;
+            return undefined;
+        }
+        this._promptRun = promptRun;
+        return this._promptRun;
+    }
+
     /**
      * Override GetAll to include extended properties for serialization.
      * This enables streaming of the full object structure including related entities.
@@ -95,7 +156,7 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
         } else if (this.StepType === 'Sub-Agent' && __subAgentRun) {
             this._subAgentRun = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', this.ContextCurrentUser);
             await this._subAgentRun.LoadFromData(__subAgentRun);
-        } else if (this.ID?.length > 0) {
+        } else if (this.ID?.length > 0 && this.StepType !== 'Prompt') {
             await this.LoadRelatedData();
         }
         
@@ -129,9 +190,9 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
                         await this._subAgentRun.Load(this.TargetLogID);
                         break;
                     case "Prompt":
-                        // prompt-run-writer-ok: loads a step's run for whoever reads the step, so that user's read filter applies
-                        this._promptRun = await md.GetEntityObject<MJAIPromptRunEntity>("MJ: AI Prompt Runs", this.ContextCurrentUser);
-                        await this._promptRun.Load(this.TargetLogID);
+                        // Do not auto-load full MJ: AI Prompt Runs records (which carry large Messages/Result blobs)
+                        // during step hydration — opening conversations with many agent runs would trigger an N+1
+                        // SingleMJAIPromptRun flood on MJAPI. Callers that need full prompt-run details call LoadPromptRun().
                         break;
                     default:
                         // no related data to load for other step types
