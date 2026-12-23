@@ -96,16 +96,16 @@ export type BenchmarkTargetMatchSource = 'explicit-id' | 'suite-name' | 'name-ex
 
 /** Structured match result from {@link MatchBenchmarkTargetWithSource}. */
 export interface BenchmarkTargetMatch {
-    target: BenchmarkTargetDefinition;
-    source: BenchmarkTargetMatchSource;
+    Target: BenchmarkTargetDefinition;
+    Source: BenchmarkTargetMatchSource;
 }
 
 /** Structured result of mapping test suite results onto benchmark definition targets. */
 export interface BuildTargetScoresResult {
-    targetScores: TargetScoreInput[];
-    unmatchedTests: string[];
-    incompleteTargets: string[];
-    nameFallbackWarnings: string[];
+    TargetScores: TargetScoreInput[];
+    UnmatchedTests: string[];
+    IncompleteTargets: string[];
+    NameFallbackWarnings: string[];
 }
 
 interface AIConfigRow {
@@ -297,13 +297,13 @@ export function MatchBenchmarkTargetWithSource(
     const normalizedExplicit = explicitTargetId?.trim().toLowerCase();
     if (normalizedExplicit) {
         const byId = targets.find((t) => t.id.trim().toLowerCase() === normalizedExplicit);
-        if (byId) return { target: byId, source: 'explicit-id' };
+        if (byId) return { Target: byId, Source: 'explicit-id' };
     }
 
     const normalizedSuite = suiteName.trim().toLowerCase();
     if (normalizedSuite) {
         const bySuite = targets.find((t) => t.suiteName && t.suiteName.trim().toLowerCase() === normalizedSuite);
-        if (bySuite) return { target: bySuite, source: 'suite-name' };
+        if (bySuite) return { Target: bySuite, Source: 'suite-name' };
     }
 
     const normalizedTest = testName.trim().toLowerCase();
@@ -314,7 +314,7 @@ export function MatchBenchmarkTargetWithSource(
             t.id.trim().toLowerCase() === normalizedTest ||
             t.name.trim().toLowerCase() === normalizedTest,
     );
-    if (exact) return { target: exact, source: 'name-exact' };
+    if (exact) return { Target: exact, Source: 'name-exact' };
 
     let best: BenchmarkTargetDefinition | undefined;
     let bestLength = 0;
@@ -325,7 +325,7 @@ export function MatchBenchmarkTargetWithSource(
             bestLength = candidateName.length;
         }
     }
-    return best ? { target: best, source: 'name-boundary' } : undefined;
+    return best ? { target: best, Source: 'name-boundary' } : undefined;
 }
 
 /**
@@ -376,10 +376,10 @@ export function BuildTargetScoresFromSuiteResults(
                 }
                 continue;
             }
-            const matchedTarget = match.target;
-            if (match.source === 'name-exact' || match.source === 'name-boundary') {
+            const matchedTarget = match.Target;
+            if (match.Source === 'name-exact' || match.Source === 'name-boundary') {
                 fallbackWarningSet.add(
-                    `Test '${tr.testName}' matched target '${matchedTarget.id}' via ${match.source} fallback; set Configuration.mjBenchTargetId, Tag 'mj-bench:${matchedTarget.id}', or canonical suiteName.`,
+                    `Test '${tr.testName}' matched target '${matchedTarget.id}' via ${match.Source} fallback; set Configuration.mjBenchTargetId, Tag 'mj-bench:${matchedTarget.id}', or canonical suiteName.`,
                 );
             }
 

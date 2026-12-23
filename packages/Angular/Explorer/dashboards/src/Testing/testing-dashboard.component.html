@@ -1,4 +1,4 @@
-<mj-page-layout class="testing-dashboard">
+<mj-page-layout class="testing-dashboard" data-mj-tour-anchor="testing.tabs">
   <mj-page-header
     Title="Testing Workbench"
     Icon="fa-solid fa-vial-circle-check"
@@ -31,7 +31,7 @@
         <mj-loading text="Loading Testing Workbench..."></mj-loading>
       </div>
     } @else {
-      <div class="workbench-shell" [class.copilot-open]="ArchitectDataAvailable && WorkbenchPrefs.CopilotOpen">
+      <div class="workbench-shell" data-mj-tour-anchor="testing.workspace" [class.copilot-open]="ArchitectDataAvailable && WorkbenchPrefs.CopilotOpen">
         <div class="workbench-main">
           <div class="tab-content-inner">
             <app-testing-dashboard-tab

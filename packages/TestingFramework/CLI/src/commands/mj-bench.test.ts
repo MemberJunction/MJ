@@ -75,7 +75,7 @@ function makeArtifact(score: number, slug = 'standard', mjVersion = '6.2.0'): Be
         kTrials: 3,
         indices: computed.indices,
         pillarScores: computed.pillarScores,
-        targetScores: computed.targetScores,
+        targetScores: computed.TargetScores,
     };
 }
 
@@ -170,13 +170,13 @@ describe('MJBenchCommand & helpers', () => {
             },
         ]);
 
-        expect(scores.targetScores).toHaveLength(1);
-        expect(scores.targetScores[0].targetId).toBe('agent-sage');
-        expect(scores.targetScores[0].score).toBe(90);
-        expect(scores.targetScores[0].passK).toBe(100);
-        expect(scores.targetScores[0].totalCostUsd).toBeCloseTo(0.3);
-        expect(scores.unmatchedTests).toEqual([]);
-        expect(scores.incompleteTargets).toEqual([]);
+        expect(scores.TargetScores).toHaveLength(1);
+        expect(scores.TargetScores[0].targetId).toBe('agent-sage');
+        expect(scores.TargetScores[0].score).toBe(90);
+        expect(scores.TargetScores[0].passK).toBe(100);
+        expect(scores.TargetScores[0].totalCostUsd).toBeCloseTo(0.3);
+        expect(scores.UnmatchedTests).toEqual([]);
+        expect(scores.IncompleteTargets).toEqual([]);
     });
 
     it('matches targets by longest word-boundary match and reports unmatched tests', () => {
@@ -229,15 +229,15 @@ describe('MJBenchCommand & helpers', () => {
         expect(DeriveKTrialCount(suiteResults)).toBe(2);
 
         const complete = BuildTargetScoresFromSuiteResults(def, suiteResults, 2);
-        expect(complete.targetScores).toHaveLength(1);
-        expect(complete.targetScores[0].passK).toBe(50); // avg(100, 0)
-        expect(complete.targetScores[0].incomplete).toBeUndefined();
-        expect(complete.unmatchedTests).toEqual(['Unrelated Helper Check']);
+        expect(complete.TargetScores).toHaveLength(1);
+        expect(complete.TargetScores[0].passK).toBe(50); // avg(100, 0)
+        expect(complete.TargetScores[0].incomplete).toBeUndefined();
+        expect(complete.UnmatchedTests).toEqual(['Unrelated Helper Check']);
 
         const incomplete = BuildTargetScoresFromSuiteResults(def, suiteResults, 3);
-        expect(incomplete.targetScores[0].incomplete).toBe(true);
-        expect(incomplete.incompleteTargets).toEqual(['agent-sage']);
-        expect(incomplete.nameFallbackWarnings.length).toBeGreaterThan(0);
+        expect(incomplete.TargetScores[0].incomplete).toBe(true);
+        expect(incomplete.IncompleteTargets).toEqual(['agent-sage']);
+        expect(incomplete.NameFallbackWarnings.length).toBeGreaterThan(0);
     });
 
     it('marks a target incomplete when all of its trials are skipped and favors explicit target IDs', () => {
@@ -284,11 +284,11 @@ describe('MJBenchCommand & helpers', () => {
             1,
         );
 
-        expect(result.incompleteTargets).toEqual(['agent-sage']);
-        expect(result.targetScores).toHaveLength(1);
-        expect(result.targetScores[0].trialsExecuted).toBe(0);
-        expect(result.targetScores[0].incomplete).toBe(true);
-        expect(result.nameFallbackWarnings).toEqual([]);
+        expect(result.IncompleteTargets).toEqual(['agent-sage']);
+        expect(result.TargetScores).toHaveLength(1);
+        expect(result.TargetScores[0].trialsExecuted).toBe(0);
+        expect(result.TargetScores[0].incomplete).toBe(true);
+        expect(result.NameFallbackWarnings).toEqual([]);
 
         const explicitMatch = MatchBenchmarkTargetWithSource(
             'Opaque Title',
@@ -449,7 +449,7 @@ describe('MJBenchCommand & helpers', () => {
         const written = JSON.parse(fs.readFileSync(path.join(repo, expectedRel), 'utf8')) as BenchmarkRunArtifact;
         expect(written.status).toBe('partial');
         expect(written.kTrials).toBe(3);
-        expect(written.incompleteTargets).toEqual(['agent-sage']);
+        expect(written.IncompleteTargets).toEqual(['agent-sage']);
         expect(written.configMatchVerified).toBe(true);
         expect(written.resolvedDecisionModels).toEqual(['LLM Decision']);
 

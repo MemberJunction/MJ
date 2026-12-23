@@ -95,7 +95,7 @@ interface FilteredStats {
           <span class="result-count">{{ (FilteredRuns$ | async)?.length ?? 0 }} results</span>
         </div>
         <div class="filter-right">
-          <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
+          <app-evaluation-mode-toggle data-mj-tour-anchor="testing.eval-mode"></app-evaluation-mode-toggle>
           <select
             class="time-select"
             [value]="filterState.timeRange"

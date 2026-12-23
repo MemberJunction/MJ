@@ -12,7 +12,7 @@ import {
   type IMetadataProvider,
   type IRemoteOperationProvider,
 } from '@memberjunction/core';
-import { SafeJSONParse } from '@memberjunction/global';
+import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedService } from '@memberjunction/ng-shared';
 import type {
@@ -161,7 +161,7 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   }
 
   public get SelectedSuiteName(): string {
-    return this.SuiteOptions.find((s) => s.ID === this.SelectedSuiteId)?.Name ?? 'Selected Suite';
+    return this.SuiteOptions.find((s) => UUIDsEqual(s.ID, this.SelectedSuiteId))?.Name ?? 'Selected Suite';
   }
 
   public ngOnInit(): void {
