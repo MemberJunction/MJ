@@ -9,7 +9,7 @@
  * On a shared cache, a per-engine lease means one server sweeps each engine per interval; the
  * server that reloads writes the fresh rows once and the others adopt them.
  */
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, GetClassName } from '@memberjunction/global';
 import { BaseEngineRegistry } from './baseEngineRegistry';
 import { LocalCacheManager } from './localCacheManager';
 import { LogError } from './logging';
@@ -33,9 +33,13 @@ function isSweepable(engine: unknown): engine is SweepableEngine {
 /** Leases end this long before the next tick, so the same server can claim them again. */
 const LEASE_MARGIN_MS = 1000;
 
+/** Minimum interval between lease renewal heartbeats during a slow sweep. */
+const MIN_LEASE_RENEW_INTERVAL_MS = 50;
+
 export class BaseEngineSweeper extends BaseSingleton<BaseEngineSweeper> {
     private timer: ReturnType<typeof setInterval> | null = null;
-    private sweeping = false;
+    private activeSweep: Promise<EngineSweepResult[]> | null = null;
+    private runGeneration = 0;
 
     public static get Instance(): BaseEngineSweeper {
         return super.getInstance<BaseEngineSweeper>();
@@ -56,11 +60,13 @@ export class BaseEngineSweeper extends BaseSingleton<BaseEngineSweeper> {
             return;
         }
         const leaseMs = Math.max(LEASE_MARGIN_MS, intervalMs - LEASE_MARGIN_MS);
-        this.timer = setInterval(() => void this.tick(leaseMs), intervalMs);
+        const generation = this.runGeneration;
+        this.timer = setInterval(() => void this.tick(leaseMs, generation), intervalMs);
         (this.timer as { unref?: () => void }).unref?.();
     }
 
     public Stop(): void {
+        this.runGeneration++;
         if (this.timer) {
             clearInterval(this.timer);
             this.timer = null;
@@ -68,42 +74,99 @@ export class BaseEngineSweeper extends BaseSingleton<BaseEngineSweeper> {
     }
 
     /**
-     * Sweeps every loaded engine once.
+     * Sweeps every loaded engine once. Concurrent calls share the active sweep rather than
+     * running overlapping sweeps in the same process.
      * @param leaseMs - When set, an engine is swept only if this process claims its lease for this
      *                  long, so a fleet sweeps each engine once. Omit to sweep unconditionally.
      * @returns One result per engine swept.
      */
-    public async SweepOnce(leaseMs?: number): Promise<EngineSweepResult[]> {
+    public SweepOnce(leaseMs?: number): Promise<EngineSweepResult[]> {
+        if (this.activeSweep) {
+            return this.activeSweep;
+        }
+        const startGeneration = this.runGeneration;
+        const sweepPromise = this.runSweepOnce(leaseMs, startGeneration).finally(() => {
+            if (this.activeSweep === sweepPromise) {
+                this.activeSweep = null;
+            }
+        });
+        this.activeSweep = sweepPromise;
+        return sweepPromise;
+    }
+
+    private async runSweepOnce(leaseMs: number | undefined, startGeneration: number): Promise<EngineSweepResult[]> {
         const results: EngineSweepResult[] = [];
-        for (const engine of BaseEngineRegistry.Instance.GetAllEngines()) {
+        const engines = BaseEngineRegistry.Instance.GetAllEngines();
+        const usedFallbackNames = new Map<string, number>();
+
+        for (const engine of engines) {
+            if (this.runGeneration !== startGeneration) {
+                break;
+            }
             if (!isSweepable(engine)) {
                 continue;
             }
-            // Ask before paying. The lease is a cross-process round trip and the sweep a database
-            // query, and an engine whose entities all trust their cache has nothing for either to
-            // find, so it claims no lease and runs no query.
             if (!engine.HasSweepableConfigs()) {
                 continue;
             }
-            if (leaseMs !== undefined && !(await LocalCacheManager.Instance.TryAcquireSharedLease(`engine-sweep:${engine.constructor.name}`, leaseMs))) {
-                continue;
+            const leaseKey = `engine-sweep:${this.resolveEngineLeaseId(engine, usedFallbackNames)}`;
+            if (leaseMs !== undefined) {
+                const acquired = await LocalCacheManager.Instance.TryAcquireSharedLease(leaseKey, leaseMs);
+                if (!acquired || this.runGeneration !== startGeneration) {
+                    continue;
+                }
             }
-            results.push(await engine.SweepAgainstDatabase());
+            results.push(await this.sweepEngineWithLeaseRenewal(engine, leaseKey, leaseMs));
         }
         return results;
     }
 
-    private async tick(leaseMs: number): Promise<void> {
-        if (this.sweeping) {
-            return; // the previous sweep is still running
+    /**
+     * Resolves a stable, disambiguated lease identifier for an engine instance using its
+     * BaseEngineRegistry key when registered, or a deduplicated class name fallback.
+     */
+    private resolveEngineLeaseId(engine: object, usedFallbackNames: Map<string, number>): string {
+        const registryKey = BaseEngineRegistry.Instance.GetRegistrationKey(engine);
+        if (registryKey) {
+            return registryKey;
         }
-        this.sweeping = true;
+        const baseName = GetClassName(engine.constructor) || engine.constructor.name;
+        const count = (usedFallbackNames.get(baseName) ?? 0) + 1;
+        usedFallbackNames.set(baseName, count);
+        return count === 1 ? baseName : `${baseName}#${count}`;
+    }
+
+    /**
+     * Executes `SweepAgainstDatabase` while periodically renewing the shared lease when active.
+     */
+    private async sweepEngineWithLeaseRenewal(
+        engine: SweepableEngine,
+        leaseKey: string,
+        leaseMs: number | undefined
+    ): Promise<EngineSweepResult> {
+        if (leaseMs === undefined) {
+            return await engine.SweepAgainstDatabase();
+        }
+        const renewIntervalMs = Math.max(MIN_LEASE_RENEW_INTERVAL_MS, Math.floor(leaseMs / 2));
+        const renewTimer = setInterval(() => {
+            void LocalCacheManager.Instance.RenewSharedLease(leaseKey, leaseMs);
+        }, renewIntervalMs);
+        (renewTimer as { unref?: () => void }).unref?.();
+        try {
+            return await engine.SweepAgainstDatabase();
+        } finally {
+            clearInterval(renewTimer);
+        }
+    }
+
+    private async tick(leaseMs: number, generation: number): Promise<void> {
+        if (this.activeSweep || generation !== this.runGeneration) {
+            return;
+        }
         try {
             await this.SweepOnce(leaseMs);
         } catch (e) {
             LogError(`BaseEngineSweeper: sweep failed: ${e instanceof Error ? e.message : String(e)}`);
-        } finally {
-            this.sweeping = false;
         }
     }
 }
