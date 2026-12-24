@@ -444,6 +444,37 @@ export function IsQueryPolicyRefusal(
     return false;
 }
 
+/** The message MJServer returns to a client for a failed view query; the reason goes to its log only. */
+const VIEW_QUERY_FAILED_MESSAGE = 'The view query failed. Details are in the server log.';
+
+/** What the server answers for caller-written SQL when it has no read-only database connection. */
+const ADHOC_SQL_UNAVAILABLE_RE = /^(?:No read-only data source available|Read-only data source is not available)/i;
+
+/** The `ErrorMessage` of a plain HTTP 200 `{ Success: false }` payload, or undefined for any other response. */
+function failedPayloadMessage(response: GraphQLWireResponse, operationField: string): string | undefined {
+    if (response.Status !== HTTP_OK || response.Errors.length > 0) {
+        return undefined;
+    }
+    const payload = response.Data?.[operationField];
+    return isRecord(payload) && payload.Success === false && typeof payload.ErrorMessage === 'string'
+        ? payload.ErrorMessage
+        : undefined;
+}
+
+/**
+ * True when a view query failed and the server withheld the reason. This is NOT proof of a policy
+ * refusal: a query that reached the database and failed there gives the same answer. Accept it only
+ * for a payload whose refusal is proved another way.
+ */
+export function IsMaskedViewFailure(response: GraphQLWireResponse, operationField: string): boolean {
+    return failedPayloadMessage(response, operationField) === VIEW_QUERY_FAILED_MESSAGE;
+}
+
+/** True when the server ran no caller-written SQL because it has no read-only database connection. */
+export function IsAdhocSqlUnavailable(response: GraphQLWireResponse, operationField: string): boolean {
+    return ADHOC_SQL_UNAVAILABLE_RE.test(failedPayloadMessage(response, operationField) ?? '');
+}
+
 /**
  * Returns true if raw response text leaks SQL engine stack traces or internal errors.
  */

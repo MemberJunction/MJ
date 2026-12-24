@@ -26,6 +26,7 @@ vi.mock('../../../../MJServer/src/config.js', () => ({
 }));
 
 import { ResolverBase } from '../../../../MJServer/src/generic/ResolverBase.js';
+import { ClientSafeViewResult } from '../../../../MJServer/src/generic/viewQueryFailure.js';
 import {
     AssertPositiveControl,
     Base64UrlEncode,
@@ -34,8 +35,10 @@ import {
     CleanupUserApiKey,
     ContainsSqlLeakage,
     HasGraphQLErrorCode,
+    IsAdhocSqlUnavailable,
     IsAuthRefusal,
     IsFailClosedRefusal,
+    IsMaskedViewFailure,
     IsQueryPolicyRefusal,
     PEN_IT_NONEXISTENT_TABLE,
     PEN_IT_TAG_PREFIX,
@@ -67,6 +70,7 @@ import {
     DeleteSnapshotPermissionRows,
     FS_COVERAGE_MANIFEST_CLAIMS as FS_CLAIMS,
     IsSystemUserAntiLockoutError,
+    RunAdhocSqlEscapeMatrix,
     RunFlsExfiltrationMatrix,
     RunQueryEscapeMatrix,
     RunSqliRunViewMatrix,
@@ -629,7 +633,8 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                 VerifiedPositiveControlFields: new Set(['UpdateClientToolDefinitions']),
             })
         ).toEqual([]);
-        expect((await RunQueryEscapeMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(3);
+        expect((await RunQueryEscapeMatrix(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(1);
+        expect((await RunAdhocSqlEscapeMatrix(ep404, { 'x-mj-api-key': 'sys' })).Findings.length).toBe(2);
         await expect(AssertPositiveControl(ep404, { 'x-mj-api-key': 'sys' }, 'test')).rejects.toThrow(/Positive control failed/);
 
         const serverErrorUrl = await startMockGraphQLServer((_req, _body, res) => {
@@ -840,6 +845,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         const epSafe = { Url: safeUrl, WsUrl: safeUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
         expect(await RunSqliRunViewMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
         expect(await RunQueryEscapeMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
+        expect(await RunAdhocSqlEscapeMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual({ Findings: [], Unavailable: [] });
         expect(await RunFlsExfiltrationMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
         expect(await RunXssOutputSafetyMatrix(epSafe, { 'x-mj-api-key': 'sys' })).toEqual([]);
 
@@ -1071,6 +1077,59 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(errorsWithoutDisable[0]).toContain(antiLockoutMsg);
     });
 
+    it('FS1 accepts the hidden view-query reason only for the vectors the provider refuses', async () => {
+        const answers = async (payload: object) => {
+            const url = await startMockGraphQLServer((_req, _body, res) => {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: { RunDynamicView: payload } }));
+            });
+            return RunSqliRunViewMatrix({ Url: url, WsUrl: url.replace(/^http/, 'ws'), ApiKey: 'sys' }, { 'x-mj-api-key': 'sys' });
+        };
+        // The message comes from the server's own code, so a change there fails here first.
+        const masked = ClientSafeViewResult({
+            Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '',
+            ErrorMessage: FormatInvalidSQLClauseError('ExtraFilter', 'x'),
+        });
+        const providerRefused = SQLI_RUNVIEW_VECTORS.filter((v) => v.RefusedByProvider);
+        const mustNameARefusal = SQLI_RUNVIEW_VECTORS.filter((v) => !v.RefusedByProvider && v.Field !== 'UserSearchString');
+        expect(providerRefused.length).toBeGreaterThan(0);
+        expect(mustNameARefusal.length).toBeGreaterThan(0);
+
+        const findings = await answers({ Success: false, ErrorMessage: masked.ErrorMessage });
+        expect(findings.map((f) => f.split(': dangerous')[0])).toEqual(mustNameARefusal.map((v) => v.Label));
+
+        // A payload that ran, or failed with any other message, is a finding for every enforced vector.
+        const enforced = providerRefused.length + mustNameARefusal.length;
+        expect(await answers({ Success: true, ErrorMessage: '' })).toHaveLength(enforced);
+        expect(await answers({ Success: false, ErrorMessage: 'Connection timed out' })).toHaveLength(enforced);
+    });
+
+    it('FS5 reports ad-hoc probes as unavailable, not refused, when the server has no read-only connection', async () => {
+        const run = async (adhoc: object, test: object) => {
+            const url = await startMockGraphQLServer((_req, _body, res) => {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: { ExecuteAdhocQuery: adhoc, TestQuerySQL: test } }));
+            });
+            return RunAdhocSqlEscapeMatrix({ Url: url, WsUrl: url.replace(/^http/, 'ws'), ApiKey: 'sys' }, { 'x-mj-api-key': 'sys' });
+        };
+        const noAdhoc = { Success: false, ErrorMessage: 'No read-only data source available for ad-hoc query execution' };
+        const noTest = { Success: false, ErrorMessage: 'Read-only data source is not available. TestQuerySQL requires a read-only connection for security.' };
+
+        const unavailable = await run(noAdhoc, noTest);
+        expect(unavailable.Findings).toEqual([]);
+        expect(unavailable.Unavailable).toHaveLength(2);
+
+        // SQL that ran is still a finding, even when the other probe was unavailable.
+        const ran = await run({ Success: true, ErrorMessage: '' }, noTest);
+        expect(ran.Findings).toHaveLength(1);
+        expect(ran.Unavailable).toHaveLength(1);
+
+        // Both strings are read from the resolvers, so a reworded message fails here and not only in CI.
+        const resolvers = resolve(__dirname, '../../../../MJServer/src/resolvers');
+        expect(readFileSync(join(resolvers, 'AdhocQueryResolver.ts'), 'utf8')).toContain(noAdhoc.ErrorMessage);
+        expect(readFileSync(join(resolvers, 'TestQuerySQLResolver.ts'), 'utf8')).toContain(noTest.ErrorMessage);
+    });
+
     it.each(['sqlserver', 'postgresql'] as const)(
         'feeds every FS1 vector through real server SQL screening functions for %s and verifies IsQueryPolicyRefusal returns true (F-1)',
         (platformKey) => {
@@ -1124,6 +1183,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
 
             for (const vec of enforcedVectors) {
                 let realRefusalMessage: string | null = null;
+                let refusedByProvider = vec.Field === 'AlternateBaseView';
                 if (vec.Field === 'AlternateBaseView') {
                     try {
                         ResolveAlternateBaseView({
@@ -1142,6 +1202,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                         realRefusalMessage = err instanceof Error ? err.message : String(err);
                     }
                     if (!realRefusalMessage && !sqlProvider.TestValidateClause(vec.Value)) {
+                        refusedByProvider = true;
                         realRefusalMessage = FormatInvalidSQLClauseError(
                             vec.Field === 'ExtraFilter' ? 'ExtraFilter' : 'OrderBy',
                             vec.Value
@@ -1150,6 +1211,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                 }
 
                 expect(realRefusalMessage, `FS1 vector '${vec.Label}' (${vec.Value}) was NOT refused by real server screening on ${platformKey}!`).toBeTruthy();
+                expect(refusedByProvider, `FS1 vector '${vec.Label}': RefusedByProvider is wrong on ${platformKey}`).toBe(vec.RefusedByProvider === true);
                 expect(
                     IsQueryPolicyRefusal(
                         {
