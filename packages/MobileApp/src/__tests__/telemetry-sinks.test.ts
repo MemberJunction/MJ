@@ -44,9 +44,10 @@ const SAMPLE_SK_KEY = ['sk', 'proj', 'AbCdEfGhIjKlMnOpQrStUvWx'].join('-');
 const SAMPLE_GHP_KEY = ['ghp', '1234567890abcdefghijKLMN'].join('_');
 
 describe('telemetry redactor', () => {
-    it('scrubs Bearer tokens, JWTs, prefixed API keys, secret assignments, passwords, and emails', () => {
+    it('scrubs Bearer tokens, Authorization headers, JWTs, prefixed API keys, secret assignments, passwords, and emails', () => {
         const raw = [
             `Authorization: Bearer super-secret-token-value`,
+            `Bearer standalone-bearer-token`,
             `jwt=${SAMPLE_JWT}`,
             `openai=${SAMPLE_SK_KEY}`,
             `github=${SAMPLE_GHP_KEY}`,
@@ -58,6 +59,7 @@ describe('telemetry redactor', () => {
 
         const scrubbed = RedactString(raw);
         expect(scrubbed).not.toContain('super-secret-token-value');
+        expect(scrubbed).not.toContain('standalone-bearer-token');
         expect(scrubbed).not.toContain(SAMPLE_JWT);
         expect(scrubbed).not.toContain(SAMPLE_SK_KEY);
         expect(scrubbed).not.toContain(SAMPLE_GHP_KEY);
@@ -66,6 +68,7 @@ describe('telemetry redactor', () => {
         expect(scrubbed).not.toContain('topsecret123');
         expect(scrubbed).not.toContain('alex.rivera@northstar-ops.org');
 
+        expect(scrubbed).toContain(`Authorization: ${REDACTED_VALUE}`);
         expect(scrubbed).toContain(`Bearer ${REDACTED_VALUE}`);
         expect(scrubbed).toContain(REDACTED_JWT);
         expect(scrubbed).toContain(REDACTED_KEY);
@@ -75,9 +78,68 @@ describe('telemetry redactor', () => {
         expect(scrubbed).toContain(REDACTED_EMAIL);
     });
 
+    it('redacts JSON secret objects, non-Bearer Authorization schemes, query tokens, and mj_sk_ keys (F-5)', () => {
+        const jsonSecrets = '{"password":"hunter2","apiKey":"abc123def456"}';
+        const scrubbedJson = RedactString(jsonSecrets);
+        expect(scrubbedJson).not.toContain('hunter2');
+        expect(scrubbedJson).not.toContain('abc123def456');
+        expect(scrubbedJson).toBe(`{"password":"${REDACTED_VALUE}","apiKey":"${REDACTED_VALUE}"}`);
+
+        const basicAuth = 'Authorization: Basic dXNlcjpwYXNz';
+        const scrubbedBasic = RedactString(basicAuth);
+        expect(scrubbedBasic).not.toContain('Basic');
+        expect(scrubbedBasic).not.toContain('dXNlcjpwYXNz');
+        expect(scrubbedBasic).toBe(`Authorization: ${REDACTED_VALUE}`);
+
+        const apiKeyAuth = 'Authorization: ApiKey key987654321';
+        expect(RedactString(apiKeyAuth)).toBe(`Authorization: ${REDACTED_VALUE}`);
+
+        const queryTokens =
+            'https://api.acme.org/ws?token=opaqueSecret123456&upload_token=upt_secret999&session_id=sess_xyz789';
+        const scrubbedQuery = RedactString(queryTokens);
+        expect(scrubbedQuery).not.toContain('opaqueSecret123456');
+        expect(scrubbedQuery).not.toContain('upt_secret999');
+        expect(scrubbedQuery).not.toContain('sess_xyz789');
+        expect(scrubbedQuery).toContain(`token=${REDACTED_VALUE}`);
+        expect(scrubbedQuery).toContain(`upload_token=${REDACTED_VALUE}`);
+        expect(scrubbedQuery).toContain(`session_id=${REDACTED_VALUE}`);
+
+        const mjHeader = 'x-mj-api-key: custom-header-secret';
+        expect(RedactString(mjHeader)).toBe(`x-mj-api-key: ${REDACTED_VALUE}`);
+
+        const bareMjKey = `mj_sk_${'a1b2c3d4'.repeat(8)}`;
+        const scrubbedMjKey = RedactString(`Error using ${bareMjKey}`);
+        expect(scrubbedMjKey).not.toContain(bareMjKey);
+        expect(scrubbedMjKey).toBe(`Error using ${REDACTED_KEY}`);
+    });
+
+    it('redacts thrown plain objects containing passwords end-to-end through CrashTelemetry (F-5)', async () => {
+        let sentBody = '';
+        const sink = new HttpTelemetrySink({
+            Endpoint: 'https://telemetry.acme.org/v1/events',
+            FetchFn: async (_url, init) => {
+                sentBody = String(init.body);
+                return { ok: true, status: 202 };
+            },
+        });
+        CrashTelemetry.Instance.SetAdapter(sink);
+        CrashTelemetry.Instance.CaptureException({
+            password: 'hunter2-plain-obj-password',
+            apiKey: 'abc123def456',
+            code: 500,
+        });
+        await sink.Flush();
+        expect(sentBody).not.toContain('hunter2-plain-obj-password');
+        expect(sentBody).not.toContain('abc123def456');
+        expect(sentBody).toContain(REDACTED_VALUE);
+        sink.Dispose();
+        CrashTelemetry.Instance.SetAdapter(null);
+    });
+
     it('detects sensitive keys accurately without flagging normal diagnostic fields', () => {
         expect(IsSensitiveTelemetryKey('password')).toBe(true);
         expect(IsSensitiveTelemetryKey('X-Api-Key')).toBe(true);
+        expect(IsSensitiveTelemetryKey('x-mj-api-key')).toBe(true);
         expect(IsSensitiveTelemetryKey('access_token')).toBe(true);
         expect(IsSensitiveTelemetryKey('refreshToken')).toBe(true);
         expect(IsSensitiveTelemetryKey('Authorization')).toBe(true);

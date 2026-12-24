@@ -6,9 +6,10 @@
  *   - **Signed-URL direct upload** (`mode: 'signed-url'`): server mints a short-lived
  *     upload URL and the client PUTs raw bytes directly to storage.
  *   - **MJAPI proxy upload** (`mode: 'proxy'`): client POSTs raw bytes to MJAPI's
- *     configured staging/proxy endpoint using a short-lived upload ticket, then finalizes
- *     the server-side `MJ: Files` record — unblocking `UI`-role users who lack direct
- *     cloud storage credentials or `MJ: Files` `CanCreate`.
+ *     configured staging/proxy endpoint using a short-lived scoped upload ticket from
+ *     `CreateScopedAttachmentUploadToken`, then commits and links the file server-side via
+ *     `FinalizeScopedAttachmentUpload` — unblocking `UI`-role users without granting them
+ *     direct `CanCreate` on `MJ: Files` or `MJ: File Entity Record Links`.
  *
  * Features:
  *   - Normalized MIME allowlist validation
@@ -203,6 +204,12 @@ export interface FinalizeUploadRequest {
 export interface FinalizeUploadResponse {
     readonly FileId: string;
     readonly ProviderKey?: string;
+    /** Server-created `MJ: Conversation Detail Attachments` ID when finalized server-side. */
+    readonly AttachmentId?: string;
+    /** Server-created `MJ: File Entity Record Links` ID when finalized server-side. */
+    readonly LinkId?: string;
+    /** When `true`, the server already created the attachment/link row and the client must not duplicate it. */
+    readonly AlreadyLinked?: boolean;
 }
 
 /** Input passed to the binary HTTP uploader function. */
@@ -578,18 +585,21 @@ export interface MjApiAttachmentUploadTransportOptions {
     readonly StagePath?: string;
     /** Executes a GraphQL mutation/query against MJAPI. */
     readonly ExecuteGql: (query: string, variables?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    /** Optional storage account ID override passed to `UploadStorageFile`. */
-    readonly StorageAccountId?: string;
-    /** Optional category ID override passed to `UploadStorageFile`. */
-    readonly CategoryId?: string;
-    /** Optional callback returning the active Bearer token for proxy HTTP staging when no ticket is minted. */
+    /** Optional callback returning the active Bearer token when needed. */
     readonly GetAuthToken?: () => Promise<string | null> | string | null;
 }
 
 /**
- * Concrete MJAPI proxy upload transport backed by the server's existing
- * `CreateUploadStageToken` → `POST <ApiBaseUrl>/media/upload-stage` → `UploadStorageFile`
- * pipeline. Preserves any configured base-path prefix and never strips `/graphql`.
+ * Concrete MJAPI proxy upload transport backed by the narrowly scoped server-side
+ * `CreateScopedAttachmentUploadToken` → `POST <ApiBaseUrl>/media/upload-stage` →
+ * `FinalizeScopedAttachmentUpload` pipeline.
+ *
+ * - Authorizes caller ownership of the target conversation detail (or Read+Update on
+ *   the target record) on the server, unblocking `UI`-role users without granting
+ *   direct `CanCreate` on `MJ: Files` or `MJ: File Entity Record Links`.
+ * - Always posts to explicit `ApiBaseUrl` + `StagePath` (ignores server `Url` so
+ *   deployments with `MJAPI_BASE_PATH` never double-prefix and prefix-stripping
+ *   proxies preserve the public prefix).
  */
 export class MjApiAttachmentUploadTransport implements IAttachmentUploadTransport {
     private readonly options: MjApiAttachmentUploadTransportOptions;
@@ -608,8 +618,8 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
 
     public async RequestUploadSlot(request: UploadSlotRequest): Promise<UploadSlotResponse> {
         const mutation = `
-            mutation CreateUploadStageToken {
-                CreateUploadStageToken {
+            mutation CreateScopedAttachmentUploadToken($input: ScopedAttachmentUploadTokenInput!) {
+                CreateScopedAttachmentUploadToken(input: $input) {
                     Success
                     Token
                     Url
@@ -617,8 +627,23 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
                 }
             }
         `;
-        const gqlResult = await this.options.ExecuteGql(mutation);
-        const payload = gqlResult.CreateUploadStageToken as
+        const gqlResult = await this.options.ExecuteGql(mutation, {
+            input: {
+                FileName: request.FileName,
+                MimeType: request.MimeType,
+                SizeBytes: request.SizeBytes,
+                ...(request.ConversationDetailId
+                    ? { ConversationDetailID: request.ConversationDetailId }
+                    : {}),
+                ...(request.EntityRecordTarget
+                    ? {
+                          EntityName: request.EntityRecordTarget.EntityName,
+                          RecordID: request.EntityRecordTarget.RecordKey.ToCompactURLSegment(),
+                      }
+                    : {}),
+            },
+        });
+        const payload = gqlResult.CreateScopedAttachmentUploadToken as
             | { Success?: boolean; Token?: string; Url?: string; ErrorMessage?: string }
             | undefined;
 
@@ -626,9 +651,10 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
             throw new Error(payload?.ErrorMessage ?? 'Failed to mint upload token.');
         }
 
-        const uploadUrl = payload.Url
-            ? JoinAttachmentApiUrl(this.options.ApiBaseUrl, resolveRelativeRoute(payload.Url))
-            : this.GetStageUrl();
+        // Always compose from explicit ApiBaseUrl + StagePath:
+        // - Prevents doubling when the server returns ApiRoute('/media/upload-stage') with base path.
+        // - Preserves the public prefix when behind a prefix-stripping reverse proxy.
+        const uploadUrl = this.GetStageUrl();
 
         return {
             Mode: 'proxy',
@@ -651,10 +677,12 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
         }
 
         const mutation = `
-            mutation UploadStorageFile($input: UploadStorageFileInput!) {
-                UploadStorageFile(input: $input) {
+            mutation FinalizeScopedAttachmentUpload($input: FinalizeScopedAttachmentUploadInput!) {
+                FinalizeScopedAttachmentUpload(input: $input) {
                     Success
                     FileID
+                    AttachmentID
+                    LinkID
                     ErrorMessage
                 }
             }
@@ -664,12 +692,25 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
                 UploadToken: stagedToken,
                 FileName: request.FileName,
                 MimeType: request.MimeType,
-                ...(this.options.StorageAccountId ? { AccountID: this.options.StorageAccountId } : {}),
-                ...(this.options.CategoryId ? { CategoryID: this.options.CategoryId } : {}),
+                ...(request.ConversationDetailId
+                    ? { ConversationDetailID: request.ConversationDetailId }
+                    : {}),
+                ...(request.EntityRecordTarget
+                    ? {
+                          EntityName: request.EntityRecordTarget.EntityName,
+                          RecordID: request.EntityRecordTarget.RecordKey.ToCompactURLSegment(),
+                      }
+                    : {}),
             },
         });
-        const payload = gqlResult.UploadStorageFile as
-            | { Success?: boolean; FileID?: string; ErrorMessage?: string }
+        const payload = gqlResult.FinalizeScopedAttachmentUpload as
+            | {
+                  Success?: boolean;
+                  FileID?: string;
+                  AttachmentID?: string;
+                  LinkID?: string;
+                  ErrorMessage?: string;
+              }
             | undefined;
 
         if (!payload?.Success || !payload.FileID) {
@@ -678,21 +719,11 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
 
         return {
             FileId: payload.FileID,
+            AttachmentId: payload.AttachmentID,
+            LinkId: payload.LinkID,
+            AlreadyLinked: Boolean(payload.AttachmentID || payload.LinkID),
         };
     }
-}
-
-/** Extracts a relative path if the server returns a full path or same-origin URL. */
-function resolveRelativeRoute(urlOrPath: string): string {
-    const trimmed = urlOrPath.trim();
-    if (/^https?:\/\//i.test(trimmed)) {
-        try {
-            return new URL(trimmed).pathname;
-        } catch {
-            return trimmed;
-        }
-    }
-    return trimmed;
 }
 
 /** Safely parses a JSON object body returned from an upload stage endpoint. */
@@ -972,42 +1003,44 @@ export class AttachmentUploadService {
             };
         }
 
-        let attachmentId: string | undefined;
-        if (request.ConversationDetailId) {
-            const linked = await this.attachFileIdFn(
-                request.ConversationDetailId,
-                attachment,
-                finalized.FileId,
-                SizeBytes,
-                request.ContextUser,
-            );
-            if (!linked.ok) {
-                emitProgress(OnProgress, 'failed', 0, SizeBytes);
-                return {
-                    Ok: false,
-                    Reason: linked.reason,
-                    Message: linked.message,
-                    Retryable: linked.reason === 'save-failed',
-                };
+        let attachmentId: string | undefined = finalized.AttachmentId;
+        if (!finalized.AlreadyLinked) {
+            if (request.ConversationDetailId) {
+                const linked = await this.attachFileIdFn(
+                    request.ConversationDetailId,
+                    attachment,
+                    finalized.FileId,
+                    SizeBytes,
+                    request.ContextUser,
+                );
+                if (!linked.ok) {
+                    emitProgress(OnProgress, 'failed', 0, SizeBytes);
+                    return {
+                        Ok: false,
+                        Reason: linked.reason,
+                        Message: linked.message,
+                        Retryable: linked.reason === 'save-failed',
+                    };
+                }
+                attachmentId = linked.attachmentId;
             }
-            attachmentId = linked.attachmentId;
-        }
 
-        if (request.EntityRecordTarget) {
-            const ok = await this.linkRecordFn(
-                finalized.FileId,
-                request.EntityRecordTarget.EntityName,
-                request.EntityRecordTarget.RecordKey,
-                request.ContextUser,
-            );
-            if (!ok) {
-                emitProgress(OnProgress, 'failed', 0, SizeBytes);
-                return {
-                    Ok: false,
-                    Reason: 'save-failed',
-                    Message: 'The file uploaded, but linking it to the record failed.',
-                    Retryable: true,
-                };
+            if (request.EntityRecordTarget) {
+                const ok = await this.linkRecordFn(
+                    finalized.FileId,
+                    request.EntityRecordTarget.EntityName,
+                    request.EntityRecordTarget.RecordKey,
+                    request.ContextUser,
+                );
+                if (!ok) {
+                    emitProgress(OnProgress, 'failed', 0, SizeBytes);
+                    return {
+                        Ok: false,
+                        Reason: 'save-failed',
+                        Message: 'The file uploaded, but linking it to the record failed.',
+                        Retryable: true,
+                    };
+                }
             }
         }
 
@@ -1021,5 +1054,65 @@ export class AttachmentUploadService {
             SizeBytes,
             MimeType: attachment.mimeType,
         };
+    }
+}
+
+/**
+ * Composition helper constructing an {@link AttachmentUploadService} backed by
+ * {@link MjApiAttachmentUploadTransport} when `ApiBaseUrl` is configured, or an
+ * inline-only service when `ApiBaseUrl` is empty.
+ */
+export function CreateMobileAttachmentUploadService(options: {
+    readonly ApiBaseUrl: string;
+    readonly ExecuteGql: (query: string, variables?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    readonly GetAuthToken?: () => Promise<string | null> | string | null;
+    readonly HttpUploadFn?: BinaryHttpUploadFn;
+    readonly InlineSaveFn?: AttachmentUploadServiceOptions['InlineSaveFn'];
+}): AttachmentUploadService {
+    const apiBaseUrl = options.ApiBaseUrl.trim();
+    const transport = apiBaseUrl
+        ? new MjApiAttachmentUploadTransport({
+              ApiBaseUrl: apiBaseUrl,
+              ExecuteGql: options.ExecuteGql,
+              GetAuthToken: options.GetAuthToken,
+          })
+        : undefined;
+    return new AttachmentUploadService({
+        Transport: transport,
+        HttpUploadFn: options.HttpUploadFn,
+        InlineSaveFn: options.InlineSaveFn,
+    });
+}
+
+/** Returns `true` when an upload progress phase represents active in-flight work. */
+export function IsActiveUploadPhase(phase: AttachmentUploadPhase): boolean {
+    return (
+        phase === 'validating' ||
+        phase === 'inline' ||
+        phase === 'negotiating' ||
+        phase === 'uploading' ||
+        phase === 'finalizing'
+    );
+}
+
+/** Returns a human-readable status label for an active attachment upload progress update. */
+export function FormatUploadProgressLabel(progress: AttachmentUploadProgress): string {
+    switch (progress.Phase) {
+        case 'validating':
+            return 'Checking attachment…';
+        case 'inline':
+            return 'Attaching file…';
+        case 'negotiating':
+            return 'Preparing upload…';
+        case 'uploading':
+            return `Uploading attachment… ${progress.Percent}%`;
+        case 'finalizing':
+            return 'Finalizing attachment…';
+        case 'completed':
+            return 'Attachment ready';
+        case 'cancelled':
+            return 'Upload cancelled';
+        case 'failed':
+            return 'Upload failed';
     }
 }

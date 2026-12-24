@@ -61,6 +61,7 @@ export {
 } from './attachment-storage';
 export {
     AttachmentUploadService,
+    CreateMobileAttachmentUploadService,
     MjApiAttachmentUploadTransport,
     ValidateAttachmentForUpload,
     NormalizeMimeType,

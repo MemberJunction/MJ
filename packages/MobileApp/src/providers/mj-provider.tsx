@@ -41,8 +41,14 @@ import {
     HydratePreferencesFromUserSettings,
 } from '@/data/preferences';
 import { ResetModalityCache } from '@/data/services/attachment-storage';
+import {
+    CreateMobileAttachmentUploadService,
+    type AttachmentUploadService,
+} from '@/data/services/attachment-upload-service';
 import { UnregisterDeviceToken } from '@/data/services/notifications';
 import { MMKVStorageProvider } from '@/providers/mmkv-storage-provider';
+import { SetTelemetryAuthTokenProvider } from '@/telemetry/boot-telemetry';
+import { CrashTelemetry } from '@/telemetry/crash-telemetry';
 
 let mobileStorageSingleton: MMKVStorageProvider | null = null;
 
@@ -159,6 +165,8 @@ type MJState = {
     setDevToken: (token: string) => Promise<void>;
     /** Sign out: clear all stored tokens and revert to no-token state. */
     signOut: () => Promise<void>;
+    /** Shared attachment upload service wired to `Env.MjApiBaseUrl` and the active GraphQL provider. */
+    attachmentUploadService: AttachmentUploadService; // case-violation-ok-legacy-back-compat: matches MJState camelCase context contract
 };
 
 /** expo-secure-store key under which a manually-pasted dev JWT is persisted. */
@@ -330,6 +338,26 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID)) {
                 await clearUserSessionState(false);
             }
+
+            const activeAuthTokenGetter = async (): Promise<string | null> => {
+                if (method === 'auth0') {
+                    try {
+                        return (await GetValidAuth0IdToken()) || null;
+                    } catch {
+                        return null;
+                    }
+                }
+                if (method === 'msal') {
+                    try {
+                        return (await getValidMsalIdToken()) || null;
+                    } catch {
+                        return null;
+                    }
+                }
+                return token || null;
+            };
+            SetTelemetryAuthTokenProvider(activeAuthTokenGetter);
+            CrashTelemetry.Instance.SetUser(currentUser?.ID ? { Id: currentUser.ID } : null);
 
             // Sync user settings (default agent ID + resolved name, appearance, voice prefs) from MJ: User Settings.
             const resolveAgentName = async (agentId: string): Promise<string | undefined> => {
@@ -507,11 +535,23 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         // Drop every per-user cache, offline queue entry, user-scoped preference, and
         // provider socket along with the credentials so nothing leaks across accounts.
         await clearUserSessionState(true);
+        SetTelemetryAuthTokenProvider(null);
+        CrashTelemetry.Instance.SetUser(null);
 
         setAuthMethod(null);
         setError(null);
         setStatus('no-token');
     }, []);
+
+    const attachmentUploadService = useMemo(
+        () =>
+            CreateMobileAttachmentUploadService({
+                ApiBaseUrl: Env.MjApiBaseUrl,
+                ExecuteGql: (query, variables) =>
+                    getMobileGraphQLProvider().ExecuteGQL(query, variables) as Promise<Record<string, unknown>>,
+            }),
+        [],
+    );
 
     const value = useMemo<MJState>(() => ({
         status,
@@ -528,6 +568,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         bootWithMsalTokens,
         setDevToken,
         signOut,
+        attachmentUploadService,
     }), [
         status,
         error,
@@ -543,6 +584,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         bootWithMsalTokens,
         setDevToken,
         signOut,
+        attachmentUploadService,
     ]);
 
     return <MJContext.Provider value={value}>{children}</MJContext.Provider>;

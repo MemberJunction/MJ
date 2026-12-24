@@ -31,6 +31,7 @@ const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
     /^clientsecret$/,
     /^apikey$/,
     /^xapikey$/,
+    /^xmjapikey$/,
     /^token$/,
     /^accesstoken$/,
     /^refreshtoken$/,
@@ -53,19 +54,23 @@ const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
     /^ssn$/,
 ];
 
-/** Pattern scrubbing `Bearer <token>` values (case-insensitive). */
+/** Pattern scrubbing `Authorization` / `Proxy-Authorization` headers including their auth scheme. */
+const AUTHORIZATION_HEADER_PATTERN =
+    /(["']?)\b(proxy-authorization|authorization)\b\1(\s*[=:]\s*)(?:"([^"]*)"|'([^']*)'|(?!\[REDACTED(?:_[A-Z]+)?\])((?:(?:Bearer|Basic|Digest|ApiKey|Token|AWS4-HMAC-SHA256|Negotiate|NTLM)\s+)?[^\s,;&}\]"']+))/gi;
+
+/** Pattern scrubbing standalone `Bearer <token>` values (case-insensitive). */
 const BEARER_TOKEN_PATTERN = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 
 /** Pattern scrubbing standard 3-segment Base64URL JWTs. */
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g;
 
-/** Pattern scrubbing common prefixed API keys / cloud tokens. */
+/** Pattern scrubbing common prefixed API keys / cloud tokens (including MJ's `mj_sk_` keys). */
 const PREFIXED_API_KEY_PATTERN =
-    /\b(?:sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
+    /\b(?:mj_sk_[A-Za-z0-9]{16,}|sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
 
-/** Pattern scrubbing key=value or key: value assignments for secrets/passwords/tokens/API keys. */
+/** Pattern scrubbing key=value, key: value, and JSON `"key":"value"` secret assignments. */
 const KEY_VALUE_SECRET_PATTERN =
-    /\b(api[_-]?key|x-api-key|password|passwd|pwd|client[_-]?secret|secret|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|authorization|cookie)(\s*[=:]\s*)(?!Bearer\s+\[REDACTED\])(?:"([^"]*)"|'([^']*)'|([^\s,;&}\]]+))/gi;
+    /(["']?)\b(x-mj-api-key|x-api-key|api[_-]?key|password|passwd|pwd|client[_-]?secret|secret|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|upload[_-]?token|session[_-]?id|token|set-cookie|cookie)\b\1(\s*[=:]\s*)(?:"([^"]*)"|'([^']*)'|(?!\[REDACTED(?:_[A-Z]+)?\])([^\s,;&}\]"']+))/gi;
 
 /** Pattern scrubbing email addresses. */
 const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -112,19 +117,31 @@ export function RedactString(input: string): string {
         return input;
     }
     let result = input;
+    result = result.replace(
+        AUTHORIZATION_HEADER_PATTERN,
+        (_match, quote: string, key: string, sep: string, dq?: string, sq?: string) => {
+            if (dq !== undefined) {
+                return `${quote}${key}${quote}${sep}"${REDACTED_VALUE}"`;
+            }
+            if (sq !== undefined) {
+                return `${quote}${key}${quote}${sep}'${REDACTED_VALUE}'`;
+            }
+            return `${quote}${key}${quote}${sep}${REDACTED_VALUE}`;
+        },
+    );
     result = result.replace(BEARER_TOKEN_PATTERN, (_match, scheme: string) => `${scheme} ${REDACTED_VALUE}`);
     result = result.replace(JWT_PATTERN, REDACTED_JWT);
     result = result.replace(PREFIXED_API_KEY_PATTERN, REDACTED_KEY);
     result = result.replace(
         KEY_VALUE_SECRET_PATTERN,
-        (_match, key: string, sep: string, dq?: string, sq?: string) => {
+        (_match, quote: string, key: string, sep: string, dq?: string, sq?: string) => {
             if (dq !== undefined) {
-                return `${key}${sep}"${REDACTED_VALUE}"`;
+                return `${quote}${key}${quote}${sep}"${REDACTED_VALUE}"`;
             }
             if (sq !== undefined) {
-                return `${key}${sep}'${REDACTED_VALUE}'`;
+                return `${quote}${key}${quote}${sep}'${REDACTED_VALUE}'`;
             }
-            return `${key}${sep}${REDACTED_VALUE}`;
+            return `${quote}${key}${quote}${sep}${REDACTED_VALUE}`;
         },
     );
     result = result.replace(EMAIL_PATTERN, REDACTED_EMAIL);

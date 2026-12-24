@@ -71,6 +71,8 @@ export interface MobileEnvConfig {
     readonly TelemetryFormat: 'json' | 'otlp';
     /** Optional explicit MJAPI base URL (`EXPO_PUBLIC_MJ_API_BASE_URL`, never derived by stripping `/graphql`). */
     readonly MjApiBaseUrl: string;
+    /** Optional relative path for MJAPI client-error telemetry (`EXPO_PUBLIC_MJ_TELEMETRY_PATH`). */
+    readonly TelemetryPath: string;
 }
 
 function readTrimmed(env: MobileEnvInput, key: string): string {
@@ -163,6 +165,7 @@ export function ResolveMobileEnv(
         TelemetryEndpoint: readTrimmed(env, 'EXPO_PUBLIC_TELEMETRY_ENDPOINT'),
         TelemetryFormat: readTrimmed(env, 'EXPO_PUBLIC_TELEMETRY_FORMAT').toLowerCase() === 'otlp' ? 'otlp' : 'json',
         MjApiBaseUrl: readTrimmed(env, 'EXPO_PUBLIC_MJ_API_BASE_URL'),
+        TelemetryPath: readTrimmed(env, 'EXPO_PUBLIC_MJ_TELEMETRY_PATH'),
     };
 }
 
@@ -230,4 +233,5 @@ export const Env: MobileEnvConfig = ResolveMobileEnv({
     EXPO_PUBLIC_TELEMETRY_ENDPOINT: process.env.EXPO_PUBLIC_TELEMETRY_ENDPOINT,
     EXPO_PUBLIC_TELEMETRY_FORMAT: process.env.EXPO_PUBLIC_TELEMETRY_FORMAT,
     EXPO_PUBLIC_MJ_API_BASE_URL: process.env.EXPO_PUBLIC_MJ_API_BASE_URL,
+    EXPO_PUBLIC_MJ_TELEMETRY_PATH: process.env.EXPO_PUBLIC_MJ_TELEMETRY_PATH,
 });

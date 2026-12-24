@@ -4,7 +4,10 @@ import type { CapturedAttachment } from '@/data/services/attachment-meta';
 import {
     AttachmentUploadService,
     ClassifyUploadHttpFailure,
+    CreateMobileAttachmentUploadService,
     DEFAULT_MAX_ATTACHMENT_BYTES,
+    FormatUploadProgressLabel,
+    IsActiveUploadPhase,
     IsMimeTypeAllowed,
     JoinAttachmentApiUrl,
     MjApiAttachmentUploadTransport,
@@ -337,7 +340,7 @@ describe('AttachmentUploadService', () => {
 });
 
 describe('MjApiAttachmentUploadTransport', () => {
-    it('joins explicit ApiBaseUrl cleanly without stripping /graphql and completes stage+finalize flow', async () => {
+    it('uses CreateScopedAttachmentUploadToken and FinalizeScopedAttachmentUpload without doubling ApiBaseUrl (F-2, F-4)', async () => {
         expect(JoinAttachmentApiUrl('https://api.acme.org/subpath/', '/media/upload-stage')).toBe(
             'https://api.acme.org/subpath/media/upload-stage',
         );
@@ -348,43 +351,186 @@ describe('MjApiAttachmentUploadTransport', () => {
         const executeGql = vi
             .fn()
             .mockResolvedValueOnce({
-                CreateUploadStageToken: {
+                CreateScopedAttachmentUploadToken: {
                     Success: true,
                     Token: 'signed-stage-ticket',
-                    Url: '/media/upload-stage',
+                    // Server already includes MJAPI_BASE_PATH (`/api`) — client must NOT double it!
+                    Url: '/api/media/upload-stage',
                 },
             })
             .mockResolvedValueOnce({
-                UploadStorageFile: {
+                FinalizeScopedAttachmentUpload: {
                     Success: true,
                     FileID: 'final-file-id',
+                    AttachmentID: 'final-att-id',
                 },
             });
 
         const transport = new MjApiAttachmentUploadTransport({
-            ApiBaseUrl: 'https://api.acme.org/mj',
+            ApiBaseUrl: 'https://host/api',
             ExecuteGql: executeGql,
-            StorageAccountId: 'acct-1',
         });
 
         const slot = await transport.RequestUploadSlot({
             FileName: 'q3 report.pdf',
             MimeType: 'application/pdf',
-            SizeBytes: 4096,
+            SizeBytes: 2 * 1024 * 1024,
+            ConversationDetailId: 'detail-1',
         });
         expect(slot.Mode).toBe('proxy');
-        expect(slot.UploadUrl).toBe('https://api.acme.org/mj/media/upload-stage');
+        expect(slot.UploadUrl).toBe('https://host/api/media/upload-stage');
         expect(slot.Headers?.Authorization).toBe('Bearer signed-stage-ticket');
         expect(slot.Headers?.['x-file-name']).toBe('q3%20report.pdf');
+        expect(executeGql.mock.calls[0][0]).toContain('CreateScopedAttachmentUploadToken');
+        expect(executeGql.mock.calls[0][1]).toEqual({
+            input: {
+                FileName: 'q3 report.pdf',
+                MimeType: 'application/pdf',
+                SizeBytes: 2 * 1024 * 1024,
+                ConversationDetailID: 'detail-1',
+            },
+        });
 
         const finalized = await transport.FinalizeUpload({
             Slot: slot,
             ResponseBody: JSON.stringify({ UploadToken: 'upt_abc' }),
             FileName: 'q3 report.pdf',
             MimeType: 'application/pdf',
-            SizeBytes: 4096,
+            SizeBytes: 2 * 1024 * 1024,
+            ConversationDetailId: 'detail-1',
         });
-        expect(finalized).toEqual({ FileId: 'final-file-id' });
+        expect(finalized).toEqual({
+            FileId: 'final-file-id',
+            AttachmentId: 'final-att-id',
+            LinkId: undefined,
+            AlreadyLinked: true,
+        });
+        expect(executeGql.mock.calls[1][0]).toContain('FinalizeScopedAttachmentUpload');
         expect(executeGql).toHaveBeenCalledTimes(2);
+    });
+
+    it('preserves public ApiBaseUrl prefix when behind a prefix-stripping proxy (F-4)', async () => {
+        const executeGql = vi.fn().mockResolvedValueOnce({
+            CreateScopedAttachmentUploadToken: {
+                Success: true,
+                Token: 'ticket-stripped-proxy',
+                Url: '/media/upload-stage',
+            },
+        });
+        const transport = new MjApiAttachmentUploadTransport({
+            ApiBaseUrl: 'https://host/api',
+            ExecuteGql: executeGql,
+        });
+        const slot = await transport.RequestUploadSlot({
+            FileName: 'big.pdf',
+            MimeType: 'application/pdf',
+            SizeBytes: 1_500_000,
+            ConversationDetailId: 'detail-2',
+        });
+        expect(slot.UploadUrl).toBe('https://host/api/media/upload-stage');
+    });
+
+    it('skips duplicate client-side linking when server already finalized and linked the attachment (F-2)', async () => {
+        const attachFileIdFn = vi.fn();
+        const linkRecordFn = vi.fn();
+        const executeGql = vi
+            .fn()
+            .mockResolvedValueOnce({
+                CreateScopedAttachmentUploadToken: {
+                    Success: true,
+                    Token: 'ticket-1',
+                    Url: '/api/media/upload-stage',
+                },
+            })
+            .mockResolvedValueOnce({
+                FinalizeScopedAttachmentUpload: {
+                    Success: true,
+                    FileID: 'file-1',
+                    AttachmentID: 'att-server-1',
+                },
+            });
+        const service = new AttachmentUploadService({
+            Transport: new MjApiAttachmentUploadTransport({
+                ApiBaseUrl: 'https://host/api',
+                ExecuteGql: executeGql,
+            }),
+            AttachFileIdFn: attachFileIdFn,
+            LinkRecordFn: linkRecordFn,
+            HttpUploadFn: async (req) => {
+                expect(req.Url).toBe('https://host/api/media/upload-stage');
+                req.OnByteProgress?.(req.Body.byteLength / 2, req.Body.byteLength);
+                req.OnByteProgress?.(req.Body.byteLength, req.Body.byteLength);
+                return { Ok: true, Status: 200, BodyText: JSON.stringify({ UploadToken: 'upt_1' }) };
+            },
+        });
+
+        const twoMb = 2 * 1024 * 1024;
+        const result = await service.Upload({
+            Attachment: makeAttachment({ name: 'deck.pdf', mimeType: 'application/pdf', size: twoMb, kind: 'document' }),
+            SizeBytes: twoMb,
+            ConversationDetailId: 'detail-large',
+            GetBytes: async () => new Uint8Array(twoMb),
+        });
+        expect(result).toEqual({
+            Ok: true,
+            Mode: 'proxy',
+            AttachmentId: 'att-server-1',
+            FileId: 'file-1',
+            ProviderKey: undefined,
+            SizeBytes: twoMb,
+            MimeType: 'application/pdf',
+        });
+        expect(attachFileIdFn).not.toHaveBeenCalled();
+        expect(linkRecordFn).not.toHaveBeenCalled();
+    });
+
+    it('routes a file > 1 MB through CreateMobileAttachmentUploadService with progress and cancel support (F-1)', async () => {
+        const executeGql = vi
+            .fn()
+            .mockResolvedValueOnce({
+                CreateScopedAttachmentUploadToken: {
+                    Success: true,
+                    Token: 'ticket-chat',
+                    Url: '/api/media/upload-stage',
+                },
+            })
+            .mockResolvedValueOnce({
+                FinalizeScopedAttachmentUpload: {
+                    Success: true,
+                    FileID: 'chat-file-1',
+                    AttachmentID: 'chat-att-1',
+                },
+            });
+        const inlineSaveFn = vi.fn();
+        const httpUploadFn = vi.fn(async (req) => {
+            req.OnByteProgress?.(512 * 1024, req.Body.byteLength);
+            req.OnByteProgress?.(req.Body.byteLength, req.Body.byteLength);
+            return { Ok: true, Status: 200, BodyText: JSON.stringify({ UploadToken: 'upt_chat' }) };
+        });
+
+        const service = CreateMobileAttachmentUploadService({
+            ApiBaseUrl: 'https://host/api',
+            ExecuteGql: executeGql,
+            HttpUploadFn: httpUploadFn,
+            InlineSaveFn: inlineSaveFn,
+        });
+
+        const progressEvents: AttachmentUploadProgress[] = [];
+        const fileSize = 1_500_000;
+        const result = await service.Upload({
+            Attachment: makeAttachment({ name: 'report.pdf', mimeType: 'application/pdf', size: fileSize, kind: 'document' }),
+            SizeBytes: fileSize,
+            ConversationDetailId: 'user-msg-1',
+            GetBase64: async () => 'unused',
+            GetBytes: async () => new Uint8Array(fileSize),
+            OnProgress: (p) => progressEvents.push(p),
+        });
+
+        expect(inlineSaveFn).not.toHaveBeenCalled();
+        expect(httpUploadFn).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ Ok: true, Mode: 'proxy', FileId: 'chat-file-1', AttachmentId: 'chat-att-1' });
+        expect(IsActiveUploadPhase('uploading')).toBe(true);
+        expect(IsActiveUploadPhase('completed')).toBe(false);
+        expect(FormatUploadProgressLabel(progressEvents.find((p) => p.Phase === 'uploading' && p.Percent > 0)!)).toContain('%');
     });
 });
