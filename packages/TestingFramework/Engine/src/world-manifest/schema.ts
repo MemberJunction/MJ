@@ -5,7 +5,7 @@
  * @module @memberjunction/testing-engine
  */
 
-import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     WORLD_MANIFEST_SCHEMA_VERSION,
     type ComposeWorldManifestsOptions,
@@ -30,9 +30,27 @@ const VALID_SECURITY_OPERATIONS: ReadonlySet<string> = new Set<WorldManifestSecu
 
 const VALID_SECURITY_EXPECTS: ReadonlySet<string> = new Set(['allow', 'deny']);
 
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+const RFC4122_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const WORLD_PLACEHOLDER_PATTERN = /\{\{\s*world\.([A-Za-z0-9_.-]+)\s*\}\}/g;
 const GIT_SHA_PATTERN = /^[0-9a-fA-F]{40}$/;
 const APP_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Returns true when `value` is a strictly formatted, non-nil RFC-4122 UUID (version 1–5,
+ * variant 8/9/a/b). Rejects `NEWID()`, empty strings, surrounding whitespace, non-UUIDs,
+ * placeholder zero-version UUIDs, and the nil UUID `00000000-0000-0000-0000-000000000000`.
+ */
+export function IsValidRfc4122Uuid(value: unknown): value is string {
+    if (typeof value !== 'string' || value.length === 0) {
+        return false;
+    }
+    if (!RFC4122_UUID_PATTERN.test(value)) {
+        return false;
+    }
+    return !UUIDsEqual(value, NIL_UUID);
+}
 
 /** Error thrown when `{{world.*}}` resolution encounters a missing key in strict mode. */
 export class WorldVariableError extends Error {
@@ -96,8 +114,8 @@ function validateIdentities(value: unknown, errors: string[]): void {
             errors.push(`${prefix} must be an object`);
             continue;
         }
-        if (!isNonEmptyString(entry.UserId) || !IsValidUUID(entry.UserId)) {
-            errors.push(`${prefix}.UserId must be a valid UUID`);
+        if (!IsValidRfc4122Uuid(entry.UserId)) {
+            errors.push(`${prefix}.UserId must be a valid non-nil RFC-4122 UUID (got ${JSON.stringify(entry.UserId)})`);
         }
         if (!isNonEmptyString(entry.Email)) {
             errors.push(`${prefix}.Email must be a non-empty string`);
@@ -133,11 +151,61 @@ function validateKeyFields(value: unknown, prefix: string, errors: string[]): vo
     }
 }
 
+function validateRecordAlias(
+    key: string,
+    entry: Record<string, unknown>,
+    records: Record<string, unknown>,
+    prefix: string,
+    errors: string[],
+): boolean {
+    if (entry.AliasOf === undefined) {
+        return false;
+    }
+    if (!isNonEmptyString(entry.AliasOf)) {
+        errors.push(`${prefix}.AliasOf must be a non-empty string`);
+        return true;
+    }
+    if (entry.AliasOf === key) {
+        errors.push(`${prefix}.AliasOf cannot reference itself ('${key}')`);
+        return true;
+    }
+    if (!Object.prototype.hasOwnProperty.call(records, entry.AliasOf)) {
+        errors.push(`${prefix}.AliasOf references missing record '${entry.AliasOf}'`);
+        return true;
+    }
+    const target = records[entry.AliasOf];
+    if (isRecord(target)) {
+        if (target.AliasOf !== undefined) {
+            errors.push(
+                `${prefix}.AliasOf target '${entry.AliasOf}' must be a canonical record (cannot itself declare AliasOf)`
+            );
+        }
+        if (target.Scratch === true) {
+            errors.push(
+                `${prefix}.AliasOf target '${entry.AliasOf}' must be a canonical record (cannot reference a Scratch record)`
+            );
+        }
+        if (isNonEmptyString(entry.Entity) && isNonEmptyString(entry.Id)) {
+            const sameEntity = target.Entity === entry.Entity;
+            const sameId = typeof target.Id === 'string' && UUIDsEqual(target.Id, entry.Id);
+            if (!sameEntity || !sameId) {
+                errors.push(
+                    `${prefix}.AliasOf target '${entry.AliasOf}' does not match entity/ID ` +
+                    `(expected ${entry.Entity}(${entry.Id}), found ${String(target.Entity)}(${String(target.Id)}))`
+                );
+            }
+        }
+    }
+    return true;
+}
+
 function validateRecords(value: unknown, errors: string[]): void {
     if (!isRecord(value)) {
         errors.push('Records must be an object');
         return;
     }
+    const seenUuidsByEntity = new Map<string, UUIDMap<string>>();
+
     for (const [key, entry] of Object.entries(value)) {
         const prefix = `Records.${key}`;
         if (!isRecord(entry)) {
@@ -147,8 +215,19 @@ function validateRecords(value: unknown, errors: string[]): void {
         if (!isNonEmptyString(entry.Entity)) {
             errors.push(`${prefix}.Entity must be a non-empty string`);
         }
-        if (!isNonEmptyString(entry.Id)) {
-            errors.push(`${prefix}.Id must be a non-empty string`);
+        const isScratch = entry.Scratch === true;
+        if (entry.Scratch !== undefined && typeof entry.Scratch !== 'boolean') {
+            errors.push(`${prefix}.Scratch must be a boolean`);
+        }
+        if (isScratch) {
+            if (!isNonEmptyString(entry.Id)) {
+                errors.push(`${prefix}.Id must be a non-empty string`);
+            }
+        } else if (!IsValidRfc4122Uuid(entry.Id)) {
+            errors.push(
+                `${prefix}.Id must be a valid non-nil RFC-4122 UUID for canonical (non-scratch) records ` +
+                `(got ${JSON.stringify(entry.Id)})`
+            );
         }
         if (!isValidAppSlug(entry.AppSlug)) {
             errors.push(`${prefix}.AppSlug must be a canonical lowercase slug matching ${APP_SLUG_PATTERN.source}`);
@@ -156,10 +235,25 @@ function validateRecords(value: unknown, errors: string[]): void {
         if (entry.CreatedByTestId !== undefined && !isNonEmptyString(entry.CreatedByTestId)) {
             errors.push(`${prefix}.CreatedByTestId must be a non-empty string`);
         }
-        if (entry.Scratch !== undefined && typeof entry.Scratch !== 'boolean') {
-            errors.push(`${prefix}.Scratch must be a boolean`);
-        }
         validateKeyFields(entry.KeyFields, prefix, errors);
+
+        const isAlias = validateRecordAlias(key, entry, value, prefix, errors);
+        if (!isScratch && !isAlias && isNonEmptyString(entry.Entity) && IsValidRfc4122Uuid(entry.Id)) {
+            let byUuid = seenUuidsByEntity.get(entry.Entity);
+            if (!byUuid) {
+                byUuid = new UUIDMap<string>();
+                seenUuidsByEntity.set(entry.Entity, byUuid);
+            }
+            const existingKey = byUuid.Get(entry.Id);
+            if (existingKey !== undefined) {
+                errors.push(
+                    `Duplicate UUID '${entry.Id}' for entity '${entry.Entity}' between non-alias records ` +
+                    `'${existingKey}' and '${key}'`
+                );
+            } else {
+                byUuid.Set(entry.Id, key);
+            }
+        }
     }
 }
 
@@ -343,15 +437,62 @@ function mergeIdentities(
     }
 }
 
+function indexCanonicalRecordUuids(
+    records: Record<string, WorldManifestRecord>,
+): Map<string, UUIDMap<string>> {
+    const byEntity = new Map<string, UUIDMap<string>>();
+    for (const [key, record] of Object.entries(records)) {
+        if (record.Scratch === true || record.AliasOf !== undefined || !IsValidRfc4122Uuid(record.Id)) {
+            continue;
+        }
+        let byUuid = byEntity.get(record.Entity);
+        if (!byUuid) {
+            byUuid = new UUIDMap<string>();
+            byEntity.set(record.Entity, byUuid);
+        }
+        byUuid.Set(record.Id, key);
+    }
+    return byEntity;
+}
+
+function recordCanonicalUuidIndex(
+    byEntity: Map<string, UUIDMap<string>>,
+    key: string,
+    record: WorldManifestRecord,
+    target: Record<string, WorldManifestRecord>,
+    sourceSlug: string,
+): void {
+    if (record.Scratch === true || record.AliasOf !== undefined || !IsValidRfc4122Uuid(record.Id)) {
+        return;
+    }
+    let byUuid = byEntity.get(record.Entity);
+    if (!byUuid) {
+        byUuid = new UUIDMap<string>();
+        byEntity.set(record.Entity, byUuid);
+    }
+    const existingKey = byUuid.Get(record.Id);
+    if (existingKey !== undefined && existingKey !== key) {
+        const existingRecord = target[existingKey];
+        throw new Error(
+            `Cross-layer UUID conflict for entity '${record.Entity}': UUID ${record.Id} is ` +
+            `already assigned to '${existingKey}' (layer '${existingRecord?.AppSlug ?? 'unknown'}') and cannot be ` +
+            `reused by '${key}' (layer '${sourceSlug}')`
+        );
+    }
+    byUuid.Set(record.Id, key);
+}
+
 function mergeRecords(
     target: Record<string, WorldManifestRecord>,
     incoming: Record<string, WorldManifestRecord>,
     sourceSlug: string,
     overwriteLayers: boolean,
 ): void {
+    const byEntity = indexCanonicalRecordUuids(target);
     for (const [key, record] of Object.entries(incoming)) {
         const existing = target[key];
         if (!existing) {
+            recordCanonicalUuidIndex(byEntity, key, record, target, sourceSlug);
             target[key] = cloneRecord(record);
             continue;
         }
@@ -366,6 +507,7 @@ function mergeRecords(
                 `but layer '${sourceSlug}' defines ${record.Entity}(${record.Id})`
             );
         }
+        recordCanonicalUuidIndex(byEntity, key, record, target, sourceSlug);
         target[key] = cloneRecord(record);
     }
 }

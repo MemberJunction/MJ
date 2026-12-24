@@ -3,25 +3,35 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
+  ApplyEstateLayerOverrides,
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
   CreateDefaultEstateStepRunner,
+  DEFAULT_ESTATE_CONCURRENCY,
   DEFAULT_ESTATE_DAG,
+  DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
+  FULL_GIT_SHA_PATTERN,
   LoadEstateDagConfig,
+  LoadEstateLayerOverrides,
+  ParseConcurrency,
   ParseDialects,
   RedactPlanSecrets,
+  SelectEstateLayersWithUpstream,
+  SortEstateLayers,
   type EstateCertPlan,
+  type EstateDagConfig,
   type EstateLayerConfig,
+  type EstateLayerReceipt,
   type EstateStepRunner,
   type EstateTier,
 } from '../../lib/estate-certify/index.js';
 
-/** Runs a git command and returns trimmed stdout (throws on failure). */
-export type GitRunner = (args: readonly string[]) => string;
+/** Runs a git command (optionally inside `cwd`) and returns trimmed stdout (throws on failure). */
+export type GitRunner = (args: readonly string[], cwd?: string) => string;
 
-const defaultGitRunner: GitRunner = (args) =>
-  execFileSync('git', [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const defaultGitRunner: GitRunner = (args, cwd) =>
+  execFileSync('git', [...args], { encoding: 'utf8', cwd, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /** Resolves a git ref to a full commit SHA via `git rev-parse --verify <ref>^{commit}`. */
 export function ResolveGitCommit(ref: string, git: GitRunner = defaultGitRunner): string {
@@ -37,31 +47,181 @@ export function ResolveGitCommit(ref: string, git: GitRunner = defaultGitRunner)
   }
 }
 
-/** Verifies that `--ref` resolves cleanly, and for non-dry-run matches `HEAD` with a clean tracked tree. */
+/** Verifies that `--ref` resolves cleanly, and for non-dry-run matches `HEAD` with a clean working tree (including untracked files). */
 export function VerifyRefAndWorkingTree(
   ref: string,
   dryRun: boolean,
   git: GitRunner = defaultGitRunner,
-): { GitSha: string; ErrorMessage?: string } {
+): { GitSha: string; CleanTree?: boolean; ErrorMessage?: string } {
   const gitSha = ResolveGitCommit(ref, git);
+  const dirtyOutput = (() => {
+    try {
+      return git(['status', '--porcelain', '--untracked-files=all']).trim();
+    } catch (error) {
+      if (dryRun) {
+        return '';
+      }
+      throw error;
+    }
+  })();
+  const cleanTree = dirtyOutput.length === 0;
   if (dryRun) {
-    return { GitSha: gitSha };
+    return { GitSha: gitSha, CleanTree: cleanTree };
   }
   const headSha = ResolveGitCommit('HEAD', git);
+  if (!FULL_GIT_SHA_PATTERN.test(headSha)) {
+    return {
+      GitSha: gitSha,
+      CleanTree: cleanTree,
+      ErrorMessage: `Host repository HEAD resolved to invalid SHA '${headSha}' (expected a 40-hex commit SHA).`,
+    };
+  }
   if (gitSha !== headSha) {
     return {
       GitSha: gitSha,
+      CleanTree: cleanTree,
       ErrorMessage: `Ref '${ref}' resolves to ${gitSha}, which does not match HEAD (${headSha}). Check out '${ref}' before running estate certification.`,
     };
   }
-  const dirtyOutput = git(['status', '--porcelain', '--untracked-files=no']).trim();
-  if (dirtyOutput.length > 0) {
+  if (!cleanTree) {
     return {
       GitSha: gitSha,
-      ErrorMessage: `Tracked working tree is not clean. Commit or stash changes before running estate certification:\n${dirtyOutput}`,
+      CleanTree: false,
+      ErrorMessage: `Host working tree is not clean (modified or untracked files present). Commit or stash changes before running estate certification:\n${dirtyOutput}`,
     };
   }
-  return { GitSha: gitSha };
+  return { GitSha: gitSha, CleanTree: true };
+}
+
+/** Verifies exact 40-hex `HEAD` SHA, explicit `CurrentSha` equality, and clean working tree (including untracked files) for every selected layer. */
+export function VerifyLayerRepositories(
+  dag: EstateDagConfig,
+  selectedApps: readonly string[] | undefined,
+  hostGitSha: string,
+  hostCleanTree: boolean,
+  dryRun: boolean,
+  git: GitRunner = defaultGitRunner,
+): { Dag: EstateDagConfig; FailedLayerReceipts: EstateLayerReceipt[]; ErrorMessage?: string } {
+  const ordered = SortEstateLayers(dag.Layers);
+  const selectedSlugs = new Set(
+    SelectEstateLayersWithUpstream(ordered, selectedApps).map((layer) => layer.AppSlug),
+  );
+  const verifiedBySlug = new Map<string, EstateLayerConfig>();
+  const failedReceipts: EstateLayerReceipt[] = [];
+  let firstError: string | undefined;
+
+  for (const layer of ordered) {
+    if (!selectedSlugs.has(layer.AppSlug)) {
+      verifiedBySlug.set(layer.AppSlug, layer);
+      continue;
+    }
+
+    if (layer.RepoDir) {
+      const repoSha = ResolveGitCommit('HEAD', (args) => git(args, layer.RepoDir));
+      if (!FULL_GIT_SHA_PATTERN.test(repoSha)) {
+        const msg = `Layer '${layer.AppSlug}' repository '${layer.RepoDir}' HEAD resolved to invalid SHA '${repoSha}' (expected a 40-hex commit SHA).`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, repoSha, false));
+        firstError = firstError ?? msg;
+        continue;
+      }
+      if (layer.CurrentSha !== undefined) {
+        if (!FULL_GIT_SHA_PATTERN.test(layer.CurrentSha)) {
+          const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' is invalid (expected a 40-hex commit SHA).`;
+          failedReceipts.push(makeFailedVerificationLayerReceipt(layer, layer.CurrentSha, false));
+          firstError = firstError ?? msg;
+          continue;
+        }
+        if (layer.CurrentSha.toLowerCase() !== repoSha.toLowerCase()) {
+          const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' does not match repository HEAD '${repoSha}' (${layer.RepoDir}).`;
+          failedReceipts.push(makeFailedVerificationLayerReceipt(layer, repoSha, false));
+          firstError = firstError ?? msg;
+          continue;
+        }
+      }
+      const dirtyOutput = git(['status', '--porcelain', '--untracked-files=all'], layer.RepoDir).trim();
+      const cleanTree = dirtyOutput.length === 0;
+      if (!dryRun && !cleanTree) {
+        const msg = `Layer '${layer.AppSlug}' working tree is not clean (${layer.RepoDir}). Commit, remove, or stash all modified and untracked files before running estate certification:\n${dirtyOutput}`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, repoSha, false));
+        firstError = firstError ?? msg;
+        verifiedBySlug.set(layer.AppSlug, { ...layer, CurrentSha: repoSha, CleanTree: false });
+        continue;
+      }
+      verifiedBySlug.set(layer.AppSlug, { ...layer, CurrentSha: repoSha, CleanTree: cleanTree });
+      continue;
+    }
+
+    // Layer has no separate RepoDir: only core-mj or layers explicitly marked HostBacked: true may inherit host HEAD/CleanTree
+    const isHostBacked = layer.AppSlug === 'core-mj' || layer.HostBacked === true;
+    if (!isHostBacked) {
+      if (layer.CurrentSha !== undefined && !FULL_GIT_SHA_PATTERN.test(layer.CurrentSha)) {
+        const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' is invalid (expected a 40-hex commit SHA).`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, layer.CurrentSha, false));
+        firstError = firstError ?? msg;
+        continue;
+      }
+      if (!dryRun) {
+        const msg = `Layer '${layer.AppSlug}' has no RepoDir and is not marked HostBacked: true, so its HEAD SHA and working tree cannot be verified. Provide RepoDir for this layer (or set HostBacked: true if it lives in the host MJ repository).`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, layer.CurrentSha ?? '', false));
+        firstError = firstError ?? msg;
+        continue;
+      }
+      verifiedBySlug.set(layer.AppSlug, {
+        ...layer,
+        CurrentSha: layer.CurrentSha ?? hostGitSha,
+        CleanTree: undefined,
+      });
+      continue;
+    }
+
+    if (layer.CurrentSha !== undefined) {
+      if (!FULL_GIT_SHA_PATTERN.test(layer.CurrentSha)) {
+        const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' is invalid (expected a 40-hex commit SHA).`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, layer.CurrentSha, hostCleanTree));
+        firstError = firstError ?? msg;
+        continue;
+      }
+      if (!dryRun && layer.CurrentSha.toLowerCase() !== hostGitSha.toLowerCase()) {
+        const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' does not match host HEAD '${hostGitSha}'.`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, hostGitSha, hostCleanTree));
+        firstError = firstError ?? msg;
+        continue;
+      }
+    }
+    verifiedBySlug.set(layer.AppSlug, {
+      ...layer,
+      CurrentSha: layer.CurrentSha ?? hostGitSha,
+      CleanTree: hostCleanTree,
+    });
+  }
+
+  return {
+    Dag: {
+      ...dag,
+      Layers: dag.Layers.map((layer) => verifiedBySlug.get(layer.AppSlug) ?? layer),
+    },
+    FailedLayerReceipts: failedReceipts,
+    ...(firstError ? { ErrorMessage: firstError } : {}),
+  };
+}
+
+function makeFailedVerificationLayerReceipt(
+  layer: EstateLayerConfig,
+  gitSha: string,
+  cleanTree: boolean,
+): EstateLayerReceipt {
+  const hasChanges = layer.HasNewCommitsSincePriorEdge ?? true;
+  return {
+    AppSlug: layer.AppSlug,
+    Layer: layer.Layer,
+    GitSha: gitSha,
+    CleanTree: cleanTree,
+    HasNewCommitsSincePriorEdge: hasChanges,
+    ReleaseAction: hasChanges ? 'release' : 'skip-release',
+    TestAction: 'run-full-tests',
+    Status: 'failed',
+    StepResults: [],
+  };
 }
 
 async function writeReceiptFile(filePath: string, data: unknown): Promise<void> {
@@ -69,18 +229,22 @@ async function writeReceiptFile(filePath: string, data: unknown): Promise<void> 
   await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
-function hasCommitsSinceTag(layer: EstateLayerConfig, ref: string): boolean {
+function hasCommitsSinceTag(
+  layer: EstateLayerConfig,
+  ref: string,
+  git: GitRunner = defaultGitRunner,
+): boolean {
   if (layer.HasNewCommitsSincePriorEdge !== undefined) {
     return layer.HasNewCommitsSincePriorEdge;
   }
   if (!layer.LastEdgeTag) {
     return true;
   }
+  const targetRef = layer.RepoDir ? (layer.CurrentSha ?? 'HEAD') : ref;
   try {
-    const countRaw = execFileSync(
-      'git',
-      ['rev-list', '--count', `${layer.LastEdgeTag}..${ref}`],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    const countRaw = git(
+      ['rev-list', '--count', `${layer.LastEdgeTag}..${targetRef}`],
+      layer.RepoDir,
     ).trim();
     return Number.parseInt(countRaw, 10) > 0;
   } catch {
@@ -132,6 +296,26 @@ export default class TestEstateCertify extends Command {
     'dag-config': Flags.string({
       description: 'Path to an EstateDagConfig JSON file overriding the built-in core-mj DAG (required for external OpenApp/BizApp layers)',
     }),
+    'repos-dir': Flags.string({
+      description: 'Directory containing cloned OpenApp/BizApp repos whose mj-app.json dependencies build the topological DAG automatically',
+      exclusive: ['dag-config'],
+    }),
+    'layer-overrides': Flags.string({
+      description: 'Path to a JSON file mapping AppSlug -> Partial<EstateLayerConfig> merged onto discovered or configured layers (combinable with --repos-dir; flagged in receipt as escape hatch)',
+    }),
+    'skip-provision': Flags.boolean({
+      description: 'Skip per-layer provisioning steps (migrate, sync-push, codegen, app-install, rls-reconcile). Explicitly recorded as ProvisioningSkipped: true in the receipt.',
+      default: false,
+    }),
+    'isolate-dbs': Flags.boolean({
+      description: 'Derive distinct DB_DATABASE / PG_DATABASE names per layer when DbDatabase is unset so parallel sibling layers run against isolated databases',
+      default: false,
+    }),
+    concurrency: Flags.integer({
+      description: 'Maximum number of independent apps executed concurrently within each topological DAG level',
+      default: DEFAULT_ESTATE_CONCURRENCY,
+      min: 1,
+    }),
   };
 
   /** Overridable hook returning the git runner (defaults to `execFileSync('git', ...)`). */
@@ -148,18 +332,52 @@ export default class TestEstateCertify extends Command {
     const { flags } = await this.parse(TestEstateCertify);
     const tier = flags.tier as EstateTier;
     const dialects = ParseDialects(flags.dialects);
-    const dag = flags['dag-config'] ? await LoadEstateDagConfig(flags['dag-config']) : DEFAULT_ESTATE_DAG;
+    const concurrency = ParseConcurrency(flags.concurrency);
+    const layerOverrides = flags['layer-overrides']
+      ? await LoadEstateLayerOverrides(flags['layer-overrides'])
+      : undefined;
+    const usedLayerOverrides = layerOverrides !== undefined;
+    const overriddenLayers = layerOverrides ? Object.keys(layerOverrides).sort() : [];
+    const skipProvision = flags['skip-provision'];
+    const isolateDbs = flags['isolate-dbs'];
+    const rawDag = flags['dag-config']
+      ? (layerOverrides
+          ? ApplyEstateLayerOverrides(await LoadEstateDagConfig(flags['dag-config']), layerOverrides)
+          : await LoadEstateDagConfig(flags['dag-config']))
+      : flags['repos-dir']
+        ? await DiscoverOpenAppDagFromRepos({
+            ReposDir: flags['repos-dir'],
+            LayerOverrides: layerOverrides,
+            OnWarning: (msg) => this.warn(msg),
+          })
+        : (layerOverrides ? ApplyEstateLayerOverrides(DEFAULT_ESTATE_DAG, layerOverrides) : DEFAULT_ESTATE_DAG);
+    if (rawDag.SkippedDirectories && rawDag.SkippedDirectories.length > 0) {
+      this.warn(`Skipped directories during discovery: ${rawDag.SkippedDirectories.join(', ')}`);
+    }
     const selectedApps = flags.apps ? flags.apps.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
     const dryRun = flags['dry-run'];
     const git = this.createGitRunner();
 
-    let verification: { GitSha: string; ErrorMessage?: string };
+    const makeFailedPlan = (gitSha: string): EstateCertPlan =>
+      this.buildFailedVerificationPlan(
+        flags.ref,
+        gitSha,
+        tier,
+        dialects,
+        flags.bench,
+        concurrency,
+        skipProvision,
+        usedLayerOverrides,
+        overriddenLayers,
+      );
+
+    let verification: { GitSha: string; CleanTree?: boolean; ErrorMessage?: string };
     try {
       verification = VerifyRefAndWorkingTree(flags.ref, dryRun, git);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const failedPlan = this.buildFailedVerificationPlan(flags.ref, flags.ref, tier, dialects, flags.bench);
-      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      const failedPlan = makeFailedPlan(flags.ref);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage, dryRun);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
       }
@@ -169,8 +387,8 @@ export default class TestEstateCertify extends Command {
     }
 
     if (verification.ErrorMessage) {
-      const failedPlan = this.buildFailedVerificationPlan(flags.ref, verification.GitSha, tier, dialects, flags.bench);
-      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, verification.ErrorMessage);
+      const failedPlan = makeFailedPlan(verification.GitSha);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, verification.ErrorMessage, dryRun);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
       }
@@ -179,16 +397,76 @@ export default class TestEstateCertify extends Command {
       return;
     }
 
-    const plan = BuildEstateCertPlan({
-      Ref: flags.ref,
-      GitSha: verification.GitSha,
-      Tier: tier,
-      Dialects: dialects,
-      BenchEnabled: flags.bench,
-      Dag: dag,
-      SelectedApps: selectedApps,
-      HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref),
-    });
+    let layerVerification: ReturnType<typeof VerifyLayerRepositories>;
+    try {
+      layerVerification = VerifyLayerRepositories(
+        rawDag,
+        selectedApps,
+        verification.GitSha,
+        verification.CleanTree ?? true,
+        dryRun,
+        git,
+      );
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const failedPlan = makeFailedPlan(verification.GitSha);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage, dryRun);
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
+
+    if (layerVerification.ErrorMessage) {
+      const failedPlan = makeFailedPlan(verification.GitSha);
+      const failedReceipt = BuildEstateCertReceipt(
+        failedPlan,
+        layerVerification.FailedLayerReceipts,
+        'skipped',
+        'failed',
+        undefined,
+        layerVerification.ErrorMessage,
+        dryRun,
+      );
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
+    const dag = layerVerification.Dag;
+
+    let plan: EstateCertPlan;
+    try {
+      plan = BuildEstateCertPlan({
+        Ref: flags.ref,
+        GitSha: verification.GitSha,
+        Tier: tier,
+        Dialects: dialects,
+        BenchEnabled: flags.bench,
+        Dag: dag,
+        SelectedApps: selectedApps,
+        Concurrency: concurrency,
+        SkipProvision: skipProvision,
+        IsolateLayerDatabases: isolateDbs,
+        UsedLayerOverrides: usedLayerOverrides,
+        OverriddenLayers: overriddenLayers,
+        HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref, git),
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const failedPlan = makeFailedPlan(verification.GitSha);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage, dryRun);
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
 
     const stepRunner = dryRun ? undefined : this.createStepRunner();
     const receipt = await ExecuteEstateCertPlan(plan, {
@@ -196,10 +474,11 @@ export default class TestEstateCertify extends Command {
       ManifestOutPath: flags['manifest-out'],
       ReceiptOutPath: flags['receipt-out'],
       StepRunner: stepRunner,
+      Concurrency: concurrency,
     });
 
     this.log(JSON.stringify({ Plan: RedactPlanSecrets(plan), Receipt: receipt }, null, 2));
-    if (!dryRun && receipt.OverallStatus !== 'passed') {
+    if (receipt.OverallStatus === 'failed' || (!dryRun && receipt.OverallStatus !== 'passed')) {
       this.exit(1);
     }
   }
@@ -210,6 +489,10 @@ export default class TestEstateCertify extends Command {
     tier: EstateTier,
     dialects: EstateCertPlan['Dialects'],
     benchEnabled: boolean,
+    concurrency: number,
+    skipProvision: boolean,
+    usedLayerOverrides: boolean,
+    overriddenLayers: string[],
   ): EstateCertPlan {
     return {
       SchemaVersion: 1,
@@ -219,8 +502,13 @@ export default class TestEstateCertify extends Command {
       Dialects: [...dialects],
       BenchEnabled: benchEnabled,
       BenchRunsPerTier: tier === 'lts' ? 3 : 2,
+      Concurrency: concurrency,
+      SkipProvision: skipProvision,
+      UsedLayerOverrides: usedLayerOverrides,
+      OverriddenLayers: overriddenLayers,
       GeneratedAt: new Date().toISOString(),
       Layers: [],
+      Levels: [],
     };
   }
 }
