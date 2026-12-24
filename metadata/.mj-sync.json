@@ -24,6 +24,7 @@
     "authentication-providers",
     "identity-claim-types",
     "resource-types",
+    "view-types",
     "search-providers",
     "search-scopes",
     "content-source-types",
@@ -130,8 +131,6 @@
     "communication-compliance-regimes",
     "communication-suppression-policies",
     "work-queue-subscriptions",
-    "view-types",
-    "user-views",
     "resource-permissions"
   ],
   "sqlLogging": {
