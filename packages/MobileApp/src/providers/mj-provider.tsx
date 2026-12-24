@@ -551,6 +551,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     ResolveAttachmentApiBaseUrl({
                         ExplicitApiBaseUrl: Env.MjApiBaseUrl,
                         StampedDefaultServerUrl: stampedBrand.DefaultServerUrl,
+                        DefaultServerUrl: Env.ExplicitGraphqlUrl || stampedBrand.DefaultServerUrl || Env.graphqlUrl,
                         ActiveGraphqlUrl:
                             brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl,
                     }),

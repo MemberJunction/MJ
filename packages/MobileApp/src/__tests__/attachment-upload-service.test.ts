@@ -538,15 +538,111 @@ describe('MjApiAttachmentUploadTransport', () => {
     });
 });
 
-describe('ResolveAttachmentApiBaseUrl and dynamic transport base URL (F-10)', () => {
-    it('prefers explicit EXPO_PUBLIC_MJ_API_BASE_URL verbatim (preserving custom base path)', () => {
+describe('inline vs non-inline MIME policy and extension inference (F-15)', () => {
+    it('allows small application/octet-stream and application/xml chat attachments inline', async () => {
+        const inlineSave = vi.fn(async (_id: string, att: CapturedAttachment) => ({
+            ok: true as const,
+            attachmentId: `att-${att.name}`,
+            storedInline: true,
+        }));
+        const service = new AttachmentUploadService({ InlineSaveFn: inlineSave });
+
+        const octetRes = await service.Upload({
+            Attachment: makeAttachment({ name: 'payload.bin', mimeType: 'application/octet-stream', size: 256 }),
+            SizeBytes: 256,
+            ConversationDetailId: 'detail-1',
+            GetBase64: async () => 'Zm9v',
+        });
+        expect(octetRes).toMatchObject({ Ok: true, Mode: 'inline', MimeType: 'application/octet-stream' });
+
+        const xmlRes = await service.Upload({
+            Attachment: makeAttachment({ name: 'feed.xml', mimeType: 'application/xml', size: 512 }),
+            SizeBytes: 512,
+            ConversationDetailId: 'detail-1',
+            GetBase64: async () => 'PHhtbC8+',
+        });
+        expect(xmlRes).toMatchObject({ Ok: true, Mode: 'inline', MimeType: 'application/xml' });
+        expect(inlineSave).toHaveBeenCalledTimes(2);
+    });
+
+    it('infers MIME from filename for large generic octet-stream files and rejects large disallowed types', async () => {
+        const transport: IAttachmentUploadTransport = {
+            RequestUploadSlot: vi.fn(async (req) => ({
+                Mode: 'proxy' as const,
+                UploadUrl: 'https://api.acme.org/media/upload-stage',
+                Method: 'POST' as const,
+                Headers: { Authorization: 'Bearer tok', 'Content-Type': req.MimeType },
+            })),
+            FinalizeUpload: vi.fn(async () => ({ FileId: 'file-pdf-1', AttachmentId: 'att-1', AlreadyLinked: true })),
+        };
+        const httpUpload = vi.fn(async () => ({ Ok: true, Status: 200, BodyText: '{"UploadToken":"upt_1"}' }));
+        const service = new AttachmentUploadService({
+            Transport: transport,
+            HttpUploadFn: httpUpload,
+            DefaultInlineThresholdBytes: 100,
+        });
+
+        const inferredRes = await service.Upload({
+            Attachment: makeAttachment({ name: 'quarterly.pdf', mimeType: 'application/octet-stream', size: 512 }),
+            SizeBytes: 512,
+            ConversationDetailId: 'detail-1',
+            GetBytes: async () => new Uint8Array(512).fill(1),
+        });
+        expect(inferredRes).toMatchObject({ Ok: true, Mode: 'proxy', MimeType: 'application/pdf', FileId: 'file-pdf-1' });
+
+        const disallowedRes = await service.Upload({
+            Attachment: makeAttachment({ name: 'payload.exe', mimeType: 'application/x-msdownload', size: 512 }),
+            SizeBytes: 512,
+            ConversationDetailId: 'detail-1',
+            GetBytes: async () => new Uint8Array(512).fill(1),
+        });
+        expect(disallowedRes).toMatchObject({ Ok: false, Reason: 'invalid-mime' });
+    });
+});
+
+describe('ResolveAttachmentApiBaseUrl and dynamic transport base URL (F-10, F-14)', () => {
+    it('prefers explicit EXPO_PUBLIC_MJ_API_BASE_URL verbatim when targeting the active default server', () => {
         expect(
             ResolveAttachmentApiBaseUrl({
                 ExplicitApiBaseUrl: 'https://api.acme.org/custom-api/',
-                StampedDefaultServerUrl: 'https://brand.acme.org',
-                ActiveGraphqlUrl: 'https://other.acme.org/graphql',
+                StampedDefaultServerUrl: 'https://api.acme.org',
+                DefaultServerUrl: 'https://api.acme.org/graphql',
+                ActiveGraphqlUrl: 'https://api.acme.org/graphql',
             }),
         ).toBe('https://api.acme.org/custom-api');
+    });
+
+    it('switches upload base URL to tenant B when runtime active server differs from build-time tenant A (F-14)', () => {
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: 'https://tenant-a.acme.org/custom-api',
+                StampedDefaultServerUrl: 'https://tenant-a.acme.org',
+                DefaultServerUrl: 'https://tenant-a.acme.org/graphql',
+                ActiveGraphqlUrl: 'https://tenant-b.acme.org/graphql',
+            }),
+        ).toBe('https://tenant-b.acme.org');
+
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: 'https://shared.acme.org/tenant-a',
+                DefaultServerUrl: 'https://shared.acme.org/tenant-a/graphql',
+                ActiveGraphqlUrl: 'https://shared.acme.org/tenant-b/graphql',
+            }),
+        ).toBe('https://shared.acme.org/tenant-b');
+    });
+
+    it('normalizes stamped defaultServerUrl ending in /graphql so stage uploads post to /media/upload-stage (F-14)', () => {
+        const baseUrl = ResolveAttachmentApiBaseUrl({
+            ExplicitApiBaseUrl: '',
+            StampedDefaultServerUrl: 'https://api.acme-assoc.org/graphql',
+            ActiveGraphqlUrl: '',
+        });
+        expect(baseUrl).toBe('https://api.acme-assoc.org');
+        const transport = new MjApiAttachmentUploadTransport({
+            ApiBaseUrl: baseUrl,
+            ExecuteGql: vi.fn(async () => ({})),
+        });
+        expect(transport.GetStageUrl()).toBe('https://api.acme-assoc.org/media/upload-stage');
     });
 
     it('falls back to active GraphQL origin or stamped brand defaultServerUrl when explicit base URL is unset', () => {

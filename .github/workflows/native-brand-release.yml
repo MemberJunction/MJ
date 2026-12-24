@@ -840,15 +840,10 @@ jobs:
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
           MJ_EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
-          DEFAULT_SERVER_URL: ${{ needs.validate-and-plan.outputs.default_server_url }}
-          EXPO_PUBLIC_MJ_API_BASE_URL: ${{ needs.validate-and-plan.outputs.default_server_url }}
           EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
           MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
         run: |
           set -euo pipefail
-          if [ -z "${EXPO_PUBLIC_MJ_API_BASE_URL:-}" ] && [ -n "${DEFAULT_SERVER_URL:-}" ]; then
-            export EXPO_PUBLIC_MJ_API_BASE_URL="$DEFAULT_SERVER_URL"
-          fi
           if [ -n "$EXPO_UPDATES_SELF_HOSTED_URL" ]; then
             export MJ_MOBILE_UPDATES_URL="$EXPO_UPDATES_SELF_HOSTED_URL"
           fi
@@ -892,7 +887,6 @@ jobs:
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
           MJ_EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
-          EXPO_PUBLIC_MJ_API_BASE_URL: ${{ needs.validate-and-plan.outputs.default_server_url }}
           BRAND_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
           MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}

@@ -17,6 +17,7 @@ import {
 } from '@/telemetry/mjapi-telemetry-sink';
 import {
     IsSensitiveTelemetryKey,
+    MAX_REDACT_STRING_LENGTH,
     REDACTED_EMAIL,
     REDACTED_JWT,
     REDACTED_KEY,
@@ -691,5 +692,66 @@ describe('telemetry transport — concurrent enqueue during in-flight send (F-13
         expect(deliveredMessages).toEqual(['event-1', 'event-2', 'event-3']);
         expect(sink.GetBufferSize()).toBe(0);
         sink.Dispose();
+    });
+});
+
+describe('telemetry redactor — F-16, F-17, F-18 hardening', () => {
+    it('redacts full Cookie/Set-Cookie header lines, unquoted escaped JSON secrets, github_pat_, and passphrase (F-16)', () => {
+        const cookieLine = 'Cookie: a=x; sid=SECRET_SESSION_999; theme=dark';
+        const scrubbedCookie = RedactString(cookieLine);
+        expect(scrubbedCookie).not.toContain('SECRET_SESSION_999');
+        expect(scrubbedCookie).toBe(`Cookie: ${REDACTED_VALUE}`);
+
+        const setCookieLine = 'Set-Cookie: sid=COOKIE_VAL_888; Path=/; HttpOnly';
+        const scrubbedSetCookie = RedactString(setCookieLine);
+        expect(scrubbedSetCookie).not.toContain('COOKIE_VAL_888');
+        expect(scrubbedSetCookie).toBe(`Set-Cookie: ${REDACTED_VALUE}`);
+
+        const unquotedEscaped = '{"body":"{\\"password\\":12345,\\"ok\\":true}"}';
+        const scrubbedUnquoted = RedactString(unquotedEscaped);
+        expect(scrubbedUnquoted).not.toContain('12345');
+        expect(scrubbedUnquoted).toContain(`\\"password\\":${REDACTED_VALUE}`);
+        expect(scrubbedUnquoted).toContain('\\"ok\\":true');
+
+        const ghPat = 'Token leak github_pat_11ABCDEF0123456789_abcdef0123456789ABCDEF in log';
+        const scrubbedPat = RedactString(ghPat);
+        expect(scrubbedPat).not.toContain('github_pat_');
+        expect(scrubbedPat).toContain(REDACTED_KEY);
+
+        const passphraseText = 'ssh failed passphrase=correct-horse-battery';
+        const scrubbedPassphrase = RedactString(passphraseText);
+        expect(scrubbedPassphrase).not.toContain('correct-horse-battery');
+        expect(scrubbedPassphrase).toContain(`passphrase=${REDACTED_VALUE}`);
+        expect(IsSensitiveTelemetryKey('keyPassphrase')).toBe(true);
+    });
+
+    it('preserves sibling fields in escaped JSON without consuming past closing delimiter (F-17)', () => {
+        const payload = '{"body":"{\\"password\\":\\"x\\",\\"a\\":1,\\"nested\\":\\"ok\\"}"}';
+        const scrubbed = RedactString(payload);
+        expect(scrubbed).toBe(`{"body":"{\\"password\\":\\"${REDACTED_VALUE}\\",\\"a\\":1,\\"nested\\":\\"ok\\"}"}`);
+
+        const withInnerQuote = JSON.stringify({
+            body: JSON.stringify({ password: 'a"secretTail', a: 1 }),
+        });
+        const scrubbedInner = RedactString(withInnerQuote);
+        expect(scrubbedInner).not.toContain('secretTail');
+        expect(scrubbedInner).toContain('\\"a\\":1');
+    });
+
+    it('handles giant unbroken alphanumeric runs in linear time with bounded length (F-18)', () => {
+        const longUnderCap = 'a'.repeat(15_000);
+        const startShort = Date.now();
+        const outShort = RedactString(longUnderCap);
+        const elapsedShort = Date.now() - startShort;
+        expect(outShort.length).toBe(15_000);
+        expect(elapsedShort).toBeLessThan(500);
+
+        const giant = 'a'.repeat(200_000);
+        const startGiant = Date.now();
+        const outGiant = RedactString(giant);
+        const elapsedGiant = Date.now() - startGiant;
+        expect(outGiant.length).toBeLessThanOrEqual(MAX_REDACT_STRING_LENGTH + 32);
+        expect(outGiant.endsWith('…[TRUNCATED]')).toBe(true);
+        expect(elapsedGiant).toBeLessThan(500);
     });
 });

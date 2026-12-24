@@ -22,9 +22,19 @@ export const REDACTED_KEY = '[REDACTED_KEY]';
 /** Default maximum recursion depth when scrubbing nested metadata objects. */
 const DEFAULT_MAX_REDACT_DEPTH = 4; // prevents runaway recursion on deeply nested diagnostic objects
 
+/**
+ * Maximum string length accepted by {@link RedactString} before truncation (16 KB).
+ * Bounds synchronous redaction latency on the JS thread even for adversarial/giant payloads.
+ */
+export const MAX_REDACT_STRING_LENGTH = 16_384; // bounds worst-case redaction latency on the UI thread
+
+/** Suffix appended when an oversized string is truncated before redaction. */
+const TRUNCATED_SUFFIX = '…[TRUNCATED]';
+
 /** Normalized sensitive key tokens (lowercase, punctuation stripped). */
 const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
     /password$/,
+    /passphrase$/,
     /passwd$/,
     /^pwd$/,
     /secret$/,
@@ -59,18 +69,22 @@ const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
     /^ssn$/,
 ];
 
-/** Pattern scrubbing password userinfo inside URLs (e.g. `postgres://user:pass@host`, `redis://:secret@host`). */
-const URL_USERINFO_PATTERN = /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@"'<>]*):([^/\s@"'<>]+)@/gi;
+/** Pattern scrubbing password userinfo inside URLs with bounded scheme/userinfo lengths to stay linear-time. */
+const URL_USERINFO_PATTERN = /([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@"'<>]{0,128}):([^/\s@"'<>]{1,512})@/gi;
 
-/** Secret key alternation shared across JSON, escaped-JSON, query-string, header, and env assignments. */
+/** Secret key alternation shared across JSON, escaped-JSON, query-string, header, and env assignments (bounded prefixes prevent quadratic backtracking). */
 const SECRET_KEY_NAMES =
-    '(?:x-mj-api-key|x-api-key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|set-cookie|cookie|session[_-]?id|credentials?|signature|sig|[A-Za-z0-9_-]*(?:password|passwd|pwd)|[A-Za-z0-9_-]*secret|[A-Za-z0-9_-]*token|[A-Za-z0-9_]+_key|[A-Za-z0-9_-]*(?:api|secret|private|encryption|signing|access|auth|master|client|webhook|service|subscription|session|account|sharedaccess)[_-]?key)';
+    '(?:x-mj-api-key|x-api-key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|set-cookie|cookie|session[_-]?id|credentials?|signature|sig|[A-Za-z0-9_-]{0,48}(?:password|passphrase|passwd|pwd)|[A-Za-z0-9_-]{0,48}secret|[A-Za-z0-9_-]{0,48}token|[A-Za-z0-9_]{1,48}_key|[A-Za-z0-9_-]{0,48}(?:api|secret|private|encryption|signing|access|auth|master|client|webhook|service|subscription|session|account|sharedaccess)[_-]?key)';
 
-/** Pattern scrubbing escaped-JSON secret pairs (e.g. `{"body":"{\"password\":\"hunter2\"}"}` and escaped quotes within values). */
-const ESCAPED_JSON_SECRET_PATTERN = new RegExp(
-    `(\\\\+)"(proxy-authorization|authorization|${SECRET_KEY_NAMES})(\\\\+)"(\\s*:\\s*)(\\\\+)"((?:\\\\\\"|\\\\[^"]|[^"\\\\])*)(\\\\+)"`,
+/** Pattern locating escaped-JSON secret keys (linear scanner handles matching escape-depth closing quote and unquoted values). */
+const ESCAPED_JSON_KEY_PATTERN = new RegExp(
+    `(?<!\\\\)(\\\\+)"(proxy-authorization|authorization|${SECRET_KEY_NAMES})\\1"(\\s*:\\s*)`,
     'gi',
 );
+
+/** Pattern scrubbing unquoted `Cookie:` / `Set-Cookie:` headers through end-of-line so multi-pair headers never leak trailing cookies. */
+const COOKIE_HEADER_PATTERN =
+    /\b(set-cookie|cookie)\b(\s*:\s*)(?!(?:"|'|\[REDACTED))([^\r\n]+)/gi;
 
 /** Pattern scrubbing `Authorization` / `Proxy-Authorization` headers including their auth scheme and escaped quotes. */
 const AUTHORIZATION_HEADER_PATTERN =
@@ -82,17 +96,17 @@ const BEARER_TOKEN_PATTERN = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 /** Pattern scrubbing standard 3-segment Base64URL JWTs. */
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g;
 
-/** Pattern scrubbing common prefixed API keys / cloud tokens (including MJ `mj_sk_` and `upt_` upload tokens). */
+/** Pattern scrubbing common prefixed API keys / cloud tokens (including MJ `mj_sk_`, `upt_`, and GitHub `github_pat_`). */
 const PREFIXED_API_KEY_PATTERN =
-    /\b(?:mj_sk_[A-Za-z0-9]{16,}|upt_[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
+    /\b(?:mj_sk_[A-Za-z0-9]{16,}|upt_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{20,}|sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
 
 /** Pattern scrubbing semicolon-delimited connection-string passwords/keys that may contain spaces (e.g. `Password=My Secret Pass;`). */
 const CONNECTION_STRING_SECRET_PATTERN =
-    /(\b(?:password|passwd|pwd|client[_-]?secret|sharedaccesskey|accountkey)\b)(\s*=\s*)(?!(?:"|'|\[REDACTED))([^;\r\n"'&}]+)(?=;)/gi;
+    /(\b(?:password|passphrase|passwd|pwd|client[_-]?secret|sharedaccesskey|accountkey)\b)(\s*=\s*)(?!(?:"|'|\[REDACTED))([^;\r\n"'&}]+)(?=;)/gi;
 
 /** Pattern scrubbing trailing semicolon-preceded connection-string passwords/keys (e.g. `Server=db;Password=My Secret Pass`). */
 const CONNECTION_STRING_TRAILING_SECRET_PATTERN =
-    /(;\s*(?:password|passwd|pwd|client[_-]?secret|sharedaccesskey|accountkey)\b)(\s*=\s*)(?!(?:"|'|\[REDACTED))([^;\r\n"'&}]+)/gi;
+    /(;\s*(?:password|passphrase|passwd|pwd|client[_-]?secret|sharedaccesskey|accountkey)\b)(\s*=\s*)(?!(?:"|'|\[REDACTED))([^;\r\n"'&}]+)/gi;
 
 /** Pattern scrubbing key=value, key: value, and JSON `"key":"value"` secret assignments (handling escaped quotes). */
 const KEY_VALUE_SECRET_PATTERN = new RegExp(
@@ -100,8 +114,83 @@ const KEY_VALUE_SECRET_PATTERN = new RegExp(
     'gi',
 );
 
-/** Pattern scrubbing email addresses. */
-const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+/** Pattern scrubbing email addresses with RFC-5321 bounded lengths to prevent quadratic backtracking. */
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g;
+
+/**
+ * Linear-time scanner for escaped-JSON secret pairs (`{\"password\":\"x\",\"a\":1}`,
+ * escaped quotes inside values like `{\"password\":\"a\\\"b\",\"a\":1}`, and unquoted
+ * primitive values like `{\"password\":12345,\"a\":1}`). Ends quoted values strictly at the
+ * matching backslash-run depth so sibling fields are never consumed.
+ */
+function redactEscapedJsonSecrets(input: string): string {
+    if (!input.includes('\"')) {
+        return input;
+    }
+    ESCAPED_JSON_KEY_PATTERN.lastIndex = 0;
+    let out = '';
+    let cursor = 0;
+    let match: RegExpExecArray | null = ESCAPED_JSON_KEY_PATTERN.exec(input);
+    while (match !== null) {
+        const bs = match[1];
+        const keyHeaderEnd = match.index + match[0].length;
+        if (match.index < cursor) {
+            match = ESCAPED_JSON_KEY_PATTERN.exec(input);
+            continue;
+        }
+        const openDelim = `${bs}"`;
+        if (input.startsWith(openDelim, keyHeaderEnd)) {
+            let i = keyHeaderEnd + openDelim.length;
+            let closedEnd = -1;
+            while (i < input.length) {
+                if (input[i] === '\\') {
+                    let run = 0;
+                    while (i + run < input.length && input[i + run] === '\\') {
+                        run += 1;
+                    }
+                    if (i + run < input.length && input[i + run] === '"') {
+                        if (run === bs.length) {
+                            closedEnd = i + run + 1;
+                            break;
+                        }
+                        i += run + 1;
+                        continue;
+                    }
+                    i += run;
+                    continue;
+                }
+                if (input[i] === '"') {
+                    break;
+                }
+                i += 1;
+            }
+            if (closedEnd !== -1) {
+                out += input.slice(cursor, keyHeaderEnd) + openDelim + REDACTED_VALUE + openDelim;
+                cursor = closedEnd;
+                ESCAPED_JSON_KEY_PATTERN.lastIndex = cursor;
+                match = ESCAPED_JSON_KEY_PATTERN.exec(input);
+                continue;
+            }
+        } else {
+            let end = keyHeaderEnd;
+            while (end < input.length && !/[\s,}\]"\\]/.test(input[end])) {
+                end += 1;
+            }
+            if (end > keyHeaderEnd) {
+                const rawVal = input.slice(keyHeaderEnd, end);
+                if (!rawVal.startsWith('[REDACTED')) {
+                    out += input.slice(cursor, keyHeaderEnd) + REDACTED_VALUE;
+                    cursor = end;
+                    ESCAPED_JSON_KEY_PATTERN.lastIndex = cursor;
+                    match = ESCAPED_JSON_KEY_PATTERN.exec(input);
+                    continue;
+                }
+            }
+        }
+        match = ESCAPED_JSON_KEY_PATTERN.exec(input);
+    }
+    return cursor === 0 ? input : out + input.slice(cursor);
+}
 
 /** Minimal user identity retained after stripping PII (`Email`, `Name`). */
 export interface RedactedTelemetryUser {
@@ -148,15 +237,16 @@ export function RedactString(input: string): string {
     if (!input) {
         return input;
     }
-    let result = input;
+    const truncated = input.length > MAX_REDACT_STRING_LENGTH;
+    let result = truncated ? input.slice(0, MAX_REDACT_STRING_LENGTH) : input;
     result = result.replace(
         URL_USERINFO_PATTERN,
         (_match, scheme: string, user: string) => `${scheme}${user}:${REDACTED_VALUE}@`,
     );
+    result = redactEscapedJsonSecrets(result);
     result = result.replace(
-        ESCAPED_JSON_SECRET_PATTERN,
-        (_match, bs1: string, key: string, bs2: string, sep: string, bs3: string, _val: string, bs4: string) =>
-            `${bs1}"${key}${bs2}"${sep}${bs3}"${REDACTED_VALUE}${bs4}"`,
+        COOKIE_HEADER_PATTERN,
+        (_match, key: string, sep: string) => `${key}${sep}${REDACTED_VALUE}`,
     );
     result = result.replace(
         AUTHORIZATION_HEADER_PATTERN,
@@ -194,7 +284,7 @@ export function RedactString(input: string): string {
     );
     result = result.replace(PREFIXED_API_KEY_PATTERN, REDACTED_KEY);
     result = result.replace(EMAIL_PATTERN, REDACTED_EMAIL);
-    return result;
+    return truncated ? `${result}${TRUNCATED_SUFFIX}` : result;
 }
 
 /**

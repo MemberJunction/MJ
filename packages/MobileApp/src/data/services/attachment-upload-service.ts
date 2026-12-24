@@ -23,7 +23,7 @@
 import { ConversationUtility, DEFAULT_INLINE_STORAGE_THRESHOLD_BYTES } from '@memberjunction/ai-core-plus';
 import type { CompositeKey, UserInfo } from '@memberjunction/core';
 import type { CapturedAttachment } from './attachment-meta';
-import { BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
+import { AreSameMobileServerEndpoints, BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
 import {
     AttachCapturedFileToMessage,
     AttachFileIdToMessage,
@@ -283,6 +283,53 @@ export interface AttachmentUploadServiceOptions {
         recordKey: CompositeKey,
         contextUser?: UserInfo,
     ) => Promise<boolean>;
+}
+
+/** Common filename extension -> MIME type mapping used when pickers omit MIME or emit `application/octet-stream`. */
+const EXTENSION_MIME_MAP: Readonly<Record<string, string>> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    mp3: 'audio/mpeg',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    mp4: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    pdf: 'application/pdf',
+    txt: 'text/plain',
+    csv: 'text/csv',
+    md: 'text/markdown',
+    markdown: 'text/markdown',
+    json: 'application/json',
+    doc: 'application/msword',
+    xls: 'application/vnd.ms-excel',
+    ppt: 'application/vnd.ms-powerpoint',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    rtf: 'application/rtf',
+    zip: 'application/zip',
+};
+
+/** Infers a MIME type from a filename extension, or returns `null` when unknown. */
+export function InferMimeTypeFromFileName(fileName: string | undefined | null): string | null {
+    if (typeof fileName !== 'string') {
+        return null;
+    }
+    const clean = fileName.trim().split(/[?#]/)[0];
+    const dotIdx = clean.lastIndexOf('.');
+    if (dotIdx <= 0 || dotIdx === clean.length - 1) {
+        return null;
+    }
+    const ext = clean.slice(dotIdx + 1).toLowerCase();
+    return EXTENSION_MIME_MAP[ext] ?? null;
 }
 
 /** Normalizes a MIME type by lowercasing and stripping parameters (e.g. `; charset=utf-8`). */
@@ -583,28 +630,53 @@ export function JoinAttachmentApiUrl(apiBaseUrl: string, routePath: string): str
 
 /** Inputs for {@link ResolveAttachmentApiBaseUrl}. */
 export interface ResolveAttachmentApiBaseUrlOptions {
-    /** Explicit `EXPO_PUBLIC_MJ_API_BASE_URL` override (takes top precedence; preserves custom `MJAPI_BASE_PATH`). */
+    /** Explicit `EXPO_PUBLIC_MJ_API_BASE_URL` override (used while active server matches the build default). */
     readonly ExplicitApiBaseUrl?: string | null;
     /** Stamped brand `api.defaultServerUrl` from `brand-app.config.json` / `expoConfig.extra.mjBrand`. */
     readonly StampedDefaultServerUrl?: string | null;
     /** Active GraphQL URL (switched tenant, explicit `EXPO_PUBLIC_MJ_GRAPHQL_URL`, or local dev default). */
     readonly ActiveGraphqlUrl?: string | null;
+    /** Build default server/GraphQL URL used to detect runtime tenant switching. */
+    readonly DefaultServerUrl?: string | null;
+}
+
+/** Returns true when two URLs parse cleanly and target different origins (scheme + host + port). */
+function hasDifferentOrigin(urlA: string, urlB: string): boolean {
+    try {
+        return new URL(urlA).origin.toLowerCase() !== new URL(urlB).origin.toLowerCase();
+    } catch {
+        return false;
+    }
 }
 
 /**
- * Resolves the MJAPI HTTP base URL used for non-inline attachment uploads in precedence order:
- * 1. Explicit `EXPO_PUBLIC_MJ_API_BASE_URL` (verbatim, preserving arbitrary `MJAPI_BASE_PATH`).
- * 2. Active GraphQL / server URL (including runtime-switched tenants, `EXPO_PUBLIC_MJ_GRAPHQL_URL`,
- *    stamped brand `api.defaultServerUrl`, and local dev host/port) via {@link BuildMobileApiBaseUrl}.
- * 3. Stamped brand `api.defaultServerUrl` fallback.
+ * Resolves the MJAPI HTTP base URL used for non-inline attachment uploads:
+ * 1. If the user switched away from the build's default server (Tier 1 multi-tenant switch),
+ *    always resolve from `ActiveGraphqlUrl` so file bytes never go to the previous tenant.
+ * 2. Otherwise, if `ExplicitApiBaseUrl` (`EXPO_PUBLIC_MJ_API_BASE_URL`) is configured and
+ *    targets the same origin as `ActiveGraphqlUrl` (or `ActiveGraphqlUrl` is unset), use it
+ *    verbatim (preserving arbitrary `MJAPI_BASE_PATH`).
+ * 3. Otherwise normalize `ActiveGraphqlUrl` or `StampedDefaultServerUrl` via {@link BuildMobileApiBaseUrl}
+ *    (cleanly handling `defaultServerUrl` values with or without a trailing `/graphql`).
  */
 export function ResolveAttachmentApiBaseUrl(options: ResolveAttachmentApiBaseUrlOptions): string {
-    const explicit = options.ExplicitApiBaseUrl?.trim();
+    const explicit = options.ExplicitApiBaseUrl?.trim() ?? '';
+    const activeGraphql = options.ActiveGraphqlUrl?.trim() ?? '';
+    const stamped = options.StampedDefaultServerUrl?.trim() ?? '';
+    const defaultServer = options.DefaultServerUrl?.trim() || stamped;
+
+    const switchedTenant =
+        Boolean(activeGraphql) &&
+        ((Boolean(defaultServer) && !AreSameMobileServerEndpoints(activeGraphql, defaultServer)) ||
+            (Boolean(explicit) && hasDifferentOrigin(activeGraphql, explicit)));
+
+    if (switchedTenant) {
+        return BuildMobileApiBaseUrl(activeGraphql);
+    }
+
     if (explicit) {
         return explicit.replace(/\/+$/, '');
     }
-    const activeGraphql = options.ActiveGraphqlUrl?.trim();
-    const stamped = options.StampedDefaultServerUrl?.trim();
     if (activeGraphql) {
         return BuildMobileApiBaseUrl(activeGraphql, stamped || undefined);
     }
@@ -792,6 +864,7 @@ function parseJsonRecord(raw: string | undefined): Record<string, unknown> | nul
 export class AttachmentUploadService {
     private readonly transport?: IAttachmentUploadTransport;
     private readonly allowedMimeTypes: readonly string[];
+    private readonly explicitAllowedMimeTypes?: readonly string[];
     private readonly maxBytes: number;
     private readonly defaultInlineThresholdBytes: number;
     private readonly timeoutMs: number;
@@ -802,6 +875,7 @@ export class AttachmentUploadService {
 
     public constructor(options: AttachmentUploadServiceOptions = {}) {
         this.transport = options.Transport;
+        this.explicitAllowedMimeTypes = options.AllowedMimeTypes;
         this.allowedMimeTypes = options.AllowedMimeTypes ?? DEFAULT_ALLOWED_MIME_TYPES;
         this.maxBytes = options.MaxBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES;
         this.defaultInlineThresholdBytes =
@@ -821,7 +895,12 @@ export class AttachmentUploadService {
     /**
      * Validates, routes, and persists a captured attachment (inline for small chat
      * attachments; signed-URL or MJAPI proxy upload for large files and record attachments).
-     * Never throws — returns a strongly typed {@link AttachmentUploadResult}.
+     *
+     * Routing runs before MIME enforcement so small inline chat attachments preserve full
+     * compatibility with arbitrary document types (including `application/octet-stream` when
+     * OS pickers omit MIME types), while non-inline proxy/storage uploads enforce the strict
+     * server-aligned MIME allowlist (inferring MIME from filename extension when missing or
+     * `application/octet-stream`). Never throws.
      */
     public async Upload(request: AttachmentUploadRequest): Promise<AttachmentUploadResult> {
         const { Attachment, SizeBytes, OnProgress, Signal } = request;
@@ -832,25 +911,25 @@ export class AttachmentUploadService {
         }
 
         emitProgress(OnProgress, 'validating', 0, SizeBytes);
-        const validation = ValidateAttachmentForUpload(Attachment, SizeBytes, {
-            AllowedMimeTypes: this.allowedMimeTypes,
-            MaxBytes: this.maxBytes,
-        });
-        if (!validation.Valid) {
+        if (!Number.isFinite(SizeBytes) || SizeBytes <= 0) {
             emitProgress(OnProgress, 'failed', 0, SizeBytes);
             return {
                 Ok: false,
-                Reason: validation.Reason,
-                Message: validation.Message,
+                Reason: 'invalid',
+                Message: 'The attachment is empty or has an invalid file size.',
                 Retryable: false,
             };
         }
-
-        const normalizedAtt: CapturedAttachment = {
-            ...Attachment,
-            mimeType: validation.NormalizedMimeType,
-            size: SizeBytes,
-        };
+        if (SizeBytes > this.maxBytes) {
+            const maxMb = (this.maxBytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
+            emitProgress(OnProgress, 'failed', 0, SizeBytes);
+            return {
+                Ok: false,
+                Reason: 'too-large',
+                Message: `This file exceeds the maximum allowed upload size of ${maxMb} MB.`,
+                Retryable: false,
+            };
+        }
 
         const shouldInline =
             Boolean(request.ConversationDetailId) &&
@@ -861,9 +940,55 @@ export class AttachmentUploadService {
                 this.defaultInlineThresholdBytes,
             );
 
+        const rawNormalizedMime = NormalizeMimeType(Attachment.mimeType);
+        const inferredMime =
+            !rawNormalizedMime || rawNormalizedMime === 'application/octet-stream'
+                ? InferMimeTypeFromFileName(Attachment.name)
+                : null;
+        const resolvedMime = inferredMime ?? rawNormalizedMime;
+
         if (shouldInline && request.ConversationDetailId) {
-            return this.uploadInline(request, normalizedAtt);
+            const inlineMime = resolvedMime || 'application/octet-stream';
+            if (this.explicitAllowedMimeTypes && !IsMimeTypeAllowed(inlineMime, this.explicitAllowedMimeTypes)) {
+                emitProgress(OnProgress, 'failed', 0, SizeBytes);
+                return {
+                    Ok: false,
+                    Reason: 'invalid-mime',
+                    Message: `File type "${inlineMime}" is not supported for mobile attachments.`,
+                    Retryable: false,
+                };
+            }
+            const inlineAtt: CapturedAttachment = {
+                ...Attachment,
+                mimeType: inlineMime,
+                size: SizeBytes,
+            };
+            return this.uploadInline(request, inlineAtt);
         }
+
+        const nonInlineValidation = ValidateAttachmentForUpload(
+            { ...Attachment, mimeType: resolvedMime },
+            SizeBytes,
+            {
+                AllowedMimeTypes: this.allowedMimeTypes,
+                MaxBytes: this.maxBytes,
+            },
+        );
+        if (!nonInlineValidation.Valid) {
+            emitProgress(OnProgress, 'failed', 0, SizeBytes);
+            return {
+                Ok: false,
+                Reason: nonInlineValidation.Reason,
+                Message: nonInlineValidation.Message,
+                Retryable: false,
+            };
+        }
+
+        const normalizedAtt: CapturedAttachment = {
+            ...Attachment,
+            mimeType: nonInlineValidation.NormalizedMimeType,
+            size: SizeBytes,
+        };
         return this.uploadNonInline(request, normalizedAtt);
     }
 

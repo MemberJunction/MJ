@@ -64,6 +64,7 @@ export {
     CreateMobileAttachmentUploadService,
     MjApiAttachmentUploadTransport,
     ValidateAttachmentForUpload,
+    InferMimeTypeFromFileName,
     NormalizeMimeType,
     IsMimeTypeAllowed,
     ClassifyUploadHttpFailure,
