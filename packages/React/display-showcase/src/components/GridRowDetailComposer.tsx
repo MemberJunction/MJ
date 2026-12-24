@@ -59,6 +59,8 @@ function getPanelTitle(panel: GridDetailPanelConfig, schema: IDatasetSchema): st
       return panel.relatedEntityName;
     case 'self-hierarchy':
       return `Child ${schema.DisplayName ?? schema.Name}`;
+    case 'form-contribution':
+      return panel.contributionKey || panel.registrationKey || 'Form Panel';
     case 'custom-slot':
       return 'Details';
   }

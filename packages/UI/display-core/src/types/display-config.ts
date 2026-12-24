@@ -165,8 +165,24 @@ export type GridColumnSummaryOp = 'none' | 'count' | 'sum' | 'avg' | 'min' | 'ma
 /** Layout arrangement for multiple declarative panels inside an expanded Grid detail row. */
 export type GridDetailPanelLayout = 'stacked' | 'tabbed';
 
-/** Built-in display modalities supported inside a nested `related-view` detail panel. */
-export type GridDetailNestedViewType = 'Grid' | 'Cards' | 'Timeline' | 'Kanban' | 'Chart' | 'Pivot';
+/**
+ * Display modality supported inside a nested `related-view` detail panel.
+ * Supports all 13 canonical `BuiltInViewTypeName` modalities plus `inherit`
+ * (adopting a linked saved view's configured `ViewTypeID`).
+ */
+export type GridDetailNestedViewType = BuiltInViewTypeName | 'inherit';
+
+/** Join strategy used by a `related-view` detail panel to filter child records. */
+export type GridDetailRelationshipKind = 'one-to-many' | 'many-to-many' | 'polymorphic';
+
+/** Single column mapping in a composite-key parent-to-child join binding. */
+export interface GridDetailKeyBinding {
+  childField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Source of a registered form contribution mounted in a master-detail row. */
+export type GridDetailFormContributionSource = 'class' | 'metadata';
 
 /** Presentation mode for a `record-overview` detail panel. */
 export type GridDetailRecordOverviewMode = 'summary' | 'form-section';
@@ -189,7 +205,15 @@ export interface GridDetailRelatedViewPanelConfig {
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   relatedEntityName: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   foreignKeyField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  foreignKeyFields?: readonly string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   parentKeyField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  relationshipKind?: GridDetailRelationshipKind; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  joinView?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  joinEntityJoinField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  joinEntityInverseJoinField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  entityIdField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentEntityId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  keyBindings?: readonly GridDetailKeyBinding[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   savedViewId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   viewType?: GridDetailNestedViewType; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   displayConfig?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -215,12 +239,25 @@ export interface GridDetailCustomSlotPanelConfig {
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
+/** Declarative panel mounting a registered form contribution (`BaseFormPanel` or metadata contribution) inside a Grid detail row. */
+export interface GridDetailFormContributionPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'form-contribution'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  contributionKey?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  registrationKey?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  rowId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  source?: GridDetailFormContributionSource; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showChrome?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /** Discriminated union of all declarative master-detail row panel configurations. */
 export type GridDetailPanelConfig =
   | GridDetailRecordOverviewPanelConfig
   | GridDetailRelatedViewPanelConfig
   | GridDetailSelfHierarchyPanelConfig
-  | GridDetailCustomSlotPanelConfig;
+  | GridDetailCustomSlotPanelConfig
+  | GridDetailFormContributionPanelConfig;
 
 /** Persisted configuration slot for Grid master-detail nested row expansion. */
 export interface GridMasterDetailSlotConfig {

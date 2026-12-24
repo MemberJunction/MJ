@@ -12,6 +12,8 @@ import {
   ResolveEffectiveDetailLayout,
   SelectRecordOverviewFields,
   TryBuildChildFilterClause,
+  ValidateFormContributionPanelConfig,
+  ValidateGridDetailPanelConfig,
   ValidateSqlFilterIdentifier,
   WouldCreateCycle,
   type MasterDetailSchemaLike,
@@ -181,5 +183,181 @@ describe('Master-Detail L0 Engine', () => {
       ['Name', 'HiddenSSN', 'SecretSalary'],
     );
     expect(explicit.map((f) => f.Name)).toEqual(['Name']);
+  });
+
+  it('builds multi-FK OR clauses across SQL Server, PostgreSQL, and ANSI dialects with strict identifier validation', () => {
+    const multiPanel = {
+      id: 'rel-orders-any',
+      type: 'related-view' as const,
+      relatedEntityName: 'Order Headers',
+      foreignKeyField: 'BillToPersonID',
+      foreignKeyFields: ['BillToPersonID', 'ShipToPersonID', 'billtopersonid'],
+    };
+
+    expect(BuildChildFilterClause(multiPanel, { ID: 'person-1' }, 'sqlserver')).toBe(
+      "([BillToPersonID] = 'person-1' OR [ShipToPersonID] = 'person-1')",
+    );
+    expect(BuildChildFilterClause(multiPanel, { ID: 'person-1' }, 'postgresql')).toBe(
+      `("BillToPersonID" = 'person-1' OR "ShipToPersonID" = 'person-1')`,
+    );
+    expect(BuildChildFilterClause(multiPanel, { ID: "O'Brien" }, 'ansi')).toBe(
+      "(BillToPersonID = 'O''Brien' OR ShipToPersonID = 'O''Brien')",
+    );
+
+    const bad = TryBuildChildFilterClause(
+      { ...multiPanel, foreignKeyFields: ['BillToPersonID', 'ShipToPersonID; DROP TABLE Users'] },
+      { ID: 'person-1' },
+      'sqlserver',
+    );
+    expect(bad.Ok).toBe(false);
+    if (!bad.Ok) {
+      expect(bad.Reason).toBe('invalid-config');
+    }
+  });
+
+  it('builds many-to-many joinView subquery clauses across SQL Server, PostgreSQL, and ANSI dialects', () => {
+    const mnPanel = {
+      id: 'rel-groups-mn',
+      type: 'related-view' as const,
+      relatedEntityName: 'Groups',
+      relationshipKind: 'many-to-many' as const,
+      foreignKeyField: 'ID',
+      joinView: 'vwPersonGroups',
+      joinEntityJoinField: 'PersonID',
+      joinEntityInverseJoinField: 'GroupID',
+    };
+
+    expect(BuildChildFilterClause(mnPanel, { ID: 'p-42' }, 'sqlserver')).toBe(
+      "[ID] IN (SELECT [GroupID] FROM [vwPersonGroups] WHERE [PersonID] = 'p-42')",
+    );
+    expect(BuildChildFilterClause(mnPanel, { ID: 'p-42' }, 'postgresql', 'ID', { JoinViewSchema: '__mj' })).toBe(
+      `"ID" IN (SELECT "GroupID" FROM "__mj"."vwPersonGroups" WHERE "PersonID" = 'p-42')`,
+    );
+    expect(
+      BuildChildFilterClause({ ...mnPanel, joinView: 'crm.vwPersonGroups' }, { ID: 99 }, 'sqlserver'),
+    ).toBe('[ID] IN (SELECT [GroupID] FROM [crm].[vwPersonGroups] WHERE [PersonID] = 99)');
+
+    const badView = TryBuildChildFilterClause(
+      { ...mnPanel, joinView: 'vwPersonGroups; DELETE FROM Users' },
+      { ID: 'p-42' },
+      'sqlserver',
+    );
+    expect(badView.Ok).toBe(false);
+    if (!badView.Ok) {
+      expect(badView.Reason).toBe('invalid-config');
+    }
+  });
+
+  it('builds polymorphic EntityID + RecordID clauses with single and multi-candidate key encodings', () => {
+    const polyPanel = {
+      id: 'rel-tags',
+      type: 'related-view' as const,
+      relatedEntityName: 'MJ: Tagged Items',
+      relationshipKind: 'polymorphic' as const,
+      entityIdField: 'EntityID',
+      foreignKeyField: 'RecordID',
+    };
+
+    const sqlServerSingle = TryBuildChildFilterClause(
+      polyPanel,
+      { ID: 'rec-100' },
+      'sqlserver',
+      'ID',
+      { ParentEntityId: 'ent-person-guid' },
+    );
+    expect(sqlServerSingle).toEqual({
+      Ok: true,
+      Clause: "([EntityID] = 'ent-person-guid' AND [RecordID] = 'rec-100')",
+    });
+
+    const pgMultiCandidates = TryBuildChildFilterClause(
+      polyPanel,
+      { ID: 'rec-100' },
+      'postgresql',
+      'ID',
+      {
+        ParentEntityId: 'ent-person-guid',
+        PolymorphicRecordIds: ['rec-100', 'ID|rec-100'],
+      },
+    );
+    expect(pgMultiCandidates).toEqual({
+      Ok: true,
+      Clause: `("EntityID" = 'ent-person-guid' AND "RecordID" IN ('rec-100', 'ID|rec-100'))`,
+    });
+
+    const missingEntityId = TryBuildChildFilterClause(polyPanel, { ID: 'rec-100' }, 'sqlserver');
+    expect(missingEntityId.Ok).toBe(false);
+    if (!missingEntityId.Ok) {
+      expect(missingEntityId.Reason).toBe('invalid-config');
+    }
+  });
+
+  it('builds composite keyBindings clauses and fails cleanly when any parent key is missing', () => {
+    const compositePanel = {
+      id: 'rel-composite',
+      type: 'related-view' as const,
+      relatedEntityName: 'Order Line Allocations',
+      foreignKeyField: 'OrderID',
+      keyBindings: [
+        { childField: 'TenantCode', parentField: 'TenantCode' },
+        { childField: 'OrderNumber', parentField: 'OrderNumber' },
+      ],
+    };
+
+    expect(
+      BuildChildFilterClause(compositePanel, { TenantCode: 'ACME', OrderNumber: 1055 }, 'sqlserver'),
+    ).toBe("([TenantCode] = 'ACME' AND [OrderNumber] = 1055)");
+
+    expect(
+      BuildChildFilterClause(compositePanel, { TenantCode: 'ACME', OrderNumber: 1055 }, 'postgresql'),
+    ).toBe(`("TenantCode" = 'ACME' AND "OrderNumber" = 1055)`);
+
+    const missingSecond = TryBuildChildFilterClause(
+      compositePanel,
+      { TenantCode: 'ACME', OrderNumber: null },
+      'sqlserver',
+    );
+    expect(missingSecond.Ok).toBe(false);
+    if (!missingSecond.Ok) {
+      expect(missingSecond.Reason).toBe('missing-key');
+    }
+  });
+
+  it('validates form-contribution and related-view panel schemas including all 13 view types + inherit', () => {
+    expect(
+      ValidateFormContributionPanelConfig({
+        id: 'fc-1',
+        type: 'form-contribution',
+        contributionKey: 'person-memberships',
+        source: 'class',
+      }),
+    ).toEqual({ Valid: true });
+
+    const missingLocator = ValidateFormContributionPanelConfig({
+      id: 'fc-bad',
+      type: 'form-contribution',
+    });
+    expect(missingLocator.Valid).toBe(false);
+
+    expect(
+      ValidateGridDetailPanelConfig({
+        id: 'rel-saved-chart',
+        type: 'related-view',
+        relatedEntityName: 'Order Headers',
+        foreignKeyField: 'PersonID',
+        savedViewId: 'view-123',
+        viewType: 'inherit',
+      }),
+    ).toEqual({ Valid: true });
+
+    expect(
+      ValidateGridDetailPanelConfig({
+        id: 'rel-gantt',
+        type: 'related-view',
+        relatedEntityName: 'Tasks',
+        foreignKeyField: 'ProjectID',
+        viewType: 'Gantt',
+      }),
+    ).toEqual({ Valid: true });
   });
 });

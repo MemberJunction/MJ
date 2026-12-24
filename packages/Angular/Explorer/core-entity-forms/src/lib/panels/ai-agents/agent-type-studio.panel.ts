@@ -64,6 +64,7 @@ interface LatestRunSummary {
         sectionKey: AGENT_SECTION_KEYS.TypeStudio,
         inclusion: 'Primary',
         count: false,
+        detailEligible: false,
     },
 })
 @Component({

@@ -831,8 +831,9 @@ import {
     TimelineViewType,
 } from '@memberjunction/ng-entity-viewer';
 
-// @memberjunction/ng-base-forms (2 classes)
+// @memberjunction/ng-base-forms (3 classes)
 import {
+    AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
@@ -1694,6 +1695,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     PivotViewType,
     TagCloudViewType,
     TimelineViewType,
+    AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
     AudioArtifactViewerComponent,
@@ -1733,11 +1735,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     EmbeddedTourPresenterComponent,
     ModalStepRenderer,
     OverlayTourPresenterComponent,
-    SidePanelTourPresenterComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    SidePanelTourPresenterComponent,
     SpotlightStepRenderer,
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
@@ -1767,7 +1769,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 814;
+export const CLASS_REGISTRATIONS_COUNT = 815;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

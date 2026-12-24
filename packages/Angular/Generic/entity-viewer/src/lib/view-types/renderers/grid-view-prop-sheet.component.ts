@@ -1,12 +1,27 @@
-import { ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, ViewEncapsulation, inject } from '@angular/core';
-import { EntityInfo, EntityRelationshipInfo, LogError } from '@memberjunction/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  EventEmitter,
+  Input,
+  OnChanges,
+  OnDestroy,
+  OnInit,
+  Output,
+  SimpleChanges,
+  ViewEncapsulation,
+  inject,
+} from '@angular/core';
+import { EntityInfo, LogError, type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import {
+  BUILT_IN_VIEW_TYPE_NAMES,
   ClampMasterDetailMaxDepth,
   DEFAULT_MASTER_DETAIL_MAX_DEPTH,
   DetectSelfReferencingFields,
   MAX_MASTER_DETAIL_DEPTH_LIMIT,
   ResolveEffectiveDetailLayout,
+  type BuiltInViewTypeName,
+  type GridDetailFormContributionPanelConfig,
   type GridDetailNestedViewType,
   type GridDetailPanelConfig,
   type GridDetailPanelLayout,
@@ -18,8 +33,19 @@ import {
   type GridViewConfigSpec,
   type SelfReferencingFieldMatch,
 } from '@memberjunction/display-core';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntitySchemaAdapter } from '@memberjunction/viewing-core';
+import {
+  BaseFormDetailContributionDriver,
+  DiscoverInboundRelationships,
+  EntitySchemaAdapter,
+  FORM_DETAIL_CONTRIBUTION_DRIVER_KEY,
+  ListAccessibleSavedViewsForEntity,
+  type FormDetailContributionDescriptor,
+  type InboundRelationshipDescriptor,
+  type InboundRelationshipKindBadge,
+  type SavedViewSummaryOption,
+} from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
 
 /** `UserInfoEngine` preference key tracking first-time Master-Detail discovery dismissal. */
@@ -29,19 +55,22 @@ export const MASTER_DETAIL_DISCOVERY_SETTING_KEY = 'MJ.Grid.MasterDetailDiscover
 export interface RelatedEntityPickerOption {
   Key: string;
   RelatedEntityName: string;
+  RelatedEntityID: string;
   DisplayLabel: string;
+  KindBadge: InboundRelationshipKindBadge;
+  Kind: InboundRelationshipDescriptor['Kind'];
   ForeignKeyField: string;
+  ForeignKeyFields?: readonly string[];
   ParentKeyField?: string;
+  JoinView?: string;
+  JoinEntityJoinField?: string;
+  JoinEntityInverseJoinField?: string;
+  EntityIDFieldName?: string;
+  ParentEntityID?: string;
+  DefaultSavedViewID?: string;
 }
 
-const NESTED_VIEW_TYPE_OPTIONS: readonly GridDetailNestedViewType[] = [
-  'Grid',
-  'Cards',
-  'Timeline',
-  'Kanban',
-  'Chart',
-  'Pivot',
-];
+const NESTED_VIEW_TYPE_OPTIONS: readonly BuiltInViewTypeName[] = BUILT_IN_VIEW_TYPE_NAMES;
 
 /**
  * Reads whether the current user has already seen or dismissed the Grid Master-Detail
@@ -84,8 +113,9 @@ export function MarkMasterDetailDiscoverySeen(): void {
 /**
  * Configuration property sheet for {@link GridViewType} (`IViewPropSheet<GridViewConfigSpec>`).
  * Exposes Row Expansion (Master-Detail) with 1-click Smart Presets (Self-Hierarchy tree,
- * Record Overview, Related Entity Views with modality + nested expansion), Stacked/Tabbed
- * layout, Max Depth, `UserInfoEngine` first-time discovery spotlight, and opt-in column filters.
+ * Record Overview, 4-channel Related Entity Views with Saved View + all 13 display modalities,
+ * and Form Contributions), Stacked/Tabbed layout, Max Depth, `UserInfoEngine` first-time
+ * discovery spotlight, and opt-in column filters.
  */
 @Component({
   standalone: false,
@@ -102,7 +132,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
               <span>Expandable Rows (Master-Detail)</span>
             </span>
             <p class="grid-discovery-desc">
-              Click <strong>+</strong> on any row to show Record Overviews, Related Views, or Recursive Hierarchies right inside the grid.
+              Click <strong>+</strong> on any row to show Record Overviews, Form Contributions, Saved Related Views, or Recursive Hierarchies right inside the grid.
             </p>
           </div>
           <button
@@ -121,7 +151,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
           <div>
             <h4 class="grid-prop-section-title">Row Expansion (Master-Detail)</h4>
             <p class="grid-prop-section-subtitle">
-              Show an expander toggle on every row to drill into summaries, related entities, or recursive trees.
+              Show an expander toggle on every row to drill into summaries, form panels, saved related views, or recursive trees.
             </p>
           </div>
           <label class="grid-toggle-row">
@@ -171,6 +201,18 @@ export function MarkMasterDetailDiscoverySeen(): void {
               <span>+ Related Entity View</span>
             </button>
           }
+
+          @if (FormContributionOptions.length > 0) {
+            <button
+              type="button"
+              class="grid-preset-chip"
+              data-testid="preset-open-contribution-picker"
+              [disabled]="!CanEdit"
+              (click)="ToggleContributionPicker()">
+              <i class="fa-solid fa-puzzle-piece" aria-hidden="true"></i>
+              <span>+ Form Contribution</span>
+            </button>
+          }
         </div>
 
         <!-- Searchable Related Entity View Picker -->
@@ -180,7 +222,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
               type="text"
               class="grid-related-search"
               data-testid="related-entity-search"
-              placeholder="Search related entities or join fields..."
+              placeholder="Search related entities, join fields, M:N, or polymorphic..."
               [(ngModel)]="RelatedSearchText" />
 
             <div class="grid-related-list" role="listbox" aria-label="Related entities">
@@ -193,35 +235,56 @@ export function MarkMasterDetailDiscoverySeen(): void {
                   [attr.aria-selected]="SelectedRelatedKey === opt.Key"
                   [attr.data-related-key]="opt.Key"
                   (click)="SelectRelatedOption(opt)">
-                  <span>{{ opt.DisplayLabel }}</span>
-                  <span class="grid-related-fk">{{ opt.ForeignKeyField }}</span>
+                  <span class="grid-related-option-main">
+                    <span>{{ opt.DisplayLabel }}</span>
+                    <span class="grid-kind-badge" [attr.data-kind-badge]="opt.KindBadge">{{ opt.KindBadge }}</span>
+                  </span>
+                  <span class="grid-related-fk">{{ GetOptionFkSummary(opt) }}</span>
                 </button>
               }
             </div>
 
             <div class="grid-picker-grid">
               <div class="grid-field-group">
-                <label class="grid-field-label" for="grid-rel-modality">View Modality</label>
+                <label class="grid-field-label" for="grid-rel-saved-view">Saved View</label>
+                <select
+                  id="grid-rel-saved-view"
+                  class="grid-select"
+                  data-testid="related-saved-view-select"
+                  [ngModel]="RelatedDraftSavedViewId"
+                  (ngModelChange)="OnDraftSavedViewChange($event)">
+                  <option value="">Default View</option>
+                  @for (sv of SelectedOptionSavedViews; track sv.ID) {
+                    <option [value]="sv.ID">{{ sv.Name }} ({{ sv.ViewTypeName }})</option>
+                  }
+                </select>
+              </div>
+              <div class="grid-field-group">
+                <label class="grid-field-label" for="grid-rel-modality">Display As</label>
                 <select
                   id="grid-rel-modality"
                   class="grid-select"
                   data-testid="related-modality-select"
                   [(ngModel)]="RelatedDraftViewType">
+                  @if (RelatedDraftSavedViewId) {
+                    <option value="inherit">Inherit from Saved View</option>
+                  }
                   @for (vt of NestedViewTypeOptions; track vt) {
                     <option [value]="vt">{{ vt }}</option>
                   }
                 </select>
               </div>
-              <div class="grid-field-group">
-                <label class="grid-field-label" for="grid-rel-title">Optional Panel Label</label>
-                <input
-                  id="grid-rel-title"
-                  type="text"
-                  class="grid-input"
-                  data-testid="related-title-input"
-                  placeholder="Default: entity name"
-                  [(ngModel)]="RelatedDraftTitle" />
-              </div>
+            </div>
+
+            <div class="grid-field-group">
+              <label class="grid-field-label" for="grid-rel-title">Optional Panel Label</label>
+              <input
+                id="grid-rel-title"
+                type="text"
+                class="grid-input"
+                data-testid="related-title-input"
+                placeholder="Default: entity or saved view name"
+                [(ngModel)]="RelatedDraftTitle" />
             </div>
 
             <label class="grid-inline-check">
@@ -233,7 +296,6 @@ export function MarkMasterDetailDiscoverySeen(): void {
               <span>Allow nested expansion inside this related view</span>
             </label>
 
-            <!-- MJ Convention: Confirm on LEFT, Cancel on RIGHT -->
             <div class="grid-picker-actions">
               <button
                 type="button"
@@ -247,6 +309,65 @@ export function MarkMasterDetailDiscoverySeen(): void {
                 type="button"
                 class="grid-btn-secondary"
                 (click)="ShowRelatedPicker = false">
+                Cancel
+              </button>
+            </div>
+          </div>
+        }
+
+        <!-- Searchable Form Contribution Picker -->
+        @if (ShowContributionPicker && FormContributionOptions.length > 0) {
+          <div class="grid-related-picker" data-testid="form-contribution-picker">
+            <input
+              type="text"
+              class="grid-related-search"
+              data-testid="form-contribution-search"
+              placeholder="Search form panels, overviews, or custom widgets..."
+              [(ngModel)]="ContributionSearchText" />
+
+            <div class="grid-related-list" role="listbox" aria-label="Form contributions">
+              @for (c of FilteredContributionOptions; track GetContributionTrackKey(c)) {
+                <button
+                  type="button"
+                  role="option"
+                  class="grid-related-option"
+                  [class.selected]="SelectedContributionKey === GetContributionTrackKey(c)"
+                  [attr.aria-selected]="SelectedContributionKey === GetContributionTrackKey(c)"
+                  [attr.data-contribution-key]="c.ContributionKey"
+                  (click)="SelectContributionOption(c)">
+                  <span class="grid-related-option-main">
+                    <i [class]="c.Icon" class="grid-contribution-icon" aria-hidden="true"></i>
+                    <span>{{ c.Title }}</span>
+                  </span>
+                  <span class="grid-kind-badge" [attr.data-kind-badge]="c.CategoryBadge">{{ c.CategoryBadge }}</span>
+                </button>
+              }
+            </div>
+
+            <div class="grid-field-group">
+              <label class="grid-field-label" for="grid-contrib-title">Optional Panel Label</label>
+              <input
+                id="grid-contrib-title"
+                type="text"
+                class="grid-input"
+                data-testid="contribution-title-input"
+                placeholder="Default: contribution title"
+                [(ngModel)]="ContributionDraftTitle" />
+            </div>
+
+            <div class="grid-picker-actions">
+              <button
+                type="button"
+                class="grid-btn-primary"
+                data-testid="contribution-add-confirm-btn"
+                [disabled]="!SelectedContributionOption"
+                (click)="ConfirmAddContributionPanel()">
+                Add Form Panel
+              </button>
+              <button
+                type="button"
+                class="grid-btn-secondary"
+                (click)="ShowContributionPicker = false">
                 Cancel
               </button>
             </div>
@@ -268,9 +389,11 @@ export function MarkMasterDetailDiscoverySeen(): void {
                       <span class="grid-panel-type-pill">{{ GetPanelTypeLabel(panel) }}</span>
                       <span class="grid-panel-card-title">{{ GetPanelTitle(panel) }}</span>
                       @if (panel.type === 'related-view') {
-                        <span class="grid-panel-card-sub">{{ panel.foreignKeyField }} · {{ panel.viewType ?? 'Grid' }}</span>
+                        <span class="grid-panel-card-sub">{{ GetRelatedPanelCardSub(panel) }}</span>
                       } @else if (panel.type === 'self-hierarchy') {
                         <span class="grid-panel-card-sub">via {{ panel.parentKeyField }}</span>
+                      } @else if (panel.type === 'form-contribution') {
+                        <span class="grid-panel-card-sub">{{ panel.source === 'metadata' ? 'Custom Widget' : 'Form Panel' }}</span>
                       }
                     </div>
                     <div class="grid-panel-actions">
@@ -296,7 +419,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
                         title="Remove panel"
                         [disabled]="!CanEdit"
                         (click)="RemovePanel(idx)">
-                        <i class="fa-solid fa-trash" aria-hidden="true"></i>
+                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
                       </button>
                     </div>
                   </div>
@@ -304,7 +427,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
                   @if (panel.type === 'record-overview') {
                     <div class="grid-panel-inline-options">
                       <label class="grid-inline-check">
-                        <span>Style</span>
+                        <span>Mode</span>
                         <select
                           class="grid-select"
                           [disabled]="!CanEdit"
@@ -339,12 +462,30 @@ export function MarkMasterDetailDiscoverySeen(): void {
                   } @else if (panel.type === 'related-view') {
                     <div class="grid-panel-inline-options">
                       <label class="grid-inline-check">
-                        <span>View</span>
+                        <span>Saved View</span>
                         <select
                           class="grid-select"
+                          [attr.data-testid]="'panel-saved-view-select-' + panel.id"
                           [disabled]="!CanEdit"
-                          [ngModel]="panel.viewType ?? 'Grid'"
+                          [ngModel]="panel.savedViewId ?? ''"
+                          (ngModelChange)="OnPanelSavedViewChange(idx, $event)">
+                          <option value="">Default View</option>
+                          @for (sv of GetSavedViewsForEntityName(panel.relatedEntityName); track sv.ID) {
+                            <option [value]="sv.ID">{{ sv.Name }} ({{ sv.ViewTypeName }})</option>
+                          }
+                        </select>
+                      </label>
+                      <label class="grid-inline-check">
+                        <span>Display As</span>
+                        <select
+                          class="grid-select"
+                          [attr.data-testid]="'panel-view-type-select-' + panel.id"
+                          [disabled]="!CanEdit"
+                          [ngModel]="panel.viewType ?? (panel.savedViewId ? 'inherit' : 'Grid')"
                           (ngModelChange)="UpdateRelatedPanel(idx, { viewType: $event })">
+                          @if (panel.savedViewId) {
+                            <option value="inherit">Inherit from Saved View</option>
+                          }
                           @for (vt of NestedViewTypeOptions; track vt) {
                             <option [value]="vt">{{ vt }}</option>
                           }
@@ -358,6 +499,18 @@ export function MarkMasterDetailDiscoverySeen(): void {
                           [checked]="!!panel.masterDetail?.enabled"
                           (change)="OnToggleRelatedNestedEvent(idx, $event)" />
                         <span>Allow nested expansion</span>
+                      </label>
+                    </div>
+                  } @else if (panel.type === 'form-contribution') {
+                    <div class="grid-panel-inline-options">
+                      <label class="grid-inline-check">
+                        <input
+                          type="checkbox"
+                          class="grid-toggle-input"
+                          [disabled]="!CanEdit"
+                          [checked]="panel.showChrome === true"
+                          (change)="OnToggleContributionChromeEvent(idx, $event)" />
+                        <span>Show inner section header</span>
                       </label>
                     </div>
                   }
@@ -419,7 +572,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
           <div>
             <h4 class="grid-prop-section-title">Per-Column Header Filters</h4>
             <p class="grid-prop-section-subtitle">
-              Off by default so headers stay clean alongside server-side "Just Ask" search. Enable for client-side column filter popups.
+              Show inline filter menus directly on every grid column header (off by default to keep headers compact).
             </p>
           </div>
           <input
@@ -436,11 +589,16 @@ export function MarkMasterDetailDiscoverySeen(): void {
 })
 export class GridViewPropSheetComponent
   extends BaseAngularComponent
-  implements IViewPropSheet<GridViewConfigSpec>, OnInit
+  implements IViewPropSheet<GridViewConfigSpec>, OnChanges, OnInit, OnDestroy
 {
   private readonly cdr = inject(ChangeDetectorRef);
   private _entity: EntityInfo | null = null;
   private _config: GridViewConfigSpec = {};
+  private destroyed = false;
+  private metadataGeneration = 0;
+
+  private readonly savedViewsByEntityId = new Map<string, SavedViewSummaryOption[]>();
+  private readonly loadingSavedViewsForEntityId = new Set<string>();
 
   @Input()
   public set Entity(value: EntityInfo | null) {
@@ -455,9 +613,11 @@ export class GridViewPropSheetComponent
   public set Config(value: GridViewConfigSpec | Record<string, unknown> | null | undefined) {
     const raw = (value && typeof value === 'object' ? value : {}) as GridViewConfigSpec;
     const md = raw.masterDetail;
-    this._config = md && !Array.isArray(md.panels) && md.panels !== undefined
-      ? { ...raw, masterDetail: { ...md, panels: [] } }
-      : { ...raw };
+    this._config =
+      md && !Array.isArray(md.panels) && md.panels !== undefined
+        ? { ...raw, masterDetail: { ...md, panels: [] } }
+        : { ...raw };
+    this.preloadSavedViewsForConfiguredPanels();
   }
   public get Config(): GridViewConfigSpec {
     return this._config;
@@ -492,17 +652,40 @@ export class GridViewPropSheetComponent
 
   public SelfReferencingFields: SelfReferencingFieldMatch[] = [];
   public RelatedEntityOptions: RelatedEntityPickerOption[] = [];
+  public FormContributionOptions: FormDetailContributionDescriptor[] = [];
+
   public ShowDiscoveryBanner = false;
   public ShowRelatedPicker = false;
   public RelatedSearchText = '';
   public SelectedRelatedKey = '';
+  public RelatedDraftSavedViewId = '';
   public RelatedDraftViewType: GridDetailNestedViewType = 'Grid';
   public RelatedDraftTitle = '';
   public RelatedDraftAllowNested = false;
 
+  public ShowContributionPicker = false;
+  public ContributionSearchText = '';
+  public SelectedContributionKey = '';
+  public ContributionDraftTitle = '';
+
+  public ngOnChanges(changes: SimpleChanges): void {
+    if (changes['Provider'] && !changes['Provider'].firstChange) {
+      this.savedViewsByEntityId.clear();
+      this.loadingSavedViewsForEntityId.clear();
+      this.recomputeEntityMetadata();
+      this.preloadSavedViewsForConfiguredPanels();
+    }
+  }
+
   public ngOnInit(): void {
     this.ShowDiscoveryBanner = !HasSeenMasterDetailDiscovery();
     this.recomputeEntityMetadata();
+    this.preloadSavedViewsForConfiguredPanels();
+  }
+
+  public ngOnDestroy(): void {
+    this.destroyed = true;
+    this.metadataGeneration++;
   }
 
   public get MasterDetail(): GridMasterDetailSlotConfig {
@@ -538,12 +721,87 @@ export class GridViewPropSheetComponent
       (opt) =>
         opt.DisplayLabel.toLowerCase().includes(q) ||
         opt.RelatedEntityName.toLowerCase().includes(q) ||
-        opt.ForeignKeyField.toLowerCase().includes(q),
+        opt.ForeignKeyField.toLowerCase().includes(q) ||
+        (opt.ForeignKeyFields ?? []).some((f) => f.toLowerCase().includes(q)) ||
+        opt.KindBadge.toLowerCase().includes(q),
     );
   }
 
   public get SelectedRelatedOption(): RelatedEntityPickerOption | null {
     return this.RelatedEntityOptions.find((o) => o.Key === this.SelectedRelatedKey) ?? null;
+  }
+
+  public get SelectedOptionSavedViews(): readonly SavedViewSummaryOption[] {
+    const selected = this.SelectedRelatedOption;
+    if (!selected) {
+      return [];
+    }
+    const entityId = this.resolveEntityId(selected.RelatedEntityID, selected.RelatedEntityName);
+    return entityId ? (this.savedViewsByEntityId.get(entityId) ?? []) : [];
+  }
+
+  public get FilteredContributionOptions(): FormDetailContributionDescriptor[] {
+    const q = this.ContributionSearchText.trim().toLowerCase();
+    if (!q) {
+      return this.FormContributionOptions;
+    }
+    return this.FormContributionOptions.filter(
+      (c) =>
+        c.Title.toLowerCase().includes(q) ||
+        c.ContributionKey.toLowerCase().includes(q) ||
+        c.CategoryBadge.toLowerCase().includes(q) ||
+        (c.RelatedEntity ?? '').toLowerCase().includes(q),
+    );
+  }
+
+  public get SelectedContributionOption(): FormDetailContributionDescriptor | null {
+    return (
+      this.FormContributionOptions.find((c) => this.GetContributionTrackKey(c) === this.SelectedContributionKey) ??
+      null
+    );
+  }
+
+  public GetContributionTrackKey(c: FormDetailContributionDescriptor): string {
+    return `${c.Source}::${c.RowId ?? c.ContributionKey ?? c.RegistrationKey ?? c.Title}`;
+  }
+
+  public GetOptionFkSummary(opt: RelatedEntityPickerOption): string {
+    if (opt.Kind === 'many-to-many' && opt.JoinView) {
+      return `via ${opt.JoinView}`;
+    }
+    if (opt.Kind === 'polymorphic' && opt.EntityIDFieldName) {
+      return `${opt.EntityIDFieldName} + ${opt.ForeignKeyField}`;
+    }
+    if (opt.ForeignKeyFields && opt.ForeignKeyFields.length > 1) {
+      return opt.ForeignKeyFields.join(' OR ');
+    }
+    return opt.ForeignKeyField;
+  }
+
+  public GetSavedViewsForEntityName(entityName: string): readonly SavedViewSummaryOption[] {
+    const entityId = this.resolveEntityId('', entityName);
+    if (!entityId) {
+      return [];
+    }
+    return this.savedViewsByEntityId.get(entityId) ?? [];
+  }
+
+  public GetRelatedPanelCardSub(panel: GridDetailRelatedViewPanelConfig): string {
+    const savedViews = this.GetSavedViewsForEntityName(panel.relatedEntityName);
+    const savedView = panel.savedViewId ? savedViews.find((v) => UUIDsEqual(v.ID, panel.savedViewId)) : undefined;
+    const modality =
+      panel.viewType === 'inherit'
+        ? (savedView?.ViewTypeName ?? 'Inherit')
+        : (panel.viewType ?? (savedView?.ViewTypeName ?? 'Grid'));
+    const relPart =
+      panel.relationshipKind === 'many-to-many' || panel.joinView
+        ? 'M:N'
+        : panel.relationshipKind === 'polymorphic' || panel.entityIdField
+          ? 'Polymorphic'
+          : panel.foreignKeyFields && panel.foreignKeyFields.length > 1
+            ? `Any (${panel.foreignKeyFields.length} FKs)`
+            : panel.foreignKeyField;
+    return savedView ? `${relPart} · ${savedView.Name} (${modality})` : `${relPart} · ${modality}`;
   }
 
   public DismissDiscovery(): void {
@@ -566,6 +824,11 @@ export class GridViewPropSheetComponent
   public OnToggleRelatedNestedEvent(index: number, event: Event): void {
     const input = event.target as HTMLInputElement | null;
     this.ToggleRelatedNestedExpansion(index, Boolean(input?.checked));
+  }
+
+  public OnToggleContributionChromeEvent(index: number, event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    this.UpdateContributionPanel(index, { showChrome: Boolean(input?.checked) });
   }
 
   public OnToggleShowColumnFiltersEvent(event: Event): void {
@@ -619,14 +882,37 @@ export class GridViewPropSheetComponent
 
   public ToggleRelatedPicker(): void {
     this.markDiscoverySeenOnInteraction();
+    this.ShowContributionPicker = false;
     this.ShowRelatedPicker = !this.ShowRelatedPicker;
     if (this.ShowRelatedPicker && !this.SelectedRelatedKey && this.RelatedEntityOptions.length > 0) {
-      this.SelectedRelatedKey = this.RelatedEntityOptions[0].Key;
+      this.SelectRelatedOption(this.RelatedEntityOptions[0]!);
     }
   }
 
   public SelectRelatedOption(option: RelatedEntityPickerOption): void {
     this.SelectedRelatedKey = option.Key;
+    const entityId = this.resolveEntityId(option.RelatedEntityID, option.RelatedEntityName);
+    if (entityId) {
+      void this.loadSavedViewsForEntityId(entityId);
+    }
+    if (option.DefaultSavedViewID) {
+      this.RelatedDraftSavedViewId = option.DefaultSavedViewID;
+      this.RelatedDraftViewType = 'inherit';
+    } else {
+      this.RelatedDraftSavedViewId = '';
+      if (this.RelatedDraftViewType === 'inherit') {
+        this.RelatedDraftViewType = 'Grid';
+      }
+    }
+  }
+
+  public OnDraftSavedViewChange(savedViewId: string): void {
+    this.RelatedDraftSavedViewId = savedViewId || '';
+    if (this.RelatedDraftSavedViewId) {
+      this.RelatedDraftViewType = 'inherit';
+    } else if (this.RelatedDraftViewType === 'inherit') {
+      this.RelatedDraftViewType = 'Grid';
+    }
   }
 
   public ConfirmAddRelatedPanel(): void {
@@ -635,13 +921,32 @@ export class GridViewPropSheetComponent
     this.markDiscoverySeenOnInteraction();
 
     const customTitle = this.RelatedDraftTitle.trim();
+    const savedView = this.RelatedDraftSavedViewId
+      ? this.SelectedOptionSavedViews.find((v) => UUIDsEqual(v.ID, this.RelatedDraftSavedViewId))
+      : undefined;
+    const defaultTitle = savedView ? `${selected.DisplayLabel} — ${savedView.Name}` : selected.DisplayLabel;
+
     const newPanel: GridDetailRelatedViewPanelConfig = {
       id: `rel-${selected.RelatedEntityName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now()}`,
       type: 'related-view',
-      title: customTitle || selected.DisplayLabel,
+      title: customTitle || defaultTitle,
       relatedEntityName: selected.RelatedEntityName,
       foreignKeyField: selected.ForeignKeyField,
+      ...(selected.ForeignKeyFields && selected.ForeignKeyFields.length > 1
+        ? { foreignKeyFields: [...selected.ForeignKeyFields] }
+        : {}),
       ...(selected.ParentKeyField ? { parentKeyField: selected.ParentKeyField } : {}),
+      ...(selected.Kind !== 'one-to-many' ? { relationshipKind: selected.Kind } : {}),
+      ...(selected.JoinView ? { joinView: selected.JoinView } : {}),
+      ...(selected.JoinEntityJoinField ? { joinEntityJoinField: selected.JoinEntityJoinField } : {}),
+      ...(selected.JoinEntityInverseJoinField
+        ? { joinEntityInverseJoinField: selected.JoinEntityInverseJoinField }
+        : {}),
+      ...(selected.EntityIDFieldName ? { entityIdField: selected.EntityIDFieldName } : {}),
+      ...(selected.Kind === 'polymorphic' && selected.ParentEntityID
+        ? { parentEntityId: selected.ParentEntityID }
+        : {}),
+      ...(this.RelatedDraftSavedViewId ? { savedViewId: this.RelatedDraftSavedViewId } : {}),
       viewType: this.RelatedDraftViewType,
       ...(this.RelatedDraftAllowNested
         ? {
@@ -659,22 +964,64 @@ export class GridViewPropSheetComponent
       panels: [...this.Panels, newPanel],
     });
     this.ShowRelatedPicker = false;
-    this.RelatedDraftTitle = '';
     this.RelatedSearchText = '';
+    this.RelatedDraftTitle = '';
+    this.RelatedDraftSavedViewId = '';
+    this.RelatedDraftViewType = 'Grid';
     this.RelatedDraftAllowNested = false;
+    this.preloadSavedViewsForConfiguredPanels();
+  }
+
+  public ToggleContributionPicker(): void {
+    this.markDiscoverySeenOnInteraction();
+    this.ShowRelatedPicker = false;
+    this.ShowContributionPicker = !this.ShowContributionPicker;
+    if (this.ShowContributionPicker && !this.SelectedContributionKey && this.FormContributionOptions.length > 0) {
+      this.SelectContributionOption(this.FormContributionOptions[0]!);
+    }
+  }
+
+  public SelectContributionOption(option: FormDetailContributionDescriptor): void {
+    this.SelectedContributionKey = this.GetContributionTrackKey(option);
+  }
+
+  public ConfirmAddContributionPanel(): void {
+    const selected = this.SelectedContributionOption;
+    if (!selected) return;
+    this.markDiscoverySeenOnInteraction();
+
+    const customTitle = this.ContributionDraftTitle.trim();
+    const slug = (selected.ContributionKey || selected.Title).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const newPanel: GridDetailFormContributionPanelConfig = {
+      id: `contrib-${slug}-${Date.now()}`,
+      type: 'form-contribution',
+      title: customTitle || selected.Title,
+      ...(selected.ContributionKey ? { contributionKey: selected.ContributionKey } : {}),
+      ...(selected.RegistrationKey ? { registrationKey: selected.RegistrationKey } : {}),
+      ...(selected.RowId ? { rowId: selected.RowId } : {}),
+      source: selected.Source,
+      showChrome: false,
+    };
+
+    this.emitMasterDetail({
+      ...this.MasterDetail,
+      enabled: true,
+      panels: [...this.Panels, newPanel],
+    });
+    this.ShowContributionPicker = false;
+    this.ContributionDraftTitle = '';
   }
 
   public MovePanel(index: number, delta: -1 | 1): void {
     const target = index + delta;
     if (target < 0 || target >= this.Panels.length) return;
     const next = [...this.Panels];
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
+    const [item] = next.splice(index, 1);
+    next.splice(target, 0, item);
     this.emitMasterDetail({ ...this.MasterDetail, panels: next });
   }
 
   public RemovePanel(index: number): void {
-    if (index < 0 || index >= this.Panels.length) return;
     const next = this.Panels.filter((_, i) => i !== index);
     this.emitMasterDetail({ ...this.MasterDetail, panels: next });
   }
@@ -682,31 +1029,74 @@ export class GridViewPropSheetComponent
   public UpdateOverviewPanel(index: number, patch: Partial<GridDetailRecordOverviewPanelConfig>): void {
     const current = this.Panels[index];
     if (!current || current.type !== 'record-overview') return;
-    const next = this.Panels.map((p, i) => (i === index ? { ...current, ...patch } : p));
+    const next = [...this.Panels];
+    next[index] = { ...current, ...patch };
+    this.emitMasterDetail({ ...this.MasterDetail, panels: next });
+  }
+
+  public OnPanelSavedViewChange(index: number, savedViewId: string): void {
+    const current = this.Panels[index];
+    if (!current || current.type !== 'related-view') return;
+    const trimmed = savedViewId?.trim() || '';
+    if (trimmed) {
+      const entityViews = this.GetSavedViewsForEntityName(current.relatedEntityName);
+      if (entityViews.length > 0 && !entityViews.some((v) => UUIDsEqual(v.ID, trimmed))) {
+        return;
+      }
+    }
+    const nextViewType: GridDetailNestedViewType = trimmed
+      ? 'inherit'
+      : current.viewType === 'inherit'
+        ? 'Grid'
+        : (current.viewType ?? 'Grid');
+    const next = [...this.Panels];
+    const updated: GridDetailRelatedViewPanelConfig = {
+      ...current,
+      viewType: nextViewType,
+    };
+    if (trimmed) {
+      updated.savedViewId = trimmed;
+    } else {
+      delete updated.savedViewId;
+    }
+    next[index] = updated;
     this.emitMasterDetail({ ...this.MasterDetail, panels: next });
   }
 
   public UpdateRelatedPanel(index: number, patch: Partial<GridDetailRelatedViewPanelConfig>): void {
     const current = this.Panels[index];
     if (!current || current.type !== 'related-view') return;
-    const next = this.Panels.map((p, i) => (i === index ? { ...current, ...patch } : p));
+    const next = [...this.Panels];
+    next[index] = { ...current, ...patch };
     this.emitMasterDetail({ ...this.MasterDetail, panels: next });
   }
 
-  public ToggleRelatedNestedExpansion(index: number, allowNested: boolean): void {
+  public UpdateContributionPanel(index: number, patch: Partial<GridDetailFormContributionPanelConfig>): void {
+    const current = this.Panels[index];
+    if (!current || current.type !== 'form-contribution') return;
+    const next = [...this.Panels];
+    next[index] = { ...current, ...patch };
+    this.emitMasterDetail({ ...this.MasterDetail, panels: next });
+  }
+
+  public ToggleRelatedNestedExpansion(index: number, enabled: boolean): void {
     const current = this.Panels[index];
     if (!current || current.type !== 'related-view') return;
-    const nextMasterDetail: GridMasterDetailSlotConfig | undefined = allowNested
-      ? {
-          ...(current.masterDetail ?? {}),
-          enabled: true,
-          panels:
-            current.masterDetail?.panels && current.masterDetail.panels.length > 0
-              ? current.masterDetail.panels
-              : [this.createRecordOverviewPanel()],
-        }
-      : undefined;
-    this.UpdateRelatedPanel(index, { masterDetail: nextMasterDetail });
+    const next = [...this.Panels];
+    next[index] = {
+      ...current,
+      masterDetail: enabled
+        ? {
+            ...(current.masterDetail ?? {}),
+            enabled: true,
+            panels:
+              current.masterDetail?.panels && current.masterDetail.panels.length > 0
+                ? current.masterDetail.panels
+                : [this.createRecordOverviewPanel()],
+          }
+        : undefined,
+    };
+    this.emitMasterDetail({ ...this.MasterDetail, panels: next });
   }
 
   public SetLayout(layout: GridDetailPanelLayout): void {
@@ -714,8 +1104,9 @@ export class GridViewPropSheetComponent
     this.emitMasterDetail({ ...this.MasterDetail, layout });
   }
 
-  public OnMaxDepthChange(raw: number | string): void {
-    const parsed = Number(raw);
+  public OnMaxDepthChange(value: number | string): void {
+    const trimmed = String(value ?? '').trim();
+    const parsed = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
     const clamped = ClampMasterDetailMaxDepth(Number.isFinite(parsed) ? parsed : DEFAULT_MASTER_DETAIL_MAX_DEPTH);
     this.emitMasterDetail({ ...this.MasterDetail, maxDepth: clamped });
   }
@@ -735,6 +1126,8 @@ export class GridViewPropSheetComponent
         return 'Related View';
       case 'self-hierarchy':
         return 'Recursive Tree';
+      case 'form-contribution':
+        return 'Form Panel';
       case 'custom-slot':
         return 'Custom Slot';
     }
@@ -746,6 +1139,7 @@ export class GridViewPropSheetComponent
     }
     if (panel.type === 'related-view') return panel.relatedEntityName;
     if (panel.type === 'self-hierarchy') return `Child Records (${panel.parentKeyField})`;
+    if (panel.type === 'form-contribution') return panel.contributionKey || panel.registrationKey || 'Form Panel';
     return 'Record Overview';
   }
 
@@ -779,10 +1173,50 @@ export class GridViewPropSheetComponent
     this.cdr.markForCheck();
   }
 
+  private buildFallbackDeclaredRelatedOptions(entity: EntityInfo): RelatedEntityPickerOption[] {
+    const options: RelatedEntityPickerOption[] = [];
+    const seen = new Set<string>();
+    for (const rel of entity.RelatedEntities ?? []) {
+      const relType = rel.Type?.trim().toLowerCase() ?? '';
+      if (relType === 'many to many' || rel.JoinView?.trim()) continue;
+      const entityName = rel.RelatedEntity?.trim();
+      const fkField = rel.RelatedEntityJoinField?.trim();
+      if (!entityName || !fkField) continue;
+      const parentKeyField = rel.EntityKeyField?.trim() || undefined;
+      const key = `1n::${entityName.toLowerCase()}::${fkField.toLowerCase()}::${(parentKeyField ?? 'id').toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      options.push({
+        Key: key,
+        RelatedEntityName: entityName,
+        RelatedEntityID: rel.RelatedEntityID ?? '',
+        DisplayLabel: rel.DisplayName?.trim() || entityName,
+        KindBadge: '1:N',
+        Kind: 'one-to-many',
+        ForeignKeyField: fkField,
+        ...(parentKeyField ? { ParentKeyField: parentKeyField } : {}),
+        ...(rel.DisplayUserViewID ? { DefaultSavedViewID: rel.DisplayUserViewID } : {}),
+      });
+    }
+    options.sort((a, b) => a.DisplayLabel.localeCompare(b.DisplayLabel));
+    return options;
+  }
+
+  private resolveEntityId(explicitId: string, entityName: string): string {
+    if (explicitId?.trim()) {
+      return explicitId.trim();
+    }
+    const provider = this.ProviderToUse;
+    const entity = entityName?.trim() ? provider?.EntityByName?.(entityName.trim()) : undefined;
+    return entity?.ID?.trim() || '';
+  }
+
   private recomputeEntityMetadata(): void {
+    const generation = ++this.metadataGeneration;
     if (!this._entity) {
       this.SelfReferencingFields = [];
       this.RelatedEntityOptions = [];
+      this.FormContributionOptions = [];
       return;
     }
 
@@ -810,7 +1244,97 @@ export class GridViewPropSheetComponent
       }
     }
     this.SelfReferencingFields = combined;
-    this.RelatedEntityOptions = this.buildRelatedEntityOptions(this._entity.RelatedEntities ?? []);
+
+    const provider = this.ProviderToUse;
+    if (!provider) {
+      this.RelatedEntityOptions = this.buildFallbackDeclaredRelatedOptions(this._entity);
+      this.FormContributionOptions = [];
+      return;
+    }
+    const discovered = DiscoverInboundRelationships(this._entity, provider, provider.CurrentUser);
+    this.RelatedEntityOptions = discovered.map((d) => ({
+      Key: d.Key,
+      RelatedEntityName: d.RelatedEntityName,
+      RelatedEntityID: d.RelatedEntityID,
+      DisplayLabel: d.DisplayLabel,
+      KindBadge: d.KindBadge,
+      Kind: d.Kind,
+      ForeignKeyField: d.ForeignKeyField,
+      ...(d.ForeignKeyFields ? { ForeignKeyFields: d.ForeignKeyFields } : {}),
+      ...(d.ParentKeyField ? { ParentKeyField: d.ParentKeyField } : {}),
+      ...(d.JoinView ? { JoinView: d.JoinView } : {}),
+      ...(d.JoinEntityJoinField ? { JoinEntityJoinField: d.JoinEntityJoinField } : {}),
+      ...(d.JoinEntityInverseJoinField ? { JoinEntityInverseJoinField: d.JoinEntityInverseJoinField } : {}),
+      ...(d.EntityIDFieldName ? { EntityIDFieldName: d.EntityIDFieldName } : {}),
+      ...(d.ParentEntityID ? { ParentEntityID: d.ParentEntityID } : {}),
+      ...(d.DefaultSavedViewID ? { DefaultSavedViewID: d.DefaultSavedViewID } : {}),
+    }));
+
+    void this.loadFormContributionOptions(this._entity.Name, provider, generation);
+  }
+
+  private async loadFormContributionOptions(
+    entityName: string,
+    provider: IMetadataProvider,
+    generation: number,
+  ): Promise<void> {
+    try {
+      const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseFormDetailContributionDriver>(
+        BaseFormDetailContributionDriver,
+        FORM_DETAIL_CONTRIBUTION_DRIVER_KEY,
+      );
+      if (!driver) {
+        if (!this.destroyed && generation === this.metadataGeneration) {
+          this.FormContributionOptions = [];
+          this.cdr.markForCheck();
+        }
+        return;
+      }
+      const list = await driver.ListContributionsForEntity(entityName, provider, provider.CurrentUser);
+      if (this.destroyed || generation !== this.metadataGeneration) {
+        return;
+      }
+      this.FormContributionOptions = list.filter((c) => c.DetailEligible);
+      this.cdr.markForCheck();
+    } catch {
+      if (!this.destroyed && generation === this.metadataGeneration) {
+        this.FormContributionOptions = [];
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private preloadSavedViewsForConfiguredPanels(): void {
+    for (const panel of this.Panels) {
+      if (panel.type === 'related-view') {
+        const entityId = this.resolveEntityId('', panel.relatedEntityName);
+        if (entityId && !this.savedViewsByEntityId.has(entityId) && !this.loadingSavedViewsForEntityId.has(entityId)) {
+          void this.loadSavedViewsForEntityId(entityId);
+        }
+      }
+    }
+  }
+
+  private async loadSavedViewsForEntityId(entityId: string): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (!provider || !entityId || this.loadingSavedViewsForEntityId.has(entityId)) {
+      return;
+    }
+    this.loadingSavedViewsForEntityId.add(entityId);
+    try {
+      const views = await ListAccessibleSavedViewsForEntity(entityId, provider, provider.CurrentUser);
+      if (!this.destroyed && this.ProviderToUse === provider) {
+        this.savedViewsByEntityId.set(entityId, views);
+        this.cdr.markForCheck();
+      }
+    } catch {
+      if (!this.destroyed && this.ProviderToUse === provider) {
+        this.savedViewsByEntityId.set(entityId, []);
+        this.cdr.markForCheck();
+      }
+    } finally {
+      this.loadingSavedViewsForEntityId.delete(entityId);
+    }
   }
 
   private buildSafeEntitySchema(entity: EntityInfo) {
@@ -819,46 +1343,5 @@ export class GridViewPropSheetComponent
     } catch {
       return null;
     }
-  }
-
-  private buildRelatedEntityOptions(
-    relationships: readonly EntityRelationshipInfo[],
-  ): RelatedEntityPickerOption[] {
-    const seen = new Set<string>();
-    const options: RelatedEntityPickerOption[] = [];
-    const provider = this.ProviderToUse;
-    const currentUser = provider?.CurrentUser;
-
-    for (const rel of relationships) {
-      // Only direct one-to-many relationships map cleanly onto child ForeignKeyField = ParentKeyField
-      const relType = rel.Type?.trim().toLowerCase() ?? '';
-      if (relType === 'many to many' || rel.JoinView?.trim()) {
-        continue;
-      }
-      const entityName = rel.RelatedEntity?.trim();
-      const fkField = rel.RelatedEntityJoinField?.trim();
-      if (!entityName || !fkField) continue;
-
-      if (provider && currentUser) {
-        const targetEntity = provider.EntityByName(entityName);
-        if (targetEntity && !targetEntity.GetUserPermisions(currentUser).CanRead) {
-          continue;
-        }
-      }
-
-      const parentKeyField = rel.EntityKeyField?.trim() || undefined;
-      const key = `${entityName.toLowerCase()}::${fkField.toLowerCase()}::${(parentKeyField ?? '').toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      options.push({
-        Key: key,
-        RelatedEntityName: entityName,
-        DisplayLabel: rel.DisplayName?.trim() || entityName,
-        ForeignKeyField: fkField,
-        ...(parentKeyField ? { ParentKeyField: parentKeyField } : {}),
-      });
-    }
-    options.sort((a, b) => a.DisplayLabel.localeCompare(b.DisplayLabel));
-    return options;
   }
 }

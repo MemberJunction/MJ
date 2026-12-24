@@ -22,10 +22,13 @@ import {
   DEFAULT_DETAIL_PANEL_MAX_ROWS,
   MAX_DETAIL_PANEL_ROWS,
   FieldFormatterEngine,
+  NormalizeBuiltInViewTypeName,
   ResolveEffectiveDetailLayout,
   SelectRecordOverviewFields,
   TryBuildChildFilterClause,
   WouldCreateCycle,
+  type BuiltInViewTypeName,
+  type ChildFilterBuildOptions,
   type DisplayFieldValue,
   type DisplayRecord,
   type GridDetailPanelConfig,
@@ -37,14 +40,25 @@ import {
   type IDatasetSchema,
   type IDisplayConfiguration,
 } from '@memberjunction/display-core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntitySchemaAdapter, type IMJDatasetSchema } from '@memberjunction/viewing-core';
+import {
+  BuildInstanceCodePlatformSQL,
+  BuildPolymorphicRecordIdCandidates,
+  ComposePlatformSQLAnd,
+  EntitySchemaAdapter,
+  IsEntityRestrictedForClientSubquery,
+  ResolveSavedViewDetailConfig,
+  type FormDetailNavigationEvent,
+  type IMJDatasetSchema,
+} from '@memberjunction/viewing-core';
 import { MJ_DATA_VIEWER_COMPONENT_TOKEN } from '../contracts/data-viewer-nesting.token';
 import {
   DataViewerRelatedRecordEventArgs,
   DataViewerRowEventArgs,
 } from '../contracts/data-viewer.events';
 import { ResolvePrimaryKeyField, ResolveRelatedRecordTarget } from '../helpers';
+import { FormContributionDetailHostComponent } from './form-contribution-detail-host.component';
 
 
 /** Reason a nested query panel could not execute or render. */
@@ -65,6 +79,8 @@ export interface DetailPanelRuntimeState {
   BlockedReason: DetailPanelBlockedReason | null;
   BlockedMessage: string | null;
   DisplayConfig: IDisplayConfiguration | null;
+  EffectiveViewType: BuiltInViewTypeName;
+  SavedViewName: string | null;
 }
 
 /** Curated overview field row rendered by a `record-overview` panel. */
@@ -272,7 +288,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
 @Component({
   standalone: true,
   selector: 'mj-grid-row-detail-composer',
-  imports: [NestedDataViewerHostComponent],
+  imports: [NestedDataViewerHostComponent, FormContributionDetailHostComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-detail-composer" [attr.data-layout]="EffectiveLayout" [attr.data-depth]="NestingDepth + 1">
@@ -302,9 +318,11 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
             <div class="mj-detail-panel-title-wrap">
               <h4 class="mj-detail-panel-title">{{ GetPanelTitle(panel) }}</h4>
               @if (panel.type === 'related-view') {
-                <span class="mj-detail-panel-meta">{{ panel.relatedEntityName }} · {{ panel.viewType ?? 'Grid' }}</span>
+                <span class="mj-detail-panel-meta">{{ GetRelatedPanelMeta(panel) }}</span>
               } @else if (panel.type === 'self-hierarchy') {
                 <span class="mj-detail-panel-meta">Children via {{ panel.parentKeyField }}</span>
+              } @else if (panel.type === 'form-contribution') {
+                <span class="mj-detail-panel-badge">Form Panel</span>
               }
             </div>
             @if (panel.type === 'record-overview' && panel.showOpenRecordButton !== false) {
@@ -393,7 +411,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                     [Provider]="Provider"
                     [Schema]="state.Schema"
                     [Data]="state.Rows"
-                    [ActiveViewType]="panel.type === 'related-view' ? (panel.viewType ?? 'Grid') : 'Grid'"
+                    [ActiveViewType]="state.EffectiveViewType"
                     [DisplayConfiguration]="state.DisplayConfig"
                     [NestingDepth]="NestingDepth + 1"
                     [AncestorKeys]="NextAncestorKeys"
@@ -405,6 +423,16 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                 </div>
               }
             }
+          } @else if (panel.type === 'form-contribution') {
+            <mj-form-contribution-detail-host
+              [Provider]="ProviderToUse"
+              [EntityName]="Schema?.Name ?? ''"
+              [RowKey]="RowKey"
+              [Record]="Record"
+              [PanelConfig]="panel"
+              (NavigationRequested)="OnContributionNavigate($event)"
+              (RowCountChanged)="OnContributionRowCountChange(panel.id, $event)">
+            </mj-form-contribution-detail-host>
           } @else {
             <div class="mj-detail-state-box">
               <span>Custom detail slot ({{ panel.title ?? panel.id }}).</span>
@@ -440,6 +468,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
 
   private readonly panelStates = new Map<string, DetailPanelRuntimeState>();
   private readonly overviewItemsByPanelId = new Map<string, OverviewFieldDisplayItem[]>();
+  private readonly contributionRowCounts = new Map<string, number>();
 
   @Input()
   public set Record(value: DisplayRecord | null | undefined) {
@@ -548,17 +577,70 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
         return panel.relatedEntityName;
       case 'self-hierarchy':
         return `Child ${this.schema?.DisplayName ?? this.schema?.Name ?? 'Records'}`;
+      case 'form-contribution':
+        return panel.contributionKey || panel.registrationKey || 'Form Panel';
       case 'custom-slot':
         return 'Details';
     }
   }
 
+  public GetRelatedPanelMeta(panel: GridDetailRelatedViewPanelConfig): string {
+    const state = this.panelStates.get(panel.id);
+    const effectiveVt =
+      state?.EffectiveViewType ??
+      (panel.viewType && panel.viewType !== 'inherit' ? panel.viewType : 'Grid');
+    const viewPart = state?.SavedViewName ? `${state.SavedViewName} (${effectiveVt})` : effectiveVt;
+    if (panel.relationshipKind === 'many-to-many' || panel.joinView) {
+      return `${panel.relatedEntityName} (M:N) · ${viewPart}`;
+    }
+    if (panel.relationshipKind === 'polymorphic' || panel.entityIdField) {
+      return `${panel.relatedEntityName} (Polymorphic) · ${viewPart}`;
+    }
+    if (panel.foreignKeyFields && panel.foreignKeyFields.length > 1) {
+      return `${panel.relatedEntityName} (Multi-FK) · ${viewPart}`;
+    }
+    return `${panel.relatedEntityName} · ${viewPart}`;
+  }
+
   public GetPanelCount(panelId: string): number | null {
+    if (this.contributionRowCounts.has(panelId)) {
+      return this.contributionRowCounts.get(panelId) ?? null;
+    }
     const state = this.panelStates.get(panelId);
     if (!state || !state.Loaded || state.Loading || state.Error || state.BlockedReason) {
       return null;
     }
     return state.Rows.length;
+  }
+
+  public OnContributionRowCountChange(panelId: string, rowCount: number): void {
+    if (Number.isFinite(rowCount) && rowCount >= 0) {
+      this.contributionRowCounts.set(panelId, rowCount);
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnContributionNavigate(event: FormDetailNavigationEvent): void {
+    if (!event.EntityName || !event.RecordKey) {
+      return;
+    }
+    const pkPairs = event.PrimaryKey?.KeyValuePairs ?? [];
+    const targetEntity = this.ProviderToUse?.EntityByName?.(event.EntityName);
+    const singleTargetPk = targetEntity?.PrimaryKeys?.length === 1 ? targetEntity.FirstPrimaryKey?.Name : ''; // first-pk-ok: single-column PK verified via PrimaryKeys.length === 1
+    const fieldName = event.PrimaryKeyField || pkPairs[0]?.FieldName || singleTargetPk || '';
+    const recordKey =
+      pkPairs.length > 1 && event.PrimaryKey
+        ? event.PrimaryKey.ToConcatenatedString()
+        : event.RecordKey;
+    this.RelatedRecordOpenRequested.emit(
+      new DataViewerRelatedRecordEventArgs(
+        this,
+        event.EntityName,
+        recordKey,
+        fieldName,
+        false,
+      ),
+    );
   }
 
   public GetPanelState(panelId: string): DetailPanelRuntimeState | null {
@@ -655,10 +737,19 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
               t: p.type,
               e: p.relatedEntityName,
               fk: p.foreignKeyField,
+              fks: p.foreignKeyFields ?? null,
               pk: p.parentKeyField,
               pkVal: this.readField(p.parentKeyField || defaultPk),
-              vt: p.viewType,
-              max: p.maxRows,
+              kind: p.relationshipKind ?? null,
+              jv: p.joinView ?? null,
+              jjf: p.joinEntityJoinField ?? null,
+              jif: p.joinEntityInverseJoinField ?? null,
+              eid: p.entityIdField ?? null,
+              peid: p.parentEntityId ?? null,
+              kb: p.keyBindings?.map((b) => ({ c: b.childField, p: b.parentField, v: this.readField(b.parentField) })) ?? null,
+              sv: p.savedViewId ?? null,
+              vt: p.viewType ?? null,
+              max: p.maxRows ?? null,
             }
           : p.type === 'self-hierarchy'
             ? {
@@ -669,7 +760,17 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
                 pkVal: this.readField(p.keyField || defaultPk),
                 max: p.maxRows,
               }
-            : { id: p.id, t: p.type },
+            : p.type === 'form-contribution'
+              ? {
+                  id: p.id,
+                  t: p.type,
+                  ck: p.contributionKey ?? null,
+                  rk: p.registrationKey ?? null,
+                  rid: p.rowId ?? null,
+                  src: p.source ?? null,
+                  chrome: Boolean(p.showChrome),
+                }
+              : { id: p.id, t: p.type },
       ),
     );
     return `${parentEntity}|${this.rowKey}|${this.EffectiveMaxDepth}|${this.ancestorKeys.join(',')}|${panelKey}`;
@@ -702,6 +803,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     this.lastLoadSignature = nextSig;
 
     this.panelStates.clear();
+    this.contributionRowCounts.clear();
     const generation = ++this.loadGeneration;
 
     for (const panel of panels) {
@@ -762,6 +864,10 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
   ): void {
     const guard = this.evaluateGuard(panel);
+    const initialViewType: BuiltInViewTypeName =
+      panel.type === 'related-view' && panel.viewType && panel.viewType !== 'inherit'
+        ? panel.viewType
+        : 'Grid';
     this.panelStates.set(panel.id, {
       Loading: false,
       Loaded: false,
@@ -771,7 +877,107 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       BlockedReason: guard?.Reason ?? null,
       BlockedMessage: guard?.Message ?? null,
       DisplayConfig: null,
+      EffectiveViewType: initialViewType,
+      SavedViewName: null,
     });
+  }
+
+  private resolveTrustedJoinPanel(
+    panel: GridDetailRelatedViewPanelConfig,
+  ):
+    | { Ok: true; EffectivePanel: GridDetailRelatedViewPanelConfig; JoinViewSchema: string | null }
+    | { Ok: false; Error: string } {
+    if (panel.relationshipKind !== 'many-to-many' && !panel.joinView?.trim()) {
+      return { Ok: true, EffectivePanel: panel, JoinViewSchema: null };
+    }
+    const rawJoinView = panel.joinView?.trim() ?? '';
+    const joinField = panel.joinEntityJoinField?.trim() ?? '';
+    const inverseField = panel.joinEntityInverseJoinField?.trim() ?? '';
+    if (!rawJoinView || !joinField || !inverseField) {
+      return { Ok: false, Error: 'Many-to-many related view is missing joinView or join field metadata.' };
+    }
+
+    const provider = this.ProviderToUse;
+    const entities = provider?.Entities ?? [];
+    if (entities.length === 0) {
+      return { Ok: false, Error: 'Many-to-many join view cannot be verified without entity metadata.' };
+    }
+
+    const dotIdx = rawJoinView.indexOf('.');
+    const reqSchema =
+      dotIdx >= 0 ? rawJoinView.slice(0, dotIdx).replace(/^[\["]|[\]"]$/g, '').toLowerCase() : null;
+    const reqView = (dotIdx >= 0 ? rawJoinView.slice(dotIdx + 1) : rawJoinView)
+      .replace(/^[\["]|[\]"]$/g, '')
+      .toLowerCase();
+
+    const joinEntity = entities.find((e) => {
+      if (e.BaseView?.trim().toLowerCase() !== reqView) return false;
+      if (reqSchema && e.SchemaName?.trim().toLowerCase() !== reqSchema) return false;
+      return true;
+    });
+    if (!joinEntity) {
+      return { Ok: false, Error: `Many-to-many join view "${rawJoinView}" is not a registered entity view.` };
+    }
+
+    const user = provider?.CurrentUser;
+    if (!user) {
+      return { Ok: false, Error: `User context is required to verify permissions on join entity "${joinEntity.Name}".` };
+    }
+    try {
+      if (!joinEntity.GetUserPermisions(user)?.CanRead) {
+        return { Ok: false, Error: `You do not have permission to read join entity "${joinEntity.Name}".` };
+      }
+    } catch {
+      return { Ok: false, Error: `Unable to verify read permission on join entity "${joinEntity.Name}".` };
+    }
+    const subqueryCheck = IsEntityRestrictedForClientSubquery(joinEntity, user);
+    if (subqueryCheck.Restricted) {
+      return { Ok: false, Error: subqueryCheck.Reason ?? `Join entity "${joinEntity.Name}" cannot be queried via a client subquery.` };
+    }
+
+    const hasJoinField = joinEntity.Fields?.some((f) => f.Name.toLowerCase() === joinField.toLowerCase());
+    const hasInverseField = joinEntity.Fields?.some((f) => f.Name.toLowerCase() === inverseField.toLowerCase());
+    if (!hasJoinField || !hasInverseField) {
+      return { Ok: false, Error: `Configured M:N join columns are not valid fields on "${joinEntity.Name}".` };
+    }
+
+    const trustedPanel: GridDetailRelatedViewPanelConfig = {
+      ...panel,
+      joinView: joinEntity.BaseView,
+    };
+    return {
+      Ok: true,
+      EffectivePanel: trustedPanel,
+      JoinViewSchema: joinEntity.SchemaName?.trim() || null,
+    };
+  }
+
+  private buildFilterOptions(
+    panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
+    defaultPk: string,
+    trustedJoinSchema: string | null = null,
+  ): ChildFilterBuildOptions | undefined {
+    if (panel.type !== 'related-view') {
+      return undefined;
+    }
+    const provider = this.ProviderToUse;
+    const parentEntity = this.schema?.Name ? provider?.EntityByName(this.schema.Name) : undefined;
+
+    if (panel.relationshipKind === 'polymorphic' || Boolean(panel.entityIdField?.trim())) {
+      const parentEntityId = panel.parentEntityId?.trim() || parentEntity?.ID || '';
+      const parentKeyField = panel.parentKeyField?.trim() || defaultPk;
+      const candidates = BuildPolymorphicRecordIdCandidates(parentEntity, this.record, parentKeyField);
+      return {
+        ParentEntityId: parentEntityId || null,
+        PolymorphicRecordIds: candidates.length > 0 ? candidates : null,
+      };
+    }
+
+    if (trustedJoinSchema) {
+      return { JoinViewSchema: trustedJoinSchema };
+    }
+
+    return undefined;
   }
 
   private evaluateGuard(
@@ -787,8 +993,19 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     if (!this.nestedViewerType) {
       return { Reason: 'viewer-unavailable', Message: null };
     }
+    let effectivePanel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig = panel;
+    let trustedSchema: string | null = null;
+    if (panel.type === 'related-view') {
+      const joinCheck = this.resolveTrustedJoinPanel(panel);
+      if (!joinCheck.Ok) {
+        return { Reason: 'invalid-config', Message: joinCheck.Error };
+      }
+      effectivePanel = joinCheck.EffectivePanel;
+      trustedSchema = joinCheck.JoinViewSchema;
+    }
     const defaultPk = ResolvePrimaryKeyField(this.schema);
-    const filterResult = TryBuildChildFilterClause(panel, this.record, 'ansi', defaultPk);
+    const filterOptions = this.buildFilterOptions(effectivePanel, defaultPk, trustedSchema);
+    const filterResult = TryBuildChildFilterClause(effectivePanel, this.record, 'ansi', defaultPk, filterOptions);
     if (!filterResult.Ok) {
       return { Reason: filterResult.Reason, Message: filterResult.Error };
     }
@@ -798,23 +1015,44 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   private buildCrossPlatformFilter(
     panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
   ): { Ok: true; Filter: PlatformSQL } | { Ok: false; Reason: 'missing-key' | 'invalid-config'; Error: string } {
+    let effectivePanel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig = panel;
+    let trustedSchema: string | null = null;
+    if (panel.type === 'related-view') {
+      const joinCheck = this.resolveTrustedJoinPanel(panel);
+      if (!joinCheck.Ok) {
+        return { Ok: false, Reason: 'invalid-config', Error: joinCheck.Error };
+      }
+      effectivePanel = joinCheck.EffectivePanel;
+      trustedSchema = joinCheck.JoinViewSchema;
+    }
     const defaultPk = ResolvePrimaryKeyField(this.schema);
-    const sqlServer = TryBuildChildFilterClause(panel, this.record, 'sqlserver', defaultPk);
+    const filterOptions = this.buildFilterOptions(effectivePanel, defaultPk, trustedSchema);
+    const sqlServer = TryBuildChildFilterClause(effectivePanel, this.record, 'sqlserver', defaultPk, filterOptions);
     if (!sqlServer.Ok) {
       return sqlServer;
     }
-    const postgresql = TryBuildChildFilterClause(panel, this.record, 'postgresql', defaultPk);
+    const postgresql = TryBuildChildFilterClause(effectivePanel, this.record, 'postgresql', defaultPk, filterOptions);
     if (!postgresql.Ok) {
       return postgresql;
     }
-    return {
-      Ok: true,
-      Filter: {
-        default: sqlServer.Clause,
-        sqlserver: sqlServer.Clause,
-        postgresql: postgresql.Clause,
-      },
+    const baseFilter: PlatformSQL = {
+      default: sqlServer.Clause,
+      sqlserver: sqlServer.Clause,
+      postgresql: postgresql.Clause,
     };
+
+    const provider = this.ProviderToUse;
+    if (provider && this.schema?.Name) {
+      const parentEntity = provider.EntityByName(this.schema.Name);
+      const targetName = panel.type === 'related-view' ? panel.relatedEntityName : this.schema.Name;
+      const relatedEntity = targetName ? provider.EntityByName(targetName) : undefined;
+      const instanceFilter = BuildInstanceCodePlatformSQL(parentEntity, this.record, relatedEntity);
+      if (instanceFilter) {
+        return { Ok: true, Filter: ComposePlatformSQLAnd(baseFilter, instanceFilter) };
+      }
+    }
+
+    return { Ok: true, Filter: baseFilter };
   }
 
   private async loadQueryPanel(
@@ -856,9 +1094,56 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
             ? EntitySchemaAdapter.FromEntity(entityInfo, { User: provider.CurrentUser })
             : null;
 
+      let effectiveViewType: BuiltInViewTypeName =
+        panel.type === 'related-view' && panel.viewType && panel.viewType !== 'inherit'
+          ? panel.viewType
+          : 'Grid';
+      let savedViewIdToRun: string | undefined;
+      let savedDisplayConfig: IDisplayConfiguration | null = null;
+      let savedViewName: string | null = null;
+
+      if (panel.type === 'related-view' && panel.savedViewId?.trim()) {
+        const resolvedSaved = await ResolveSavedViewDetailConfig(
+          panel.savedViewId,
+          provider,
+          provider.CurrentUser,
+        );
+        if (this.destroyed || generation !== this.loadGeneration) {
+          return;
+        }
+        if (!resolvedSaved) {
+          state.Error = 'Saved view is unavailable or you do not have permission to view it.';
+          state.Loading = false;
+          state.Loaded = true;
+          this.cdr.markForCheck();
+          return;
+        }
+        if (!entityInfo) {
+          state.Error = `Cannot verify saved view "${resolvedSaved.ViewName}" because metadata for "${entityName}" is unavailable.`;
+          state.Loading = false;
+          state.Loaded = true;
+          this.cdr.markForCheck();
+          return;
+        }
+        if (!UUIDsEqual(resolvedSaved.EntityID, entityInfo.ID)) {
+          state.Error = `Saved view "${resolvedSaved.ViewName}" belongs to a different entity and cannot be used for ${entityName}.`;
+          state.Loading = false;
+          state.Loaded = true;
+          this.cdr.markForCheck();
+          return;
+        }
+        savedViewIdToRun = resolvedSaved.ViewID;
+        savedViewName = resolvedSaved.ViewName;
+        savedDisplayConfig = resolvedSaved.DisplayConfiguration;
+        if (!panel.viewType || panel.viewType === 'inherit') {
+          effectiveViewType = resolvedSaved.ViewTypeName;
+        }
+      }
+
       const rv = RunView.FromMetadataProvider(provider);
       const result = await rv.RunView<DisplayRecord>({
         EntityName: entityName,
+        ...(savedViewIdToRun ? { ViewID: savedViewIdToRun } : {}),
         ExtraFilter: filterBuild.Filter,
         MaxRows: Math.min(Math.max(1, Math.floor(panel.maxRows ?? DEFAULT_DETAIL_PANEL_MAX_ROWS)), MAX_DETAIL_PANEL_ROWS),
         ResultType: 'simple',
@@ -878,7 +1163,9 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
 
       state.Rows = result.Results ?? [];
       state.Schema = childSchema;
-      state.DisplayConfig = this.buildNestedDisplayConfig(panel);
+      state.EffectiveViewType = effectiveViewType;
+      state.SavedViewName = savedViewName;
+      state.DisplayConfig = this.buildNestedDisplayConfig(panel, effectiveViewType, savedDisplayConfig);
       state.Loading = false;
       state.Loaded = true;
       this.cdr.markForCheck();
@@ -895,6 +1182,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
 
   private buildNestedDisplayConfig(
     panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
+    effectiveViewType: BuiltInViewTypeName = 'Grid',
+    savedDisplayConfig: IDisplayConfiguration | null = null,
   ): IDisplayConfiguration {
     if (panel.type === 'self-hierarchy') {
       return {
@@ -911,20 +1200,41 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       };
     }
 
-    const viewType = panel.viewType ?? 'Grid';
-    const nestedGridConfig: Record<string, unknown> = {
-      showToolbar: false,
-      showColumnFilters: false,
+    const baseEntries = Array.isArray(savedDisplayConfig?.viewTypeConfigs)
+      ? savedDisplayConfig.viewTypeConfigs.map((entry) => ({
+          viewTypeId: entry.viewTypeId,
+          config: { ...(entry.config ?? {}) },
+        }))
+      : [];
+
+    const matchIndex = baseEntries.findIndex((entry) => {
+      const normalized = NormalizeBuiltInViewTypeName(entry.viewTypeId);
+      return normalized === effectiveViewType || entry.viewTypeId === effectiveViewType;
+    });
+
+    const existingConfig = matchIndex >= 0 ? baseEntries[matchIndex].config : {};
+    const mergedTargetConfig: Record<string, unknown> = {
+      ...existingConfig,
+      ...(effectiveViewType === 'Grid' ? { showToolbar: false, showColumnFilters: false } : {}),
       ...(panel.displayConfig ?? {}),
       ...(panel.masterDetail ? { masterDetail: panel.masterDetail } : {}),
     };
+
+    if (matchIndex >= 0) {
+      baseEntries[matchIndex] = {
+        viewTypeId: baseEntries[matchIndex].viewTypeId,
+        config: mergedTargetConfig,
+      };
+    } else {
+      baseEntries.push({
+        viewTypeId: effectiveViewType,
+        config: mergedTargetConfig,
+      });
+    }
+
     return {
-      viewTypeConfigs: [
-        {
-          viewTypeId: viewType,
-          config: nestedGridConfig,
-        },
-      ],
+      ...(savedDisplayConfig ?? {}),
+      viewTypeConfigs: baseEntries,
     };
   }
 

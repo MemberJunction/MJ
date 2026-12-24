@@ -441,3 +441,49 @@
   color: var(--mj-text-muted);
   font-size: 12px;
 }
+
+.grid-related-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.grid-contribution-icon {
+  color: var(--mj-brand-primary);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.grid-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.grid-kind-badge[data-kind-badge="Multi-FK (Any)"],
+.grid-kind-badge[data-kind-badge="BizApps Panel"] {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+}
+
+.grid-kind-badge[data-kind-badge="M:N"],
+.grid-kind-badge[data-kind-badge="Overview"] {
+  background: color-mix(in srgb, var(--mj-status-info, var(--mj-brand-primary)) 12%, var(--mj-bg-surface));
+  color: var(--mj-status-info-text, var(--mj-brand-primary));
+}
+
+.grid-kind-badge[data-kind-badge="Polymorphic"],
+.grid-kind-badge[data-kind-badge="Custom Widget"],
+.grid-kind-badge[data-kind-badge="Global Wildcard"] {
+  background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+  color: var(--mj-status-warning-text, var(--mj-text-primary));
+}

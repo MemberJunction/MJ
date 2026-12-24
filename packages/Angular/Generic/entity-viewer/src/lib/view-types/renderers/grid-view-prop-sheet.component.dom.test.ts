@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, type EntityFieldInfo, type EntityRelationshipInfo } from '@memberjunction/core';
-import { UserInfoEngine } from '@memberjunction/core-entities';
+import { UserInfoEngine, UserViewEngine, type MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { MJGlobal } from '@memberjunction/global';
+import {
+  BaseFormDetailContributionDriver,
+  FORM_DETAIL_CONTRIBUTION_DRIVER_KEY,
+  ViewTypeRegistryCore,
+} from '@memberjunction/viewing-core';
 import type { GridViewConfigSpec } from '@memberjunction/display-core';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
@@ -143,5 +149,148 @@ describe('GridViewPropSheetComponent', () => {
     expect(comp.ShowColumnFilters).toBe(false);
     comp.OnToggleShowColumnFilters(true);
     expect(emitted.at(-1)?.showColumnFilters).toBe(true);
+  });
+
+  it('populates Saved View dropdown with accessible views, exposes all 13 view types + inherit, and supports + Form Contribution picker', async () => {
+    const mockEngine = Object.create(UserInfoEngine.prototype) as UserInfoEngine;
+    mockEngine.GetSetting = vi.fn().mockReturnValue('true');
+    mockEngine.SetSetting = vi.fn().mockResolvedValue(true);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(mockEngine);
+
+    const queriesEntity = {
+      ID: 'ent-queries',
+      Name: 'MJ: Queries',
+      DisplayNameOrName: 'Queries',
+      Fields: [
+        { Name: 'ID', IsPrimaryKey: true },
+        { Name: 'CategoryID', RelatedEntityID: 'ent-1', RelatedEntity: 'MJ: Query Categories' },
+      ],
+      GetUserPermisions: () => ({ CanRead: true }),
+    } as unknown as EntityInfo;
+
+    const taggedEntity = {
+      ID: 'ent-tags',
+      Name: 'MJ: Tagged Items',
+      DisplayNameOrName: 'Tagged Items',
+      Fields: [
+        { Name: 'ID', IsPrimaryKey: true },
+        { Name: 'EntityID' },
+        { Name: 'RecordID', EntityIDFieldName: 'EntityID' },
+      ],
+      GetUserPermisions: () => ({ CanRead: true }),
+    } as unknown as EntityInfo;
+
+    const mockSavedView = {
+      ID: 'sv-kanban-1',
+      Name: 'Active Queries Kanban',
+      EntityID: 'ent-queries',
+      UserID: 'u-1',
+      IsShared: true,
+      UserCanView: true,
+      ViewTypeID: 'vt-kanban',
+    } as unknown as MJUserViewEntityExtended;
+
+    vi.spyOn(UserViewEngine, 'Instance', 'get').mockReturnValue({
+      Loaded: true,
+      GetAccessibleViewsForEntity: vi.fn((eid: string) => (eid === 'ent-queries' ? [mockSavedView] : [])),
+    } as unknown as UserViewEngine);
+    vi.spyOn(ViewTypeRegistryCore, 'Instance', 'get').mockReturnValue({
+      ViewTypes: [{ ID: 'vt-kanban', Name: 'Kanban', DriverClass: 'KanbanViewType' }],
+    } as unknown as ViewTypeRegistryCore);
+
+    const mockDriver: BaseFormDetailContributionDriver = {
+      ListContributionsForEntity: vi.fn().mockResolvedValue([
+        {
+          ContributionKey: 'person-memberships',
+          RegistrationKey: 'biz:person-memberships',
+          Source: 'class',
+          Title: 'Person Memberships',
+          Icon: 'fa-solid fa-id-badge',
+          Slot: 'after-fields',
+          CategoryBadge: 'BizApps Panel',
+          DetailEligible: true,
+          IsWildcard: false,
+        },
+      ]),
+      MountContribution: vi.fn(),
+    };
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(((base: unknown, key?: string) => {
+      if (base === BaseFormDetailContributionDriver && key === FORM_DETAIL_CONTRIBUTION_DRIVER_KEY) {
+        return mockDriver;
+      }
+      return null;
+    }) as typeof MJGlobal.Instance.ClassFactory.CreateInstance);
+
+    const fakeProvider = {
+      Entities: [queriesEntity, taggedEntity],
+      CurrentUser: { ID: 'u-1' },
+      EntityByName: (n: string) => [queriesEntity, taggedEntity].find((e) => e.Name === n),
+      EntityByID: (id: string) => [queriesEntity, taggedEntity].find((e) => e.ID === id),
+    };
+
+    const emitted: GridViewConfigSpec[] = [];
+    const fixture = renderComponentFixture(GridViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: fakeProvider,
+        Entity: makeEntityWithHierarchyAndRelations(),
+        Config: {},
+        CanEdit: true,
+      },
+    });
+    const comp = fixture.componentInstance;
+    comp.ConfigChange.subscribe((cfg) => emitted.push(cfg));
+
+    // All 13 BuiltInViewTypeNames available
+    expect(comp.NestedViewTypeOptions).toHaveLength(13);
+    expect(comp.NestedViewTypeOptions).toContain('Gantt');
+    expect(comp.NestedViewTypeOptions).toContain('TagCloud');
+    expect(comp.NestedViewTypeOptions).toContain('Hierarchy');
+
+    // 4-channel discovery includes polymorphic Tagged Items
+    expect(comp.RelatedEntityOptions.some((o) => o.KindBadge === 'Polymorphic' && o.RelatedEntityName === 'MJ: Tagged Items')).toBe(true);
+
+    // Selecting MJ: Queries loads saved view and defaults viewType to inherit when saved view picked
+    comp.ToggleRelatedPicker();
+    const queriesOpt = comp.RelatedEntityOptions.find((o) => o.RelatedEntityName === 'MJ: Queries')!;
+    comp.SelectRelatedOption(queriesOpt);
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(comp.SelectedOptionSavedViews).toHaveLength(1);
+    comp.OnDraftSavedViewChange('sv-kanban-1');
+    expect(comp.RelatedDraftViewType).toBe('inherit');
+    comp.ConfirmAddRelatedPanel();
+
+    expect(emitted.at(-1)?.masterDetail?.panels?.[0]).toMatchObject({
+      type: 'related-view',
+      relatedEntityName: 'MJ: Queries',
+      savedViewId: 'sv-kanban-1',
+      viewType: 'inherit',
+    });
+
+    // + Form Contribution preset button & picker
+    await Promise.resolve();
+    fixture.detectChanges();
+    const contribBtn = query(fixture, '[data-testid="preset-open-contribution-picker"]') as HTMLButtonElement;
+    expect(contribBtn).not.toBeNull();
+    contribBtn.click();
+    fixture.detectChanges();
+
+    const confirmContribBtn = query(fixture, '[data-testid="contribution-add-confirm-btn"]') as HTMLButtonElement;
+    expect(confirmContribBtn).not.toBeNull();
+    confirmContribBtn.click();
+    fixture.detectChanges();
+
+    const panels = emitted.at(-1)?.masterDetail?.panels ?? [];
+    expect(panels).toHaveLength(2);
+    expect(panels[1]).toMatchObject({
+      type: 'form-contribution',
+      title: 'Person Memberships',
+      contributionKey: 'person-memberships',
+      source: 'class',
+      showChrome: false,
+    });
   });
 });

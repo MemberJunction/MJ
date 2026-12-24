@@ -14,6 +14,7 @@ export * from './lib/registry/data-view-type.registry';
 export * from './lib/bridge/legacy-view-renderer.bridge';
 export * from './lib/renderers/base-data-renderer.directive';
 export * from './lib/renderers/grid-data-renderer.component';
+export * from './lib/renderers/form-contribution-detail-host.component';
 export * from './lib/renderers/grid-row-detail-composer.component';
 export * from './lib/renderers/cards-data-renderer.component';
 export * from './lib/renderers/kanban-data-renderer.component';

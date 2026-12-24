@@ -9,6 +9,8 @@
 
 import type { DisplayRecord, IDataFieldSchema, IDatasetSchema } from '../types/dataset-schema.js';
 import type {
+  GridDetailFormContributionPanelConfig,
+  GridDetailPanelConfig,
   GridDetailPanelLayout,
   GridDetailRelatedViewPanelConfig,
   GridDetailSelfHierarchyPanelConfig,
@@ -47,6 +49,25 @@ export type SqlFilterDialect = 'ansi' | 'sqlserver' | 'postgresql';
 export type ChildFilterClauseResult =
   | { readonly Ok: true; readonly Clause: string }
   | { readonly Ok: false; readonly Reason: 'missing-key' | 'invalid-config'; readonly Error: string };
+
+/** Optional runtime context passed into {@link TryBuildChildFilterClause} for polymorphic and schema-qualified M:N filters. */
+export interface ChildFilterBuildOptions {
+  /** Parent entity UUID used when `relationshipKind === 'polymorphic'` (overrides `panel.parentEntityId`). */
+  ParentEntityId?: string | null;
+  /**
+   * Candidate serialized record key values for polymorphic `RecordID` matching
+   * (e.g., both bare GUID and `ID|<guid>` composite encoding). When omitted, the single
+   * resolved parent key value is matched with `=`.
+   */
+  PolymorphicRecordIds?: readonly string[] | null;
+  /** Optional schema name qualifying an unqualified M:N `joinView` (validated strictly). */
+  JoinViewSchema?: string | null;
+}
+
+/** Validation outcome returned by {@link ValidateFormContributionPanelConfig} and {@link ValidateGridDetailPanelConfig}. */
+export type DetailPanelValidationResult =
+  | { readonly Valid: true }
+  | { readonly Valid: false; readonly Errors: readonly string[] };
 
 /** Optional structural metadata carried by enriched L1/L2 field schemas (e.g. `IMJDataFieldSchema`). */
 export interface MasterDetailFieldSchemaLike extends IDataFieldSchema {
@@ -174,6 +195,47 @@ export function FormatSqlFilterIdentifier(
   return safe;
 }
 
+/**
+ * Validates and quotes a SQL object name (either `ViewName` or `SchemaName.ViewName`)
+ * for safe inclusion in M:N subquery clauses across SQL Server, PostgreSQL, and ANSI dialects.
+ */
+export function FormatSqlObjectIdentifier(
+  objectName: string,
+  dialect: SqlFilterDialect = 'ansi',
+  fallbackSchema?: string | null,
+): string {
+  const trimmed = objectName.trim();
+  if (!trimmed) {
+    throw new Error('Invalid SQL object identifier: ""');
+  }
+  const rawParts = trimmed.split('.');
+  if (rawParts.length > 2) {
+    throw new Error(`Invalid SQL object identifier: "${objectName}"`);
+  }
+  const firstPart = rawParts[0] ?? '';
+  const parts: string[] =
+    rawParts.length === 1 && fallbackSchema?.trim()
+      ? [fallbackSchema.trim(), firstPart]
+      : rawParts;
+  return parts
+    .map((part) => FormatSqlFilterIdentifier(part.replace(/^[\["]|[\]"]$/g, ''), dialect))
+    .join('.');
+}
+
+/** Formats a primitive JS value into a safe SQL scalar literal (number, dialect-safe boolean, or single-quoted escaped string). */
+function formatSqlScalarLiteral(value: unknown, dialect: SqlFilterDialect): string {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === 'boolean') {
+    if (dialect === 'postgresql') {
+      return value ? 'TRUE' : 'FALSE';
+    }
+    return value ? '1' : '0';
+  }
+  return `'${EscapeSqlFilterLiteral(String(value))}'`;
+}
+
 /** Resolves a field value from `record` with case-insensitive fallback. */
 function readRecordFieldValue(record: DisplayRecord, fieldName: string): unknown {
   if (fieldName in record) {
@@ -188,35 +250,114 @@ function readRecordFieldValue(record: DisplayRecord, fieldName: string): unknown
   return undefined;
 }
 
-/**
- * Non-throwing dialect-aware SQL child filter builder for UI renderers/composers.
- * Returns `{ Ok: false, Reason: 'invalid-config' | 'missing-key', Error }` instead of throwing
- * on malformed field identifiers or missing parent keys.
- */
-export function TryBuildChildFilterClause(
-  panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
-  parentRow: DisplayRecord,
-  dialect: SqlFilterDialect = 'ansi',
-  defaultParentKeyField: string = 'ID',
-): ChildFilterClauseResult {
-  const childFkField = panel.type === 'related-view' ? panel.foreignKeyField : panel.parentKeyField;
-  const parentKeyField =
-    panel.type === 'related-view'
-      ? (panel.parentKeyField || defaultParentKeyField)
-      : (panel.keyField || defaultParentKeyField);
+function tryFormatColumn(
+  identifier: string,
+  dialect: SqlFilterDialect,
+): { Ok: true; Formatted: string } | { Ok: false; Error: string } {
+  try {
+    return { Ok: true, Formatted: FormatSqlFilterIdentifier(identifier, dialect) };
+  } catch (err) {
+    return {
+      Ok: false,
+      Error: err instanceof Error ? err.message : `Invalid SQL filter identifier: "${identifier}"`,
+    };
+  }
+}
 
-  if (!childFkField || !parentKeyField) {
-    return { Ok: false, Reason: 'invalid-config', Error: 'Missing child foreign key or parent key field.' };
+function buildPolymorphicChildFilter(
+  panel: GridDetailRelatedViewPanelConfig,
+  parentRow: DisplayRecord,
+  dialect: SqlFilterDialect,
+  defaultParentKeyField: string,
+  options?: ChildFilterBuildOptions,
+): ChildFilterClauseResult {
+  const entityIdField = panel.entityIdField?.trim();
+  const recordIdField = panel.foreignKeyField?.trim();
+  const parentEntityId = options?.ParentEntityId?.trim() || panel.parentEntityId?.trim() || '';
+  const parentKeyField = panel.parentKeyField?.trim() || defaultParentKeyField;
+
+  if (!entityIdField || !recordIdField || !parentEntityId) {
+    return {
+      Ok: false,
+      Reason: 'invalid-config',
+      Error: 'Polymorphic related view requires entityIdField, foreignKeyField, and parentEntityId.',
+    };
   }
 
-  let formattedColumn: string;
+  const colEntityId = tryFormatColumn(entityIdField, dialect);
+  if (!colEntityId.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: colEntityId.Error };
+  }
+  const colRecordId = tryFormatColumn(recordIdField, dialect);
+  if (!colRecordId.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: colRecordId.Error };
+  }
+
+  const parentValue = readRecordFieldValue(parentRow, parentKeyField);
+  if (parentValue === null || parentValue === undefined || parentValue === '') {
+    return { Ok: false, Reason: 'missing-key', Error: `Parent key "${parentKeyField}" is empty on this row.` };
+  }
+
+  const entityIdLiteral = `'${EscapeSqlFilterLiteral(parentEntityId)}'`;
+  const candidates = (options?.PolymorphicRecordIds ?? [])
+    .map((v) => v.trim())
+    .filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx);
+
+  const recordClause =
+    candidates.length > 1
+      ? `${colRecordId.Formatted} IN (${candidates.map((c) => `'${EscapeSqlFilterLiteral(c)}'`).join(', ')})`
+      : candidates.length === 1
+        ? `${colRecordId.Formatted} = '${EscapeSqlFilterLiteral(candidates[0] ?? String(parentValue))}'`
+        : `${colRecordId.Formatted} = '${EscapeSqlFilterLiteral(String(parentValue))}'`;
+
+  return {
+    Ok: true,
+    Clause: `(${colEntityId.Formatted} = ${entityIdLiteral} AND ${recordClause})`,
+  };
+}
+
+function buildManyToManyChildFilter(
+  panel: GridDetailRelatedViewPanelConfig,
+  parentRow: DisplayRecord,
+  dialect: SqlFilterDialect,
+  defaultParentKeyField: string,
+  options?: ChildFilterBuildOptions,
+): ChildFilterClauseResult {
+  const childJoinField = panel.foreignKeyField?.trim();
+  const joinView = panel.joinView?.trim();
+  const joinEntityJoinField = panel.joinEntityJoinField?.trim();
+  const joinEntityInverseJoinField = panel.joinEntityInverseJoinField?.trim();
+  const parentKeyField = panel.parentKeyField?.trim() || defaultParentKeyField;
+
+  if (!childJoinField || !joinView || !joinEntityJoinField || !joinEntityInverseJoinField) {
+    return {
+      Ok: false,
+      Reason: 'invalid-config',
+      Error: 'Many-to-many related view requires foreignKeyField, joinView, joinEntityJoinField, and joinEntityInverseJoinField.',
+    };
+  }
+
+  const colChild = tryFormatColumn(childJoinField, dialect);
+  if (!colChild.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: colChild.Error };
+  }
+  const colJoinParent = tryFormatColumn(joinEntityJoinField, dialect);
+  if (!colJoinParent.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: colJoinParent.Error };
+  }
+  const colJoinInverse = tryFormatColumn(joinEntityInverseJoinField, dialect);
+  if (!colJoinInverse.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: colJoinInverse.Error };
+  }
+
+  let formattedJoinView: string;
   try {
-    formattedColumn = FormatSqlFilterIdentifier(childFkField, dialect);
+    formattedJoinView = FormatSqlObjectIdentifier(joinView, dialect, options?.JoinViewSchema);
   } catch (err) {
     return {
       Ok: false,
       Reason: 'invalid-config',
-      Error: err instanceof Error ? err.message : `Invalid SQL filter identifier: "${childFkField}"`,
+      Error: err instanceof Error ? err.message : `Invalid SQL object identifier: "${joinView}"`,
     };
   }
 
@@ -225,15 +366,141 @@ export function TryBuildChildFilterClause(
     return { Ok: false, Reason: 'missing-key', Error: `Parent key "${parentKeyField}" is empty on this row.` };
   }
 
-  if (typeof parentValue === 'number' && Number.isFinite(parentValue)) {
-    return { Ok: true, Clause: `${formattedColumn} = ${parentValue}` };
-  }
-  if (typeof parentValue === 'boolean') {
-    return { Ok: true, Clause: `${formattedColumn} = ${parentValue ? 1 : 0}` };
+  const parentLiteral = formatSqlScalarLiteral(parentValue, dialect);
+  return {
+    Ok: true,
+    Clause: `${colChild.Formatted} IN (SELECT ${colJoinInverse.Formatted} FROM ${formattedJoinView} WHERE ${colJoinParent.Formatted} = ${parentLiteral})`,
+  };
+}
+
+function buildCompositeKeyBindingsFilter(
+  panel: GridDetailRelatedViewPanelConfig,
+  parentRow: DisplayRecord,
+  dialect: SqlFilterDialect,
+): ChildFilterClauseResult {
+  const bindings = panel.keyBindings ?? [];
+  if (bindings.length === 0) {
+    return { Ok: false, Reason: 'invalid-config', Error: 'Empty keyBindings array on related-view panel.' };
   }
 
-  const escaped = EscapeSqlFilterLiteral(String(parentValue));
-  return { Ok: true, Clause: `${formattedColumn} = '${escaped}'` };
+  const parts: string[] = [];
+  for (const binding of bindings) {
+    const childCol = tryFormatColumn(binding.childField ?? '', dialect);
+    if (!childCol.Ok) {
+      return { Ok: false, Reason: 'invalid-config', Error: childCol.Error };
+    }
+    const parentField = binding.parentField?.trim();
+    if (!parentField) {
+      return { Ok: false, Reason: 'invalid-config', Error: 'Composite keyBinding is missing parentField.' };
+    }
+    const val = readRecordFieldValue(parentRow, parentField);
+    if (val === null || val === undefined || val === '') {
+      return { Ok: false, Reason: 'missing-key', Error: `Parent key "${parentField}" is empty on this row.` };
+    }
+    parts.push(`${childCol.Formatted} = ${formatSqlScalarLiteral(val, dialect)}`);
+  }
+
+  return {
+    Ok: true,
+    Clause: parts.length === 1 ? (parts[0] ?? '') : `(${parts.join(' AND ')})`,
+  };
+}
+
+/**
+ * Non-throwing dialect-aware SQL child filter builder for UI renderers/composers.
+ * Supports 1:N single FK, multi-FK OR (`foreignKeyFields`), M:N (`joinView` subquery),
+ * polymorphic (`entityIdField` + `foreignKeyField`), and composite `keyBindings`.
+ * Returns `{ Ok: false, Reason: 'invalid-config' | 'missing-key', Error }` instead of throwing
+ * on malformed field identifiers or missing parent keys.
+ */
+export function TryBuildChildFilterClause(
+  panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
+  parentRow: DisplayRecord,
+  dialect: SqlFilterDialect = 'ansi',
+  defaultParentKeyField: string = 'ID',
+  options?: ChildFilterBuildOptions,
+): ChildFilterClauseResult {
+  if (panel.type === 'related-view') {
+    if (panel.relationshipKind === 'polymorphic' || Boolean(panel.entityIdField?.trim())) {
+      return buildPolymorphicChildFilter(panel, parentRow, dialect, defaultParentKeyField, options);
+    }
+    if (panel.relationshipKind === 'many-to-many' || Boolean(panel.joinView?.trim())) {
+      return buildManyToManyChildFilter(panel, parentRow, dialect, defaultParentKeyField, options);
+    }
+    if (panel.keyBindings && panel.keyBindings.length > 0) {
+      return buildCompositeKeyBindingsFilter(panel, parentRow, dialect);
+    }
+
+    const rawMultiFields = panel.foreignKeyFields ?? [];
+    const seenLower = new Set<string>();
+    const normalizedMultiFields: string[] = [];
+    for (const f of rawMultiFields) {
+      const trimmed = f.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (seenLower.has(lower)) continue;
+      seenLower.add(lower);
+      normalizedMultiFields.push(trimmed);
+    }
+
+    if (normalizedMultiFields.length > 1) {
+      const parentKeyField = panel.parentKeyField?.trim() || defaultParentKeyField;
+      if (!parentKeyField) {
+        return { Ok: false, Reason: 'invalid-config', Error: 'Missing parent key field for multi-FK filter.' };
+      }
+      const formattedCols: string[] = [];
+      for (const fk of normalizedMultiFields) {
+        const col = tryFormatColumn(fk, dialect);
+        if (!col.Ok) {
+          return { Ok: false, Reason: 'invalid-config', Error: col.Error };
+        }
+        formattedCols.push(col.Formatted);
+      }
+      const parentValue = readRecordFieldValue(parentRow, parentKeyField);
+      if (parentValue === null || parentValue === undefined || parentValue === '') {
+        return { Ok: false, Reason: 'missing-key', Error: `Parent key "${parentKeyField}" is empty on this row.` };
+      }
+      const literal = formatSqlScalarLiteral(parentValue, dialect);
+      return {
+        Ok: true,
+        Clause: `(${formattedCols.map((col) => `${col} = ${literal}`).join(' OR ')})`,
+      };
+    }
+
+    const effectiveFkField = normalizedMultiFields[0] ?? panel.foreignKeyField;
+    const parentKeyField = panel.parentKeyField || defaultParentKeyField;
+    if (!effectiveFkField || !parentKeyField) {
+      return { Ok: false, Reason: 'invalid-config', Error: 'Missing child foreign key or parent key field.' };
+    }
+    const formattedCol = tryFormatColumn(effectiveFkField, dialect);
+    if (!formattedCol.Ok) {
+      return { Ok: false, Reason: 'invalid-config', Error: formattedCol.Error };
+    }
+    const parentValue = readRecordFieldValue(parentRow, parentKeyField);
+    if (parentValue === null || parentValue === undefined || parentValue === '') {
+      return { Ok: false, Reason: 'missing-key', Error: `Parent key "${parentKeyField}" is empty on this row.` };
+    }
+    return { Ok: true, Clause: `${formattedCol.Formatted} = ${formatSqlScalarLiteral(parentValue, dialect)}` };
+  }
+
+  // Self-hierarchy panel
+  const childFkField = panel.parentKeyField;
+  const parentKeyField = panel.keyField || defaultParentKeyField;
+  if (!childFkField || !parentKeyField) {
+    return { Ok: false, Reason: 'invalid-config', Error: 'Missing child foreign key or parent key field.' };
+  }
+
+  const formattedCol = tryFormatColumn(childFkField, dialect);
+  if (!formattedCol.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: formattedCol.Error };
+  }
+
+  const parentValue = readRecordFieldValue(parentRow, parentKeyField);
+  if (parentValue === null || parentValue === undefined || parentValue === '') {
+    return { Ok: false, Reason: 'missing-key', Error: `Parent key "${parentKeyField}" is empty on this row.` };
+  }
+
+  return { Ok: true, Clause: `${formattedCol.Formatted} = ${formatSqlScalarLiteral(parentValue, dialect)}` };
 }
 
 /**
@@ -245,8 +512,9 @@ export function BuildChildFilterClause(
   parentRow: DisplayRecord,
   dialect: SqlFilterDialect = 'ansi',
   defaultParentKeyField: string = 'ID',
+  options?: ChildFilterBuildOptions,
 ): string | null {
-  const result = TryBuildChildFilterClause(panel, parentRow, dialect, defaultParentKeyField);
+  const result = TryBuildChildFilterClause(panel, parentRow, dialect, defaultParentKeyField, options);
   if (result.Ok) {
     return result.Clause;
   }
@@ -254,6 +522,70 @@ export function BuildChildFilterClause(
     throw new Error(result.Error);
   }
   return null;
+}
+
+/** Validates a `form-contribution` detail panel configuration. */
+export function ValidateFormContributionPanelConfig(
+  panel: GridDetailFormContributionPanelConfig,
+): DetailPanelValidationResult {
+  const errors: string[] = [];
+  if (!panel.id || panel.id.trim().length === 0) {
+    errors.push('Form contribution panel requires a non-empty id.');
+  }
+  if (panel.type !== 'form-contribution') {
+    errors.push('Form contribution panel type must be "form-contribution".');
+  }
+  const hasLocator = Boolean(
+    panel.contributionKey?.trim() || panel.registrationKey?.trim() || panel.rowId?.trim(),
+  );
+  if (!hasLocator) {
+    errors.push('Form contribution panel requires at least one locator: contributionKey, registrationKey, or rowId.');
+  }
+  if (panel.source !== undefined && panel.source !== 'class' && panel.source !== 'metadata') {
+    errors.push(`Invalid form contribution source: "${String(panel.source)}".`);
+  }
+  return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
+}
+
+/** Validates any declarative master-detail panel configuration. */
+export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): DetailPanelValidationResult {
+  if (!panel.id || panel.id.trim().length === 0) {
+    return { Valid: false, Errors: ['Detail panel requires a non-empty id.'] };
+  }
+  switch (panel.type) {
+    case 'form-contribution':
+      return ValidateFormContributionPanelConfig(panel);
+    case 'record-overview':
+    case 'custom-slot':
+      return { Valid: true };
+    case 'self-hierarchy':
+      if (!panel.parentKeyField?.trim()) {
+        return { Valid: false, Errors: ['Self-hierarchy panel requires parentKeyField.'] };
+      }
+      return { Valid: true };
+    case 'related-view': {
+      const errors: string[] = [];
+      if (!panel.relatedEntityName?.trim()) {
+        errors.push('Related view panel requires relatedEntityName.');
+      }
+      if (panel.relationshipKind === 'many-to-many' || panel.joinView?.trim()) {
+        if (!panel.joinView?.trim() || !panel.joinEntityJoinField?.trim() || !panel.joinEntityInverseJoinField?.trim() || !panel.foreignKeyField?.trim()) {
+          errors.push('Many-to-many related view requires foreignKeyField, joinView, joinEntityJoinField, and joinEntityInverseJoinField.');
+        }
+      } else if (panel.relationshipKind === 'polymorphic' || panel.entityIdField?.trim()) {
+        if (!panel.entityIdField?.trim() || !panel.foreignKeyField?.trim()) {
+          errors.push('Polymorphic related view requires entityIdField and foreignKeyField.');
+        }
+      } else if (panel.keyBindings && panel.keyBindings.length > 0) {
+        if (panel.keyBindings.some((b) => !b.childField?.trim() || !b.parentField?.trim())) {
+          errors.push('Every composite keyBinding requires childField and parentField.');
+        }
+      } else if (!panel.foreignKeyField?.trim() && !(panel.foreignKeyFields && panel.foreignKeyFields.some((f) => f.trim()))) {
+        errors.push('Related view panel requires foreignKeyField or foreignKeyFields.');
+      }
+      return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
+    }
+  }
 }
 
 /** Clamps a configured max depth into `[1, MAX_MASTER_DETAIL_DEPTH_LIMIT]`. */

@@ -1018,3 +1018,39 @@
   background: color-mix(in srgb, var(--mj-status-error) 8%, var(--mj-bg-surface));
   color: var(--mj-status-error-text, var(--mj-text-primary));
 }
+
+.mj-detail-contribution-host {
+  width: 100%;
+  min-width: 0;
+  display: block;
+}
+
+.mj-detail-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+}
+
+.mj-detail-skeleton-line {
+  height: 12px;
+  border-radius: var(--mj-radius-sm, 4px);
+  background: color-mix(in srgb, var(--mj-border-default) 55%, var(--mj-bg-surface-card));
+}
+
+.mj-detail-skeleton-line.is-short {
+  width: 45%;
+}
+
+.mj-detail-panel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface-card));
+  color: var(--mj-brand-primary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}

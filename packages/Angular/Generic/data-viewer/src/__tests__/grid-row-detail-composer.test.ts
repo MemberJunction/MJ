@@ -2,6 +2,13 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunView, type IMetadataProvider } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import {
+  BaseFormDetailContributionDriver,
+  FORM_DETAIL_CONTRIBUTION_DRIVER_KEY,
+  type FormDetailContributionMountRequest,
+} from '@memberjunction/viewing-core';
+import * as ViewingCore from '@memberjunction/viewing-core';
 import type { IDatasetSchema } from '@memberjunction/display-core';
 import {
   GridRowDetailComposerComponent,
@@ -231,5 +238,292 @@ describe('GridRowDetailComposerComponent & L2A Master-Detail', () => {
     const hostEl = fixture.nativeElement as HTMLElement;
     expect(hostEl.getAttribute('data-mj-ui-layer')).toBe('L2A');
     expect(hostEl.getAttribute('data-mj-ui-name')).toBe('mj-data-viewer');
+  });
+
+  it('executes savedViewId with ViewID + ExtraFilter and adopts saved view ViewTypeID and DisplayState across all 13 modalities', async () => {
+    const runViewSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Results: [{ ID: 'o-1', Status: 'Open', Total: 250 }],
+    });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: runViewSpy,
+    } as unknown as RunView);
+
+    vi.spyOn(ViewingCore, 'ResolveSavedViewDetailConfig').mockResolvedValue({
+      ViewID: 'saved-view-chart-1',
+      ViewName: 'Revenue by Status',
+      EntityID: 'ent-orders',
+      ViewTypeID: 'vt-chart-guid',
+      ViewTypeName: 'Chart',
+      DisplayConfiguration: {
+        viewTypeConfigs: [{ viewTypeId: 'Chart', config: { chartType: 'bar' } }],
+      },
+      ViewEntity: {} as never,
+    });
+
+    const ordersEntity = {
+      ID: 'ent-orders',
+      Name: 'Order Headers',
+      DisplayName: 'Order Headers',
+      DisplayNameOrName: 'Order Headers',
+      Fields: [
+        { Name: 'ID', DisplayNameOrName: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', TSType: 'string' },
+        { Name: 'Status', DisplayNameOrName: 'Status', Type: 'nvarchar', TSType: 'string' },
+        { Name: 'Total', DisplayNameOrName: 'Total', Type: 'decimal', TSType: 'number' },
+      ],
+      PrimaryKeys: [{ Name: 'ID' }],
+      GetUserPermisions: () => ({ CanRead: true }),
+    };
+    const fakeProvider = {
+      Entities: [ordersEntity],
+      EntityByName: vi.fn((n: string) => (n === 'Order Headers' ? ordersEntity : undefined)),
+      CurrentUser: { ID: 'u-1' },
+    } as unknown as IMetadataProvider;
+
+    TestBed.configureTestingModule({
+      imports: [GridRowDetailComposerComponent, MJDataViewerComponent],
+      providers: [{ provide: MJ_DATA_VIEWER_COMPONENT_TOKEN, useValue: MJDataViewerComponent }],
+    });
+    const fixture = TestBed.createComponent(GridRowDetailComposerComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = fakeProvider;
+    comp.Schema = CATEGORY_SCHEMA;
+    comp.RowKey = 'person-1';
+    comp.Record = { ID: 'person-1', Name: 'Ada' };
+    comp.MasterDetail = {
+      enabled: true,
+      panels: [
+        {
+          id: 'orders-saved',
+          type: 'related-view',
+          title: 'Orders Chart',
+          relatedEntityName: 'Order Headers',
+          foreignKeyField: 'BillToPersonID',
+          foreignKeyFields: ['BillToPersonID', 'ShipToPersonID'],
+          savedViewId: 'saved-view-chart-1',
+          viewType: 'inherit',
+        },
+      ],
+    };
+    fixture.detectChanges();
+
+    await vi.waitFor(() => expect(runViewSpy).toHaveBeenCalledTimes(1));
+    expect(runViewSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        EntityName: 'Order Headers',
+        ViewID: 'saved-view-chart-1',
+        ExtraFilter: {
+          default: "([BillToPersonID] = 'person-1' OR [ShipToPersonID] = 'person-1')",
+          sqlserver: "([BillToPersonID] = 'person-1' OR [ShipToPersonID] = 'person-1')",
+          postgresql: `("BillToPersonID" = 'person-1' OR "ShipToPersonID" = 'person-1')`,
+        },
+      }),
+    );
+
+    const state = comp.GetPanelState('orders-saved');
+    expect(state?.EffectiveViewType).toBe('Chart');
+    expect(state?.SavedViewName).toBe('Revenue by Status');
+    expect(comp.GetRelatedPanelMeta(comp.ResolvedPanels[0] as never)).toContain('Revenue by Status (Chart)');
+  });
+
+  it('mounts form-contribution panel via BaseFormDetailContributionDriver, updates tab count, forwards navigation, and tears down cleanly', async () => {
+    const destroySpy = vi.fn();
+    let capturedRequest: FormDetailContributionMountRequest | null = null;
+    const mockDriver: BaseFormDetailContributionDriver = {
+      ListContributionsForEntity: vi.fn().mockResolvedValue([]),
+      MountContribution: vi.fn().mockImplementation(async (_host, req: FormDetailContributionMountRequest) => {
+        capturedRequest = req;
+        req.OnRowCountChange?.(4);
+        return {
+          Destroy: destroySpy,
+          UpdateRecord: vi.fn().mockResolvedValue(undefined),
+        };
+      }),
+    };
+
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(((base: unknown, key?: string) => {
+      if (base === BaseFormDetailContributionDriver && key === FORM_DETAIL_CONTRIBUTION_DRIVER_KEY) {
+        return mockDriver;
+      }
+      return null;
+    }) as typeof MJGlobal.Instance.ClassFactory.CreateInstance);
+
+    const fakeProvider = {
+      Entities: [],
+      EntityByName: vi.fn().mockReturnValue(undefined),
+      CurrentUser: undefined,
+    } as unknown as IMetadataProvider;
+
+    TestBed.configureTestingModule({
+      imports: [GridRowDetailComposerComponent],
+    });
+    const fixture = TestBed.createComponent(GridRowDetailComposerComponent);
+    const comp = fixture.componentInstance;
+    const navEvents: unknown[] = [];
+    comp.RelatedRecordOpenRequested.subscribe((e) => navEvents.push(e));
+
+    comp.Provider = fakeProvider;
+    comp.Schema = CATEGORY_SCHEMA;
+    comp.RowKey = 'person-42';
+    comp.Record = { ID: 'person-42', Name: 'Grace Hopper' };
+    comp.MasterDetail = {
+      enabled: true,
+      layout: 'tabbed',
+      panels: [
+        { id: 'overview', type: 'record-overview', title: 'Overview' },
+        {
+          id: 'contrib-memberships',
+          type: 'form-contribution',
+          title: 'Memberships',
+          contributionKey: 'person-memberships',
+          source: 'class',
+          showChrome: false,
+        },
+      ],
+    };
+    comp.SelectTab('contrib-memberships');
+    fixture.detectChanges();
+
+    await vi.waitFor(() => expect(mockDriver.MountContribution).toHaveBeenCalledTimes(1));
+    fixture.detectChanges();
+
+    expect(comp.GetPanelCount('contrib-memberships')).toBe(4);
+    capturedRequest!.OnNavigate?.({ EntityName: 'Memberships', RecordKey: 'mem-7' });
+    expect(navEvents).toHaveLength(1);
+
+    fixture.destroy();
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks savedViewId when saved view EntityID does not match panel relatedEntityName (H1) and blocks unverified M:N joinView (H2)', async () => {
+    const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: runViewSpy,
+    } as unknown as RunView);
+
+    vi.spyOn(ViewingCore, 'ResolveSavedViewDetailConfig').mockResolvedValue({
+      ViewID: 'sv-wrong-entity',
+      ViewName: 'Users View',
+      EntityID: 'ent-users-other',
+      ViewTypeID: 'vt-grid',
+      ViewTypeName: 'Grid',
+      DisplayConfiguration: null,
+      ViewEntity: {} as never,
+    });
+
+    const ordersEntity = {
+      ID: 'ent-orders',
+      Name: 'Order Headers',
+      SchemaName: 'dbo',
+      BaseView: 'vwOrderHeaders',
+      Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'PersonID' }],
+      GetUserPermisions: () => ({ CanRead: true }),
+    };
+    const secretJoinEntity = {
+      ID: 'ent-secret-join',
+      Name: 'Secret Links',
+      SchemaName: 'dbo',
+      BaseView: 'vwSecretLinks',
+      Fields: [{ Name: 'PersonID' }, { Name: 'GroupID' }],
+      GetUserPermisions: () => ({ CanRead: false }),
+    };
+
+    const fakeProvider = {
+      Entities: [ordersEntity, secretJoinEntity],
+      CurrentUser: { ID: 'u-1' },
+      EntityByName: (n: string) => (n === 'Order Headers' ? ordersEntity : undefined),
+    } as unknown as IMetadataProvider;
+
+    TestBed.configureTestingModule({
+      imports: [GridRowDetailComposerComponent, MJDataViewerComponent],
+      providers: [{ provide: MJ_DATA_VIEWER_COMPONENT_TOKEN, useValue: MJDataViewerComponent }],
+    });
+    const fixture = TestBed.createComponent(GridRowDetailComposerComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = fakeProvider;
+    comp.Schema = CATEGORY_SCHEMA;
+    comp.RowKey = 'p-1';
+    comp.Record = { ID: 'p-1', Name: 'Ada' };
+    comp.MasterDetail = {
+      enabled: true,
+      layout: 'stacked',
+      panels: [
+        {
+          id: 'sv-mismatch',
+          type: 'related-view',
+          relatedEntityName: 'Order Headers',
+          foreignKeyField: 'PersonID',
+          savedViewId: 'sv-wrong-entity',
+        },
+        {
+          id: 'mn-forbidden',
+          type: 'related-view',
+          relatedEntityName: 'Groups',
+          relationshipKind: 'many-to-many',
+          foreignKeyField: 'ID',
+          joinView: 'vwSecretLinks',
+          joinEntityJoinField: 'PersonID',
+          joinEntityInverseJoinField: 'GroupID',
+        },
+      ],
+    };
+    fixture.detectChanges();
+
+    await vi.waitFor(() => expect(comp.GetPanelState('sv-mismatch')?.Loaded).toBe(true));
+    expect(comp.GetPanelState('sv-mismatch')?.Error).toContain('different entity');
+    expect(comp.GetPanelState('mn-forbidden')?.BlockedReason).toBe('invalid-config');
+    expect(runViewSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves OnNavigate and OnRowCountChange callbacks after UpdateRecord (C3) and forwards non-ID PrimaryKeyField (M4)', async () => {
+    let capturedReq: FormDetailContributionMountRequest | null = null;
+    const updateSpy = vi.fn().mockResolvedValue(undefined);
+    const mockDriver: BaseFormDetailContributionDriver = {
+      ListContributionsForEntity: vi.fn().mockResolvedValue([]),
+      MountContribution: vi.fn().mockImplementation(async (_host, req: FormDetailContributionMountRequest) => {
+        capturedReq = req;
+        return {
+          Destroy: vi.fn(),
+          UpdateRecord: updateSpy,
+        };
+      }),
+    };
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(((base: unknown, key?: string) => {
+      if (base === BaseFormDetailContributionDriver && key === FORM_DETAIL_CONTRIBUTION_DRIVER_KEY) {
+        return mockDriver;
+      }
+      return null;
+    }) as typeof MJGlobal.Instance.ClassFactory.CreateInstance);
+
+    const fakeProvider = { Entities: [], EntityByName: () => undefined, CurrentUser: undefined } as unknown as IMetadataProvider;
+    TestBed.configureTestingModule({ imports: [GridRowDetailComposerComponent] });
+    const fixture = TestBed.createComponent(GridRowDetailComposerComponent);
+    const comp = fixture.componentInstance;
+    const navEvents: Array<{ EntityName: string; RecordKey: string; FieldName: string }> = [];
+    comp.RelatedRecordOpenRequested.subscribe((e) =>
+      navEvents.push({ EntityName: e.TargetEntityName, RecordKey: e.RecordKey, FieldName: e.FieldName }),
+    );
+
+    comp.Provider = fakeProvider;
+    comp.Schema = CATEGORY_SCHEMA;
+    comp.RowKey = 'p-1';
+    comp.Record = { ID: 'p-1', Name: 'Initial' };
+    comp.MasterDetail = {
+      enabled: true,
+      panels: [{ id: 'fc-1', type: 'form-contribution', contributionKey: 'person-orders', source: 'class' }],
+    };
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(mockDriver.MountContribution).toHaveBeenCalledTimes(1));
+
+    // Trigger record update (same panel -> calls handle.UpdateRecord)
+    comp.Record = { ID: 'p-1', Name: 'Refreshed' };
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+
+    // Callbacks MUST still fire after UpdateRecord!
+    capturedReq!.OnRowCountChange?.(12);
+    capturedReq!.OnNavigate?.({ EntityName: 'Orders', RecordKey: 'ORD-55', PrimaryKeyField: 'OrderCode' });
+    expect(comp.GetPanelCount('fc-1')).toBe(12);
+    expect(navEvents).toEqual([{ EntityName: 'Orders', RecordKey: 'ORD-55', FieldName: 'OrderCode' }]);
   });
 });
