@@ -1141,9 +1141,13 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       }
 
       const rv = RunView.FromMetadataProvider(provider);
+      const needsAllFieldsForSavedNonGrid = Boolean(savedViewIdToRun && effectiveViewType !== 'Grid' && entityInfo);
       const result = await rv.RunView<DisplayRecord>({
         EntityName: entityName,
         ...(savedViewIdToRun ? { ViewID: savedViewIdToRun } : {}),
+        ...(needsAllFieldsForSavedNonGrid && entityInfo
+          ? { Fields: entityInfo.Fields.filter((f) => !f.IsBinaryFieldType).map((f) => f.Name) }
+          : {}),
         ExtraFilter: filterBuild.Filter,
         MaxRows: Math.min(Math.max(1, Math.floor(panel.maxRows ?? DEFAULT_DETAIL_PANEL_MAX_ROWS)), MAX_DETAIL_PANEL_ROWS),
         ResultType: 'simple',

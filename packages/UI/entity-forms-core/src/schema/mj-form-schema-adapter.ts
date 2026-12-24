@@ -207,14 +207,16 @@ export class MJFormSchemaAdapter {
         claimedBy,
       );
 
-      if (schemaField.IsSystem) {
+      const rawCategory = (field.Category ?? '').trim();
+      const lowerCategory = rawCategory.toLowerCase();
+      if (schemaField.IsSystem || lowerCategory === 'system metadata' || lowerCategory === 'system') {
         if (includeSystem) {
           systemFields.push(schemaField);
         }
         continue;
       }
 
-      const categoryName = (field.Category ?? '').trim() || 'Details';
+      const categoryName = rawCategory || 'Details';
       const bucket = categoryMap.get(categoryName);
       if (bucket) {
         bucket.push(schemaField);
