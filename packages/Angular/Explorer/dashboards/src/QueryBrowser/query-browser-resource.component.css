@@ -603,14 +603,46 @@ mj-query-viewer {
     top: 0;
     right: 0;
     bottom: 0;
-    width: 480px;
-    max-width: 96vw;
+    min-width: 380px;
+    max-width: 85vw;
     background: var(--mj-bg-surface);
+    border-left: 1px solid var(--mj-border-default);
     box-shadow: -4px 0 24px rgba(0, 0, 0, 0.18);
     z-index: 1101;
     display: flex;
     flex-direction: column;
     animation: drawerSlideIn 0.22s ease-out;
+}
+
+.query-drawer--resizing {
+    user-select: none;
+}
+
+.query-drawer-resize-handle {
+    position: absolute;
+    top: 0;
+    left: -3px;
+    bottom: 0;
+    width: 7px;
+    cursor: ew-resize;
+    z-index: 2;
+    background: transparent;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.query-drawer-resize-handle:hover,
+.query-drawer-resize-handle:focus-visible,
+.query-drawer-resize-handle--active {
+    background: color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--mj-brand-primary) 55%, transparent);
+    outline: none;
+}
+
+.query-drawer-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
 }
 
 @keyframes drawerSlideIn {
@@ -887,4 +919,85 @@ mj-query-viewer {
   margin-bottom: var(--mj-space-3);
   max-height: 40vh;
   overflow: auto;
+}
+
+
+/* ─── Query Favorites (Left Rail + Header Star) ───────────────────────── */
+.favorites-section {
+    border-bottom: 1px solid var(--mj-border-default);
+    padding: 6px 8px 8px;
+    background: color-mix(in srgb, var(--mj-status-warning) 5%, var(--mj-bg-surface-sunken));
+}
+
+.favorites-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--mj-text-primary);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    cursor: pointer;
+    text-align: left;
+}
+
+.favorites-header:hover {
+    background: var(--mj-bg-surface-hover);
+}
+
+.favorites-star-icon {
+    color: var(--mj-status-warning);
+    font-size: 12px;
+}
+
+.favorites-title {
+    flex: 1;
+}
+
+.favorites-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 4px;
+}
+
+.query-favorite-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--mj-text-muted);
+    cursor: pointer;
+    opacity: 0;
+    flex-shrink: 0;
+    transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.query-item:hover .query-favorite-btn,
+.query-item:focus-within .query-favorite-btn,
+.query-favorite-btn--active {
+    opacity: 1;
+}
+
+.query-favorite-btn:hover {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-status-warning);
+}
+
+.query-favorite-btn--active {
+    color: var(--mj-status-warning);
+}
+
+.qb-header-fav-btn--active i {
+    color: var(--mj-status-warning);
 }

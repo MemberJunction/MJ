@@ -1728,6 +1728,25 @@ describe('RealtimeClientSessionService.delegateToTarget (real path)', () => {
         expect(runAgentMock.mock.calls[0][0].userId).toBeUndefined();
     });
 
+    it('threads ClientToolOwnerUser into the delegated run as clientToolOwnerUser and omits it when absent', async () => {
+        runAgentMock.mockResolvedValue({ success: true, agentRun: { ID: 'r1', Status: 'Completed', Message: 'done' } });
+        const ownerUser = {
+            ID: 'anon-shared-id',
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'visitor-relay-1',
+        } as unknown as UserInfo;
+        const svc = new DelegateTestService();
+
+        await svc.CallDelegate(makeDelegateInput({ ClientToolOwnerUser: ownerUser }), makeDelegateRequest());
+        expect(runAgentMock.mock.calls[0][0].clientToolOwnerUser).toBe(ownerUser);
+        expect(runAgentMock.mock.calls[0][0].contextUser).toBe(contextUser);
+
+        runAgentMock.mockClear();
+        await svc.CallDelegate(makeDelegateInput(), makeDelegateRequest());
+        expect(runAgentMock.mock.calls[0][0]).not.toHaveProperty('clientToolOwnerUser');
+    });
+
     it('threads the browser session id and app context into the delegated run', async () => {
         runAgentMock.mockResolvedValue({ success: true, agentRun: { ID: 'r1', Status: 'Completed', Message: 'done' } });
         const appContext: AppContextSnapshot = {

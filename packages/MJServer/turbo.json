@@ -10,7 +10,8 @@
         "$TURBO_ROOT$/metadata/actions/**",
         "$TURBO_ROOT$/packages/Angular/Explorer/dashboards/src/WebStudio/visitors-filter-sql.ts",
         "$TURBO_ROOT$/packages/Angular/Explorer/dashboards/src/WebStudio/visitors-queries.ts",
-        "$TURBO_ROOT$/packages/Angular/Explorer/dashboards/src/WebStudio/visitors-view-model.ts"
+        "$TURBO_ROOT$/packages/Angular/Explorer/dashboards/src/WebStudio/visitors-view-model.ts",
+        "$TURBO_ROOT$/.github/scripts/lib/graphql-resolver-coverage-core.mjs"
       ]
     }
   }

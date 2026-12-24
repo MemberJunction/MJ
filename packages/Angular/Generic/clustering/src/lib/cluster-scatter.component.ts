@@ -94,6 +94,7 @@ export class ClusterScatterComponent implements OnChanges {
     @Input() NeighborHighlightCount = 5;
     @Input() MinZoom = 0.5;
     @Input() MaxZoom = 10;
+    @Input() HideTableToggle = false;
 
     // ================================================================
     // Outputs (backward-compatible L2A event surface)

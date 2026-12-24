@@ -24,6 +24,10 @@
         "entity": "MJ: Entities",
         "field": "Name"
       },
+      "CategoryID": {
+        "entity": "MJ: User View Categories",
+        "field": "Name"
+      },
       "ViewTypeID": {
         "entity": "MJ: View Types",
         "field": "Name"

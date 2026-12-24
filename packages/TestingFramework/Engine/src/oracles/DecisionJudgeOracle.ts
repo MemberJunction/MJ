@@ -9,7 +9,8 @@ import { AIDecisionParams, AIDecisionRunResult, AIDecisionRunner } from '@member
 import { AIEngine } from '@memberjunction/aiengine';
 import { IOracle } from './IOracle';
 import { BuildJudgeTrace, JudgeCriterion, JudgeTrace, ReadJudgeCriteria, ReadJudgeTimeoutMS } from './judge-trace';
-import { OracleInput, OracleConfig, OracleResult } from '../types';
+import { BuildErrorInfoDiagnostics, ExtractJudgeErrorDiagnostics, MergeDiagnostics } from './judge-diagnostics';
+import { BenchmarkDiagnosticInfo, OracleInput, OracleConfig, OracleResult } from '../types';
 
 /** The settings read from the oracle's config. */
 interface JudgeSettings {
@@ -121,7 +122,8 @@ export class DecisionJudgeOracle implements IOracle {
             const run = await new AIDecisionRunner().ExecuteDecision(this.buildParams(input, prompt, criteria.Value, settings.timeoutMS));
             return this.judge(run, criteria.Value, settings);
         } catch (error) {
-            return this.failed(`Decision judge error: ${error instanceof Error ? error.message : String(error)}`);
+            const message = `Decision judge error: ${error instanceof Error ? error.message : String(error)}`;
+            return this.failed(message, undefined, ExtractJudgeErrorDiagnostics(error, message));
         }
     }
 
@@ -191,11 +193,20 @@ export class DecisionJudgeOracle implements IOracle {
     private judge(run: AIDecisionRunResult, criteria: JudgeCriterion[], settings: JudgeSettings): OracleResult {
         const runDetails = this.runDetails(run);
         if (!run.success) {
-            return this.failed(`Decision judgment failed: ${run.errorMessage || 'unknown error'}`, runDetails);
+            const message = `Decision judgment failed: ${run.errorMessage || 'unknown error'}`;
+            const diagnostics = MergeDiagnostics(
+                BuildErrorInfoDiagnostics(run.DecisionResult?.errorInfo),
+                { JudgeError: message, IsExecutionError: true },
+            );
+            return this.failed(message, runDetails, diagnostics);
         }
         const outcomes = this.readOutcomes(run, criteria, settings.passThreshold);
         if (typeof outcomes === 'string') {
-            return this.failed(outcomes, runDetails);
+            return this.failed(outcomes, runDetails, {
+                MalformedJudgeOutput: true,
+                JudgeError: outcomes,
+                IsExecutionError: true,
+            });
         }
         return {
             oracleType: this.type,
@@ -268,10 +279,13 @@ export class DecisionJudgeOracle implements IOracle {
         };
     }
 
-    private failed(message: string, details?: DecisionRunDetails): OracleResult {
+    private failed(message: string, details?: DecisionRunDetails, diagnostics?: BenchmarkDiagnosticInfo): OracleResult {
         const result: OracleResult = { oracleType: this.type, passed: false, score: 0, message, evaluationFailed: true };
         if (details) {
             result.details = details;
+        }
+        if (diagnostics) {
+            result.diagnostics = diagnostics;
         }
         return result;
     }

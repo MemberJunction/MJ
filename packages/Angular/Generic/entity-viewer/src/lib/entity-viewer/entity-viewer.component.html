@@ -54,17 +54,19 @@
     </div>
   }
 
-  <!-- View properties: read-only, one chip per property; a server-set one never shows its value -->
-  @if (PropertyChips.length > 0) {
+  <!-- View properties: read-only, one chip per property; hidden in embedded dashboard cards while errors remain visible -->
+  @if ((EffectiveConfig.showPropertyChips && PropertyChips.length > 0) || ViewRunError) {
     <div class="view-properties-row" role="list" aria-label="View properties">
-      @for (chip of PropertyChips; track chip.Name) {
-        <span class="view-property-chip" role="listitem" [class.server-set]="chip.ServerSet" [attr.title]="chip.Description">
-          @if (chip.ServerSet) {
-            <i class="fa-solid fa-lock" aria-hidden="true"></i>
-          }
-          <span class="view-property-name">{{ chip.Name }}</span>
-          <span class="view-property-value">{{ chip.Value }}</span>
-        </span>
+      @if (EffectiveConfig.showPropertyChips) {
+        @for (chip of PropertyChips; track chip.Name) {
+          <span class="view-property-chip" role="listitem" [class.server-set]="chip.ServerSet" [attr.title]="chip.Description">
+            @if (chip.ServerSet) {
+              <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            }
+            <span class="view-property-name">{{ chip.Name }}</span>
+            <span class="view-property-value">{{ chip.Value }}</span>
+          </span>
+        }
       }
       @if (ViewRunError) {
         <span class="view-properties-error" role="alert">
@@ -109,11 +111,32 @@
     <!-- Unified L2A <mj-data-viewer> host with L3A mutation persistence, pagination, aggregates, and bulk actions. -->
     @if (UseDataViewerHost && EffectiveEntity && !IsResolvingViewType && !((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)) {
       <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
-        @if (ShowL3GridDensitySelector) {
-          <div class="l3-grid-density-bar" role="group" aria-label="Grid density">
-            <button type="button" mjButton [variant]="ActiveGridDensity === 'compact' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'compact'" (click)="SetGridDensity('compact')">Compact</button>
-            <button type="button" mjButton [variant]="ActiveGridDensity === 'comfortable' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'comfortable'" (click)="SetGridDensity('comfortable')">Comfortable</button>
-            <button type="button" mjButton [variant]="ActiveGridDensity === 'spacious' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'spacious'" (click)="SetGridDensity('spacious')">Spacious</button>
+        @if (ShowL3GridTopBar) {
+          <div class="l3-grid-density-bar" role="toolbar" aria-label="Grid controls">
+            @if (AllowGridMultiSelect) {
+              <button
+                type="button"
+                mjButton
+                [variant]="IsMultiSelectMode ? 'primary' : 'outline'"
+                size="sm"
+                [attr.aria-pressed]="IsMultiSelectMode"
+                [attr.aria-label]="IsMultiSelectMode ? 'Exit row selection mode' : 'Select multiple rows'"
+                data-testid="grid-select-mode-toggle"
+                (click)="ToggleGridMultiSelectMode()">
+                <i [class]="IsMultiSelectMode ? 'fa-solid fa-check' : 'fa-regular fa-square-check'" aria-hidden="true"></i>
+                <span>{{ IsMultiSelectMode ? 'Done' : 'Select' }}</span>
+              </button>
+            }
+            @if (AllowGridMultiSelect && ShowL3GridDensitySelector) {
+              <span class="l3-grid-bar-divider" aria-hidden="true"></span>
+            }
+            @if (ShowL3GridDensitySelector) {
+              <div class="l3-grid-density-group" role="group" aria-label="Grid density">
+                <button type="button" mjButton [variant]="ActiveGridDensity === 'compact' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'compact'" (click)="SetGridDensity('compact')">Compact</button>
+                <button type="button" mjButton [variant]="ActiveGridDensity === 'comfortable' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'comfortable'" (click)="SetGridDensity('comfortable')">Comfortable</button>
+                <button type="button" mjButton [variant]="ActiveGridDensity === 'spacious' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'spacious'" (click)="SetGridDensity('spacious')">Spacious</button>
+              </div>
+            }
           </div>
         }
 
@@ -136,6 +159,9 @@
             [AriaLabel]="EffectiveEntity.DisplayNameOrName || EffectiveEntity.Name"
             [DetailRowHeightPx]="PreferredDetailRowHeightPx"
             (DetailRowHeightChanged)="OnDataViewerDetailRowHeightChanged($event)"
+            [AllowMultiSelect]="AllowGridMultiSelect"
+            [MultiSelectActive]="IsMultiSelectMode"
+            (MultiSelectActiveChanged)="OnDataViewerMultiSelectActiveChanged($event)"
             (DisplayConfigurationChange)="OnDataViewerDisplayConfigChange($event)"
             (AfterRowSelect)="OnDataViewerRowSelect($event)"
             (AfterRowOpen)="OnDataViewerRowOpen($event)"
@@ -185,8 +211,8 @@
         @if (ShowL3GridBulkActionBar) {
           <mj-grid-bulk-action-bar
             [SelectedCount]="DataViewerSelectedKeys.length"
-            [ShowBulkEdit]="CanUpdateEntity"
-            [CanBulkEdit]="CanUpdateEntity"
+            [ShowBulkEdit]="CanBulkEditEntity"
+            [CanBulkEdit]="CanBulkEditEntity"
             [ShowAddToList]="EffectiveConfig.gridShowAddToListButton !== false"
             [ShowExport]="false"
             [ShowDelete]="CanDeleteEntity"
@@ -211,7 +237,7 @@
         }
 
         @if (ShowBulkEditDialog) {
-          <mj-grid-bulk-edit-dialog
+          <mj-grid-bulk-edit-studio
             [IsOpen]="ShowBulkEditDialog"
             [Entity]="EffectiveEntity"
             [CurrentUser]="ProviderToUse.CurrentUser"
@@ -219,7 +245,7 @@
             [SelectedRows]="SelectedDisplayRecords"
             (Completed)="OnBulkEditCompleted($event)"
             (Cancelled)="ShowBulkEditDialog = false">
-          </mj-grid-bulk-edit-dialog>
+          </mj-grid-bulk-edit-studio>
         }
 
         @if (AddToListDialogConfig) {

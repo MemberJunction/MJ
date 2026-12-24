@@ -336,6 +336,30 @@ export interface GridDetailFormContributionPanelConfig {
   entityAnchor?: GridDetailEntityAnchorConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
+/** Declarative panel embedding an entity-bound MJ Dashboard (`BoundEntityName`) inside an expanded Grid detail row. */
+export interface GridDetailDashboardPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'dashboard'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /** Optional discriminant alias (`kind: 'dashboard'`) for ergonomics across callers. */
+  kind?: 'dashboard'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  dashboardId: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  dashboardName?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  boundEntityName: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /**
+   * Optional FK field name on the parent row when binding via an outbound FK instead of parent PK
+   * (e.g. `'BillToPersonID'`). Omit to bind the parent row's own primary key (`CompositeKey`).
+   */
+  sourceForeignKeyField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /** Optional extra dashboard property overrides mapped from parent row fields (`{ DashboardProp: 'ParentField' }`). */
+  propertyBindings?: Record<string, string>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /** Optional entity anchor when mounted on a Query-backed grid whose row exposes an entity key column. */
+  entityAnchor?: GridDetailEntityAnchorConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /** Show the "Open Full Dashboard" button in the detail panel header (default true). */
+  showOpenFullButton?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /** Discriminated union of all declarative master-detail row panel configurations. */
 export type GridDetailPanelConfig =
   | GridDetailRecordOverviewPanelConfig
@@ -343,7 +367,11 @@ export type GridDetailPanelConfig =
   | GridDetailRelatedQueryPanelConfig
   | GridDetailSelfHierarchyPanelConfig
   | GridDetailCustomSlotPanelConfig
-  | GridDetailFormContributionPanelConfig;
+  | GridDetailFormContributionPanelConfig
+  | GridDetailDashboardPanelConfig;
+
+/** Canonical alias for {@link GridDetailPanelConfig} matching the master-detail panel specification contract. */
+export type GridMasterDetailPanelSpec = GridDetailPanelConfig;
 
 /** Persisted configuration slot for Grid master-detail nested row expansion. */
 export interface GridMasterDetailSlotConfig {
@@ -372,6 +400,12 @@ export interface GridViewConfigSpec {
   enableInlineEdit?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   enableQuickAddRow?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   selectionMode?: 'none' | 'single' | 'multi' | 'checkbox'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /**
+   * Controls whether multi-row selection (and the toolbar "Select" mode toggle) is available.
+   * Defaults to `true` on top-level grids (`Depth === 0`) and `false` on nested Master-Detail sub-grids (`Depth > 0`).
+   * Row checkboxes stay hidden at rest even when enabled until the user enters selection mode.
+   */
+  allowMultiSelect?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showBulkActionBar?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showTotalsFooter?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   columnSummaries?: Record<string, GridColumnSummaryOp>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

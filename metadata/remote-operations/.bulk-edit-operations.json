@@ -1,0 +1,44 @@
+[
+  {
+    "fields": {
+      "Name": "Bulk Execute Entity Field Rules",
+      "OperationKey": "Entity.BulkExecuteFieldRules",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Previews (dry-run with verifiable preview token) or applies a multi-field FieldRuleSet across selected entity records under the invoking user's live FLS, RLS, and Bulk Edit capability authorizations, writing an MJ: Process Runs audit row and streaming RO-3 progress.",
+      "InputTypeName": "BulkExecuteFieldRulesInput",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "BulkExecuteFieldRulesOutput",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "LongRunning",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "2FEF9AD7-E0D3-4B56-803B-4013CA7B76A3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Suggest Bulk Edit Field Rules",
+      "OperationKey": "BulkEdit.SuggestRules",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Translates a natural-language bulk edit request into FLS-filtered, server-AST-validated FieldRule drafts with plain-English explanations for human dry-run preview (never auto-applies).",
+      "InputTypeName": "BulkEditSuggestRulesInput",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "BulkEditSuggestRulesOutput",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "FDB0869F-4F78-48FD-83AB-EF2BAA175765"
+    }
+  }
+]

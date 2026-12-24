@@ -16,4 +16,5 @@
 @import "./widgets/map.css";
 @import "./widgets/gantt.css";
 @import "./widgets/drilldown-tabs-pane.css";
+@import "./widgets/bulk-edit-studio.css";
 @import "./layer-xray.css";

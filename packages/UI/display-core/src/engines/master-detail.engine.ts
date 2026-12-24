@@ -10,6 +10,8 @@
 import type { DisplayRecord, IDataFieldSchema, IDatasetSchema } from '../types/dataset-schema.js';
 import type {
   ChartDateBucket,
+  DrilldownTargetPanelConfig,
+  GridDetailDashboardPanelConfig,
   GridDetailFormContributionPanelConfig,
   GridDetailPanelConfig,
   GridDetailPanelLayout,
@@ -72,7 +74,7 @@ export interface ChildFilterBuildOptions {
 }
 
 /** Target kind encoded in generalized 3-segment ancestor frames (`TargetKind::TargetId::BindingFingerprint`). */
-export type AncestorFrameTargetKind = 'entity' | 'query';
+export type AncestorFrameTargetKind = 'entity' | 'query' | 'dashboard';
 
 /** Runtime context passed into {@link TryBuildRowFilterBindingsClause}. */
 export interface RowFilterBindingsOptions {
@@ -746,6 +748,127 @@ export function BuildChildFilterClause(
   return null;
 }
 
+/** Validates a `dashboard` detail panel configuration. */
+const DASHBOARD_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function ValidateDashboardDetailPanelConfig(
+  panel: GridDetailDashboardPanelConfig,
+): DetailPanelValidationResult {
+  const errors: string[] = [];
+  const dashboardId = typeof panel.dashboardId === 'string' ? panel.dashboardId.trim() : '';
+  if (!dashboardId) {
+    errors.push('Dashboard detail panel requires a non-empty dashboardId.');
+  } else if (!DASHBOARD_UUID_REGEX.test(dashboardId)) {
+    errors.push(`Dashboard detail panel dashboardId "${dashboardId}" must be a valid UUID.`);
+  }
+  const boundEntityName = typeof panel.boundEntityName === 'string' ? panel.boundEntityName.trim() : '';
+  if (!boundEntityName) {
+    errors.push('Dashboard detail panel requires a non-empty boundEntityName.');
+  }
+  if (panel.sourceForeignKeyField !== undefined && panel.sourceForeignKeyField !== null) {
+    const trimmedFk = typeof panel.sourceForeignKeyField === 'string' ? panel.sourceForeignKeyField.trim() : '';
+    if (!trimmedFk) {
+      errors.push('Dashboard detail panel sourceForeignKeyField cannot be blank when specified.');
+    } else if (!SQL_IDENTIFIER_PATTERN.test(trimmedFk)) {
+      errors.push(`Dashboard detail panel sourceForeignKeyField "${panel.sourceForeignKeyField}" is not a valid field identifier.`);
+    }
+  }
+  if (panel.propertyBindings !== undefined) {
+    for (const [propName, fieldName] of Object.entries(panel.propertyBindings)) {
+      if (!propName.trim() || typeof fieldName !== 'string' || !fieldName.trim()) {
+        errors.push('Dashboard detail panel propertyBindings entries must map non-empty property names to non-empty field names.');
+        break;
+      }
+    }
+  }
+  return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
+}
+
+/**
+ * Sanitizes a `dashboard` detail panel configuration, trimming fields and dropping
+ * blank `propertyBindings` entries. Returns `null` when required identifiers are missing or invalid.
+ */
+export function SanitizeDashboardDetailPanelConfig(
+  panel: GridDetailDashboardPanelConfig | null | undefined,
+): GridDetailDashboardPanelConfig | null {
+  if (!panel || panel.type !== 'dashboard') {
+    return null;
+  }
+  const dashboardId = typeof panel.dashboardId === 'string' ? panel.dashboardId.trim() : '';
+  const boundEntityName = typeof panel.boundEntityName === 'string' ? panel.boundEntityName.trim() : '';
+  if (!dashboardId || !boundEntityName) {
+    return null;
+  }
+
+  const trimmedFk = typeof panel.sourceForeignKeyField === 'string' ? panel.sourceForeignKeyField.trim() : '';
+  let cleanBindings: Record<string, string> | undefined;
+  if (panel.propertyBindings) {
+    const entries = Object.entries(panel.propertyBindings)
+      .map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : ''] as const)
+      .filter(([k, v]) => k.length > 0 && v.length > 0);
+    if (entries.length > 0) {
+      cleanBindings = Object.fromEntries(entries);
+    }
+  }
+
+  const sanitized: GridDetailDashboardPanelConfig = {
+    id: panel.id?.trim() || `dash-${dashboardId.toLowerCase()}`,
+    type: 'dashboard',
+    kind: 'dashboard',
+    ...(panel.title?.trim() ? { title: panel.title.trim() } : {}),
+    ...(panel.icon?.trim() ? { icon: panel.icon.trim() } : {}),
+    dashboardId,
+    ...(panel.dashboardName?.trim() ? { dashboardName: panel.dashboardName.trim() } : {}),
+    boundEntityName,
+    ...(trimmedFk ? { sourceForeignKeyField: trimmedFk } : {}),
+    ...(cleanBindings ? { propertyBindings: cleanBindings } : {}),
+    ...(panel.entityAnchor?.entityName?.trim() && panel.entityAnchor?.keyField?.trim()
+      ? {
+          entityAnchor: {
+            entityName: panel.entityAnchor.entityName.trim(),
+            keyField: panel.entityAnchor.keyField.trim(),
+          },
+        }
+      : {}),
+    ...(panel.showOpenFullButton !== undefined ? { showOpenFullButton: panel.showOpenFullButton } : {}),
+  };
+
+  return ValidateDashboardDetailPanelConfig(sanitized).Valid ? sanitized : null;
+}
+
+/**
+ * Returns `true` when mounting `dashboardId` inside a detail row would re-enter an already
+ * active ancestor dashboard (case-insensitive UUID match), preventing infinite recursion.
+ */
+export function WouldCreateDashboardCycle(
+  visitedDashboardIds: readonly string[],
+  dashboardId: string | null | undefined,
+): boolean {
+  const target = dashboardId?.trim();
+  if (!target || !visitedDashboardIds || visitedDashboardIds.length === 0) {
+    return false;
+  }
+  return visitedDashboardIds.some((id) => IdsEqual(id, target));
+}
+
+/**
+ * Returns an immutable list of visited dashboard IDs with `dashboardId` appended (deduplicated
+ * case-insensitively) for recursive master-detail cycle protection.
+ */
+export function BuildNextVisitedDashboardIds(
+  visitedDashboardIds: readonly string[],
+  dashboardId: string,
+): string[] {
+  const trimmed = dashboardId.trim();
+  if (!trimmed) {
+    return [...visitedDashboardIds];
+  }
+  if (WouldCreateDashboardCycle(visitedDashboardIds, trimmed)) {
+    return [...visitedDashboardIds];
+  }
+  return [...visitedDashboardIds, trimmed];
+}
+
 /** Validates a `form-contribution` detail panel configuration. */
 export function ValidateFormContributionPanelConfig(
   panel: GridDetailFormContributionPanelConfig,
@@ -1038,6 +1161,8 @@ export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): Det
   switch (panel.type) {
     case 'form-contribution':
       return ValidateFormContributionPanelConfig(panel);
+    case 'dashboard':
+      return ValidateDashboardDetailPanelConfig(panel);
     case 'related-query':
       return ValidateRelatedQueryPanelConfig(panel);
     case 'record-overview':
@@ -1401,4 +1526,162 @@ export function SelectRecordOverviewFields(
   const pool = ranked.length > 0 ? ranked : candidates.map((field, index) => ({ field, index, score: 0 }));
   pool.sort((a, b) => b.score - a.score || a.index - b.index);
   return pool.slice(0, Math.max(1, maxFields)).map((entry) => entry.field);
+}
+
+function addUniqueFieldName(target: string[], seenLower: Set<string>, raw: unknown): void {
+  if (typeof raw !== 'string') return;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const lower = trimmed.toLowerCase();
+  if (!seenLower.has(lower)) {
+    seenLower.add(lower);
+    target.push(trimmed);
+  }
+}
+
+function collectPanelParentFields(
+  panel: GridDetailPanelConfig | DrilldownTargetPanelConfig | null | undefined,
+  out: string[],
+  seenLower: Set<string>,
+): void {
+  if (!panel || typeof panel !== 'object') return;
+  switch (panel.type) {
+    case 'dashboard': {
+      addUniqueFieldName(out, seenLower, panel.sourceForeignKeyField);
+      addUniqueFieldName(out, seenLower, panel.entityAnchor?.keyField);
+      if (panel.propertyBindings && typeof panel.propertyBindings === 'object') {
+        for (const sourceField of Object.values(panel.propertyBindings)) {
+          addUniqueFieldName(out, seenLower, sourceField);
+        }
+      }
+      break;
+    }
+    case 'related-view': {
+      addUniqueFieldName(out, seenLower, panel.parentKeyField);
+      for (const binding of panel.keyBindings ?? []) {
+        addUniqueFieldName(out, seenLower, binding?.parentField);
+      }
+      for (const fb of panel.filterBindings ?? []) {
+        if (fb?.source === 'row-field') {
+          addUniqueFieldName(out, seenLower, fb.parentField);
+        }
+      }
+      break;
+    }
+    case 'related-query': {
+      for (const pb of panel.parameterBindings ?? []) {
+        if (pb?.source === 'row-field') {
+          addUniqueFieldName(out, seenLower, pb.parentField);
+        }
+      }
+      break;
+    }
+    case 'self-hierarchy': {
+      addUniqueFieldName(out, seenLower, panel.keyField);
+      addUniqueFieldName(out, seenLower, panel.parentKeyField);
+      break;
+    }
+    case 'record-overview': {
+      for (const f of panel.fields ?? []) {
+        addUniqueFieldName(out, seenLower, f);
+      }
+      addUniqueFieldName(out, seenLower, panel.entityAnchor?.keyField);
+      break;
+    }
+    case 'form-contribution': {
+      addUniqueFieldName(out, seenLower, panel.entityAnchor?.keyField);
+      break;
+    }
+    case 'custom-slot':
+    default:
+      break;
+  }
+}
+
+/**
+ * Collects every parent-row field name referenced by declarative Master-Detail panels
+ * (`dashboard`, `related-view`, `related-query`, `self-hierarchy`, `record-overview`,
+ * `form-contribution`) and/or a target-bound `drilldownTarget`.
+ *
+ * Callers merge these into SQL `RunView.Fields` projections (validated against entity metadata
+ * and FLS) so hidden FK columns such as `PersonID` or `BillToPersonID` remain available on
+ * expanded rows without forcing raw GUID columns into visible grid layouts.
+ */
+export function CollectMasterDetailRequiredParentFields(
+  masterDetail?: GridMasterDetailSlotConfig | null,
+  drilldownTarget?: DrilldownTargetPanelConfig | null,
+): string[] {
+  const out: string[] = [];
+  const seenLower = new Set<string>();
+
+  if (masterDetail && masterDetail.enabled !== false && Array.isArray(masterDetail.panels)) {
+    for (const panel of masterDetail.panels) {
+      collectPanelParentFields(panel, out, seenLower);
+    }
+  }
+  if (drilldownTarget) {
+    collectPanelParentFields(drilldownTarget, out, seenLower);
+  }
+  return out;
+}
+
+function inspectConfigObjectForDetailFields(
+  obj: unknown,
+  out: string[],
+  seenLower: Set<string>,
+): void {
+  if (!obj) return;
+  let candidate: unknown = obj;
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return;
+    try {
+      candidate = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object') return;
+  const rec = candidate as Record<string, unknown>;
+
+  // Direct masterDetail / legacy rowDetail / drilldownTarget properties on a view-type config or GridState
+  const md = (rec['masterDetail'] ?? rec['rowDetail']) as GridMasterDetailSlotConfig | null | undefined;
+  const dt = rec['drilldownTarget'] as DrilldownTargetPanelConfig | null | undefined;
+  for (const field of CollectMasterDetailRequiredParentFields(md, dt)) {
+    addUniqueFieldName(out, seenLower, field);
+  }
+
+  // Canonical IDisplayConfiguration: inspect each viewTypeConfigs[*].config entry
+  const vtc = rec['viewTypeConfigs'];
+  if (Array.isArray(vtc)) {
+    for (const entry of vtc) {
+      if (entry && typeof entry === 'object') {
+        inspectConfigObjectForDetailFields((entry as Record<string, unknown>)['config'], out, seenLower);
+      }
+    }
+  }
+}
+
+/**
+ * Inspects one or more configuration sources (view-type config object, `GridMasterDetailSlotConfig`,
+ * `IDisplayConfiguration`, `ViewGridState`, or serialized `UserView.DisplayState` JSON) and
+ * returns all deduplicated parent-row field names required by their row-detail / drilldown bindings.
+ */
+export function CollectDisplayConfigRequiredFields(sources: ReadonlyArray<unknown>): string[] {
+  const out: string[] = [];
+  const seenLower = new Set<string>();
+  for (const src of sources) {
+    if (!src) continue;
+    if (
+      typeof src === 'object' &&
+      !Array.isArray(src) &&
+      Array.isArray((src as Record<string, unknown>)['panels'])
+    ) {
+      for (const field of CollectMasterDetailRequiredParentFields(src as GridMasterDetailSlotConfig)) {
+        addUniqueFieldName(out, seenLower, field);
+      }
+    }
+    inspectConfigObjectForDetailFields(src, out, seenLower);
+  }
+  return out;
 }

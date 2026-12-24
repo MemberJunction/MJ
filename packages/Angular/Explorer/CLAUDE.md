@@ -78,7 +78,7 @@ fine). The navigation/host shell packages (`ng-explorer-app`, `ng-explorer-core`
 
 Read **[/guides/UI_LAYERING_GUIDE.md](../../../guides/UI_LAYERING_GUIDE.md)** for the full `L0–L5`
 framework-suffix model, `"mjUILayerExports"`, and the `MJCancellableEventArgs` (`Before*`/`After*`)
-event contract (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../../guides/UI_LAYER_MIGRATION_TABLE.md)).
+event contract (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../../plans/archive/UI_LAYER_MIGRATION_TABLE.md)).
 
 ## Navigation & Routing Guide
 

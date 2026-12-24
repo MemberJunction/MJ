@@ -128,6 +128,11 @@
   filter: brightness(1.08);
 }
 
+.mj-chart-mark:focus:not(:focus-visible),
+.mj-chart-slice:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .mj-chart-mark:focus-visible {
   outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-border-focus, var(--mj-brand-primary)));
   outline-offset: 2px;

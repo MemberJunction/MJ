@@ -1,3 +1,4 @@
+// @world-module core-mj/s1-libs-component
 /**
  * Deterministic real-world multi-entity domain seed fixtures for Wave S1-Libs
  * (`P7 Host Asset Base Resolver`, `G10 SRI Integrity Verification`, `React 19 Runtime Config`,

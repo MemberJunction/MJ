@@ -298,6 +298,50 @@ describe('AgentRealtimeHelper (Slice s4)', () => {
         });
     });
 
+    it('propagates clientToolOwnerUser during DelegateRealtimeToTarget and omits it when unset', async () => {
+        const target = makeAgent({ ID: 'target-owner', Name: 'TargetOwnerPlanner' });
+        const ownerUser = makeUser({
+            ID: 'anon-shared-id',
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'visitor-rt-1',
+        } as Partial<UserInfo>);
+        const systemUser = makeUser({ ID: 'system-user-id', Email: 'system@example.com' });
+        const captured: ExecuteAgentParams[] = [];
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockImplementation(async (runParams) => {
+            captured.push(runParams);
+            return {
+                success: true,
+                agentRun: { ID: 'child-run-owner', Message: 'Done' },
+            } as ExecuteAgentResult;
+        });
+
+        const ctx = CreateMockAgentRunContext({
+            Hooks: {
+                ResolveRealtimeTargetAgent: () => target,
+                ParseDelegateRequestText: (raw) => helper.ParseDelegateRequestText(ctx, raw),
+            },
+        });
+
+        await helper.DelegateRealtimeToTarget(
+            ctx,
+            makeParams({ contextUser: systemUser, clientToolOwnerUser: ownerUser }),
+            { success: true },
+            { CallID: 'call-owner', Arguments: '{"request":"go"}', AbortSignal: new AbortController().signal }
+        );
+        await helper.DelegateRealtimeToTarget(
+            ctx,
+            makeParams({ contextUser: systemUser }),
+            { success: true },
+            { CallID: 'call-no-owner', Arguments: '{"request":"go"}', AbortSignal: new AbortController().signal }
+        );
+
+        expect(captured).toHaveLength(2);
+        expect(captured[0].contextUser).toBe(systemUser);
+        expect(captured[0].clientToolOwnerUser).toBe(ownerUser);
+        expect(captured[1]).not.toHaveProperty('clientToolOwnerUser');
+    });
+
     it('returns failure DelegatedResult when target agent fails or throws (e.g. aborted mid-run)', async () => {
         const target = makeAgent({ ID: 'target-2', Name: 'TargetWorker' });
         const ctx = CreateMockAgentRunContext({

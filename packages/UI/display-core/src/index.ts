@@ -42,6 +42,7 @@ export * from './engines/tag-cloud.engine.js';
 export * from './engines/graph-layout.engine.js';
 export * from './engines/hierarchy-layout.engine.js';
 export * from './engines/drilldown-tabs.engine.js';
+export * from './engines/bulk-edit-studio.engine.js';
 
 // Canonical keyboard shortcut & ARIA map for all 13 display widgets (+ Tree)
 export * from './dom/keyboard-map.js';

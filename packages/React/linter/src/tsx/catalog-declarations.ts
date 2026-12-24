@@ -397,8 +397,13 @@ interface MJDisplayWidgetProps {
 }
 
 interface MJDisplayDataGridProps extends MJDisplayWidgetProps {
+  AllowMultiSelect?: boolean;
   Config?: MJDisplayConfigOf<MJGridDisplayKeys>;
   Depth?: number;
+  DetailRowHeightPx?: number | null;
+  MultiSelectActive?: boolean;
+  OnDetailHeightChanged?: (heightPx: number | null) => void;
+  OnMultiSelectActiveChanged?: (active: boolean) => void;
   RowExpandable?: boolean | ((record: MJDisplayRecord, rowKey: string) => boolean);
   RenderDetailRow?: (context: { RowKey: string; Record: MJDisplayRecord; RowIndex: number; Collapse: () => void }) => MJReactNode;
   RenderCell?: (context: { RowKey: string; Record: MJDisplayRecord; Field: MJDatasetFieldSummary; Value: MJRunViewCellValue; FormattedValue: string; FormatEvaluation?: { Matched: boolean; Style?: string; Tone?: string; Ratio?: number; SparklinePoints?: number[] } }) => MJReactNode;

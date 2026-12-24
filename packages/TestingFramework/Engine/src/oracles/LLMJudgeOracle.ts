@@ -5,8 +5,14 @@
 
 import { IOracle } from './IOracle';
 import { BuildJudgeTrace, ReadJudgeCriteria, ReadJudgeTimeoutMS } from './judge-trace';
+import {
+    BuildModelSubstitutionDiagnostics,
+    ExtractJudgeErrorDiagnostics,
+    MergeDiagnostics,
+    type ExpectedModelRef,
+} from './judge-diagnostics';
 import { InlineOracleResult, InlineVersion, ScoreInline } from './inline-rubric';
-import { OracleInput, OracleConfig, OracleResult } from '../types';
+import { BenchmarkDiagnosticInfo, OracleInput, OracleConfig, OracleResult } from '../types';
 import { Metadata } from '@memberjunction/core';
 import type { AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -60,19 +66,65 @@ import {
  * });
  * ```
  */
-function answersFromModel(raw: unknown, criteria: string[]): { index: number; met: boolean; rationale?: string }[] {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw as { decisions?: { key?: string; criterion?: string; level?: string; met?: boolean; rationale?: string }[]; criteriaScores?: { criterion?: string; score?: number; explanation?: string }[] };
-    const decisions = parsed?.decisions ?? [];
-    const scores = parsed?.criteriaScores ?? [];
+interface ParsedJudgeEntry {
+    key?: string;
+    criterion?: string;
+    level?: string;
+    met?: boolean;
+    rationale?: string;
+    score?: number;
+    explanation?: string;
+}
+
+type JudgeParseOutcome =
+    | { Kind: 'ok'; Answers: { index: number; met: boolean; rationale?: string }[] }
+    | { Kind: 'malformed'; Reason: string };
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function answersFromModel(raw: unknown, criteria: string[]): JudgeParseOutcome {
+    let parsed: unknown;
+    try {
+        parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (error) {
+        return {
+            Kind: 'malformed',
+            Reason: `Malformed judge output: invalid JSON (${error instanceof Error ? error.message : String(error)})`,
+        };
+    }
+    if (!isRecordObject(parsed)) {
+        return {
+            Kind: 'malformed',
+            Reason: 'Malformed judge output: expected a JSON object with decisions or criteriaScores',
+        };
+    }
+    const rawDecisions = parsed.decisions;
+    const rawScores = parsed.criteriaScores;
+    const decisions: ParsedJudgeEntry[] = Array.isArray(rawDecisions) ? (rawDecisions as ParsedJudgeEntry[]) : [];
+    const scores: ParsedJudgeEntry[] = Array.isArray(rawScores) ? (rawScores as ParsedJudgeEntry[]) : [];
+    if (criteria.length > 0 && decisions.length === 0 && scores.length === 0) {
+        return {
+            Kind: 'malformed',
+            Reason: 'Malformed judge output: response contained no decisions or criteriaScores entries',
+        };
+    }
     const answers: { index: number; met: boolean; rationale?: string }[] = [];
     criteria.forEach((text, index) => {
-        const decision = decisions.find((item: { key?: string; criterion?: string }) => item.key === `c${index}` || item.criterion === text);
-        const scored = scores.find((item: { criterion?: string }) => item.criterion === text);
+        const decision = decisions.find((item) => item.key === `c${index}` || item.criterion === text);
+        const scored = scores.find((item) => item.criterion === text);
         if (!decision && !scored) return;
         const met = decision?.level === 'Met' || decision?.met === true || (typeof scored?.score === 'number' && scored.score >= 1);
         answers.push({ index, met, rationale: decision?.rationale ?? scored?.explanation });
     });
-    return answers;
+    if (criteria.length > 0 && answers.length === 0) {
+        return {
+            Kind: 'malformed',
+            Reason: 'Malformed judge output: response matched none of the requested criteria',
+        };
+    }
+    return { Kind: 'ok', Answers: answers };
 }
 
 /** Input, expected output, and actual output, inside the template's one untrusted fence. */
@@ -91,6 +143,7 @@ export class LLMJudgeOracle implements IOracle {
      * @returns Oracle result with LLM judgment
      */
     async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
+        let expectedModelRef: ExpectedModelRef | undefined;
         try {
             const criteria = ReadJudgeCriteria(input, config);
 
@@ -119,6 +172,11 @@ export class LLMJudgeOracle implements IOracle {
                     return this.failed(`Judge model "${requestedModel}" was not found.`);
                 }
                 modelId = model.ID;
+                expectedModelRef = {
+                    Id: model.ID,
+                    Name: model.Name ?? undefined,
+                    ApiName: model.APIName ?? undefined,
+                };
             }
 
             const provider = input.provider ?? Metadata.Provider;
@@ -140,7 +198,22 @@ export class LLMJudgeOracle implements IOracle {
                 TimeoutMS: timeout.Value,
             });
 
-            const answers = answersFromModel(result.Text, texts);
+            const modelDiag = BuildModelSubstitutionDiagnostics(expectedModelRef, {
+                Id: result.ModelID,
+                Name: result.ModelName,
+            });
+            const parsedOutcome = answersFromModel(result.Text, texts);
+            if (parsedOutcome.Kind === 'malformed') {
+                return this.failed(
+                    parsedOutcome.Reason,
+                    MergeDiagnostics(modelDiag, {
+                        MalformedJudgeOutput: true,
+                        JudgeError: parsedOutcome.Reason,
+                        IsExecutionError: true,
+                    }),
+                );
+            }
+            const answers = parsedOutcome.Answers;
             const scored = ScoreInline(leaves, answers, { strict, passThreshold });
             const evidence: (string | undefined)[] = [];
             for (const answer of answers) evidence[answer.index] = answer.rationale;
@@ -153,15 +226,26 @@ export class LLMJudgeOracle implements IOracle {
                 llmPromptRunId: result.PromptRunID ?? undefined,
                 judgePrompt: judgeName,
             };
+            if (modelDiag) {
+                report.diagnostics = modelDiag;
+            }
             return report;
 
         } catch (error) {
-            return this.failed(`LLM judge error: ${(error as Error).message}`);
+            const message = `LLM judge error: ${(error as Error).message}`;
+            return this.failed(message, ExtractJudgeErrorDiagnostics(error, message, expectedModelRef));
         }
     }
 
-    /** A failed result with this message, a score of 0, and `evaluationFailed: true`. */
-    private failed(message: string): OracleResult {
-        return { oracleType: this.type, passed: false, score: 0, message, evaluationFailed: true };
+    /** A failed result with this message, a score of 0, `evaluationFailed: true`, and optional typed diagnostics. */
+    private failed(message: string, diagnostics?: BenchmarkDiagnosticInfo): OracleResult {
+        return {
+            oracleType: this.type,
+            passed: false,
+            score: 0,
+            message,
+            evaluationFailed: true,
+            ...(diagnostics ? { diagnostics } : {}),
+        };
     }
 }

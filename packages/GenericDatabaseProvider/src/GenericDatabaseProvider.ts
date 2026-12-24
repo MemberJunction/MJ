@@ -678,6 +678,16 @@ export function FormatSqlParameterTypesForError(parameters: unknown): string {
         .join(', ');
 }
 
+/**
+ * Formats the error message thrown when a caller-supplied `ExtraFilter` or `OrderBy`
+ * fails {@link DatabaseProviderBase.ValidateUserProvidedSQLClause}.
+ */
+export function FormatInvalidSQLClauseError(clauseType: 'ExtraFilter' | 'OrderBy', clause: string): string {
+    return clauseType === 'ExtraFilter'
+        ? `Invalid Extra Filter: ${clause}, contains one more for forbidden keywords`
+        : `Invalid Order By clause: ${clause}, contains one more for forbidden keywords`;
+}
+
 /** The run-time checks of a saved query for one user, and why the draft screen or relation gate refused it, if it did. */
 type QueryRunCheckResult = RenderedSQLCheckResult & {
     /** Why {@link GenericDatabaseProvider.draftScreenRefusal} refused a draft. For the operator log; never shown to the user. */
@@ -6220,7 +6230,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // 2. ExtraFilter
             if (extraFilter.length > 0) {
                 if (!this.ValidateUserProvidedSQLClause(extraFilter))
-                    throw new Error(`Invalid Extra Filter: ${extraFilter}, contains one more for forbidden keywords`);
+                    throw new Error(FormatInvalidSQLClauseError('ExtraFilter', extraFilter));
                 whereSQL = bHasWhere ? `${whereSQL} AND (${extraFilter})` : `(${extraFilter})`;
                 bHasWhere = true;
             }
@@ -6463,11 +6473,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     viewSQL = logResult.executeViewSQL;
                     userViewRunID = logResult.runID;
                 } else if (orderBy.length > 0) {
-                    if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(`Invalid Order By clause: ${orderBy}, contains one more for forbidden keywords`);
+                    if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(FormatInvalidSQLClauseError('OrderBy', orderBy));
                     viewSQL += ` ORDER BY ${orderBy}`;
                 }
             } else if (orderBy.length > 0) {
-                if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(`Invalid Order By clause: ${orderBy}, contains one more for forbidden keywords`);
+                if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(FormatInvalidSQLClauseError('OrderBy', orderBy));
                 viewSQL += ` ORDER BY ${orderBy}`;
             }
 

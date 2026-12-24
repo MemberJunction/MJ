@@ -120,6 +120,52 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ── Multi-Select Mode Toggle ─────────────────────────────────────────────── */
+
+.mj-grid-select-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 6px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--mj-display-transition-ms, 140ms) ease,
+              color var(--mj-display-transition-ms, 140ms) ease,
+              border-color var(--mj-display-transition-ms, 140ms) ease;
+}
+
+.mj-grid-select-toggle:hover {
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-border-strong);
+}
+
+.mj-grid-select-toggle.is-active {
+  background: var(--mj-brand-primary);
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-text-inverse);
+}
+
+.mj-grid-select-toggle.is-active:hover {
+  background: var(--mj-brand-primary-hover);
+  border-color: var(--mj-brand-primary-hover);
+  color: var(--mj-text-inverse);
+}
+
+.mj-grid-select-toggle:focus-visible {
+  outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-brand-primary));
+  outline-offset: 2px;
+}
+
 /* ── Segmented Density Switcher ───────────────────────────────────────────── */
 
 .mj-grid-density-segmented {
@@ -394,7 +440,11 @@
   color: var(--mj-text-muted);
 }
 
-.mj-grid-cell-link {
+.mj-grid-cell-link,
+.mj-display-grid .ag-cell a.mj-grid-cell-link {
+  font-size: inherit;
+  font-family: inherit;
+  line-height: inherit;
   color: var(--mj-brand-primary);
   text-decoration: none;
   overflow: hidden;

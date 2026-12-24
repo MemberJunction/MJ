@@ -1,3 +1,4 @@
+// @world-module core-mj/pages
 /**
  * Realistic MJ Pages world fixture for Slice 7 cross-stack checks: a verified custom domain with
  * redirects and headers, a BrandKit with a pinned published version, a published landing page

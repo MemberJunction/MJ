@@ -1,11 +1,11 @@
 import { Component, ChangeDetectorRef, AfterViewInit, OnDestroy } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
 import { EntityInfo, IMetadataProvider, PropertyValue } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
-import { RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
-import { PartInputProblemMessage, PartInputResolution, RECORD_SELECTED_EVENT } from '../models/dashboard-properties';
+import { EntityViewerConfig, RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
+import { type DashboardProperty, PartInputProblemMessage, PartInputResolution, RECORD_SELECTED_EVENT } from '../models/dashboard-properties';
 import { ViewPartInterface } from '../models/dashboard-part-interfaces';
 
 /**
@@ -61,6 +61,8 @@ import { ViewPartInterface } from '../models/dashboard-part-interfaces';
               [Entity]="entityInfo"
               [ViewEntity]="viewEntity"
               [ViewTypeID]="ViewTypeID"
+              [Config]="ViewerConfig"
+              [ExtraFilter]="ResolvedExtraFilter"
               [Properties]="ViewPropertyValues"
               (RecordSelected)="onRecordSelected($event)"
               (RecordOpened)="onRecordOpened($event)"
@@ -168,8 +170,25 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
      */
     public ViewPropertyValues: Record<string, PropertyValue> | null = null;
 
+    /** Compact embedded chrome so dashboard cards maximize visualization space without redundant search/GUID-chip bars. */
+    public readonly ViewerConfig: EntityViewerConfig = {
+        chrome: 'embedded',
+        showFilter: false,
+        showViewModeToggle: false,
+        showRecordCount: false,
+        showPropertyChips: false,
+        showPagination: false,
+        gridShowDensitySelector: false,
+        gridShowBulkActionBar: false,
+        enableMultiSelect: false,
+        pageSize: 50,
+    };
+
     /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
     public ViewTypeID: string | null = null;
+
+    /** Optional dynamic ExtraFilter with `@Property` placeholders resolved from bound record properties. */
+    public ResolvedExtraFilter: string | undefined = undefined;
 
     /** True while the part shows a problem with its mappings rather than a load error. */
     private showingInputProblem = false;
@@ -272,8 +291,45 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
      * mapping is broken (a view property renamed since) or a required input has no value.
      */
     private applyViewInputs(): boolean {
+        const filterRes = this.interpolateExtraFilter();
+        if (!filterRes.Ok) {
+            this.ResolvedExtraFilter = undefined;
+            this.showingInputProblem = true;
+            this.setError(filterRes.Error);
+            return false;
+        }
+        this.ResolvedExtraFilter = filterRes.Filter;
         const resolution = this.UpdateInputs(ViewPartInterface(this.ViewEntity, this.EntityInfo).Inputs);
         return this.showInputs(resolution);
+    }
+
+    protected override OnPropertyContextChanged(): void {
+        const prevFilter = this.ResolvedExtraFilter;
+        const filterRes = this.interpolateExtraFilter();
+        if (!filterRes.Ok) {
+            this.ResolvedExtraFilter = undefined;
+            this.showingInputProblem = true;
+            this.setError(filterRes.Error);
+            this.cdr.markForCheck();
+            return;
+        }
+        this.ResolvedExtraFilter = filterRes.Filter;
+        super.OnPropertyContextChanged();
+        if (this.ResolvedExtraFilter !== prevFilter && this.HasView) {
+            this.cdr.markForCheck();
+        }
+    }
+
+    private interpolateExtraFilter(): SafeExtraFilterResult {
+        const raw = this.getConfig<PanelConfig>()?.['extraFilter'];
+        if (typeof raw !== 'string' || raw.trim().length === 0) {
+            return { Ok: true, Filter: undefined };
+        }
+        return InterpolateSafeExtraFilter(
+            raw,
+            this.PropertyContext?.Properties ?? [],
+            this.PropertyContext?.Values ?? {},
+        );
     }
 
     /** Shows the inputs' problem, or takes their values. Returns false when the part stops. */
@@ -365,5 +421,163 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
         // EntityViewer handles its own cleanup
         this.ViewEntity = null;
         this.EntityInfo = null;
+    }
+}
+
+
+/** Result of {@link InterpolateSafeExtraFilter}. */
+export type SafeExtraFilterResult =
+    | { Ok: true; Filter: string | undefined }
+    | { Ok: false; Error: string };
+
+const SAFE_ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * SQL-aware, fail-closed interpolator for View Part `extraFilter` templates.
+ *
+ * - Never rewrites text inside `'...'` SQL string literals (e.g. `'alice@example.com'`) or
+ *   T-SQL `@@` system variables (e.g. `@@ROWCOUNT`).
+ * - Resolves ONLY tokens explicitly declared in `declaredProperties` (case-insensitive).
+ * - Formats complete, self-delimited SQL literals according to each property's declared type
+ *   (`uuid` validated via `IsValidUUID`, `number` via `Number.isFinite`, `boolean` as `1`/`0`,
+ *   `date` as ISO string literal, `string` as single-quoted `EscapeSQLString`).
+ * - Fails closed on any undeclared, missing, or type-invalid token so raw `@Token` or
+ *   unvalidated input is never passed into SQL.
+ */
+export function InterpolateSafeExtraFilter(
+    rawTemplate: string,
+    declaredProperties: readonly DashboardProperty[],
+    values: Readonly<Record<string, PropertyValue>>,
+): SafeExtraFilterResult {
+    const trimmed = rawTemplate.trim();
+    if (!trimmed) {
+        return { Ok: true, Filter: undefined };
+    }
+
+    const propByLower = new Map<string, DashboardProperty>();
+    for (const prop of declaredProperties) {
+        if (prop.Name?.trim()) {
+            propByLower.set(prop.Name.trim().toLowerCase(), prop);
+        }
+    }
+    const valByLower = new Map<string, PropertyValue>();
+    for (const [k, v] of Object.entries(values)) {
+        valByLower.set(k.toLowerCase(), v);
+    }
+
+    let out = '';
+    let i = 0;
+    const len = rawTemplate.length;
+
+    while (i < len) {
+        const ch = rawTemplate[i];
+
+        // Preserve single-quoted SQL string literals verbatim (including doubled '' escapes)
+        if (ch === "'") {
+            out += ch;
+            i++;
+            while (i < len) {
+                const c = rawTemplate[i];
+                out += c;
+                i++;
+                if (c === "'") {
+                    if (i < len && rawTemplate[i] === "'") {
+                        out += rawTemplate[i];
+                        i++;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+
+        // Preserve T-SQL @@ system variables verbatim
+        if (ch === '@' && i + 1 < len && rawTemplate[i + 1] === '@') {
+            out += '@@';
+            i += 2;
+            while (i < len && /[A-Za-z0-9_]/.test(rawTemplate[i])) {
+                out += rawTemplate[i];
+                i++;
+            }
+            continue;
+        }
+
+        // Token @Identifier only when not preceded by an identifier character
+        const prevCh = i > 0 ? rawTemplate[i - 1] : '';
+        if (ch === '@' && !/[A-Za-z0-9_@$]/.test(prevCh) && i + 1 < len && /[A-Za-z_]/.test(rawTemplate[i + 1])) {
+            let j = i + 1;
+            while (j < len && /[A-Za-z0-9_]/.test(rawTemplate[j])) {
+                j++;
+            }
+            const tokenName = rawTemplate.slice(i + 1, j);
+            const declared = propByLower.get(tokenName.toLowerCase());
+            if (!declared) {
+                return {
+                    Ok: false,
+                    Error: `Filter references undeclared dashboard property "@${tokenName}". Declare it in Dashboard Properties before using it in a filter.`,
+                };
+            }
+            const rawVal = values[declared.Name] !== undefined ? values[declared.Name] : valByLower.get(tokenName.toLowerCase());
+            if (rawVal === null || rawVal === undefined) {
+                return {
+                    Ok: false,
+                    Error: `Filter property "@${declared.Name}" has no value yet.`,
+                };
+            }
+            const formatted = formatTypedSqlLiteral(declared, rawVal);
+            if (!formatted.Ok) {
+                return formatted;
+            }
+            out += formatted.Literal;
+            i = j;
+            continue;
+        }
+
+        out += ch;
+        i++;
+    }
+
+    return { Ok: true, Filter: out };
+}
+
+function formatTypedSqlLiteral(
+    prop: DashboardProperty,
+    val: PropertyValue,
+): { Ok: true; Literal: string } | { Ok: false; Error: string } {
+    switch (prop.Type) {
+        case 'uuid': {
+            if (typeof val !== 'string' || !IsValidUUID(val.trim())) {
+                return { Ok: false, Error: `Filter property "@${prop.Name}" requires a valid UUID.` };
+            }
+            return { Ok: true, Literal: `'${val.trim()}'` };
+        }
+        case 'number': {
+            const num = typeof val === 'number' ? val : (typeof val === 'string' && val.trim() ? Number(val.trim()) : Number.NaN);
+            if (!Number.isFinite(num)) {
+                return { Ok: false, Error: `Filter property "@${prop.Name}" requires a finite number.` };
+            }
+            return { Ok: true, Literal: String(num) };
+        }
+        case 'boolean': {
+            if (typeof val !== 'boolean') {
+                return { Ok: false, Error: `Filter property "@${prop.Name}" requires a boolean value.` };
+            }
+            return { Ok: true, Literal: val ? '1' : '0' };
+        }
+        case 'date': {
+            const iso = typeof val === 'string' ? val.trim() : '';
+            if (!iso || !SAFE_ISO_DATE_PATTERN.test(iso) || Number.isNaN(Date.parse(iso))) {
+                return { Ok: false, Error: `Filter property "@${prop.Name}" requires a valid ISO date value.` };
+            }
+            return { Ok: true, Literal: `'${EscapeSQLString(iso)}'` };
+        }
+        case 'string':
+        default: {
+            if (typeof val !== 'string') {
+                return { Ok: false, Error: `Filter property "@${prop.Name}" requires a string value.` };
+            }
+            return { Ok: true, Literal: `'${EscapeSQLString(val)}'` };
+        }
     }
 }

@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
-import { renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { createFakeProvider, renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { ApplyUniversalRefinements } from '@memberjunction/ng-data-viewer';
 import { EntityViewerComponent } from './entity-viewer.component';
+import { GridBulkEditStudioComponent } from '../entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { ViewTypeEngine } from '../view-types/view-type.engine';
 import { GanttViewType } from '../view-types/descriptors/gantt-view-type';
 import { GraphViewType } from '../view-types/descriptors/graph-view-type';
@@ -47,9 +48,11 @@ class DataViewerStub {
   @Input() ShowSearchBar = false;
   @Input() AriaLabel = '';
   @Input() DetailRowHeightPx: number | null = null;
+  @Input() AllowMultiSelect: boolean | undefined = undefined;
+  @Input() MultiSelectActive = false;
 }
 
-const CHILDREN = [SwitcherStub, RecycleChipStub, DataViewerStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [SwitcherStub, RecycleChipStub, DataViewerStub, StubEmptyStateComponent, StubLoadingComponent, GridBulkEditStudioComponent];
 const ENTITY = { Name: 'Accounts' } as unknown as EntityInfo;
 type OnInitProto = { ngOnInit: () => void };
 
@@ -282,6 +285,70 @@ describe('EntityViewerComponent (DOM)', () => {
 
     c.RefreshInPlace();
     expect(c._pendingReloadKeepsPage).toBe(false);
+  });
+
+  it('Refresh({ PreservePage: true }) stays on the current page while default Refresh() resets to page 1', () => {
+    const f = render({ entity: ENTITY });
+    const c = f.componentInstance;
+    c.Records = null;
+    c.Pagination.currentPage = 2;
+    const loadSpy = vi.spyOn(c, 'LoadData').mockResolvedValue();
+
+    c.Refresh({ PreservePage: true });
+    expect(c.Pagination.currentPage).toBe(2);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    c.Refresh();
+    expect(c.Pagination.currentPage).toBe(0);
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('clamps an out-of-range page after an in-place refresh shrinks TotalRowCount without emitting an empty DataLoaded flash', async () => {
+    const realEntity = new EntityInfo({
+      ID: 'E-ACC-CLAMP',
+      Name: 'Accounts',
+      DisplayName: 'Accounts',
+      Fields: [
+        { ID: 'F-ID', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F-NAME', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true },
+      ],
+    });
+    const fakeProvider = createFakeProvider({ runViewResults: [] });
+    const runViewProvider = fakeProvider as IMetadataProvider & {
+      RunView: (params: RunViewParams) => Promise<RunViewResult<Record<string, string>>>;
+      RunViews: (params: RunViewParams[]) => Promise<RunViewResult<Record<string, string>>[]>;
+    };
+    let callNum = 0;
+    const nextResult = (): RunViewResult<Record<string, string>> => {
+      callNum++;
+      if (callNum === 1) {
+        return { Success: true, Results: [], TotalRowCount: 40, RowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+      }
+      return { Success: true, Results: [{ ID: 'row-1', Name: 'Remaining' }], TotalRowCount: 40, RowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+    };
+    runViewProvider.RunView = vi.fn(async () => nextResult());
+    runViewProvider.RunViews = vi.fn(async (params: RunViewParams[]) => {
+      const res = nextResult();
+      return params.map(() => res);
+    });
+
+    const f = render({ entity: realEntity });
+    const c = f.componentInstance;
+    c.Provider = fakeProvider;
+    c.Records = null;
+    c.Pagination.pageSize = 50;
+    c.Pagination.currentPage = 2; // Page 3 (0-based 2), beyond the 1 remaining page
+
+    const emittedCounts: number[] = [];
+    c.DataLoaded.subscribe((e) => emittedCounts.push(e.loadedRowCount));
+
+    await c.LoadData();
+    // Allow queued clamped LoadData triggered in finally to settle
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(c.Pagination.currentPage).toBe(0);
+    expect(emittedCounts).not.toContain(0);
+    expect(emittedCounts).toEqual([1]);
   });
 });
 
@@ -864,5 +931,39 @@ describe('EntityViewerComponent — unified 13-modality <mj-data-viewer> routing
     expect(comp.UseDataViewerHost).toBe(false);
     const legacyHost = query(f, '[data-testid="dynamic-view-host"]') as HTMLElement | null;
     expect(legacyHost?.hidden).toBe(false);
+  });
+
+  it('mounts <mj-grid-bulk-edit-studio> (not legacy <mj-grid-bulk-edit-dialog>) when Bulk Edit is open', () => {
+    const studioEntity = new EntityInfo({
+      ID: 'ent-accounts-studio',
+      Name: 'Accounts',
+      AllowUpdateAPI: true,
+      Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false },
+        { Name: 'Name', Type: 'nvarchar', Length: 100, AllowsNull: false, AllowUpdateAPI: true },
+      ],
+    });
+    studioEntity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
+    studioEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+    studioEntity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
+
+    const fakeProvider = createFakeProvider({ entities: [studioEntity] });
+    vi.spyOn(EntityViewerComponent.prototype as unknown as OnInitProto, 'ngOnInit').mockImplementation(() => undefined);
+    const f = renderComponentFixture(EntityViewerComponent, {
+      imports: CHILDREN,
+      declarations: [EntityViewerComponent],
+      inputs: { Provider: fakeProvider, Records: [{ ID: '1', Name: 'Acme' }] },
+      setup: (c) => {
+        const priv = c as unknown as { _entity: EntityInfo | null };
+        priv._entity = studioEntity;
+        c.UseDataViewerHost = true;
+        c.ShowBulkEditDialog = true;
+      },
+    });
+    f.detectChanges();
+
+    expect(query(f, 'mj-grid-bulk-edit-studio')).not.toBeNull();
+    expect(query(f, 'mj-grid-bulk-edit-studio [role="dialog"]')).not.toBeNull();
+    expect(query(f, 'mj-grid-bulk-edit-dialog')).toBeNull();
   });
 });

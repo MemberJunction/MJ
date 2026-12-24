@@ -1,3 +1,4 @@
+// @world-module core-mj/mj-meet
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import {

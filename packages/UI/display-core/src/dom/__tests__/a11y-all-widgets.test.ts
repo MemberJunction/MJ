@@ -186,7 +186,14 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
 
     expect(host.querySelector('[role="grid"]')).not.toBeNull();
     expect(host.querySelectorAll('tbody tr[tabindex="0"]').length).toBe(1);
+    // Checkboxes stay hidden at rest until the user activates Select mode
+    expect(host.querySelector('[data-mj-select-all="true"]')).toBeNull();
+    const selectToggle = host.querySelector<HTMLButtonElement>('[data-mj-grid-select-toggle="true"]')!;
+    expect(selectToggle).not.toBeNull();
+    expect(selectToggle.getAttribute('aria-pressed')).toBe('false');
+    selectToggle.click();
     const selectAll = host.querySelector<HTMLInputElement>('[data-mj-select-all="true"]')!;
+    expect(selectAll).not.toBeNull();
     expect(selectAll.getAttribute('aria-label')).toBe('Select all 2 rows');
     selectAll.checked = true;
     selectAll.dispatchEvent(new Event('change', { bubbles: true }));
@@ -444,7 +451,8 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
       Config: { xField: 'X', yField: 'Y', labelField: 'Name', clusterField: 'Cluster' },
     });
     expect(cluster.RootElement?.getAttribute('role')).toBe('figure');
-    expect(clHost.querySelectorAll('[data-cluster-shape]').length).toBe(2);
+    expect(clHost.querySelectorAll('.mj-cluster-points [data-cluster-shape]').length).toBe(2);
+    expect(clHost.querySelectorAll('.mj-cluster-legend [data-cluster-shape]').length).toBeGreaterThanOrEqual(1);
     expect(clHost.querySelector('[data-mj-select-cluster]')).not.toBeNull();
     expect(clHost.querySelector('[data-mj-table-toggle="true"]')).not.toBeNull();
     cluster.Destroy();
