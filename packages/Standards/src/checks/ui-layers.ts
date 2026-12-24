@@ -36,19 +36,24 @@ export type CanonicalUILayer =
     | 'L1A'
     | 'L1R'
     | 'L1RN'
+    | 'L1S'
     | 'L2'
     | 'L2A'
     | 'L2R'
     | 'L2RN'
+    | 'L2S'
     | 'L3'
     | 'L3A'
     | 'L3R'
     | 'L3RN'
+    | 'L3S'
     | 'L4A'
     | 'L4R'
+    | 'L4S'
     | 'L5A'
     | 'L5R'
-    | 'L5RN';
+    | 'L5RN'
+    | 'L5S';
 
 /** Any valid value for `"mjUILayer"` or a `"mjUILayerExports"` entry. */
 export type UILayer = LegacyUILayer | CanonicalUILayer;
@@ -64,19 +69,24 @@ const CANONICAL_LAYERS: readonly CanonicalUILayer[] = [
     'L1A',
     'L1R',
     'L1RN',
+    'L1S',
     'L2',
     'L2A',
     'L2R',
     'L2RN',
+    'L2S',
     'L3',
     'L3A',
     'L3R',
     'L3RN',
+    'L3S',
     'L4A',
     'L4R',
+    'L4S',
     'L5A',
     'L5R',
     'L5RN',
+    'L5S',
 ];
 
 const VALID_LAYERS: readonly UILayer[] = [...CANONICAL_LAYERS, ...LEGACY_LAYERS];
@@ -85,7 +95,7 @@ const VALID_LAYER_SET: ReadonlySet<string> = new Set<string>(VALID_LAYERS);
 /** Parsed canonical L0–L5 layer descriptor. */
 export interface ParsedUILayer {
     Level: 0 | 1 | 2 | 3 | 4 | 5;
-    Suffix: '' | 'A' | 'R' | 'RN';
+    Suffix: '' | 'A' | 'R' | 'RN' | 'S';
     Raw: CanonicalUILayer;
 }
 
@@ -100,7 +110,7 @@ export function ParseCanonicalUILayer(value: string): ParsedUILayer | null {
     }
     return {
         Level: Number(match[1]) as 0 | 1 | 2 | 3 | 4 | 5,
-        Suffix: match[2] as '' | 'A' | 'R' | 'RN',
+        Suffix: match[2] as '' | 'A' | 'R' | 'RN' | 'S',
         Raw: value as CanonicalUILayer,
     };
 }
@@ -133,6 +143,10 @@ const BAN_REACT_DOM: ModuleRule = [
 const BAN_REACT_NATIVE: ModuleRule = [
     /^react-native($|\/)/,
     'this layer must not import react-native',
+];
+const BAN_SVELTE: ModuleRule = [
+    /^svelte($|\/)/,
+    'this layer must not import Svelte',
 ];
 const BAN_MJ_CORE: ModuleRule = [
     /^@memberjunction\/core($|-)/,
@@ -201,34 +215,39 @@ const FORBIDDEN_MODULES: Record<UILayer, ModuleRule[]> = {
     shell: [],
 
     // L0: Zero framework, zero MJ core/entities/global
-    L0: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES, BAN_MJ_GLOBAL],
+    L0: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_SVELTE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES, BAN_MJ_GLOBAL],
 
     // L1: Standalone widgets — zero MJ core/entities
-    L1: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
-    L1A: [BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES, BAN_MJ_NG_BASE, BAN_ANGULAR_ROUTER, BAN_NG_SHARED, BAN_NG_EXPLORER],
-    L1R: [BAN_ANGULAR_ALL, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
-    L1RN: [BAN_ANGULAR_ALL, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
+    L1: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_SVELTE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
+    L1A: [BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_SVELTE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES, BAN_MJ_NG_BASE, BAN_ANGULAR_ROUTER, BAN_NG_SHARED, BAN_NG_EXPLORER],
+    L1R: [BAN_ANGULAR_ALL, BAN_SVELTE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
+    L1RN: [BAN_ANGULAR_ALL, BAN_SVELTE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
+    L1S: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_MJ_CORE, BAN_MJ_CORE_ENTITIES],
 
     // L2: MJ-aware generic display — zero Explorer/Router
-    L2: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE],
-    L2A: [BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_ANGULAR_ROUTER, BAN_NG_SHARED, BAN_NG_EXPLORER],
-    L2R: [BAN_ANGULAR_ALL],
-    L2RN: [BAN_ANGULAR_ALL],
+    L2: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_SVELTE],
+    L2A: [BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_SVELTE, BAN_ANGULAR_ROUTER, BAN_NG_SHARED, BAN_NG_EXPLORER],
+    L2R: [BAN_ANGULAR_ALL, BAN_SVELTE],
+    L2RN: [BAN_ANGULAR_ALL, BAN_SVELTE],
+    L2S: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE],
 
     // L3: Source-bound & domain composites — Router-free
-    L3: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE],
-    L3A: [BAN_ANGULAR_ROUTER, BAN_NG_SHARED, BAN_NG_EXPLORER],
-    L3R: [BAN_ANGULAR_ALL],
-    L3RN: [BAN_ANGULAR_ALL],
+    L3: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE, BAN_SVELTE],
+    L3A: [BAN_SVELTE, BAN_ANGULAR_ROUTER, BAN_NG_SHARED, BAN_NG_EXPLORER],
+    L3R: [BAN_ANGULAR_ALL, BAN_SVELTE],
+    L3RN: [BAN_ANGULAR_ALL, BAN_SVELTE],
+    L3S: [BAN_ANGULAR_ALL, BAN_REACT, BAN_REACT_DOM, BAN_REACT_NATIVE],
 
     // L4: Explorer/app surfaces — imperative Router banned via symbols, NavigationService allowed
     L4A: [],
     L4R: [],
+    L4S: [],
 
     // L5: Host apps / shell — Router allowed
     L5A: [],
     L5R: [],
     L5RN: [],
+    L5S: [],
 };
 
 /** Imported symbol names a layer may never bind, whatever module they came from. */
@@ -243,19 +262,24 @@ const FORBIDDEN_SYMBOLS: Record<UILayer, SymbolRule[]> = {
     L1A: WIDGET_FORBIDDEN_SYMBOLS,
     L1R: [],
     L1RN: [],
+    L1S: [],
     L2: [],
     L2A: WIDGET_FORBIDDEN_SYMBOLS,
     L2R: [],
     L2RN: [],
+    L2S: [],
     L3: [],
     L3A: WIDGET_FORBIDDEN_SYMBOLS,
     L3R: [],
     L3RN: [],
+    L3S: [],
     L4A: SURFACE_FORBIDDEN_SYMBOLS,
     L4R: SURFACE_FORBIDDEN_SYMBOLS,
+    L4S: SURFACE_FORBIDDEN_SYMBOLS,
     L5A: [],
     L5R: [],
     L5RN: [],
+    L5S: [],
 };
 
 /** Source regex constructs a layer may never contain. */
@@ -270,19 +294,24 @@ const FORBIDDEN_PATTERNS: Record<UILayer, PatternRule[]> = {
     L1A: GLOBAL_PROVIDER_PATTERNS,
     L1R: [],
     L1RN: [],
+    L1S: [],
     L2: [],
     L2A: GLOBAL_PROVIDER_PATTERNS,
     L2R: [],
     L2RN: [],
+    L2S: [],
     L3: [],
     L3A: GLOBAL_PROVIDER_PATTERNS,
     L3R: [],
     L3RN: [],
+    L3S: [],
     L4A: [],
     L4R: [],
+    L4S: [],
     L5A: [],
     L5R: [],
     L5RN: [],
+    L5S: [],
 };
 
 /** Dependency specifiers a layer may never declare. The manifest half of the module ban. */

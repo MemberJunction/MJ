@@ -57,6 +57,8 @@ export interface DisplayStageProps {
   ViewConfig: Record<string, unknown>;
   Provider?: GraphQLDataProvider | null;
   CancelBeforeEvents: boolean;
+  CanOpenEntityForm?: boolean;
+  OnOpenEntityForm?: (recordId: string, record: DisplayRecord) => void;
   OnRecordEvent: (entry: ShowcaseEventRecord) => void;
 }
 
@@ -98,6 +100,8 @@ export function DisplayStage(props: DisplayStageProps) {
     ViewConfig,
     Provider,
     CancelBeforeEvents,
+    CanOpenEntityForm,
+    OnOpenEntityForm,
     OnRecordEvent,
   } = props;
 
@@ -153,16 +157,36 @@ export function DisplayStage(props: DisplayStageProps) {
             RenderDetailRow={
               effectiveMasterDetail.enabled
                 ? (ctx: GridDetailRowContext) => (
-                    <GridRowDetailComposer
-                      Context={ctx}
-                      Schema={Schema}
-                      AllRows={Rows}
-                      MasterDetail={effectiveMasterDetail}
-                      Provider={Provider}
-                    />
+                    <div className="showcase-detail-stack">
+                      {CanOpenEntityForm && OnOpenEntityForm ? (
+                        <div className="showcase-detail-actions" style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+                          <button
+                            type="button"
+                            className="showcase-btn showcase-btn-sm showcase-btn-primary"
+                            data-testid="grid-detail-open-form"
+                            onClick={() => OnOpenEntityForm(ctx.RowKey, ctx.Record)}
+                          >
+                            Open Entity Form
+                          </button>
+                        </div>
+                      ) : null}
+                      <GridRowDetailComposer
+                        Context={ctx}
+                        Schema={Schema}
+                        AllRows={Rows}
+                        MasterDetail={effectiveMasterDetail}
+                        Provider={Provider}
+                      />
+                    </div>
                   )
                 : undefined
             }
+            OnAfterRowActivate={(args) => {
+              emitInfo('DataGrid', 'AfterRowActivate', `Activated row ${args.RowKey}`);
+              if (CanOpenEntityForm && OnOpenEntityForm) {
+                OnOpenEntityForm(args.RowKey, args.Record);
+              }
+            }}
             OnBeforeRowExpand={(args) =>
               emitCancelable('DataGrid', 'BeforeRowExpand', args, `Row ${args.RowKey} → ${args.Expanding ? 'expand' : 'collapse'}`)
             }

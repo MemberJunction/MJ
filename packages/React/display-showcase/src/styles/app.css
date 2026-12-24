@@ -823,3 +823,71 @@ body,
     border-bottom: 1px solid var(--mj-border-default);
   }
 }
+
+/* Live L2R EntityForm Drawer */
+.showcase-detail-actions,
+.showcase-form-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.showcase-form-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--mj-bg-overlay);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.showcase-form-drawer-panel {
+  width: min(860px, 94vw);
+  height: 100%;
+  background: var(--mj-bg-page);
+  border-left: 1px solid var(--mj-border-strong);
+  box-shadow: var(--mj-surface-overlay-shadow);
+  display: flex;
+  flex-direction: column;
+}
+
+.showcase-form-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--mj-surface-elevated-bg);
+  border-bottom: 1px solid var(--mj-border-default);
+}
+
+.showcase-form-drawer-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.showcase-form-drawer-badge {
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
+}
+
+.showcase-form-drawer-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.showcase-form-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+}
