@@ -13,7 +13,7 @@ import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfi
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
 import { NormalizeInviteOnlyUserHandling } from './auth/inviteOnlyPolicy.js';
-import { RegisterBulkEditPreviewTokenKeyMaterial } from './operations/EntityBulkExecuteFieldRulesOperation.js';
+import { RegisterBulkEditPreviewTokenKeyMaterial } from './operations/bulkEditPreviewKeyMaterial.js';
 import { DEFAULT_ROUTE_RATE_LIMITS, type RouteRateLimitName } from './routeRateLimitConfigUnits.js';
 import {
   RegisterServerUserImpersonationConfig,

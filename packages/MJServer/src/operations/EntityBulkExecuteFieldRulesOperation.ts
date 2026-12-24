@@ -67,9 +67,15 @@ import {
     type BulkExecuteFieldRulesOutput,
 } from '@memberjunction/viewing-core';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import {
+    PREVIEW_TOKEN_KEY_MATERIAL_STORE_KEY,
+    PREVIEW_TOKEN_SECRET_STORE_KEY,
+    RegisterBulkEditPreviewTokenKeyMaterial,
+    type BulkEditPreviewKeyMaterialConfig,
+} from './bulkEditPreviewKeyMaterial.js';
 
-const PREVIEW_TOKEN_SECRET_STORE_KEY = '__MJ_BULK_EDIT_PREVIEW_TOKEN_SECRET__';
-const PREVIEW_TOKEN_KEY_MATERIAL_STORE_KEY = '__MJ_BULK_EDIT_PREVIEW_KEY_MATERIAL__';
+export { RegisterBulkEditPreviewTokenKeyMaterial, type BulkEditPreviewKeyMaterialConfig };
+
 const PREVIEW_TOKEN_CONSUMED_JTI_STORE_KEY = '__MJ_BULK_EDIT_CONSUMED_PREVIEW_JTIS__';
 const PREVIEW_TOKEN_WARNED_STORE_KEY = '__MJ_BULK_EDIT_PREVIEW_EPHEMERAL_WARNED__';
 const PREVIEW_TOKEN_TTL_MS = 15 * 60 * 1000; // 15-minute validity window for a signed Dry-Run Preview confirmation token
@@ -77,22 +83,6 @@ const MIN_SECRET_LENGTH = 16; // Minimum character length for a configured previ
 const HKDF_KEY_BYTE_LENGTH = 32; // 256-bit HMAC key derived via HKDF-SHA256 for multi-node consistency
 const ESTIMATED_AI_TOKENS_PER_PROMPT_ROW = 800; // Conservative per-row token estimate for pre-flight AI prompt rule budgets
 const ESTIMATED_AI_USD_PER_PROMPT_ROW = 0.002; // Conservative per-row USD estimate when prompt pricing metadata is unavailable
-
-/** Server key material registered from `mj.config.cjs` during `LoadConfig()`. */
-export interface BulkEditPreviewKeyMaterialConfig {
-    ConfiguredSecret?: string;
-    FallbackKeyMaterial?: string;
-}
-
-/**
- * Registers stable key material from `mj.config.cjs` (`bulkEdit.previewTokenSecret` or fallback
- * server signing/API key material) so load-balanced MJAPI nodes verify preview tokens identically.
- */
-export function RegisterBulkEditPreviewTokenKeyMaterial(config: BulkEditPreviewKeyMaterialConfig): void {
-    const store = GetGlobalObjectStore();
-    store[PREVIEW_TOKEN_KEY_MATERIAL_STORE_KEY] = config;
-    delete store[PREVIEW_TOKEN_SECRET_STORE_KEY];
-}
 
 function getPreviewTokenSecret(): Buffer {
     const store = GetGlobalObjectStore();

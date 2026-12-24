@@ -237,7 +237,7 @@
         }
 
         @if (ShowBulkEditDialog) {
-          <mj-grid-bulk-edit-dialog
+          <mj-grid-bulk-edit-studio
             [IsOpen]="ShowBulkEditDialog"
             [Entity]="EffectiveEntity"
             [CurrentUser]="ProviderToUse.CurrentUser"
@@ -245,7 +245,7 @@
             [SelectedRows]="SelectedDisplayRecords"
             (Completed)="OnBulkEditCompleted($event)"
             (Cancelled)="ShowBulkEditDialog = false">
-          </mj-grid-bulk-edit-dialog>
+          </mj-grid-bulk-edit-studio>
         }
 
         @if (AddToListDialogConfig) {

@@ -10,7 +10,7 @@ describe('SafeTransformAstEvaluator — Pure Formula Helpers', () => {
             'ADD_DAYS', 'ADD_MONTHS', 'ADD_YEARS', 'TODAY', 'NOW', 'DATE', 'DIFF_DAYS',
             'COALESCE', 'IF', 'IS_EMPTY',
             'ROUND', 'ABS', 'FLOOR', 'CEIL', 'MIN', 'MAX', 'CLAMP',
-            'UPPER', 'LOWER', 'TRIM', 'CONCAT', 'REPLACE', 'LEFT', 'RIGHT',
+            'UPPER', 'LOWER', 'TRIM', 'CONCAT', 'REPLACE', 'LEFT', 'RIGHT', 'LEN',
         ]) {
             expect(SAFE_FORMULA_HELPER_NAMES).toContain(name);
         }
@@ -61,6 +61,11 @@ describe('SafeTransformAstEvaluator — Pure Formula Helpers', () => {
         expect(engine.Evaluate("REPLACE('a-b-c', '-', '_')", undefined, {})).toBe('a_b_c');
         expect(engine.Evaluate("LEFT('MemberJunction', 6)", undefined, {})).toBe('Member');
         expect(engine.Evaluate("RIGHT('MemberJunction', 8)", undefined, {})).toBe('Junction');
+        expect(engine.Evaluate("LEN('MemberJunction')", undefined, {})).toBe(14);
+        expect(engine.Evaluate("LEN(null)", undefined, {})).toBe(0);
+        expect(engine.Evaluate("LEN(undefined)", undefined, {})).toBe(0);
+        expect(engine.Evaluate("LEN(fields.Items)", undefined, { Items: ['a', 'b', 'c'] })).toBe(3);
+        expect(engine.Evaluate("IF(fields.LastName.endsWith('-y'), LEFT(fields.LastName, LEN(fields.LastName) - 2), fields.LastName)", undefined, { LastName: 'Chen-y' })).toBe('Chen');
 
         // Security invariants remain intact
         expect(engine.Compile("new Date()")).toBeInstanceOf(Error);

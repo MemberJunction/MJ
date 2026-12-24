@@ -6,6 +6,7 @@ import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction
 import { createFakeProvider, renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { ApplyUniversalRefinements } from '@memberjunction/ng-data-viewer';
 import { EntityViewerComponent } from './entity-viewer.component';
+import { GridBulkEditStudioComponent } from '../entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { ViewTypeEngine } from '../view-types/view-type.engine';
 import { GanttViewType } from '../view-types/descriptors/gantt-view-type';
 import { GraphViewType } from '../view-types/descriptors/graph-view-type';
@@ -51,7 +52,7 @@ class DataViewerStub {
   @Input() MultiSelectActive = false;
 }
 
-const CHILDREN = [SwitcherStub, RecycleChipStub, DataViewerStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [SwitcherStub, RecycleChipStub, DataViewerStub, StubEmptyStateComponent, StubLoadingComponent, GridBulkEditStudioComponent];
 const ENTITY = { Name: 'Accounts' } as unknown as EntityInfo;
 type OnInitProto = { ngOnInit: () => void };
 
@@ -321,10 +322,12 @@ describe('EntityViewerComponent (DOM)', () => {
       }
       return { Success: true, Results: [{ ID: 'row-1', Name: 'Remaining' }], TotalRowCount: 40, RowCount: 1 };
     };
-    fakeProvider.RunView = vi.fn().mockImplementation(async () => nextResult());
-    fakeProvider.RunViews = vi.fn().mockImplementation(async (params: unknown[]) => {
-      const res = nextResult();
-      return params.map(() => res);
+    Object.assign(fakeProvider, {
+      RunView: vi.fn().mockImplementation(async () => nextResult()),
+      RunViews: vi.fn().mockImplementation(async (params: unknown[]) => {
+        const res = nextResult();
+        return params.map(() => res);
+      }),
     });
 
     const f = render({ entity: realEntity });
@@ -926,5 +929,39 @@ describe('EntityViewerComponent — unified 13-modality <mj-data-viewer> routing
     expect(comp.UseDataViewerHost).toBe(false);
     const legacyHost = query(f, '[data-testid="dynamic-view-host"]') as HTMLElement | null;
     expect(legacyHost?.hidden).toBe(false);
+  });
+
+  it('mounts <mj-grid-bulk-edit-studio> (not legacy <mj-grid-bulk-edit-dialog>) when Bulk Edit is open', () => {
+    const studioEntity = new EntityInfo({
+      ID: 'ent-accounts-studio',
+      Name: 'Accounts',
+      AllowUpdateAPI: true,
+      Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false },
+        { Name: 'Name', Type: 'nvarchar', Length: 100, AllowsNull: false, AllowUpdateAPI: true },
+      ],
+    });
+    studioEntity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
+    studioEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+    studioEntity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
+
+    const fakeProvider = createFakeProvider({ entities: [studioEntity] });
+    vi.spyOn(EntityViewerComponent.prototype as unknown as OnInitProto, 'ngOnInit').mockImplementation(() => undefined);
+    const f = renderComponentFixture(EntityViewerComponent, {
+      imports: CHILDREN,
+      declarations: [EntityViewerComponent],
+      inputs: { Provider: fakeProvider, Records: [{ ID: '1', Name: 'Acme' }] },
+      setup: (c) => {
+        const priv = c as unknown as { _entity: EntityInfo | null };
+        priv._entity = studioEntity;
+        c.UseDataViewerHost = true;
+        c.ShowBulkEditDialog = true;
+      },
+    });
+    f.detectChanges();
+
+    expect(query(f, 'mj-grid-bulk-edit-studio')).not.toBeNull();
+    expect(query(f, 'mj-grid-bulk-edit-studio [role="dialog"]')).not.toBeNull();
+    expect(query(f, 'mj-grid-bulk-edit-dialog')).toBeNull();
   });
 });

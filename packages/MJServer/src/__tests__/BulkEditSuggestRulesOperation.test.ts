@@ -126,8 +126,8 @@ describe('BulkEditSuggestRulesServerOperation ("Just Ask for Bulk Edit")', () =>
             return JSON.stringify({
                 summary: 'Drafted rules with a mix of valid and invalid suggestions.',
                 rules: [
-                    // Valid formula rule
-                    { TargetField: 'LastName', Source: { Kind: 'formula', Expression: "CONCAT(fields.LastName, '-y')" } },
+                    // Valid formula rule using LEN + LEFT helper composition
+                    { TargetField: 'LastName', Source: { Kind: 'formula', Expression: "IF(fields.LastName.endsWith('-y'), LEFT(fields.LastName, LEN(fields.LastName) - 2), CONCAT(fields.LastName, '-y'))" } },
                     // Invalid: attempts to use forbidden eval()
                     { TargetField: 'Status', Source: { Kind: 'formula', Expression: "eval('Active')" } },
                     // Invalid: attempts to write FLS update-denied field LockedTier

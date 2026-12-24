@@ -80,6 +80,9 @@ export class GridBulkEditStudioComponent implements AfterViewInit, OnChanges, On
       this.teardown();
       return;
     }
+    if (!this.IsOpen && !this.session) {
+      return;
+    }
 
     if (rebuild || !this.session || !this.controller) {
       this.teardown();

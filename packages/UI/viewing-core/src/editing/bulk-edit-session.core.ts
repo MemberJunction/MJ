@@ -674,7 +674,9 @@ export class BulkEditSessionCore {
       ? [CreateDefaultBulkEditDraftRule(writableFields, `rule-${this.nextRuleSeq++}`)]
       : [];
 
-    const rpEntity = this.provider.EntityByName('MJ: Record Processes');
+    const rpEntity = typeof this.provider.EntityByName === 'function'
+      ? this.provider.EntityByName('MJ: Record Processes')
+      : undefined;
     const canSaveTemplate = Boolean(
       rpEntity &&
       this.currentUser &&

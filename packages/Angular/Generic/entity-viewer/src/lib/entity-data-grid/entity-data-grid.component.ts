@@ -27,6 +27,7 @@ import {
   BuildPkString,
   BuildPolymorphicCompositeKey,
   BuildUsablePkString,
+  type BulkExecuteFieldRulesOutput,
   BulkFieldEditResult,
   CanInlineEditField,
   CanonicalizeColumnFields,
@@ -53,7 +54,7 @@ import {
   ViewingRecord,
   type GridDensityMode,
 } from '@memberjunction/viewing-core';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation, ResolvePlatformKey } from '@memberjunction/core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, type IMetadataProvider, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation, ResolvePlatformKey } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -6657,8 +6658,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return Boolean(this._entityInfo.GetUserPermisions(user).CanDelete);
   }
 
-  public get MutationProvider(): GridMutationProvider | null {
-    return (this.ProviderToUse as GridMutationProvider) ?? null;
+  public get MutationProvider(): (GridMutationProvider & IMetadataProvider) | null {
+    return (this.ProviderToUse as (GridMutationProvider & IMetadataProvider) | null) ?? null;
   }
 
   public get CurrentGridUser() {
@@ -7045,11 +7046,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     this.cdr.markForCheck();
   }
 
-  public async OnBulkEditCompleted(result: BulkFieldEditResult): Promise<void> {
+  public async OnBulkEditCompleted(result: BulkExecuteFieldRulesOutput | BulkFieldEditResult): Promise<void> {
     this.ShowBulkEditDialog = false;
     this.cdr.markForCheck();
+    const updatedCount = 'UpdatedCount' in result ? result.UpdatedCount : result.updatedCount;
     MJNotificationService.Instance?.CreateSimpleNotification(
-      `Updated ${result.updatedCount} ${result.updatedCount === 1 ? 'record' : 'records'}.`,
+      `Updated ${updatedCount} ${updatedCount === 1 ? 'record' : 'records'}.`,
       'success',
       3500
     );

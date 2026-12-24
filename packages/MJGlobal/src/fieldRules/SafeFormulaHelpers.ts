@@ -245,6 +245,12 @@ function rightString(raw: unknown, rawCount: unknown): string {
     return clampStringResult(str.slice(Math.max(0, str.length - Math.trunc(count))));
 }
 
+function lengthOfValue(raw: unknown): number {
+    if (raw === null || raw === undefined) return 0;
+    if (Array.isArray(raw)) return raw.length;
+    return String(raw).length;
+}
+
 /**
  * Pure, AST-safe formula helper callables registered in {@link SafeTransformAstEvaluator}.
  */
@@ -273,6 +279,7 @@ export const SAFE_FORMULA_HELPERS: ReadonlyMap<string, SafeHelperFn> = new Map<s
     ['REPLACE', replaceString],
     ['LEFT', leftString],
     ['RIGHT', rightString],
+    ['LEN', lengthOfValue],
 ]);
 
 /** Ordered list of all AST-safe formula helper function names for UI chips & AI prompts. */

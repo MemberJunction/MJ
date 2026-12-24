@@ -9,7 +9,7 @@ import {
   ResetViewerQueryCursorState,
 } from './viewer-query-planner.util';
 
-function makeSinglePkEntity(fields?: Partial<EntityInfo>['Fields']): EntityInfo {
+function makeSinglePkEntity(fields?: Array<Record<string, unknown>>): EntityInfo {
   return new EntityInfo({
     ID: 'E0000200-0000-0000-0000-000000000200',
     Name: 'Contacts',

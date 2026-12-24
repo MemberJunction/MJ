@@ -681,12 +681,14 @@
   (Closed)="OnContextMenuClosed()">
 </mj-grid-context-menu>
 
-<mj-grid-bulk-edit-dialog
-  [IsOpen]="ShowBulkEditDialog"
-  [Entity]="EntityInfo"
-  [CurrentUser]="CurrentGridUser"
-  [Provider]="MutationProvider"
-  [SelectedRows]="ShowBulkEditDialog ? SelectedRowDataForBulk : []"
-  (Completed)="OnBulkEditCompleted($event)"
-  (Cancelled)="OnBulkEditCancelled()">
-</mj-grid-bulk-edit-dialog>
+@if (ShowBulkEditDialog) {
+  <mj-grid-bulk-edit-studio
+    [IsOpen]="ShowBulkEditDialog"
+    [Entity]="EntityInfo"
+    [CurrentUser]="CurrentGridUser"
+    [Provider]="MutationProvider"
+    [SelectedRows]="SelectedRowDataForBulk"
+    (Completed)="OnBulkEditCompleted($event)"
+    (Cancelled)="OnBulkEditCancelled()">
+  </mj-grid-bulk-edit-studio>
+}

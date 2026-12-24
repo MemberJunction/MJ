@@ -9,7 +9,7 @@ import { GRID_DENSITY_ROW_HEIGHT, type GridDensityMode } from '@memberjunction/v
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
 import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
-import { GridBulkEditDialogComponent } from './grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridBulkEditStudioComponent } from './grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { ExcelAddinClient } from '@memberjunction/excel-addin';
 
@@ -56,7 +56,7 @@ const CHILDREN = [
   MJButtonDirective,
   GridContextMenuComponent,
   GridBulkActionBarComponent,
-  GridBulkEditDialogComponent,
+  GridBulkEditStudioComponent,
 ];
 type RefreshProto = { Refresh: () => Promise<void> };
 
@@ -163,7 +163,7 @@ describe('EntityDataGridComponent (DOM)', () => {
 
     const goToPage = vi.fn();
     let totalPages = 5;
-    (grid as GridApiTestAccessor).gridApi = {
+    (grid as unknown as GridApiTestAccessor).gridApi = {
       isDestroyed: () => false,
       getGridOption: (k: string) => (k === 'pagination' ? true : undefined),
       paginationGetCurrentPage: () => 3,
@@ -174,7 +174,7 @@ describe('EntityDataGridComponent (DOM)', () => {
       viewport.scrollTop = 0; // Simulate AG Grid resetting viewport scroll on rowData replace
     });
 
-    await grid.OnBulkEditCompleted({ success: true, updatedCount: 2, failedCount: 0, errors: [] });
+    await grid.OnBulkEditCompleted({ success: true, totalAttempted: 2, updatedCount: 2, batchCount: 1, failedBatchIndices: [] });
     await Promise.resolve();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(goToPage).toHaveBeenCalledWith(3);
@@ -183,10 +183,30 @@ describe('EntityDataGridComponent (DOM)', () => {
     // Clamps to last valid page when total pages shrank after bulk edit
     goToPage.mockClear();
     totalPages = 2;
-    await grid.OnBulkEditCompleted({ success: true, updatedCount: 2, failedCount: 0, errors: [] });
+    await grid.OnBulkEditCompleted({
+      Success: true,
+      Mode: 'apply',
+      TotalAttempted: 2,
+      ChangedRecordCount: 2,
+      UpdatedCount: 2,
+      SkippedCount: 0,
+      FailedCount: 0,
+      FailedRecordKeys: [],
+      Diffs: [],
+      ValidationErrors: [],
+      Warnings: [],
+    });
     await Promise.resolve();
     expect(goToPage).toHaveBeenCalledWith(1);
     expect(viewport.scrollTop).toBe(320);
+  });
+
+  it('renders <mj-grid-bulk-edit-studio> (not legacy dialog) when bulk edit is opened', () => {
+    const f = render();
+    f.componentInstance.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(query(f, 'mj-grid-bulk-edit-studio')).not.toBeNull();
+    expect(query(f, 'mj-grid-bulk-edit-dialog')).toBeNull();
   });
 
   // Pinned because a broken template expression still type-checks and would pass a presence check.
