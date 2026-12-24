@@ -795,7 +795,7 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       slots.RenderDetailRow = (container: HTMLElement, record: DisplayRecord, rowKey: string) => {
         const tpl = this.detailRowTemplate;
         if (!tpl) return;
-        this.mountContentSlot(container, tpl, {
+        return this.mountContentSlot(container, tpl, {
           $implicit: record,
           Row: record,
           RowKey: rowKey,
@@ -1017,7 +1017,7 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
     viewRef.detectChanges();
   }
 
-  private mountContentSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+  private mountContentSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): () => void {
     const existing = this.contentSlotViews.get(container);
     if (existing && !existing.destroyed) {
       existing.destroy();
@@ -1029,6 +1029,14 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       container.appendChild(node as Node);
     }
     viewRef.detectChanges();
+    return () => {
+      if (this.contentSlotViews.get(container) === viewRef) {
+        this.contentSlotViews.delete(container);
+      }
+      if (!viewRef.destroyed) {
+        viewRef.destroy();
+      }
+    };
   }
 
   private pruneDisconnectedSlotViews(): void {

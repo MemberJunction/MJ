@@ -17,9 +17,9 @@ import {
 } from '@memberjunction/ui-primitives-core/core';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
+import { EscapeCsvCell as CanonicalEscapeCsvCell, EscapeTsvCell as CanonicalEscapeTsvCell, EscapeXmlText } from '../utils/tabular-export.util.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/; // OWASP CSV formula-injection leading characters
 const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'A']);
 
 let uidCounter = 0;
@@ -403,13 +403,17 @@ export function OpenAccessibleModalDialog(doc: Document, options: AccessibleDial
   return close;
 }
 
-/** Escapes a CSV cell per RFC-4180 while neutralizing spreadsheet formula triggers. */
-export function EscapeCsvCell(value: string | number | boolean | null | undefined): string {
-  if (value === null || value === undefined) return '';
-  const raw = String(value);
-  const safe = FORMULA_TRIGGER_RE.test(raw) ? `'${raw}` : raw;
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+/** Escapes a CSV cell per RFC-4180 while neutralizing spreadsheet formula triggers on strings only. */
+export function EscapeCsvCell(value: unknown): string {
+  return CanonicalEscapeCsvCell(value);
 }
+
+/** Escapes a TSV cell while neutralizing spreadsheet formula triggers on strings only. */
+export function EscapeTsvCell(value: unknown): string {
+  return CanonicalEscapeTsvCell(value);
+}
+
+export { EscapeXmlText };
 
 /** Converts a generic value into a readable display string without crashing on objects. */
 export function FormatPlainValue(value: unknown): string {

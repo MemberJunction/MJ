@@ -43,6 +43,7 @@ import {
 } from '@memberjunction/display-core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
   AnalyzeDatasetGrain,
   CompileQueryBindings,
@@ -110,7 +111,7 @@ const MAX_RECOMMENDATIONS_SHOWN = 6; // Keeps 1-click recommendation list compac
 @Component({
   standalone: true,
   selector: 'mj-master-detail-prop-sheet',
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
   styleUrls: ['./master-detail-prop-sheet.component.css'],

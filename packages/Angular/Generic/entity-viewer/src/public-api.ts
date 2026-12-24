@@ -95,7 +95,6 @@ export * from './lib/view-types/renderers/chart-view-prop-sheet.component';
 export * from './lib/view-types/renderers/pivot-view-prop-sheet.component';
 export * from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
 export * from './lib/view-types/renderers/drilldown-tabs.helper';
-export * from './lib/view-types/renderers/drilldown-tabs-pane.component';
 
 // Wire-level query planner helper
 export * from './lib/entity-viewer/viewer-query-planner.util';

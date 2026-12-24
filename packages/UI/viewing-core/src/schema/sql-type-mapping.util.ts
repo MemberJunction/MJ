@@ -5,8 +5,13 @@
 
 import { EntityFieldInfo, IsDateOnlySQLType } from '@memberjunction/core';
 import {
+  ComputeSampleMaxAbs,
   FormatFieldDisplayName,
   InferFieldSemanticRole,
+  InferPercentScaleFromSamples,
+  IsCurrencyFieldName,
+  IsNonGroupedIntegerFieldName,
+  IsPercentFieldName,
   type DataFieldSemanticRole,
   type DataFieldType,
   type DisplayFieldValue,
@@ -48,18 +53,15 @@ const BINARY_SQL_TYPES = new Set(['binary', 'varbinary', 'image', 'bytea', 'blob
 const JSON_SQL_TYPES = new Set(['json', 'jsonb']);
 const VECTOR_SQL_TYPES = new Set(['vector', 'halfvec', 'sparsevec']);
 
-const CURRENCY_NAME_PATTERNS = [
-  'amount',
-  'price',
-  'cost',
-  'revenue',
-  'budget',
-  'salary',
-  'balance',
-  'total',
-];
-
-const PERCENT_NAME_PATTERNS = ['percent', 'pct', 'margin', 'ratio', 'rate'];
+/** Additional inference hints controlling {@link InferSQLFieldFormat}. */
+export interface InferSQLFieldFormatOptions {
+  /** True when the field is a foreign key (suppresses thousands separators on integer FKs). */
+  IsForeignKey?: boolean;
+  /** True when the field is an aggregate/summary expression (e.g. COUNT(*) AS TotalX — never currency when integer). */
+  IsSummary?: boolean;
+  /** Optional sample values for the column used to infer percent scale (`'fraction'` vs `'whole'`) and rate heuristics. */
+  SampleValues?: readonly unknown[];
+}
 
 /**
  * Strips length/precision parameters from a SQL type string (e.g. `'nvarchar(100)'` -> `'nvarchar'`).
@@ -125,9 +127,9 @@ export function InferSQLFieldFormat(
   fieldName: string,
   isKey: boolean,
   semanticRole?: DataFieldSemanticRole,
+  options?: InferSQLFieldFormatOptions,
 ): IDataFieldFormat | undefined {
   const base = ExtractSQLBaseType(sqlType) ?? '';
-  const lower = fieldName.trim().toLowerCase();
 
   if (dataType === 'date') {
     return { Kind: 'date' };
@@ -135,21 +137,34 @@ export function InferSQLFieldFormat(
   if (dataType === 'datetime') {
     return { Kind: 'datetime' };
   }
-  if (dataType !== 'number' || isKey) {
+  if (dataType !== 'number') {
     return undefined;
   }
+
+  const isIntSql = NUMERIC_INTEGER_SQL_TYPES.has(base);
+  if (isKey || options?.IsForeignKey) {
+    return isIntSql ? { Kind: 'integer', UseGrouping: false } : undefined;
+  }
+
+  // Integer summary expressions (e.g. COUNT(*) AS TotalEnrollments) must never be classified as currency
+  const allowCurrencyByName = !(options?.IsSummary && isIntSql);
   if (
     CURRENCY_SQL_TYPES.has(base) ||
-    semanticRole === 'currency' ||
-    CURRENCY_NAME_PATTERNS.some((p) => lower.includes(p))
+    (allowCurrencyByName && (semanticRole === 'currency' || IsCurrencyFieldName(fieldName)))
   ) {
     return { Kind: 'currency', CurrencyCode: 'USD', Decimals: 2 };
   }
-  if (semanticRole === 'progress' || PERCENT_NAME_PATTERNS.some((p) => lower.includes(p))) {
-    return { Kind: 'percent', Decimals: 1 };
+
+  const sampleMaxAbs = options?.SampleValues ? ComputeSampleMaxAbs(options.SampleValues) : undefined;
+  if (semanticRole === 'progress' || IsPercentFieldName(fieldName, { SampleMaxAbs: sampleMaxAbs })) {
+    const scale = options?.SampleValues ? InferPercentScaleFromSamples(options.SampleValues) : 'whole';
+    return { Kind: 'percent', Decimals: 1, Scale: scale };
   }
-  if (NUMERIC_INTEGER_SQL_TYPES.has(base)) {
-    return { Kind: 'integer' };
+
+  if (isIntSql) {
+    return IsNonGroupedIntegerFieldName(fieldName)
+      ? { Kind: 'integer', UseGrouping: false }
+      : { Kind: 'integer' };
   }
   return { Kind: 'decimal', Decimals: 2 };
 }

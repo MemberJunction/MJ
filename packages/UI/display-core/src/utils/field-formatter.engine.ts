@@ -6,6 +6,7 @@
 import type { DisplayFieldValue, IDataFieldFormat, IDataFieldSchema } from '../types/dataset-schema.js';
 import { CreateCurrencyFormatter } from '../types/view-type-config-schemas.js';
 import { FormatIsoDateUtc } from './date-utils.js';
+import { IsCurrencyFieldName as IsCurrencyFieldNameToken, IsNonGroupedIntegerFieldName } from './field-name-tokens.util.js';
 
 const DEFAULT_TEXT_TRUNCATE_LENGTH = 100; // UX: bounds long text inside compact cells/cards
 const COMPACT_MILLION_THRESHOLD = 1_000_000; // Display unit scale: 1M+ formatted as X.XM
@@ -71,7 +72,9 @@ export class FieldFormatterEngine {
     }
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
     if (typeof value === 'number') {
-      if (field.IsKey) return String(value);
+      if (field.IsKey || (Number.isInteger(value) && IsNonGroupedIntegerFieldName(field.Name))) {
+        return String(value);
+      }
       if (field.SemanticRole === 'currency' || this.IsCurrencyFieldName(field.Name)) {
         const fmt = CreateCurrencyFormatter('USD', options?.Locale ?? 'en-US', 2);
         return fmt ? fmt(value) : `$${value.toLocaleString(options?.Locale)}`;
@@ -101,7 +104,8 @@ export class FieldFormatterEngine {
       case 'percent': {
         const num = Number(value);
         if (!Number.isFinite(num)) return String(value);
-        const normalized = Math.abs(num) > 1 ? num / 100 : num;
+        // Column-wide scale prevents values on either side of 1 inside the same column from flipping scales
+        const normalized = spec.Scale === 'fraction' ? num : num / 100;
         return new Intl.NumberFormat(locale, {
           style: 'percent',
           minimumFractionDigits: spec.Decimals ?? 0,
@@ -110,13 +114,21 @@ export class FieldFormatterEngine {
       }
       case 'integer': {
         const num = Number(value);
-        return Number.isFinite(num) ? Math.round(num).toLocaleString(locale) : String(value);
+        if (!Number.isFinite(num)) return String(value);
+        return new Intl.NumberFormat(locale, {
+          maximumFractionDigits: 0,
+          useGrouping: spec.UseGrouping ?? true,
+        }).format(Math.round(num));
       }
       case 'decimal': {
         const num = Number(value);
         if (!Number.isFinite(num)) return String(value);
         const d = spec.Decimals ?? 2;
-        return new Intl.NumberFormat(locale, { minimumFractionDigits: d, maximumFractionDigits: d }).format(num);
+        return new Intl.NumberFormat(locale, {
+          minimumFractionDigits: d,
+          maximumFractionDigits: d,
+          useGrouping: spec.UseGrouping ?? true,
+        }).format(num);
       }
       case 'date':
         return this.FormatDefaultDate(value, true, true, locale);
@@ -124,7 +136,7 @@ export class FieldFormatterEngine {
         return this.FormatDefaultDate(value, dateOnly, true, locale);
       case 'duration': {
         const num = Number(value);
-        return Number.isFinite(num) ? `${num}d` : String(value);
+        return Number.isFinite(num) ? `${num}${spec.Unit ?? 'd'}` : String(value);
       }
       case 'bytes': {
         const bytes = Number(value);
@@ -133,23 +145,34 @@ export class FieldFormatterEngine {
         if (bytes >= 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
         return `${bytes} B`;
       }
+      default:
+        return String(value);
     }
   }
 
-  /** Formats numeric KPIs compactly (`1.5M`, `12.3K`, or localized currency/number). */
+  /** Formats numeric KPIs compactly (`1.5M`, `-$2.5M`, `12.3K`, or localized currency/number). */
   public static FormatCompactNumber(value: DisplayFieldValue, fieldName: string): string {
     if (value === null || value === undefined) return '-';
     const num = Number(value);
     if (!Number.isFinite(num)) return String(value);
-    if (num >= COMPACT_MILLION_THRESHOLD) return `${(num / COMPACT_MILLION_THRESHOLD).toFixed(1)}M`;
-    if (num >= COMPACT_THOUSAND_THRESHOLD) return `${(num / COMPACT_THOUSAND_THRESHOLD).toFixed(1)}K`;
-    return this.IsCurrencyFieldName(fieldName) ? `$${num.toLocaleString('en-US')}` : num.toLocaleString('en-US');
+    const isCurrency = this.IsCurrencyFieldName(fieldName);
+    const abs = Math.abs(num);
+    const sign = num < 0 ? '-' : '';
+    if (abs >= COMPACT_MILLION_THRESHOLD) {
+      return `${sign}${(abs / COMPACT_MILLION_THRESHOLD).toFixed(1)}M`;
+    }
+    if (abs >= COMPACT_THOUSAND_THRESHOLD) {
+      return `${sign}${(abs / COMPACT_THOUSAND_THRESHOLD).toFixed(1)}K`;
+    }
+    if (isCurrency) {
+      const fmt = CreateCurrencyFormatter('USD', 'en-US', Number.isInteger(num) ? 0 : 2);
+      return fmt ? fmt(num) : `${sign}$${abs.toLocaleString('en-US')}`;
+    }
+    return num.toLocaleString('en-US');
   }
 
-  /** Heuristic check for currency-named columns. */
+  /** Heuristic check for currency-named columns (delegates to shared whole-token classifier). */
   public static IsCurrencyFieldName(fieldName: string): boolean {
-    const lower = fieldName.toLowerCase();
-    if (/(?:rank|score|index|rating|tier|count)$/.test(lower)) return false;
-    return ['amount', 'price', 'cost', 'total', 'revenue', 'value', 'salary', 'budget'].some((p) => lower.includes(p));
+    return IsCurrencyFieldNameToken(fieldName);
   }
 }

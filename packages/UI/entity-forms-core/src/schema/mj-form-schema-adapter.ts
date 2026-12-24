@@ -139,19 +139,28 @@ export function BuildRelatedSectionFilter(
     const cleanTargetField = rel.JoinField.replace(/^\[|\]$/g, '').trim();
     const targetFieldObj = relatedEntity.Fields.find((f) => f.Name.toLowerCase() === cleanTargetField.toLowerCase());
     const relatedTargetName = targetFieldObj?.Name ?? (relatedEntity.PrimaryKeys.length === 1 ? relatedEntity.FirstPrimaryKey?.Name : undefined); // first-pk-ok: fallback guarded by relatedEntity.PrimaryKeys.length === 1
-    const validIdentifier = /^[A-Za-z_][A-Za-z0-9_.\s]*$/;
+    const validSimpleIdent = /^[A-Za-z_][A-Za-z0-9_]*$/;
     if (
       !joinView ||
       !joinField ||
       !inverseField ||
       !relatedTargetName ||
-      !validIdentifier.test(joinView) ||
-      !validIdentifier.test(joinField) ||
-      !validIdentifier.test(inverseField)
+      !validSimpleIdent.test(joinField) ||
+      !validSimpleIdent.test(inverseField)
     ) {
       return null;
     }
-    baseFilter = `[${relatedTargetName}] IN (SELECT [${inverseField}] FROM [${joinView}] WHERE [${joinField}] = '${escapedKey}')`;
+    const rawParts = joinView.split('.').map((part) => part.replace(/^[\["]|[\]"]$/g, '').trim()).filter((p) => p.length > 0);
+    if (rawParts.length === 0 || rawParts.length > 2 || rawParts.some((part) => !validSimpleIdent.test(part))) {
+      return null;
+    }
+    const fallbackSchema = relatedEntity.SchemaName?.trim();
+    const qualifiedParts =
+      rawParts.length === 1 && fallbackSchema && validSimpleIdent.test(fallbackSchema)
+        ? [fallbackSchema, rawParts[0]!]
+        : rawParts;
+    const formattedJoinView = qualifiedParts.map((part) => `[${part}]`).join('.');
+    baseFilter = `[${relatedTargetName}] IN (SELECT [${inverseField}] FROM ${formattedJoinView} WHERE [${joinField}] = '${escapedKey}')`;
   } else {
     const cleanJoinField = rel.JoinField.replace(/^\[|\]$/g, '').trim();
     const validatedField = relatedEntity.Fields.find(

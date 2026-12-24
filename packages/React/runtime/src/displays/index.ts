@@ -3,4 +3,4 @@
  * @module @memberjunction/react-runtime/displays
  */
 
-export * from './mj-display-registry';
+export * from './mj-display-registry.js';

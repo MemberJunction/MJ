@@ -204,7 +204,7 @@ const render = (state: State = {}) =>
   });
 type Fx = ReturnType<typeof render>;
 const viewerStub = (f: Fx) => f.debugElement.query(By.directive(DataViewerStub))?.componentInstance as DataViewerStub | undefined;
-const actionBtns = (f: Fx) => Array.from(f.nativeElement.querySelectorAll('.query-actions .btn')) as HTMLElement[];
+const actionBtns = (f: Fx) => Array.from(f.nativeElement.querySelectorAll('.query-actions > button:not(.qv-export-snapshot-btn)')) as HTMLElement[];
 
 describe('QueryViewerComponent (DOM)', () => {
   afterEach(() => vi.restoreAllMocks());

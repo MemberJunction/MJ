@@ -10,7 +10,7 @@
     "./catalog": "L0",
     "./dom": "L1"
   },
-  "sideEffects": false,
+  "sideEffects": ["*.css"],
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

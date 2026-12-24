@@ -352,6 +352,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   // ---- Canonical L0 Outputs ----
   @Output() BeforeMarkerSelect = new EventEmitter<BeforeMarkerSelectEventArgs<MapComponent>>();
   @Output() AfterMarkerSelect = new EventEmitter<AfterMarkerSelectEventArgs<MapComponent>>();
+  @Output() AfterMarkerOpen = new EventEmitter<AfterMarkerSelectEventArgs<MapComponent>>();
   @Output() BeforeRegionSelect = new EventEmitter<BeforeRegionSelectEventArgs<MapComponent>>();
   @Output() AfterRegionSelect = new EventEmitter<AfterRegionSelectEventArgs<MapComponent>>();
   @Output() BeforeRenderModeChange = new EventEmitter<BeforeRenderModeChangeEventArgs<MapComponent>>();
@@ -690,6 +691,13 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       );
       this.LiveAnnouncement = `Selected location ${l1Args.PinKey}.`;
       this.cdr.markForCheck();
+    });
+
+    ctrl.On('AfterMapPinOpen', (l1Args: AfterMapPinSelectEventArgs) => {
+      const row = this.rowByKey.get(l1Args.PinKey);
+      this.AfterMarkerOpen.emit(
+        new AfterMarkerSelectEventArgs(this, l1Args.PinKey, l1Args.Latitude, l1Args.Longitude, row?.Record ?? {}),
+      );
     });
 
     ctrl.On('BeforeMapRegionSelect', (l1Args: BeforeMapRegionSelectEventArgs) => {

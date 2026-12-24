@@ -415,7 +415,8 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public CurrentPageNumber: number = 1;
 
     private savedViewTypeId: string | null = null;
-    private lastRunResult: RunQueryResult | null = null;
+    private runSeq = 0;
+    private readonly capturedResultByRows = new WeakMap<readonly unknown[], RunQueryResult>();
     private lastPersistedDisplayJson: string | null = null;
     private persistDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     private recordSaveChain: Promise<boolean> = Promise.resolve(true);
@@ -519,7 +520,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     private async executeRunQueryWithCapture(params: RunQueryParams): Promise<RunQueryResult> {
         const result = await this.RunQueryToUse.RunQuery(params);
-        this.lastRunResult = result;
+        if (Array.isArray(result.Results)) {
+            this.capturedResultByRows.set(result.Results, result);
+        }
         return result;
     }
 
@@ -542,6 +545,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this._queryInfo = null;
         this.QuerySchema = null;
         this.QueryDataSource = null;
+        this.runSeq += 1;
         this.ActiveDisplayConfig = this._displayConfigurationInput;
         this.ActiveViewType = 'Grid';
         this.savedViewTypeId = null;
@@ -593,7 +597,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             return;
         }
 
-        await this.loadSavedState();
+        await this.loadSavedState(queryId);
         if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
             return;
         }
@@ -664,53 +668,68 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     // State Persistence (`MJ: Queries.ViewTypeID` & `DisplayState` — NEVER `Configuration`!)
     // ========================================
 
-    private async loadSavedState(): Promise<void> {
-        if (!this._queryId) return;
+    private async loadSavedState(queryId: string): Promise<void> {
+        if (!queryId) return;
 
         try {
             const recordDisplayConfig = ParseQueryDisplayState(this._queryInfo?.DisplayState);
+            let parsedGridState: QueryGridState | null = null;
+            let resolvedViewTypeId: string | null = null;
+            let resolvedConfig: IDisplayConfiguration | null = null;
+            let shouldUpdateConfig = false;
+            let parsedParams: QueryParameterValues | null = null;
 
             if (this.PersistState) {
-                const gridStateKey = GetQueryGridStateKey(this._queryId);
-                const gridStateSetting = await this.getUserSetting(gridStateKey);
+                const gridStateSetting = await this.getUserSetting(GetQueryGridStateKey(queryId));
+                if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
                 if (gridStateSetting) {
-                    const parsedGridState = JSON.parse(gridStateSetting) as QueryGridState;
-                    this.runInZoneAndMarkForCheck(() => {
-                        this.SavedGridState = parsedGridState;
-                    });
+                    parsedGridState = JSON.parse(gridStateSetting) as QueryGridState;
                 }
 
-                const userDisplaySetting = await this.getUserSetting(GetQueryDisplayStateKey(this._queryId));
+                const userDisplaySetting = await this.getUserSetting(GetQueryDisplayStateKey(queryId));
+                if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
                 const userDisplayConfig = ParseQueryDisplayState(userDisplaySetting);
-                const userViewTypeId = await this.getUserSetting(GetQueryViewTypeIdKey(this._queryId));
-                this.savedViewTypeId = userViewTypeId?.trim() || null;
 
-                const resolvedConfig =
+                const userViewTypeId = await this.getUserSetting(GetQueryViewTypeIdKey(queryId));
+                if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
+                resolvedViewTypeId = userViewTypeId?.trim() || null;
+
+                resolvedConfig =
                     this._displayConfigurationInput ??
                     userDisplayConfig ??
                     recordDisplayConfig ??
-                    BuildQueryDisplayConfigFromLegacyGridState(this.SavedGridState);
-                this.runInZoneAndMarkForCheck(() => {
-                    this.ActiveDisplayConfig = resolvedConfig;
-                });
-                this.lastPersistedDisplayJson = SerializeQueryDisplayState(StripTransientUniversalSettings(resolvedConfig));
+                    BuildQueryDisplayConfigFromLegacyGridState(parsedGridState);
+                shouldUpdateConfig = true;
             } else if (!this._displayConfigurationInput && recordDisplayConfig) {
-                this.runInZoneAndMarkForCheck(() => {
-                    this.ActiveDisplayConfig = recordDisplayConfig;
-                });
-                this.lastPersistedDisplayJson = SerializeQueryDisplayState(StripTransientUniversalSettings(recordDisplayConfig));
+                resolvedConfig = recordDisplayConfig;
+                shouldUpdateConfig = true;
             }
 
             if (this.PersistParameters) {
-                const paramsKey = GetQueryParamsKey(this._queryId);
-                const paramsSetting = await this.getUserSetting(paramsKey);
+                const paramsSetting = await this.getUserSetting(GetQueryParamsKey(queryId));
+                if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
                 if (paramsSetting) {
-                    const parsedParams = JSON.parse(paramsSetting) as QueryParameterValues;
-                    this.runInZoneAndMarkForCheck(() => {
-                        this.SavedParams = parsedParams;
-                    });
+                    parsedParams = JSON.parse(paramsSetting) as QueryParameterValues;
                 }
             }
+
+            if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
+
+            this.runInZoneAndMarkForCheck(() => {
+                if (parsedGridState) {
+                    this.SavedGridState = parsedGridState;
+                }
+                if (this.PersistState) {
+                    this.savedViewTypeId = resolvedViewTypeId;
+                }
+                if (shouldUpdateConfig) {
+                    this.ActiveDisplayConfig = resolvedConfig;
+                    this.lastPersistedDisplayJson = SerializeQueryDisplayState(StripTransientUniversalSettings(resolvedConfig));
+                }
+                if (parsedParams) {
+                    this.SavedParams = parsedParams;
+                }
+            });
         } catch (error) {
             console.warn('Error loading saved query state:', error);
         }
@@ -918,6 +937,10 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
         const normalizedParams = this.normalizeArrayParams(this.withMappedParameters(params));
 
+        const seq = ++this.runSeq;
+        const queryId = this._queryId;
+        const isCurrentRun = (): boolean => !this.destroyed && seq === this.runSeq && UUIDsEqual(queryId, this._queryId);
+
         this.IsLoading = true;
         this.LastError = null;
         this.QueryStart.emit();
@@ -934,7 +957,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         try {
             const runValues = this.withoutServerSetParameters(normalizedParams);
             const runParams: RunQueryParams = {
-                QueryID: this._queryId,
+                QueryID: queryId,
                 Parameters: runValues as Record<string, unknown>
             };
 
@@ -948,14 +971,15 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             }
 
             let result: RunQueryResult;
+            let loadedSchema: IMJDatasetSchema | null = null;
             if (this.QueryDataSource) {
-                this.lastRunResult = null;
                 const dsResult = await this.QueryDataSource.Load({
                     Parameters: runValues as Record<string, unknown>,
                     ...(runParams.MaxRows !== undefined ? { MaxRows: runParams.MaxRows } : {}),
                     ...(runParams.StartRow !== undefined ? { StartRow: runParams.StartRow } : {}),
                 });
-                result = this.lastRunResult ?? ({
+                if (!isCurrentRun()) return;
+                result = this.capturedResultByRows.get(dsResult.Rows) ?? ({
                     Success: dsResult.Success,
                     Results: dsResult.Rows,
                     TotalRowCount: dsResult.TotalRowCount,
@@ -966,10 +990,16 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                     PageNumber: pageNumber,
                 } as unknown as RunQueryResult);
                 if (dsResult.Success) {
-                    this.QuerySchema = dsResult.Schema;
+                    loadedSchema = dsResult.Schema;
                 }
             } else {
                 result = await this.RunQueryToUse.RunQuery(runParams);
+                if (!isCurrentRun()) return;
+            }
+
+            if (!isCurrentRun()) return;
+            if (loadedSchema) {
+                this.QuerySchema = loadedSchema;
             }
 
             this.runInZoneAndMarkForCheck(() => {
@@ -1007,6 +1037,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 }
             });
         } catch (error) {
+            if (!isCurrentRun()) return;
             this.runInZoneAndMarkForCheck(() => {
                 this.ExecutionTimeMs = Math.round(performance.now() - startTime);
                 const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -1020,9 +1051,15 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 );
             });
         } finally {
-            this.runInZoneAndMarkForCheck(() => {
-                this.IsLoading = false;
-            });
+            if (seq === this.runSeq) {
+                if (this.destroyed) {
+                    this.IsLoading = false;
+                } else {
+                    this.runInZoneAndMarkForCheck(() => {
+                        this.IsLoading = false;
+                    });
+                }
+            }
         }
     }
 

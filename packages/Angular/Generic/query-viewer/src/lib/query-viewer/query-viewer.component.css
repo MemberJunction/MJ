@@ -195,39 +195,7 @@ mj-data-viewer {
 }
 
 /* Buttons */
-.btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 6px 12px;
-    font-size: 13px;
-    font-weight: 500;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-}
-
-.btn:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-}
-
-.btn i {
-    font-size: 11px;
-}
-
-.btn-secondary {
-    background: var(--mj-bg-surface);
-    color: var(--mj-text-primary);
-    border-color: var(--mj-border-strong);
-}
-
-.btn-secondary:hover:not(:disabled) {
-    background: var(--mj-bg-surface-card);
-    border-color: var(--mj-border-default);
-}
+/* Action buttons use canonical mjButton directive */
 
 /* Responsive */
 @media (max-width: 768px) {

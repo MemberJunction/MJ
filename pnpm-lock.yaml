@@ -8395,6 +8395,9 @@ importers:
       '@memberjunction/ng-timeline':
         specifier: 6.3.0-edge.6
         version: link:../timeline
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.6
+        version: link:../ui-components
       '@memberjunction/ng-word-cloud':
         specifier: 6.3.0-edge.6
         version: link:../word-cloud
@@ -8990,9 +8993,6 @@ importers:
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.6
         version: link:../notifications
-      '@memberjunction/ng-shared':
-        specifier: 6.3.0-edge.6
-        version: link:../../Explorer/shared
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.6
         version: link:../shared
@@ -10271,9 +10271,6 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../../MJCoreEntities
-      '@memberjunction/display-core':
-        specifier: 6.3.0-edge.6
-        version: link:../../../UI/display-core
       '@memberjunction/display-react':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/display-react
@@ -15347,9 +15344,6 @@ importers:
       react:
         specifier: 19.1.0
         version: 19.1.0
-      react-aria:
-        specifier: ^3.53.1
-        version: 3.53.1(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
       react-dom:
         specifier: 19.1.0
         version: 19.1.0(react@19.1.0)
@@ -16943,9 +16937,6 @@ importers:
       '@memberjunction/display-react':
         specifier: 6.3.0-edge.6
         version: link:../../UI/display-react
-      '@memberjunction/entity-forms-core':
-        specifier: 6.3.0-edge.6
-        version: link:../../UI/entity-forms-core
       '@memberjunction/forms-core':
         specifier: 6.3.0-edge.6
         version: link:../../UI/forms-core
@@ -17077,9 +17068,6 @@ importers:
       '@memberjunction/display-core':
         specifier: 6.3.0-edge.6
         version: link:../../UI/display-core
-      '@memberjunction/display-react':
-        specifier: 6.3.0-edge.6
-        version: link:../../UI/display-react
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
@@ -17089,9 +17077,6 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.6
         version: link:../../InteractiveComponents
-      '@memberjunction/ui-primitives-core':
-        specifier: 6.3.0-edge.6
-        version: link:../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.6
         version: link:../../UI/viewing-core
@@ -19762,10 +19747,6 @@ importers:
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/UI/forms-core:
-    dependencies:
-      '@memberjunction/ui-primitives-core':
-        specifier: 6.3.0-edge.6
-        version: link:../primitives-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11

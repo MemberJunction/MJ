@@ -133,7 +133,9 @@
           type="button"
           (click)="OpenDisplayConfigDrawer()"
           [disabled]="IsLoading"
-          class="btn btn-secondary"
+          mjButton
+          variant="outline"
+          size="sm"
           data-testid="qv-configure-display-btn"
           title="Configure display and drill-downs"
           aria-label="Configure display and drill-downs">
@@ -145,7 +147,9 @@
           type="button"
           (click)="OpenInfoPanel()"
           [disabled]="IsLoading"
-          class="btn btn-secondary"
+          mjButton
+          variant="outline"
+          size="sm"
           title="Query information"
           aria-label="Query information">
           <i class="fa-solid fa-info-circle" aria-hidden="true"></i>
@@ -157,7 +161,9 @@
             type="button"
             (click)="OpenParametersPanel()"
             [disabled]="IsLoading"
-            class="btn btn-secondary"
+            mjButton
+            variant="outline"
+            size="sm"
             title="Edit parameters"
             aria-label="Edit parameters">
             <i class="fa-solid fa-sliders" aria-hidden="true"></i>
@@ -206,7 +212,7 @@
       <div class="execution-error" role="alert">
         <i class="fa-solid fa-exclamation-circle" aria-hidden="true"></i>
         <span>{{ LastError }}</span>
-        <button type="button" class="btn btn-secondary" (click)="Refresh()">Try Again</button>
+        <button type="button" mjButton variant="outline" size="sm" (click)="Refresh()">Try Again</button>
       </div>
     }
 
@@ -307,7 +313,9 @@
         <div class="qv-config-drawer-footer">
           <button
             type="button"
-            class="btn btn-primary"
+            mjButton
+            variant="primary"
+            size="sm"
             data-testid="qv-display-config-save-btn"
             [disabled]="IsSavingView"
             (click)="SaveDisplayState()">
@@ -316,7 +324,9 @@
           </button>
           <button
             type="button"
-            class="btn btn-secondary"
+            mjButton
+            variant="outline"
+            size="sm"
             (click)="CloseDisplayConfigDrawer()">
             Done
           </button>

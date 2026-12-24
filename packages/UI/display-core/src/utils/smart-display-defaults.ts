@@ -13,6 +13,16 @@ import type {
 } from '../types/dataset-schema.js';
 import type { BuiltInViewTypeName } from '../types/display-config.js';
 import { BARE_DATE_PATTERN } from './date-utils.js';
+import {
+  ComputeSampleMaxAbs,
+  END_DATE_TOKENS,
+  InferPercentScaleFromSamples,
+  IsCurrencyFieldName,
+  IsNonGroupedIntegerFieldName,
+  IsPercentFieldName,
+  START_DATE_TOKENS,
+  TokenizeFieldName,
+} from './field-name-tokens.util.js';
 
 /** Category ranking tier for a scored field candidate. */
 export type FieldCandidateTier = 'hint' | 'enum' | 'fk' | 'boolean' | 'date' | 'measure' | 'text' | 'penalized';
@@ -92,18 +102,19 @@ export function FormatFieldDisplayName(fieldName: string): string {
 export function InferFieldSemanticRole(fieldName: string, dataType: DataFieldType): DataFieldSemanticRole | undefined {
   const lower = fieldName.trim().toLowerCase();
   if (dataType === 'vector' || lower.includes('embedding')) return 'embedding-vector';
+  const tokens = TokenizeFieldName(fieldName);
   if (dataType === 'number') {
     if (lower === 'lat' || lower === 'latitude' || lower.endsWith('_lat') || lower.endsWith('latitude')) return 'latitude';
     if (lower === 'lng' || lower === 'lon' || lower === 'long' || lower === 'longitude' || lower.endsWith('_lng') || lower.endsWith('longitude')) return 'longitude';
-    if (lower.includes('progress') || lower.includes('percentcomplete') || lower === 'pct') return 'progress';
-    if (lower.includes('effort') || lower.includes('hours')) return 'effort';
-    if (!/(?:rank|score|index|rating|tier|count)$/.test(lower) && ['amount', 'revenue', 'price', 'cost', 'budget', 'salary', 'total', 'balance', 'value'].some((p) => lower.includes(p))) return 'currency';
+    if (tokens.includes('progress') || lower.includes('percentcomplete') || lower === 'pct') return 'progress';
+    if (tokens.includes('effort') || tokens.includes('hours')) return 'effort';
+    if (IsCurrencyFieldName(fieldName)) return 'currency';
   }
   if (dataType === 'date' || dataType === 'datetime') {
     if (lower.includes('baselinestart') || lower.includes('baseline_start')) return 'baseline-start';
     if (lower.includes('baselineend') || lower.includes('baseline_end')) return 'baseline-end';
-    if (lower.includes('start') || lower.includes('begin') || lower.includes('created') || lower.includes('opened')) return 'start-date';
-    if (lower.includes('end') || lower.includes('due') || lower.includes('finish') || lower.includes('completed') || lower.includes('closed')) return 'end-date';
+    if (tokens.some((t) => START_DATE_TOKENS.has(t))) return 'start-date';
+    if (tokens.some((t) => END_DATE_TOKENS.has(t))) return 'end-date';
   }
   if (lower === 'parentid' || lower === 'parent_id' || lower === 'parentkey' || lower === 'parent_key' || /^parent.*id$/.test(lower)) return 'parent-key';
   if (lower.includes('dependenc') || lower === 'predecessors' || lower === 'predecessorids') return 'dependency-key';
@@ -121,6 +132,29 @@ export function InferFieldSemanticRole(fieldName: string, dataType: DataFieldTyp
   if (lower === 'icon' || lower === 'iconclass') return 'icon';
   if (lower === 'country' || lower === 'region' || lower === 'statecode' || lower === 'province') return 'region';
   return undefined;
+}
+
+function inferFormatFromSamples(
+  fieldName: string,
+  dataType: DataFieldType,
+  isKey: boolean,
+  semanticRole: DataFieldSemanticRole | undefined,
+  values: readonly unknown[],
+): { Format?: IDataFieldSchema['Format'] } {
+  if (dataType !== 'number' || isKey) return {};
+  if (semanticRole === 'currency') {
+    return { Format: { Kind: 'currency', CurrencyCode: 'USD', Decimals: 2 } };
+  }
+  const sampleMaxAbs = ComputeSampleMaxAbs(values);
+  if (semanticRole === 'progress' || IsPercentFieldName(fieldName, { SampleMaxAbs: sampleMaxAbs })) {
+    return { Format: { Kind: 'percent', Decimals: 1, Scale: InferPercentScaleFromSamples(values) } };
+  }
+  const numericVals = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const allIntegers = numericVals.length > 0 && numericVals.every((n) => Number.isInteger(n));
+  if (allIntegers && IsNonGroupedIntegerFieldName(fieldName)) {
+    return { Format: { Kind: 'integer', UseGrouping: false } };
+  }
+  return {};
 }
 
 /**
@@ -232,7 +266,7 @@ function inferSingleField(fieldName: string, records: readonly DisplayRecord[], 
     IsDateOnly: dataType === 'date',
     IsKey: isKey || lower === 'id',
     ...(allowedValues ? { AllowedValues: allowedValues } : {}),
-    ...(semanticRole === 'currency' ? { Format: { Kind: 'currency', CurrencyCode: 'USD', Decimals: 2 } } : {}),
+    ...inferFormatFromSamples(fieldName, dataType, isKey, semanticRole, records.map((r) => r[fieldName])),
     Capabilities: {
       Sortable: dataType !== 'vector' && dataType !== 'json',
       Filterable: dataType !== 'vector',
@@ -768,6 +802,9 @@ function scoreMeasure(field: IDataFieldSchema, schema: IDatasetSchema): ScoredFi
     return { Field: field, Score: HINT_BASE_SCORE, Tier: "hint", IsRecommended: true };
   }
   if (field.IsKey || field.SemanticRole === "latitude" || field.SemanticRole === "longitude") {
+    return { Field: field, Score: -500, Tier: "penalized", IsRecommended: false };
+  }
+  if (field.Capabilities?.Aggregatable === false) {
     return { Field: field, Score: -500, Tier: "penalized", IsRecommended: false };
   }
   let score = 100;

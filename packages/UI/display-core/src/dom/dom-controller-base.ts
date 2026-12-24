@@ -24,6 +24,7 @@ import {
   BuildVisibleDataTable,
   CreateHtmlElement,
   EscapeCsvCell,
+  EscapeXmlText,
   FocusElementWithClearance,
   FormatPlainValue,
   NextA11yId,
@@ -1093,10 +1094,11 @@ export abstract class BaseDisplayController<
     if (format === 'svg') {
       const svg = this.rootElement?.querySelector('svg');
       if (svg) return svg.outerHTML;
-      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${this.ariaLabel.replace(/"/g, '&quot;')}"><title>${this.ariaLabel}</title></svg>`;
+      const safeTitle = EscapeXmlText(this.ariaLabel);
+      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeTitle}"><title>${safeTitle}</title></svg>`;
     }
-    const header = fields.map(EscapeCsvCell).join(',');
-    const lines = records.map((rec) => fields.map((f) => EscapeCsvCell(FormatPlainValue(rec[f]))).join(','));
+    const header = fields.map((f) => EscapeCsvCell(f)).join(',');
+    const lines = records.map((rec) => fields.map((f) => EscapeCsvCell(rec[f])).join(','));
     return [header, ...lines].join('\n');
   }
 

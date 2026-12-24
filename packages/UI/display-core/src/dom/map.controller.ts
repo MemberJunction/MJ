@@ -25,6 +25,7 @@ import {
   BuildAccessibleDataTable,
   BuildVisibleDataTable,
   FocusElementWithClearance,
+  FormatPlainValue,
   NextA11yId,
   OpenAccessibleModalDialog,
   SetRovingTabIndex,
@@ -66,6 +67,8 @@ export interface MapEventMap extends BaseDisplayEventMap<MapControllerState> {
   AfterMapBoundsChange: AfterMapBoundsChangeEventArgs;
   BeforeMapPinSelect: BeforeMapPinSelectEventArgs;
   AfterMapPinSelect: AfterMapPinSelectEventArgs;
+  BeforeMapPinOpen: BeforeMapPinSelectEventArgs;
+  AfterMapPinOpen: AfterMapPinSelectEventArgs;
   BeforeMapRegionSelect: BeforeMapRegionSelectEventArgs;
   AfterMapRegionSelect: AfterMapRegionSelectEventArgs;
   BeforeMapModeChange: BeforeMapModeChangeEventArgs;
@@ -198,6 +201,11 @@ export class MJMapController extends BaseDisplayController<
   private mapStageEl: HTMLElement | null = null;
   private mapTableToggleBtn: HTMLButtonElement | null = null;
   private mapPopupEl: HTMLElement | null = null;
+  private drawAreaBtn: HTMLButtonElement | null = null;
+  private isDrawAreaMode = false;
+  private drawAreaOverlayEl: HTMLElement | null = null;
+  private drawBoxEl: HTMLElement | null = null;
+  private drawStartPoint: { X: number; Y: number } | null = null;
   private modeButtons: Map<ExtendedMapRenderMode, HTMLButtonElement> = new Map();
 
   private geoEngine: MapEngine | null = null;
@@ -312,6 +320,15 @@ export class MJMapController extends BaseDisplayController<
     return false;
   }
 
+  /** Requests opening a map pin's underlying record; cancelable via `BeforeMapPinOpen`. */
+  public OpenPin(pinKey: string, latitude: number, longitude: number): boolean {
+    if (this.destroyed) return false;
+    const before = new BeforeMapPinSelectEventArgs(this, pinKey, latitude, longitude);
+    if (!this.EmitBefore('BeforeMapPinOpen', before)) return false;
+    this.EmitAfter('AfterMapPinOpen', new AfterMapPinSelectEventArgs(this, pinKey, latitude, longitude));
+    return true;
+  }
+
   public override GetState(): MapControllerState {
     return {
       ...super.GetState(),
@@ -357,8 +374,153 @@ export class MJMapController extends BaseDisplayController<
     this.mapTableHostEl = null;
     this.mapStageEl = null;
     this.mapTableToggleBtn = null;
+    this.cancelAreaDraw();
     this.mapPopupEl = null;
+    this.drawAreaBtn = null;
+    this.drawAreaOverlayEl = null;
+    this.drawBoxEl = null;
     this.modeButtons.clear();
+  }
+
+  /** Toggles pointer drag-to-draw bounding-box spatial selection mode on the map stage. */
+  public ToggleAreaDrawMode(forceState?: boolean): void {
+    if (this.destroyed || !this.mapStageEl) return;
+    const next = forceState ?? !this.isDrawAreaMode;
+    this.isDrawAreaMode = next;
+    if (this.drawAreaBtn) {
+      this.drawAreaBtn.setAttribute('aria-pressed', String(next));
+      this.drawAreaBtn.classList.toggle('active', next);
+    }
+    if (!next) {
+      this.cancelAreaDraw();
+      return;
+    }
+    const doc = this.mapStageEl.ownerDocument;
+    if (!this.drawAreaOverlayEl) {
+      const overlay = CreateHtmlElement(doc, 'div', {
+        class: 'mj-map-draw-overlay',
+        'data-mj-map-draw-overlay': 'true',
+        'aria-label': 'Drag across map to select a bounding box area. Press Escape to cancel.',
+      });
+      overlay.style.position = 'absolute';
+      overlay.style.inset = '0';
+      overlay.style.cursor = 'crosshair';
+      overlay.style.zIndex = '600';
+      const box = CreateHtmlElement(doc, 'div', { class: 'mj-map-draw-box', 'data-mj-map-draw-box': 'true' });
+      box.style.position = 'absolute';
+      box.style.display = 'none';
+      box.style.pointerEvents = 'none';
+      box.style.border = '2px dashed var(--mj-brand-primary)';
+      box.style.background = 'color-mix(in srgb, var(--mj-brand-primary) 16%, transparent)';
+      overlay.appendChild(box);
+      this.Listen(overlay, 'pointerdown', (ev) => this.onDrawAreaPointerDown(ev as PointerEvent));
+      this.Listen(overlay, 'pointermove', (ev) => this.onDrawAreaPointerMove(ev as PointerEvent));
+      this.Listen(overlay, 'pointerup', (ev) => this.onDrawAreaPointerUp(ev as PointerEvent));
+      this.mapStageEl.appendChild(overlay);
+      this.drawAreaOverlayEl = overlay;
+      this.drawBoxEl = box;
+    }
+    this.drawAreaOverlayEl.style.display = '';
+    this.Announce('Draw area mode active. Drag across the map to filter by bounding box.');
+  }
+
+  private cancelAreaDraw(): void {
+    this.isDrawAreaMode = false;
+    this.drawStartPoint = null;
+    if (this.drawAreaBtn) {
+      this.drawAreaBtn.setAttribute('aria-pressed', 'false');
+      this.drawAreaBtn.classList.remove('active');
+    }
+    if (this.drawBoxEl) {
+      this.drawBoxEl.style.display = 'none';
+    }
+    if (this.drawAreaOverlayEl) {
+      this.drawAreaOverlayEl.style.display = 'none';
+    }
+  }
+
+  private onDrawAreaPointerDown(ev: PointerEvent): void {
+    if (!this.isDrawAreaMode || !this.drawAreaOverlayEl || !this.drawBoxEl) return;
+    ev.preventDefault();
+    const rect = this.drawAreaOverlayEl.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+    this.drawStartPoint = { X: x, Y: y };
+    this.drawBoxEl.style.left = `${x}px`;
+    this.drawBoxEl.style.top = `${y}px`;
+    this.drawBoxEl.style.width = '0px';
+    this.drawBoxEl.style.height = '0px';
+    this.drawBoxEl.style.display = 'block';
+  }
+
+  private onDrawAreaPointerMove(ev: PointerEvent): void {
+    if (!this.drawStartPoint || !this.drawAreaOverlayEl || !this.drawBoxEl) return;
+    const rect = this.drawAreaOverlayEl.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+    const left = Math.min(this.drawStartPoint.X, x);
+    const top = Math.min(this.drawStartPoint.Y, y);
+    const width = Math.abs(x - this.drawStartPoint.X);
+    const height = Math.abs(y - this.drawStartPoint.Y);
+    this.drawBoxEl.style.left = `${left}px`;
+    this.drawBoxEl.style.top = `${top}px`;
+    this.drawBoxEl.style.width = `${width}px`;
+    this.drawBoxEl.style.height = `${height}px`;
+  }
+
+  private onDrawAreaPointerUp(ev: PointerEvent): void {
+    if (!this.drawStartPoint || !this.drawAreaOverlayEl) return;
+    const rect = this.drawAreaOverlayEl.getBoundingClientRect();
+    const x1 = Math.min(this.drawStartPoint.X, ev.clientX - rect.left);
+    const y1 = Math.min(this.drawStartPoint.Y, ev.clientY - rect.top);
+    const x2 = Math.max(this.drawStartPoint.X, ev.clientX - rect.left);
+    const y2 = Math.max(this.drawStartPoint.Y, ev.clientY - rect.top);
+    this.cancelAreaDraw();
+    const minDragPx = 6; // Ignore accidental clicks when drawing a spatial bounding box
+    if (x2 - x1 < minDragPx || y2 - y1 < minDragPx) return;
+    const bounds = this.projectStageRectToBounds(x1, y1, x2, y2, rect.width, rect.height);
+    if (bounds) {
+      this.SetBoundsFilter(bounds);
+    }
+  }
+
+  private projectStageRectToBounds(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    stageWidth: number,
+    stageHeight: number,
+  ): MapBoundingBoxFilter | null {
+    const mapWithProject = this.leafletMap as unknown as {
+      containerPointToLatLng?: (pt: [number, number]) => { lat: number; lng: number };
+    } | null;
+    if (mapWithProject?.containerPointToLatLng) {
+      const nw = mapWithProject.containerPointToLatLng([x1, y1]);
+      const se = mapWithProject.containerPointToLatLng([x2, y2]);
+      return {
+        North: Math.max(nw.lat, se.lat),
+        South: Math.min(nw.lat, se.lat),
+        East: Math.max(nw.lng, se.lng),
+        West: Math.min(nw.lng, se.lng),
+      };
+    }
+    if (stageWidth <= 0 || stageHeight <= 0 || this.lastVisiblePins.length === 0) {
+      return null;
+    }
+    const bb = SpatialFilterEngine.ComputeBoundingBox(
+      this.lastVisiblePins.map((p) => ({ Lat: p.Lat, Lng: p.Lng })),
+    );
+    if (!bb) return null;
+    const minCoordSpan = 0.001; // Floor preventing division/collapse on single-pin datasets
+    const lngSpan = Math.max(bb.East - bb.West, minCoordSpan);
+    const latSpan = Math.max(bb.North - bb.South, minCoordSpan);
+    return {
+      West: bb.West + (x1 / stageWidth) * lngSpan,
+      East: bb.West + (x2 / stageWidth) * lngSpan,
+      North: bb.North - (y1 / stageHeight) * latSpan,
+      South: bb.North - (y2 / stageHeight) * latSpan,
+    };
   }
 
   /** Opens an accessible "Select by list" dialog as a keyboard alternative to map lasso selection (D4). */
@@ -413,8 +575,40 @@ export class MJMapController extends BaseDisplayController<
       'data-mj-map-popup': pin.Key,
       tabindex: '-1',
     });
-    popup.appendChild(CreateHtmlElement(doc, 'strong', undefined, pin.Label));
-    popup.appendChild(CreateHtmlElement(doc, 'div', undefined, `Lat: ${pin.Lat.toFixed(4)}, Lng: ${pin.Lng.toFixed(4)}`));
+    popup.appendChild(CreateHtmlElement(doc, 'strong', { class: 'mj-map-popup-title' }, pin.Label));
+    const previewList = CreateHtmlElement(doc, 'dl', { class: 'mj-map-popup-fields' });
+    const excludedFields = new Set(
+      [this.config.latitudeField, this.config.longitudeField, this.config.labelField, this.keyField].filter((f): f is string => Boolean(f)).map((f) => f.toLowerCase()),
+    );
+    let shownPreviewCount = 0;
+    const maxPreviewFields = 3; // Compact pin preview card shows up to 3 visible non-coordinate fields
+    for (const field of this.GetVisibleFields()) {
+      if (shownPreviewCount >= maxPreviewFields) break;
+      if (field.IsKey || excludedFields.has(field.Name.toLowerCase())) continue;
+      const rawVal = pin.Record[field.Name];
+      if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
+      const formattedVal = FormatPlainValue(rawVal);
+      if (!formattedVal) continue;
+      previewList.appendChild(CreateHtmlElement(doc, 'dt', undefined, field.DisplayName ?? field.Name));
+      previewList.appendChild(CreateHtmlElement(doc, 'dd', undefined, formattedVal));
+      shownPreviewCount++;
+    }
+    if (shownPreviewCount > 0) {
+      popup.appendChild(previewList);
+    }
+    popup.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-map-popup-coords' }, `Lat: ${pin.Lat.toFixed(4)}, Lng: ${pin.Lng.toFixed(4)}`));
+    const actionsRow = CreateHtmlElement(doc, 'div', { class: 'mj-map-popup-actions' });
+    const openBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn mj-map-popup-open-btn',
+      'data-mj-map-open-record': pin.Key,
+      'aria-label': `Open ${pin.Label} record`,
+    }, 'Open Record');
+    openBtn.addEventListener('click', () => {
+      this.OpenPin(pin.Key, pin.Lat, pin.Lng);
+      this.closeMarkerPopup(false);
+    });
+    actionsRow.appendChild(openBtn);
     const closeBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
       class: 'mj-a11y-action-btn',
@@ -432,7 +626,8 @@ export class MJMapController extends BaseDisplayController<
         dismiss();
       }
     });
-    popup.appendChild(closeBtn);
+    actionsRow.appendChild(closeBtn);
+    popup.appendChild(actionsRow);
     this.mapStageEl.appendChild(popup);
     this.mapPopupEl = popup;
     FocusElementWithClearance(closeBtn);
@@ -607,6 +802,19 @@ export class MJMapController extends BaseDisplayController<
     fitBtn.appendChild(doc.createTextNode(' Fit'));
     this.Listen(fitBtn, 'click', () => this.FitToView());
     rightGroup.appendChild(fitBtn);
+
+    const drawAreaBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-map-mode-btn',
+      title: 'Drag on the map to draw a bounding-box area filter',
+      'data-map-action': 'draw-area',
+      'aria-pressed': 'false',
+    });
+    drawAreaBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-vector-square', 'aria-hidden': 'true' }));
+    drawAreaBtn.appendChild(doc.createTextNode(' Draw Area'));
+    this.Listen(drawAreaBtn, 'click', () => this.ToggleAreaDrawMode());
+    this.drawAreaBtn = drawAreaBtn;
+    rightGroup.appendChild(drawAreaBtn);
 
     const filterBoundsBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
@@ -974,10 +1182,14 @@ export class MJMapController extends BaseDisplayController<
         .slice(0, this.maxPopupRecords)
         .map((r) => this.resolveMapRecordName(r))
         .join(', ');
-      hitCircle.bindTooltip(
+      // Pass a DOM element with textContent instead of an HTML string so untrusted record labels cannot execute scripts in Leaflet tooltips
+      const tooltipEl = CreateHtmlElement(
+        doc,
+        'span',
+        { class: 'mj-map-heat-tooltip' },
         `${cl.records.length} record${cl.records.length === 1 ? '' : 's'}${sampleNames ? ` — ${sampleNames}` : ''}`,
-        { direction: 'top', sticky: true },
       );
+      hitCircle.bindTooltip(tooltipEl, { direction: 'top', sticky: true });
       hitCircle.on('click', () => {
         this.handleRegionClick({
           regionName: `Density cluster (${cl.records.length} records)`,

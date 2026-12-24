@@ -67,6 +67,12 @@ export interface IDataFieldFormat {
   CurrencyCode?: string;
   Decimals?: number;
   DatePattern?: string;
+  /** Whether numeric thousands grouping separators are applied (defaults to `true`; `false` for years, ZIPs, ports, IDs). */
+  UseGrouping?: boolean;
+  /** Scale for `percent` columns (`'fraction'` for `0..1`, `'whole'` for `0..100`); chosen once per column so values never flip scale. */
+  Scale?: 'fraction' | 'whole';
+  /** Unit suffix for `duration` formatting (defaults to `'d'`). */
+  Unit?: string;
 }
 
 /** Optional capability flags describing how a field can participate in interactive views. */

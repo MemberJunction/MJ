@@ -3,6 +3,7 @@ import {
   EntityFieldTSType,
   EntityInfo,
   RunView,
+  type PlatformSQL,
 } from '@memberjunction/core';
 import {
   ComputeFieldLinkHref,
@@ -445,19 +446,24 @@ export class MJFieldController {
     query: string,
     searchFields: readonly string[],
     baseFilter?: string | null,
-  ): string {
-    const clauses: string[] = [];
-    if (baseFilter && baseFilter.trim().length > 0) {
-      clauses.push(`(${baseFilter.trim()})`);
-    }
+  ): string | PlatformSQL {
+    const baseClause = baseFilter && baseFilter.trim().length > 0 ? `(${baseFilter.trim()})` : '';
     const trimmed = query.trim();
-    if (trimmed.length > 0 && searchFields.length > 0) {
-      // Escape SQL quotes AND LIKE wildcard characters (%, _, [)
-      const escaped = EscapeSQLString(trimmed).replace(/[\[%_]/g, (ch) => `[${ch}]`);
-      const orParts = searchFields.map((field) => `[${field}] LIKE '%${escaped}%'`);
-      clauses.push(`(${orParts.join(' OR ')})`);
+    if (trimmed.length === 0 || searchFields.length === 0) {
+      return baseClause;
     }
-    return clauses.join(' AND ');
+    // Dialect-specific LIKE escaping so PostgreSQL gets case-insensitive ILIKE with backslash ESCAPE
+    const sqlServerEscaped = EscapeSQLString(trimmed).replace(/[\[%_]/g, (ch) => `[${ch}]`);
+    const pgEscaped = EscapeSQLString(trimmed).replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    const sqlServerOr = searchFields.map((field) => `[${field}] LIKE N'%${sqlServerEscaped}%'`).join(' OR ');
+    const pgOr = searchFields.map((field) => `"${field}" ILIKE '%${pgEscaped}%' ESCAPE '\\'`).join(' OR ');
+    const sqlServerFilter = baseClause ? `${baseClause} AND (${sqlServerOr})` : `(${sqlServerOr})`;
+    const pgFilter = baseClause ? `${baseClause} AND (${pgOr})` : `(${pgOr})`;
+    return {
+      default: sqlServerFilter,
+      sqlserver: sqlServerFilter,
+      postgresql: pgFilter,
+    };
   }
 
   private findFieldSchema(schema: {

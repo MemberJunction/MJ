@@ -4,6 +4,7 @@
  */
 
 import type { DisplayFieldValue, DisplayRecord } from '../types/dataset-schema.js';
+import { EscapeTsvCell } from '../utils/tabular-export.util.js';
 import type {
   GridColumnSummaryOp,
   GridConditionalFormatRule,
@@ -147,21 +148,16 @@ export class GridFormattingEngine {
     return out;
   }
 
-  /** Formats selected rows and ordered columns as Excel/Sheets-compatible TSV. */
+  /** Formats selected rows and ordered columns as formula-safe Excel/Sheets-compatible TSV. */
   public static FormatRangeAsTsv(
     records: readonly DisplayRecord[],
     fieldNames: readonly string[],
     includeHeaders: boolean = true,
   ): string {
-    const escapeCell = (val: DisplayFieldValue): string => {
-      if (val === null || val === undefined) return '';
-      const str = val instanceof Date ? val.toISOString() : String(val);
-      return str.replace(/[\t\r\n]+/g, ' ');
-    };
     const lines: string[] = [];
-    if (includeHeaders) lines.push(fieldNames.join('\t'));
+    if (includeHeaders) lines.push(fieldNames.map((f) => EscapeTsvCell(f)).join('\t'));
     for (const rec of records) {
-      lines.push(fieldNames.map((f) => escapeCell(rec[f])).join('\t'));
+      lines.push(fieldNames.map((f) => EscapeTsvCell(rec[f])).join('\t'));
     }
     return lines.join('\n');
   }

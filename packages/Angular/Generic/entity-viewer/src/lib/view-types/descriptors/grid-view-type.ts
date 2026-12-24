@@ -27,11 +27,11 @@ export class GridViewType extends BaseViewTypeDescriptor {
   override readonly UsesCanonicalGridState = true;
 
   /**
-   * The grid renderer has its own in-toolbar "Export" button (full result set + format/sampling
-   * dialog), so hosts should NOT add a duplicate fallback Export button when the grid is active.
-   * See {@link IViewTypeDescriptor.ProvidesOwnExport}.
+   * The unified L2A `<mj-grid-data-renderer>` delegates export to its host (`ViewWorkspaceComponent`
+   * with full result-set `FetchAllRowsForExport` + `<mj-export-dialog>`), so hosts should display
+   * their Export button when Grid view is active. See {@link IViewTypeDescriptor.ProvidesOwnExport}.
    */
-  override readonly ProvidesOwnExport = true;
+  override readonly ProvidesOwnExport = false;
 
   // IsAvailableFor inherits the base "always available" behavior.
 }

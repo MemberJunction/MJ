@@ -968,6 +968,17 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       this.displayConfig = UpsertViewTypeConfigEntry(this.displayConfig, writeKey, cfg, this.viewTypes);
       this.DisplayConfigurationChange.emit(this.displayConfig);
     });
+    track(inst.FieldOverridesChange, (overrides) => {
+      const existing = this.displayConfig ?? { viewTypeConfigs: [] };
+      this.displayConfig = {
+        ...existing,
+        universalSettings: {
+          ...(existing.universalSettings ?? {}),
+          fieldOverrides: overrides.map((o) => ({ ...o })),
+        },
+      };
+      this.DisplayConfigurationChange.emit(this.displayConfig);
+    });
     track(inst.SelectionChange, (keys) => {
       this.selectedKeys = [...keys];
       this.SelectionChange.emit([...keys]);

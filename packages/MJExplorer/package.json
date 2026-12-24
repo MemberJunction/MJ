@@ -130,7 +130,6 @@
     "pdfjs-dist": "^4.10.38",
     "prismjs": "^1.30.0",
     "react": "^19.2.4",
-    "react-aria": "^3.53.1",
     "react-dom": "^19.2.4",
     "rete": "^2.0.6",
     "rete-area-plugin": "^2.1.5",

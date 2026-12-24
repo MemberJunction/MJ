@@ -149,7 +149,7 @@
   border: 2px solid var(--mj-bg-surface);
   background: var(--mj-display-map-pin-bg, var(--mj-brand-primary));
   color: var(--mj-brand-on-primary, var(--mj-text-inverse));
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--mj-text-primary) 28%, transparent);
   cursor: pointer;
   transition: transform var(--mj-display-transition-ms, 160ms) ease,
     box-shadow var(--mj-display-transition-ms, 160ms) ease;

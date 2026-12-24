@@ -4,23 +4,34 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewIni
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
-import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
+import { AggregateValue, EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { GeoDataEngine, MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
+import { GeoDataEngine, MJUserViewEntityExtended, MJUserViewEntity_IGridAggregate as ViewGridAggregate, UserInfoEngine } from '@memberjunction/core-entities';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
 import type { MapGeoResolver } from '@memberjunction/display-core/dom';
-import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
+import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type BulkFieldEditResult, type GridDensityMode, type GridMutationProvider, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
 import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
 import {
   MJDataViewerComponent,
+  type DataViewerCellEditEventArgs,
   type DataViewerDataRequest,
   type DataViewerDrilldownNavigateEventArgs,
   type DataViewerDrilldownRequest,
+  type DataViewerEventMoveEventArgs,
+  type DataViewerEventResizeEventArgs,
+  type DataViewerKanbanMoveEventArgs,
+  type DataViewerLinkEventArgs,
+  type DataViewerNodeReparentEventArgs,
+  type DataViewerProgressChangeEventArgs,
+  type DataViewerQuickCreateEventArgs,
   type DataViewerRelatedRecordEventArgs,
   type DataViewerRowEventArgs,
+  type DataViewerTaskRescheduleEventArgs,
+  type DataViewerTaskResizeEventArgs,
   type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
+import type { ListManagementDialogConfig } from '@memberjunction/ng-list-management';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { IsPhoneViewport } from '@memberjunction/ng-ui-components';
@@ -49,6 +60,9 @@ import {
 } from './viewer-query-planner.util';
 import {
   BuildCanonicalDisplayConfiguration,
+  ComputeSafeDisplayConfigSignature,
+  MergeFieldOverridesIntoGridState,
+  ProjectGridStateToFieldOverrides,
   StripUniversalSearchText,
   BuildEntityDatasetSchemaSafe,
   ResolveDataViewerActiveViewType,
@@ -58,6 +72,19 @@ import {
   ToViewRelatedRecordNavigation,
   type EntityViewerDataViewerMode,
 } from './entity-viewer-data-bridge.helper';
+import {
+  BuildCalendarPatch,
+  BuildCellEditPatch,
+  BuildGanttDatePatch,
+  BuildGanttLinkPatch,
+  BuildGanttProgressPatch,
+  BuildKanbanMovePatch,
+  BuildNodeReparentPatch,
+  BuildQuickCreateFieldValues,
+  DeleteEntityViewerRecords,
+  PersistEntityViewerPatch,
+  PersistEntityViewerQuickCreate,
+} from './entity-viewer-mutation.bridge';
 
 /**
  * A single entry in the view-type switcher, built from the {@link ViewTypeEngine} registry
@@ -931,6 +958,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   public EntitySchema: IMJDatasetSchema | null = null;
   private cachedEntitySchemaKey = '';
+
+  /** Computed server-side aggregate values rendered by `<mj-aggregate-panel>` when configured in `GridState.aggregates`. */
+  public AggregateValues: Map<string, AggregateValue> = new Map();
+  public IsLoadingAggregates = false;
+
+  /** L3A Grid bulk action / record action modal states (Add to List, Bulk Edit, Delete Confirm). */
+  public ShowBulkEditDialog = false;
+  public ShowAddToListDialog = false;
+  public AddToListDialogConfig: ListManagementDialogConfig | null = null;
+  public ShowDeleteConfirmDialog = false;
+  public DeleteConfirmMessage = '';
   private lastCanonicalDisplayConfigSignature = '';
   /** Canonical `IDisplayConfiguration` synced with `MJ: User Views.DisplayState`. */
   public CanonicalDisplayConfig: IDisplayConfiguration | null = null;
@@ -1906,6 +1944,18 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         State: this.queryCursorState,
       });
 
+      const activeAggExpressions = (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false && Boolean(a.expression?.trim()));
+      if (activeAggExpressions.length > 0) {
+        planned.DataParams.Aggregates = activeAggExpressions.map((a) => ({
+          expression: a.expression,
+          alias: a.id || a.label || a.expression,
+        }));
+        this.IsLoadingAggregates = true;
+      } else {
+        this.AggregateValues = new Map();
+        this.IsLoadingAggregates = false;
+      }
+
       const batchParams = planned.CountParams
         ? [planned.DataParams, planned.CountParams]
         : [planned.DataParams];
@@ -1940,6 +1990,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         });
         this.TotalRecordCount = total;
         this.FilteredRecordCount = this.InternalRecords.length;
+        if (result.AggregateResults && result.AggregateResults.length > 0) {
+          const nextAggs = new Map<string, AggregateValue>();
+          const exprs = (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false);
+          result.AggregateResults.forEach((aggRes, idx) => {
+            const key = exprs[idx]?.id ?? aggRes.alias ?? aggRes.expression;
+            nextAggs.set(key, aggRes.value ?? null);
+          });
+          this.AggregateValues = nextAggs;
+        }
+        this.IsLoadingAggregates = false;
 
         // Update pagination state
         this.Pagination.totalRecords = total;
@@ -3326,27 +3386,43 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const existingDisplayState = this._viewEntity?.DisplayStateObject as unknown as IDisplayConfiguration | null | undefined;
     const sanitizedExisting = StripUniversalSearchText(existingDisplayState);
     const serializedConfigs = this.serializeViewTypeConfigs();
+    const canonicalGridState = this.resolveCanonicalGridState(storedConfig);
+    const projectedGridCols = ProjectGridStateToFieldOverrides(canonicalGridState);
     if (option) {
       // Strip transient runtime RunViewParams (e.g., live ViewEntity instances carrying RxJS subscriptions)
       // before placing config into canonical DisplayState so serialization never hits circular references.
       const { params: _transientRunViewParams, ...serializableConfig } = this.effectiveRendererConfig(option);
       void _transientRunViewParams;
+      const enrichedConfig: Record<string, unknown> = {
+        ...serializableConfig,
+        ...(option.descriptor.UsesCanonicalGridState && projectedGridCols.PinnedLeftFields.length > 0
+          ? { pinnedLeftFields: projectedGridCols.PinnedLeftFields }
+          : {}),
+        ...(option.descriptor.UsesCanonicalGridState && projectedGridCols.PinnedRightFields.length > 0
+          ? { pinnedRightFields: projectedGridCols.PinnedRightFields }
+          : {}),
+      };
       const idx = serializedConfigs.findIndex((entry) => UUIDsEqual(entry.viewTypeId, option.viewTypeId));
       if (idx >= 0) {
-        serializedConfigs[idx] = { viewTypeId: option.viewTypeId, config: serializableConfig };
+        serializedConfigs[idx] = { viewTypeId: option.viewTypeId, config: enrichedConfig };
       } else {
-        serializedConfigs.push({ viewTypeId: option.viewTypeId, config: serializableConfig });
+        serializedConfigs.push({ viewTypeId: option.viewTypeId, config: enrichedConfig });
       }
     }
+    const existingUniversal = sanitizedExisting?.universalSettings ?? null;
+    const mergedUniversal =
+      projectedGridCols.FieldOverrides.length > 0
+        ? { ...(existingUniversal ?? {}), fieldOverrides: projectedGridCols.FieldOverrides }
+        : existingUniversal;
     // Do NOT copy FilterText into universalSettings.searchText: <mj-entity-viewer> already filters
     // the rows before passing them to <mj-data-viewer>, so forwarding searchText double-filters them.
     const nextCanonical = BuildCanonicalDisplayConfiguration({
       ViewTypeConfigs: serializedConfigs,
       EnabledViewTypeIds: sanitizedExisting?.enabledViewTypeIds,
       SortState: this.InternalSortState,
-      ExistingUniversal: sanitizedExisting?.universalSettings ?? null,
+      ExistingUniversal: mergedUniversal,
     });
-    const nextConfigSig = this.computeSafeDisplayConfigSignature(nextCanonical);
+    const nextConfigSig = ComputeSafeDisplayConfigSignature(nextCanonical);
     if (nextConfigSig !== this.lastCanonicalDisplayConfigSignature) {
       this.CanonicalDisplayConfig = nextCanonical;
       this.lastCanonicalDisplayConfigSignature = nextConfigSig;
@@ -3370,25 +3446,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
-  /** Cycle-safe JSON signature for canonical DisplayState diffing. */
+  /** Cycle-safe JSON signature delegating to ancestor-stack serializer {@link ComputeSafeDisplayConfigSignature}. */
   private computeSafeDisplayConfigSignature(config: IDisplayConfiguration): string {
-    const seen = new WeakSet<object>();
-    return JSON.stringify(config, (_key, value: unknown) => {
-      if (value !== null && typeof value === 'object') {
-        if (seen.has(value)) {
-          return '[Circular]';
-        }
-        seen.add(value);
-      }
-      return value;
-    });
+    return ComputeSafeDisplayConfigSignature(config);
   }
 
-    /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings, stripping transient `searchText`. */
+  /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings, stripping transient `searchText`. */
   private async persistCanonicalDisplayConfig(config: IDisplayConfiguration): Promise<boolean> {
     const sanitized = StripUniversalSearchText(config) ?? { viewTypeConfigs: [] };
     this.CanonicalDisplayConfig = sanitized;
-    this.lastCanonicalDisplayConfigSignature = JSON.stringify(sanitized);
+    this.lastCanonicalDisplayConfigSignature = ComputeSafeDisplayConfigSignature(sanitized);
     for (const entry of sanitized.viewTypeConfigs ?? []) {
       this.viewTypeConfigById.Set(entry.viewTypeId, {
         viewTypeId: entry.viewTypeId,
@@ -3422,19 +3489,34 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /** Handles canonical `IDisplayConfiguration` updates emitted by `<mj-data-viewer>`. */
   public OnDataViewerDisplayConfigChange(config: IDisplayConfiguration): void {
     const sanitized = StripUniversalSearchText(config) ?? config;
-    const nextSig = JSON.stringify(sanitized);
+    const nextSig = ComputeSafeDisplayConfigSignature(sanitized);
     if (nextSig === this.lastCanonicalDisplayConfigSignature) {
       return;
     }
     const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    const mergedGridState =
+      this.DataViewerActiveViewType === 'Grid' && sanitized.universalSettings?.fieldOverrides?.length
+        ? MergeFieldOverridesIntoGridState(
+            this.resolveCanonicalGridState({}),
+            sanitized.universalSettings.fieldOverrides,
+            this.EffectiveEntity,
+          )
+        : null;
+    const emittedPayload: Record<string, unknown> = {
+      ...(sanitized as unknown as Record<string, unknown>),
+      ...(mergedGridState ? { gridState: mergedGridState } : {}),
+    };
     const before: ViewTypeConfigChangeEventArgs = {
       ViewTypeID: activeViewTypeId,
-      Config: sanitized as unknown as Record<string, unknown>,
+      Config: emittedPayload,
       Cancel: false,
     };
     this.BeforeViewTypeConfigChange.emit(before);
     if (before.Cancel) {
       return;
+    }
+    if (mergedGridState) {
+      this._gridState = mergedGridState;
     }
     this.CanonicalDisplayConfig = sanitized;
     this.lastCanonicalDisplayConfigSignature = nextSig;
@@ -3449,7 +3531,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     this.AfterViewTypeConfigChange.emit({
       ViewTypeID: activeViewTypeId,
-      Config: sanitized as unknown as Record<string, unknown>,
+      Config: emittedPayload,
       Cancel: false,
     });
   }
@@ -3482,5 +3564,317 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /** Handles `<mj-data-viewer>` `SelectionChange`. */
   public OnDataViewerSelectionChange(keys: string[]): void {
     this.DataViewerSelectedKeys = [...keys];
+  }
+
+  // ── L3A Feature Parity: Pagination, Aggregates, Density, Bulk Actions & Mutation Persistence ──
+
+  /** True when the Grid view is active inside `<mj-data-viewer>` and server-side pagination should render. */
+  public get ShowDataViewerPager(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    if (this._records) return false;
+    const gridCfg = this.getActiveDataViewerViewConfig();
+    if (gridCfg['showPager'] === false) return false;
+    return this.TotalRecordCount > this.CurrentPageSize || this.CurrentPageNumber > 1;
+  }
+
+  /** Enabled card-style aggregates from canonical `GridState.aggregates` rendered in `<mj-aggregate-panel>`. */
+  public get ActiveCardAggregates(): ViewGridAggregate[] {
+    const gridState = this.resolveCanonicalGridState({});
+    const exprs = gridState?.aggregates?.expressions ?? [];
+    return exprs.filter((a) => a.enabled !== false && a.displayType !== 'column');
+  }
+
+  /** Position of the aggregate panel (`'right'` or `'bottom'`). */
+  public get AggregatePanelPosition(): 'right' | 'bottom' {
+    const gridState = this.resolveCanonicalGridState({});
+    return gridState?.aggregates?.display?.cardPosition === 'right' ? 'right' : 'bottom';
+  }
+
+  /** Selected record objects matching `DataViewerSelectedKeys`. */
+  public get SelectedDisplayRecords(): DisplayRecord[] {
+    const entity = this.EffectiveEntity;
+    if (!entity || this.DataViewerSelectedKeys.length === 0) return [];
+    const selectedSet = new Set(this.DataViewerSelectedKeys.map((k) => k.toLowerCase()));
+    return this.DisplayRows.filter((row) => {
+      const pk = BuildPkString(row as ViewingRecord, entity);
+      return selectedSet.has(pk.toLowerCase());
+    });
+  }
+
+  public get CanUpdateEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    return Boolean(entity && (!user || entity.GetUserPermisions(user).CanUpdate));
+  }
+
+  public get CanDeleteEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    return Boolean(entity && (!user || entity.GetUserPermisions(user).CanDelete));
+  }
+
+  public get ShowL3GridBulkActionBar(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    if (this.EffectiveConfig.gridShowBulkActionBar === false) return false;
+    return this.DataViewerSelectedKeys.length > 0;
+  }
+
+  public get ShowL3GridDensitySelector(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    return Boolean(this.EffectiveConfig.gridShowDensitySelector);
+  }
+
+  public get ActiveGridDensity(): GridDensityMode {
+    const cfg = this.getActiveDataViewerViewConfig();
+    const raw = cfg['density'] as GridDensityMode | undefined;
+    return raw ?? this.EffectiveConfig.gridDensity ?? 'comfortable';
+  }
+
+  public get MutationProvider(): GridMutationProvider | null {
+    return (this.ProviderToUse as unknown as GridMutationProvider | null) ?? null;
+  }
+
+  public SetGridDensity(density: GridDensityMode): void {
+    const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    this.AfterViewTypeConfigChange.emit({
+      ViewTypeID: activeViewTypeId,
+      Config: { density },
+      Cancel: false,
+    });
+  }
+
+  public OnBulkEditRequested(): void {
+    if (!this.CanUpdateEntity || this.SelectedDisplayRecords.length === 0) return;
+    this.ShowBulkEditDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkEditCompleted(result: BulkFieldEditResult): void {
+    this.ShowBulkEditDialog = false;
+    if (result.updatedCount > 0) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Updated ${result.updatedCount} record${result.updatedCount === 1 ? '' : 's'}.`,
+        'success',
+        3000,
+      );
+      this.Refresh();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkAddToListRequested(): void {
+    const entity = this.EffectiveEntity;
+    const keys = this.SelectedDisplayRecords
+      .map((r) => BuildPkString(r as ViewingRecord, entity!))
+      .filter((k) => k.length > 0);
+    if (!entity || keys.length === 0) return;
+    this.AddToListDialogConfig = {
+      mode: 'add',
+      entityId: entity.ID,
+      entityName: entity.Name,
+      recordIds: keys,
+      recordDisplayNames: keys,
+    };
+    this.ShowAddToListDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnAddToListClosed(): void {
+    this.ShowAddToListDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkDeleteRequested(): void {
+    const count = this.SelectedDisplayRecords.length;
+    if (!this.CanDeleteEntity || count === 0) return;
+    this.DeleteConfirmMessage = `Delete ${count} selected ${this.EffectiveEntity?.Name ?? 'record'}${count === 1 ? '' : 's'}? This action cannot be undone.`;
+    this.ShowDeleteConfirmDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public async OnBulkDeleteConfirmed(): Promise<void> {
+    this.ShowDeleteConfirmDialog = false;
+    const entity = this.EffectiveEntity;
+    const provider = this.ProviderToUse;
+    if (!entity || !provider) return;
+    const targets = this.SelectedDisplayRecords;
+    const outcome = await DeleteEntityViewerRecords({
+      Entity: entity,
+      Records: targets,
+      Provider: provider,
+      ContextUser: provider.CurrentUser,
+    });
+    if (outcome.DeletedCount > 0) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Deleted ${outcome.DeletedCount} record${outcome.DeletedCount === 1 ? '' : 's'}.`,
+        'success',
+        3000,
+      );
+      this.DataViewerSelectedKeys = [];
+      this.Refresh();
+    }
+    if (outcome.FailedCount > 0) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        outcome.ErrorMessage ?? `Failed to delete ${outcome.FailedCount} record(s).`,
+        'error',
+        5000,
+      );
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnClearDataViewerSelection(): void {
+    this.DataViewerSelectedKeys = [];
+    this.cdr.markForCheck();
+  }
+
+  // ── L3A Mutation Persistence Handlers (Grid, Kanban, Calendar, Gantt, Hierarchy) ──
+
+  public async OnDataViewerCellEdit(args: DataViewerCellEditEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.RowKey, BuildCellEditPatch(args), args.Row);
+  }
+
+  public async OnDataViewerCardMove(args: DataViewerKanbanMoveEventArgs): Promise<void> {
+    const patch = BuildKanbanMovePatch(args, this.getActiveDataViewerViewConfig());
+    await this.applyAndPersistMutation(args.CardID, patch);
+  }
+
+  public async OnDataViewerEventMove(args: DataViewerEventMoveEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.EventKey, BuildCalendarPatch(args));
+  }
+
+  public async OnDataViewerEventResize(args: DataViewerEventResizeEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.EventKey, BuildCalendarPatch(args));
+  }
+
+  public async OnDataViewerTaskReschedule(args: DataViewerTaskRescheduleEventArgs): Promise<void> {
+    const patch = BuildGanttDatePatch(args, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TaskID, patch);
+  }
+
+  public async OnDataViewerTaskResize(args: DataViewerTaskResizeEventArgs): Promise<void> {
+    const patch = BuildGanttDatePatch(args, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TaskID, patch);
+  }
+
+  public async OnDataViewerProgressChange(args: DataViewerProgressChangeEventArgs): Promise<void> {
+    const patch = BuildGanttProgressPatch(args, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TaskID, patch);
+  }
+
+  public async OnDataViewerLinkCreate(args: DataViewerLinkEventArgs): Promise<void> {
+    const targetRec = this.findDisplayRowByKey(args.TargetTaskID);
+    if (!targetRec) return;
+    const patch = BuildGanttLinkPatch(args, targetRec, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    await this.applyAndPersistMutation(args.TargetTaskID, patch, targetRec);
+  }
+
+  public async OnDataViewerNodeReparent(args: DataViewerNodeReparentEventArgs): Promise<void> {
+    await this.applyAndPersistMutation(args.NodeID, BuildNodeReparentPatch(args));
+  }
+
+  public async OnDataViewerQuickCreate(args: DataViewerQuickCreateEventArgs): Promise<void> {
+    const entity = this.EffectiveEntity;
+    const provider = this.ProviderToUse;
+    if (!entity || !provider) return;
+    const values = BuildQuickCreateFieldValues(args, entity, this.getActiveDataViewerViewConfig(), this.EntitySchema);
+    const outcome = await PersistEntityViewerQuickCreate({
+      Entity: entity,
+      Values: values,
+      Provider: provider,
+      ContextUser: provider.CurrentUser,
+    });
+    if (!outcome.Success) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        outcome.ErrorMessage ?? `Failed to create ${entity.Name} record.`,
+        'error',
+        5000,
+      );
+      return;
+    }
+    this.Refresh();
+  }
+
+  private getActiveDataViewerViewConfig(): Record<string, unknown> {
+    const activeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
+    const entry = this.CanonicalDisplayConfig?.viewTypeConfigs?.find(
+      (e) => UUIDsEqual(e.viewTypeId, activeId) || e.viewTypeId.toLowerCase() === this.DataViewerActiveViewType.toLowerCase(),
+    );
+    return (entry?.config ?? {}) as Record<string, unknown>;
+  }
+
+  private findDisplayRowByKey(rowKey: string): DisplayRecord | null {
+    const entity = this.EffectiveEntity;
+    if (!entity || !rowKey) return null;
+    const target = rowKey.toLowerCase();
+    for (const row of this.DisplayRows) {
+      const pk = BuildPkString(row as ViewingRecord, entity).toLowerCase();
+      const rawId = String(row['ID'] ?? '').toLowerCase();
+      if (pk === target || rawId === target) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  private async applyAndPersistMutation(
+    rowKey: string,
+    patch: Readonly<Record<string, unknown>>,
+    explicitRecord?: DisplayRecord | null,
+  ): Promise<void> {
+    const entity = this.EffectiveEntity;
+    const provider = this.ProviderToUse;
+    if (!entity || !provider) return;
+    const originalRecord = explicitRecord ?? this.findDisplayRowByKey(rowKey);
+    if (!originalRecord || Object.keys(patch).length === 0) return;
+
+    const snapshot = { ...originalRecord };
+    const outcome = await PersistEntityViewerPatch({
+      Entity: entity,
+      Record: snapshot,
+      Patch: patch,
+      Provider: provider,
+      ContextUser: provider.CurrentUser,
+    });
+
+    if (!outcome.Success) {
+      // Optimistic rollback: force a fresh array reference with the original snapshot restored
+      this.replaceRecordInInternalList(entity, rowKey, snapshot);
+      MJNotificationService.Instance.CreateSimpleNotification(
+        outcome.ErrorMessage ?? `Failed to save ${entity.Name} change.`,
+        'error',
+        5000,
+      );
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (outcome.UpdatedRecord) {
+      this.replaceRecordInInternalList(entity, rowKey, outcome.UpdatedRecord);
+      this.cdr.markForCheck();
+    }
+  }
+
+  private replaceRecordInInternalList(entity: EntityInfo, rowKey: string, replacement: DisplayRecord): void {
+    const target = rowKey.toLowerCase();
+    const list = this._records ?? this.InternalRecords;
+    let changed = false;
+    const next = list.map((rec) => {
+      const recObj = rec as unknown as DisplayRecord;
+      const pk = BuildPkString(recObj as ViewingRecord, entity).toLowerCase();
+      const rawId = String(recObj['ID'] ?? '').toLowerCase();
+      if (pk === target || rawId === target) {
+        changed = true;
+        return { ...recObj, ...replacement } as unknown as (typeof list)[number];
+      }
+      return rec;
+    });
+    if (changed) {
+      if (this._records) {
+        this._records = next;
+      } else {
+        this.InternalRecords = next;
+      }
+    }
   }
 }

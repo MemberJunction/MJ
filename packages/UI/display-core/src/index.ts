@@ -17,6 +17,9 @@ export * from './utils/smart-display-defaults.js';
 export * from './utils/display-availability.js';
 export * from './utils/preview-motif.util.js';
 export * from './utils/column-layout.engine.js';
+export * from './utils/field-name-tokens.util.js';
+export * from './utils/tabular-export.util.js';
+export * from './utils/cluster-palette.util.js';
 export * from './utils/field-formatter.engine.js';
 
 // All 13 pure projection & layout engines

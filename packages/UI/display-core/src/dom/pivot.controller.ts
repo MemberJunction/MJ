@@ -34,6 +34,7 @@ import {
   NextA11yId,
   OpenAccessibleModalDialog,
   EscapeCsvCell,
+  EscapeTsvCell,
   MoveRovingFocus,
   SetRovingTabIndex,
   ShouldIgnoreItemKeydown,
@@ -224,9 +225,9 @@ export class MJPivotController extends BaseDisplayController<
       return `${JSON.stringify({ Headers: matrix.Headers, Rows: matrix.Rows }, null, 2)}\n`;
     }
     if (format === 'tsv') {
-      return [matrix.Headers.join('\t'), ...matrix.Rows.map((r) => r.map((v) => v ?? '').join('\t'))].join('\n');
+      return [matrix.Headers.map((h) => EscapeTsvCell(h)).join('\t'), ...matrix.Rows.map((r) => r.map((v) => EscapeTsvCell(v)).join('\t'))].join('\n');
     }
-    return [matrix.Headers.map(EscapeCsvCell).join(','), ...matrix.Rows.map((r) => r.map(EscapeCsvCell).join(','))].join('\n');
+    return [matrix.Headers.map((h) => EscapeCsvCell(h)).join(','), ...matrix.Rows.map((r) => r.map((v) => EscapeCsvCell(v)).join(','))].join('\n');
   }
 
   /** Moves a field to rows, columns, or values for keyboard pivot reconfiguration (K4/K5). */

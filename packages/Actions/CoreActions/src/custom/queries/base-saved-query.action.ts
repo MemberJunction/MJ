@@ -7,7 +7,7 @@ import {
     RunView,
     UserInfo,
 } from '@memberjunction/core';
-import { MJQueryEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
+import { MJQueryEntityExtended, MJViewTypeEntity, UserCanApproveQueries } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine, TypedActionPolicyGuard, type OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { ScanSQLForScreening, SQLExpressionValidator, type SQLScreeningDialect, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { NormalizeBuiltInViewTypeName } from '@memberjunction/viewing-core';
@@ -90,6 +90,14 @@ export abstract class BaseSavedQueryAction extends BaseAction {
 
     protected IsOwnerUser(contextUser: UserInfo): boolean {
         return contextUser.Type?.trim().toLowerCase() === 'owner';
+    }
+
+    /** Checks whether `contextUser` holds the `Queries: Approve` authorization (or is an Owner). */
+    protected CanApproveQueries(contextUser: UserInfo, provider: IMetadataProvider): boolean {
+        if (this.IsOwnerUser(contextUser)) {
+            return true;
+        }
+        return UserCanApproveQueries(contextUser, provider);
     }
 
     protected GetParamValue(params: RunActionParams, name: string): UserViewJsonValue | undefined {

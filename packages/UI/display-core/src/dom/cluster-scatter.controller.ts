@@ -9,6 +9,7 @@
  */
 
 import * as d3 from 'd3';
+import { CLUSTER_PALETTE_TOKENS } from '../utils/cluster-palette.util.js';
 import {
   ClusterGeometryEngine,
   type ClusterHullSummary,
@@ -82,15 +83,7 @@ const MAX_ZOOM_SCALE = 6.0; // Maximum D3 zoom scale
 const ZOOM_BTN_STEP = 1.3; // Multiplicative step for toolbar ZoomIn / ZoomOut buttons
 const KNN_COUNT = 5; // Nearest neighbors highlighted on hover & emitted on selection
 
-const CLUSTER_TOKENS: readonly string[] = [
-  'var(--mj-brand-primary)',
-  'var(--mj-status-info)',
-  'var(--mj-status-success)',
-  'var(--mj-status-warning)',
-  'var(--mj-status-error)',
-  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
-  'var(--mj-color-accent-teal, var(--mj-status-info))',
-];
+const CLUSTER_TOKENS: readonly string[] = CLUSTER_PALETTE_TOKENS;
 
 const DEFAULT_CLUSTER_CONFIG: ClusterViewConfigSpec = {
   algorithm: 'kmeans',

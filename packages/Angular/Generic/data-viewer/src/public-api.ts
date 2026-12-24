@@ -11,7 +11,6 @@ export * from './lib/contracts/data-viewer-nesting.token';
 export * from './lib/contracts/data-viewer.events';
 export * from './lib/helpers';
 export * from './lib/registry/data-view-type.registry';
-export * from './lib/bridge/legacy-view-renderer.bridge';
 export * from './lib/renderers/base-data-renderer.directive';
 export * from './lib/renderers/grid-data-renderer.component';
 export * from './lib/renderers/form-contribution-detail-host.component';

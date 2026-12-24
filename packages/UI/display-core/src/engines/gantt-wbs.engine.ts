@@ -13,6 +13,7 @@ import {
   StartOfDay,
 } from '../utils/date-utils.js';
 import { HasId, IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
+import { EscapeCsvCell } from '../utils/tabular-export.util.js';
 import { IsWorkingDay, type GanttWorkingCalendar } from './gantt-calendar.engine.js';
 
 /** Raw WBS task input supporting multi-level parent/child hierarchy, baselines, and effort. */
@@ -89,7 +90,6 @@ interface ResourceLoadAccumulator {
 }
 
 const DEFAULT_DAILY_CAPACITY_HOURS = 8; // Standard 8-hour workday capacity threshold
-const FORMULA_TRIGGER_PATTERN = /^[=+\-@\t\r]/; // OWASP CSV formula-injection leading characters
 const PX_PER_DAY_BY_ZOOM: Readonly<Record<Exclude<GanttZoomLevel, 'fit_all'>, number>> = {
   hour: 288, // 12px/hour * 24h
   day: 44, // Readable single-day column
@@ -347,11 +347,7 @@ export class GanttWbsEngine {
 
   /** Serializes rolled-up WBS nodes into RFC-4180 CSV text with spreadsheet formula neutralization. */
   public static ExportToCsv(nodes: readonly GanttWbsNode[]): string {
-    const esc = (v: string | number | boolean | null): string => {
-      if (v === null) return '';
-      const s = typeof v === 'string' && FORMULA_TRIGGER_PATTERN.test(v) ? `'${v}` : String(v);
-      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
+    const esc = (v: string | number | boolean | null): string => EscapeCsvCell(v);
     const header = ['ID', 'Name', 'ParentID', 'Depth', 'StartDate', 'EndDate', 'DurationDays', 'ProgressPct', 'EffortHours', 'Assignee', 'IsCritical', 'Variance'];
     const lines = [header.join(',')];
     for (const n of nodes) {

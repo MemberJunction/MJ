@@ -46,7 +46,6 @@ describe('entity-viewer-data-bridge.helper', () => {
       'GanttViewType',
       'CalendarViewType',
       'MapViewType',
-      'ClusterViewType',
       'TagCloudViewType',
       'GraphViewType',
       'HierarchyViewType',
@@ -58,6 +57,8 @@ describe('entity-viewer-data-bridge.helper', () => {
       expect(ShouldMountInDataViewer({ key }, {}, 'off')).toBe(false);
     }
     expect(ShouldMountInDataViewer({ key: 'TimelineViewType' }, { layoutMode: 'gantt' }, 'always')).toBe(true);
+    // ClusterViewType mounts dedicated vector-embedding + AI-label ClusterViewRendererComponent
+    expect(ShouldMountInDataViewer({ key: 'ClusterViewType' }, {}, 'always')).toBe(false);
     expect(ShouldMountInDataViewer({ key: 'CustomWidgetViewType' }, {}, 'always')).toBe(false);
     expect(ShouldMountInDataViewer({ key: 'CustomWidgetViewType' }, {}, 'auto')).toBe(false);
   });

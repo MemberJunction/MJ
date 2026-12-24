@@ -4,7 +4,7 @@
   "description": "Pure L1R React / Next.js display widget library implementing all 13 display modalities (+ RecordCard & TreeView) powered by @memberjunction/display-core with zero MemberJunction runtime dependencies, strict PascalCase props, synchronous MJCancellableEventArgs, forwardRef imperative handles, and WCAG 2.1 AA accessibility.",
   "type": "module",
   "mjUILayer": "L1R",
-  "sideEffects": false,
+  "sideEffects": ["*.css"],
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

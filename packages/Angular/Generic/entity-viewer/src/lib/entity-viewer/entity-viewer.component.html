@@ -106,38 +106,129 @@
         [Title]="NoRecordsTitle" />
     }
 
-    <!-- Unified L2A <mj-data-viewer> host (routes all 13 built-in modalities through L2A -> L1A -> L1 -> L0). -->
+    <!-- Unified L2A <mj-data-viewer> host with L3A mutation persistence, pagination, aggregates, and bulk actions. -->
     @if (UseDataViewerHost && EffectiveEntity && !IsResolvingViewType && !((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)) {
       <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
-        <mj-data-viewer
-          [Provider]="Provider"
-          [GeoResolver]="MapGeoResolver"
-          [Schema]="EntitySchema"
-          [Data]="DisplayRows"
-          [DisplayConfiguration]="CanonicalDisplayConfig"
-          [ActiveViewType]="DataViewerActiveViewType"
-          [ViewTypes]="ViewTypeRowsForDataViewer"
-          [SelectedKeys]="DataViewerSelectedKeys"
-          [ReadOnly]="IsDataViewerReadOnly"
-          [Loading]="IsLoading"
-          [TotalRowCount]="TotalRecordCount"
-          [ShowToolbar]="false"
-          [ShowViewSwitcher]="false"
-          [ShowSearchBar]="false"
-          [AriaLabel]="EffectiveEntity.DisplayNameOrName || EffectiveEntity.Name"
-          (DisplayConfigurationChange)="OnDataViewerDisplayConfigChange($event)"
-          (AfterRowSelect)="OnDataViewerRowSelect($event)"
-          (AfterRowOpen)="OnDataViewerRowOpen($event)"
-          (BeforeRelatedRecordOpen)="OnDataViewerRelatedRecordOpen($event)"
-          (DrilldownRequested)="OnDataViewerDrilldownRequested($event)"
-          [AllowDrilldownNavigation]="AllowDrilldownNavigation ?? DrilldownNavigateRequested.observed"
-        (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)"
-          (ConfigureDrilldownRequested)="ConfigureRequested.emit()"
-          (DataRequest)="OnDataViewerDataRequest($event)"
-          (SelectionChange)="OnDataViewerSelectionChange($event)"
-          (ConfigureRequested)="ConfigureRequested.emit()"
-          (CreateRecordRequested)="CreateRecordRequested.emit()">
-        </mj-data-viewer>
+        @if (ShowL3GridDensitySelector) {
+          <div class="l3-grid-density-bar" role="toolbar" aria-label="Grid density">
+            <button type="button" mjButton [variant]="ActiveGridDensity === 'compact' ? 'primary' : 'outline'" size="sm" (click)="SetGridDensity('compact')">Compact</button>
+            <button type="button" mjButton [variant]="ActiveGridDensity === 'comfortable' ? 'primary' : 'outline'" size="sm" (click)="SetGridDensity('comfortable')">Comfortable</button>
+            <button type="button" mjButton [variant]="ActiveGridDensity === 'spacious' ? 'primary' : 'outline'" size="sm" (click)="SetGridDensity('spacious')">Spacious</button>
+          </div>
+        }
+
+        <div class="data-viewer-body" [class.data-viewer-body--side-aggregates]="ActiveCardAggregates.length > 0 && AggregatePanelPosition === 'right'">
+          <mj-data-viewer
+            [Provider]="Provider"
+            [GeoResolver]="MapGeoResolver"
+            [Schema]="EntitySchema"
+            [Data]="DisplayRows"
+            [DisplayConfiguration]="CanonicalDisplayConfig"
+            [ActiveViewType]="DataViewerActiveViewType"
+            [ViewTypes]="ViewTypeRowsForDataViewer"
+            [SelectedKeys]="DataViewerSelectedKeys"
+            [ReadOnly]="IsDataViewerReadOnly"
+            [Loading]="IsLoading"
+            [TotalRowCount]="TotalRecordCount"
+            [ShowToolbar]="false"
+            [ShowViewSwitcher]="false"
+            [ShowSearchBar]="false"
+            [AriaLabel]="EffectiveEntity.DisplayNameOrName || EffectiveEntity.Name"
+            (DisplayConfigurationChange)="OnDataViewerDisplayConfigChange($event)"
+            (AfterRowSelect)="OnDataViewerRowSelect($event)"
+            (AfterRowOpen)="OnDataViewerRowOpen($event)"
+            (AfterCellEdit)="OnDataViewerCellEdit($event)"
+            (AfterCardMove)="OnDataViewerCardMove($event)"
+            (AfterQuickCreate)="OnDataViewerQuickCreate($event)"
+            (AfterEventMove)="OnDataViewerEventMove($event)"
+            (AfterEventResize)="OnDataViewerEventResize($event)"
+            (AfterTaskReschedule)="OnDataViewerTaskReschedule($event)"
+            (AfterTaskResize)="OnDataViewerTaskResize($event)"
+            (AfterProgressChange)="OnDataViewerProgressChange($event)"
+            (AfterLinkCreate)="OnDataViewerLinkCreate($event)"
+            (AfterNodeReparent)="OnDataViewerNodeReparent($event)"
+            (BeforeRelatedRecordOpen)="OnDataViewerRelatedRecordOpen($event)"
+            (DrilldownRequested)="OnDataViewerDrilldownRequested($event)"
+            [AllowDrilldownNavigation]="AllowDrilldownNavigation ?? DrilldownNavigateRequested.observed"
+            (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)"
+            (ConfigureDrilldownRequested)="ConfigureRequested.emit()"
+            (DataRequest)="OnDataViewerDataRequest($event)"
+            (SelectionChange)="OnDataViewerSelectionChange($event)"
+            (ConfigureRequested)="ConfigureRequested.emit()"
+            (CreateRecordRequested)="CreateRecordRequested.emit()">
+          </mj-data-viewer>
+
+          @if (ActiveCardAggregates.length > 0) {
+            <mj-aggregate-panel
+              [Aggregates]="ActiveCardAggregates"
+              [Entity]="EffectiveEntity"
+              [Values]="AggregateValues"
+              [Position]="AggregatePanelPosition"
+              [Loading]="IsLoadingAggregates">
+            </mj-aggregate-panel>
+          }
+        </div>
+
+        @if (ShowL3GridBulkActionBar) {
+          <mj-grid-bulk-action-bar
+            [SelectedCount]="DataViewerSelectedKeys.length"
+            [ShowBulkEdit]="CanUpdateEntity"
+            [CanBulkEdit]="CanUpdateEntity"
+            [ShowAddToList]="EffectiveConfig.gridShowAddToListButton !== false"
+            [ShowExport]="false"
+            [ShowDelete]="CanDeleteEntity"
+            [CanDelete]="CanDeleteEntity"
+            (BulkEditRequested)="OnBulkEditRequested()"
+            (AddToListRequested)="OnBulkAddToListRequested()"
+            (DeleteRequested)="OnBulkDeleteRequested()"
+            (ClearSelectionRequested)="OnClearDataViewerSelection()">
+          </mj-grid-bulk-action-bar>
+        }
+
+        @if (ShowDataViewerPager) {
+          <div class="data-viewer-pager" data-testid="entity-viewer-pagination">
+            <mj-pagination
+              [TotalRowCount]="TotalRecordCount"
+              [PageNumber]="CurrentPageNumber"
+              [PageSize]="CurrentPageSize"
+              [IsLoading]="IsLoading"
+              (PageChange)="OnPageChange($event)">
+            </mj-pagination>
+          </div>
+        }
+
+        @if (ShowBulkEditDialog) {
+          <mj-grid-bulk-edit-dialog
+            [IsOpen]="ShowBulkEditDialog"
+            [Entity]="EffectiveEntity"
+            [CurrentUser]="ProviderToUse.CurrentUser"
+            [Provider]="MutationProvider"
+            [SelectedRows]="SelectedDisplayRecords"
+            (Completed)="OnBulkEditCompleted($event)"
+            (Cancelled)="ShowBulkEditDialog = false">
+          </mj-grid-bulk-edit-dialog>
+        }
+
+        @if (AddToListDialogConfig) {
+          <mj-list-management-dialog
+            [config]="AddToListDialogConfig"
+            [Visible]="ShowAddToListDialog"
+            (Complete)="OnAddToListClosed()"
+            (cancel)="OnAddToListClosed()">
+          </mj-list-management-dialog>
+        }
+
+        @if (ShowDeleteConfirmDialog) {
+          <mj-ev-confirm-dialog
+            [IsOpen]="ShowDeleteConfirmDialog"
+            Title="Confirm Delete"
+            [Message]="DeleteConfirmMessage"
+            ConfirmText="Delete"
+            ConfirmStyle="danger"
+            (Confirmed)="OnBulkDeleteConfirmed()"
+            (Cancelled)="ShowDeleteConfirmDialog = false">
+          </mj-ev-confirm-dialog>
+        }
       </div>
     }
 

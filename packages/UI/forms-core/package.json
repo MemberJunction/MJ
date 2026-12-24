@@ -4,7 +4,9 @@
   "description": "Pure L0 framework-free, MJ-free forms core: canonical declarative form layout schema, field descriptors & coercion, cancellable form events, chrome/placement/validation-merge algorithms, declarative cross-framework form contributions, and --mj-* tokenized forms.css.",
   "type": "module",
   "mjUILayer": "L0",
-  "sideEffects": false,
+  "sideEffects": [
+    "*.css"
+  ],
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -41,9 +43,7 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "dependencies": {
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.6"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "24.10.11",
     "rimraf": "^5.0.10",

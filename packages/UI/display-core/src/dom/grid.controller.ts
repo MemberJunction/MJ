@@ -116,7 +116,7 @@ export interface AgGridCompatibleOptions {
 
 /** Grid-specific DOM mount slot hooks enabling L3A/L1R hosts to customize without duplicating AG Grid. */
 export interface GridSlotHooks extends DisplaySlotHooks {
-  RenderDetailRow?: (container: HTMLElement, record: DisplayRecord, rowKey: string) => void;
+  RenderDetailRow?: (container: HTMLElement, record: DisplayRecord, rowKey: string) => void | (() => void);
   RenderCell?: (
     container: HTMLElement,
     value: DisplayFieldValue,
@@ -207,7 +207,7 @@ const SPARKLINE_HEIGHT_PX = 18; // Inline SVG sparkline viewport height fitting 
 const SPARKLINE_PAD_PX = 2; // Vertical padding preventing sparkline stroke clipping
 const HEATMAP_MIN_ALPHA_PCT = 10; // Subtle tint floor so low values stay visually distinct
 const HEATMAP_ALPHA_RANGE_PCT = 30; // Upper tint span keeping text readable in light and dark modes
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_PATTERN = /^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/;
 const URL_PATTERN = /^https?:\/\/\S+$/i;
 
 const VALID_TONES: ReadonlySet<GridConditionalFormatTone> = new Set([
@@ -341,6 +341,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
   private lastMeasuredHeight = 0;
   private updatingRowHeight = false;
   private isDestroyed = false;
+  private slotDisposer: (() => void) | null = null;
 
   public init(params: DetailFullWidthParams): void {
     const doc = params.eGridCell?.ownerDocument ?? document;
@@ -354,6 +355,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
 
   public refresh(params: DetailFullWidthParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     const doc = this.gui.ownerDocument;
+    this.disposeSlot();
     this.detachObserver();
     this.detachGutterListener();
     this.gui.textContent = '';
@@ -363,10 +365,22 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
 
   public destroy(): void { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     this.isDestroyed = true;
+    this.disposeSlot();
     this.detachObserver();
     this.detachGutterListener();
     this.currentParams = null;
     this.innerEl = null;
+  }
+
+  private disposeSlot(): void {
+    if (this.slotDisposer) {
+      try {
+        this.slotDisposer();
+      } catch {
+        // Ignore slot cleanup failures during AG Grid row virtualization teardown
+      }
+      this.slotDisposer = null;
+    }
   }
 
   private detachGutterListener(): void {
@@ -429,7 +443,10 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.innerEl = inner;
 
     if (ctx.Slots.RenderDetailRow) {
-      ctx.Slots.RenderDetailRow(inner, record, rowKey);
+      const maybeDispose = ctx.Slots.RenderDetailRow(inner, record, rowKey);
+      if (typeof maybeDispose === 'function') {
+        this.slotDisposer = maybeDispose;
+      }
     } else {
       renderDefaultDetailCard(doc, inner, record, rowKey, ctx.VisibleFields);
     }

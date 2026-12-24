@@ -1,5 +1,5 @@
 import type { BaseEntity, EntityInfo, UserInfo } from '@memberjunction/core';
-import { FormContributionOutranks, FormPanelHideSettingKey, ParseHiddenFormPanelKeys, UserInfoEngine } from '@memberjunction/core-entities';
+import { FormContributionOutranks, FormPanelHideSettingKey, MJEntityFormContributionEntity, ParseHiddenFormPanelKeys, UserInfoEngine } from '@memberjunction/core-entities';
 import {
   FilterHiddenByKey,
   FormatFieldValue,
@@ -15,7 +15,7 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJFormSchemaAdapter } from '../schema/mj-form-schema-adapter.js';
 
-export type ContributionScopeLevel = 'User' | 'Role' | 'Global';
+export type ContributionScopeLevel = NonNullable<MJEntityFormContributionEntity['Scope']>;
 
 export interface MJContributionCandidate {
   ContributionKey: string;

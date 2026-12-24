@@ -8,6 +8,7 @@ import {
   NormalizeBuiltInViewTypeName,
   type DisplayRecord,
   type IDisplayConfiguration,
+  type IFieldDisplayOverride,
   type IUniversalDisplaySettings,
   type SortState as DisplaySortState,
 } from '@memberjunction/display-core';
@@ -21,7 +22,7 @@ import {
   type DataViewerRelatedRecordEventArgs,
   type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
-import type { SortState } from '../types';
+import type { SortState, ViewGridColumnSetting, ViewGridState } from '../types';
 import type {
   ViewDataRequest,
   ViewDrilldownFilterRequest,
@@ -183,7 +184,119 @@ export function ShouldMountInDataViewer(
     return false;
   }
   const key = option.descriptor?.Name ?? option.key ?? option.label ?? '';
-  return NormalizeBuiltInViewTypeName(key) !== null || ShouldDelegateTimelineToGantt(key, config);
+  const normalized = NormalizeBuiltInViewTypeName(key);
+  // Preserve the dedicated vector-embedding + AI-label ClusterViewRendererComponent (@memberjunction/ng-clustering)
+  // inside <mj-entity-viewer> instead of hijacking ClusterViewType with numeric-column scatter fallback.
+  if (normalized === 'Cluster') {
+    return false;
+  }
+  return normalized !== null || ShouldDelegateTimelineToGantt(key, config);
+}
+
+/**
+ * Ancestor-stack cycle-safe JSON serializer for canonical DisplayState signatures.
+ * Unlike a global WeakSet, shared non-circular sub-objects serialize normally while true cycles
+ * never throw.
+ */
+export function ComputeSafeDisplayConfigSignature(config: IDisplayConfiguration | null | undefined): string {
+  if (!config) return '';
+  const ancestors: object[] = [];
+  return JSON.stringify(config, function (_key: string, value: unknown): unknown {
+    if (value === null || typeof value !== 'object') {
+      return value;
+    }
+    while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+      ancestors.pop();
+    }
+    if (ancestors.includes(value)) {
+      return '[Circular]';
+    }
+    ancestors.push(value);
+    return value;
+  });
+}
+
+/**
+ * Projects canonical `ViewGridState.columnSettings` (visible/hidden, orderIndex, width, userDisplayName,
+ * pinned) onto `universalSettings.fieldOverrides` + Grid pinned lists so `<mj-grid-data-renderer>`
+ * honors saved User View column layouts and Columns-tab edits.
+ */
+export function ProjectGridStateToFieldOverrides(
+  gridState: ViewGridState | null | undefined,
+): {
+  FieldOverrides: IFieldDisplayOverride[];
+  PinnedLeftFields: string[];
+  PinnedRightFields: string[];
+} {
+  const settings = gridState?.columnSettings ?? [];
+  if (settings.length === 0) {
+    return { FieldOverrides: [], PinnedLeftFields: [], PinnedRightFields: [] };
+  }
+  const overrides: IFieldDisplayOverride[] = [];
+  const pinnedLeft: string[] = [];
+  const pinnedRight: string[] = [];
+  settings.forEach((col, idx) => {
+    if (!col.Name) return;
+    overrides.push({
+      fieldName: col.Name,
+      hidden: Boolean(col.hidden),
+      sequence: col.orderIndex ?? idx,
+      ...(col.width != null ? { width: col.width } : {}),
+      ...(col.userDisplayName ? { displayName: col.userDisplayName } : {}),
+    });
+    if (col.pinned === 'left') pinnedLeft.push(col.Name);
+    else if (col.pinned === 'right') pinnedRight.push(col.Name);
+  });
+  return {
+    FieldOverrides: overrides,
+    PinnedLeftFields: pinnedLeft,
+    PinnedRightFields: pinnedRight,
+  };
+}
+
+/**
+ * Merges `universalSettings.fieldOverrides` (e.g., after a column resize or column reorder in
+ * `<mj-data-grid>`) back into canonical `ViewGridState.columnSettings`.
+ */
+export function MergeFieldOverridesIntoGridState(
+  existingGridState: ViewGridState | null | undefined,
+  overrides: readonly IFieldDisplayOverride[] | null | undefined,
+  entity: EntityInfo | null | undefined,
+): ViewGridState {
+  const base: ViewGridState = existingGridState
+    ? { ...existingGridState, columnSettings: [...(existingGridState.columnSettings ?? [])] }
+    : { columnSettings: [] };
+  if (!overrides || overrides.length === 0) {
+    return base;
+  }
+  const existingByLower = new Map<string, ViewGridColumnSetting>();
+  for (const col of base.columnSettings ?? []) {
+    if (col.Name) {
+      existingByLower.set(col.Name.toLowerCase(), { ...col });
+    }
+  }
+  overrides.forEach((ov, idx) => {
+    if (!ov.fieldName) return;
+    const key = ov.fieldName.toLowerCase();
+    const prev = existingByLower.get(key);
+    const meta = entity?.Fields.find((f) => f.Name.toLowerCase() === key);
+    const merged: ViewGridColumnSetting = {
+      ...(prev ?? {
+        Name: meta?.Name ?? ov.fieldName,
+        ...(meta?.ID ? { ID: meta.ID } : {}),
+        ...(meta?.DisplayName ? { DisplayName: meta.DisplayName } : {}),
+      }),
+      hidden: ov.hidden ?? prev?.hidden ?? false,
+      orderIndex: ov.sequence ?? prev?.orderIndex ?? idx,
+      ...(ov.width != null ? { width: ov.width } : prev?.width != null ? { width: prev.width } : {}),
+      ...(ov.displayName ? { userDisplayName: ov.displayName } : {}),
+    };
+    existingByLower.set(key, merged);
+  });
+  base.columnSettings = Array.from(existingByLower.values()).sort(
+    (a, b) => (a.orderIndex ?? Number.MAX_SAFE_INTEGER) - (b.orderIndex ?? Number.MAX_SAFE_INTEGER),
+  );
+  return base;
 }
 
 /** Resolves the effective `<mj-data-viewer>` ViewType name for `option` (delegating Timeline Gantt mode). */

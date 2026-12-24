@@ -4,6 +4,7 @@ import type {
   BuiltInViewTypeName,
   DisplayRecord,
   IDatasetSchema,
+  IFieldDisplayOverride,
   IUniversalDisplaySettings,
 } from '@memberjunction/display-core';
 import { ResolveSmartDisplayDefaults } from '@memberjunction/display-core';
@@ -252,6 +253,7 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Output() public readonly BeforeRelatedRecordOpen = new EventEmitter<DataViewerRelatedRecordEventArgs>();
   @Output() public readonly AfterRelatedRecordOpen = new EventEmitter<DataViewerRelatedRecordEventArgs>();
   @Output() public readonly ConfigChange = new EventEmitter<TConfig>();
+  @Output() public readonly FieldOverridesChange = new EventEmitter<IFieldDisplayOverride[]>();
   @Output() public readonly SelectionChange = new EventEmitter<string[]>();
   @Output() public readonly DrilldownRequested = new EventEmitter<DataViewerDrilldownRequest>();
   @Input() public AllowDrilldownNavigation?: boolean;

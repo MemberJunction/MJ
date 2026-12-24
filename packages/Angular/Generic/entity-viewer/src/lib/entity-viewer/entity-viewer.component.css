@@ -337,9 +337,36 @@
   flex-direction: column;
 }
 
+.data-viewer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.data-viewer-body--side-aggregates {
+  flex-direction: row;
+}
+
 .data-viewer-host mj-data-viewer {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.l3-grid-density-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-sunken);
+}
+
+.data-viewer-pager {
+  flex-shrink: 0;
+  border-top: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface);
 }

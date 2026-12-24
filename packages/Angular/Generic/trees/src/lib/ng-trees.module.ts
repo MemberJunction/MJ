@@ -8,7 +8,7 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { TreeViewComponent } from '@memberjunction/ng-tree-view';
 
 // Components
@@ -23,6 +23,7 @@ import { TreeDropdownComponent } from './tree-dropdown/tree-dropdown.component';
     imports: [
         CommonModule,
         FormsModule,
+        MJButtonDirective,
         MJEmptyStateComponent,
         TreeViewComponent
     ],

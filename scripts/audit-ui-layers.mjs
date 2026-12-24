@@ -47,6 +47,7 @@ const RE_ANGULAR_ROUTER = /^@angular\/router($|\/)/;
 const RE_REACT = /^react($|\/)/;
 const RE_REACT_DOM = /^react-dom($|\/)/;
 const RE_REACT_NATIVE = /^react-native($|\/)/;
+const RE_SVELTE = /^svelte($|\/)/;
 const RE_MJ_CORE = /^@memberjunction\/core($|-)/;
 const RE_MJ_CORE_ENTITIES = /^@memberjunction\/core-entities($|\/)/;
 const RE_MJ_GLOBAL = /^@memberjunction\/global($|\/)/;
@@ -188,6 +189,7 @@ function collectSignals(deps, imports, hasTestOnly = false) {
         react: matchAny(RE_REACT),
         reactDom: matchAny(RE_REACT_DOM),
         reactNative: matchAny(RE_REACT_NATIVE),
+        svelte: matchAny(RE_SVELTE),
         mjCore: matchAny(RE_MJ_CORE),
         mjCoreEntities: matchAny(RE_MJ_CORE_ENTITIES),
         mjGlobal: matchAny(RE_MJ_GLOBAL),
@@ -335,10 +337,13 @@ function classifyPackage(entry) {
     // L5: Shell / host / navigation-owner packages (explicit enumerable list)
     const L5A_SHELL_NAMES = new Set([
         '@memberjunction/ng-bootstrap',
+        '@memberjunction/ng-bootstrap-lite',
         '@memberjunction/ng-explorer-app',
         '@memberjunction/ng-explorer-core',
+        '@memberjunction/ng-explorer-modules',
         '@memberjunction/ng-public-host',
-        '@memberjunction/ng-shared',
+        '@memberjunction/ng-workspace-initializer',
+        '@memberjunction/tours-example-angular-host',
     ]);
     if (L5A_SHELL_NAMES.has(name)) {
         return {
@@ -389,6 +394,7 @@ function classifyPackage(entry) {
     const hasAngular = signals.angular.length > 0;
     const hasReact = signals.react.length > 0 || signals.reactDom.length > 0;
     const hasRN = signals.reactNative.length > 0;
+    const hasSvelte = signals.svelte.length > 0;
     const hasMJCore = signals.mjCore.length > 0 || signals.mjCoreEntities.length > 0;
     const hasMJGlobal = signals.mjGlobal.length > 0;
     const hasMJNgBase = signals.mjNgBase.length > 0;
@@ -396,8 +402,24 @@ function classifyPackage(entry) {
     const hasTransitiveMJCore = transitiveMJ.some((d) => RE_MJ_CORE.test(d) || RE_MJ_CORE_ENTITIES.test(d));
     const hasDOM = usage.includes('document/window');
 
+    // Pure Svelte packages (L1S / L2S / L3S)
+    if (hasSvelte && !hasAngular && !hasReact) {
+        if (!hasMJCore && !hasTransitiveMJCore) {
+            return {
+                targetLayer: 'L1S',
+                targetExports: currentExports ?? null,
+                rationale: 'Standalone Svelte widget library: zero MJ core/entities.',
+            };
+        }
+        return {
+            targetLayer: 'L2S',
+            targetExports: currentExports ?? null,
+            rationale: 'MJ-aware Svelte component package.',
+        };
+    }
+
     // Framework-free TS packages (L0 / L1 / L2 / L3)
-    if (!hasAngular && !hasReact && !hasRN) {
+    if (!hasAngular && !hasReact && !hasRN && !hasSvelte) {
         if (!hasMJCore && !hasTransitiveMJCore && !hasMJGlobal && !hasDOM) {
             return {
                 targetLayer: 'L0',
@@ -679,7 +701,7 @@ function main() {
     }
 }
 
-const LAYER_ORDER = ['L0', 'L1', 'L1A', 'L1R', 'L1RN', 'L2', 'L2A', 'L2R', 'L2RN', 'L3', 'L3A', 'L3R', 'L3RN', 'L4A', 'L4R', 'L5A', 'L5R', 'L5RN'];
+const LAYER_ORDER = ['L0', 'L1', 'L1A', 'L1R', 'L1RN', 'L1S', 'L2', 'L2A', 'L2R', 'L2RN', 'L2S', 'L3', 'L3A', 'L3R', 'L3RN', 'L3S', 'L4A', 'L4R', 'L4S', 'L5A', 'L5R', 'L5RN', 'L5S'];
 
 const LAYER_DESCRIPTIONS = {
     L0: 'Pure headless core — zero framework, zero DOM, zero MJ runtime or `@memberjunction/global`.',

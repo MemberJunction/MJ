@@ -80,7 +80,7 @@ export class QuerySchemaAdapter {
     options?: QuerySchemaAdapterOptions,
   ): IMJDatasetSchema {
     const provider = options?.Provider ?? query.OwningProvider ?? Metadata.Provider;
-    const user = options?.User ?? undefined;
+    const user = options?.User ?? provider?.CurrentUser ?? undefined;
     const canRun = user ? query.UserHasRunPermissions(user) : undefined;
     const mergedFields = mergeQueryFieldInputs(query.Fields ?? [], options?.ResultFields ?? []);
 
@@ -101,6 +101,7 @@ export class QuerySchemaAdapter {
       User: user,
       CanRead: canRun,
       Hints: options?.Hints,
+      SampleRows: options?.SampleRows ?? undefined,
     });
   }
 
@@ -114,7 +115,7 @@ export class QuerySchemaAdapter {
     options?: QuerySchemaAdapterOptions,
   ): IMJDatasetSchema {
     const provider = options?.Provider ?? Metadata.Provider;
-    const user = options?.User ?? undefined;
+    const user = options?.User ?? provider?.CurrentUser ?? undefined;
     const normalized = resultFields.map(toNormalizedFromResultField);
 
     if (normalized.length === 0 && options?.SampleRows && options.SampleRows.length > 0) {
@@ -130,6 +131,7 @@ export class QuerySchemaAdapter {
       Provider: provider,
       User: user,
       Hints: options?.Hints,
+      SampleRows: options?.SampleRows ?? undefined,
     });
   }
 }
@@ -244,6 +246,7 @@ function buildSchemaFromFieldInputs(params: {
   User?: UserInfo;
   CanRead?: boolean;
   Hints?: IDatasetSchemaHints;
+  SampleRows?: readonly Record<string, unknown>[];
 }): IMJDatasetSchema {
   const fields: IMJDataFieldSchema[] = [];
   const deniedNames: string[] = [];
@@ -251,7 +254,8 @@ function buildSchemaFromFieldInputs(params: {
 
   for (const input of params.FieldInputs) {
     const lineage = resolveSourceLineage(input, params.Provider, params.User);
-    const adapted = adaptQueryField(input, lineage, params.CanRead === false);
+    const sampleValues = params.SampleRows?.map((r) => r[input.Name]);
+    const adapted = adaptQueryField(input, lineage, params.CanRead === false, sampleValues);
     if (adapted.MJ?.IsDeniedByFLS) {
       deniedNames.push(adapted.Name);
     }
@@ -292,6 +296,7 @@ function adaptQueryField(
   input: NormalizedQueryFieldInput,
   lineage: SourceFieldLineage,
   queryReadDenied: boolean,
+  sampleValues?: readonly unknown[],
 ): IMJDataFieldSchema {
   const sf = lineage.Field;
   const se = lineage.Entity;
@@ -315,7 +320,11 @@ function adaptQueryField(
     HasValueList: Boolean(allowedValues && allowedValues.length > 0),
     IsSelfReference: isSelfRef,
   });
-  const format = InferSQLFieldFormat(effectiveSqlType, dataType, input.Name, isSourcePk, semanticRole);
+  const format = InferSQLFieldFormat(effectiveSqlType, dataType, input.Name, isSourcePk, semanticRole, {
+    IsForeignKey: hasStandardFk,
+    IsSummary: isSummary,
+    ...(sampleValues && sampleValues.length > 0 ? { SampleValues: sampleValues } : {}),
+  });
 
   const sourceEntityName = se?.Name ?? input.SourceEntity ?? undefined;
   const sourceEntityID = se?.ID ?? input.SourceEntityID ?? undefined;

@@ -128,7 +128,7 @@ export class CreateSavedQueryAction extends BaseSavedQueryAction {
         const requestedStatus = this.GetStringParam(params, 'Status') as MJQueryEntityExtended['Status'] | undefined;
         let status: MJQueryEntityExtended['Status'] = 'Pending';
         if (requestedStatus) {
-            if (requestedStatus === 'Approved' && !this.IsOwnerUser(contextUser)) {
+            if (requestedStatus === 'Approved' && !this.CanApproveQueries(contextUser, provider)) {
                 return {
                     error: {
                         Success: false,

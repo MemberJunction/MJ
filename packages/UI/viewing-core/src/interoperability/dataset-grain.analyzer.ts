@@ -8,6 +8,7 @@
 
 import {
   InferDateBucketGranularityFromValue,
+  TokenizeFieldName,
   type ChartDateBucket,
   type DisplayRecord,
   type IDatasetSchema,
@@ -64,11 +65,25 @@ export interface DatasetGrainAnalysis {
   readonly SummaryLabel: string;
 }
 
-const DATE_YEAR_FIELD_RE = /(?:^|_)(?:year|cohortyear|fiscalyear|calendaryear)$/i;
-const DATE_QUARTER_FIELD_RE = /(?:^|_)(?:quarter|yearquarter|fiscalquarter)$/i;
-const DATE_MONTH_FIELD_RE = /(?:^|_)(?:month|ordermonth|yearmonth|calendarmonth)$/i;
-const DATE_WEEK_FIELD_RE = /(?:^|_)(?:week|yearweek|isoweek)$/i;
-const DATE_DAY_FIELD_RE = /(?:^|_)(?:day|orderday|activityday)$/i;
+const DATE_GRAIN_HEAD_MAP: Readonly<Record<string, ChartDateBucket>> = {
+  year: 'year',
+  fiscalyear: 'year',
+  cohortyear: 'year',
+  calendaryear: 'year',
+  quarter: 'quarter',
+  yearquarter: 'quarter',
+  fiscalquarter: 'quarter',
+  month: 'month',
+  ordermonth: 'month',
+  yearmonth: 'month',
+  calendarmonth: 'month',
+  week: 'week',
+  yearweek: 'week',
+  isoweek: 'week',
+  day: 'day',
+  orderday: 'day',
+  activityday: 'day',
+};
 const MAX_SAMPLE_VALUES_FOR_BUCKET_INFERENCE = 25; // Caps sample scan per column to keep UI grain analysis instantaneous
 
 function readRowValueCaseInsensitive(row: DisplayRecord, fieldName: string): unknown {
@@ -128,13 +143,10 @@ function detectDateBucketForField(
     }
   }
 
-  const name = field.Name.trim();
-  if (DATE_MONTH_FIELD_RE.test(name)) return 'month';
-  if (DATE_QUARTER_FIELD_RE.test(name)) return 'quarter';
-  if (DATE_YEAR_FIELD_RE.test(name)) return 'year';
-  if (DATE_WEEK_FIELD_RE.test(name)) return 'week';
-  if (DATE_DAY_FIELD_RE.test(name)) return 'day';
-  return null;
+  const tokens = TokenizeFieldName(field.Name);
+  if (tokens.length === 0) return null;
+  const head = tokens[tokens.length - 1]!;
+  return DATE_GRAIN_HEAD_MAP[head] ?? null;
 }
 
 function extractEntitySchemaAnchors(

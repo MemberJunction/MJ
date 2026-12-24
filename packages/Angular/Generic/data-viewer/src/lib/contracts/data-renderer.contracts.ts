@@ -5,6 +5,7 @@ import type {
   BuiltInViewTypeName,
   DisplayRecord,
   IDatasetSchema,
+  IFieldDisplayOverride,
   IUniversalDisplaySettings,
 } from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
@@ -99,6 +100,8 @@ export interface IDataRenderer<TConfig = Record<string, unknown>> {
   readonly AfterRelatedRecordOpen: EventEmitter<DataViewerRelatedRecordEventArgs>;
   /** Emitted when this renderer updates its own per-view-type config blob. */
   readonly ConfigChange: EventEmitter<TConfig>;
+  /** Emitted when the user resizes, reorders, or hides/shows columns so universalSettings.fieldOverrides persists cleanly. */
+  readonly FieldOverridesChange?: EventEmitter<IFieldDisplayOverride[]>;
   /** Emitted when selection changes. */
   readonly SelectionChange: EventEmitter<string[]>;
   /** Emitted when an analytical renderer requests drilling into a filtered Grid slice. */

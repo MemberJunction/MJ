@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { FieldFormatterEngine } from '@memberjunction/display-core';
+import { InferSQLFieldFormat } from '../schema/sql-type-mapping.util.js';
+import { AnalyzeDatasetGrain } from '../interoperability/dataset-grain.analyzer.js';
+import type { IMJDatasetSchema } from '../schema/mj-dataset-schema.js';
+
+describe('InferSQLFieldFormat whole-token hardening (Course Enrollment Summary regressions)', () => {
+  it('formats all 13 reproduced false-positive columns accurately', () => {
+    const cases: Array<{ Name: string; SqlType: string; Value: number; Expected: string; IsSummary?: boolean; IsFK?: boolean }> = [
+      { Name: 'CourseYear', SqlType: 'int', Value: 2025, Expected: '2025' },
+      { Name: 'DurationWeeks', SqlType: 'int', Value: 10, Expected: '10' },
+      { Name: 'TotalEnrollments', SqlType: 'int', Value: 96, Expected: '96', IsSummary: true },
+      { Name: 'TotalCount', SqlType: 'int', Value: 42, Expected: '42', IsSummary: true },
+      { Name: 'RegistrationCount', SqlType: 'int', Value: 42, Expected: '42' },
+      { Name: 'ConfigurationCount', SqlType: 'int', Value: 3, Expected: '3' },
+      { Name: 'StrategyCount', SqlType: 'int', Value: 4, Expected: '4' },
+      { Name: 'IterationNumber', SqlType: 'int', Value: 3, Expected: '3' },
+      { Name: 'HourlyRate', SqlType: 'decimal', Value: 45, Expected: '45.00' },
+      { Name: 'BudgetYear', SqlType: 'int', Value: 2025, Expected: '2025' },
+      { Name: 'CostCenterNumber', SqlType: 'int', Value: 310, Expected: '310' },
+      { Name: 'SalaryGrade', SqlType: 'int', Value: 7, Expected: '7' },
+      { Name: 'PriceTier', SqlType: 'int', Value: 2, Expected: '2' },
+      { Name: 'TotalHours', SqlType: 'int', Value: 12, Expected: '12' },
+      { Name: 'ZipCode', SqlType: 'int', Value: 90210, Expected: '90210' },
+      { Name: 'Port', SqlType: 'int', Value: 8080, Expected: '8080' },
+      { Name: 'CustomerID', SqlType: 'int', Value: 12345, Expected: '12345', IsFK: true },
+      // Positive currency & percent cases
+      { Name: 'TotalAmount', SqlType: 'decimal', Value: 125.5, Expected: '$125.50' },
+      { Name: 'DiscountPercent', SqlType: 'decimal', Value: 15, Expected: '15.0%' },
+    ];
+
+    for (const c of cases) {
+      const fmt = InferSQLFieldFormat(c.SqlType, 'number', c.Name, false, undefined, {
+        IsSummary: c.IsSummary,
+        IsForeignKey: c.IsFK,
+      });
+      const rendered = fmt
+        ? FieldFormatterEngine.FormatWithSpec(c.Value, fmt)
+        : FieldFormatterEngine.FormatDisplayValue(c.Value, { Name: c.Name, DataType: 'number' });
+      expect(rendered, `${c.Name} (${c.SqlType}, ${c.Value})`).toBe(c.Expected);
+    }
+  });
+
+  it('recognizes PascalCase CourseYear and OrderMonth in DatasetGrainAnalyzer', () => {
+    const schema: IMJDatasetSchema = {
+      Name: 'Course Enrollment Summary',
+      DisplayName: 'Course Enrollment Summary',
+      SourceKind: 'query',
+      Fields: [
+        { Name: 'CourseYear', DisplayName: 'Course Year', DataType: 'number', Sequence: 1 },
+        { Name: 'OrderMonth', DisplayName: 'Order Month', DataType: 'string', Sequence: 2 },
+        { Name: 'TotalEnrollments', DisplayName: 'Total Enrollments', DataType: 'number', IsAggregate: true, Sequence: 3 },
+      ],
+    };
+    const analysis = AnalyzeDatasetGrain(schema);
+    const yearDim = analysis.Dimensions.find((d) => d.FieldName === 'CourseYear');
+    const monthDim = analysis.Dimensions.find((d) => d.FieldName === 'OrderMonth');
+    expect(yearDim?.DetectedDateBucket).toBe('year');
+    expect(monthDim?.DetectedDateBucket).toBe('month');
+  });
+});

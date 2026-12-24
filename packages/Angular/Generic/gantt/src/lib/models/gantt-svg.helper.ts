@@ -3,6 +3,7 @@ import {
     CalendarDayDelta,
     FormatIsoDateLocal,
     IsWorkingDay,
+    SafeCssColor,
     StartOfDay,
     type GanttDependencyType,
     type GanttViewportScale,
@@ -415,7 +416,7 @@ export function BuildExportSvg(params: {
         const isCrit = params.ShowCriticalPath && row.IsCritical;
         if (row.IsMilestone) {
             const cx = labelCol + (row.DiamondX ?? row.BarX);
-            const fill = isCrit ? 'var(--mj-status-error, crimson)' : (row.Color ?? 'var(--mj-status-warning, darkorange)');
+            const fill = isCrit ? 'var(--mj-status-error, crimson)' : (SafeCssColor(row.Color) ?? 'var(--mj-status-warning, darkorange)');
             parts.push(`<polygon points="${cx},${midY - 8} ${cx + 8},${midY} ${cx},${midY + 8} ${cx - 8},${midY}" fill="${fill}"/>`);
         } else if (row.IsSummary) {
             const bx = labelCol + row.BarX;
@@ -427,7 +428,7 @@ export function BuildExportSvg(params: {
             const bw = Math.max(8, row.BarWidth);
             const barY = y + 7;
             const barH = params.RowHeight - 16;
-            const fill = isCrit ? 'var(--mj-status-error, crimson)' : (row.Color ?? 'var(--mj-brand-primary, royalblue)');
+            const fill = isCrit ? 'var(--mj-status-error, crimson)' : (SafeCssColor(row.Color) ?? 'var(--mj-brand-primary, royalblue)');
             parts.push(`<rect x="${bx}" y="${barY}" width="${bw}" height="${barH}" rx="4" fill="${fill}" fill-opacity="0.88"/>`);
             parts.push(`<rect x="${bx}" y="${barY}" width="${(bw * row.ProgressPct) / 100}" height="${barH}" rx="4" fill="${fill}"/>`);
             parts.push(`<text x="${bx + bw + 6}" y="${midY + 4}" font-size="11" fill="var(--mj-text-primary, canvastext)">${esc(row.Name)}${row.Variance ? ` (${esc(row.Variance.Label)})` : ''}</text>`);

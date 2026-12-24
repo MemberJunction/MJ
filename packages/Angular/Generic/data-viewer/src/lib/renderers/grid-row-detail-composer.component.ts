@@ -9,7 +9,10 @@ import {
   OnDestroy,
   OnInit,
   Output,
+  ElementRef,
+  QueryList,
   ViewChild,
+  ViewChildren,
   ViewContainerRef,
   inject,
   type Type,
@@ -48,6 +51,7 @@ import {
 } from '@memberjunction/display-core';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
   BuildPolymorphicRecordIdCandidates,
   AnalyzeDatasetGrain,
@@ -327,21 +331,26 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
 @Component({
   standalone: true,
   selector: 'mj-grid-row-detail-composer',
-  imports: [NestedDataViewerHostComponent, FormContributionDetailHostComponent],
+  imports: [NestedDataViewerHostComponent, FormContributionDetailHostComponent, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-detail-composer" [attr.data-layout]="EffectiveLayout" [attr.data-depth]="NestingDepth + 1">
       @if (EffectiveLayout === 'tabbed' && ResolvedPanels.length > 1) {
         <div class="mj-detail-tabs" role="tablist" aria-label="Row detail panels">
-          @for (panel of ResolvedPanels; track panel.id) {
+          @for (panel of ResolvedPanels; track panel.id; let i = $index) {
             <button
+              #detailTabBtn
               type="button"
               role="tab"
               class="mj-detail-tab"
+              [id]="GetDetailTabId(panel.id)"
               [class.active]="ActiveTabId === panel.id"
               [attr.aria-selected]="ActiveTabId === panel.id"
+              [attr.aria-controls]="GetDetailPanelId(panel.id)"
+              [attr.tabindex]="ActiveTabId === panel.id ? 0 : -1"
               [attr.data-panel-tab]="panel.id"
-              (click)="SelectTab(panel.id)">
+              (click)="SelectTab(panel.id)"
+              (keydown)="OnDetailTabKeyDown($event, i)">
               <i [class]="GetPanelIcon(panel) + ' mj-detail-tab-icon'" aria-hidden="true"></i>
               <span>{{ GetPanelTitle(panel) }}</span>
               @if (GetPanelCount(panel.id) !== null) {
@@ -353,7 +362,13 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
       }
 
       @for (panel of VisiblePanels; track panel.id) {
-        <section class="mj-detail-panel-card" [attr.data-panel-type]="panel.type" [attr.data-panel-id]="panel.id">
+        <section
+          class="mj-detail-panel-card"
+          [id]="GetDetailPanelId(panel.id)"
+          [attr.role]="EffectiveLayout === 'tabbed' && ResolvedPanels.length > 1 ? 'tabpanel' : 'region'"
+          [attr.aria-labelledby]="EffectiveLayout === 'tabbed' && ResolvedPanels.length > 1 ? GetDetailTabId(panel.id) : null"
+          [attr.data-panel-type]="panel.type"
+          [attr.data-panel-id]="panel.id">
           <div class="mj-detail-panel-header">
             <div class="mj-detail-panel-title-wrap">
               <i [class]="GetPanelIcon(panel) + ' mj-detail-panel-title-icon'" aria-hidden="true"></i>
@@ -374,6 +389,9 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
             @if (panel.type === 'record-overview' && CanOpenFullRecord(panel)) {
               <button
                 type="button"
+                mjButton
+                variant="outline"
+                size="sm"
                 class="mj-detail-open-btn"
                 data-testid="detail-open-record-btn"
                 (click)="OnOpenFullRecord(panel)">
@@ -383,6 +401,9 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
             } @else if (panel.type === 'related-view' && CanNavigateDrilldown && panel.showOpenFullButton !== false && GetPanelState(panel.id)?.Loaded && !GetPanelState(panel.id)?.BlockedReason) {
               <button
                 type="button"
+                mjButton
+                variant="outline"
+                size="sm"
                 class="mj-detail-open-btn"
                 data-testid="detail-open-full-view-btn"
                 (click)="OnOpenFullRelatedView(panel)">
@@ -392,6 +413,9 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
             } @else if (panel.type === 'related-query' && CanNavigateDrilldown && panel.showOpenFullButton !== false && GetPanelState(panel.id)?.Loaded && !GetPanelState(panel.id)?.BlockedReason) {
               <button
                 type="button"
+                mjButton
+                variant="outline"
+                size="sm"
                 class="mj-detail-open-btn"
                 data-testid="detail-open-full-query-btn"
                 (click)="OnOpenFullRelatedQuery(panel)">
@@ -641,6 +665,34 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   public ngOnDestroy(): void {
     this.destroyed = true;
     this.loadGeneration++;
+  }
+
+  @ViewChildren('detailTabBtn') private detailTabBtns?: QueryList<ElementRef<HTMLButtonElement>>;
+
+  public GetDetailTabId(panelId: string): string {
+    return `mj-detail-tab-${this.RowKey}-${panelId}`;
+  }
+
+  public GetDetailPanelId(panelId: string): string {
+    return `mj-detail-panel-${this.RowKey}-${panelId}`;
+  }
+
+  public OnDetailTabKeyDown(event: KeyboardEvent, index: number): void {
+    const count = this.ResolvedPanels.length;
+    if (count === 0) return;
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % count;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + count) % count;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = count - 1;
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      const target = this.ResolvedPanels[nextIndex];
+      if (target) {
+        this.SelectTab(target.id);
+        this.detailTabBtns?.toArray()[nextIndex]?.nativeElement.focus();
+      }
+    }
   }
 
   public SelectTab(panelId: string): void {

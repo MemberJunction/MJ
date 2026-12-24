@@ -67,6 +67,8 @@ export interface ChildFilterBuildOptions {
   PolymorphicRecordIds?: readonly string[] | null;
   /** Optional schema name qualifying an unqualified M:N `joinView` (validated strictly). */
   JoinViewSchema?: string | null;
+  /** Optional parent field names denied by field-level security; composite bindings referencing denied fields fail closed. */
+  DeniedParentFields?: ReadonlySet<string> | readonly string[] | null;
 }
 
 /** Target kind encoded in generalized 3-segment ancestor frames (`TargetKind::TargetId::BindingFingerprint`). */
@@ -428,6 +430,9 @@ export function FormatSqlObjectIdentifier(
 
 /** Formats a primitive JS value into a safe SQL scalar literal (number, dialect-safe boolean, or single-quoted escaped string). */
 function formatSqlScalarLiteral(value: unknown, dialect: SqlFilterDialect): string {
+  if (value instanceof Date) {
+    return `'${EscapeSqlFilterLiteral(value.toISOString())}'`;
+  }
   if (typeof value === 'number' && Number.isFinite(value)) {
     return String(value);
   }
@@ -581,12 +586,16 @@ function buildCompositeKeyBindingsFilter(
   panel: GridDetailRelatedViewPanelConfig,
   parentRow: DisplayRecord,
   dialect: SqlFilterDialect,
+  options?: ChildFilterBuildOptions,
 ): ChildFilterClauseResult {
   const bindings = panel.keyBindings ?? [];
   if (bindings.length === 0) {
     return { Ok: false, Reason: 'invalid-config', Error: 'Empty keyBindings array on related-view panel.' };
   }
 
+  const deniedLower = options?.DeniedParentFields
+    ? new Set(Array.from(options.DeniedParentFields, (f) => f.trim().toLowerCase()))
+    : null;
   const parts: string[] = [];
   for (const binding of bindings) {
     const childCol = tryFormatColumn(binding.childField ?? '', dialect);
@@ -596,6 +605,9 @@ function buildCompositeKeyBindingsFilter(
     const parentField = binding.parentField?.trim();
     if (!parentField) {
       return { Ok: false, Reason: 'invalid-config', Error: 'Composite keyBinding is missing parentField.' };
+    }
+    if (deniedLower?.has(parentField.toLowerCase())) {
+      return { Ok: false, Reason: 'invalid-config', Error: `Parent field "${parentField}" is restricted by field-level security.` };
     }
     const val = readRecordFieldValue(parentRow, parentField);
     if (val === null || val === undefined || val === '') {
@@ -632,7 +644,7 @@ export function TryBuildChildFilterClause(
       return buildManyToManyChildFilter(panel, parentRow, dialect, defaultParentKeyField, options);
     }
     if (panel.keyBindings && panel.keyBindings.length > 0) {
-      return buildCompositeKeyBindingsFilter(panel, parentRow, dialect);
+      return buildCompositeKeyBindingsFilter(panel, parentRow, dialect, options);
     }
 
     const rawMultiFields = panel.foreignKeyFields ?? [];
@@ -930,6 +942,8 @@ function buildSingleFilterBindingPredicate(
       const prefix = dialect === 'sqlserver' ? 'N' : '';
       return { Ok: true, Clause: `${col} LIKE ${prefix}'%${pattern}%' ESCAPE '\\'` };
     }
+    default:
+      return { Ok: false, Reason: 'invalid-config', Error: `Unsupported filter binding operator "${String((binding as { op?: unknown }).op)}".` };
   }
 }
 

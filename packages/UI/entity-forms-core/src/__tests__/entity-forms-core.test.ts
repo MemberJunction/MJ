@@ -521,6 +521,62 @@ describe('@memberjunction/entity-forms-core', () => {
     expect(m2mParams?.EntityName).toBe('Tags');
     expect(m2mParams?.ExtraFilter).toContain("SELECT [TagID] FROM [vwAccountTags] WHERE [AccountID] = 'acc-1'");
 
+    // Schema-qualified M:N JoinView emits bracketed schema.view
+    const qualifiedRel = { ...tagRel!, JoinView: '__mj.vwAccountTags' };
+    const qualifiedFilter = BuildRelatedSectionFilter(qualifiedRel, m2mRecord, m2mProvider);
+    expect(qualifiedFilter).toContain("FROM [__mj].[vwAccountTags] WHERE [AccountID] = 'acc-1'");
+
     runViewsSpy.mockRestore();
+  });
+
+  it('emits dialect-safe PlatformSQL (SQL Server LIKE + PostgreSQL ILIKE ESCAPE) for FK search', async () => {
+    const fkField = makeMockField({
+      Name: 'ParentAccountID',
+      DisplayName: 'Parent Account',
+      Type: 'uniqueidentifier',
+      RelatedEntity: 'Accounts',
+      RelatedEntityFieldName: 'ID',
+      RelatedEntityNameFieldMap: 'ParentAccount',
+      AllowsNull: true,
+    });
+    const relEntity = {
+      ID: '33333333-3333-4333-8333-333333333333',
+      Name: 'Accounts',
+      NameField: makeMockField({ Name: 'Name', Type: 'nvarchar', TSType: EntityFieldTSType.String, DefaultInView: true }),
+      PrimaryKeys: [makeMockField({ Name: 'ID', IsPrimaryKey: true })],
+      FirstPrimaryKey: makeMockField({ Name: 'ID', IsPrimaryKey: true }),
+      Fields: [
+        makeMockField({ Name: 'ID', IsPrimaryKey: true }),
+        makeMockField({ Name: 'Name', Type: 'nvarchar', TSType: EntityFieldTSType.String, DefaultInView: true }),
+      ],
+    } as unknown as EntityInfo;
+    const baseEntity = makeMockEntityInfo();
+    const mainEntity = { ...baseEntity, Fields: [...baseEntity.Fields, fkField] } as unknown as EntityInfo;
+    const record = makeMockRecord(mainEntity, { ParentAccountID: null });
+    const provider = {
+      Entities: [mainEntity, relEntity],
+      EntityByName: (n: string) => (n === 'Accounts' ? relEntity : mainEntity),
+    } as unknown as IMetadataProvider;
+    const capturedFilters: unknown[] = [];
+    const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { ExtraFilter?: unknown }) => {
+        capturedFilters.push(params.ExtraFilter);
+        return { Success: true, Results: [], ErrorMessage: '', TotalRowCount: 0, RowCount: 0 };
+      }),
+    } as unknown as RunView);
+
+    const form = new MJFormController({ Provider: provider });
+    form.BindRecord(record, true);
+    const ctrl = new MJFieldController(form, 'ParentAccountID');
+    await ctrl.SearchForeignKey("100%_a\\b");
+
+    expect(capturedFilters.length).toBe(1);
+    const filter = capturedFilters[0] as { default?: string; sqlserver?: string; postgresql?: string };
+    expect(filter.sqlserver).toContain("[Name] LIKE N'%100[%][_]a\\b%'");
+    expect(filter.postgresql).toContain(String.raw`"Name" ILIKE '%100\%\_a\\b%' ESCAPE '\'`);
+
+    ctrl.Destroy();
+    form.Destroy();
+    runViewSpy.mockRestore();
   });
 });

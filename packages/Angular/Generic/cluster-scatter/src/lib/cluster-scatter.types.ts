@@ -54,16 +54,7 @@ export interface ClusterPointSlotContext {
   Entries: Array<{ Key: string; Label: string; Value: unknown }>;
 }
 
-/** Default 10-color accessible categorical palette for clusters. */
-export const DEFAULT_CLUSTER_SCATTER_COLORS: readonly string[] = [
-  '#5b8def',
-  '#34d399',
-  '#fbbf24',
-  '#f472b6',
-  '#a78bfa',
-  '#fb923c',
-  '#22d3ee',
-  '#f87171',
-  '#4ade80',
-  '#e879f9',
-];
+import { CLUSTER_PALETTE_TOKENS } from '@memberjunction/display-core';
+
+/** Default accessible categorical token palette for clusters (delegates to L0 `display-core` design tokens). */
+export const DEFAULT_CLUSTER_SCATTER_COLORS: readonly string[] = CLUSTER_PALETTE_TOKENS;

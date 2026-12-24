@@ -153,10 +153,12 @@ function adaptEntityField(
     HasValueList: Boolean(allowedValues && allowedValues.length > 0),
     IsSelfReference: isSelfRef,
   });
-  const format = InferSQLFieldFormat(field.Type, dataType, field.Name, Boolean(field.IsPrimaryKey), semanticRole);
   const displayValueField = FindDisplayValueSibling(field, allFields);
   const hasPolymorphicFk = typeof field.EntityIDFieldName === 'string' && field.EntityIDFieldName.trim().length > 0;
   const hasStandardFk = Boolean(field.RelatedEntityID || field.RelatedEntity);
+  const format = InferSQLFieldFormat(field.Type, dataType, field.Name, Boolean(field.IsPrimaryKey), semanticRole, {
+    IsForeignKey: hasStandardFk,
+  });
   const isLinkable = !isDeniedByFLS && (hasStandardFk || hasPolymorphicFk);
   const isEditable = !isDeniedByFLS && !field.ReadOnly && !field.IsVirtual && !field.IsPrimaryKey && userCanUpdateField;
   const isSystem = field.Name.startsWith('__mj_');

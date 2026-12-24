@@ -643,6 +643,34 @@ function checkFileForLayer(
     return violations;
 }
 
+interface WorkspaceLayerRange {
+    MinLevel: number;
+    MaxLevel: number;
+    Label: string;
+}
+
+function layerNumericLevel(layer: UILayer): number | null {
+    const legacyMap: Partial<Record<UILayer, number>> = {
+        runtime: 0,
+        widgets: 1,
+        surface: 4,
+        shell: 5,
+    };
+    if (legacyMap[layer] !== undefined) return legacyMap[layer]!;
+    const match = CANONICAL_UI_LAYER_PATTERN.exec(layer);
+    return match ? Number(match[1]) : null;
+}
+
+function computeLayerRange(layers: UILayer[]): WorkspaceLayerRange | null {
+    const levels = layers.map(layerNumericLevel).filter((n): n is number => n !== null);
+    if (levels.length === 0) return null;
+    return {
+        MinLevel: Math.min(...levels),
+        MaxLevel: Math.max(...levels),
+        Label: layers.length === 1 ? layers[0]! : `[${layers.join(', ')}]`,
+    };
+}
+
 function checkManifestDependencies(
     manifestPath: string,
     manifest: PackageManifest,
@@ -650,23 +678,42 @@ function checkManifestDependencies(
     excusedSpecifiers: Set<string>,
     repoRoot: string,
     packageName: string,
+    workspaceLayerIndex: ReadonlyMap<string, WorkspaceLayerRange>,
 ): Violation[] {
     if (activeLayers.length === 0) return [];
     const violations: Violation[] = [];
     const declared = { ...(manifest.dependencies ?? {}), ...(manifest.peerDependencies ?? {}) };
+    const consumerRange = computeLayerRange(activeLayers);
 
     for (const dep of Object.keys(declared)) {
         const forbiddenByAll = activeLayers.every((layer) => FORBIDDEN_DEPS[layer].some((pattern) => pattern.test(dep)));
-        if (!forbiddenByAll) continue;
-        const backsExcusedImport = [...excusedSpecifiers].some((s) => s === dep || s.startsWith(`${dep}/`));
-        if (!backsExcusedImport) {
-            const label = activeLayers.length === 1 ? `"${activeLayers[0]}"` : `[${activeLayers.join(', ')}]`;
-            violations.push({
-                File: relative(repoRoot, manifestPath),
-                Line: 0,
-                Message: `declares "${dep}" — a ${label} package must not depend on it`,
-                Package: packageName,
-            });
+        if (forbiddenByAll) {
+            const backsExcusedImport = [...excusedSpecifiers].some((s) => s === dep || s.startsWith(`${dep}/`));
+            if (!backsExcusedImport) {
+                const label = activeLayers.length === 1 ? `"${activeLayers[0]}"` : `[${activeLayers.join(', ')}]`;
+                violations.push({
+                    File: relative(repoRoot, manifestPath),
+                    Line: 0,
+                    Message: `declares "${dep}" — a ${label} package must not depend on it`,
+                    Package: packageName,
+                });
+            }
+        }
+    }
+
+    // Enforce downward-only layer direction on direct runtime dependencies (mjUILayerExports-aware)
+    if (consumerRange) {
+        for (const dep of Object.keys(manifest.dependencies ?? {})) {
+            const targetRange = workspaceLayerIndex.get(dep);
+            if (!targetRange) continue;
+            if (targetRange.MinLevel > consumerRange.MaxLevel) {
+                violations.push({
+                    File: relative(repoRoot, manifestPath),
+                    Line: 0,
+                    Message: `declares upward layer dependency "${dep}" (${targetRange.Label}) from ${consumerRange.Label} — lower layers may only depend on equal or lower layers`,
+                    Package: packageName,
+                });
+            }
         }
     }
 
@@ -681,6 +728,7 @@ function checkPackage(
     manifest: PackageManifest,
     repoRoot: string,
     packageName: string,
+    workspaceLayerIndex: ReadonlyMap<string, WorkspaceLayerRange> = new Map(),
 ): Violation[] {
     const violations: Violation[] = [];
     const excusedSpecifiers = new Set<string>();
@@ -701,7 +749,7 @@ function checkPackage(
 
     const manifestPath = join(packageDir, 'package.json');
     violations.push(
-        ...checkManifestDependencies(manifestPath, manifest, activeLayers, excusedSpecifiers, repoRoot, packageName),
+        ...checkManifestDependencies(manifestPath, manifest, activeLayers, excusedSpecifiers, repoRoot, packageName, workspaceLayerIndex),
     );
     return violations;
 }
@@ -739,12 +787,27 @@ export const UILayersCheck: StandardCheck = {
             return lockedPrefixes.some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`));
         };
 
+        const discoveredPackages: Array<{ Dir: string; Info: ParsedPackageLayerInfo }> = [];
+        const workspaceLayerIndex = new Map<string, WorkspaceLayerRange>();
         for (const root of context.Roots) {
             const absolute = join(context.RepoRoot, root);
             for (const packageDir of findPackageDirs(absolute)) {
                 const info = readPackageLayerInfo(packageDir);
                 if (!info) continue;
+                discoveredPackages.push({ Dir: packageDir, Info: info });
+                const layers: UILayer[] = [];
+                if (info.Layer) layers.push(info.Layer);
+                for (const b of info.ExportBindings) {
+                    if (!layers.includes(b.Layer)) layers.push(b.Layer);
+                }
+                const range = computeLayerRange(layers);
+                if (range && info.Manifest.name) {
+                    workspaceLayerIndex.set(info.Manifest.name, range);
+                }
+            }
+        }
 
+        for (const { Dir: packageDir, Info: info } of discoveredPackages) {
                 const manifestRel = relative(context.RepoRoot, join(packageDir, 'package.json'));
                 if (info.Layer === undefined && !info.HasExportMap) {
                     undeclared.push({ Name: info.Name, Locked: isLocked(packageDir) });
@@ -778,10 +841,10 @@ export const UILayersCheck: StandardCheck = {
                             info.Manifest,
                             context.RepoRoot,
                             info.Name,
+                            workspaceLayerIndex,
                         ),
                     );
                 }
-            }
         }
 
         const lockedUndeclared = undeclared

@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
 import type {
   GridConditionalFormatRule,
   GridViewConfigSpec,
+  IFieldDisplayOverride,
   SortState,
 } from '@memberjunction/display-core';
 import {
@@ -11,6 +12,8 @@ import {
   type AfterDataGridRowDoubleClickEventArgs,
   type AfterDataGridRowExpandEventArgs,
   type AfterDataGridRowSelectEventArgs,
+  type AfterDataGridColumnMoveEventArgs,
+  type AfterDataGridColumnResizeEventArgs,
   type AfterDataGridSortChangeEventArgs,
   type BeforeDataGridCellEditEventArgs,
   type BeforeDataGridRowClickEventArgs,
@@ -101,6 +104,8 @@ import {
       (BeforeCellEdit)="OnBeforeCellEdit($event)"
       (AfterCellEdit)="OnAfterCellEdit($event)"
       (AfterSortChange)="OnAfterSortChange($event)"
+      (AfterColumnResize)="OnAfterColumnResize($event)"
+      (AfterColumnMove)="OnAfterColumnMove($event)"
       (SelectionChanged)="SelectionChange.emit($event)">
     </mj-data-grid>
   `,
@@ -117,6 +122,7 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
   public SelectionMode: 'none' | 'single' | 'multiple' = 'single';
 
   protected override OnRendererInputsChanged(): void {
+    this.SelectionMode = this.resolveSelectionMode();
     this.ColumnDefs = this.buildColumnDefs();
     this.MergedFormatRules = MergeConditionalFormatRules(
       this.UniversalSettings?.conditionalFormatRules,
@@ -128,6 +134,14 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
     }
   }
 
+  private resolveSelectionMode(): 'none' | 'single' | 'multiple' {
+    const raw = (this.Config as Record<string, unknown>)['selectionMode'];
+    if (raw === 'none') return 'none';
+    if (raw === 'multiple' || raw === 'checkbox') return 'multiple';
+    if (raw === 'single') return 'single';
+    return this.Config.showBulkActionBar ? 'multiple' : 'single';
+  }
+
   private buildColumnDefs(): DataGridColumnDef[] {
     const schema = this.EffectiveSchema;
     if (!schema) {
@@ -135,12 +149,35 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
     }
     const pinnedLeft = new Set((this.Config.pinnedLeftFields ?? []).map((f) => f.toLowerCase()));
     const pinnedRight = new Set((this.Config.pinnedRightFields ?? []).map((f) => f.toLowerCase()));
-    return FilterVisibleSchemaFields(schema)
-      .filter((f) => f.Capabilities?.DefaultVisible !== false)
-      .map((field) => ({
+    const overrides = this.UniversalSettings?.fieldOverrides ?? [];
+    const overrideByLower = new Map<string, IFieldDisplayOverride>();
+    for (const ov of overrides) {
+      if (ov.fieldName) {
+        overrideByLower.set(ov.fieldName.toLowerCase(), ov);
+      }
+    }
+    const hasExplicitOverrides = overrideByLower.size > 0;
+    const visibleFields = FilterVisibleSchemaFields(schema)
+      .filter((f) => {
+        const ov = overrideByLower.get(f.Name.toLowerCase());
+        if (ov) {
+          return ov.hidden !== true;
+        }
+        return hasExplicitOverrides ? false : f.Capabilities?.DefaultVisible !== false;
+      })
+      .sort((a, b) => {
+        const ovA = overrideByLower.get(a.Name.toLowerCase());
+        const ovB = overrideByLower.get(b.Name.toLowerCase());
+        const seqA = ovA?.sequence ?? a.Sequence ?? Number.MAX_SAFE_INTEGER;
+        const seqB = ovB?.sequence ?? b.Sequence ?? Number.MAX_SAFE_INTEGER;
+        return seqA - seqB;
+      });
+    return visibleFields.map((field) => {
+      const ov = overrideByLower.get(field.Name.toLowerCase());
+      return {
         Field: field.Name,
-        HeaderName: field.DisplayName,
-        Width: field.Capabilities?.DefaultColumnWidth,
+        HeaderName: ov?.displayName ?? field.DisplayName,
+        Width: ov?.width ?? field.Capabilities?.DefaultColumnWidth,
         Pinned: pinnedLeft.has(field.Name.toLowerCase())
           ? 'left'
           : pinnedRight.has(field.Name.toLowerCase())
@@ -148,7 +185,57 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
             : null,
         Editable: this.CanMutateField(field.Name),
         Sortable: field.Capabilities?.Sortable !== false,
-      }));
+      };
+    });
+  }
+
+  public OnAfterColumnResize(args: AfterDataGridColumnResizeEventArgs): void {
+    const nextOverrides = this.buildNextFieldOverrides((ov, fieldName) => {
+      if (fieldName.toLowerCase() === args.Field.toLowerCase()) {
+        return { ...ov, width: Math.round(args.NewWidth) };
+      }
+      return ov;
+    });
+    this.FieldOverridesChange.emit(nextOverrides);
+  }
+
+  public OnAfterColumnMove(args: AfterDataGridColumnMoveEventArgs): void {
+    const orderedFields = this.ColumnDefs.map((c) => c.Field);
+    const fromIdx = orderedFields.findIndex((f) => f.toLowerCase() === args.Field.toLowerCase());
+    if (fromIdx >= 0) {
+      const [moved] = orderedFields.splice(fromIdx, 1);
+      const clampedTo = Math.max(0, Math.min(args.ToIndex, orderedFields.length));
+      orderedFields.splice(clampedTo, 0, moved!);
+    }
+    const orderMap = new Map<string, number>();
+    orderedFields.forEach((f, idx) => orderMap.set(f.toLowerCase(), idx));
+    const nextOverrides = this.buildNextFieldOverrides((ov, fieldName) => {
+      const seq = orderMap.get(fieldName.toLowerCase());
+      return seq !== undefined ? { ...ov, sequence: seq } : ov;
+    });
+    this.FieldOverridesChange.emit(nextOverrides);
+  }
+
+  private buildNextFieldOverrides(
+    transform: (existing: IFieldDisplayOverride, fieldName: string) => IFieldDisplayOverride,
+  ): IFieldDisplayOverride[] {
+    const byLower = new Map<string, IFieldDisplayOverride>();
+    for (const ov of this.UniversalSettings?.fieldOverrides ?? []) {
+      if (ov.fieldName) {
+        byLower.set(ov.fieldName.toLowerCase(), { ...ov });
+      }
+    }
+    this.ColumnDefs.forEach((col, idx) => {
+      const key = col.Field.toLowerCase();
+      const base: IFieldDisplayOverride = byLower.get(key) ?? {
+        fieldName: col.Field,
+        hidden: false,
+        sequence: idx,
+        ...(col.Width != null ? { width: col.Width } : {}),
+      };
+      byLower.set(key, transform(base, col.Field));
+    });
+    return Array.from(byLower.values());
   }
 
   public OnBeforeRowSelect(args: BeforeDataGridRowSelectEventArgs): void {

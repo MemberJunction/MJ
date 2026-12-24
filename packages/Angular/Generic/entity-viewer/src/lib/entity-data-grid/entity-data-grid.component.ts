@@ -267,6 +267,11 @@ const VALID_CONDITIONAL_TONES: ReadonlySet<GridConditionalFormatTone> = new Set(
     ])
   ]
 })
+/**
+ * @deprecated For entity views and general grid surfaces, use `<mj-entity-viewer>` / `<mj-data-viewer>`
+ * backed by `@memberjunction/display-core` (`GridController`). Kept exported solely for backwards
+ * compatibility with existing CodeGen-generated related-entity form tabs until CodeGen migrates them.
+ */
 export class EntityDataGridComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy  {
   // ========================================
   // Data Source Inputs (RunViewParams-based)

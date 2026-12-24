@@ -54,7 +54,6 @@ import { KanbanViewPropSheetComponent } from './lib/view-types/renderers/kanban-
 import { ChartViewPropSheetComponent } from './lib/view-types/renderers/chart-view-prop-sheet.component';
 import { PivotViewPropSheetComponent } from './lib/view-types/renderers/pivot-view-prop-sheet.component';
 import { TagCloudViewPropSheetComponent } from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
-import { DrilldownTabsPaneComponent } from './lib/view-types/renderers/drilldown-tabs-pane.component';
 import { ViewSharingPanelComponent } from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 import { LoadViewTypeDescriptors } from './lib/view-types';
 import { EntityActionUXHostComponent, LoadEntityActionUX } from '@memberjunction/ng-entity-action-ux';
@@ -123,7 +122,6 @@ LoadEntityActionUX();
     ChartViewPropSheetComponent,
     PivotViewPropSheetComponent,
     TagCloudViewPropSheetComponent,
-    DrilldownTabsPaneComponent,
     ViewSharingPanelComponent
   ],
   imports: [
@@ -194,7 +192,6 @@ LoadEntityActionUX();
     FilterPillBarComponent,
     AiFilterBarComponent,
     ViewTypeSwitcherComponent,
-    DrilldownTabsPaneComponent,
     ViewSharingPanelComponent
   ]
 })

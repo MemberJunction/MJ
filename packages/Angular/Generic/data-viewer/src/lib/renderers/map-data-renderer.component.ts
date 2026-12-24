@@ -34,6 +34,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [AriaLabel]="AriaLabel"
       (BeforeMarkerSelect)="OnBeforeMarkerSelect($event)"
       (AfterMarkerSelect)="OnAfterMarkerSelect($event)"
+      (AfterMarkerOpen)="OnAfterMarkerOpen($event)"
       (AfterRegionSelect)="OnAfterRegionSelect($event)"
       (AfterRenderModeChange)="OnAfterRenderModeChange($event)">
     </mj-map>
@@ -97,6 +98,16 @@ export class MapDataRendererComponent extends BaseDataRendererComponent<MapViewC
     const rec = (args.Record ?? {}) as DisplayRecord;
     const key = args.RecordID || this.GetRowKey(rec);
     this.AfterRowSelect.emit(new DataViewerRowEventArgs(this, rec, key, -1, false, [key]));
+  }
+
+  public OnAfterMarkerOpen(args: AfterMarkerSelectEventArgs<MapComponent>): void {
+    const rec = (args.Record ?? {}) as DisplayRecord;
+    const key = args.RecordID || this.GetRowKey(rec);
+    const before = new DataViewerRowEventArgs(this, rec, key, -1);
+    this.BeforeRowOpen.emit(before);
+    if (!before.Cancel) {
+      this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, rec, key, -1));
+    }
   }
 
   public OnAfterRegionSelect(args: AfterRegionSelectEventArgs<MapComponent>): void {

@@ -173,7 +173,7 @@ export class UpdateSavedQueryAction extends BaseSavedQueryAction {
         const providedStatus = this.GetStringParam(params, 'Status') as MJQueryEntityExtended['Status'] | undefined;
         let status = query.Status;
         if (providedStatus) {
-            if (providedStatus === 'Approved' && query.Status !== 'Approved' && !this.IsOwnerUser(contextUser)) {
+            if (providedStatus === 'Approved' && query.Status !== 'Approved' && !this.CanApproveQueries(contextUser, provider)) {
                 return {
                     error: {
                         Success: false,

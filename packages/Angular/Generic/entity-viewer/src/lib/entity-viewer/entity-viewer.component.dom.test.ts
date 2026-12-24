@@ -837,12 +837,17 @@ describe('EntityViewerComponent — unified 13-modality <mj-data-viewer> routing
     priv.IsResolvingViewType = false;
     priv.refreshAvailableViewTypes(true);
 
-    // Every single one of the 13 built-in modalities mounts in <mj-data-viewer>
-    for (const [id, _driver, expectedViewType, requiresAll] of modalities) {
+    // 12 built-in modalities mount in <mj-data-viewer>; ClusterViewType intentionally routes
+    // to the specialized vector-embedding ClusterViewRendererComponent on #dynamicViewHost.
+    for (const [id, driver, expectedViewType, requiresAll] of modalities) {
       comp.SelectViewTypeById(id);
       f.detectChanges();
-      expect(comp.UseDataViewerHost).toBe(true);
-      expect(comp.DataViewerActiveViewType).toBe(expectedViewType);
+      if (driver === 'ClusterViewType') {
+        expect(comp.UseDataViewerHost).toBe(false);
+      } else {
+        expect(comp.UseDataViewerHost).toBe(true);
+        expect(comp.DataViewerActiveViewType).toBe(expectedViewType);
+      }
       expect(priv._loadAllRecords).toBe(requiresAll);
     }
 

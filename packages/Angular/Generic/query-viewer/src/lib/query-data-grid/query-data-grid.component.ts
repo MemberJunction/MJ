@@ -19,7 +19,7 @@ import { ExcelAddinClient } from '@memberjunction/excel-addin';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import type { DisplayFieldValue, DisplayRecord, SortState } from '@memberjunction/display-core';
+import { IsNonGroupedIntegerFieldName, type DisplayFieldValue, type DisplayRecord, type SortState } from '@memberjunction/display-core';
 import {
     MJDataGridComponent,
     type AfterDataGridRowClickEventArgs,
@@ -506,6 +506,10 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         if (['int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real'].includes(baseType)) {
             const num = Number(value);
             if (!isNaN(num)) {
+                const isIntSql = ['int', 'bigint', 'smallint', 'tinyint'].includes(baseType);
+                if (isIntSql && (col.isPrimaryKey || col.isEntityLink || IsNonGroupedIntegerFieldName(col.field))) {
+                    return String(Math.round(num));
+                }
                 return num.toLocaleString('en-US');
             }
         }
