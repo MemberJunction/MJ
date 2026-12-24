@@ -1,7 +1,12 @@
 <!-- Dashboard Viewer Component -->
-<div class="dashboard-viewer" [class.editing]="isEditing" [class.has-toolbar]="shouldShowToolbar">
+<div class="dashboard-viewer"
+     [class.editing]="isEditing"
+     [class.has-toolbar]="shouldShowToolbar"
+     [class.dashboard-viewer--compact-embedded]="CompactEmbedded"
+     [class.dashboard-viewer--card-grid]="IsCardGridMode"
+     [class.dashboard-viewer--golden-layout]="!IsCardGridMode">
   <!-- Breadcrumb Navigation (hidden in edit mode) -->
-  @if (showBreadcrumb && !isEditing && dashboard) {
+  @if (showBreadcrumb && !CompactEmbedded && !isEditing && dashboard) {
     <mj-dashboard-breadcrumb
       [Categories]="Categories"
       [CurrentCategoryId]="dashboard.CategoryID"
@@ -83,6 +88,103 @@
     </div>
   }
 
+  <!-- Generic Entity Record Picker Bar (shown only when an entity-bound dashboard is opened directly without a host record) -->
+  @if (ShowBoundRecordPicker) {
+    <div class="bound-record-picker-bar" data-testid="bound-record-picker-bar">
+      <div class="bound-record-picker-bar__label">
+        <i [class]="BoundEntityIcon" aria-hidden="true"></i>
+        <span>Select a <strong>{{ BoundEntityDisplayName }}</strong> to preview this dashboard:</span>
+      </div>
+      <div class="bound-record-picker-bar__control">
+        <div class="bound-record-picker-bar__input-wrap">
+          <i class="fa-solid fa-magnifying-glass bound-record-picker-bar__search-icon" aria-hidden="true"></i>
+          <input
+            type="text"
+            class="bound-record-picker-bar__input"
+            data-testid="bound-record-picker-input"
+            role="combobox"
+            aria-autocomplete="list"
+            [attr.aria-expanded]="PickerDropdownOpen"
+            [attr.aria-controls]="PickerListboxId"
+            [attr.aria-activedescendant]="PickerDropdownOpen && PickerActiveIndex >= 0 ? PickerOptionId(PickerActiveIndex) : null"
+            [attr.aria-label]="'Select a ' + BoundEntityDisplayName"
+            [placeholder]="'Search ' + BoundEntityDisplayName + '...'"
+            [ngModel]="PickerSearchText"
+            (focus)="OnBoundPickerFocus()"
+            (ngModelChange)="OnBoundPickerInput($event)"
+            (keydown)="OnBoundPickerKeydown($event)" />
+          @if (PickedBoundRecordKey || HasHostBoundRecord || PickerSearchText) {
+            <button
+              mjButton
+              Variant="icon"
+              Size="sm"
+              type="button"
+              data-testid="bound-record-picker-clear"
+              title="Clear selected record"
+              aria-label="Clear selected record"
+              (click)="ClearPickedBoundRecord()">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          }
+        </div>
+        @if (PickedBoundRecordLabel) {
+          <span class="bound-record-picker-bar__pill" data-testid="bound-record-picker-pill">
+            <i class="fa-solid fa-link" aria-hidden="true"></i>
+            <span>{{ PickedBoundRecordLabel }}</span>
+          </span>
+        }
+        @if (PickerDropdownOpen) {
+          <div [id]="PickerListboxId" class="bound-record-picker-bar__dropdown" role="listbox" data-testid="bound-record-picker-dropdown">
+            @if (PickerLoading) {
+              <div class="bound-record-picker-bar__status">
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                <span>Searching {{ BoundEntityDisplayName }}...</span>
+              </div>
+            } @else if (PickerError) {
+              <div class="bound-record-picker-bar__status is-error">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>{{ PickerError }}</span>
+              </div>
+            } @else if (PickerOptions.length === 0) {
+              <div class="bound-record-picker-bar__status">
+                <span>No matching {{ BoundEntityDisplayName }} records found.</span>
+              </div>
+            } @else {
+              @for (opt of PickerOptions; track opt.KeySegment; let idx = $index) {
+                <button
+                  type="button"
+                  role="option"
+                  [id]="PickerOptionId(idx)"
+                  class="bound-record-picker-bar__option"
+                  [class.is-active]="PickerActiveIndex === idx"
+                  [attr.aria-selected]="PickerActiveIndex === idx"
+                  [attr.data-testid]="'bound-record-option-' + opt.KeySegment"
+                  (mousedown)="$event.preventDefault()"
+                  (click)="SelectBoundRecordOption(opt)">
+                  <span class="bound-record-picker-bar__option-label">{{ opt.Label }}</span>
+                  @if (opt.Subtitle) {
+                    <span class="bound-record-picker-bar__option-sub">{{ opt.Subtitle }}</span>
+                  }
+                </button>
+              }
+            }
+          </div>
+        }
+      </div>
+    </div>
+  }
+
+  <!-- Friendly empty-state prompt when an entity-bound dashboard awaits a record selection -->
+  @if (ShowAwaitingBoundRecordState) {
+    <div class="bound-record-empty-state" data-testid="bound-record-empty-state">
+      <mj-empty-state
+        [Icon]="BoundEntityIcon"
+        [Title]="'Choose a ' + BoundEntityDisplayName + ' above'"
+        [Message]="'Select a ' + BoundEntityDisplayName + ' record above to load this record dashboard.'"
+        Size="default" />
+    </div>
+  }
+
   <!-- Loading Overlay -->
   @if (isLoading) {
     <div class="loading-overlay">
@@ -91,12 +193,12 @@
   }
 
   <!-- Golden Layout Container (default layout mode) -->
-  <div class="layout-container" [class.hidden-layout]="IsCardGridMode" #layoutContainer>
+  <div class="layout-container" [class.hidden-layout]="IsCardGridMode || ShowAwaitingBoundRecordState" #layoutContainer>
     <!-- Golden Layout will render panels here -->
   </div>
 
   <!-- Card Grid Container (opt-in Card Grid layout mode with 2D Bento geometry & direct-manipulation canvas editing) -->
-  @if (IsCardGridMode && ResolvedCardGrid) {
+  @if (IsCardGridMode && ResolvedCardGrid && !ShowAwaitingBoundRecordState) {
     <div #cardGridCanvas
          class="card-grid-canvas"
          [class.card-grid-canvas--customizing]="IsEditing"

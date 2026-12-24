@@ -14,10 +14,12 @@ import {
   inject,
   type Type,
 } from '@angular/core';
-import { RunView, type IMetadataProvider, type PlatformSQL } from '@memberjunction/core';
+import { CompositeKey,
+  type EntityInfo, RunView, type IMetadataProvider, type PlatformSQL } from '@memberjunction/core';
 import {
   BuildNextAncestorKeys,
   BuildNextTargetAncestorKeys,
+  BuildNextVisitedDashboardIds,
   CanExpandFurther,
   CanExpandTargetFurther,
   ClampMasterDetailMaxDepth,
@@ -28,13 +30,17 @@ import {
   NormalizeBuiltInViewTypeName,
   ResolveEffectiveDetailLayout,
   SelectRecordOverviewFields,
+  SanitizeDashboardDetailPanelConfig,
+  ValidateDashboardDetailPanelConfig,
   ValidateRelatedQueryPanelConfig,
   WouldCreateCycle,
+  WouldCreateDashboardCycle,
   WouldCreateTargetCycle,
   type BuiltInViewTypeName,
   type ChildFilterBuildOptions,
   type DisplayFieldValue,
   type DisplayRecord,
+  type GridDetailDashboardPanelConfig,
   type GridDetailFormContributionPanelConfig,
   type GridDetailPanelConfig,
   type GridDetailRecordOverviewPanelConfig,
@@ -46,7 +52,7 @@ import {
   type IDatasetSchema,
   type IDisplayConfiguration,
 } from '@memberjunction/display-core';
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, MJGlobal, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   BuildPolymorphicRecordIdCandidates,
@@ -71,6 +77,8 @@ import {
   DataViewerRowEventArgs,
 } from '../contracts/data-viewer.events';
 import { ResolvePrimaryKeyField, ResolveRelatedRecordTarget } from '../helpers';
+import { MJ_MASTER_DETAIL_NESTING_DEPTH, MJ_VISITED_DASHBOARD_IDS } from '../contracts/grid-dashboard-detail.contracts';
+import { DashboardDetailHostComponent, type DashboardDetailOpenDashboardEvent, type DashboardDetailOpenEntityRecordEvent } from './dashboard-detail-host.component';
 import { FormContributionDetailHostComponent } from './form-contribution-detail-host.component';
 
 
@@ -327,7 +335,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
 @Component({
   standalone: true,
   selector: 'mj-grid-row-detail-composer',
-  imports: [NestedDataViewerHostComponent, FormContributionDetailHostComponent],
+  imports: [NestedDataViewerHostComponent, FormContributionDetailHostComponent, DashboardDetailHostComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-detail-composer" [attr.data-layout]="EffectiveLayout" [attr.data-depth]="NestingDepth + 1">
@@ -366,6 +374,8 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                 <span class="mj-detail-panel-meta">Children via {{ panel.parentKeyField }}</span>
               } @else if (panel.type === 'form-contribution') {
                 <span class="mj-detail-panel-badge">{{ panel.entityAnchor ? panel.entityAnchor.entityName + ' · Form Panel' : 'Form Panel' }}</span>
+              } @else if (panel.type === 'dashboard') {
+                <span class="mj-detail-panel-badge">{{ panel.sourceForeignKeyField ? panel.boundEntityName + ' via ' + panel.sourceForeignKeyField : panel.boundEntityName + ' · Record Dashboard' }}</span>
               }
               @if (GetPanelState(panel.id)?.ProvenanceSummary; as prov) {
                 <span class="mj-detail-panel-badge" data-testid="detail-provenance-pill" [title]="prov">{{ prov }}</span>
@@ -397,6 +407,15 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                 (click)="OnOpenFullRelatedQuery(panel)">
                 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
                 <span>Open Query</span>
+              </button>
+            } @else if (panel.type === 'dashboard' && CanNavigateDrilldown && panel.showOpenFullButton !== false && !ResolveDashboardBinding(panel).BlockedReason) {
+              <button
+                type="button"
+                class="mj-detail-open-btn"
+                data-testid="detail-open-full-dashboard-btn"
+                (click)="OnOpenFullDashboard(panel)">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                <span>Open Full Dashboard</span>
               </button>
             }
           </div>
@@ -477,7 +496,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                     [Data]="state.Rows"
                     [ActiveViewType]="state.EffectiveViewType"
                     [DisplayConfiguration]="state.DisplayConfig"
-                    [NestingDepth]="NestingDepth + 1"
+                    [NestingDepth]="EffectiveDashboardNestingDepth"
                     [AncestorKeys]="state.ChildAncestorKeys.length > 0 ? state.ChildAncestorKeys : NextAncestorKeys"
                     [ParentQueryParameters]="panel.type === 'related-query' ? (state.CompiledParameters ?? null) : null"
                     [AllowDrilldownNavigation]="CanNavigateDrilldown"
@@ -508,6 +527,41 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                 </mj-form-contribution-detail-host>
               }
             }
+          } @else if (panel.type === 'dashboard') {
+            @if (ResolveDashboardBinding(panel); as binding) {
+              @if (binding.BlockedReason === 'cycle') {
+                <div class="mj-detail-state-box is-warning" role="status" data-testid="detail-cycle-guard">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                  <span>{{ binding.BlockedMessage }}</span>
+                </div>
+              } @else if (binding.BlockedReason === 'max-depth') {
+                <div class="mj-detail-state-box is-warning" role="status" data-testid="detail-depth-guard">
+                  <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                  <span>Maximum nesting depth reached ({{ EffectiveMaxDepth }}).</span>
+                </div>
+              } @else if (binding.BlockedReason === 'invalid-config' || binding.BlockedReason === 'fls-denied') {
+                <div class="mj-detail-state-box is-warning" role="status" data-testid="detail-invalid-config">
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  <span>{{ binding.BlockedMessage }}</span>
+                </div>
+              } @else if (binding.BlockedReason === 'missing-key') {
+                <div class="mj-detail-state-box" role="status" data-testid="detail-missing-key">
+                  <span>{{ binding.BlockedMessage }}</span>
+                </div>
+              } @else {
+                <mj-dashboard-detail-host
+                  [Provider]="ProviderToUse"
+                  [PanelConfig]="panel"
+                  [BoundRecordKey]="binding.BoundRecordKey"
+                  [BoundRecord]="binding.BoundRecord"
+                  [ExtraPropertyValues]="binding.ExtraPropertyValues"
+                  [VisitedDashboardIds]="binding.NextVisitedDashboardIds"
+                  [NestingDepth]="EffectiveDashboardNestingDepth"
+                  (OpenEntityRecordRequested)="OnDashboardOpenEntityRecord($event)"
+                  (OpenDashboardRequested)="OnDashboardOpenNestedDashboard($event)">
+                </mj-dashboard-detail-host>
+              }
+            }
           } @else {
             <div class="mj-detail-state-box">
               <span>Custom detail slot ({{ panel.title ?? panel.id }}).</span>
@@ -521,6 +575,9 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
 export class GridRowDetailComposerComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly nestedViewerType: Type<unknown> | null = inject(MJ_DATA_VIEWER_COMPONENT_TOKEN, { optional: true });
+  private readonly ancestorVisitedDashboardIds: readonly string[] | null = inject(MJ_VISITED_DASHBOARD_IDS, { optional: true });
+  private readonly ancestorNestingDepth: number | null = inject(MJ_MASTER_DETAIL_NESTING_DEPTH, { optional: true });
+  private readonly dashboardBindingCache = new Map<string, ReturnType<GridRowDetailComposerComponent['computeDashboardBinding']>>();
 
   private record: DisplayRecord = {};
   private rowKey = '';
@@ -528,6 +585,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   private masterDetail: GridMasterDetailSlotConfig = { enabled: true };
   private nestingDepth = 0;
   private ancestorKeys: readonly string[] = [];
+  private visitedDashboardIds: readonly string[] = [];
   private parentQueryParameters: Record<string, unknown> | null = null;
   private readOnly = false;
   private initialized = false;
@@ -600,6 +658,32 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   }
   public get AncestorKeys(): readonly string[] {
     return this.ancestorKeys;
+  }
+
+  @Input()
+  public set VisitedDashboardIds(value: readonly string[] | null | undefined) {
+    this.visitedDashboardIds = value ? [...value] : [];
+    this.scheduleRebuild();
+  }
+  public get VisitedDashboardIds(): readonly string[] {
+    return this.visitedDashboardIds;
+  }
+
+  public get EffectiveDashboardNestingDepth(): number {
+    return Math.max(this.NestingDepth, this.ancestorNestingDepth ?? 0) + 1;
+  }
+
+  public get EffectiveVisitedDashboardIds(): readonly string[] {
+    const seen = new UUIDSet();
+    const merged: string[] = [];
+    for (const id of [...(this.ancestorVisitedDashboardIds ?? []), ...(this.visitedDashboardIds ?? [])]) {
+      const trimmed = id?.trim();
+      if (trimmed && !seen.Has(trimmed)) {
+        seen.Add(trimmed);
+        merged.push(trimmed);
+      }
+    }
+    return merged;
   }
 
   @Input()
@@ -704,6 +788,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       }
       case 'self-hierarchy':
         return parentEntityIcon || 'fa-solid fa-sitemap';
+      case 'dashboard':
+        return 'fa-solid fa-gauge-high';
       case 'custom-slot':
         return 'fa-solid fa-sliders';
     }
@@ -787,6 +873,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
         return `Child ${this.schema?.DisplayName ?? this.schema?.Name ?? 'Records'}`;
       case 'form-contribution':
         return panel.contributionKey || panel.registrationKey || 'Form Panel';
+      case 'dashboard':
+        return panel.dashboardName?.trim() || 'Record Dashboard';
       case 'custom-slot':
         return 'Details';
     }
@@ -975,6 +1063,353 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     );
   }
 
+  public ResolveDashboardBinding(panel: GridDetailDashboardPanelConfig): {
+    BoundRecordKey: CompositeKey | string | null;
+    BoundRecord: DisplayRecord | null;
+    ExtraPropertyValues: Record<string, unknown> | null;
+    SerializedRecordKey: string;
+    NextVisitedDashboardIds: readonly string[];
+    BlockedReason: DetailPanelBlockedReason | null;
+    BlockedMessage: string | null;
+  } {
+    const cached = this.dashboardBindingCache.get(panel.id);
+    if (cached) {
+      return cached;
+    }
+    const computed = this.computeDashboardBinding(panel);
+    this.dashboardBindingCache.set(panel.id, computed);
+    return computed;
+  }
+
+  private computeDashboardBinding(panel: GridDetailDashboardPanelConfig): {
+    BoundRecordKey: CompositeKey | string | null;
+    BoundRecord: DisplayRecord | null;
+    ExtraPropertyValues: Record<string, unknown> | null;
+    SerializedRecordKey: string;
+    NextVisitedDashboardIds: readonly string[];
+    BlockedReason: DetailPanelBlockedReason | null;
+    BlockedMessage: string | null;
+  } {
+    const sanitized = SanitizeDashboardDetailPanelConfig(panel);
+    const effectivePanel = sanitized ?? panel;
+    const nextVisited = BuildNextVisitedDashboardIds(this.EffectiveVisitedDashboardIds, effectivePanel.dashboardId);
+    const validation = ValidateDashboardDetailPanelConfig(effectivePanel);
+    if (!sanitized || !validation.Valid) {
+      return {
+        BoundRecordKey: null,
+        BoundRecord: null,
+        ExtraPropertyValues: null,
+        SerializedRecordKey: '',
+        NextVisitedDashboardIds: nextVisited,
+        BlockedReason: 'invalid-config',
+        BlockedMessage: validation.Valid ? 'Invalid dashboard panel configuration.' : validation.Errors.join(' '),
+      };
+    }
+
+    if (WouldCreateDashboardCycle(this.EffectiveVisitedDashboardIds, sanitized.dashboardId)) {
+      return {
+        BoundRecordKey: null,
+        BoundRecord: null,
+        ExtraPropertyValues: null,
+        SerializedRecordKey: '',
+        NextVisitedDashboardIds: nextVisited,
+        BlockedReason: 'cycle',
+        BlockedMessage: 'Circular dashboard reference detected; further nesting stopped.',
+      };
+    }
+
+    const effectiveDepth = Math.max(this.NestingDepth, this.ancestorNestingDepth ?? 0);
+    if (effectiveDepth >= this.EffectiveMaxDepth || this.ancestorKeys.length >= this.EffectiveMaxDepth) {
+      return {
+        BoundRecordKey: null,
+        BoundRecord: null,
+        ExtraPropertyValues: null,
+        SerializedRecordKey: '',
+        NextVisitedDashboardIds: nextVisited,
+        BlockedReason: 'max-depth',
+        BlockedMessage: `Maximum nesting depth reached (${this.EffectiveMaxDepth}).`,
+      };
+    }
+
+    const provider = this.ProviderToUse;
+    const deniedFields = GetDeniedFieldSet(this.schema);
+    const isDenied = (fieldName: string): boolean => {
+      const lower = fieldName.trim().toLowerCase();
+      for (const d of deniedFields) {
+        if (d.trim().toLowerCase() === lower) return true;
+      }
+      return false;
+    };
+
+    const boundEntityInfo = provider && typeof provider.EntityByName === 'function'
+      ? (provider.EntityByName(sanitized.boundEntityName) ?? null)
+      : null;
+    let boundKey: CompositeKey | string | null = null;
+    let boundRecord: DisplayRecord | null = null;
+
+    if (sanitized.sourceForeignKeyField) {
+      const fkField = sanitized.sourceForeignKeyField;
+      if (isDenied(fkField)) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'fls-denied',
+          BlockedMessage: `Field "${fkField}" is restricted by field-level security.`,
+        };
+      }
+      // Verify the outbound FK actually targets the dashboard's bound entity when metadata is available
+      const hostEntityInfo = this.schema?.Name && provider && typeof provider.EntityByName === 'function'
+        ? (provider.EntityByName(this.schema.Name) ?? null)
+        : null;
+      const fkFieldMeta = hostEntityInfo?.Fields?.find((f) => f.Name.toLowerCase() === fkField.toLowerCase());
+      if (
+        fkFieldMeta?.RelatedEntity &&
+        fkFieldMeta.RelatedEntity.trim().toLowerCase() !== sanitized.boundEntityName.trim().toLowerCase()
+      ) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'invalid-config',
+          BlockedMessage: `Field "${fkField}" references "${fkFieldMeta.RelatedEntity}", not "${sanitized.boundEntityName}".`,
+        };
+      }
+      const rawFk = this.readField(fkField);
+      const fkStr = rawFk !== null && rawFk !== undefined ? String(rawFk).trim() : '';
+      if (!fkStr) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'missing-key',
+          BlockedMessage: `No ${fkField} value on this row to load ${this.GetPanelTitle(sanitized)}.`,
+        };
+      }
+      if (!this.isValidBoundSingleKeyValue(boundEntityInfo, fkStr)) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'invalid-config',
+          BlockedMessage: `Field "${fkField}" value does not match the primary key type of ${sanitized.boundEntityName}.`,
+        };
+      }
+      boundKey = boundEntityInfo ? CompositeKey.FromURLSegment(boundEntityInfo, fkStr) : fkStr;
+      boundRecord = null;
+    } else if (sanitized.entityAnchor?.entityName && sanitized.entityAnchor?.keyField) {
+      if (sanitized.entityAnchor.entityName.trim().toLowerCase() !== sanitized.boundEntityName.trim().toLowerCase()) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'invalid-config',
+          BlockedMessage: `Query anchor entity "${sanitized.entityAnchor.entityName}" does not match dashboard entity "${sanitized.boundEntityName}".`,
+        };
+      }
+      const keyField = sanitized.entityAnchor.keyField;
+      if (isDenied(keyField)) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'fls-denied',
+          BlockedMessage: `Field "${keyField}" is restricted by field-level security.`,
+        };
+      }
+      const rawVal = this.readField(keyField);
+      const keyStr = rawVal !== null && rawVal !== undefined ? String(rawVal).trim() : '';
+      if (!keyStr) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'missing-key',
+          BlockedMessage: `No ${keyField} value on this row to load ${this.GetPanelTitle(sanitized)}.`,
+        };
+      }
+      if (!this.isValidBoundSingleKeyValue(boundEntityInfo, keyStr)) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'invalid-config',
+          BlockedMessage: `Field "${keyField}" value does not match the primary key type of ${sanitized.boundEntityName}.`,
+        };
+      }
+      boundKey = boundEntityInfo ? CompositeKey.FromURLSegment(boundEntityInfo, keyStr) : keyStr;
+      boundRecord = null;
+    } else {
+      if (this.schema?.Name && this.schema.Name.trim().toLowerCase() !== sanitized.boundEntityName.toLowerCase()) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'invalid-config',
+          BlockedMessage: `Dashboard "${this.GetPanelTitle(sanitized)}" is bound to "${sanitized.boundEntityName}" and cannot direct-bind rows from "${this.schema.Name}".`,
+        };
+      }
+      const parentEntityInfo = this.schema?.Name && provider && typeof provider.EntityByName === 'function'
+        ? (provider.EntityByName(this.schema.Name) ?? null)
+        : null;
+      const targetEntityInfo = parentEntityInfo ?? boundEntityInfo;
+      if (targetEntityInfo && targetEntityInfo.PrimaryKeys.length > 0) {
+        const ck = CompositeKey.FromEntityRecord(targetEntityInfo, this.record);
+        const allPresentAndValid = ck.KeyValuePairs.length === targetEntityInfo.PrimaryKeys.length
+          && ck.KeyValuePairs.every((pair, idx) =>
+            pair.Value !== null
+            && pair.Value !== undefined
+            && String(pair.Value).trim() !== ''
+            && this.isValidKeyValueForSqlType(targetEntityInfo.PrimaryKeys[idx]?.Type, pair.Value),
+          );
+        if (allPresentAndValid) {
+          boundKey = ck;
+        }
+      }
+      if (!boundKey && this.rowKey?.trim()) {
+        const candidateKey = this.rowKey.trim();
+        if (targetEntityInfo) {
+          const parsed = CompositeKey.FromURLSegment(targetEntityInfo, candidateKey);
+          const validParsed = parsed.KeyValuePairs.length === targetEntityInfo.PrimaryKeys.length
+            && parsed.KeyValuePairs.every((pair, idx) =>
+              pair.Value !== null
+              && pair.Value !== undefined
+              && String(pair.Value).trim() !== ''
+              && this.isValidKeyValueForSqlType(targetEntityInfo.PrimaryKeys[idx]?.Type, pair.Value),
+            );
+          if (validParsed) {
+            boundKey = parsed;
+          }
+        } else if (!/^row-\d+$/i.test(candidateKey)) {
+          boundKey = candidateKey;
+        }
+      }
+      if (!boundKey) {
+        return {
+          BoundRecordKey: null,
+          BoundRecord: null,
+          ExtraPropertyValues: null,
+          SerializedRecordKey: '',
+          NextVisitedDashboardIds: nextVisited,
+          BlockedReason: 'missing-key',
+          BlockedMessage: `No primary key value available on this row to load ${this.GetPanelTitle(sanitized)}.`,
+        };
+      }
+      boundRecord = this.record;
+    }
+
+    let extraProps: Record<string, unknown> | null = null;
+    if (sanitized.propertyBindings) {
+      const mapped: Record<string, unknown> = {};
+      for (const [propName, fieldName] of Object.entries(sanitized.propertyBindings)) {
+        if (isDenied(fieldName)) continue;
+        const val = this.readField(fieldName);
+        if (val !== undefined) {
+          mapped[propName] = val;
+        }
+      }
+      if (Object.keys(mapped).length > 0) {
+        extraProps = mapped;
+      }
+    }
+
+    const serialized = boundKey instanceof CompositeKey
+      ? boundKey.ToCompactURLSegment()
+      : String(boundKey);
+
+    return {
+      BoundRecordKey: boundKey,
+      BoundRecord: boundRecord,
+      ExtraPropertyValues: extraProps,
+      SerializedRecordKey: serialized,
+      NextVisitedDashboardIds: nextVisited,
+      BlockedReason: null,
+      BlockedMessage: null,
+    };
+  }
+
+  private isValidBoundSingleKeyValue(entityInfo: EntityInfo | null, value: string): boolean {
+    if (!entityInfo || entityInfo.PrimaryKeys.length === 0) {
+      return value.trim().length > 0;
+    }
+    if (entityInfo.PrimaryKeys.length === 1) {
+      return entityInfo.PrimaryKeys.every((pk) => this.isValidKeyValueForSqlType(pk.Type, value));
+    }
+    const parsed = CompositeKey.FromURLSegment(entityInfo, value);
+    return parsed.KeyValuePairs.length === entityInfo.PrimaryKeys.length
+      && parsed.KeyValuePairs.every((pair, idx) =>
+        this.isValidKeyValueForSqlType(entityInfo.PrimaryKeys[idx]?.Type, pair.Value),
+      );
+  }
+
+  private isValidKeyValueForSqlType(sqlType: string | undefined, value: unknown): boolean {
+    if (value === null || value === undefined) return false;
+    const normalized = (sqlType ?? '').trim().toLowerCase();
+    if (normalized === 'uniqueidentifier' || normalized === 'uuid') {
+      return typeof value === 'string' && IsValidUUID(value.trim());
+    }
+    if (
+      normalized === 'int' || normalized === 'integer' || normalized === 'bigint' ||
+      normalized === 'smallint' || normalized === 'tinyint' || normalized === 'decimal' ||
+      normalized === 'numeric' || normalized === 'float' || normalized === 'real' ||
+      normalized === 'money' || normalized === 'smallmoney'
+    ) {
+      const n = typeof value === 'number' ? value : Number(String(value).trim());
+      return Number.isFinite(n);
+    }
+    return String(value).trim().length > 0;
+  }
+
+  public OnOpenFullDashboard(panel: GridDetailDashboardPanelConfig): void {
+    const binding = this.ResolveDashboardBinding(panel);
+    if (binding.BlockedReason) return;
+    this.DrilldownNavigateRequested.emit(
+      new DataViewerDrilldownNavigateEventArgs(this, 'dashboard', {
+        DashboardID: panel.dashboardId,
+        DashboardName: this.GetPanelTitle(panel),
+        BoundEntityName: panel.boundEntityName,
+        BoundRecordKey: binding.SerializedRecordKey,
+        Label: this.GetPanelTitle(panel),
+      }),
+    );
+  }
+
+  public OnDashboardOpenEntityRecord(event: DashboardDetailOpenEntityRecordEvent): void {
+    if (!event.EntityName || !event.RecordKey) return;
+    this.RelatedRecordOpenRequested.emit(
+      new DataViewerRelatedRecordEventArgs(this, event.EntityName, event.RecordKey, '', false),
+    );
+  }
+
+  public OnDashboardOpenNestedDashboard(event: DashboardDetailOpenDashboardEvent): void {
+    if (!event.DashboardID) return;
+    this.DrilldownNavigateRequested.emit(
+      new DataViewerDrilldownNavigateEventArgs(this, 'dashboard', {
+        DashboardID: event.DashboardID,
+        BoundEntityName: event.BoundEntityName,
+        BoundRecordKey: event.RecordKey,
+      }),
+    );
+  }
+
   public OnOpenFkField(item: OverviewFieldDisplayItem): void {
     if (!item.RelatedEntityName || !item.RelatedRecordKey) {
       return;
@@ -1133,6 +1568,23 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
                   chrome: Boolean(p.showChrome),
                   ea: p.entityAnchor ? { e: p.entityAnchor.entityName, k: p.entityAnchor.keyField, v: this.readField(p.entityAnchor.keyField) } : null,
                 }
+              : p.type === 'dashboard'
+                ? {
+                    id: p.id,
+                    t: p.type,
+                    did: p.dashboardId,
+                    be: p.boundEntityName,
+                    fk: p.sourceForeignKeyField ?? null,
+                    fkVal: p.sourceForeignKeyField ? this.readField(p.sourceForeignKeyField) : null,
+                    ea: p.entityAnchor
+                      ? { e: p.entityAnchor.entityName, k: p.entityAnchor.keyField, v: this.readField(p.entityAnchor.keyField) }
+                      : null,
+                    pb: p.propertyBindings
+                      ? Object.entries(p.propertyBindings).map(([prop, field]) => [prop, field, this.readField(field)])
+                      : null,
+                    rec: !p.sourceForeignKeyField && !p.entityAnchor ? (this.record ?? null) : null,
+                    vd: this.EffectiveVisitedDashboardIds,
+                  }
               : { id: p.id, t: p.type },
       ),
     );
@@ -1140,6 +1592,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   }
 
   private rebuildAndLoad(): void {
+    this.dashboardBindingCache.clear();
     const panels = this.resolvePanels();
     this.ResolvedPanels = panels;
     this.EffectiveLayout = ResolveEffectiveDetailLayout(this.masterDetail);

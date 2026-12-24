@@ -174,6 +174,16 @@
               <span>Form Panel</span>
             </button>
           }
+          @if (HasMatchedDashboards) {
+            <button
+              type="button"
+              class="mj-md-action-btn"
+              data-testid="md-open-dashboard-picker-btn"
+              (click)="TogglePicker('dashboard')">
+              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+              <span>Record Dashboard</span>
+            </button>
+          }
           @if (SelfReferencingFields.length > 0) {
             <button
               type="button"
@@ -219,12 +229,11 @@
           <div class="mj-md-inline-row">
             <input
               type="search"
-              class="mj-md-input"
-              style="flex: 1 1 160px;"
+              class="mj-md-input mj-md-input-grow"
               placeholder="Search accessible queries..."
               [ngModel]="PickerSearch"
               (ngModelChange)="PickerSearch = $event" />
-            <label class="mj-md-toggle-label" style="font-weight: 500; font-size: 11px;">
+            <label class="mj-md-toggle-label mj-md-toggle-label--compact">
               <input
                 type="checkbox"
                 data-testid="md-include-draft-queries-toggle"
@@ -269,6 +278,56 @@
                 </span>
                 <span class="mj-md-badge mj-md-badge--panel">{{ fc.Descriptor.CategoryBadge }}</span>
               </button>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Inline Picker: Entity-Bound Record Dashboards -->
+      @if (ActivePicker === 'dashboard') {
+        <div class="mj-md-picker-panel" data-testid="md-dashboard-picker">
+          <input
+            type="search"
+            class="mj-md-input"
+            data-testid="md-dashboard-search"
+            placeholder="Search record dashboards..."
+            [ngModel]="PickerSearch"
+            (ngModelChange)="PickerSearch = $event" />
+          <div class="mj-md-picker-list">
+            @if (FilteredDirectDashboards.length > 0) {
+              <div class="mj-md-picker-group-label">Direct Record Dashboards</div>
+              @for (d of FilteredDirectDashboards; track d.DashboardID) {
+                <button
+                  type="button"
+                  class="mj-md-rec-btn"
+                  [attr.data-testid]="'md-pick-dashboard-' + d.DashboardID"
+                  (click)="OnAddMatchedDashboard(d)">
+                  <span class="mj-md-rec-info">
+                    <span class="mj-md-rec-name">{{ d.DashboardName }}</span>
+                    <span class="mj-md-rec-reason">{{ d.Description || ('Bound to ' + d.BoundEntityName) }}</span>
+                  </span>
+                  <span class="mj-md-badge mj-md-badge--view">Direct PK</span>
+                </button>
+              }
+            }
+            @if (FilteredForeignKeyDashboards.length > 0) {
+              <div class="mj-md-picker-group-label">Related Entity Dashboards (via Foreign Keys)</div>
+              @for (d of FilteredForeignKeyDashboards; track d.DashboardID + '::' + (d.SourceForeignKeyField || '')) {
+                <button
+                  type="button"
+                  class="mj-md-rec-btn"
+                  [attr.data-testid]="'md-pick-fk-dashboard-' + d.DashboardID + '-' + (d.SourceForeignKeyField || '')"
+                  (click)="OnAddMatchedDashboard(d)">
+                  <span class="mj-md-rec-info">
+                    <span class="mj-md-rec-name">{{ d.DashboardName }}</span>
+                    <span class="mj-md-rec-reason">via {{ d.SourceForeignKeyDisplayName || d.SourceForeignKeyField }} → {{ d.BoundEntityName }}</span>
+                  </span>
+                  <span class="mj-md-badge mj-md-badge--panel">FK · {{ d.SourceForeignKeyField }}</span>
+                </button>
+              }
+            }
+            @if (FilteredDirectDashboards.length === 0 && FilteredForeignKeyDashboards.length === 0) {
+              <span class="mj-md-muted">No matching entity-bound dashboards found.</span>
             }
           </div>
         </div>
@@ -530,6 +589,21 @@
                 </button>
               </div>
             }
+          </div>
+        }
+
+        @if (panel.type === 'dashboard') {
+          <div class="mj-md-inline-row" data-testid="md-dashboard-panel-meta">
+            <span class="mj-md-muted">
+              {{ panel.sourceForeignKeyField ? (panel.boundEntityName + ' via ' + panel.sourceForeignKeyField) : (panel.boundEntityName + ' · Primary Key') }}
+            </span>
+            <label class="mj-md-toggle-label mj-md-toggle-label--compact">
+              <input
+                type="checkbox"
+                [checked]="panel.showOpenFullButton !== false"
+                (change)="OnToggleDashboardOpenFullEvent(idx, $event)" />
+              <span>Show Open Full Dashboard</span>
+            </label>
           </div>
         }
 

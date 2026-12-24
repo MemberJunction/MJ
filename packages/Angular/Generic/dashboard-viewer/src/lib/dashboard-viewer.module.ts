@@ -73,6 +73,14 @@ import { DashboardCardComponent } from './dashboard-card/dashboard-card.componen
 
 // Namespace-aware Widget Picker & Studio Palette (standalone L2 component)
 import { WidgetNamespaceBrowserComponent } from './widget-namespace-browser/widget-namespace-browser.component';
+import {
+    MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER,
+    MJ_GRID_DASHBOARD_DETAIL_RENDERER,
+} from '@memberjunction/ng-data-viewer';
+import {
+    AngularGridDashboardDetailDriver,
+    LoadAngularGridDashboardDetailDriver,
+} from './detail-bridge/angular-grid-dashboard-detail.driver';
 
 @NgModule({
     declarations: [
@@ -174,6 +182,14 @@ import { WidgetNamespaceBrowserComponent } from './widget-namespace-browser/widg
 
         // Namespace-aware Widget Picker & Studio Palette
         WidgetNamespaceBrowserComponent
+    ],
+    providers: [
+        { provide: MJ_GRID_DASHBOARD_DETAIL_RENDERER, useExisting: AngularGridDashboardDetailDriver },
+        { provide: MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER, useExisting: AngularGridDashboardDetailDriver },
     ]
 })
-export class DashboardViewerModule { }
+export class DashboardViewerModule {
+    constructor() {
+        LoadAngularGridDashboardDetailDriver();
+    }
+}

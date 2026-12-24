@@ -89,12 +89,16 @@ export interface NavigationOptions {
  * when the user clicks "Open Full View" or "Open Query" from a drill-down panel or tab.
  */
 export interface DrilldownNavigateRequest {
-  TargetKind: 'view' | 'query';
+  TargetKind: 'view' | 'query' | 'dashboard';
   Options: {
     EntityName?: string;
     SavedViewID?: string;
     QueryID?: string;
     QueryName?: string;
+    DashboardID?: string;
+    DashboardName?: string;
+    BoundEntityName?: string;
+    BoundRecordKey?: string;
     ExtraFilter?: string | PlatformSQL;
     Parameters?: Record<string, unknown>;
     Label?: string;
@@ -118,4 +122,11 @@ export interface DashboardNavigationOptions extends NavigationOptions {
    * or a separate tab for a Shift-click).
    */
   openInEditMode?: boolean;
+
+  /**
+   * Optional bound record key (`CompositeKey.ToCompactURLSegment()` or single PK value) for
+   * entity-bound Record Dashboards. Written to the tab configuration and `recordKey` query param
+   * so both cold-open and cached tab reuse bind the exact record immediately.
+   */
+  recordKey?: string;
 }

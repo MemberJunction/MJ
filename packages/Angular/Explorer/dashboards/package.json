@@ -149,6 +149,7 @@
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/credentials": "6.3.0-edge.6",
+    "@memberjunction/dashboards-core": "6.3.0-edge.6",
     "@memberjunction/export-engine": "6.3.0-edge.6",
     "@memberjunction/feature-pipelines": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",

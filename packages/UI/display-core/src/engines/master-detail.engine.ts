@@ -10,6 +10,7 @@
 import type { DisplayRecord, IDataFieldSchema, IDatasetSchema } from '../types/dataset-schema.js';
 import type {
   ChartDateBucket,
+  GridDetailDashboardPanelConfig,
   GridDetailFormContributionPanelConfig,
   GridDetailPanelConfig,
   GridDetailPanelLayout,
@@ -70,7 +71,7 @@ export interface ChildFilterBuildOptions {
 }
 
 /** Target kind encoded in generalized 3-segment ancestor frames (`TargetKind::TargetId::BindingFingerprint`). */
-export type AncestorFrameTargetKind = 'entity' | 'query';
+export type AncestorFrameTargetKind = 'entity' | 'query' | 'dashboard';
 
 /** Runtime context passed into {@link TryBuildRowFilterBindingsClause}. */
 export interface RowFilterBindingsOptions {
@@ -728,6 +729,127 @@ export function BuildChildFilterClause(
   return null;
 }
 
+/** Validates a `dashboard` detail panel configuration. */
+const DASHBOARD_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function ValidateDashboardDetailPanelConfig(
+  panel: GridDetailDashboardPanelConfig,
+): DetailPanelValidationResult {
+  const errors: string[] = [];
+  const dashboardId = typeof panel.dashboardId === 'string' ? panel.dashboardId.trim() : '';
+  if (!dashboardId) {
+    errors.push('Dashboard detail panel requires a non-empty dashboardId.');
+  } else if (!DASHBOARD_UUID_REGEX.test(dashboardId)) {
+    errors.push(`Dashboard detail panel dashboardId "${dashboardId}" must be a valid UUID.`);
+  }
+  const boundEntityName = typeof panel.boundEntityName === 'string' ? panel.boundEntityName.trim() : '';
+  if (!boundEntityName) {
+    errors.push('Dashboard detail panel requires a non-empty boundEntityName.');
+  }
+  if (panel.sourceForeignKeyField !== undefined && panel.sourceForeignKeyField !== null) {
+    const trimmedFk = typeof panel.sourceForeignKeyField === 'string' ? panel.sourceForeignKeyField.trim() : '';
+    if (!trimmedFk) {
+      errors.push('Dashboard detail panel sourceForeignKeyField cannot be blank when specified.');
+    } else if (!SQL_IDENTIFIER_PATTERN.test(trimmedFk)) {
+      errors.push(`Dashboard detail panel sourceForeignKeyField "${panel.sourceForeignKeyField}" is not a valid field identifier.`);
+    }
+  }
+  if (panel.propertyBindings !== undefined) {
+    for (const [propName, fieldName] of Object.entries(panel.propertyBindings)) {
+      if (!propName.trim() || typeof fieldName !== 'string' || !fieldName.trim()) {
+        errors.push('Dashboard detail panel propertyBindings entries must map non-empty property names to non-empty field names.');
+        break;
+      }
+    }
+  }
+  return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
+}
+
+/**
+ * Sanitizes a `dashboard` detail panel configuration, trimming fields and dropping
+ * blank `propertyBindings` entries. Returns `null` when required identifiers are missing or invalid.
+ */
+export function SanitizeDashboardDetailPanelConfig(
+  panel: GridDetailDashboardPanelConfig | null | undefined,
+): GridDetailDashboardPanelConfig | null {
+  if (!panel || panel.type !== 'dashboard') {
+    return null;
+  }
+  const dashboardId = typeof panel.dashboardId === 'string' ? panel.dashboardId.trim() : '';
+  const boundEntityName = typeof panel.boundEntityName === 'string' ? panel.boundEntityName.trim() : '';
+  if (!dashboardId || !boundEntityName) {
+    return null;
+  }
+
+  const trimmedFk = typeof panel.sourceForeignKeyField === 'string' ? panel.sourceForeignKeyField.trim() : '';
+  let cleanBindings: Record<string, string> | undefined;
+  if (panel.propertyBindings) {
+    const entries = Object.entries(panel.propertyBindings)
+      .map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : ''] as const)
+      .filter(([k, v]) => k.length > 0 && v.length > 0);
+    if (entries.length > 0) {
+      cleanBindings = Object.fromEntries(entries);
+    }
+  }
+
+  const sanitized: GridDetailDashboardPanelConfig = {
+    id: panel.id?.trim() || `dash-${dashboardId.toLowerCase()}`,
+    type: 'dashboard',
+    kind: 'dashboard',
+    ...(panel.title?.trim() ? { title: panel.title.trim() } : {}),
+    ...(panel.icon?.trim() ? { icon: panel.icon.trim() } : {}),
+    dashboardId,
+    ...(panel.dashboardName?.trim() ? { dashboardName: panel.dashboardName.trim() } : {}),
+    boundEntityName,
+    ...(trimmedFk ? { sourceForeignKeyField: trimmedFk } : {}),
+    ...(cleanBindings ? { propertyBindings: cleanBindings } : {}),
+    ...(panel.entityAnchor?.entityName?.trim() && panel.entityAnchor?.keyField?.trim()
+      ? {
+          entityAnchor: {
+            entityName: panel.entityAnchor.entityName.trim(),
+            keyField: panel.entityAnchor.keyField.trim(),
+          },
+        }
+      : {}),
+    ...(panel.showOpenFullButton !== undefined ? { showOpenFullButton: panel.showOpenFullButton } : {}),
+  };
+
+  return ValidateDashboardDetailPanelConfig(sanitized).Valid ? sanitized : null;
+}
+
+/**
+ * Returns `true` when mounting `dashboardId` inside a detail row would re-enter an already
+ * active ancestor dashboard (case-insensitive UUID match), preventing infinite recursion.
+ */
+export function WouldCreateDashboardCycle(
+  visitedDashboardIds: readonly string[],
+  dashboardId: string | null | undefined,
+): boolean {
+  const target = dashboardId?.trim();
+  if (!target || !visitedDashboardIds || visitedDashboardIds.length === 0) {
+    return false;
+  }
+  return visitedDashboardIds.some((id) => IdsEqual(id, target));
+}
+
+/**
+ * Returns an immutable list of visited dashboard IDs with `dashboardId` appended (deduplicated
+ * case-insensitively) for recursive master-detail cycle protection.
+ */
+export function BuildNextVisitedDashboardIds(
+  visitedDashboardIds: readonly string[],
+  dashboardId: string,
+): string[] {
+  const trimmed = dashboardId.trim();
+  if (!trimmed) {
+    return [...visitedDashboardIds];
+  }
+  if (WouldCreateDashboardCycle(visitedDashboardIds, trimmed)) {
+    return [...visitedDashboardIds];
+  }
+  return [...visitedDashboardIds, trimmed];
+}
+
 /** Validates a `form-contribution` detail panel configuration. */
 export function ValidateFormContributionPanelConfig(
   panel: GridDetailFormContributionPanelConfig,
@@ -1018,6 +1140,8 @@ export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): Det
   switch (panel.type) {
     case 'form-contribution':
       return ValidateFormContributionPanelConfig(panel);
+    case 'dashboard':
+      return ValidateDashboardDetailPanelConfig(panel);
     case 'related-query':
       return ValidateRelatedQueryPanelConfig(panel);
     case 'record-overview':

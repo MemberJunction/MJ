@@ -5337,6 +5337,9 @@ importers:
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.6
         version: link:../../../Credentials/Engine
+      '@memberjunction/dashboards-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/dashboards-core
       '@memberjunction/export-engine':
         specifier: 6.3.0-edge.6
         version: link:../../../MJExportEngine
@@ -8209,6 +8212,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.6
         version: link:../base-types
+      '@memberjunction/ng-data-viewer':
+        specifier: 6.3.0-edge.6
+        version: link:../data-viewer
       '@memberjunction/ng-entity-viewer':
         specifier: 6.3.0-edge.6
         version: link:../entity-viewer

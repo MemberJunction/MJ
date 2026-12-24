@@ -981,8 +981,9 @@ import {
     UserViewCategoryHierarchyPanel,
 } from '@memberjunction/ng-core-entity-forms';
 
-// @memberjunction/ng-dashboard-viewer (10 classes)
+// @memberjunction/ng-dashboard-viewer (11 classes)
 import {
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -2138,6 +2139,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     UserHeaderPanel,
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -2247,11 +2249,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
-    GridWidthLabComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GridWidthLabComponent,
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
@@ -2372,7 +2374,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1104;
+export const CLASS_REGISTRATIONS_COUNT = 1105;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
