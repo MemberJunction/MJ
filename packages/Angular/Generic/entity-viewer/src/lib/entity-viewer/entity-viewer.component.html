@@ -134,6 +134,8 @@
             [ShowViewSwitcher]="false"
             [ShowSearchBar]="false"
             [AriaLabel]="EffectiveEntity.DisplayNameOrName || EffectiveEntity.Name"
+            [DetailRowHeightPx]="PreferredDetailRowHeightPx"
+            (DetailRowHeightChanged)="OnDataViewerDetailRowHeightChanged($event)"
             (DisplayConfigurationChange)="OnDataViewerDisplayConfigChange($event)"
             (AfterRowSelect)="OnDataViewerRowSelect($event)"
             (AfterRowOpen)="OnDataViewerRowOpen($event)"

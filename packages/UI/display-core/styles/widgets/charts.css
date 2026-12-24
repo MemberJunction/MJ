@@ -36,16 +36,18 @@
 
 .mj-chart-plot {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
-  min-height: 0;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
   width: 100%;
-  overflow: visible;
+  overflow: hidden;
 }
 
 .mj-chart-svg {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;

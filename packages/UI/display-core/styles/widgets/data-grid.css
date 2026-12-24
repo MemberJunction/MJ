@@ -737,6 +737,14 @@
 
 /* ── Master-Detail Nested Depth Rails & Declarative Composer Chrome ───────── */
 
+/* Suppress distracting AG Grid row slide/bounce transitions when Master-Detail is active */
+.mj-grid-shell[data-master-detail="true"] .ag-row,
+.mj-grid-shell[data-master-detail="true"] .ag-full-width-row,
+.mj-grid-shell[data-master-detail="true"] .mj-grid-detail-panel,
+.mj-grid-shell[data-master-detail="true"] .mj-detail-content {
+  transition: none;
+}
+
 .mj-grid-detail-panel {
   --mj-detail-accent: var(--mj-brand-primary);
   --mj-detail-on-accent: var(--mj-brand-on-primary);
@@ -748,6 +756,12 @@
   padding: 0;
   background: var(--mj-display-grid-detail-bg, var(--mj-bg-surface-sunken));
   overflow: visible;
+}
+
+.mj-grid-detail-panel.is-user-sized {
+  height: 100%;
+  align-items: stretch;
+  overflow: hidden;
 }
 
 .mj-grid-detail-panel[data-mj-depth="1"] {
@@ -890,17 +904,80 @@
 
 /* Detail content container: left edge aligns to the exact pixel of the first real data column */
 .mj-detail-content {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   box-sizing: border-box;
-  padding: 10px 16px 10px 0;
+  padding: 10px 16px 0 0;
   height: auto;
+}
+
+.mj-grid-detail-panel.is-user-sized .mj-detail-content {
+  height: 100%;
+  overflow: hidden;
+}
+
+.mj-detail-scroll-body {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  padding-bottom: 4px;
+}
+
+.mj-grid-detail-panel.is-user-sized .mj-detail-scroll-body {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  overflow-y: auto;
+  overflow-x: auto;
 }
 
 .mj-grid-detail-inner {
   width: 100%;
   min-width: 0;
   height: auto;
+}
+
+/* Draggable bottom resize splitter for Master-Detail expanded rows */
+.mj-detail-resize-handle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 12px;
+  margin-top: 2px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.mj-detail-resize-grip {
+  display: block;
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mj-border-strong);
+  transition: background-color var(--mj-display-transition-ms, 140ms) ease,
+              width var(--mj-display-transition-ms, 140ms) ease;
+}
+
+.mj-detail-resize-handle:hover .mj-detail-resize-grip,
+.mj-detail-resize-handle.is-dragging .mj-detail-resize-grip,
+.mj-detail-resize-handle:focus-visible .mj-detail-resize-grip {
+  width: 64px;
+  background: var(--mj-brand-primary);
+}
+
+.mj-detail-resize-handle:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+  border-radius: var(--mj-radius-sm, 4px);
 }
 
 .mj-grid-expand-btn {
@@ -1124,24 +1201,35 @@
 .mj-detail-nested-host {
   width: 100%;
   min-width: 0;
-  height: 320px;
+  height: 360px;
+  min-height: 240px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.mj-detail-nested-host:has(.mj-grid-shell) {
-  height: auto;
+.mj-grid-detail-panel.is-user-sized .mj-detail-nested-host {
+  height: max(260px, calc(var(--mj-detail-user-height, 440px) - 120px));
 }
 
-.mj-detail-nested-host > * {
+.mj-detail-nested-host:has(.mj-grid-shell),
+.mj-grid-detail-panel.is-user-sized .mj-detail-nested-host:has(.mj-grid-shell) {
+  height: auto;
+  min-height: 0;
+}
+
+.mj-detail-nested-host > *,
+.mj-detail-nested-host mj-data-viewer {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
   height: 100%;
 }
 
-.mj-detail-nested-host:has(.mj-grid-shell) > * {
+.mj-detail-nested-host:has(.mj-grid-shell) > *,
+.mj-detail-nested-host:has(.mj-grid-shell) mj-data-viewer {
   height: auto;
 }
 

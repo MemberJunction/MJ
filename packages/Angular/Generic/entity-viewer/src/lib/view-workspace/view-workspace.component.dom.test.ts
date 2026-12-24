@@ -2217,4 +2217,51 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     comp.OnClearAllFilterPills();
     expect(selectedViews).toEqual(["Grid", "chart"]);
   });
+
+  it('clears Just Ask explanation when removing the AI filter pill, clearing all pills, or removing the last filter pill', () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    // 1. Removing the AI Smart Filter pill clears LastJustAskExplanation & DraftSmartFilterPreview
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'Orders over $100',
+      WhereClause: 'Total > 100',
+      UserExplanation: 'Refined the search to specifically require orders over $100.',
+    });
+    f.detectChanges(false);
+    expect(comp.LastJustAskExplanation).toBe('Refined the search to specifically require orders over $100.');
+
+    comp.OnClearCustomOrSmartFilter();
+    f.detectChanges(false);
+    expect(comp.LastJustAskExplanation).toBe('');
+    expect(comp.LastJustAskPrompt).toBe('');
+    expect(comp.DraftSmartFilterPreview).toBeNull();
+
+    // 2. Clicking Clear All clears LastJustAskExplanation
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'Active people',
+      WhereClause: "Status = 'Active'",
+      UserExplanation: 'Filtered to active people.',
+    });
+    expect(comp.LastJustAskExplanation).toBe('Filtered to active people.');
+    comp.OnClearAllFilterPills();
+    expect(comp.LastJustAskExplanation).toBe('');
+    expect(comp.LastJustAskPrompt).toBe('');
+
+    // 3. Removing the last structured filter pill clears LastJustAskExplanation
+    comp.LastJustAskPrompt = 'Active people';
+    comp.LastJustAskExplanation = 'Filtered to active people.';
+    comp.OnFilterPillChanged({ logic: 'and', filters: [] });
+    expect(comp.LastJustAskExplanation).toBe('');
+    expect(comp.LastJustAskPrompt).toBe('');
+  });
 });

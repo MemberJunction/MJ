@@ -161,6 +161,7 @@ export interface GridEventMap extends BaseDisplayEventMap<GridControllerState> {
   AfterSortChange: AfterSortChangeEventArgs;
   AfterColumnResize: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly Width: number };
   AfterColumnMove: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly ToIndex: number; readonly ColumnOrder: readonly string[] };
+  AfterDetailHeightChange: { readonly Source: unknown; readonly Timestamp: Date; readonly HeightPx: number | null };
 }
 
 /** Construction options for {@link MJGridController}. */
@@ -168,6 +169,10 @@ export interface MJGridControllerOptions extends BaseDisplayControllerOptions<Gr
   RowExpandable?: boolean;
   /** Zero-based nesting depth for recursive master-detail grids (0 = root grid). */
   Depth?: number;
+  /** Optional user-preferred expanded detail row height in pixels (null = auto-fit). */
+  DetailRowHeightPx?: number | null;
+  /** Invoked when the user commits a detail splitter resize or double-clicks to reset (null). */
+  OnDetailHeightChanged?: (heightPx: number | null) => void;
   SortField?: string | null;
   SortDirection?: SortDirection;
   QuickFilterText?: string;
@@ -184,7 +189,10 @@ const DEFAULT_ROW_HEIGHT_BY_DENSITY: Readonly<Record<GridDensity, number>> = {
 const DEFAULT_HEADER_HEIGHT_PX = 40; // Standard Quartz grid header row height
 const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default master-detail panel height when unspecified
 const MIN_DETAIL_ROW_HEIGHT_PX = 72; // Minimum auto-measured detail row height preventing collapsed panels
-const DETAIL_HEIGHT_BUFFER_PX = 24; // .mj-detail-content vertical padding (10px top + 10px bottom) + 4px border safety margin around inner
+const MIN_USER_DETAIL_HEIGHT_PX = 180; // Minimum draggable detail panel height keeping tabs, header, and scrollbars usable
+const MAX_USER_DETAIL_HEIGHT_PX = 900; // Maximum draggable detail panel height preventing runaway viewport takeover
+const DETAIL_RESIZE_KEY_STEP_PX = 24; // Keyboard ArrowUp/ArrowDown splitter increment for WCAG 2.1 AA accessibility
+const DETAIL_HEIGHT_BUFFER_PX = 32; // .mj-detail-content top padding (10px) + scroll body bottom pad (4px) + resize handle (14px) + 4px safety margin
 const MAX_NESTED_GRID_HEIGHT_PX = 340; // Caps collapsed nested child grids (~7 rows) before scrolling cleanly inside a detail card
 const MAX_NESTED_EXPANDED_GRID_HEIGHT_PX = 560; // Caps nested child grids with open Depth 2+ detail rows while shrinking short trees snugly
 const NESTED_GRID_TOOLBAR_HEIGHT_PX = 46; // Matches .mj-grid-toolbar min-height when toolbar is visible inside a nested grid
@@ -224,6 +232,13 @@ function isLikelyEmail(value: string): boolean {
 
 function escapeCssAttrValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function clampUserDetailHeight(heightPx: number | null | undefined): number | null {
+  if (heightPx === null || heightPx === undefined || !Number.isFinite(heightPx) || heightPx <= 0) {
+    return null;
+  }
+  return Math.max(MIN_USER_DETAIL_HEIGHT_PX, Math.min(MAX_USER_DETAIL_HEIGHT_PX, Math.round(heightPx)));
 }
 const URL_PATTERN = /^https?:\/\/\S+$/i;
 
@@ -274,6 +289,11 @@ interface GridRendererContext {
   Depth: number;
   OnDetailHeightMeasured: (rowKey: string, heightPx: number) => void;
   SyncDetailGutterMetrics: () => void;
+  GetUserDetailHeightPx: () => number | null;
+  PreviewDetailRowHeight: (heightPx: number) => void;
+  CommitDetailRowHeight: (heightPx: number | null) => void;
+  RegisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => void;
+  UnregisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => void;
 }
 
 interface ExpanderRendererParams extends ICellRendererParams<GridRowEnvelope> {
@@ -352,6 +372,8 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
   private innerEl: HTMLElement | null = null;
   private gutterBtn: HTMLButtonElement | null = null;
   private gutterClickHandler: ((ev: Event) => void) | null = null;
+  private resizeHandleEl: HTMLElement | null = null;
+  private resizeCleanup: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private currentParams: DetailFullWidthParams | null = null;
@@ -373,9 +395,11 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
 
   public refresh(params: DetailFullWidthParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     const doc = this.gui.ownerDocument;
+    this.currentParams?.GridContext.UnregisterDetailRenderer(this);
     this.disposeSlot();
     this.detachObserver();
     this.detachGutterListener();
+    this.detachResizeHandle();
     this.gui.textContent = '';
     this.render(doc, params);
     return true;
@@ -383,11 +407,47 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
 
   public destroy(): void { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     this.isDestroyed = true;
+    this.currentParams?.GridContext.UnregisterDetailRenderer(this);
     this.disposeSlot();
     this.detachObserver();
     this.detachGutterListener();
+    this.detachResizeHandle();
     this.currentParams = null;
     this.innerEl = null;
+  }
+
+  public ApplyUserHeight(heightPx: number | null, notifyGrid: boolean): void {
+    if (this.isDestroyed || !this.currentParams) return;
+    this.syncUserHeightDomState(heightPx);
+    if (heightPx !== null) {
+      this.updatingRowHeight = true;
+      try {
+        this.lastMeasuredHeight = heightPx;
+        this.currentParams.node?.setRowHeight(heightPx);
+        if (notifyGrid) {
+          this.currentParams.api?.onRowHeightChanged();
+        }
+      } finally {
+        this.updatingRowHeight = false;
+      }
+      return;
+    }
+    // Resetting to auto-fit: clear cached measurement and re-measure immediately.
+    this.lastMeasuredHeight = 0;
+    this.measureAndApplyHeight();
+  }
+
+  private syncUserHeightDomState(heightPx: number | null): void {
+    const isUserSized = heightPx !== null;
+    this.gui.classList.toggle('is-user-sized', isUserSized);
+    if (isUserSized) {
+      this.gui.style.setProperty('--mj-detail-user-height', `${heightPx}px`);
+      this.resizeHandleEl?.setAttribute('aria-valuenow', String(heightPx));
+    } else {
+      this.gui.style.removeProperty('--mj-detail-user-height');
+      const currentVal = this.lastMeasuredHeight > 0 ? this.lastMeasuredHeight : DEFAULT_DETAIL_ROW_HEIGHT_PX;
+      this.resizeHandleEl?.setAttribute('aria-valuenow', String(Math.round(currentVal)));
+    }
   }
 
   private disposeSlot(): void {
@@ -409,6 +469,14 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.gutterClickHandler = null;
   }
 
+  private detachResizeHandle(): void {
+    if (this.resizeCleanup) {
+      this.resizeCleanup();
+      this.resizeCleanup = null;
+    }
+    this.resizeHandleEl = null;
+  }
+
   private render(doc: Document, params: DetailFullWidthParams): void {
     const rowKey = params.data?.__mjDetailForKey ?? '';
     const ctx = params.GridContext;
@@ -417,6 +485,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.currentParams = params;
     this.currentRowKey = rowKey;
     this.lastMeasuredHeight = 0;
+    ctx.RegisterDetailRenderer(this);
 
     this.gui.id = buildDetailRegionId(ctx.DetailIdPrefix, rowKey);
     this.gui.setAttribute('role', 'region');
@@ -450,15 +519,28 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.gui.appendChild(gutterBtn);
 
     // Content container aligns its leftmost pixel to the first real data column's left edge.
-    // Invariant: .mj-detail-content & .mj-grid-detail-inner use height: auto so AG Grid's outer row height never feeds back into ResizeObserver.
+    // Scrollable body wraps inner content so user-resized panels scroll cleanly without clipping.
     const contentWrap = CreateHtmlElement(doc, 'div', {
       class: 'mj-detail-content',
       'data-mj-detail-content': 'true',
     });
+    const scrollBody = CreateHtmlElement(doc, 'div', {
+      class: 'mj-detail-scroll-body',
+      'data-mj-detail-scroll-body': 'true',
+    });
     const inner = CreateHtmlElement(doc, 'div', { class: 'mj-grid-detail-inner' });
-    contentWrap.appendChild(inner);
+    scrollBody.appendChild(inner);
+    contentWrap.appendChild(scrollBody);
+
+    const resizeHandle = this.buildResizeHandle(doc, ctx);
+    contentWrap.appendChild(resizeHandle);
+    this.resizeHandleEl = resizeHandle;
+
     this.gui.appendChild(contentWrap);
     this.innerEl = inner;
+
+    const initialUserHeight = ctx.GetUserDetailHeightPx();
+    this.syncUserHeightDomState(initialUserHeight);
 
     if (ctx.Slots.RenderDetailRow) {
       const maybeDispose = ctx.Slots.RenderDetailRow(inner, record, rowKey);
@@ -478,7 +560,151 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
       });
     }
     this.attachObserver(inner);
-    this.scheduleHeightMeasure();
+    if (initialUserHeight !== null) {
+      this.ApplyUserHeight(initialUserHeight, false);
+    } else {
+      this.scheduleHeightMeasure();
+    }
+  }
+
+  private buildResizeHandle(doc: Document, ctx: GridRendererContext): HTMLElement {
+    const currentH = ctx.GetUserDetailHeightPx() ?? (this.lastMeasuredHeight || DEFAULT_DETAIL_ROW_HEIGHT_PX);
+    const handle = CreateHtmlElement(doc, 'div', {
+      class: 'mj-detail-resize-handle',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'horizontal',
+      'aria-label': 'Resize expanded row detail height',
+      'aria-valuemin': String(MIN_USER_DETAIL_HEIGHT_PX),
+      'aria-valuemax': String(MAX_USER_DETAIL_HEIGHT_PX),
+      'aria-valuenow': String(Math.round(currentH)),
+      title: 'Drag to resize · Double-click to reset',
+      'data-mj-detail-resize-handle': 'true',
+    });
+    handle.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-resize-grip', 'aria-hidden': 'true' }));
+
+    let activeDragCleanup: (() => void) | null = null;
+    const stopActiveDrag = (): void => {
+      if (activeDragCleanup) {
+        activeDragCleanup();
+        activeDragCleanup = null;
+      }
+    };
+
+    const startDrag = (startY: number, pointerId: number | null): void => {
+      stopActiveDrag();
+      const win = doc.defaultView ?? window;
+      const measuredRectH = this.gui.getBoundingClientRect?.().height ?? 0;
+      const startHeight =
+        ctx.GetUserDetailHeightPx() ??
+        (measuredRectH >= MIN_DETAIL_ROW_HEIGHT_PX ? Math.round(measuredRectH) : this.lastMeasuredHeight || DEFAULT_DETAIL_ROW_HEIGHT_PX);
+      let latestHeight = clampUserDetailHeight(startHeight) ?? MIN_USER_DETAIL_HEIGHT_PX;
+      handle.classList.add('is-dragging');
+      const prevUserSelect = doc.body?.style.userSelect ?? '';
+      if (doc.body) {
+        doc.body.style.userSelect = 'none';
+      }
+      if (pointerId !== null && typeof handle.setPointerCapture === 'function') {
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch {
+          // Ignore synthetic PointerEvent capture errors in headless/jsdom tests
+        }
+      }
+
+      const onMove = (ev: Event): void => {
+        const clientY = (ev as PointerEvent | MouseEvent).clientY;
+        if (!Number.isFinite(clientY)) return;
+        const clamped = clampUserDetailHeight(startHeight + (clientY - startY));
+        if (clamped !== null && clamped !== latestHeight) {
+          latestHeight = clamped;
+          ctx.PreviewDetailRowHeight(clamped);
+        }
+      };
+
+      const onEnd = (): void => {
+        stopActiveDrag();
+        ctx.CommitDetailRowHeight(latestHeight);
+      };
+
+      win.addEventListener('pointermove', onMove);
+      win.addEventListener('mousemove', onMove);
+      win.addEventListener('pointerup', onEnd);
+      win.addEventListener('pointercancel', onEnd);
+      win.addEventListener('mouseup', onEnd);
+
+      activeDragCleanup = () => {
+        win.removeEventListener('pointermove', onMove);
+        win.removeEventListener('mousemove', onMove);
+        win.removeEventListener('pointerup', onEnd);
+        win.removeEventListener('pointercancel', onEnd);
+        win.removeEventListener('mouseup', onEnd);
+        handle.classList.remove('is-dragging');
+        if (doc.body) {
+          doc.body.style.userSelect = prevUserSelect;
+        }
+      };
+    };
+
+    const onPointerDown = (ev: Event): void => {
+      const pe = ev as PointerEvent;
+      if (pe.button !== undefined && pe.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      startDrag(pe.clientY, typeof pe.pointerId === 'number' ? pe.pointerId : null);
+    };
+
+    const onMouseDown = (ev: Event): void => {
+      // Only handle mousedown if PointerEvent drag wasn't already started
+      if (activeDragCleanup) return;
+      const me = ev as MouseEvent;
+      if (me.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      startDrag(me.clientY, null);
+    };
+
+    const onDoubleClick = (ev: Event): void => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      stopActiveDrag();
+      ctx.CommitDetailRowHeight(null);
+    };
+
+    const onKeyDown = (ev: Event): void => {
+      const ke = ev as KeyboardEvent;
+      if (ke.key !== 'ArrowDown' && ke.key !== 'ArrowUp' && ke.key !== 'Home') return;
+      ke.preventDefault();
+      ke.stopPropagation();
+      if (ke.key === 'Home') {
+        ctx.CommitDetailRowHeight(null);
+        return;
+      }
+      const rectH = this.gui.getBoundingClientRect?.().height ?? 0;
+      const base =
+        ctx.GetUserDetailHeightPx() ??
+        (rectH >= MIN_DETAIL_ROW_HEIGHT_PX ? Math.round(rectH) : this.lastMeasuredHeight || DEFAULT_DETAIL_ROW_HEIGHT_PX);
+      const delta = ke.key === 'ArrowDown' ? DETAIL_RESIZE_KEY_STEP_PX : -DETAIL_RESIZE_KEY_STEP_PX;
+      const next = clampUserDetailHeight(base + delta);
+      if (next !== null) {
+        ctx.CommitDetailRowHeight(next);
+      }
+    };
+
+    handle.addEventListener('pointerdown', onPointerDown);
+    handle.addEventListener('mousedown', onMouseDown);
+    handle.addEventListener('dblclick', onDoubleClick);
+    handle.addEventListener('keydown', onKeyDown);
+
+    this.resizeCleanup = () => {
+      stopActiveDrag();
+      handle.removeEventListener('pointerdown', onPointerDown);
+      handle.removeEventListener('mousedown', onMouseDown);
+      handle.removeEventListener('dblclick', onDoubleClick);
+      handle.removeEventListener('keydown', onKeyDown);
+    };
+
+    return handle;
   }
 
   private attachObserver(target: HTMLElement): void {
@@ -507,6 +733,9 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     if (this.isDestroyed || this.updatingRowHeight) {
       return;
     }
+    if (this.currentParams?.GridContext.GetUserDetailHeightPx() !== null) {
+      return;
+    }
     if (this.resizeTimer !== null) {
       clearTimeout(this.resizeTimer);
     }
@@ -518,6 +747,10 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
 
   private measureAndApplyHeight(): void {
     if (this.isDestroyed || this.updatingRowHeight || !this.innerEl || !this.currentParams) {
+      return;
+    }
+    // Never let ResizeObserver override an explicit user-dragged detail height.
+    if (this.currentParams.GridContext.GetUserDetailHeightPx() !== null) {
       return;
     }
     const rectHeight = this.innerEl.getBoundingClientRect().height;
@@ -532,6 +765,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.updatingRowHeight = true;
     try {
       this.lastMeasuredHeight = nextHeight;
+      this.resizeHandleEl?.setAttribute('aria-valuenow', String(nextHeight));
       this.currentParams.GridContext.OnDetailHeightMeasured(this.currentRowKey, nextHeight);
       this.currentParams.node?.setRowHeight(nextHeight);
       this.currentParams.api?.onRowHeightChanged();
@@ -783,6 +1017,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private gridSlots: Partial<GridSlotHooks>;
   private readonly explicitUseSemanticTable: boolean | undefined;
   private readonly measuredDetailHeights = new Map<string, number>();
+  private userDetailHeightPx: number | null = null;
+  private onDetailHeightChanged: ((heightPx: number | null) => void) | null = null;
+  private readonly activeDetailRenderers = new Set<MjDetailFullWidthRenderer>();
   private hasAutoExpanded = false;
   private stableKeyCacheRecords: readonly DisplayRecord[] | null = null;
   private stableKeyCacheSchema: unknown = null;
@@ -825,6 +1062,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     super(DEFAULT_GRID_CONFIG, options);
     this.rowExpandable = options.RowExpandable ?? Boolean(options.Config?.masterDetail?.enabled);
     this.depth = Math.max(0, Math.floor(options.Depth ?? 0));
+    this.userDetailHeightPx = clampUserDetailHeight(options.DetailRowHeightPx);
+    this.onDetailHeightChanged = options.OnDetailHeightChanged ?? null;
     this.sortField = options.SortField ?? null;
     this.sortDirection = options.SortDirection ?? null;
     this.quickFilterText = options.QuickFilterText ?? '';
@@ -841,6 +1080,11 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       Depth: this.depth,
       OnDetailHeightMeasured: (rowKey: string, heightPx: number) => this.recordMeasuredDetailHeight(rowKey, heightPx),
       SyncDetailGutterMetrics: () => this.syncDetailGutterMetrics(),
+      GetUserDetailHeightPx: () => this.userDetailHeightPx,
+      PreviewDetailRowHeight: (heightPx: number) => this.applyDetailRowHeight(heightPx, false),
+      CommitDetailRowHeight: (heightPx: number | null) => this.SetDetailRowHeight(heightPx, true),
+      RegisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => this.activeDetailRenderers.add(renderer),
+      UnregisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => this.activeDetailRenderers.delete(renderer),
     };
     if (options.Config?.masterDetail?.defaultExpandedKeys && options.Config.masterDetail.defaultExpandedKeys.length > 0) {
       this.expandedKeys = new Set(options.Config.masterDetail.defaultExpandedKeys);
@@ -869,6 +1113,74 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   public set RowExpandable(value: boolean) {
     this.rowExpandable = value;
     if (this.IsMounted) this.Refresh();
+  }
+
+  /** User-preferred expanded detail row height in pixels, or null when auto-fit is active. */
+  public get DetailRowHeightPx(): number | null {
+    return this.userDetailHeightPx;
+  }
+
+  /**
+   * Sets or resets (null = snug auto-fit) the expanded detail row height for all expanded rows.
+   * When `emitChange` is true (splitter drag commit, keyboard step, or double-click reset), notifies
+   * `OnDetailHeightChanged` and emits `AfterDetailHeightChange`.
+   */
+  public SetDetailRowHeight(heightPx: number | null, emitChange = false): void {
+    if (this.destroyed) return;
+    this.applyDetailRowHeight(heightPx, emitChange);
+  }
+
+  private applyDetailRowHeight(heightPx: number | null, emitChange: boolean): void {
+    const next = clampUserDetailHeight(heightPx);
+    const changed = next !== this.userDetailHeightPx;
+    this.userDetailHeightPx = next;
+
+    // Update all mounted AG Grid full-width detail renderers in place
+    if (this.activeDetailRenderers.size > 0) {
+      for (const renderer of this.activeDetailRenderers) {
+        renderer.ApplyUserHeight(next, false);
+      }
+      this.gridApi?.onRowHeightChanged();
+    } else if (this.gridApi && this.expandedKeys.size > 0) {
+      this.gridApi.resetRowHeights();
+    }
+
+    // Update any semantic-table detail panels (jsdom / forced-semantic path)
+    if (this.contentElement) {
+      const panels = this.contentElement.querySelectorAll<HTMLElement>('.mj-grid-semantic-table .mj-grid-detail-panel');
+      for (const panel of Array.from(panels)) {
+        panel.classList.toggle('is-user-sized', next !== null);
+        const scrollBody = panel.querySelector<HTMLElement>('[data-mj-detail-scroll-body="true"]');
+        const handle = panel.querySelector<HTMLElement>('[data-mj-detail-resize-handle="true"]');
+        if (next !== null) {
+          panel.style.setProperty('--mj-detail-user-height', `${next}px`);
+          panel.style.height = `${next}px`;
+          if (scrollBody) scrollBody.style.maxHeight = `${Math.max(MIN_DETAIL_ROW_HEIGHT_PX, next - DETAIL_HEIGHT_BUFFER_PX)}px`;
+          handle?.setAttribute('aria-valuenow', String(next));
+        } else {
+          panel.style.removeProperty('--mj-detail-user-height');
+          panel.style.removeProperty('height');
+          if (scrollBody) scrollBody.style.removeProperty('max-height');
+          handle?.setAttribute('aria-valuenow', String(DEFAULT_DETAIL_ROW_HEIGHT_PX));
+        }
+      }
+    }
+
+    if (this.depth > 0) {
+      this.syncNestedGridHeight();
+    }
+
+    if (emitChange) {
+      this.onDetailHeightChanged?.(next);
+      this.EmitAfter('AfterDetailHeightChange', {
+        Source: this,
+        Timestamp: new Date(),
+        HeightPx: next,
+      });
+      if (changed) {
+        this.Announce(next !== null ? `Expanded detail height set to ${next} pixels.` : 'Expanded detail height reset to auto-fit.');
+      }
+    }
   }
 
   public get SortField(): string | null {
@@ -1328,6 +1640,11 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       Depth: this.depth,
       OnDetailHeightMeasured: (rowKey: string, heightPx: number) => this.recordMeasuredDetailHeight(rowKey, heightPx),
       SyncDetailGutterMetrics: () => this.syncDetailGutterMetrics(),
+      GetUserDetailHeightPx: () => this.userDetailHeightPx,
+      PreviewDetailRowHeight: (heightPx: number) => this.applyDetailRowHeight(heightPx, false),
+      CommitDetailRowHeight: (heightPx: number | null) => this.SetDetailRowHeight(heightPx, true),
+      RegisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => this.activeDetailRenderers.add(renderer),
+      UnregisterDetailRenderer: (renderer: MjDetailFullWidthRenderer) => this.activeDetailRenderers.delete(renderer),
     };
     const pinnedBottomRowData = this.buildPinnedFooterRows(sorted, fields);
     const colSignature = this.buildColumnSignature(fields);
@@ -1339,6 +1656,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
     this.agShellEl!.setAttribute('data-density', density);
     this.agShellEl!.setAttribute('data-mj-depth', String(this.depth));
+    this.agShellEl!.setAttribute('data-master-detail', String(this.rowExpandable));
     this.updateAgToolbarChrome(sorted);
     this.syncNestedGridHeight(sorted.length, baseRowHeight, pinnedBottomRowData.length > 0);
 
@@ -1370,7 +1688,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         rowHeight: baseRowHeight,
         headerHeight: DEFAULT_HEADER_HEIGHT_PX,
         quickFilterText: this.quickFilterText,
-        animateRows: !this.reducedMotion,
+        animateRows: !this.reducedMotion && !this.rowExpandable,
         defaultColDef: {
           resizable: true,
           sortable: true,
@@ -1425,6 +1743,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         getRowHeight: (params: RowHeightParams<GridRowEnvelope>) => {
           const detailKey = params.data?.__mjDetailForKey;
           if (detailKey) {
+            if (this.userDetailHeightPx !== null) {
+              return this.userDetailHeightPx;
+            }
             return this.measuredDetailHeights.get(detailKey) ?? this.resolveDefaultDetailHeight();
           }
           const currentDensity = this.config.density ?? 'comfortable';
@@ -1502,6 +1823,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           : [],
         defaultState: { sort: null },
       });
+      this.gridApi.setGridOption('animateRows', !this.reducedMotion && !this.rowExpandable);
       this.gridApi.setGridOption('rowHeight', baseRowHeight);
       this.gridApi.setGridOption('rowData', rowData);
       this.gridApi.setGridOption('pinnedBottomRowData', pinnedBottomRowData);
@@ -1945,7 +2267,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     let hasExpanded = false;
     for (const key of this.expandedKeys) {
       hasExpanded = true;
-      expandedDetailH += this.measuredDetailHeights.get(key) ?? this.resolveDefaultDetailHeight();
+      expandedDetailH += this.userDetailHeightPx ?? this.measuredDetailHeights.get(key) ?? this.resolveDefaultDetailHeight();
     }
     const footerH = (hasFooter ?? Boolean(this.config.showTotalsFooter)) ? rowH : 0;
     const naturalH =
@@ -2138,6 +2460,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const shell = CreateHtmlElement(doc, 'div', {
       class: 'mj-grid-shell mj-grid-semantic-shell',
       'data-density': density,
+      'data-master-detail': String(this.rowExpandable),
     });
 
     if (this.config.showToolbar !== false) {
@@ -2465,21 +2788,101 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const detailTd = CreateHtmlElement(doc, 'td', {
       role: 'gridcell',
       colspan: String(colSpan),
-      class: 'mj-grid-detail-panel',
+      class: `mj-grid-detail-panel${this.userDetailHeightPx !== null ? ' is-user-sized' : ''}`,
       'data-mj-depth': String(Math.min(this.depth + 1, 3)),
       'data-mj-slot': 'detail-row',
       id: buildDetailRegionId(this.detailIdPrefix, rowKey),
       'aria-label': `Details for row ${rowKey}`,
     });
+    if (this.userDetailHeightPx !== null) {
+      detailTd.style.setProperty('--mj-detail-user-height', `${this.userDetailHeightPx}px`);
+      detailTd.style.height = `${this.userDetailHeightPx}px`;
+    }
+    const contentWrap = CreateHtmlElement(doc, 'div', {
+      class: 'mj-detail-content',
+      'data-mj-detail-content': 'true',
+    });
+    const scrollBody = CreateHtmlElement(doc, 'div', {
+      class: 'mj-detail-scroll-body',
+      'data-mj-detail-scroll-body': 'true',
+    });
+    if (this.userDetailHeightPx !== null) {
+      scrollBody.style.maxHeight = `${Math.max(MIN_DETAIL_ROW_HEIGHT_PX, this.userDetailHeightPx - DETAIL_HEIGHT_BUFFER_PX)}px`;
+    }
+    const inner = CreateHtmlElement(doc, 'div', { class: 'mj-grid-detail-inner' });
     const clean = this.StripDeniedFields(rec);
     if (this.gridSlots.RenderDetailRow) {
-      const cleanup = this.gridSlots.RenderDetailRow(detailTd, clean, rowKey);
+      const cleanup = this.gridSlots.RenderDetailRow(inner, clean, rowKey);
       if (typeof cleanup === 'function') {
         this.fallbackDetailCleanups.push(cleanup);
       }
     } else {
-      renderDefaultDetailCard(doc, detailTd, clean, rowKey, fields);
+      renderDefaultDetailCard(doc, inner, clean, rowKey, fields);
     }
+    scrollBody.appendChild(inner);
+    contentWrap.appendChild(scrollBody);
+
+    const handle = CreateHtmlElement(doc, 'div', {
+      class: 'mj-detail-resize-handle',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'horizontal',
+      'aria-label': 'Resize expanded row detail height',
+      'aria-valuemin': String(MIN_USER_DETAIL_HEIGHT_PX),
+      'aria-valuemax': String(MAX_USER_DETAIL_HEIGHT_PX),
+      'aria-valuenow': String(this.userDetailHeightPx ?? DEFAULT_DETAIL_ROW_HEIGHT_PX),
+      title: 'Drag to resize · Double-click to reset',
+      'data-mj-detail-resize-handle': 'true',
+    });
+    handle.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-resize-grip', 'aria-hidden': 'true' }));
+    this.Listen(handle, 'dblclick', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.SetDetailRowHeight(null, true);
+    });
+    this.Listen(handle, 'keydown', (ev) => {
+      const ke = ev as KeyboardEvent;
+      if (ke.key !== 'ArrowDown' && ke.key !== 'ArrowUp' && ke.key !== 'Home') return;
+      ke.preventDefault();
+      ke.stopPropagation();
+      if (ke.key === 'Home') {
+        this.SetDetailRowHeight(null, true);
+        return;
+      }
+      const base = this.userDetailHeightPx ?? DEFAULT_DETAIL_ROW_HEIGHT_PX;
+      const delta = ke.key === 'ArrowDown' ? DETAIL_RESIZE_KEY_STEP_PX : -DETAIL_RESIZE_KEY_STEP_PX;
+      const next = clampUserDetailHeight(base + delta);
+      if (next !== null) {
+        this.SetDetailRowHeight(next, true);
+      }
+    });
+    this.Listen(handle, 'mousedown', (ev) => {
+      const me = ev as MouseEvent;
+      if (me.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const win = doc.defaultView ?? window;
+      const startY = me.clientY;
+      const startH = this.userDetailHeightPx ?? DEFAULT_DETAIL_ROW_HEIGHT_PX;
+      let latestH = clampUserDetailHeight(startH) ?? MIN_USER_DETAIL_HEIGHT_PX;
+      const onMove = (moveEv: Event): void => {
+        const y = (moveEv as MouseEvent).clientY;
+        const clamped = clampUserDetailHeight(startH + (y - startY));
+        if (clamped !== null) {
+          latestH = clamped;
+          this.applyDetailRowHeight(clamped, false);
+        }
+      };
+      const onUp = (): void => {
+        win.removeEventListener('mousemove', onMove);
+        win.removeEventListener('mouseup', onUp);
+        this.SetDetailRowHeight(latestH, true);
+      };
+      win.addEventListener('mousemove', onMove);
+      win.addEventListener('mouseup', onUp);
+    });
+    contentWrap.appendChild(handle);
+    detailTd.appendChild(contentWrap);
     detailTr.appendChild(detailTd);
     return detailTr;
   }
@@ -2709,7 +3112,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   private resolveOrderedFields(): IDataFieldSchema[] {
-    const visible = this.GetVisibleFields().filter((f) => ColumnLayoutEngine.ShouldShowField(f));
+    const visible = ColumnLayoutEngine.ResolveDefaultVisibleFields(this.GetVisibleFields());
     const list = visible.length > 0 ? visible : this.GetVisibleFields();
     const sorted = ColumnLayoutEngine.SortFieldsByImportance(list);
     if (!this.customColumnOrder || this.customColumnOrder.length === 0) {

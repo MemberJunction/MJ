@@ -8,6 +8,8 @@ import type { IDatasetSchema, IDataFieldSchema } from '../types/dataset-schema.j
 const MIN_COLUMN_WIDTH_PX = 80; // UX: prevents headers and short values from clipping
 const MAX_COLUMN_WIDTH_PX = 350; // UX: caps wide text columns to prevent horizontal sprawl
 const DEFAULT_FALLBACK_COLUMN_COUNT = 10; // UX: bounds initial auto-generated columns
+const MIN_DEFAULT_VISIBLE_COLUMNS = 3; // UX: triggers sparse-metadata promotion when fewer than 3 fields have DefaultVisible
+const SPARSE_PROMOTION_TARGET_COLUMNS = 7; // UX: promotes up to 7 readable columns for entities with sparse DefaultInView metadata
 const HEADER_CHAR_WIDTH_PX = 7.5; // UX typography: average glyph advance for 13px sans-serif header
 const HEADER_CHROME_PADDING_PX = 40; // UX chrome: sort icon + horizontal cell padding
 
@@ -26,6 +28,93 @@ export class ColumnLayoutEngine {
     return schema.Fields
       .filter((f) => !f.Name.startsWith('__mj_') && !(f.IsKey && f.DataType === 'uuid') && f.DataType !== 'binary' && f.DataType !== 'vector')
       .slice(0, DEFAULT_FALLBACK_COLUMN_COUNT);
+  }
+
+  /**
+   * Resolves default visible grid columns from a field list, automatically promoting
+   * `title` (`IsNameField`), virtual FK display-value siblings (e.g. `Person`, `Organization`),
+   * and top-sequence non-PK, non-GUID-FK, non-`__mj_*` fields up to `targetColumns` when an
+   * entity has sparse `DefaultVisible` (`DefaultInView`) metadata (`< minColumns`).
+   */
+  public static ResolveDefaultVisibleFields(
+    fields: readonly IDataFieldSchema[],
+    minColumns: number = MIN_DEFAULT_VISIBLE_COLUMNS,
+    targetColumns: number = SPARSE_PROMOTION_TARGET_COLUMNS,
+  ): IDataFieldSchema[] {
+    const eligible = fields.filter(
+      (f) =>
+        !f.Name.startsWith('__mj_') &&
+        !(f.IsKey && f.DataType === 'uuid') &&
+        f.DataType !== 'binary' &&
+        f.DataType !== 'vector',
+    );
+    const explicit = eligible.filter((f) => f.Capabilities?.DefaultVisible !== false);
+    if (explicit.length >= minColumns || eligible.length <= explicit.length) {
+      return explicit;
+    }
+
+    const fkDisplaySiblingNames = new Set<string>();
+    for (const f of fields) {
+      if (f.DisplayValueField) {
+        fkDisplaySiblingNames.add(f.DisplayValueField.toLowerCase());
+      }
+    }
+
+    const isRawGuidFk = (f: IDataFieldSchema): boolean => {
+      if (f.DataType !== 'uuid') return false;
+      const lower = f.Name.toLowerCase();
+      return Boolean(f.IsKey || f.IsLinkable || f.DisplayValueField || lower === 'id' || lower.endsWith('id'));
+    };
+
+    const chosen: IDataFieldSchema[] = [];
+    const seen = new Set<string>();
+    const pushIfNew = (f: IDataFieldSchema): void => {
+      const key = f.Name.toLowerCase();
+      if (seen.has(key) || chosen.length >= targetColumns) return;
+      seen.add(key);
+      chosen.push(f);
+    };
+
+    // 1. Title / Name field first (e.g. MemberNumber)
+    for (const f of eligible) {
+      if (f.SemanticRole === 'title') {
+        pushIfNew(f);
+      }
+    }
+
+    // 2. Virtual FK display siblings (e.g. Person, Organization)
+    const virtualSiblings = eligible
+      .filter((f) => fkDisplaySiblingNames.has(f.Name.toLowerCase()) && !isRawGuidFk(f))
+      .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
+    for (const f of virtualSiblings) {
+      pushIfNew(f);
+    }
+
+    // 3. Remaining non-PK, non-GUID-FK scalar fields by Sequence (preserving metadata order)
+    const remaining = eligible
+      .filter((f) => !seen.has(f.Name.toLowerCase()) && !f.IsKey && !isRawGuidFk(f))
+      .sort((a, b) => {
+        const aExplicit = a.Capabilities?.DefaultVisible !== false ? 0 : 1;
+        const bExplicit = b.Capabilities?.DefaultVisible !== false ? 0 : 1;
+        if (aExplicit !== bExplicit) return aExplicit - bExplicit;
+        const seqDiff = (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER);
+        if (seqDiff !== 0) return seqDiff;
+        return this.GetFieldPriority(a) - this.GetFieldPriority(b);
+      });
+    for (const f of remaining) {
+      pushIfNew(f);
+    }
+
+    // 4. Always keep any explicitly DefaultVisible fields even if targetColumns was already hit
+    for (const f of explicit) {
+      const key = f.Name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        chosen.push(f);
+      }
+    }
+
+    return chosen;
   }
 
   /** Sorts fields by display importance (lower priority rank appears earlier). */

@@ -61,6 +61,10 @@ export interface DataGridProps extends CommonDisplayWidgetProps {
   RowExpandable?: boolean | ((record: DisplayRecord, rowKey: string) => boolean);
   /** Zero-based nesting depth for recursive master-detail grids (0 = root grid). */
   Depth?: number;
+  /** Optional user-preferred expanded detail row height in pixels (null = auto-fit). */
+  DetailRowHeightPx?: number | null;
+  /** Invoked when the user resizes a detail row via the bottom splitter or double-clicks to reset (null). */
+  OnDetailHeightChanged?: (heightPx: number | null) => void;
   RenderDetailRow?: (context: GridDetailRowContext) => ReactNode;
   RenderCell?: (context: GridCellRenderContext) => ReactNode;
   RenderToolbarActions?: () => ReactNode;
@@ -184,6 +188,8 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
         EmptyMessage: propsRef.current.EmptyLabel,
         RowExpandable: rowExpandable,
         Depth: propsRef.current.Depth ?? 0,
+        DetailRowHeightPx: propsRef.current.DetailRowHeightPx ?? null,
+        OnDetailHeightChanged: (heightPx) => propsRef.current.OnDetailHeightChanged?.(heightPx),
         SortField: primarySort?.field ?? null,
         SortDirection: primarySort?.direction ?? null,
         Slots: slots,
@@ -197,6 +203,9 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
       const nextDepth = props.Depth ?? 0;
       if (ctrl.Depth !== nextDepth) {
         ctrl.Depth = nextDepth;
+      }
+      if (props.DetailRowHeightPx !== undefined && ctrl.DetailRowHeightPx !== (props.DetailRowHeightPx ?? null)) {
+        ctrl.SetDetailRowHeight(props.DetailRowHeightPx ?? null, false);
       }
       if (primarySort && (ctrl.SortField !== primarySort.field || ctrl.SortDirection !== primarySort.direction)) {
         ctrl.SetSort(primarySort.field, primarySort.direction);

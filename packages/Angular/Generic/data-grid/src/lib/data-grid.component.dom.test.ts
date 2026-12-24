@@ -234,4 +234,27 @@ describe('MJDataGridComponent (L1A Thin Containment over MJGridController)', () 
     expect(hostEl.getAttribute('data-mj-ui-layer')).toBe('L1A');
     expect(hostEl.getAttribute('data-mj-ui-name')).toBe('mj-data-grid');
   });
+
+  it('plumbs DetailRowHeightPx input and DetailRowHeightChanged output via MJGridController', () => {
+    const emitted: Array<number | null> = [];
+    const { fixture, comp } = createGrid((c) => {
+      c.RowExpandable = true;
+      c.DetailRowHeightPx = 420;
+    });
+    comp.DetailRowHeightChanged.subscribe((h) => emitted.push(h));
+    comp.ExpandRow('1');
+    fixture.detectChanges();
+
+    expect(comp.Controller?.DetailRowHeightPx).toBe(420);
+    const handle = fixture.nativeElement.querySelector('[data-mj-detail-resize-handle="true"]') as HTMLElement | null;
+    expect(handle).not.toBeNull();
+
+    handle!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(emitted).toEqual([444]);
+    expect(comp.DetailRowHeightPx).toBe(444);
+
+    handle!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    expect(emitted).toEqual([444, null]);
+    expect(comp.DetailRowHeightPx).toBeNull();
+  });
 });

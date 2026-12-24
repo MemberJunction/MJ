@@ -424,7 +424,10 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     private pendingRecordSave: { queryId: string; viewTypeId: string; serialized: string | null } | null = null;
     private destroy$ = new Subject<void>();
     private destroyed = false;
+    private static readonly DETAIL_ROW_HEIGHT_SETTING_PREFIX = 'MJ.Grid.DetailRowHeight.Query.';
     private userInfoEngine = UserInfoEngine.Instance;
+    /** User-preferred expanded detail row height in pixels for the active query (null = auto-fit). */
+    public PreferredDetailRowHeightPx: number | null = null;
     private readonly ngZone: NgZone | null;
     private readonly exportService: ExportService | null;
 
@@ -681,6 +684,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             let parsedParams: QueryParameterValues | null = null;
 
             if (this.PersistState) {
+                const detailHeightSetting = await this.getUserSetting(this.BuildDetailRowHeightSettingKey(queryId));
+                if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
+                const parsedDetailHeight = detailHeightSetting ? Number(detailHeightSetting.trim()) : NaN;
+                this.PreferredDetailRowHeightPx = Number.isFinite(parsedDetailHeight) && parsedDetailHeight > 0 ? Math.round(parsedDetailHeight) : null;
+
                 const gridStateSetting = await this.getUserSetting(GetQueryGridStateKey(queryId));
                 if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
                 if (gridStateSetting) {
@@ -1135,6 +1143,29 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.ActiveDisplayConfig = config;
         this.DisplayConfigurationChange.emit(config);
         this.schedulePerUserDisplayStateSave(config);
+    }
+
+    /** Builds the normalized `UserInfoEngine` setting key for per-query Master-Detail row height. */
+    public BuildDetailRowHeightSettingKey(queryId: string): string {
+        const normalized = queryId.trim().replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+        return `${QueryViewerComponent.DETAIL_ROW_HEIGHT_SETTING_PREFIX}${normalized || 'Default'}`;
+    }
+
+    /** Persists or clears the user's chosen Master-Detail row height per query via `UserInfoEngine.Instance`. */
+    public OnDataViewerDetailRowHeightChanged(heightPx: number | null): void {
+        const normalized = typeof heightPx === 'number' && Number.isFinite(heightPx) && heightPx > 0 ? Math.round(heightPx) : null;
+        this.PreferredDetailRowHeightPx = normalized;
+        if (!this._queryId || !this.PersistState) {
+            return;
+        }
+        const key = this.BuildDetailRowHeightSettingKey(this._queryId);
+        if (normalized !== null) {
+            void this.setUserSetting(key, String(normalized)).catch(() => undefined);
+        } else if (typeof this.userInfoEngine.DeleteSetting === 'function') {
+            void this.userInfoEngine.DeleteSetting(key).catch(() => undefined);
+        } else {
+            void this.setUserSetting(key, '').catch(() => undefined);
+        }
     }
 
     private static readonly DRILLDOWN_TARGET_MODALITIES: ReadonlySet<string> = new Set([

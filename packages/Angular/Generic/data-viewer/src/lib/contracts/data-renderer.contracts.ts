@@ -113,6 +113,10 @@ export interface IDataRenderer<TConfig = Record<string, unknown>> {
   readonly DataRequest?: EventEmitter<DataViewerDataRequest>;
   /** Emitted when the renderer requests opening its configuration panel. */
   readonly ConfigureRequested?: EventEmitter<void>;
+  /** Optional user-preferred expanded detail row height in pixels (null = auto-fit). */
+  DetailRowHeightPx?: number | null;
+  /** Emitted when the user resizes a grid detail panel via the bottom splitter or double-clicks to reset (null). */
+  readonly DetailRowHeightChanged?: EventEmitter<number | null>;
   /** Emitted when the renderer asks to create a new record. */
   readonly CreateRecordRequested?: EventEmitter<void>;
   /** Optional imperative refresh hook. */

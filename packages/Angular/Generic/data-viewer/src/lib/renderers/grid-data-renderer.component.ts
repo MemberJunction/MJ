@@ -1,9 +1,10 @@
-import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
-import type {
-  GridConditionalFormatRule,
-  GridViewConfigSpec,
-  IFieldDisplayOverride,
-  SortState,
+import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output, ViewChild } from '@angular/core';
+import {
+  ColumnLayoutEngine,
+  type GridConditionalFormatRule,
+  type GridViewConfigSpec,
+  type IFieldDisplayOverride,
+  type SortState,
 } from '@memberjunction/display-core';
 import {
   MJDataGridComponent,
@@ -86,6 +87,7 @@ import {
       [RowExpandable]="Config.masterDetail?.enabled ?? false"
       [MasterDetailConfig]="Config.masterDetail ?? null"
       [NestingDepth]="NestingDepth"
+      [DetailRowHeightPx]="DetailRowHeightPx"
       [DetailRowTemplate]="Config.masterDetail?.enabled ? rowDetailSlot : null"
       [ReadOnly]="ReadOnly"
       [Editable]="(Config.enableInlineEdit ?? false) && !ReadOnly"
@@ -109,6 +111,7 @@ import {
       (AfterSortChange)="OnAfterSortChange($event)"
       (AfterColumnResize)="OnAfterColumnResize($event)"
       (AfterColumnMove)="OnAfterColumnMove($event)"
+      (DetailRowHeightChanged)="DetailRowHeightChanged.emit($event)"
       (SelectionChanged)="SelectionChange.emit($event)">
     </mj-data-grid>
   `,
@@ -118,6 +121,11 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
   public readonly ViewTypeName = 'Grid' as const;
 
   @ViewChild(MJDataGridComponent) public GridWidget?: MJDataGridComponent;
+
+  /** Optional user-preferred expanded detail row height in pixels (null = auto-fit). */
+  @Input() public DetailRowHeightPx: number | null = null;
+  /** Emitted when the user resizes an expanded master-detail row via the bottom splitter or resets it (null). */
+  @Output() public readonly DetailRowHeightChanged = new EventEmitter<number | null>();
 
   public ColumnDefs: DataGridColumnDef[] = [];
   public MergedFormatRules: GridConditionalFormatRule[] = [];
@@ -160,21 +168,23 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
       }
     }
     const hasExplicitOverrides = overrideByLower.size > 0;
-    const visibleFields = FilterVisibleSchemaFields(schema)
-      .filter((f) => {
-        const ov = overrideByLower.get(f.Name.toLowerCase());
-        if (ov) {
-          return ov.hidden !== true;
-        }
-        return hasExplicitOverrides ? false : f.Capabilities?.DefaultVisible !== false;
-      })
-      .sort((a, b) => {
-        const ovA = overrideByLower.get(a.Name.toLowerCase());
-        const ovB = overrideByLower.get(b.Name.toLowerCase());
-        const seqA = ovA?.sequence ?? a.Sequence ?? Number.MAX_SAFE_INTEGER;
-        const seqB = ovB?.sequence ?? b.Sequence ?? Number.MAX_SAFE_INTEGER;
-        return seqA - seqB;
-      });
+    const allSafeFields = FilterVisibleSchemaFields(schema);
+    const visibleFields = (
+      hasExplicitOverrides
+        ? allSafeFields
+            .filter((f) => {
+              const ov = overrideByLower.get(f.Name.toLowerCase());
+              return ov ? ov.hidden !== true : false;
+            })
+            .sort((a, b) => {
+              const ovA = overrideByLower.get(a.Name.toLowerCase());
+              const ovB = overrideByLower.get(b.Name.toLowerCase());
+              const seqA = ovA?.sequence ?? a.Sequence ?? Number.MAX_SAFE_INTEGER;
+              const seqB = ovB?.sequence ?? b.Sequence ?? Number.MAX_SAFE_INTEGER;
+              return seqA - seqB;
+            })
+        : ColumnLayoutEngine.ResolveDefaultVisibleFields(allSafeFields)
+    );
     return visibleFields.map((field) => {
       const ov = overrideByLower.get(field.Name.toLowerCase());
       return {

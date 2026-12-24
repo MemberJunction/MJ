@@ -7,6 +7,7 @@ import {
   LAYER_XRAY_ATTR,
   LAYER_XRAY_UI_LAYER_ATTR,
   LAYER_XRAY_UI_NAME_ATTR,
+  MJChartController,
   MJGridController,
 } from '../index.js';
 
@@ -169,5 +170,162 @@ describe('Feature 3: Runtime Visual L0-L5 Layer X-Ray DEV controller', () => {
     expect(document.documentElement.getAttribute(LAYER_XRAY_ATTR)).toBe('true');
     expect(document.querySelector('[data-mj-xray-hud="true"]')).not.toBeNull();
     handle.Destroy();
+  });
+});
+
+describe('Feature 4: Master-Detail draggable resize splitter & bounded Chart sizing', () => {
+  it('renders an accessible bottom resize splitter, supports drag/keyboard/dblclick reset, and emits OnDetailHeightChanged', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const changes: Array<number | null> = [];
+    const afterEvents: Array<number | null> = [];
+
+    const grid = new MJGridController({
+      Container: container,
+      Records: SAMPLE_RECORDS,
+      Schema: SAMPLE_SCHEMA,
+      RowExpandable: true,
+      UseSemanticTable: true,
+      DetailRowHeightPx: 440,
+      OnDetailHeightChanged: (h) => changes.push(h),
+    });
+    grid.On('AfterDetailHeightChange', (ev) => afterEvents.push(ev.HeightPx));
+    grid.ExpandRow('org-1');
+
+    const shell = container.querySelector('.mj-grid-shell');
+    expect(shell?.getAttribute('data-master-detail')).toBe('true');
+
+    const panel = container.querySelector<HTMLElement>('.mj-grid-detail-panel');
+    expect(panel?.classList.contains('is-user-sized')).toBe(true);
+    expect(panel?.style.getPropertyValue('--mj-detail-user-height')).toBe('440px');
+
+    const handle = container.querySelector<HTMLElement>('[data-mj-detail-resize-handle="true"]');
+    expect(handle).not.toBeNull();
+    expect(handle?.getAttribute('role')).toBe('separator');
+    expect(handle?.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(handle?.getAttribute('aria-valuenow')).toBe('440');
+
+    // Keyboard ArrowDown (+24px) & ArrowUp (-24px)
+    handle!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(grid.DetailRowHeightPx).toBe(464);
+    expect(changes[changes.length - 1]).toBe(464);
+    expect(afterEvents[afterEvents.length - 1]).toBe(464);
+
+    // Mouse drag resize down by +60px (464 -> 524)
+    handle!.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientY: 100, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientY: 160 }));
+    window.dispatchEvent(new MouseEvent('mouseup', { clientY: 160 }));
+    expect(grid.DetailRowHeightPx).toBe(524);
+    expect(changes[changes.length - 1]).toBe(524);
+
+    // Clamp to minimum 180px
+    grid.SetDetailRowHeight(50, true);
+    expect(grid.DetailRowHeightPx).toBe(180);
+
+    // Clamp to maximum 900px
+    grid.SetDetailRowHeight(2000, true);
+    expect(grid.DetailRowHeightPx).toBe(900);
+
+    // Double-click resets back to auto-fit (null)
+    handle!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    expect(grid.DetailRowHeightPx).toBeNull();
+    expect(changes[changes.length - 1]).toBeNull();
+    expect(panel?.classList.contains('is-user-sized')).toBe(false);
+
+    grid.Destroy();
+  });
+
+  it('bounds MJChartController viewBox height cleanly without growing across repeated refreshes', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const chart = new MJChartController({
+      Container: container,
+      ChartVariant: 'combo',
+      Records: [
+        { Cat: 'A', Rev: 100, Qty: 2 },
+        { Cat: 'B', Rev: 250, Qty: 5 },
+      ],
+      Config: {
+        chartType: 'combo',
+        categoryField: 'Cat',
+        valueField: 'Rev',
+        secondaryValueField: 'Qty',
+        legendPosition: 'bottom',
+      },
+    });
+    const svg1 = container.querySelector('svg.mj-chart-svg');
+    const vb1 = svg1?.getAttribute('viewBox');
+    expect(vb1).toBeTruthy();
+
+    chart.Refresh();
+    const svg2 = container.querySelector('svg.mj-chart-svg');
+    expect(svg2?.getAttribute('viewBox')).toBe(vb1);
+    chart.Destroy();
+  });
+
+  it('renders color-coded category slice legend items for Pie and Donut charts and fires SelectPoint on click', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const selected: string[] = [];
+
+    const chart = new MJChartController({
+      Container: container,
+      ChartVariant: 'pie',
+      Records: [
+        { Segment: 'Enthusiast', Count: 120 },
+        { Segment: 'Retailer', Count: 644 },
+        { Segment: 'Producer', Count: 85 },
+        { Segment: 'Supplier', Count: 42 },
+      ],
+      Config: {
+        chartType: 'pie',
+        categoryField: 'Segment',
+        valueField: 'Count',
+        legendPosition: 'bottom',
+      },
+    });
+    chart.On('AfterChartPointSelect', (ev) => selected.push(ev.Category));
+
+    const legendBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-mj-chart-legend="true"] .mj-chart-legend-btn'));
+    expect(legendBtns.map((b) => b.textContent?.trim())).toEqual(['Enthusiast', 'Producer', 'Retailer', 'Supplier']);
+    expect(legendBtns.some((b) => b.textContent?.trim() === 'Value')).toBe(false);
+
+    legendBtns.find((b) => b.textContent?.trim() === 'Retailer')!.click();
+    expect(selected).toEqual(['Retailer']);
+    chart.Destroy();
+  });
+
+  it('promotes readable non-GUID columns when an entity schema has fewer than 3 DefaultVisible fields', () => {
+    const sparseSchema: IDatasetSchema = {
+      Name: 'MoreCheese: Member Profiles',
+      KeyFields: ['ID'],
+      Fields: [
+        { Name: 'ID', DisplayName: 'ID', DataType: 'uuid', IsKey: true, Sequence: 1, Capabilities: { DefaultVisible: false } },
+        { Name: 'MemberNumber', DisplayName: 'Member Number', DataType: 'string', SemanticRole: 'title', Sequence: 2, Capabilities: { DefaultVisible: false } },
+        { Name: 'PersonID', DisplayName: 'Person ID', DataType: 'uuid', IsLinkable: true, DisplayValueField: 'Person', Sequence: 3, Capabilities: { DefaultVisible: false } },
+        { Name: 'OrganizationID', DisplayName: 'Organization ID', DataType: 'uuid', IsLinkable: true, DisplayValueField: 'Organization', Sequence: 4, Capabilities: { DefaultVisible: false } },
+        { Name: 'Segment', DisplayName: 'Segment', DataType: 'string', Sequence: 5, Capabilities: { DefaultVisible: false } },
+        { Name: 'Region', DisplayName: 'Region', DataType: 'string', Sequence: 6, Capabilities: { DefaultVisible: false } },
+        { Name: 'RenewalStatus', DisplayName: 'Renewal Status', DataType: 'string', Sequence: 7, Capabilities: { DefaultVisible: true } },
+        { Name: 'Person', DisplayName: 'Person', DataType: 'string', Sequence: 20, Capabilities: { DefaultVisible: false } },
+        { Name: 'Organization', DisplayName: 'Organization', DataType: 'string', Sequence: 21, Capabilities: { DefaultVisible: false } },
+      ],
+    };
+
+    const grid = new MJGridController({
+      Records: [{ ID: '1', MemberNumber: 'MC-001', Person: 'Henri Dubois', Organization: 'Fromagerie', Segment: 'Retailer', Region: 'EU', RenewalStatus: null }],
+      Schema: sparseSchema,
+      UseSemanticTable: true,
+    });
+    const colNames = grid.BuildAgGridCompatibleOptions().columnDefs.map((c) => c.field);
+    expect(colNames.length).toBeGreaterThanOrEqual(6);
+    expect(colNames).toContain('MemberNumber');
+    expect(colNames).toContain('Person');
+    expect(colNames).toContain('Organization');
+    expect(colNames).toContain('Segment');
+    expect(colNames).toContain('Region');
+    expect(colNames).not.toContain('PersonID');
+    expect(colNames).not.toContain('OrganizationID');
+    expect(colNames).not.toContain('ID');
   });
 });

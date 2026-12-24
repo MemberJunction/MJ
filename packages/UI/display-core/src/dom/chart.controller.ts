@@ -92,6 +92,8 @@ const DEFAULT_HEIGHT = 340; // Fallback SVG height when container has not yet la
 const MIN_CHART_WIDTH = 260; // Minimum responsive SVG width to prevent collapsed axes
 const MIN_CHART_HEIGHT = 200; // Minimum responsive SVG height to keep plot area legible
 const RESIZE_EPSILON_PX = 8; // Threshold preventing resize loops from sub-pixel jitter
+const CHART_VERTICAL_PADDING_PX = 24; // Matches .mj-chart top + bottom padding (12px * 2)
+const CHART_BOTTOM_LEGEND_RESERVE_PX = 44; // Space reserved for bottom legend row + top margin
 const PAD_TOP = 24; // Top headroom above highest tick or data label
 const PAD_RIGHT = 24; // Default right gutter for cartesian charts
 const PAD_RIGHT_COMBO = 56; // Extra right gutter for secondary Y-axis in combo charts
@@ -376,6 +378,7 @@ export class MJChartController extends BaseDisplayController<
     const explicitHeight = this.resolveConfiguredHeight();
     if (explicitHeight !== null) {
       plotHost.style.height = `${explicitHeight}px`;
+      plotHost.style.minHeight = `${explicitHeight}px`;
       plotHost.style.flex = '0 0 auto';
     }
     this.plotHostElement = plotHost;
@@ -424,7 +427,9 @@ export class MJChartController extends BaseDisplayController<
     plotHost.appendChild(tooltip);
     wrap.appendChild(plotHost);
 
-    if (projection.AllSeriesNames.length > 0 && legendPos !== 'hidden') {
+    const isPieLike = this.chartVariant === 'pie' || this.chartVariant === 'donut';
+    const hasLegendItems = isPieLike ? projection.Categories.length > 0 : projection.AllSeriesNames.length > 0;
+    if (hasLegendItems && legendPos !== 'hidden') {
       wrap.appendChild(this.renderLegend(doc, projection));
     }
 
@@ -1345,11 +1350,51 @@ export class MJChartController extends BaseDisplayController<
       'aria-label': 'Chart legend',
       'data-mj-chart-legend': 'true',
     });
+    const buttons: HTMLButtonElement[] = [];
+    const seriesSymbols = ['●', '■', '▲', '◆', '✚', '★'];
+
+    // Pie & Donut charts map colors to category slices, not a single "Value" series.
+    if (this.chartVariant === 'pie' || this.chartVariant === 'donut') {
+      const seriesName = projection.Series[0]?.Name ?? 'Value';
+      projection.Categories.forEach((category, idx) => {
+        const color = DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!;
+        const value = projection.Series[0]?.Data[idx] ?? null;
+        const btn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-chart-legend-btn',
+          'data-category-legend': category,
+          'aria-label': `${category}${typeof value === 'number' ? `: ${this.formatCompactNumber(value)}` : ''}`,
+        });
+        const swatch = CreateHtmlElement(doc, 'span', {
+          class: 'mj-chart-swatch',
+          'aria-hidden': 'true',
+        });
+        swatch.style.backgroundColor = color;
+        btn.appendChild(swatch);
+        btn.appendChild(CreateHtmlElement(doc, 'span', undefined, category));
+
+        this.Listen(btn, 'click', () => this.SelectPoint(category, seriesName, value));
+        this.Listen(btn, 'keydown', (ev) => {
+          const key = (ev as KeyboardEvent).key;
+          const pos = buttons.indexOf(btn);
+          if (key === 'ArrowRight') {
+            ev.preventDefault();
+            MoveRovingFocus(buttons, pos, 1);
+          } else if (key === 'ArrowLeft') {
+            ev.preventDefault();
+            MoveRovingFocus(buttons, pos, -1);
+          }
+        });
+        buttons.push(btn);
+        legend.appendChild(btn);
+      });
+      SetRovingTabIndex(buttons, 0);
+      return legend;
+    }
+
     const seriesColorMap = this.buildSeriesColorMap(projection.AllSeriesNames);
     const isLineStyle = this.chartVariant === 'line' || this.chartVariant === 'area';
-    const buttons: HTMLButtonElement[] = [];
 
-    const seriesSymbols = ['●', '■', '▲', '◆', '✚', '★'];
     projection.AllSeriesNames.forEach((name, sIdx) => {
       const hidden = this.hiddenSeries.has(name);
       const color = seriesColorMap.get(name) ?? DEFAULT_SERIES_TOKENS[0]!;
@@ -1404,7 +1449,16 @@ export class MJChartController extends BaseDisplayController<
 
   private resolveLegendReservePx(): number {
     const legendPos = this.config.legendPosition ?? 'bottom';
-    return legendPos === 'bottom' ? 56 : 24;
+    return legendPos === 'bottom'
+      ? CHART_VERTICAL_PADDING_PX + CHART_BOTTOM_LEGEND_RESERVE_PX
+      : CHART_VERTICAL_PADDING_PX;
+  }
+
+  private resolveA11yBarReservePx(content: HTMLElement | null): number {
+    const bar = content?.querySelector<HTMLElement>('.mj-a11y-visual-bar');
+    if (!bar) return 0;
+    const h = bar.getBoundingClientRect?.().height ?? 0;
+    return Number.isFinite(h) && h > 0 ? Math.ceil(h) : 0;
   }
 
   private ensureResizeObserver(target: HTMLElement): void {
@@ -1415,8 +1469,9 @@ export class MJChartController extends BaseDisplayController<
       if (!entry) return;
       const explicitH = this.resolveConfiguredHeight();
       const nextW = Math.max(MIN_CHART_WIDTH, Math.round(entry.contentRect.width - 32));
-      const availableH = Math.round(entry.contentRect.height - this.resolveLegendReservePx());
-      const nextH = explicitH ?? Math.max(MIN_CHART_HEIGHT, availableH > MIN_CHART_HEIGHT ? availableH : DEFAULT_HEIGHT);
+      const overheadPx = this.resolveLegendReservePx() + this.resolveA11yBarReservePx(target);
+      const availableH = Math.round(entry.contentRect.height - overheadPx);
+      const nextH = explicitH ?? Math.max(MIN_CHART_HEIGHT, availableH > 0 ? availableH : DEFAULT_HEIGHT);
       if (
         Math.abs(nextW - this.measuredWidth) >= RESIZE_EPSILON_PX ||
         Math.abs(nextH - this.measuredHeight) >= RESIZE_EPSILON_PX
@@ -1433,9 +1488,10 @@ export class MJChartController extends BaseDisplayController<
     const rect = content.getBoundingClientRect?.();
     const explicitH = this.resolveConfiguredHeight();
     const rawW = rect && rect.width > MIN_CHART_WIDTH ? Math.round(rect.width - 32) : this.measuredWidth;
+    const overheadPx = this.resolveLegendReservePx() + this.resolveA11yBarReservePx(content);
     const measuredAvailH =
-      rect && rect.height > MIN_CHART_HEIGHT
-        ? Math.round(rect.height - this.resolveLegendReservePx())
+      rect && rect.height > overheadPx
+        ? Math.round(rect.height - overheadPx)
         : this.measuredHeight;
     const width = Math.max(MIN_CHART_WIDTH, rawW || DEFAULT_WIDTH);
     const height = explicitH ?? Math.max(MIN_CHART_HEIGHT, measuredAvailH || DEFAULT_HEIGHT);

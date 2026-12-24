@@ -417,6 +417,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Input() public AriaLabel = 'Data viewer';
   private _ariaLabelledBy?: string;
   private _summary?: string;
+  private _detailRowHeightPx: number | null = null;
 
   @Input()
   public set AriaLabelledBy(value: string | undefined) {
@@ -434,6 +435,18 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get Summary(): string | undefined {
     return this._summary;
+  }
+
+  /** Optional user-preferred expanded detail row height in pixels for Grid master-detail (null = auto-fit). */
+  @Input()
+  public set DetailRowHeightPx(value: number | null | undefined) {
+    const next = typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+    if (next === this._detailRowHeightPx) return;
+    this._detailRowHeightPx = next;
+    this.syncRendererInputs();
+  }
+  public get DetailRowHeightPx(): number | null {
+    return this._detailRowHeightPx;
   }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
@@ -483,6 +496,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Output() public readonly DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
   @Output() public readonly ConfigureDrilldownRequested = new EventEmitter<DataViewerConfigureDrilldownEventArgs>();
   @Output() public readonly DataRequest = new EventEmitter<DataViewerDataRequest>();
+  /** Emitted when the user resizes a Grid master-detail row via the bottom splitter or double-clicks to reset (null). */
+  @Output() public readonly DetailRowHeightChanged = new EventEmitter<number | null>();
   @Output() public readonly ConfigureRequested = new EventEmitter<void>();
   @Output() public readonly CreateRecordRequested = new EventEmitter<void>();
   @Output() public readonly RefreshRequested = new EventEmitter<void>();
@@ -941,6 +956,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     if (this.rendererDeclaresInput(ref, 'AllowDrilldownNavigation')) {
       ref.setInput('AllowDrilldownNavigation', this.EffectiveAllowDrilldownNavigation);
     }
+    if (this.rendererDeclaresInput(ref, 'DetailRowHeightPx')) {
+      ref.setInput('DetailRowHeightPx', this._detailRowHeightPx);
+    }
     ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
     if ('GeoResolver' in ref.instance) {
       ref.setInput('GeoResolver', this.geoResolver);
@@ -1028,6 +1046,10 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
         this.SetSort(req.Sort);
       }
       this.DataRequest.emit(req);
+    });
+    track(inst.DetailRowHeightChanged, (heightPx) => {
+      this._detailRowHeightPx = heightPx;
+      this.DetailRowHeightChanged.emit(heightPx);
     });
     track(inst.ConfigureRequested, () => this.ConfigureRequested.emit());
     track(inst.CreateRecordRequested, () => this.CreateRecordRequested.emit());

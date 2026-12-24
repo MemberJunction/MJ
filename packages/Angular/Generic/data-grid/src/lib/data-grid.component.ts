@@ -114,6 +114,7 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   private rowExpandable = false;
   private allowMultipleExpanded = true;
   private detailRowHeight = DEFAULT_DETAIL_ROW_HEIGHT_PX;
+  private detailRowHeightPx: number | null = null;
   private expandedRowKeys: string[] = [];
   private masterDetailConfig: GridMasterDetailSlotConfig | null = null;
   private nestingDepth = 0;
@@ -451,6 +452,20 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
     return this.detailRowHeight;
   }
 
+  /** Optional user-preferred expanded detail row height in pixels (null = auto-fit). */
+  @Input()
+  public set DetailRowHeightPx(value: number | null | undefined) {
+    const next = typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+    if (next === this.detailRowHeightPx) return;
+    this.detailRowHeightPx = next;
+    if (this.controller && this.isMounted) {
+      this.controller.SetDetailRowHeight(next, false);
+    }
+  }
+  public get DetailRowHeightPx(): number | null {
+    return this.detailRowHeightPx;
+  }
+
   @Input()
   public set ExpandedRowKeys(value: string[] | null | undefined) {
     this.expandedRowKeys = value ? [...value] : [];
@@ -526,6 +541,8 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly SearchTextChanged = new EventEmitter<string>();
   @Output() public readonly StateChanged = new EventEmitter<DataGridState>();
   @Output() public readonly ExportRequested = new EventEmitter<string>();
+  /** Emitted when the user resizes a master-detail row via the bottom splitter or double-clicks to reset (null). */
+  @Output() public readonly DetailRowHeightChanged = new EventEmitter<number | null>();
 
   // ── Public Getters ─────────────────────────────────────────────────────────
 
@@ -703,6 +720,12 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       EmptyMessage: this.emptyMessage,
       RowExpandable: this.rowExpandable,
       Depth: this.nestingDepth,
+      DetailRowHeightPx: this.detailRowHeightPx,
+      OnDetailHeightChanged: (heightPx: number | null) => {
+        this.detailRowHeightPx = heightPx;
+        this.DetailRowHeightChanged.emit(heightPx);
+        this.cdr.markForCheck();
+      },
       SortField: primarySort?.field ?? null,
       SortDirection: (primarySort?.direction ?? null) as SortDirection,
       QuickFilterText: this.searchText,

@@ -977,6 +977,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   public UseDataViewerHost = false;
   /** Effective ViewType name passed to `<mj-data-viewer>`. */
   public DataViewerActiveViewType: string = 'Grid';
+  /** Prefix for per-entity Grid Master-Detail row height preferences stored in `UserInfoEngine`. */
+  private static readonly DETAIL_ROW_HEIGHT_SETTING_PREFIX = 'MJ.Grid.DetailRowHeight.';
+  /** User-preferred expanded detail row height in pixels for the current entity (null = auto-fit). */
+  public PreferredDetailRowHeightPx: number | null = null;
+  private loadedDetailHeightEntityKey = '';
+
   /** Selected primary-key strings forwarded to `<mj-data-viewer>`. */
   public DataViewerSelectedKeys: string[] = [];
 
@@ -2310,6 +2316,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       await ViewTypeEngine.Instance.EnsureAvailabilityData(provider ?? undefined);
       this.ngZone.run(() => {
         this.IsResolvingViewType = false;
+        this.loadedDetailHeightEntityKey = '';
+        this.loadPreferredDetailRowHeight();
         this.refreshAvailableViewTypes(true);
       });
     } catch {
@@ -3418,9 +3426,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       this.cachedEntitySchemaKey = '';
       this.CanonicalDisplayConfig = null;
       this.lastCanonicalDisplayConfigSignature = '';
+      this.PreferredDetailRowHeightPx = null;
+      this.loadedDetailHeightEntityKey = '';
       this.UseDataViewerHost = false;
       return;
     }
+    this.loadPreferredDetailRowHeight();
 
     const provider = this.ProviderToUse;
     const storedConfig = option ? this.resolveStoredConfigForOption(option) : {};
@@ -3609,6 +3620,59 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /** Handles `<mj-data-viewer>` `SelectionChange`. */
   public OnDataViewerSelectionChange(keys: string[]): void {
     this.DataViewerSelectedKeys = [...keys];
+  }
+
+  /** Builds the normalized `UserInfoEngine` setting key for per-entity Master-Detail row height. */
+  public BuildDetailRowHeightSettingKey(entityName: string): string {
+    const normalized = entityName.trim().replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+    return `${EntityViewerComponent.DETAIL_ROW_HEIGHT_SETTING_PREFIX}${normalized || 'Default'}`;
+  }
+
+  /** Loads the current entity's persisted detail row height from `UserInfoEngine.Instance` (never `localStorage`). */
+  private loadPreferredDetailRowHeight(): void {
+    const entityName = this.EffectiveEntity?.Name?.trim() ?? '';
+    if (!entityName) {
+      this.PreferredDetailRowHeightPx = null;
+      this.loadedDetailHeightEntityKey = '';
+      return;
+    }
+    const settingKey = this.BuildDetailRowHeightSettingKey(entityName);
+    if (settingKey === this.loadedDetailHeightEntityKey) {
+      return;
+    }
+    this.loadedDetailHeightEntityKey = settingKey;
+    try {
+      const raw = UserInfoEngine.Instance?.GetSetting(settingKey);
+      const parsed = raw ? Number(raw.trim()) : NaN;
+      this.PreferredDetailRowHeightPx = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+    } catch {
+      this.PreferredDetailRowHeightPx = null;
+    }
+  }
+
+  /** Persists or clears the user's chosen Master-Detail row height per entity via `UserInfoEngine.Instance`. */
+  public OnDataViewerDetailRowHeightChanged(heightPx: number | null): void {
+    const normalized = typeof heightPx === 'number' && Number.isFinite(heightPx) && heightPx > 0 ? Math.round(heightPx) : null;
+    this.PreferredDetailRowHeightPx = normalized;
+    const entityName = this.EffectiveEntity?.Name?.trim() ?? '';
+    if (!entityName) {
+      return;
+    }
+    const settingKey = this.BuildDetailRowHeightSettingKey(entityName);
+    this.loadedDetailHeightEntityKey = settingKey;
+    const engine = UserInfoEngine.Instance;
+    if (!engine) {
+      return;
+    }
+    if (normalized !== null) {
+      if (typeof engine.SetSetting === 'function') {
+        void engine.SetSetting(settingKey, String(normalized)).catch(() => undefined);
+      }
+    } else if (typeof engine.DeleteSetting === 'function') {
+      void engine.DeleteSetting(settingKey).catch(() => undefined);
+    } else if (typeof engine.SetSetting === 'function') {
+      void engine.SetSetting(settingKey, '').catch(() => undefined);
+    }
   }
 
   // ── L3A Feature Parity: Pagination, Aggregates, Density, Bulk Actions & Mutation Persistence ──

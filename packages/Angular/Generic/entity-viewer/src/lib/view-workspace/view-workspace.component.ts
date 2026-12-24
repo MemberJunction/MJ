@@ -2192,6 +2192,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     const hasRemainingFilters = Boolean(updated && Array.isArray(updated.filters) && updated.filters.length > 0);
     if (!hasRemainingFilters) {
+      this.LastJustAskPrompt = '';
+      this.LastJustAskExplanation = '';
       this.restorePreDrilldownViewTypeIfNeeded();
     }
     this.cdr.detectChanges();
@@ -2200,6 +2202,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnClearAllFilterPills(): void {
     this.FilterDialogState = null;
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.SupersededCustomOrSmartFilter = Boolean(
       this.CurrentViewEntity?.SmartFilterEnabled || this.CurrentViewEntity?.CustomWhereClause
     );
@@ -2223,6 +2227,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnClearCustomOrSmartFilter(): void {
     this.FilterDialogState = null;
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.SupersededCustomOrSmartFilter = true;
     this.ViewModified = this.HasAnyDraftChanges;
     if (this.ViewModified) {

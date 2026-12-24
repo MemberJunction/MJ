@@ -236,6 +236,8 @@
         [AllowViewSwitch]="AllowViewSwitch"
         [ParentQueryParameters]="LastRunParameters"
         [AriaLabel]="QueryInfo.Name || AriaLabel"
+        [DetailRowHeightPx]="PreferredDetailRowHeightPx"
+        (DetailRowHeightChanged)="OnDataViewerDetailRowHeightChanged($event)"
         (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
         [AllowDrilldownNavigation]="DrilldownNavigateRequested.observed"
         (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)"

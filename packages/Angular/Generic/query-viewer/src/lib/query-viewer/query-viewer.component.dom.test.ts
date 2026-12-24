@@ -89,6 +89,8 @@ class DataViewerStub {
   @Input() AllowViewSwitch = true;
   @Input() ParentQueryParameters: Record<string, unknown> | null = null;
   @Input() AriaLabel = '';
+  @Input() DetailRowHeightPx: number | null = null;
+  @Output() DetailRowHeightChanged = new EventEmitter<number | null>();
   @Output() BeforeViewTypeSwitch = new EventEmitter<BeforeViewTypeSwitchEventArgs>();
   @Output() AfterViewTypeSwitch = new EventEmitter<AfterViewTypeSwitchEventArgs>();
   @Output() DisplayConfigurationChange = new EventEmitter<IDisplayConfiguration>();
