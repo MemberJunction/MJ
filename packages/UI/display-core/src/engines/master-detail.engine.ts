@@ -226,6 +226,12 @@ export function ResolveStableRowKeys(
   if (records.length === 0) return [];
   const isQuery = schema?.SourceKind === 'query';
   if (!isQuery) {
+    const compositeKeyFields = (schema?.KeyFields ?? []).filter((k) => k && k.trim().length > 0);
+    if (compositeKeyFields.length > 1) {
+      return records.map((rec) =>
+        compositeKeyFields.map((name) => `${name}|${String(readRecordFieldValue(rec, name) ?? '')}`).join('||'),
+      );
+    }
     return records.map((rec, idx) => resolveSimpleRecordKey(rec, keyField, idx));
   }
 

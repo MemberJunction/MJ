@@ -34,7 +34,7 @@ const NON_PERCENT_RATE_MODIFIERS: ReadonlySet<string> = new Set([
   'hourly', 'daily', 'weekly', 'monthly', 'annual', 'yearly',
   'billing', 'bill', 'pay', 'wage', 'labor', 'labour', 'exchange', 'fx',
   'shipping', 'freight', 'flat', 'base', 'standard', 'overtime', 'unit', 'room', 'night', 'nightly',
-  'member', 'nonmember', 'earlybird', 'group', 'student', 'guest', 'vip', 'corporate',
+  'member', 'nonmember', 'earlybird', 'early', 'group', 'student', 'guest', 'vip', 'corporate',
 ]);
 
 /** Explicit allowlist of prefixes whose `*Rate` field is semantically a ratio/percentage (not a unit price). */
@@ -165,14 +165,17 @@ export function IsPercentFieldName(fieldName: string, options?: PercentFieldName
   }
   if (head === 'rate') {
     const prefix = tokens.slice(0, -1);
-    if (prefix.some((t) => NON_PERCENT_RATE_MODIFIERS.has(t) || MONEY_HEAD_TOKENS.has(t))) {
+    if (prefix.some((t) => NON_PERCENT_RATE_MODIFIERS.has(t))) {
       return false;
     }
     if (prefix.some((t) => PERCENT_RATE_PREFIX_TOKENS.has(t))) {
       return options?.SampleMaxAbs !== undefined ? options.SampleMaxAbs <= 100 : true;
     }
-    // Non-allowlisted `*Rate` (e.g. `MemberRate`, bare `Rate`): only treat as percent if observed samples are 0..1 ratios
-    return options?.SampleMaxAbs !== undefined && options.SampleMaxAbs <= 1;
+    if (prefix.some((t) => MONEY_HEAD_TOKENS.has(t))) {
+      return false;
+    }
+    // Non-allowlisted `*Rate` (e.g. `MemberRate`, bare `Rate`): only treat as percent if positive 0..1 fractional ratios are observed
+    return options?.SampleMaxAbs !== undefined && options.SampleMaxAbs > 0 && options.SampleMaxAbs <= 1;
   }
   return false;
 }
@@ -186,7 +189,21 @@ export function IsNonGroupedIntegerFieldName(fieldName: string): boolean {
   const tokens = stripTrailingDigits(TokenizeFieldName(fieldName));
   if (tokens.length === 0) return false;
   const head = tokens[tokens.length - 1]!;
-  return NON_GROUPED_INTEGER_HEAD_TOKENS.has(head);
+  if (NON_GROUPED_INTEGER_HEAD_TOKENS.has(head)) return true;
+  // Leading `Year*` metadata columns like `YearFounded`, `YearOfBirth`, `YearEstablished`
+  // (exclude measures such as `YearToDateSales`, `YearTotal`, `YearCount`, `YearRevenue`)
+  if (
+    tokens[0] === 'year' &&
+    tokens.length >= 2 &&
+    !MONEY_HEAD_TOKENS.has(head) &&
+    !NON_MONEY_HEAD_TOKENS.has(head) &&
+    !PERCENT_HEAD_TOKENS.has(head) &&
+    head !== 'total' &&
+    head !== 'rate'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**

@@ -150,6 +150,9 @@ function inferFormatFromSamples(
   }
   const numericVals = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   const allIntegers = numericVals.length > 0 && numericVals.every((n) => Number.isInteger(n));
+  if (fieldName.trim().toLowerCase() === 'total' && numericVals.length > 0 && !allIntegers) {
+    return { Format: { Kind: 'currency', CurrencyCode: 'USD', Decimals: 2 } };
+  }
   if (allIntegers && IsNonGroupedIntegerFieldName(fieldName)) {
     return { Format: { Kind: 'integer', UseGrouping: false } };
   }

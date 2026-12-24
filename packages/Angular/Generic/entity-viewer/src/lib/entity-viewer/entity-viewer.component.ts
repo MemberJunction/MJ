@@ -1145,6 +1145,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private cachedSelectedRowsKey = '';
   private cachedSelectedRowsSource: readonly DisplayRecord[] | null = null;
   private cachedSelectedRows: DisplayRecord[] = [];
+  private cachedFilteredSource: Record<string, unknown>[] | null = null;
+  private cachedFilteredText = '';
+  private cachedFilteredEntityId = '';
+  private cachedFilteredResult: Record<string, unknown>[] = [];
   private cachedAggSig = '';
   private cachedCardAggregates: ViewGridAggregate[] = [];
   private cachedColumnAggregates: ViewGridAggregate[] = [];
@@ -1289,17 +1293,23 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return records;
     }
 
-    // Client-side filtering fallback
-    const filterText = this.DebouncedFilterText?.trim().toLowerCase();
-    this.HiddenFieldMatches.clear();
-
+    // Client-side filtering fallback (memoized on records ref + filter text + entity ID so child bindings stay referentially stable)
+    const filterText = this.DebouncedFilterText?.trim().toLowerCase() ?? '';
     if (!filterText || !this.Entity) {
+      if (this.HiddenFieldMatches.size > 0) this.HiddenFieldMatches.clear();
       return records;
     }
+    if (
+      records === this.cachedFilteredSource &&
+      filterText === this.cachedFilteredText &&
+      UUIDsEqual(this.Entity.ID, this.cachedFilteredEntityId)
+    ) {
+      return this.cachedFilteredResult;
+    }
 
+    this.HiddenFieldMatches.clear();
     const visibleFields = this.getVisibleFieldNames();
-
-    return records.filter(record => {
+    const filtered = records.filter(record => {
       const matchResult = this.recordMatchesFilter(record, filterText, visibleFields);
       if (matchResult.matches && matchResult.matchedField && !matchResult.matchedInVisibleField) {
         const recordKey = BuildPkString(record, this.Entity!);
@@ -1307,6 +1317,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       }
       return matchResult.matches;
     });
+    this.cachedFilteredSource = records;
+    this.cachedFilteredText = filterText;
+    this.cachedFilteredEntityId = this.Entity.ID;
+    this.cachedFilteredResult = filtered;
+    return filtered;
   }
 
   /**
@@ -3653,12 +3668,33 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const prefix = fmt?.prefix ?? '';
     const suffix = fmt?.suffix ?? '';
     if (val instanceof Date) {
-      return Number.isNaN(val.getTime()) ? String(val) : val.toLocaleDateString();
+      if (Number.isNaN(val.getTime())) return String(val);
+      const isUtcMidnight =
+        val.getUTCHours() === 0 &&
+        val.getUTCMinutes() === 0 &&
+        val.getUTCSeconds() === 0 &&
+        val.getUTCMilliseconds() === 0;
+      return isUtcMidnight
+        ? val.toLocaleDateString(undefined, { timeZone: 'UTC' })
+        : val.toLocaleDateString();
     }
-    if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(val)) {
-      const parsed = new Date(val);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed.toLocaleDateString();
+    if (typeof val === 'string') {
+      const bareDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val.trim());
+      if (bareDateMatch) {
+        const localCal = new Date(Number(bareDateMatch[1]), Number(bareDateMatch[2]) - 1, Number(bareDateMatch[3]));
+        return localCal.toLocaleDateString();
+      }
+      if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$/i.test(val.trim())) {
+        const utcDate = new Date(val.trim());
+        if (!Number.isNaN(utcDate.getTime())) {
+          return utcDate.toLocaleDateString(undefined, { timeZone: 'UTC' });
+        }
+      }
+      if (/^\d{4}-\d{2}-\d{2}T/.test(val.trim())) {
+        const parsed = new Date(val.trim());
+        if (!Number.isNaN(parsed.getTime())) {
+          return parsed.toLocaleDateString();
+        }
       }
     }
     if (typeof val === 'number') {
@@ -3686,19 +3722,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return gridState?.aggregates?.display?.cardPosition === 'right' ? 'right' : 'bottom';
   }
 
-  /** Collects every canonical key form for a row once (single-PK, composite `BuildRowKey`, `BuildPkString`, and grid first-key fallback). */
+  /** Collects exact canonical key forms for a row once (never widens composite-PK rows to a partial first-PK match). */
   private collectRowMatchKeysLower(row: DisplayRecord, entity: EntityInfo): string[] {
     const keys: string[] = [];
     if (this.EntitySchema) {
       const dvKey = BuildRowKey(row, this.EntitySchema);
       if (dvKey) keys.push(dvKey.toLowerCase());
-      const firstSchemaKeyField = this.EntitySchema.KeyFields?.[0];
-      if (firstSchemaKeyField) {
-        const rawFirst = row[firstSchemaKeyField];
-        if (rawFirst !== undefined && rawFirst !== null && String(rawFirst).length > 0) {
-          keys.push(String(rawFirst).toLowerCase());
-        }
-      }
     }
     const pk = BuildPkString(row as ViewingRecord, entity);
     if (pk) keys.push(pk.toLowerCase());
@@ -3708,15 +3737,6 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         const raw = row[pkName];
         if (raw !== undefined && raw !== null && String(raw).length > 0) {
           keys.push(String(raw).toLowerCase());
-        }
-      }
-    } else if (entity.PrimaryKeys.length > 1) {
-      // Composite-PK grids key rows by the first PK value when master-detail engine falls back to ResolvePrimaryKeyField
-      const firstPkName = entity.FirstPrimaryKey?.Name; // first-pk-ok: composite fallback alongside full BuildPkString/BuildRowKey above
-      if (firstPkName) {
-        const rawFirst = row[firstPkName];
-        if (rawFirst !== undefined && rawFirst !== null && String(rawFirst).length > 0) {
-          keys.push(String(rawFirst).toLowerCase());
         }
       }
     }

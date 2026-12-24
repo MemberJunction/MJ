@@ -216,4 +216,49 @@ describe('Canonical CSV/TSV export & master-detail SQL hardening', () => {
     expect(new Set(CLUSTER_PALETTE_TOKENS).size).toBe(10);
     expect(CLUSTER_PALETTE_TOKENS.every((t) => t.startsWith('var(--mj-viz-'))).toBe(true);
   });
+
+  it('R4-L1-M & R4-L2-L2/L3/L4: ResolveStableRowKeys emits canonical composite keys for multi-PK entities, leading Year* integers stay non-grouped, DiscountRate/EarlyBirdRate/fractional Total behave cleanly', async () => {
+    const {
+      ResolveStableRowKeys,
+      IsNonGroupedIntegerFieldName,
+      IsPercentFieldName,
+      InferDatasetSchema,
+    } = await import('../index.js');
+
+    // Composite-PK entity rows produce distinct canonical `Field1|Val1||Field2|Val2` keys (never collide on OrderID=5)
+    const compositeKeys = ResolveStableRowKeys(
+      [
+        { OrderID: 5, LineNo: 1, Qty: 2 },
+        { OrderID: 5, LineNo: 2, Qty: 4 },
+      ],
+      {
+        Name: 'OrderLines',
+        KeyFields: ['OrderID', 'LineNo'],
+        Fields: [
+          { Name: 'OrderID', DisplayName: 'Order ID', DataType: 'number', IsKey: true, Sequence: 1 },
+          { Name: 'LineNo', DisplayName: 'Line No', DataType: 'number', IsKey: true, Sequence: 2 },
+          { Name: 'Qty', DisplayName: 'Qty', DataType: 'number', Sequence: 3 },
+        ],
+      },
+      'OrderID',
+    );
+    expect(compositeKeys).toEqual(['OrderID|5||LineNo|1', 'OrderID|5||LineNo|2']);
+
+    // Leading Year* metadata columns stay non-grouped while measures with Year prefix are not penalized
+    expect(IsNonGroupedIntegerFieldName('YearFounded')).toBe(true);
+    expect(IsNonGroupedIntegerFieldName('YearOfBirth')).toBe(true);
+    expect(IsNonGroupedIntegerFieldName('YearEstablished')).toBe(true);
+    expect(IsNonGroupedIntegerFieldName('YearToDateSales')).toBe(false);
+
+    // DiscountRate / RefundRate are percentages; EarlyBirdRate with 0 samples is NOT percentage
+    expect(IsPercentFieldName('DiscountRate')).toBe(true);
+    expect(IsPercentFieldName('RefundRate')).toBe(true);
+    expect(IsPercentFieldName('EarlyBirdRate', { SampleMaxAbs: 0 })).toBe(false);
+
+    // Sample-inferred fractional bare `Total` formats as currency; integer bare `Total` does not
+    const fracSchema = InferDatasetSchema([{ Name: 'A', Total: 12.5 }, { Name: 'B', Total: 48.25 }], 'Totals');
+    expect(fracSchema.Fields.find((f) => f.Name === 'Total')?.Format?.Kind).toBe('currency');
+    const intSchema = InferDatasetSchema([{ Name: 'A', Total: 12 }, { Name: 'B', Total: 48 }], 'Counts');
+    expect(intSchema.Fields.find((f) => f.Name === 'Total')?.Format?.Kind).not.toBe('currency');
+  });
 });

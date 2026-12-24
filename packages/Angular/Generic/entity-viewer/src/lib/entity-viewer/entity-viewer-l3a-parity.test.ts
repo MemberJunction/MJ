@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EntityInfo } from '@memberjunction/core';
+import { EntityInfo } from '@memberjunction/core';
 import type { IDisplayConfiguration } from '@memberjunction/display-core';
 import {
   DataViewerCellEditEventArgs,
@@ -229,5 +229,72 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     );
     expect(overrides.columnSettings?.find((c) => c.Name === 'Owner')?.orderIndex).toBe(1);
     expect(overrides.columnSettings?.find((c) => c.Name === 'Name')?.orderIndex).toBe(0);
+  });
+
+  it('R4-L1-LD-REAL & R4-L2-M1: exercises real FormatColumnAggregateValue (UTC date-only, invalid currencyCode, booleans) and composite-PK SelectedDisplayRecords isolation', async () => {
+    const { EntityViewerComponent } = await import('./entity-viewer.component');
+
+    // 1. FormatColumnAggregateValue via real prototype method
+    const aggValues = new Map<string, unknown>([
+      ['bad-cur', 1234.5],
+      ['bool-true', true],
+      ['bare-date', '2025-01-15'],
+      ['utc-midnight', '2025-01-15T00:00:00.000Z'],
+    ]);
+    const hostStub = { AggregateValues: aggValues };
+    const fmt = EntityViewerComponent.prototype.FormatColumnAggregateValue.bind(hostStub);
+
+    // Must not throw RangeError on invalid currencyCode
+    expect(() => fmt({ id: 'bad-cur', expression: 'SUM(X)', label: 'Bad', format: { currencyCode: 'NOT_A_CODE' } })).not.toThrow();
+    expect(fmt({ id: 'bool-true', expression: 'MAX(Active)', label: 'Active' })).toBe('Yes');
+    // Both bare date and UTC-midnight date must preserve calendar day 15 regardless of US/UTC negative timezone offset
+    expect(fmt({ id: 'bare-date', expression: 'MIN(D)', label: 'Min D' })).toContain('15');
+    expect(fmt({ id: 'utc-midnight', expression: 'MAX(D)', label: 'Max D' })).toContain('15');
+
+    // 2. Real SelectedDisplayRecords getter on composite-PK entity must NOT widen from LineNo=1 to LineNo=2
+    const compositeEntity = new EntityInfo({
+      ID: '11111111-1111-4111-8111-111111111111',
+      Name: 'OrderLines',
+      BaseTable: 'OrderLine',
+      BaseView: 'vwOrderLines',
+      Fields: [
+        { ID: 'F1', Name: 'OrderID', Type: 'int', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'F2', Name: 'LineNo', Type: 'int', IsPrimaryKey: true, Sequence: 2 },
+        { ID: 'F3', Name: 'Qty', Type: 'int', Sequence: 3 },
+      ],
+    });
+    const row1 = { OrderID: 5, LineNo: 1, Qty: 2 };
+    const row2 = { OrderID: 5, LineNo: 2, Qty: 9 };
+    const rowsA = [row1, row2];
+    const rowsB = [{ OrderID: 5, LineNo: 1, Qty: 99 }, row2];
+    const viewerStub: Record<string, unknown> = {
+      EffectiveEntity: compositeEntity,
+      EntitySchema: {
+        Name: 'OrderLines',
+        KeyFields: ['OrderID', 'LineNo'],
+        Fields: [
+          { Name: 'OrderID', DisplayName: 'Order ID', DataType: 'number', IsKey: true, Sequence: 1 },
+          { Name: 'LineNo', DisplayName: 'Line No', DataType: 'number', IsKey: true, Sequence: 2 },
+          { Name: 'Qty', DisplayName: 'Qty', DataType: 'number', Sequence: 3 },
+        ],
+      },
+      DisplayRows: rowsA,
+      DataViewerSelectedKeys: ['OrderID|5||LineNo|1'],
+      cachedSelectedRowsKey: '',
+      cachedSelectedRowsSource: null,
+      cachedSelectedRows: [],
+      collectRowMatchKeysLower: (EntityViewerComponent.prototype as unknown as Record<string, unknown>)['collectRowMatchKeysLower'],
+    };
+    const getter = Object.getOwnPropertyDescriptor(EntityViewerComponent.prototype, 'SelectedDisplayRecords')!.get!;
+    const sel1 = getter.call(viewerStub) as Array<Record<string, unknown>>;
+    expect(sel1).toHaveLength(1);
+    expect(sel1[0]).toBe(row1);
+    // Referentially stable on repeat read with same rows array
+    expect(getter.call(viewerStub)).toBe(sel1);
+    // Refreshes cleanly when DisplayRows is replaced with a new array of identical length
+    viewerStub['DisplayRows'] = rowsB;
+    const sel2 = getter.call(viewerStub) as Array<Record<string, unknown>>;
+    expect(sel2).toHaveLength(1);
+    expect(sel2[0]?.['Qty']).toBe(99);
   });
 });
