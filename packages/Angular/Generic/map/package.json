@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-map",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction: Pure standalone Angular map widget (L1A, zero MJ runtime) wrapping @memberjunction/geo-maps with cancelable MJCancellableEventArgs events, imperative API, TemplateRef slots, and WCAG 2.1 AA accessibility.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.7",
     "vitest": "^4.0.18"
   },
   "peerDependencies": {
@@ -34,8 +34,8 @@
     "@angular/core": "^21.2.22"
   },
   "dependencies": {
-    "@memberjunction/display-core": "6.3.0-edge.6",
-    "@memberjunction/geo-maps": "6.3.0-edge.6",
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/geo-maps": "6.3.0-edge.7",
     "@types/leaflet": "^1.9.17",
     "leaflet": "^1.9.4",
     "rxjs": "^7.8.2",

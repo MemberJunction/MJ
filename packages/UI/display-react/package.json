@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/display-react",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "Pure L1R React / Next.js display widget library implementing all 13 display modalities (+ RecordCard & TreeView) powered by @memberjunction/display-core with zero MemberJunction runtime dependencies, strict PascalCase props, synchronous MJCancellableEventArgs, forwardRef imperative handles, and WCAG 2.1 AA accessibility.",
   "type": "module",
   "mjUILayer": "L1R",
@@ -48,8 +48,8 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/display-core": "6.3.0-edge.6",
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.6"
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7"
   },
   "peerDependencies": {
     "react": "^19.1.0",

@@ -421,27 +421,43 @@ export abstract class BaseTestDriver {
      * Get the effective timeout for a test.
      *
      * Priority (highest to lowest):
-     * 1. Configuration JSON maxExecutionTime field (backward compatibility)
-     * 2. Test.MaxExecutionTimeMS column
-     * 3. DEFAULT_TEST_TIMEOUT_MS constant (5 minutes)
+     * 1. Runtime `configOverride.maxExecutionTimeMs` (or `maxExecutionTime`)
+     * 2. Configuration JSON `maxExecutionTime` field (backward compatibility)
+     * 3. Test.MaxExecutionTimeMS column
+     * 4. DEFAULT_TEST_TIMEOUT_MS constant (5 minutes)
      *
      * @param test - The test entity
      * @param config - Parsed configuration object (optional)
+     * @param configOverride - Optional runtime config overrides from `TestRunOptions.configOverride`
      * @returns Timeout in milliseconds
      * @protected
      */
-    protected getEffectiveTimeout(test: MJTestEntity, config?: { maxExecutionTime?: number }): number {
-        // Priority 1: JSON config maxExecutionTime (backward compatibility)
+    protected getEffectiveTimeout(
+        test: MJTestEntity,
+        config?: { maxExecutionTime?: number },
+        configOverride?: Record<string, unknown>
+    ): number {
+        // Priority 1: Runtime override from TestRunOptions.configOverride
+        const overrideMs = configOverride?.['maxExecutionTimeMs'];
+        if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+            return overrideMs;
+        }
+        const overrideLegacy = configOverride?.['maxExecutionTime'];
+        if (typeof overrideLegacy === 'number' && Number.isFinite(overrideLegacy) && overrideLegacy > 0) {
+            return overrideLegacy;
+        }
+
+        // Priority 2: JSON config maxExecutionTime (backward compatibility)
         if (config?.maxExecutionTime != null && config.maxExecutionTime > 0) {
             return config.maxExecutionTime;
         }
 
-        // Priority 2: Entity field MaxExecutionTimeMS
+        // Priority 3: Entity field MaxExecutionTimeMS
         if (test.MaxExecutionTimeMS != null && test.MaxExecutionTimeMS > 0) {
             return test.MaxExecutionTimeMS;
         }
 
-        // Priority 3: Default timeout
+        // Priority 4: Default timeout
         return DEFAULT_TEST_TIMEOUT_MS;
     }
 

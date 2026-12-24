@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-pages",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction Angular widgets for MJ Pages: the page composer workspace, block editor with live validation and WCAG BrandKit audit, sanitized SSR preview with split-test variant switching, version history and publishing, and custom domain management.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -19,7 +19,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.7",
     "vitest": "^4.0.18"
   },
   "peerDependencies": {
@@ -29,14 +29,14 @@
     "@angular/platform-browser": "^21.2.22"
   },
   "dependencies": {
-    "@memberjunction/core": "6.3.0-edge.6",
-    "@memberjunction/core-entities": "6.3.0-edge.6",
-    "@memberjunction/global": "6.3.0-edge.6",
-    "@memberjunction/ng-base-types": "6.3.0-edge.6",
-    "@memberjunction/ng-brand-kits": "6.3.0-edge.6",
-    "@memberjunction/ng-shared-generic": "6.3.0-edge.6",
-    "@memberjunction/ng-ui-components": "6.3.0-edge.6",
-    "@memberjunction/public-pages-core": "6.3.0-edge.6",
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/ng-base-types": "6.3.0-edge.7",
+    "@memberjunction/ng-brand-kits": "6.3.0-edge.7",
+    "@memberjunction/ng-shared-generic": "6.3.0-edge.7",
+    "@memberjunction/ng-ui-components": "6.3.0-edge.7",
+    "@memberjunction/public-pages-core": "6.3.0-edge.7",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,

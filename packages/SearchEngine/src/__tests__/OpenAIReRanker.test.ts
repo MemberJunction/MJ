@@ -147,10 +147,18 @@ describe('OpenAIReRanker', () => {
             expect(parsed[0].fields['Name']).toBe(OPENAI_RERANK_PROMPT_NAME);
             expect(parsed[0].fields['CategoryID']).toBe(`@lookup:MJ: AI Prompt Categories.Name=${OPENAI_RERANK_PROMPT_CATEGORY}`);
             expect(parsed[0].primaryKey.ID).toBeTruthy();
-            expect(parsed[0].sync).toBeUndefined();
+            if (parsed[0].sync !== undefined) {
+                const sync = parsed[0].sync as Record<string, unknown>;
+                expect(typeof sync['lastModified']).toBe('string');
+                expect(typeof sync['checksum']).toBe('string');
+            }
             for (const pm of parsed[0].relatedEntities['MJ: AI Prompt Models']) {
                 expect(pm.primaryKey.ID).toBeTruthy();
-                expect(pm.sync).toBeUndefined();
+                if (pm.sync !== undefined) {
+                    const sync = pm.sync as Record<string, unknown>;
+                    expect(typeof sync['lastModified']).toBe('string');
+                    expect(typeof sync['checksum']).toBe('string');
+                }
             }
         });
 

@@ -206,6 +206,7 @@ export class MJMapController extends BaseDisplayController<
   private drawAreaOverlayEl: HTMLElement | null = null;
   private drawBoxEl: HTMLElement | null = null;
   private drawStartPoint: { X: number; Y: number } | null = null;
+  private readonly dynamicListeners: Array<{ Target: EventTarget; Type: string; Listener: EventListenerOrEventListenerObject }> = [];
   private modeButtons: Map<ExtendedMapRenderMode, HTMLButtonElement> = new Map();
 
   private geoEngine: MapEngine | null = null;
@@ -360,6 +361,7 @@ export class MJMapController extends BaseDisplayController<
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
+    this.clearDynamicListeners();
     this.teardownHeatmapOverlay();
     this.destroyGeoEngine();
     this.shellEl = null;
@@ -1325,6 +1327,7 @@ export class MJMapController extends BaseDisplayController<
   }
 
   private renderFallbackSvg(doc: Document, host: HTMLElement, pins: readonly MappedPin[]): void {
+    this.clearDynamicListeners();
     host.textContent = '';
     this.mapStageEl?.querySelector('[data-mj-map-marker-list="true"]')?.remove();
 

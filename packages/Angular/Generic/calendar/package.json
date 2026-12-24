@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-calendar",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction L1A standalone Angular calendar wrapping @memberjunction/display-core CalendarPlacementEngine with month/week/day/agenda modes, multi-day span bars, DST-safe drag/keyboard move & resize, MJCancellableEventArgs events, and WCAG 2.1 AA accessibility.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.7",
     "rimraf": "^5.0.10",
     "vitest": "^4.0.18",
     "zone.js": "^0.16.0"
@@ -36,7 +36,7 @@
     "@angular/core": "^21.2.22"
   },
   "dependencies": {
-    "@memberjunction/display-core": "6.3.0-edge.6",
+    "@memberjunction/display-core": "6.3.0-edge.7",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,

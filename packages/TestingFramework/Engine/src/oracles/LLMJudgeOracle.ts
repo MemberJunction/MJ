@@ -8,6 +8,7 @@ import { BuildJudgeTrace, ReadJudgeCriteria, ReadJudgeTimeoutMS } from './judge-
 import { InlineOracleResult, InlineVersion, ScoreInline } from './inline-rubric';
 import { OracleInput, OracleConfig, OracleResult } from '../types';
 import { Metadata } from '@memberjunction/core';
+import type { AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
     BuildSubjectMessage, DEFAULT_RUBRIC_JUDGE_PROMPT, PromptData, ProviderPromptService, RenderCriteriaText,
@@ -124,7 +125,10 @@ export class LLMJudgeOracle implements IOracle {
             if (!provider) {
                 return this.failed('No metadata provider is available to run the judge prompt.');
             }
-            const prompts = ProviderPromptService(provider, input.contextUser);
+            const scope: AIPromptExecutionScope | undefined = input.judgeConfigurationId
+                ? { contextUser: input.contextUser, configurationId: input.judgeConfigurationId }
+                : undefined;
+            const prompts = ProviderPromptService(provider, input.contextUser, scope);
             const criteriaData = await RenderCriteriaText(version, prompts, { Name: RUBRIC_CRITERION_PROMPT });
             const judgeName = typeof config.judgePrompt === 'string' && config.judgePrompt.trim() ? config.judgePrompt.trim() : DEFAULT_RUBRIC_JUDGE_PROMPT;
             const result = await prompts.Run({
@@ -141,7 +145,14 @@ export class LLMJudgeOracle implements IOracle {
             const evidence: (string | undefined)[] = [];
             for (const answer of answers) evidence[answer.index] = answer.rationale;
             const report = InlineOracleResult(texts, scored, evidence);
-            report.details = { ...(report.details as object), llmModel: config.model || 'default', llmCost: result.Cost ?? undefined, llmPromptRunId: result.PromptRunID ?? undefined, judgePrompt: judgeName };
+            report.details = {
+                ...(report.details as object),
+                llmModel: config.model || 'default',
+                ...(requestedModel ? { pinnedModelOverride: true } : {}),
+                llmCost: result.Cost ?? undefined,
+                llmPromptRunId: result.PromptRunID ?? undefined,
+                judgePrompt: judgeName,
+            };
             return report;
 
         } catch (error) {
@@ -149,8 +160,8 @@ export class LLMJudgeOracle implements IOracle {
         }
     }
 
-    /** A failed result with this message and a score of 0. */
+    /** A failed result with this message, a score of 0, and `evaluationFailed: true`. */
     private failed(message: string): OracleResult {
-        return { oracleType: this.type, passed: false, score: 0, message };
+        return { oracleType: this.type, passed: false, score: 0, message, evaluationFailed: true };
     }
 }

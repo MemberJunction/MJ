@@ -39509,6 +39509,16 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     }
 
     /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this agent channel was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active agent channels.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
+    }
+
+    /**
     * * Field Name: UserID
     * * Display Name: User ID
     * * SQL Data Type: uniqueidentifier
@@ -48819,6 +48829,16 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this comment was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active comments.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
     }
 
     /**
@@ -76205,6 +76225,23 @@ export interface MJEntityEntity_IEntitySubtypeSelectorConfig {
     AutoEnsureOnSave?: boolean;
 
     /**
+     * When `true`, marks this disjoint IS-A parent as a required-subtype ("kind-of-thing" / "Product-style")
+     * family:
+     * - Whenever the selector resolves to a subtype entity, `BaseEntity.Save()` requires that subtype row
+     *   to be attached before saving (records whose selector resolves to `null`, such as a plain Chat
+     *   conversation with no `ExtensionEntity`, remain valid bare parent rows unless a subclass overrides
+     *   `ValidateRequiredSubtype` to forbid `null`).
+     * - Deleting a child directly also deletes its parent in the same transaction (unlike the default
+     *   role model, where deleting a child leaves the parent intact).
+     * - When combined with {@link FoldIntoForm}, the folded subtype section flags a missing subtype
+     *   whenever the selector resolves to an entity that is not attached.
+     *
+     * Valid only on a disjoint parent (`IsParentType === true`, `AllowMultipleSubtypes === false`)
+     * with a non-empty {@link Path}. Defaults to `false`.
+     */
+    RequireResolvedSubtype?: boolean;
+
+    /**
      * Controls what happens when a saved record's selector resolves to a different child entity than
      * its existing child row (or resolves to `null` when a child row already exists).
      *
@@ -89023,6 +89060,16 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     }
     set UndoneByUserID(value: string | null) {
         this.Set('UndoneByUserID', value);
+    }
+
+    /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this field suggestion was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active field suggestions.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
     }
 
     /**

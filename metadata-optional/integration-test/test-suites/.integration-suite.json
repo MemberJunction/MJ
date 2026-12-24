@@ -607,6 +607,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT242 - IS-A Soft-Delete Groundwork",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F4B7E213-8C9A-4E15-B3D6-1A2E9C8F0212"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
@@ -3168,6 +3179,61 @@
           },
           "primaryKey": {
             "ID": "60A1C989-A562-4F2B-B3F5-3206BAA23319"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT247 - Eval Trials, Pareto Frontier and Judge Calibration",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4EE77655-1ECF-4619-9B8A-DAAC38C0735F"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT248 - Eval Architect, .mjdiag Adapter, Held-Out Split and Bound Approvals",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3865498D-A5A2-41E4-9AA4-9CD525C79C7B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT245 - Live AI Canary Async Scoring and Report",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C71AEB1A-DEF9-4446-B52A-013B02C1DE8D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT246 - Eval Promotion, Schema Validation and Decision Fork",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1B6E2831-6939-4B2A-8AA5-795DBB41EE38"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT249 - HarborTaskDriver Substrate Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FCE16B57-9D52-463D-8D90-D7AD1BBEBE44"
           }
         }
       ]

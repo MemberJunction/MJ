@@ -252,6 +252,12 @@ function savedPublicationChain(
     transactional = true,
     makeProduct: (provider: IEntityDataProvider) => ChainEntity = provider => new ChainEntity(productInfo, provider),
 ) {
+    // Products is a required-subtype ("Product-style") disjoint family so direct child delete
+    // cascades upward to Product, exercising chain-delete transaction commit & rollback.
+    productInfo.SubtypeSelector = JSON.stringify({
+        Path: 'ProductTypeID.ExtensionEntity',
+        RequireResolvedSubtype: true,
+    });
     const provider = makeProvider(transactional) as unknown as IEntityDataProvider;
     const product = makeProduct(provider);
     const publication = new ChainEntity(publicationInfo, provider);
@@ -283,6 +289,8 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+    productInfo.SubtypeSelector = null;
+    meetingInfo.SubtypeSelector = null;
     txnLog = [];
     saveCalls = [];
     failures = new Map();
@@ -656,6 +664,14 @@ describe('an IS-A chain delete whose parent delete fails', () => {
     });
 
     it("carries the root's failure up through every level", async () => {
+        productInfo.SubtypeSelector = JSON.stringify({
+            Path: 'ProductTypeID.ExtensionEntity',
+            RequireResolvedSubtype: true,
+        });
+        meetingInfo.SubtypeSelector = JSON.stringify({
+            Path: 'MeetingTypeID.ExtensionEntity',
+            RequireResolvedSubtype: true,
+        });
         const provider = makeProvider(true) as unknown as IEntityDataProvider;
         const product = new ChainEntity(productInfo, provider);
         const meeting = new ChainEntity(meetingInfo, provider);

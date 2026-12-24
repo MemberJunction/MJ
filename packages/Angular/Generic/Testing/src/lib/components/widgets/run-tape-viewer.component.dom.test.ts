@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { RunTape } from '@memberjunction/testing-engine-base';
 import {
@@ -404,5 +405,41 @@ describe('RunTapeViewerComponent (DOM)', () => {
       RUN_TAPE_VIEWER_PREFS_KEY,
       expect.stringContaining('"SplitPct":45'),
     );
+  });
+
+  it('shows a calm informational notice without raw UUID when access is denied or run is not found', async () => {
+    const restrictedUuid = '99999999-8888-4777-8666-555555555555';
+    const execSpy = vi
+      .spyOn(TestingInspectEvidenceOperation.prototype, 'Execute')
+      .mockResolvedValue({
+        Success: false,
+        ErrorMessage: `Access denied for MJ: AI Agent Runs record ${restrictedUuid}`,
+      });
+
+    try {
+      TestBed.configureTestingModule({
+        imports: [RunTapeViewerComponent],
+      });
+      const fixture = TestBed.createComponent(RunTapeViewerComponent);
+      const comp = fixture.componentInstance;
+      const currentUser = { ID: 'u-1' } satisfies Pick<UserInfo, 'ID'>;
+      const providerStub = { CurrentUser: currentUser as unknown as UserInfo } satisfies Pick<IMetadataProvider, 'CurrentUser'>;
+      comp.Provider = providerStub as unknown as IMetadataProvider;
+      comp.SourceEntity = 'MJ: AI Agent Runs';
+      comp.SourceRunId = restrictedUuid;
+      fixture.detectChanges();
+      await comp.LoadEvidence();
+      fixture.detectChanges();
+
+      expect(comp.ErrorVariant).toBe('info');
+      expect(comp.ErrorTitle).toBe('Run tape unavailable');
+      expect(comp.ErrorMessage).not.toContain(restrictedUuid);
+      expect(comp.ErrorDetail).toContain(restrictedUuid);
+      const text = fixture.nativeElement.textContent as string;
+      expect(text).toContain('Run tape unavailable');
+      expect(text).not.toContain(restrictedUuid);
+    } finally {
+      execSpy.mockRestore();
+    }
   });
 });

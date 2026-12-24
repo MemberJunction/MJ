@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/viewing-core",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "Framework-agnostic L2/L3 MemberJunction viewing runtime built on @memberjunction/display-core: IMJDatasetSchema, Entity/Query/Runtime schema adapters, IViewingDataSource (L3 ./datasources), schema-driven 13-modality ViewTypeRegistryCore, filter pill AST adapter, query planner, edit session, and workspace draft state.",
   "type": "module",
   "mjUILayer": "L2",
@@ -50,10 +50,10 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/core": "6.3.0-edge.6",
-    "@memberjunction/core-entities": "6.3.0-edge.6",
-    "@memberjunction/display-core": "6.3.0-edge.6",
-    "@memberjunction/global": "6.3.0-edge.6"
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/global": "6.3.0-edge.7"
   },
   "devDependencies": {
     "rimraf": "^5.0.10",

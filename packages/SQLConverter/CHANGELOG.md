@@ -1,5 +1,14 @@
 # @memberjunction/sql-converter
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- 3c97651: Restore PostgreSQL runtime role schema/view/table grants and Open App schema grants, preserve action approval status during metadata sync pushes and repair PostgreSQL runtime action seed code, replay offline Redis invalidations on reconnect with bounded tracking and surgical connected-error retries, forward `MJAPI_URI` in `StartExplorer()` and make `MJEnvironmentConfig.AUTH_TYPE` optional, forward full PostgreSQL SSL config in `PostgreSQLCodeGenProvider.SetupDataSource`, and emit `MJWorkLogger` info/warn output in production.
+- Updated dependencies [3668d44]
+  - @memberjunction/sql-dialect@6.3.0-edge.7
+  - @memberjunction/sqlglot-ts@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

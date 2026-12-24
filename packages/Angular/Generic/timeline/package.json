@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/ng-timeline",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction: Pure standalone responsive timeline component for Angular (L1A, zero MJ runtime). Uses canonical MJCancellableEventArgs events, strict PascalCase, and pluggable data loaders.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
@@ -27,7 +27,7 @@
   "devDependencies": {
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.7",
     "vitest": "^4.0.18"
   },
   "peerDependencies": {
@@ -35,7 +35,7 @@
     "@angular/core": "^21.2.22"
   },
   "dependencies": {
-    "@memberjunction/display-core": "6.3.0-edge.6",
+    "@memberjunction/display-core": "6.3.0-edge.7",
     "rxjs": "~7.8.2",
     "tslib": "^2.8.1"
   },

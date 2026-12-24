@@ -117,7 +117,13 @@ at time T, so sweep it on your own schedule.
 The queue has no sequence numbers: for an `Ordered` subscription, order **is** the order you published. You own it.
 
 - For one partition key, **do not publish N+1 until N has been accepted**, or publish both in **one call** (on the
-  Database transport one `Publish` call is one transaction, in array order).
+  Database transport one `PublishAs` call with a `Provider` is one transaction, in array order).
+- **Publish everything for one transaction in one call.** The queue takes partition locks and deduplication keys in a
+  fixed order inside a call. It cannot do that across several calls in one transaction, so those can deadlock with
+  another publisher.
+- **Expect a deadlock error when you publish inside your own transaction.** On SQL Server even one call can get one,
+  because reserving a new deduplication key also locks the next existing key. Handle the database error by rolling back
+  and running the transaction again. When the `Provider` has no open transaction, the queue retries the call for you.
 - The trap is a retry: you publish batch 3, the call times out, you move on and publish batch 4, then retry batch 3 —
   now they are out of order with only one producer involved. Await each acceptance and it cannot happen.
 - If your order really is assigned elsewhere (a provider stamps its own numbers and delivers webhooks in any order),
