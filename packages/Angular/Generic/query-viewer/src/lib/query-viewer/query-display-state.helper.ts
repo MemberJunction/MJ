@@ -181,7 +181,14 @@ export function ResolveQueryViewTypeIdForPersistence(
  * Returns true when `queryInfo` is a persisted `MJ: Queries` row and the current user
  * has Update permission on it (allowing shared `ViewTypeID` / `DisplayState` persistence).
  */
-export function CanPersistQueryDisplayToRecord(
+/**
+ * Canonical Update + RLS + record-level permission check for an `MJ: Queries` record.
+ *
+ * Shared across `<mj-query-viewer>`, `QueryBrowserResourceComponent`, and `MJQueryFormComponentExtended`
+ * so entity permissions (`CanUpdate`), row-level security (`UserExemptFromRowLevelSecurity` or
+ * `OwnerUserID === user.ID`), and `BaseEntity.CheckPermissions(Update)` stay 100% consistent.
+ */
+export function CanUserEditQuery(
   queryInfo: MJQueryEntityExtended | null | undefined,
   user: UserInfo | null | undefined,
   provider?: IMetadataProvider | null,
@@ -189,9 +196,13 @@ export function CanPersistQueryDisplayToRecord(
   if (!queryInfo?.ID) {
     return false;
   }
+  let passedRecordCheck = false;
   if (typeof queryInfo.CheckPermissions === 'function') {
     try {
-      return queryInfo.CheckPermissions(EntityPermissionType.Update, false);
+      if (!queryInfo.CheckPermissions(EntityPermissionType.Update, false)) {
+        return false;
+      }
+      passedRecordCheck = true;
     } catch {
       return false;
     }
@@ -200,9 +211,26 @@ export function CanPersistQueryDisplayToRecord(
   const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Queries') : undefined;
   if (entityInfo && user) {
     const perms = entityInfo.GetUserPermisions(user);
-    return Boolean(perms?.CanUpdate);
+    if (!perms?.CanUpdate) {
+      return false;
+    }
+    if (typeof entityInfo.UserExemptFromRowLevelSecurity === 'function') {
+      const exempt = entityInfo.UserExemptFromRowLevelSecurity(user, EntityPermissionType.Update);
+      if (!exempt && !UUIDsEqual(queryInfo.OwnerUserID, user.ID)) {
+        return false;
+      }
+    }
+    return true;
   }
-  return false;
+  return passedRecordCheck;
+}
+
+export function CanPersistQueryDisplayToRecord(
+  queryInfo: MJQueryEntityExtended | null | undefined,
+  user: UserInfo | null | undefined,
+  provider?: IMetadataProvider | null,
+): boolean {
+  return CanUserEditQuery(queryInfo, user, provider);
 }
 
 /**

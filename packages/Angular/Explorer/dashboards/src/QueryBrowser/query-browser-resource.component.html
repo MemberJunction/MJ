@@ -159,6 +159,51 @@
           [Message]="NoQueryResultsMessage" />
       }
 
+      <!-- Pinned Favorites Section -->
+      @if (!isLoading && FavoriteQueries.length > 0) {
+        <div class="favorites-section" data-testid="qb-favorites-section">
+          <button
+            type="button"
+            class="favorites-header"
+            [attr.aria-expanded]="FavoritesSectionExpanded"
+            (click)="ToggleFavoritesSection()">
+            <i class="fa-solid expand-icon"
+              [class.fa-chevron-down]="FavoritesSectionExpanded"
+              [class.fa-chevron-right]="!FavoritesSectionExpanded"
+              aria-hidden="true"></i>
+            <i class="fa-solid fa-star favorites-star-icon" aria-hidden="true"></i>
+            <span class="favorites-title">Favorites</span>
+            <span class="category-count">({{ FavoriteQueries.length }})</span>
+          </button>
+          @if (FavoritesSectionExpanded) {
+            <div class="favorites-list">
+              @for (favQuery of FavoriteQueries; track trackByQuery($index, favQuery)) {
+                <div class="query-item"
+                  [class.selected]="IsQuerySelected(favQuery)"
+                  (click)="selectQuery(favQuery, $event)">
+                  <span class="status-dot"
+                    [style.background]="getStatusColor(favQuery.Status)"
+                    [title]="favQuery.Status"></span>
+                  <i class="fa-solid fa-file-code query-icon" aria-hidden="true"></i>
+                  <div class="query-info" [title]="favQuery.Description || favQuery.Name">
+                    <span class="query-name">{{ favQuery.Name }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="query-favorite-btn query-favorite-btn--active"
+                    data-testid="qb-fav-section-star-btn"
+                    (click)="ToggleQueryFavorite(favQuery, $event)"
+                    title="Remove from favorites"
+                    aria-label="Remove query from favorites">
+                    <i class="fa-solid fa-star" aria-hidden="true"></i>
+                  </button>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      }
+
       <!-- Category Tree -->
       @if (!isLoading && queries.length > 0) {
         <div class="category-tree">
@@ -229,11 +274,37 @@
             </button>
           }
           @if (CanEditQuery(selectedQuery)) {
-            <button mjButton type="button" variant="outline" size="sm" (click)="OpenEditDrawer(selectedQuery)" title="Edit Query">
+            <button mjButton type="button" variant="outline" size="sm" data-testid="qb-edit-query-btn" (click)="OpenEditDrawer(selectedQuery)" title="Edit Query">
               <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
               <span>Edit</span>
             </button>
           }
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            class="qb-header-fav-btn"
+            [class.qb-header-fav-btn--active]="IsQueryFavorite(selectedQuery)"
+            data-testid="qb-selected-favorite-btn"
+            [attr.aria-pressed]="IsQueryFavorite(selectedQuery)"
+            (click)="ToggleQueryFavorite(selectedQuery)"
+            [title]="IsQueryFavorite(selectedQuery) ? 'Remove from favorites' : 'Add to favorites'"
+            [attr.aria-label]="IsQueryFavorite(selectedQuery) ? 'Remove query from favorites' : 'Add query to favorites'">
+            <i [class]="IsQueryFavorite(selectedQuery) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            data-testid="qb-open-full-record-btn"
+            (click)="OpenSelectedQueryFullRecord()"
+            title="Open full MJ: Queries entity form"
+            aria-label="Open full query record">
+            <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+            <span>Open Record</span>
+          </button>
         </div>
       </div>
       <mj-query-viewer
@@ -243,7 +314,7 @@
         [SelectionMode]="'multiple'"
         (EntityLinkClick)="onEntityLinkClick($event)"
         (RowDoubleClick)="onRowDoubleClick($event)"
-        (OpenQueryRecord)="onOpenQueryRecord($event)"
+        (OpenRecordRequested)="onOpenQueryRecord($event)"
         (DrilldownNavigateRequested)="OnDrilldownNavigateRequested($event)"
         (CompositionTokenClick)="onCompositionTokenClick($event)"
         (QueryComplete)="onViewerQueryComplete($event)">
@@ -315,6 +386,17 @@
                   {{ query.Status }}
                 </span>
               }
+              <button
+                type="button"
+                class="query-favorite-btn"
+                [class.query-favorite-btn--active]="IsQueryFavorite(query)"
+                data-testid="qb-item-favorite-btn"
+                [attr.aria-pressed]="IsQueryFavorite(query)"
+                (click)="ToggleQueryFavorite(query, $event)"
+                [title]="IsQueryFavorite(query) ? 'Remove from favorites' : 'Add to favorites'"
+                [attr.aria-label]="IsQueryFavorite(query) ? 'Remove from favorites' : 'Add to favorites'">
+                <i [class]="IsQueryFavorite(query) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+              </button>
               @if (CanEditQuery(query)) {
                 <button class="query-details-btn" type="button" (click)="OpenEditDrawer(query, $event)" title="Edit query" [attr.aria-label]="'Edit ' + query.Name" [attr.data-testid]="'query-edit-btn-' + query.Name">
                   <i class="fa-solid fa-pen-to-square"></i>
@@ -339,9 +421,29 @@
   <div class="query-drawer-backdrop" (click)="OnDrawerBackdropClick()"></div>
 }
 
-<!-- Query Drawer Panel -->
+<!-- Query Drawer Panel (Resizable) -->
 @if (ShowQueryDrawer) {
-  <div class="query-drawer">
+  <div
+    class="query-drawer"
+    [class.query-drawer--resizing]="IsResizingEditDrawer"
+    [style.width.px]="EditDrawerWidthPx"
+    data-testid="qb-edit-query-drawer">
+    <div
+      class="query-drawer-resize-handle"
+      [class.query-drawer-resize-handle--active]="IsResizingEditDrawer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize edit query drawer"
+      tabindex="0"
+      data-testid="qb-edit-drawer-resize-handle"
+      [attr.aria-valuenow]="EditDrawerWidthPx"
+      [attr.aria-valuemin]="MinEditDrawerWidthPx"
+      [attr.aria-valuemax]="MaxEditDrawerWidthPx"
+      title="Drag to resize (double-click to reset)"
+      (mousedown)="OnEditDrawerResizeStart($event)"
+      (dblclick)="ResetEditDrawerWidth()"
+      (keydown)="OnEditDrawerResizeKeydown($event)">
+    </div>
 
     <!-- Drawer Header -->
     <div class="query-drawer-header">
@@ -354,9 +456,25 @@
           }
         </div>
       </div>
-      <button class="query-drawer-close" (click)="CloseDrawer()" title="Close" aria-label="Close">
-        <i class="fa-solid fa-times"></i>
-      </button>
+      <div class="query-drawer-header-actions">
+        @if (DrawerMode === 'edit' && DrawerQueryId) {
+          <button
+            mjButton
+            type="button"
+            Variant="outline"
+            Size="sm"
+            data-testid="qb-drawer-open-record-btn"
+            (click)="OpenFullRecord()"
+            title="Open full MJ: Queries entity form"
+            aria-label="Open full query record">
+            <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+            <span>Full Form</span>
+          </button>
+        }
+        <button type="button" class="query-drawer-close" (click)="CloseDrawer()" title="Close" aria-label="Close">
+          <i class="fa-solid fa-times"></i>
+        </button>
+      </div>
     </div>
 
     <!-- Drawer Body -->
@@ -470,7 +588,7 @@
         <button mjButton type="button" variant="primary" size="sm"
           data-testid="query-drawer-save-btn"
           (click)="SaveDrawer()"
-          [disabled]="IsSavingDrawer || !DrawerName.trim()">
+          [disabled]="IsSavingDrawer || !DrawerName.trim() || !CanSaveDrawer">
           @if (IsSavingDrawer) {
             <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Saving...
           } @else {
