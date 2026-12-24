@@ -78,6 +78,7 @@ export const DEFAULT_CARDS_CONFIG: Readonly<CardsViewConfigSpec> = {
   groupByField: null,
   showQuickActions: true,
   enableMultiSelect: false,
+  drilldownTarget: null,
 };
 
 /** Default Kanban configuration aligned with `KanbanViewConfigSpec`. */
@@ -105,6 +106,7 @@ export const DEFAULT_KANBAN_CONFIG: Readonly<KanbanViewConfigSpec> = {
   enableQuickAdd: false,
   allowCardDrag: true,
   compactMode: false,
+  drilldownTarget: null,
 };
 
 /** Default Chart configuration aligned with `ChartViewConfigSpec`. */
@@ -135,6 +137,7 @@ export const DEFAULT_CHART_CONFIG: Readonly<ChartViewConfigSpec> = {
   activeDrilldownTabId: null,
   drilldownSplitSize: 40,
   compactCardMode: false,
+  drilldownTarget: null,
 };
 
 /** Default Pivot configuration aligned with `PivotViewConfigSpec`. */
@@ -160,6 +163,7 @@ export const DEFAULT_PIVOT_CONFIG: Readonly<PivotViewConfigSpec> = {
   activeDrilldownTabId: null,
   drilldownSplitSize: 40,
   compactCardMode: false,
+  drilldownTarget: null,
 };
 
 /** Default Timeline configuration aligned with `TimelineViewConfigSpec`. */
@@ -236,6 +240,7 @@ export const DEFAULT_MAP_CONFIG: Readonly<MapViewConfigSpec> = {
   showUnmappedIndicator: true,
   spatialBoundsFilter: null,
   displayState: {},
+  drilldownTarget: null,
 };
 
 /** Default Cluster configuration aligned with `ClusterViewConfigSpec`. */
@@ -250,6 +255,7 @@ export const DEFAULT_CLUSTER_CONFIG: Readonly<ClusterViewConfigSpec> = {
   showOutlierCallouts: true,
   showSemanticLabels: true,
   cachedLabels: null,
+  drilldownTarget: null,
 };
 
 /** Default TagCloud configuration aligned with `TagCloudViewConfigSpec`. */
@@ -265,6 +271,7 @@ export const DEFAULT_TAG_CLOUD_CONFIG: Readonly<TagCloudViewConfigSpec> = {
   drilldownTabs: [],
   activeDrilldownTabId: null,
   drilldownSplitSize: 40,
+  drilldownTarget: null,
 };
 
 /** Default Graph configuration aligned with `GraphViewConfigSpec`. */
@@ -284,6 +291,7 @@ export const DEFAULT_GRAPH_CONFIG: Readonly<GraphViewConfigSpec> = {
   directedEdges: true,
   drilldownTabs: [],
   activeDrilldownTabId: null,
+  drilldownTarget: null,
 };
 
 /** Default Hierarchy configuration aligned with `HierarchyViewConfigSpec`. */

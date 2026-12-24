@@ -11,6 +11,11 @@
   overflow: hidden;
 }
 
+.mj-dv-root--nested {
+  height: auto;
+  min-height: 0;
+}
+
 .mj-dv-sr-only {
   position: absolute;
   width: 1px;

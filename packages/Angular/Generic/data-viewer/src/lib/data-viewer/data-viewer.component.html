@@ -1,4 +1,4 @@
-<div class="mj-dv-root" [attr.aria-label]="AriaLabel">
+<div class="mj-dv-root" [class.mj-dv-root--nested]="NestingDepth > 0" [attr.aria-label]="AriaLabel">
   <div class="mj-dv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
 
   @if (ShowToolbar) {

@@ -104,7 +104,7 @@ import {
       (SelectionChanged)="SelectionChange.emit($event)">
     </mj-data-grid>
   `,
-  styles: [`:host { display: block; width: 100%; height: 100%; min-height: 240px; }`],
+  styles: [`:host { display: block; width: 100%; height: 100%; min-height: 240px; } :host-context(.mj-detail-nested-host) { height: auto; min-height: 0; }`],
 })
 export class GridDataRendererComponent extends BaseDataRendererComponent<GridViewConfigSpec> {
   public readonly ViewTypeName = 'Grid' as const;

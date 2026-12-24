@@ -666,7 +666,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     }
     const provider = this.ProviderToUse;
     const parentEntityName = this.schema?.Name ?? '';
-    const parentEntityIcon = parentEntityName && provider
+    const hasEntityByName = Boolean(provider && typeof provider.EntityByName === 'function');
+    const parentEntityIcon = parentEntityName && hasEntityByName
       ? this.normalizeIconClass(provider.EntityByName(parentEntityName)?.Icon)
       : '';
 
@@ -684,7 +685,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
         return parentEntityIcon || 'fa-solid fa-puzzle-piece';
       }
       case 'related-view': {
-        const relIcon = panel.relatedEntityName && provider
+        const relIcon = panel.relatedEntityName && hasEntityByName
           ? this.normalizeIconClass(provider.EntityByName(panel.relatedEntityName)?.Icon)
           : '';
         if (relIcon) {
@@ -696,6 +697,11 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       }
       case 'record-overview':
         return parentEntityIcon || 'fa-solid fa-id-card';
+      case 'related-query': {
+        const state = this.panelStates.get(panel.id);
+        const vt = state?.EffectiveViewType ?? (panel.viewType && panel.viewType !== 'inherit' ? panel.viewType : 'Grid');
+        return vt === 'Grid' ? 'fa-solid fa-database' : this.defaultViewTypeIcon(vt);
+      }
       case 'self-hierarchy':
         return parentEntityIcon || 'fa-solid fa-sitemap';
       case 'custom-slot':

@@ -38,3 +38,13 @@
   border-top-color: var(--mj-brand-primary);
   border-radius: 50%;
 }
+
+:host-context(.mj-detail-nested-host) {
+  height: auto;
+  min-height: 0;
+}
+
+:host-context(.mj-detail-nested-host) .mj-dg-host {
+  height: auto;
+  min-height: 0;
+}

@@ -182,7 +182,11 @@ const DEFAULT_ROW_HEIGHT_BY_DENSITY: Readonly<Record<GridDensity, number>> = {
 const DEFAULT_HEADER_HEIGHT_PX = 40; // Standard Quartz grid header row height
 const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default master-detail panel height when unspecified
 const MIN_DETAIL_ROW_HEIGHT_PX = 72; // Minimum auto-measured detail row height preventing collapsed panels
-const DETAIL_HEIGHT_BUFFER_PX = 20; // Vertical padding buffer around auto-measured detail row content
+const DETAIL_HEIGHT_BUFFER_PX = 4; // Subpixel/border safety buffer; .mj-detail-content already provides vertical padding
+const MAX_NESTED_GRID_HEIGHT_PX = 340; // Caps collapsed nested child grids (~7 rows) before scrolling cleanly inside a detail card
+const MAX_NESTED_EXPANDED_GRID_HEIGHT_PX = 560; // Caps nested child grids with open Depth 2+ detail rows while shrinking short trees snugly
+const NESTED_GRID_TOOLBAR_HEIGHT_PX = 46; // Matches .mj-grid-toolbar min-height when toolbar is visible inside a nested grid
+const NESTED_GRID_CHROME_ALLOWANCE_PX = 14; // Border + horizontal scrollbar breathing room for snug nested AG Grid shells
 const DETAIL_HEIGHT_CHANGE_THRESHOLD_PX = 4; // Minimum height delta before notifying AG Grid to avoid resize thrash
 const DETAIL_RESIZE_DEBOUNCE_MS = 24; // Short debounce coalescing rapid nested detail ResizeObserver bursts
 const MAX_AUTO_EXPANDED_ROWS = 10; // Caps defaultExpandedDepth auto-expansion to prevent initial query storms
@@ -1271,6 +1275,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agShellEl!.setAttribute('data-density', density);
     this.agShellEl!.setAttribute('data-mj-depth', String(this.depth));
     this.updateAgToolbarChrome(sorted);
+    this.syncNestedGridHeight(sorted.length, baseRowHeight, pinnedBottomRowData.length > 0);
 
     if (!this.gridApi) {
       const gridTheme = themeQuartz.withPart(colorSchemeVariable).withParams({
@@ -1821,9 +1826,49 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     hostEl.style.setProperty('--mj-detail-expander-center', `${expanderCenter}px`);
   }
 
-    private recordMeasuredDetailHeight(rowKey: string, heightPx: number): void {
+  private recordMeasuredDetailHeight(rowKey: string, heightPx: number): void {
     if (!rowKey || !Number.isFinite(heightPx) || heightPx <= 0) return;
     this.measuredDetailHeights.set(rowKey, heightPx);
+    if (this.depth > 0) {
+      this.syncNestedGridHeight();
+    }
+  }
+
+  /**
+   * Sizes nested Master-Detail grids (Depth > 0) snugly to their actual row + expanded-detail height
+   * up to a clean scroll cap so 1-3 row child tables never leave 200px+ of empty whitespace below them.
+   */
+  private syncNestedGridHeight(dataRowCount?: number, baseRowHeight?: number, hasFooter?: boolean): void {
+    if (!this.agShellEl || !this.agHostEl) return;
+    if (this.depth <= 0) {
+      this.agShellEl.style.removeProperty('height');
+      this.agShellEl.style.removeProperty('min-height');
+      this.agHostEl.style.removeProperty('min-height');
+      return;
+    }
+    const density = this.config.density ?? 'comfortable';
+    const rowH = baseRowHeight ?? this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[density];
+    const count = Math.max(1, dataRowCount ?? this.GetFilteredRecords().length);
+    const toolbarH = this.config.showToolbar !== false ? NESTED_GRID_TOOLBAR_HEIGHT_PX : 0;
+    let expandedDetailH = 0;
+    let hasExpanded = false;
+    for (const key of this.expandedKeys) {
+      hasExpanded = true;
+      expandedDetailH += this.measuredDetailHeights.get(key) ?? this.resolveDefaultDetailHeight();
+    }
+    const footerH = (hasFooter ?? Boolean(this.config.showTotalsFooter)) ? rowH : 0;
+    const naturalH =
+      toolbarH +
+      DEFAULT_HEADER_HEIGHT_PX +
+      count * rowH +
+      expandedDetailH +
+      footerH +
+      NESTED_GRID_CHROME_ALLOWANCE_PX;
+    const maxH = hasExpanded ? MAX_NESTED_EXPANDED_GRID_HEIGHT_PX : MAX_NESTED_GRID_HEIGHT_PX;
+    const clampedH = Math.min(maxH, Math.max(MIN_DETAIL_ROW_HEIGHT_PX, Math.ceil(naturalH)));
+    this.agShellEl.style.height = `${clampedH}px`;
+    this.agShellEl.style.minHeight = '0';
+    this.agHostEl.style.minHeight = '0';
   }
 
   /** Retain measured heights for rows still present so refreshes avoid collapsing expanded rows back to the default height. */
