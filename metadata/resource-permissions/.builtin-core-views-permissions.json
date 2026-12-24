@@ -1,0 +1,206 @@
+[
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "9D16EA0E-F3F0-4178-B125-721A17A34695",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "DD8475A7-8386-4CC7-9902-79C033BD1E35"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "C6DC5694-2C88-49B4-ACF5-7198BC06D8A9",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "9C53FABA-5F58-45D2-90A7-D23C76942216"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "73F2C67A-B324-43F6-A2F5-3C31C6EB8263",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "147785D4-568C-405B-A77E-9E275D3745F1"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "A981C4EF-EF6B-4A6C-82BF-0AF80AD248C6",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "B98CE26B-2CBD-4784-B3FC-FA19C7380D6D"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "FC6CEFB4-7A0D-452A-85CF-A2FB693ACE07",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "4DE11CF7-325C-43E4-BAA5-E5F7709BAED0"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "846D64DA-556D-42FB-8EA1-E19B08DD93F6",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "29637936-74C2-4A0B-B235-E5D14F9A144C"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "43859321-C4CA-405E-B6DC-2A7F688E72DA",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "D893350E-729A-47DA-AF73-D5C3F2A948CC"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "2FB4833A-C5B3-424B-ABF3-712FB4897D18",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "7180F0D0-EED7-4C10-9986-9AB5CC1DC200"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "2F1F7BFB-5577-4270-908A-B83A1FBC22B5",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "15E9C302-EF5E-49D4-8042-132F34EAB09F"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "B5AEB1E1-A0DE-4108-9709-DF9E95BF90EF",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "89E990B1-FE91-4491-BB7D-20C2F5AAE7E8"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "5D49A309-CF0C-4FB2-A2EF-10CC14BE9832",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "202A48C1-DDC7-4482-8055-39199C9C821E"
+    }
+  },
+  {
+    "fields": {
+      "ResourceTypeID": "@lookup:MJ: Resource Types.Name=User Views",
+      "ResourceRecordID": "42B99DD0-45D7-4E32-91F6-7D859031B3B8",
+      "Type": "Role",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "View",
+      "Status": "Approved",
+      "SharedByUserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "StartSharingAt": null,
+      "EndSharingAt": null,
+      "UserID": null
+    },
+    "primaryKey": {
+      "ID": "C9BCF73F-D967-4910-8EF0-47BC2DEA4E87"
+    }
+  }
+]

@@ -3235,6 +3235,39 @@
           "primaryKey": {
             "ID": "FCE16B57-9D52-463D-8D90-D7AD1BBEBE44"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0351 - GraphQL Resolver Auth and IDOR Matrix",
+            "Sequence": 89,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D7BB2660-B9EF-4F4D-B27D-005FB7B44254"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0352 - Live-Wire HTTP/WS JWT and Subscription Isolation Pen-IT",
+            "Sequence": 90,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C64CA1C6-D47A-4B43-9D65-5187537AFF8E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0353 - FLS Exfiltration, SQLi Escape and Stored-XSS Pen-IT",
+            "Sequence": 91,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8A3F89D3-BBB9-4BE0-AB62-60B338C1F9BA"
+          }
         }
       ]
     },

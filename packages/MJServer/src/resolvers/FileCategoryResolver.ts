@@ -1,4 +1,5 @@
 import { CompositeKey, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, Metadata, RunView } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import { MJFileCategoryEntity, MJFileEntity } from '@memberjunction/core-entities';
 import { AppContext, Arg, Ctx, DeleteOptionsInput, Int, Mutation } from '@memberjunction/server';
 import { mj_core_schema } from '../config.js';
@@ -27,50 +28,55 @@ export class FileCategoryResolver extends FileCategoryResolverBase {
     options = DeleteOptionsInput.SanitizeFromWire(options, 'MJ: File Categories', userPayload?.email);
 
     const user = this.GetUserFromPayload(userPayload);
+    if (!user) {
+      throw new Error('User is not authenticated');
+    }
     const fileEntity = await p.GetEntityObject<MJFileEntity>('MJ: Files', user);
     const fileCategoryEntity = await p.GetEntityObject<MJFileCategoryEntity>('MJ: File Categories', user);
 
     fileEntity.CheckPermissions(EntityPermissionType.Update, true);
     fileCategoryEntity.CheckPermissions(EntityPermissionType.Delete, true);
 
-    await fileCategoryEntity.Load(ID);
+    const loaded = await fileCategoryEntity.Load(ID);
+    if (!loaded) {
+      return null;
+    }
     // fls-guard: loaded as the caller; width follows its user
     const returnValue = fileCategoryEntity.GetAll();
 
     // Any files using the deleted category fall back to its parent
     await p.BeginTransaction();
     try {
-      // SHOULD USE BaseEntity for each of these records to ensure object model
-      // is used everywhere - new code below. The below is SLOWER than a single
-      // Update statement, but it ensures that the object model is used everywhere
-      // in case there are sub-classes and business logic/etc for the updates
-      // the direct SQL would bypass that logic.
-
-      // const sSQL = `UPDATE [${mj_core_schema}].[File]
-      //                 SET [CategoryID]=${fileCategoryEntity.ParentID}
-      //                 WHERE [CategoryID]=${fileCategoryEntity.ID}`;
-
-      // await dataSource.query(sSQL);
       const rv = new RunView();
       const filesResult = await rv.RunView(
         {
           EntityName: 'MJ: Files',
-          ExtraFilter: `CategoryID='${fileCategoryEntity.ID}'`,
+          ExtraFilter: `CategoryID='${EscapeSQLString(fileCategoryEntity.ID)}'`,
           ResultType: 'entity_object',
         },
         user
       );
-      if (filesResult) {
-        // iterate through each of the files in filesResult.Results
-        // and update the CategoryID to fileCategoryEntity.ParentID
-        for (const file of filesResult.Results) {
-          const fileEntity = await p.GetEntityObject<MJFileEntity>('MJ: Files', user);
-          await fileEntity.Load(file.ID);
-          fileEntity.CategoryID = fileCategoryEntity.ParentID;
-          await fileEntity.Save();
+      if (!filesResult?.Success) {
+        throw new Error(`Failed to load files for category ${fileCategoryEntity.ID}: ${filesResult?.ErrorMessage ?? 'unknown error'}`);
+      }
+      // iterate through each of the files in filesResult.Results
+      // and update the CategoryID to fileCategoryEntity.ParentID
+      for (const file of filesResult.Results) {
+        const fileToUpdate = await p.GetEntityObject<MJFileEntity>('MJ: Files', user);
+        const fileLoaded = await fileToUpdate.Load(file.ID);
+        if (!fileLoaded) {
+          throw new Error(`Failed to load file ${file.ID} while reassigning category`);
+        }
+        fileToUpdate.CategoryID = fileCategoryEntity.ParentID;
+        const saved = await fileToUpdate.Save();
+        if (!saved) {
+          throw new Error(`Failed to update file ${file.ID}: ${fileToUpdate.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
       }
-      await fileCategoryEntity.Delete(options);
+      const deleted = await fileCategoryEntity.Delete(options);
+      if (!deleted) {
+        throw new Error(`Failed to delete file category ${fileCategoryEntity.ID}: ${fileCategoryEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+      }
       await p.CommitTransaction();
     } catch (error) {
       await p.RollbackTransaction();

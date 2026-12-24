@@ -11,7 +11,27 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "bar",
+              "categoryField": "ModelID",
+              "valueField": "OwnCost",
+              "op": "sum",
+              "sortBy": "value_desc",
+              "topN": 12,
+              "orientation": "horizontal",
+              "showDataLabels": true,
+              "legendPosition": "hidden",
+              "valueFormat": "currency"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

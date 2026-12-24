@@ -1221,6 +1221,8 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 // Attribution follows the VISITOR even when `runUser` is elevated: the delegated run
                 // row and its context-memory scope must stay the person's, not the system user's.
                 AttributionUserID: contextUser.ID,
+                // Client-tool session/request ownership follows the pre-elevation principal, NEVER `runUser`.
+                ClientToolOwnerUser: userPayload.ElevatedFrom ?? contextUser,
                 // Nest the delegated target-agent run under the co-agent observability run (when present).
                 ParentRunID: runIDs.CoAgentRunID,
                 // The client-tool channel is keyed on the browser session id, so the delegated run can call

@@ -131,6 +131,59 @@ describe('MJDuplicateRunEntityServer', () => {
         loadMock.mockClear();
         getDuplicateRecordsMock.mockReset();
         delete globalStore['___MJDuplicateRunDetectionInFlight'];
+        delete globalStore['___PipelineProgressRunOwners'];
+        delete globalStore['___PipelineProgressRunOwnersRegister'];
+        delete globalStore['___PipelineProgressRunOwnersClear'];
+    });
+
+    it('registers StartedByUserID and clears it on completion in the shared PipelineProgress owner registry (F-6, F-4)', async () => {
+        const registerSpy = vi.fn();
+        const clearSpy = vi.fn();
+        globalStore['___PipelineProgressRunOwnersRegister'] = registerSpy;
+        globalStore['___PipelineProgressRunOwnersClear'] = clearSpy;
+        runViewMock.mockResolvedValue({
+            Success: true,
+            Results: [{ ID: 'doc-1', EntityID: 'entity-1', PotentialMatchThreshold: 0.75, AbsoluteMatchThreshold: 0.92 }],
+        });
+        getDuplicateRecordsMock.mockResolvedValue({ Status: 'Success', PotentialDuplicateResult: [] });
+
+        const run = new MJDuplicateRunEntityServer();
+        const validRunId = 'f2a00352-0000-4000-8000-000000000099';
+        const startedById = '11111111-0000-4000-8000-000000000099';
+        Object.assign(run, { ID: validRunId, StartedByUserID: startedById });
+        await (run as unknown as { runDetectionAsync: () => Promise<void> }).runDetectionAsync();
+
+        expect(registerSpy).toHaveBeenCalledWith(validRunId, startedById);
+        expect(clearSpy).toHaveBeenCalledWith(validRunId);
+        const publishedPayloads = publishMock.mock.calls.map(c => c[1] as { OwnerUserID?: string });
+        expect(publishedPayloads[0].OwnerUserID).toBe(startedById);
+    });
+
+    it('clears the registered PipelineProgress owner in finally when duplicate detection fails (F-4)', async () => {
+        const registerSpy = vi.fn();
+        const clearSpy = vi.fn();
+        globalStore['___PipelineProgressRunOwnersRegister'] = registerSpy;
+        globalStore['___PipelineProgressRunOwnersClear'] = clearSpy;
+        runViewMock.mockResolvedValue({
+            Success: true,
+            Results: [{ ID: 'doc-1', EntityID: 'entity-1', PotentialMatchThreshold: 0.75, AbsoluteMatchThreshold: 0.92 }],
+        });
+        getDuplicateRecordsMock.mockResolvedValue({
+            Status: 'Error',
+            ErrorMessage: 'Vector index unavailable',
+            PotentialDuplicateResult: [],
+        });
+
+        const run = new MJDuplicateRunEntityServer();
+        const validRunId = 'f2a00352-0000-4000-8000-000000000100';
+        const startedById = '11111111-0000-4000-8000-000000000100';
+        Object.assign(run, { ID: validRunId, StartedByUserID: startedById });
+        await (run as unknown as { runDetectionAsync: () => Promise<void> }).runDetectionAsync();
+
+        expect(registerSpy).toHaveBeenCalledWith(validRunId, startedById);
+        expect(clearSpy).toHaveBeenCalledWith(validRunId);
+        expect(run.ProcessingStatus).toBe('Failed');
+        expect(run.ProcessingErrorMessage).toBe('Vector index unavailable');
     });
 
     it('marks run as Failed with ProcessingErrorMessage and emits error when detector returns Status === Error', async () => {

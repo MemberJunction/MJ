@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { RunTape } from '@memberjunction/testing-engine-base';
 import {
@@ -413,7 +414,7 @@ describe('RunTapeViewerComponent (DOM)', () => {
       .mockResolvedValue({
         Success: false,
         ErrorMessage: `Access denied for MJ: AI Agent Runs record ${restrictedUuid}`,
-      } as never);
+      });
 
     try {
       TestBed.configureTestingModule({
@@ -421,7 +422,9 @@ describe('RunTapeViewerComponent (DOM)', () => {
       });
       const fixture = TestBed.createComponent(RunTapeViewerComponent);
       const comp = fixture.componentInstance;
-      comp.Provider = { CurrentUser: { ID: 'u-1' } } as never;
+      const currentUser = { ID: 'u-1' } satisfies Pick<UserInfo, 'ID'>;
+      const providerStub = { CurrentUser: currentUser as unknown as UserInfo } satisfies Pick<IMetadataProvider, 'CurrentUser'>;
+      comp.Provider = providerStub as unknown as IMetadataProvider;
       comp.SourceEntity = 'MJ: AI Agent Runs';
       comp.SourceRunId = restrictedUuid;
       fixture.detectChanges();

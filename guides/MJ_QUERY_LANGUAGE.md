@@ -998,6 +998,8 @@ Each generated `DefineTypedQuery` descriptor embeds a deterministic `Signature: 
 
 ## Related Guides & Package References
 
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](QUERIES_AND_DISPLAY_GUIDE.md)** — Rendering stored queries across all 13+ display modalities, Query Builder walkthroughs, and Bidirectional View ↔ Query drill-downs
+
 - [Filter Builder and Evaluation](FILTER_BUILDER_AND_EVALUATION.md) — Translating filter state into executable queries
 - [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Selecting alternate base views in queries
 - [Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md) — Choosing between structured queries and search APIs

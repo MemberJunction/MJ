@@ -1,3 +1,4 @@
+// @world-module core-mj/livekit-room-registry
 /**
  * Deterministic multi-entity world fixtures for two-MJAPI multi-instance LiveKit coordination,
  * optimistic CAS SIP room claims, extension watcher leadership leases, cross-instance

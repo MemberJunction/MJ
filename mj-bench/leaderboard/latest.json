@@ -813,7 +813,9 @@
         }
       ],
       "paretoOptimal": true,
-      "paretoRank": 1
+      "paretoRank": 1,
+      "configKind": "blended-config",
+      "vendor": "Multi-Vendor"
     },
     {
       "rank": 2,
@@ -1624,7 +1626,9 @@
         }
       ],
       "paretoOptimal": true,
-      "paretoRank": 1
+      "paretoRank": 1,
+      "configKind": "blended-config",
+      "vendor": "Multi-Vendor"
     }
   ]
 }

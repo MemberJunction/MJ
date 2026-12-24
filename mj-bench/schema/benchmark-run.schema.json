@@ -25,12 +25,25 @@
     "schemaVersion": { "type": "string", "const": "1.0.0" },
     "benchmarkRunId": { "type": "string", "minLength": 1 },
     "benchmarkVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "definitionName": { "type": "string" },
     "mjVersion": { "type": "string", "minLength": 1 },
     "gitSha": { "type": "string", "minLength": 7 },
     "runDate": { "type": "string" },
     "configSlug": { "type": "string", "minLength": 1 },
     "aiConfigurationId": { "type": "string" },
     "aiConfigurationName": { "type": "string", "minLength": 1 },
+    "configKind": {
+      "type": "string",
+      "enum": ["single-model", "model-family", "blended-config"]
+    },
+    "vendor": { "type": "string" },
+    "modelFamily": { "type": "string" },
+    "modelsUsed": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "modelOverrideId": { "type": "string" },
+    "modelOverrideName": { "type": "string" },
     "judgeConfigName": { "type": "string", "minLength": 1 },
     "resolvedModels": {
       "type": "array",
@@ -56,6 +69,29 @@
     "status": {
       "type": "string",
       "enum": ["complete", "partial"]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "regression", "inconclusive"]
+    },
+    "inconclusiveReason": {
+      "type": "string",
+      "enum": [
+        "provider-auth-401",
+        "provider-rate-limit-429",
+        "provider-server-5xx",
+        "network-timeout",
+        "missing-credentials",
+        "model-substitution",
+        "judge-error",
+        "malformed-judge-output",
+        "unknown"
+      ]
+    },
+    "inconclusiveDetail": { "type": "string" },
+    "recommendedAction": {
+      "type": "string",
+      "enum": ["retry-or-alert-ops"]
     },
     "coverageRatio": {
       "type": "number",

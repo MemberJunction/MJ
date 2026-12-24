@@ -2,7 +2,7 @@ import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { KanbanGroupingEngine } from '@memberjunction/viewing-core';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { KanbanViewRendererComponent } from '../renderers/kanban-view-renderer.component';
+import { KanbanDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { KanbanViewPropSheetComponent } from '../renderers/kanban-view-prop-sheet.component';
 
 /**
@@ -17,7 +17,7 @@ export class KanbanViewType extends BaseViewTypeDescriptor {
   readonly Name = 'KanbanViewType';
   readonly DisplayName = 'Kanban';
   readonly Icon = 'fa-solid fa-columns';
-  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = KanbanViewRendererComponent;
+  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = KanbanDataRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = KanbanViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, provider?: IMetadataProvider): boolean {

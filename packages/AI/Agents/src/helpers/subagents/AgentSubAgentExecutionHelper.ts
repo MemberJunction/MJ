@@ -322,6 +322,7 @@ export class AgentSubAgentExecutionHelper {
                         ...templateParameters,
                     },
                     TrustReservedRunData: params.TrustReservedRunData,
+                    ...(params.clientToolOwnerUser ? { clientToolOwnerUser: params.clientToolOwnerUser } : {}),
                     context: subAgentContext,
                     verbose: params.verbose,
                     treeBudget: ctx.Hooks.EnsureTreeBudget(params),

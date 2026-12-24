@@ -54,6 +54,10 @@
         },
         "failOnTier1Critical": {
           "type": "boolean"
+        },
+        "advisoryMode": {
+          "type": "boolean",
+          "description": "When true, confirmed regressions are logged in shadow/advisory mode until empirical calibration validates thresholds."
         }
       }
     },
@@ -153,6 +157,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Optional path (relative to bench dir or repo root, contained inside bench dir) to the leaderboard history JSON artifact."
+    },
+    "calibrationPath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path (relative to bench dir or repo root, contained inside bench dir) to empirical variance calibration reports."
     }
   }
 }

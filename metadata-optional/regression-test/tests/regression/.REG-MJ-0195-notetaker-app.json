@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "REG-MJ-0195 - Notetaker App Studio Entry",
+    "Description": "Verifies the Notetaker application loads Studio and Recordings tabs cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to the Notetaker application at http://localhost:4200/app/notetaker (or via the application switcher dropdown). Wait until the Studio tab loads and confirm the Studio and Recordings navigation tabs render cleanly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/notetaker\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0195@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"The Notetaker application opens showing the Studio and Recordings navigation tabs\",\n    \"The Notetaker Studio workspace renders cleanly with recording controls or clear permission/device guidance\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 20,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "no-console-errors",
+          "weight": 0.4,
+          "config": {
+            "failOnError": true
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        }
+      ],
+      "scoringWeights": {
+        "no-console-errors": 0.4,
+        "llm-judge": 0.6
+      }
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,notetaker",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "42798A72-15B3-4BF7-AB79-CD04EFE6E630"
+  }
+}

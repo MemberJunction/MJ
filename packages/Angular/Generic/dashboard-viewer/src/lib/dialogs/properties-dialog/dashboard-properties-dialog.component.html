@@ -1,6 +1,43 @@
 @if (Visible) {
   <mj-dialog [Visible]="true" Size="lg" Title="Properties and wires" (Close)="Cancel()">
     <div class="dpd">
+      @if (AllowBoundEntityEdit) {
+      <div class="dpd__bound-entity" role="region" aria-label="Bound Entity (Record Dashboard)" data-testid="dpd-bound-entity-section">
+        <div class="dpd__label">Bound Entity (Record Dashboard)</div>
+        <p class="dpd__hint">
+          Bind this dashboard to an entity's primary key to embed it inside Grid Row Expansion panels and hide it from
+          top-level galleries and Home pickers by default.
+        </p>
+        <div class="dpd__row dpd__row--stretch">
+          <div class="dpd__field">
+            <label for="dpd-bound-entity-select">Entity</label>
+            <select
+              id="dpd-bound-entity-select"
+              class="mj-input"
+              data-testid="dpd-bound-entity-select"
+              [value]="EditBoundEntityName"
+              (change)="OnBoundEntitySelectChange($event)">
+              <option value="" [selected]="!EditBoundEntityName">None (Standalone Dashboard)</option>
+              @for (entity of AvailableEntities; track entity.ID) {
+                <option [value]="entity.Name" [selected]="entity.Name === EditBoundEntityName">{{ entity.DisplayNameOrName || entity.Name }} ({{ entity.Name }})</option>
+              }
+            </select>
+          </div>
+          @if (CanAddBoundEntityPrimaryKeyProperties) {
+            <button
+              mjButton
+              Variant="outline"
+              Size="sm"
+              type="button"
+              data-testid="dpd-add-pk-props-btn"
+              (click)="AddBoundEntityPrimaryKeyProperties()">
+              <i class="fa-solid fa-key" aria-hidden="true"></i> Add PK Property
+            </button>
+          }
+        </div>
+      </div>
+      }
+
       <section>
         <div class="dpd__label">Properties</div>
         <p class="dpd__hint">

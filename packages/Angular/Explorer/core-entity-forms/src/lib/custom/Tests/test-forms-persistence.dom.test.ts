@@ -30,6 +30,13 @@ function makeConfigRecord(initial: Record<string, unknown> | null = null) {
   };
 }
 
+
+function createStub<T extends object>(proto: T, props: Record<string, unknown>): T {
+  const instance = Object.create(proto) as T;
+  Object.assign(instance, props);
+  return instance;
+}
+
 describe('MJTestSuiteFormComponentExtended persistence & parity fixes', () => {
   const notifySpy = vi.fn();
   const getSettingSpy = vi.fn<() => string | undefined>(() => undefined);
@@ -49,7 +56,7 @@ describe('MJTestSuiteFormComponentExtended persistence & parity fixes', () => {
   });
 
   function createSuiteForm(overrides: Record<string, unknown> = {}): MJTestSuiteFormComponentExtended {
-    return Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    return createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       cdr,
       record: makeConfigRecord({ schemaVersion: 2, execution: { defaultTrials: 5, budgetCapUSD: 25 } }),
       MemberRubricByTestId: new Map<string, string | null>(),
@@ -199,7 +206,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
       rubricViewMode: 'draft',
       showShortcuts: true,
     }));
-    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       cdr,
       ActiveTab: 'overview',
       ActiveJsonView: 'input',
@@ -227,7 +234,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
       LatestResult: { CompleteMessage: 'Version bump conflict' },
     };
     const loadRubricSpy = vi.fn().mockResolvedValue(undefined);
-    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       cdr,
       RubricDraftVersionId: 'rv-1',
       ShowRubricPublishDialog: true,
@@ -260,7 +267,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
   });
 
   it('normalizes TargetType "AI Agent" to MJ: AI Agent Runs and binds Suites/Cancelled on promotion dialog (PR-5)', () => {
-    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       record: { ConfigurationObject: null },
       TestRuns: [{ TargetType: 'AI Agent', TargetLogID: 'agent-run-42' }],
       SuiteTests: [{ SuiteID: 's-1', Suite: 'Suite Alpha' }],
@@ -288,7 +295,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
         SetSettingDebounced: (_key: string, value: string) => { stored = value; },
       }),
     });
-    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       cdr,
       ActiveTab: 'overview',
       ActiveJsonView: 'input',
@@ -310,7 +317,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
     form.OnRubricViewingChange('draft');
     await form.ToggleShortcuts();
 
-    const restored = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const restored = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       cdr,
       ActiveTab: 'overview',
       ActiveJsonView: 'input',
@@ -377,7 +384,7 @@ describe('MJTestFormComponentExtended rubric publish & prefs fixes', () => {
       ],
       bands: [],
     };
-    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       cdr,
       RubricPublishedVersion: versionSnapshot,
       RubricSampleAnswers: [],
@@ -450,7 +457,7 @@ describe('MJTestSuiteFormComponentExtended PR-4, PR-6, PR-8, PR-11 regressions',
       get: () => ({ CreateSimpleNotification: notifySpy, OpenEntityRecord: openSpy }),
     });
 
-    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    const form = createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       cdr,
       record: makeConfigRecord({ schemaVersion: 1, canaryTemplate: { defaultTrafficPct: 15 } }),
       RunsLoaded: true,
@@ -510,7 +517,7 @@ describe('MJTestSuiteFormComponentExtended PR-4, PR-6, PR-8, PR-11 regressions',
         SetSettingDebounced: (_key: string, value: string) => { stored = value; },
       }),
     });
-    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    const form = createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       cdr,
       ActiveTab: 'overview',
       CohortFilter: 'All',
@@ -537,7 +544,7 @@ describe('MJTestSuiteFormComponentExtended PR-4, PR-6, PR-8, PR-11 regressions',
     form.ToggleFilters();
     await form.ToggleShortcuts();
 
-    const restored = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    const restored = createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       cdr,
       ActiveTab: 'overview',
       CohortFilter: 'All',
@@ -569,7 +576,7 @@ describe('MJTestSuiteFormComponentExtended PR-4, PR-6, PR-8, PR-11 regressions',
       Save: vi.fn().mockResolvedValueOnce(false),
       LatestResult: { CompleteMessage: 'Forbidden' },
     };
-    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    const form = createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       cdr,
       confirmService: { Confirm: confirmSpy },
       MemberRubricByTestId: new Map<string, string | null>([['t-1', 'rubric-old']]),
@@ -713,7 +720,7 @@ describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', 
 
   it('loads matrix data after analytics when restoring saved analytics + matrix or chart view (PR-3)', async () => {
     const order: string[] = [];
-    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    const form = createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       cdr,
       ActiveTab: 'analytics',
       AnalyticsView: 'matrix',
@@ -742,7 +749,7 @@ describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', 
 
     const pubNode = { id: 'p-1', name: 'Published Node' } as unknown as MJTestFormComponentExtended['RubricNodes'][number];
     const draftNode = { id: 'd-1', name: 'Draft Node' } as unknown as MJTestFormComponentExtended['RubricNodes'][number];
-    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+    const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
       RubricViewMode: 'draft',
       RubricPublishedVersion: { id: 'v-pub', rubricId: 'r-1', majorVersion: 1, minorVersion: 2, patchVersion: 0, instructions: null, passThreshold: 0.7, notApplicablePolicy: 'ExcludeAndRedistribute', scoreDisplayMin: 0, scoreDisplayMax: 100, nodes: [pubNode], scales: [], bands: [] },
       RubricDraftVersion: { id: 'v-draft', rubricId: 'r-1', majorVersion: null, minorVersion: null, patchVersion: null, instructions: null, passThreshold: 0.8, notApplicablePolicy: 'ExcludeAndRedistribute', scoreDisplayMin: 0, scoreDisplayMax: 100, nodes: [draftNode], scales: [], bands: [] },
@@ -787,7 +794,7 @@ describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', 
     });
 
     try {
-      const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+      const form = createStub<MJTestFormComponentExtended>(MJTestFormComponentExtended.prototype, {
         cdr,
         record: { ID: 't-1', RubricID: null, ConfigurationObject: null },
         SuiteTestsLoaded: true,
@@ -825,7 +832,7 @@ describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', 
 
   it('resolves SuiteDefaultRubricLabel to human-readable name without exposing raw UUIDs', () => {
     const rubricUuid = '12345678-1234-4123-8123-123456789abc';
-    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+    const form = createStub<MJTestSuiteFormComponentExtended>(MJTestSuiteFormComponentExtended.prototype, {
       record: { RubricID: null },
       SuiteRubricName: null,
       RubricOptions: [{ id: rubricUuid.toUpperCase(), name: 'Executive Brief' }],

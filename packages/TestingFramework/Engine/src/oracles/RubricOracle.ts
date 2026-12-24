@@ -3,8 +3,9 @@ import { RunView } from '@memberjunction/core';
 import type { AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
 import { ProviderRubricEngine, RubricContentRegistry } from '@memberjunction/rubrics';
-import type { OracleConfig, OracleInput, OracleResult } from '../types';
+import type { BenchmarkDiagnosticInfo, OracleConfig, OracleInput, OracleResult } from '../types';
 import type { IOracle } from './IOracle';
+import { ExtractJudgeErrorDiagnostics } from './judge-diagnostics';
 import { RenderJudgeEvidence, type JudgeOutputEvidence } from '../utils/judge-evidence';
 
 /** Default subject character budget matching `@memberjunction/rubrics` `RUBRIC_SUBJECT_BUDGET`. */
@@ -88,17 +89,29 @@ export class RubricOracle implements IOracle {
             content = RubricOracleContent(input, subjectBudget);
         }
 
-        const result = await engine.EvaluateRecord({
-            rubricId: settings.rubricId,
-            versionId: settings.rubricVersionId,
-            subjectEntityName: 'MJ: Test Runs',
-            subjectRecordId: input.testRunId,
-            contextEntityName: 'MJ: Tests',
-            contextRecordId: input.test?.ID,
-            passThreshold: settings.passThreshold ?? null,
-            evaluatorConfig: settings.evaluator,
-            content,
-        });
+        let result: Awaited<ReturnType<RubricOracleEngine['EvaluateRecord']>>;
+        try {
+            result = await engine.EvaluateRecord({
+                rubricId: settings.rubricId,
+                versionId: settings.rubricVersionId,
+                subjectEntityName: 'MJ: Test Runs',
+                subjectRecordId: input.testRunId,
+                contextEntityName: 'MJ: Tests',
+                contextRecordId: input.test?.ID,
+                passThreshold: settings.passThreshold ?? null,
+                evaluatorConfig: settings.evaluator,
+                content,
+            });
+        } catch (error) {
+            const message = `Rubric judge error: ${error instanceof Error ? error.message : String(error)}`;
+            return {
+                oracleType: this.type,
+                passed: false,
+                score: 0,
+                message,
+                diagnostics: ExtractJudgeErrorDiagnostics(error, message),
+            };
+        }
         const passed = result.outcome === 'Passed' || result.outcome === 'Scored';
         const label = settings.versionLabel ?? settings.rubricVersionId ?? 'published';
         const shown = result.displayScore ?? result.score ?? 0;
@@ -121,11 +134,19 @@ export class RubricOracle implements IOracle {
             provider,
             input.contextUser,
         );
+        const isExecutionFailure = result.outcome === 'Failed' || result.outcome === 'Error';
+        const diagnostics: BenchmarkDiagnosticInfo | undefined = isExecutionFailure
+            ? {
+                JudgeError: `${rubricLabel} v${label}: ${result.outcome}`,
+                IsExecutionError: true,
+            }
+            : undefined;
         return {
             oracleType: this.type,
             passed,
             score: result.score ?? 0,
             message: `${rubricLabel} v${label}: ${result.outcome} (${shown})`,
+            ...(diagnostics ? { diagnostics } : {}),
             details: {
                 RubricEvaluationID: result.evaluationId,
                 RubricVersionLabel: label,

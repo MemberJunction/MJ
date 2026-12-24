@@ -26,6 +26,13 @@ import { TestingReviewComponent } from './components/testing-review.component';
 
 const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() };
 
+
+function createStub<T extends object>(proto: T, props: Record<string, unknown>): T {
+  const instance = Object.create(proto) as T;
+  Object.assign(instance, props);
+  return instance;
+}
+
 describe('testing-workbench-data builders (PR-1, PR-3, PR-9)', () => {
   it('returns null/empty cleanly when no rows exist', () => {
     expect(BuildTestResultsMatrixData([], [])).toBeNull();
@@ -277,7 +284,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     expect(tsSource).not.toContain('HarborJsonDraft');
     expect(tsSource).not.toContain('LoadSubjectComparisonMatrix');
 
-    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+    const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
       cdr,
       DashboardState: null,
     });
@@ -286,7 +293,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
   });
 
   it('emits null for unavailable or proxy flywheel metrics instead of defaults (PR-3, PR-10)', () => {
-    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+    const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
       latestKPIs: null,
       ArchitectDataAvailable: false,
       ArchitectProposals: [],
@@ -326,7 +333,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     });
 
     try {
-      const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+      const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
         cdr,
         canaryLoadSeq: 0,
         ActiveCanarySplitTestId: 'canary-1',
@@ -365,7 +372,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     const confirmSpy = vi.fn().mockResolvedValue(true);
     const onTabSpy = vi.fn();
     const loadReportSpy = vi.fn().mockResolvedValue(undefined);
-    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+    const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
       cdr,
       confirmService: { Confirm: confirmSpy },
       navigationService: { OpenNavItemByName: onTabSpy },
@@ -401,7 +408,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
   });
 
   it('supports keyboard resizing on the Copilot drawer handle', () => {
-    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+    const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
       cdr,
       WorkbenchPrefs: {
         ActiveView: 'dashboard',
@@ -468,7 +475,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
       configurable: true,
       get: () => ({ CreateSimpleNotification: notifySpy, OpenEntityRecord: openSpy }),
     });
-    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {});
+    const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {});
     comp.OnOpenRubricVersion('ver-123');
     expect(openSpy).toHaveBeenCalledWith('MJ: Rubric Versions', expect.anything());
   });
@@ -562,7 +569,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
         SetSettingDebounced: (_key: string, val: string) => { stored = val; },
       }),
     });
-    const comp = Object.assign(Object.create(TestingReviewComponent.prototype) as TestingReviewComponent, {
+    const comp = createStub<TestingReviewComponent>(TestingReviewComponent.prototype, {
       cdr,
       CalibrationThreshold: 0.5,
     });
@@ -575,7 +582,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
   it('catches rejected FetchCanaryReport and populates CanaryErrorMessage without throwing (PR-11)', async () => {
     const fetchSpy = vi.spyOn(workbenchData, 'FetchCanaryReport').mockRejectedValue(new Error('RPC timeout'));
     try {
-      const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+      const comp = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
         cdr,
         canaryLoadSeq: 0,
         ActiveCanarySplitTestId: 'canary-1',

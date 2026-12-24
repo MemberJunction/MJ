@@ -1,0 +1,4 @@
+User View: {{ Name }}{% if Entity %} (Entity: {{ Entity }}){% endif %}{% if Category %} | Category: {{ Category }}{% endif %}{% if ViewType %} | View Type: {{ ViewType }}{% endif %}
+{% if Description %}{{ Description }}
+{% endif %}{% if SmartFilterPrompt %}Filter: {{ SmartFilterPrompt }}
+{% endif %}{% if GridState %}Columns: {{ GridState }}{% endif %}

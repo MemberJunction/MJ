@@ -1,8 +1,10 @@
+import type { DrilldownNavigateRequest } from '@memberjunction/ng-shared';
 import { Component, ViewChild, ElementRef, ChangeDetectorRef, OnInit, inject } from '@angular/core';
 import { BaseResourceComponent, NavigationService, HomeAppPinService, SafeDetectChanges } from '@memberjunction/ng-shared';
 import { ResourceData, MJUserViewEntityExtended, ViewInfo, UserViewEngine } from '@memberjunction/core-entities';
 import { RegisterClass, MJGlobal, MJEventType , UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, EntityInfo, BaseEntity, BaseEntityEvent, LogError } from '@memberjunction/core';
+import type { PlatformSQL } from '@memberjunction/core';
 import { FormResolverService } from '@memberjunction/ng-base-forms';
 import {
     DataLoadedEvent,
@@ -176,6 +178,7 @@ export class UserViewResource extends BaseResourceComponent {
     }
     public GridState: ViewGridState | null = null;
     public AlternateBaseView: string | null = null;
+    public ExtraFilter: string | PlatformSQL | undefined = undefined;
 
     /** @deprecated Use {@link GridState}. */
     public get gridState(): ViewGridState | null {
@@ -389,6 +392,8 @@ export class UserViewResource extends BaseResourceComponent {
             // record ID (tabs require ResourceRecordId) — that is NOT a saved-view ID.
             const recordId = data.ResourceRecordID;
             const isDynamicMarker = typeof recordId === 'string' && recordId.trim().toLowerCase() === 'dynamic';
+            const configExtraFilter = data.Configuration?.ExtraFilter as string | PlatformSQL | undefined;
+            this.ExtraFilter = configExtraFilter;
             // Case 1: Load view by ID
             if (recordId && !isDynamicMarker) {
                 await this.loadViewById(recordId);
@@ -397,7 +402,7 @@ export class UserViewResource extends BaseResourceComponent {
             else if (data.Configuration?.Entity) {
                 await this.loadDynamicView(
                     data.Configuration.Entity as string,
-                    data.Configuration.ExtraFilter as string | undefined,
+                    configExtraFilter,
                     data.Configuration.AlternateBaseView as string | undefined
                 );
             }
@@ -466,7 +471,7 @@ export class UserViewResource extends BaseResourceComponent {
     /**
      * Load a dynamic view (no saved view, just entity + filter + optional alternate base view)
      */
-    private async loadDynamicView(entityName: string, _extraFilter?: string, alternateBaseView?: string): Promise<void> {
+    private async loadDynamicView(entityName: string, extraFilter?: string | PlatformSQL, alternateBaseView?: string): Promise<void> {
         const entity = this.metadata.Entities.find(
             e => e.Name.trim().toLowerCase() === entityName.trim().toLowerCase()
         );
@@ -479,6 +484,7 @@ export class UserViewResource extends BaseResourceComponent {
         this.ViewEntity = null;
         this.GridState = null;
         this.AlternateBaseView = alternateBaseView || null;
+        this.ExtraFilter = extraFilter;
 
         // For dynamic views, we could create a synthetic viewEntity with just the WhereClause
         // but for now, we'll rely on the entity-viewer's default behavior
@@ -514,6 +520,11 @@ export class UserViewResource extends BaseResourceComponent {
     /** @deprecated Use {@link OnOpenRelatedRecord}. */
     public onOpenRelatedRecord(nav: ViewRelatedRecordNavigation): void {
       return this.OnOpenRelatedRecord(nav);
+    }
+
+    /** Opens a drill-down target View or Query in a full Explorer tab. */
+    public OnDrilldownNavigateRequested(event: DrilldownNavigateRequest): void {
+      this.navigationService.OpenDrilldownTarget(event);
     }
 
     /** Handles record open requests from `<mj-view-workspace>`. */
