@@ -85,6 +85,10 @@
 }
 
 /* F1: Consistent outline-based keyboard focus rings (never box-shadow alone) */
+.mj-display-root svg :is([tabindex], [role="button"], .mj-chart-mark, .mj-chart-slice, .data-point):focus:not(:focus-visible) {
+  outline: none;
+}
+
 .mj-display-root :is(
   button,
   a,
@@ -146,6 +150,11 @@
   font-size: 12px;
   color: var(--mj-text-secondary);
   flex-shrink: 0;
+}
+
+.mj-a11y-visual-bar--compact {
+  justify-content: flex-end;
+  padding: 4px 10px;
 }
 
 .mj-a11y-summary-text {

@@ -152,4 +152,30 @@ describe('ClusterScatterCanvasComponent (L1A pure containment over MJClusterScat
     comp.ApplyState(state);
     expect(comp.ViewBox[0]).toBeCloseTo(20);
   });
+
+  it('forwards HideTableToggle to L1 controller and emits ClusterSelected when legend or semantic badge is clicked', () => {
+    const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
+      imports: [ClusterScatterCanvasComponent],
+      inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS, HideTableToggle: true },
+    });
+    const comp = fixture.componentInstance;
+
+    expect(query(fixture, '[data-mj-table-toggle="true"]')).toBeNull();
+    expect(query(fixture, '[data-mj-a11y-bar="true"]')?.classList.contains('mj-a11y-sr-only')).toBe(true);
+
+    const selectedClusters: Array<{ ClusterId: number; Label: string; MemberCount: number }> = [];
+    comp.ClusterSelected.subscribe((e) => {
+      selectedClusters.push({ ClusterId: e.ClusterId, Label: e.Label, MemberCount: e.MemberCount });
+    });
+
+    const legendBtn = query(fixture, '[data-mj-cluster-legend] [data-mj-select-cluster="0"]') as HTMLButtonElement | null;
+    expect(legendBtn).not.toBeNull();
+    legendBtn!.click();
+    expect(selectedClusters).toEqual([{ ClusterId: 0, Label: 'Core', MemberCount: 3 }]);
+
+    const badge = query(fixture, '[data-cluster-badge="1"]') as SVGGElement | null;
+    expect(badge).not.toBeNull();
+    badge!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(selectedClusters[1]).toEqual({ ClusterId: 1, Label: 'Edge', MemberCount: 1 });
+  });
 });

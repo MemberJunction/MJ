@@ -66,6 +66,15 @@ interface EnrichedScatterPoint extends ClusterPoint2D {
   Record: DisplayRecord;
 }
 
+interface SemanticBadgePlacement {
+  Hull: ClusterHullSummary;
+  DisplayText: string;
+  FullText: string;
+  Width: number;
+  X: number;
+  Y: number;
+}
+
 const SCATTER_W = 860; // Default scatter SVG viewBox width
 const SCATTER_H = 520; // Default scatter SVG viewBox height
 const PAD_TOP = 32; // Top plot gutter for semantic badges
@@ -81,6 +90,19 @@ const MIN_ZOOM_SCALE = 0.4; // Minimum D3 zoom scale
 const MAX_ZOOM_SCALE = 6.0; // Maximum D3 zoom scale
 const ZOOM_BTN_STEP = 1.3; // Multiplicative step for toolbar ZoomIn / ZoomOut buttons
 const KNN_COUNT = 5; // Nearest neighbors highlighted on hover & emitted on selection
+const BADGE_MIN_WIDTH = 80; // Minimum semantic cluster badge pill width in SVG user units
+const BADGE_MAX_WIDTH = 260; // Maximum semantic cluster badge pill width preventing plot overflow
+const BADGE_CHAR_WIDTH = 6.2; // Approximate 11px label character width for pill sizing
+const BADGE_PAD_X = 18; // Horizontal inner padding for semantic cluster badge pills
+const BADGE_HEIGHT = 20; // Semantic cluster badge pill height in SVG user units
+const BADGE_GAP_X = 6; // Minimum horizontal separation before vertical collision resolution
+const BADGE_GAP_Y = 4; // Minimum vertical gap between separated semantic badge pills
+const BADGE_OFFSET_Y = 24; // Default vertical offset above cluster centroid for badge placement
+const BADGE_EDGE_MARGIN = 4; // Inner plot gutter margin keeping badge pills inside the viewport
+const BADGE_SEPARATION_PASSES = 16; // Maximum deterministic relaxation passes to eliminate badge overlap
+const LEGEND_GLYPH_SIZE = 12; // Inline SVG legend marker viewBox size in px
+const LEGEND_GLYPH_CENTER = 6; // Inline SVG legend marker center coordinate
+const LEGEND_GLYPH_RADIUS = 4.5; // Inline SVG legend marker path radius matching scatter glyphs
 
 const CLUSTER_TOKENS: readonly string[] = [
   'var(--mj-brand-primary)',
@@ -151,9 +173,17 @@ export class MJClusterScatterController extends BaseDisplayController<
           : [...this.SelectedKeys, pointId]
         : [pointId];
       this.SelectItems(nextKeys);
+    } else if (this.SelectedKeys.length > 0) {
+      const sameClusterKeys = pts
+        .filter((p) => p.ClusterId === clusterId && this.IsKeySelected(p.Id))
+        .map((p) => p.Id);
+      if (sameClusterKeys.length !== this.SelectedKeys.length) {
+        this.SelectItems(sameClusterKeys);
+      }
     }
+    this.syncClusterSelectionDom();
     this.EmitAfter('AfterClusterSelect', new AfterClusterSelectEventArgs(this, clusterId, pointId, neighbors));
-    this.Announce(`Selected cluster ${clusterId}${pointId ? `, point ${pointId}` : ''}.`);
+    this.Announce(`Selected ${this.clusterLabel(clusterId)}${pointId ? `, point ${pointId}` : ''}.`);
     if (this.IsMounted && this.clusterSlots.RenderClusterCard) {
       this.Refresh();
     }
@@ -234,9 +264,11 @@ export class MJClusterScatterController extends BaseDisplayController<
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     const allPts = this.extractPoints(records);
-    const allHulls = ClusterGeometryEngine.ComputeClusterHulls(allPts);
+    const allHulls = ClusterGeometryEngine.ComputeClusterHulls(allPts).sort((a, b) => a.ClusterId - b.ClusterId);
+    const shapeIndexByClusterId = new Map<number, number>();
+    allHulls.forEach((h, idx) => shapeIndexByClusterId.set(h.ClusterId, idx));
     const visiblePts = allPts.filter((p) => !this.hiddenClusters.has(p.ClusterId));
-    const visibleHulls = ClusterGeometryEngine.ComputeClusterHulls(visiblePts);
+    const visibleHulls = ClusterGeometryEngine.ComputeClusterHulls(visiblePts).sort((a, b) => a.ClusterId - b.ClusterId);
     this.lastHulls = visibleHulls;
     const outlierIds = new Set(visibleHulls.flatMap((h) => h.OutlierIds));
 
@@ -355,7 +387,7 @@ export class MJClusterScatterController extends BaseDisplayController<
       // Dynamic k-NN hover layer
       const knnGroup = zoomLayer.append('g').attr('class', 'mj-cluster-knn').attr('aria-hidden', 'true');
 
-      // Centroid diamond markers + semantic cluster labels
+      // Centroid diamond markers (painted below scatter points)
       const centroidsGroup = zoomLayer.append('g').attr('class', 'mj-cluster-centroids');
       for (const hull of visibleHulls) {
         const cx = xScale(hull.Centroid.X);
@@ -368,30 +400,6 @@ export class MJClusterScatterController extends BaseDisplayController<
           .attr('d', diamond)
           .attr('fill', color)
           .attr('data-cluster-centroid', String(hull.ClusterId));
-
-        if (this.config.showSemanticLabels !== false) {
-          const badgeLabel = `${this.clusterLabel(hull.ClusterId)} (${hull.PointCount})`;
-          const badgeW = Math.max(76, Math.min(180, badgeLabel.length * 6.8 + 16));
-          const badgeG = centroidsGroup
-            .append('g')
-            .attr('class', 'cluster-semantic-badge')
-            .attr('transform', `translate(${cx.toFixed(1)}, ${Math.max(14, cy - 22).toFixed(1)})`);
-          badgeG
-            .append('rect')
-            .attr('class', 'cluster-semantic-badge-bg')
-            .attr('x', String(-badgeW / 2))
-            .attr('y', '-10')
-            .attr('width', String(badgeW))
-            .attr('height', '20')
-            .attr('rx', '10')
-            .attr('stroke', color);
-          badgeG
-            .append('text')
-            .attr('class', 'cluster-semantic-badge-text')
-            .attr('text-anchor', 'middle')
-            .attr('dy', '0.35em')
-            .text(badgeLabel);
-        }
       }
 
       // Scatter points grouped deterministically by cluster with distinct shapes per cluster (V3)
@@ -408,7 +416,7 @@ export class MJClusterScatterController extends BaseDisplayController<
           clusterOrder.push(p.ClusterId);
         }
         clusterIndexMap.get(p.ClusterId)!.push(idx);
-        const clusterShapeIdx = clusterOrder.indexOf(p.ClusterId);
+        const clusterShapeIdx = shapeIndexByClusterId.get(p.ClusterId) ?? clusterOrder.indexOf(p.ClusterId);
         const isOutlier = outlierIds.has(p.Id);
         const sx = xScale(p.X);
         const sy = yScale(p.Y);
@@ -512,6 +520,11 @@ export class MJClusterScatterController extends BaseDisplayController<
 
       SetRovingTabIndex(focusEls, 0);
 
+      // Semantic cluster label pills painted AFTER scatter points so markers never occlude labels
+      if (this.config.showSemanticLabels !== false && visibleHulls.length > 0) {
+        this.renderSemanticBadges(zoomLayer, visibleHulls, xScale, yScale, plotW, plotH);
+      }
+
       // D3 Zoom & Pan
       const zoomBehavior = d3
         .zoom<SVGSVGElement, unknown>()
@@ -527,7 +540,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     wrap.appendChild(svg);
 
     if (allHulls.length > 0) {
-      wrap.appendChild(this.renderLegend(doc, allHulls));
+      wrap.appendChild(this.renderLegend(doc, allHulls, shapeIndexByClusterId));
     }
 
     const tooltip = CreateHtmlElement(doc, 'div', {
@@ -539,14 +552,22 @@ export class MJClusterScatterController extends BaseDisplayController<
     wrap.appendChild(tooltip);
 
     if (this.clusterSlots.RenderClusterCard && this.selectedClusterId !== null) {
-      const cardHost = CreateHtmlElement(doc, 'div', {
-        class: 'mj-cluster-card-slot',
-        'data-mj-slot': 'cluster-card',
-      });
+      const selectedPointRec =
+        this.SelectedKeys.length > 0
+          ? visiblePts.find((p) => p.ClusterId === this.selectedClusterId && this.IsKeySelected(p.Id))?.Record
+          : undefined;
       const rec =
-        visiblePts.find((p) => p.ClusterId === this.selectedClusterId)?.Record ?? records[0];
-      if (rec) this.clusterSlots.RenderClusterCard(cardHost, rec, this.selectedClusterId);
-      wrap.appendChild(cardHost);
+        selectedPointRec ??
+        visiblePts.find((p) => p.ClusterId === this.selectedClusterId)?.Record ??
+        allPts.find((p) => p.ClusterId === this.selectedClusterId)?.Record;
+      if (rec) {
+        const cardHost = CreateHtmlElement(doc, 'div', {
+          class: 'mj-cluster-card-slot',
+          'data-mj-slot': 'cluster-card',
+        });
+        this.clusterSlots.RenderClusterCard(cardHost, rec, this.selectedClusterId);
+        wrap.appendChild(cardHost);
+      }
     }
 
     wrap.appendChild(
@@ -561,19 +582,10 @@ export class MJClusterScatterController extends BaseDisplayController<
       .map((h) => `${this.clusterLabel(h.ClusterId)} (${h.PointCount})`)
       .join(', ');
     const summaryText = `${this.ariaLabel}: ${visibleHulls.length} cluster(s) across ${visiblePts.length} point(s)${clusterBreakdown ? `: ${clusterBreakdown}` : ''}.`;
-    const selectClusterBtns: HTMLElement[] = visibleHulls.map((h) => {
-      const btn = CreateHtmlElement(doc, 'button', {
-        type: 'button',
-        class: 'mj-a11y-action-btn',
-        'aria-pressed': String(this.selectedClusterId === h.ClusterId),
-        'data-mj-select-cluster': String(h.ClusterId),
-      }, `Select ${this.clusterLabel(h.ClusterId)}`);
-      this.Listen(btn, 'click', () => this.SelectClusterPoint(h.ClusterId, null));
-      return btn;
-    });
 
     this.RenderVisualA11yHost(doc, content, {
       SummaryText: summaryText,
+      HideSummaryVisually: true,
       TableCaption: `${this.ariaLabel} cluster assignments`,
       Headers: ['Point', 'Cluster', 'X', 'Y', 'Outlier'],
       Rows: visiblePts.map((p) => [
@@ -583,7 +595,6 @@ export class MJClusterScatterController extends BaseDisplayController<
         p.Y.toFixed(2),
         outlierIds.has(p.Id) ? 'Yes' : 'No',
       ]),
-      ExtraActions: selectClusterBtns,
       RenderVisual: (visualHost) => {
         visualHost.appendChild(wrap);
       },
@@ -609,7 +620,159 @@ export class MJClusterScatterController extends BaseDisplayController<
     return bar;
   }
 
-  private renderLegend(doc: Document, hulls: readonly ClusterHullSummary[]): HTMLElement {
+  private renderSemanticBadges(
+    zoomLayer: d3.Selection<SVGGElement, unknown, null, undefined>,
+    hulls: readonly ClusterHullSummary[],
+    xScale: d3.ScaleLinear<number, number>,
+    yScale: d3.ScaleLinear<number, number>,
+    plotW: number,
+    plotH: number,
+  ): void {
+    const badgesGroup = zoomLayer.append('g').attr('class', 'mj-cluster-badges');
+    const placements = this.computeBadgePlacements(hulls, xScale, yScale, plotW, plotH);
+    const halfH = BADGE_HEIGHT / 2;
+
+    for (const item of placements) {
+      const color = this.clusterColor(item.Hull.ClusterId);
+      const badgeG = badgesGroup
+        .append('g')
+        .attr('class', 'cluster-semantic-badge')
+        .attr('aria-hidden', 'true')
+        .attr('data-testid', 'cluster-semantic-badge')
+        .attr('data-cluster-badge', String(item.Hull.ClusterId))
+        .attr('transform', `translate(${item.X.toFixed(1)}, ${item.Y.toFixed(1)})`);
+      badgeG.append('title').text(item.FullText);
+      badgeG
+        .append('rect')
+        .attr('class', 'cluster-semantic-badge-bg')
+        .attr('x', String(-item.Width / 2))
+        .attr('y', String(-halfH))
+        .attr('width', String(item.Width))
+        .attr('height', String(BADGE_HEIGHT))
+        .attr('rx', String(halfH))
+        .attr('stroke', color);
+      badgeG
+        .append('text')
+        .attr('class', 'cluster-semantic-badge-text')
+        .attr('text-anchor', 'middle')
+        .attr('dy', '0.35em')
+        .text(item.DisplayText);
+
+      const badgeNode = badgeG.node();
+      if (badgeNode) {
+        this.Listen(badgeNode, 'click', () => this.SelectClusterPoint(item.Hull.ClusterId, null));
+      }
+    }
+  }
+
+  private formatBadgeLabel(rawLabel: string, pointCount: number): { DisplayText: string; FullText: string; Width: number } {
+    const suffix = ` (${pointCount})`;
+    const fullText = `${rawLabel}${suffix}`;
+    const maxChars = Math.floor((BADGE_MAX_WIDTH - BADGE_PAD_X) / BADGE_CHAR_WIDTH);
+    let displayText = fullText;
+    if (fullText.length > maxChars) {
+      const allowedPrefix = Math.max(1, maxChars - suffix.length - 1);
+      displayText = `${rawLabel.slice(0, allowedPrefix).trimEnd()}…${suffix}`;
+    }
+    const width = Math.max(
+      BADGE_MIN_WIDTH,
+      Math.min(BADGE_MAX_WIDTH, Math.round(displayText.length * BADGE_CHAR_WIDTH + BADGE_PAD_X)),
+    );
+    return { DisplayText: displayText, FullText: fullText, Width: width };
+  }
+
+  private computeBadgePlacements(
+    hulls: readonly ClusterHullSummary[],
+    xScale: d3.ScaleLinear<number, number>,
+    yScale: d3.ScaleLinear<number, number>,
+    plotW: number,
+    plotH: number,
+  ): SemanticBadgePlacement[] {
+    const halfH = BADGE_HEIGHT / 2;
+    const minY = halfH + BADGE_EDGE_MARGIN;
+    const maxY = Math.max(minY, plotH - halfH - BADGE_EDGE_MARGIN);
+
+    const placements: SemanticBadgePlacement[] = hulls.map((hull) => {
+      const formatted = this.formatBadgeLabel(this.clusterLabel(hull.ClusterId), hull.PointCount);
+      const minX = formatted.Width / 2 + BADGE_EDGE_MARGIN;
+      const maxX = Math.max(minX, plotW - formatted.Width / 2 - BADGE_EDGE_MARGIN);
+      const rawX = xScale(hull.Centroid.X);
+      const rawY = yScale(hull.Centroid.Y) - BADGE_OFFSET_Y;
+      return {
+        Hull: hull,
+        DisplayText: formatted.DisplayText,
+        FullText: formatted.FullText,
+        Width: formatted.Width,
+        X: Math.max(minX, Math.min(maxX, rawX)),
+        Y: Math.max(minY, Math.min(maxY, rawY)),
+      };
+    });
+
+    this.separateOverlappingBadges(placements, minY, maxY);
+    return placements;
+  }
+
+  private separateOverlappingBadges(placements: SemanticBadgePlacement[], minY: number, maxY: number): void {
+    const minDy = BADGE_HEIGHT + BADGE_GAP_Y;
+    for (let pass = 0; pass < BADGE_SEPARATION_PASSES; pass++) {
+      let moved = false;
+      const order = placements
+        .map((_, idx) => idx)
+        .sort(
+          (i, j) =>
+            placements[i]!.Y - placements[j]!.Y ||
+            placements[i]!.X - placements[j]!.X ||
+            placements[i]!.Hull.ClusterId - placements[j]!.Hull.ClusterId,
+        );
+      for (let aIdx = 0; aIdx < order.length; aIdx++) {
+        const upper = placements[order[aIdx]!]!;
+        for (let bIdx = aIdx + 1; bIdx < order.length; bIdx++) {
+          const lower = placements[order[bIdx]!]!;
+          const minDx = (upper.Width + lower.Width) / 2 + BADGE_GAP_X;
+          if (Math.abs(upper.X - lower.X) >= minDx) continue;
+          const dy = lower.Y - upper.Y;
+          if (dy >= minDy) continue;
+          const overlap = minDy - dy;
+          const halfPush = overlap / 2;
+          const nextUpper = Math.max(minY, upper.Y - halfPush);
+          const upperActualShift = upper.Y - nextUpper;
+          const nextLower = Math.min(maxY, lower.Y + (overlap - upperActualShift));
+          const lowerActualShift = nextLower - lower.Y;
+          upper.Y = Math.max(minY, nextUpper - (overlap - upperActualShift - lowerActualShift));
+          lower.Y = nextLower;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  private syncClusterSelectionDom(): void {
+    if (!this.containerEl) return;
+    const legendBtns = this.containerEl.querySelectorAll<HTMLElement>('[data-mj-select-cluster]');
+    for (const btn of Array.from(legendBtns)) {
+      const cid = Number(btn.getAttribute('data-mj-select-cluster'));
+      btn.setAttribute('aria-pressed', String(this.selectedClusterId === cid));
+    }
+    const hulls = this.containerEl.querySelectorAll<SVGElement>('[data-cluster-hull]');
+    for (const poly of Array.from(hulls)) {
+      const cid = Number(poly.getAttribute('data-cluster-hull'));
+      poly.classList.toggle('is-selected', this.selectedClusterId === cid);
+    }
+    const dots = this.containerEl.querySelectorAll<SVGElement>('.data-point[data-point-id]');
+    for (const dot of Array.from(dots)) {
+      const pid = dot.getAttribute('data-point-id') ?? '';
+      const isSelected = this.IsKeySelected(pid);
+      dot.classList.toggle('is-selected', isSelected);
+      dot.setAttribute('aria-pressed', String(isSelected));
+    }
+  }
+
+  private renderLegend(
+    doc: Document,
+    hulls: readonly ClusterHullSummary[],
+    shapeIndexByClusterId: ReadonlyMap<number, number>,
+  ): HTMLElement {
     const legend = CreateHtmlElement(doc, 'div', {
       class: 'mj-cluster-legend',
       role: 'group',
@@ -619,23 +782,80 @@ export class MJClusterScatterController extends BaseDisplayController<
     legend.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-title' }, 'Clusters'));
 
     for (const hull of hulls) {
-      const visible = !this.hiddenClusters.has(hull.ClusterId);
+      const isHidden = this.hiddenClusters.has(hull.ClusterId);
+      const isSelected = this.selectedClusterId === hull.ClusterId;
       const label = this.clusterLabel(hull.ClusterId);
+      const shapeIdx = shapeIndexByClusterId.get(hull.ClusterId) ?? 0;
+      const color = this.clusterColor(hull.ClusterId);
+
+      const row = CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-row' });
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
-        class: 'mj-cluster-legend-btn',
-        'aria-pressed': String(visible),
+        class: isHidden ? 'mj-cluster-legend-btn is-hidden' : 'mj-cluster-legend-btn',
+        'aria-pressed': String(isSelected),
+        'aria-label': `Select ${label} (${hull.PointCount})`,
+        'data-mj-select-cluster': String(hull.ClusterId),
+      });
+      const glyphSvg = CreateSvgElement(doc, 'svg', {
+        class: 'mj-cluster-legend-shape',
+        viewBox: `0 0 ${LEGEND_GLYPH_SIZE} ${LEGEND_GLYPH_SIZE}`,
+        width: String(LEGEND_GLYPH_SIZE),
+        height: String(LEGEND_GLYPH_SIZE),
+        'aria-hidden': 'true',
+      });
+      glyphSvg.appendChild(
+        CreateSvgElement(doc, 'path', {
+          d: this.buildClusterMarkerPath(shapeIdx, LEGEND_GLYPH_CENTER, LEGEND_GLYPH_CENTER, LEGEND_GLYPH_RADIUS),
+          fill: color,
+          'data-cluster-shape': String(shapeIdx % 5),
+        }),
+      );
+      btn.appendChild(glyphSvg);
+      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-label' }, label));
+      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(hull.PointCount)));
+      this.Listen(btn, 'click', () => this.SelectClusterPoint(hull.ClusterId, null));
+
+      const visBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: isHidden ? 'mj-cluster-legend-vis-btn is-hidden' : 'mj-cluster-legend-vis-btn',
+        'aria-pressed': String(!isHidden),
+        'aria-label': `Show ${label}`,
+        title: `Toggle visibility of ${label}`,
         'data-category-toggle': String(hull.ClusterId),
       });
-      const dot = CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-dot', 'aria-hidden': 'true' });
-      dot.style.backgroundColor = this.clusterColor(hull.ClusterId);
-      btn.appendChild(dot);
-      btn.appendChild(CreateHtmlElement(doc, 'span', undefined, label));
-      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(hull.PointCount)));
-      this.Listen(btn, 'click', () => this.ToggleCluster(hull.ClusterId));
-      legend.appendChild(btn);
+      visBtn.appendChild(this.buildVisibilityIconSvg(doc, !isHidden));
+      this.Listen(visBtn, 'click', () => this.ToggleCluster(hull.ClusterId));
+
+      row.appendChild(btn);
+      row.appendChild(visBtn);
+      legend.appendChild(row);
     }
     return legend;
+  }
+
+  private buildVisibilityIconSvg(doc: Document, visible: boolean): SVGSVGElement {
+    const svg = CreateSvgElement(doc, 'svg', {
+      class: 'mj-cluster-legend-vis-icon',
+      viewBox: '0 0 16 16',
+      width: '12',
+      height: '12',
+      'aria-hidden': 'true',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.5',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    });
+    svg.appendChild(
+      CreateSvgElement(doc, 'path', {
+        d: 'M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8Z',
+      }),
+    );
+    svg.appendChild(CreateSvgElement(doc, 'circle', { cx: '8', cy: '8', r: '1.8' }));
+    if (!visible) {
+      svg.appendChild(CreateSvgElement(doc, 'line', { x1: '2.5', y1: '13.5', x2: '13.5', y2: '2.5' }));
+    }
+    return svg;
   }
 
   private renderKnnConnectors(
@@ -691,7 +911,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     }
     tt.classList.add('visible');
     tt.setAttribute('aria-hidden', 'false');
-    if (ev) if (ev) this.positionTooltip(ev);
+    if (ev) this.positionTooltip(ev);
   }
 
   private positionTooltip(ev: MouseEvent): void {

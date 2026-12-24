@@ -258,6 +258,19 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
     this.syncController();
   }
 
+  private _hideTableToggle: boolean = false;
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    const next = Boolean(value);
+    if (this._hideTableToggle !== next) {
+      this._hideTableToggle = next;
+      this.syncController();
+    }
+  }
+
   // ---- TemplateRef Slots ----
   @Input() EmptyTemplate?: TemplateRef<void>;
   @Input() LoadingTemplate?: TemplateRef<void>;
@@ -696,6 +709,7 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       YField: INTERNAL_Y_FIELD,
       ClusterIdField: INTERNAL_CLUSTER_FIELD,
       AriaLabel: this._ariaLabel,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._keyboardNavigation,
       Slots: this.buildSlotHooks(),
     });
@@ -714,7 +728,27 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
     });
 
     ctrl.On('AfterClusterSelect', (l1Args: AfterClusterSelectEventArgs) => {
-      if (!l1Args.PointId) return;
+      if (!l1Args.PointId) {
+        if (this.SelectedPoint && this.SelectedPoint.ClusterId !== l1Args.ClusterId) {
+          this.SelectedPoint = null;
+          this.HighlightedKey = null;
+          this._selectedPointIds = new Set<string>();
+        }
+        const members = this._points.filter((p) => p.ClusterId === l1Args.ClusterId);
+        const label = this.GetClusterLabelById(l1Args.ClusterId) || `Cluster ${l1Args.ClusterId + 1}`;
+        this.ClusterSelected.emit(
+          new ClusterSelectedEventArgs(
+            this,
+            l1Args.ClusterId,
+            label,
+            this.GetClusterColor(l1Args.ClusterId),
+            members.length,
+          ),
+        );
+        this.LiveAnnouncement = `Selected ${label}.`;
+        this.cdr.markForCheck();
+        return;
+      }
       const point = this.pointByKey.get(l1Args.PointId);
       if (!point) return;
       this._selectedPointIds = new Set(ctrl.SelectedKeys.length > 0 ? ctrl.SelectedKeys : [point.VectorKey]);
@@ -742,6 +776,7 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       Config: this.buildL1Config(),
       KeyField: INTERNAL_KEY_FIELD,
       AriaLabel: this._ariaLabel,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._keyboardNavigation,
       Slots: this.buildSlotHooks(),
     });
