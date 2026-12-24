@@ -239,6 +239,38 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
   @Input() MaxZoom: number = 10;
 
   private _ariaLabel: string = 'Cluster scatter plot';
+  
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
   @Input()
   public get AriaLabel(): string {
     return this._ariaLabel;
@@ -696,6 +728,9 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       YField: INTERNAL_Y_FIELD,
       ClusterIdField: INTERNAL_CLUSTER_FIELD,
       AriaLabel: this._ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._keyboardNavigation,
       Slots: this.buildSlotHooks(),
     });
@@ -742,6 +777,9 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       Config: this.buildL1Config(),
       KeyField: INTERNAL_KEY_FIELD,
       AriaLabel: this._ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._keyboardNavigation,
       Slots: this.buildSlotHooks(),
     });

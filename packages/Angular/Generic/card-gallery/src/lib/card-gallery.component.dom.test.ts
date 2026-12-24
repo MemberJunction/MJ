@@ -59,8 +59,8 @@ describe('MJCardGalleryComponent (L1A Thin Containment over MJCardGalleryControl
     expect(comp.Controller).toBeInstanceOf(MJCardGalleryController);
     const groups = fixture.nativeElement.querySelectorAll('.mj-card-group-title');
     expect(groups).toHaveLength(2);
-    const listbox = fixture.nativeElement.querySelector('[role="list"]');
-    expect(listbox).not.toBeNull();
+    const list = fixture.nativeElement.querySelector('[role="list"]');
+    expect(list).not.toBeNull();
     expect(fixture.nativeElement.querySelectorAll('[role="listitem"]')).toHaveLength(3);
 
     const ctrl = comp.Controller!;

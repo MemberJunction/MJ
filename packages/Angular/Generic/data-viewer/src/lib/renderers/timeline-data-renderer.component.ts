@@ -29,8 +29,11 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [Config]="TimelineControllerOverride"
       [SortOrder]="Config.sortOrder ?? 'desc'"
       [SegmentGrouping]="Config.segmentGrouping ?? 'month'"
-      [attr.aria-label]="AriaLabel"
-      (ConfigChange)="OnTimelineConfigChange($event)"
+      [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
+      (ConfigChange)="OnTimelineConfigChange($event)" 
       (BeforeEventClick)="OnBeforeEventClick($event)"
       (AfterEventClick)="OnAfterEventClick($event)">
     </mj-timeline>

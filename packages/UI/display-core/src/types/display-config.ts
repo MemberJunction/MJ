@@ -371,6 +371,7 @@ export interface GridViewConfigSpec {
   allowCellFocus?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   enableInlineEdit?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   enableQuickAddRow?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  selectionMode?: 'none' | 'single' | 'multi' | 'checkbox'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showBulkActionBar?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showTotalsFooter?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   columnSummaries?: Record<string, GridColumnSummaryOp>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

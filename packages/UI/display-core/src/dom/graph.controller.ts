@@ -146,6 +146,7 @@ export class MJGraphController extends BaseDisplayController<
   private currentTransform: d3.ZoomTransform = d3.zoomIdentity;
   private simNodes: SimNode[] = [];
   private tooltipEl: HTMLElement | null = null;
+  private tooltipHideTimer: ReturnType<typeof setTimeout> | null = null;
   private layoutPaused: boolean = false;
   private traversalHistory: string[] = [];
   private activeNeighborIndexByNode = new Map<string, number>();
@@ -271,6 +272,7 @@ export class MJGraphController extends BaseDisplayController<
   }
 
   protected override CleanupBeforeRender(): void {
+    this.cancelTooltipHide();
     this.stopSimulation();
     if (this.svgSelection) {
       this.svgSelection.on('.zoom', null);
@@ -308,7 +310,7 @@ export class MJGraphController extends BaseDisplayController<
     if (!this.explicitNodes && (this.IsFieldDenied(sourceField) || this.IsFieldDenied(targetField))) {
       const restricted = CreateHtmlElement(doc, 'div', { class: 'mj-graph-wrapper', 'data-mj-graph': 'true' });
       restricted.appendChild(
-        CreateHtmlElement(doc, 'div', { class: 'mj-graph-restricted', role: 'alert' }, 'Graph relationship fields are restricted.'),
+        CreateHtmlElement(doc, 'div', { class: 'mj-graph-restricted' }, 'Graph relationship fields are restricted.'),
       );
       content.appendChild(restricted);
       return;
@@ -340,6 +342,9 @@ export class MJGraphController extends BaseDisplayController<
 
     if (this.layoutMode === 'force' && simNodes.length > 0) {
       this.runForceWarmup(simNodes, simLinks);
+      if (this.LayoutPaused) {
+        this.stopSimulation();
+      }
     }
     this.simNodes = simNodes;
     this.lastLayout = this.rebuildLayoutResult(baseLayout, simNodes, simLinks);
@@ -357,7 +362,7 @@ export class MJGraphController extends BaseDisplayController<
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-graph-svg-canvas',
       viewBox: `0 0 ${CANVAS_W} ${CANVAS_H}`,
-      role: 'img',
+      role: 'group',
       'aria-label': `${this.ariaLabel} (${simNodes.length} nodes, ${simLinks.length} edges)`,
     });
     this.appendArrowheadDefs(doc, svg);
@@ -455,7 +460,7 @@ export class MJGraphController extends BaseDisplayController<
       this.Listen(groupEl, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
       this.Listen(groupEl, 'mouseleave', () => {
         this.clearNeighborHighlight(nodeGroups, edgeLines, edgeLabels);
-        this.hideTooltip();
+        this.scheduleTooltipHide();
       });
       this.Listen(groupEl, 'focus', () => {
         this.applyNeighborHighlight(datum.ID, adjacency, nodeGroups, edgeLines, edgeLabels);
@@ -525,12 +530,8 @@ export class MJGraphController extends BaseDisplayController<
           }
         } else if (ke.key === 'e' || ke.key === 'E' || ke.key === 'ArrowRight') {
           ke.preventDefault();
-          if (ke.key === 'e' || ke.key === 'E') {
-            this.SetFocusNode(datum.ID, 1);
-            this.Announce(`Expanded ${incidentEdges.length} neighbor(s) of ${datum.Label}.`);
-          } else {
-            MoveRovingFocus(nodeEls, idx, 1);
-          }
+          this.SetFocusNode(datum.ID, 1);
+          this.Announce(`Expanded ${incidentEdges.length} neighbor(s) of ${datum.Label}.`);
         } else if (ke.key === 'ArrowLeft') {
           ke.preventDefault();
           MoveRovingFocus(nodeEls, idx, -1);
@@ -547,6 +548,7 @@ export class MJGraphController extends BaseDisplayController<
           this.SelectNode(datum.ID);
         } else if (ke.key === 'Escape') {
           ke.preventDefault();
+          ke.stopPropagation();
           this.activeNeighborIndexByNode.delete(datum.ID);
           this.hideTooltip();
         }
@@ -618,6 +620,12 @@ export class MJGraphController extends BaseDisplayController<
       'aria-hidden': 'true',
     });
     this.tooltipEl = tooltip;
+    this.Listen(tooltip, 'mouseenter', () => {
+      this.cancelTooltipHide();
+      tooltip.classList.add('visible');
+      tooltip.setAttribute('aria-hidden', 'false');
+    });
+    this.Listen(tooltip, 'mouseleave', () => this.scheduleTooltipHide());
     wrap.appendChild(tooltip);
 
     if (categories.length > 0) {
@@ -1035,10 +1043,11 @@ export class MJGraphController extends BaseDisplayController<
     this.zoomLayerSelection
       .selectAll<SVGGElement, SimNode>('.mj-node-group')
       .classed('is-selected', (d) => this.IsKeySelected(d.ID))
-      .attr('aria-selected', (d) => String(this.IsKeySelected(d.ID)));
+      .attr('aria-pressed', (d) => String(this.IsKeySelected(d.ID)));
   }
 
   private showNodeTooltip(node: SimNode, ev?: MouseEvent): void {
+    this.cancelTooltipHide();
     if (!this.tooltipEl) return;
     const doc = this.tooltipEl.ownerDocument;
     this.tooltipEl.textContent = '';
@@ -1059,7 +1068,23 @@ export class MJGraphController extends BaseDisplayController<
     this.tooltipEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
   }
 
+  private cancelTooltipHide(): void {
+    if (this.tooltipHideTimer !== null) {
+      clearTimeout(this.tooltipHideTimer);
+      this.tooltipHideTimer = null;
+    }
+  }
+
+  private scheduleTooltipHide(): void {
+    this.cancelTooltipHide();
+    this.tooltipHideTimer = setTimeout(() => {
+      this.tooltipHideTimer = null;
+      this.hideTooltip();
+    }, 120); // Grace window allowing pointer to travel from node into hoverable tooltip (WCAG 1.4.13)
+  }
+
   private hideTooltip(): void {
+    this.cancelTooltipHide();
     if (!this.tooltipEl) return;
     this.tooltipEl.classList.remove('visible');
     this.tooltipEl.setAttribute('aria-hidden', 'true');

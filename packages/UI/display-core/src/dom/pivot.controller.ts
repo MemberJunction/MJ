@@ -240,13 +240,15 @@ export class MJPivotController extends BaseDisplayController<
     } else if (zone === 'columns') {
       nextColFields.push(fieldName);
     } else {
-      nextValueFields.push({ field: fieldName, op: 'sum' });
+      const schemaField = this.GetVisibleFields().find((f) => f.Name === fieldName);
+      const isNumeric = schemaField?.DataType === 'number';
+      nextValueFields.push({ field: fieldName, op: isNumeric ? 'sum' : 'count' });
     }
     this.config = {
       ...this.config,
       rowFields: nextRowFields,
       columnFields: nextColFields,
-      values: nextValueFields.length > 0 ? nextValueFields : this.config.values,
+      values: nextValueFields,
     };
     if (this.IsMounted) this.Refresh();
     this.Announce(`Moved field ${fieldName} to ${zone}.`);
@@ -256,10 +258,17 @@ export class MJPivotController extends BaseDisplayController<
   public OpenFieldReorderDialog(opener?: HTMLElement | null): void {
     if (!this.rootElement) return;
     const doc = this.rootElement.ownerDocument;
+    let untrackOverlay: (() => void) | null = null;
     const close = OpenAccessibleModalDialog(doc, {
       Title: 'Reorder pivot fields',
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      RestoreFocus: () => {
+        const reorderBtn = this.rootElement?.querySelector<HTMLElement>('[data-mj-pivot-reorder="true"]');
+        if (reorderBtn) { FocusElementWithClearance(reorderBtn); return; }
+        this.FocusItemOrContainer();
+      },
       RenderBody: (body, dismiss) => {
         const renderFields = (): void => {
           body.textContent = '';
@@ -305,7 +314,7 @@ export class MJPivotController extends BaseDisplayController<
         renderFields();
       },
     });
-    this.TrackOverlayCleanup(close);
+    untrackOverlay = this.TrackOverlayCleanup(close);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -328,7 +337,7 @@ export class MJPivotController extends BaseDisplayController<
         CreateHtmlElement(
           doc,
           'div',
-          { class: 'mj-pivot-fls-notice', role: 'status' },
+          { class: 'mj-pivot-fls-notice' },
           `Omitted restricted fields: ${projection.OmittedFlsFields.join(', ')}`,
         ),
       );

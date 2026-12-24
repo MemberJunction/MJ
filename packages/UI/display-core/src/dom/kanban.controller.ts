@@ -117,6 +117,7 @@ export class MJKanbanController extends BaseDisplayController<
   private draggingCardId: string | null = null;
   private grabbedCardId: string | null = null;
   private grabbedTargetColKey: string | null = null;
+  private columnLabelMap = new Map<string, string>();
   private grabbedOriginColKey: string | null = null;
   private activeQuickAddCellKey: string | null = null;
 
@@ -287,19 +288,20 @@ export class MJKanbanController extends BaseDisplayController<
 
     const board = CreateHtmlElement(doc, 'div', {
       class: `mj-kb-shell${this.config.compactMode ? ' mj-kb-shell--compact' : ''}`,
-      role: 'region',
+      role: 'group',
       'aria-label': this.ariaLabel,
       'data-mj-kanban': 'true',
     });
 
     if (projection.RestrictedByFls) {
-      board.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-alert', role: 'alert' }, 'Kanban grouping field is restricted.'));
+      board.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-alert' }, 'Kanban grouping field is restricted.'));
       content.appendChild(board);
       return;
     }
 
     const allCards: HTMLElement[] = [];
     const columnKeys = projection.Columns.map((c) => c.Key);
+    this.columnLabelMap = new Map(projection.Columns.map((c) => [c.Key.toLowerCase(), c.Label || c.Key]));
     const swimlaneKeys = projection.Swimlanes.map((s) => s.Key);
 
     if (projection.Swimlanes.length > 0) {
@@ -402,6 +404,9 @@ export class MJKanbanController extends BaseDisplayController<
       'aria-label': `${col.Label} (${col.Count} cards)`,
       'data-column-key': col.Key,
       'data-collapsed': String(col.IsCollapsed),
+      ...(this.grabbedCardId && this.grabbedTargetColKey && IdsEqual(this.grabbedTargetColKey, col.Key)
+        ? { 'data-mj-drop-target': 'true' }
+        : {}),
     });
 
     const accentToken = col.IsUnassigned
@@ -472,7 +477,7 @@ export class MJKanbanController extends BaseDisplayController<
         class: `mj-kb-stage-dot${col.IsUnassigned ? ' is-hollow' : ''}`,
         'aria-hidden': 'true',
       }));
-      titleGroup.appendChild(CreateHtmlElement(doc, 'h3', { class: 'mj-kb-col-title', title: col.Label }, col.Label));
+      titleGroup.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-title', title: col.Label }, col.Label));
       topRow.appendChild(titleGroup);
 
       const actions = CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-actions' });
@@ -534,7 +539,7 @@ export class MJKanbanController extends BaseDisplayController<
         CreateHtmlElement(
           doc,
           'span',
-          { class: 'mj-kb-wip-alert', role: 'alert', 'data-mj-wip-alert': 'true' },
+          { class: 'mj-kb-wip-alert', 'data-mj-wip-alert': 'true' },
           `WIP limit exceeded (${col.Count}/${col.WipLimit})`,
         ),
       );
@@ -662,12 +667,12 @@ export class MJKanbanController extends BaseDisplayController<
     const draggable = this.config.allowCardDrag !== false;
 
     const isGrabbed = this.grabbedCardId !== null && IdsEqual(this.grabbedCardId, cardId);
-    const card = CreateHtmlElement(doc, 'article', {
+    const card = CreateHtmlElement(doc, 'div', {
       class: `mj-kb-card${isSelected ? ' is-selected' : ''}`,
       role: 'listitem',
       'data-selected': String(isSelected),
       'data-mj-grabbed': String(isGrabbed),
-      'aria-label': `${title}, in column ${columnKey}`,
+      'aria-label': `${title}, in column ${this.resolveColumnLabel(columnKey)}`,
       'data-card-id': cardId,
       'data-column-key': columnKey,
       ...(draggable ? { draggable: 'true' } : {}),
@@ -690,9 +695,10 @@ export class MJKanbanController extends BaseDisplayController<
       const grabBtn = CreateHtmlElement(doc, 'button', {
         type: 'button',
         class: 'mj-a11y-grab-btn',
+        tabindex: '-1',
         'aria-pressed': String(isGrabbed),
         'aria-label': isGrabbed
-          ? `Drop ${title} in ${this.grabbedTargetColKey ?? columnKey}`
+          ? `Drop ${title} in ${this.resolveColumnLabel(this.grabbedTargetColKey ?? columnKey)}`
           : `Pick up ${title} to move across columns`,
         'data-mj-grab-btn': cardId,
       }, isGrabbed ? 'Drop' : 'Grab');
@@ -710,16 +716,24 @@ export class MJKanbanController extends BaseDisplayController<
 
       const moveSelect = CreateHtmlElement(doc, 'select', {
         class: 'mj-a11y-move-select',
+        tabindex: '-1',
         'aria-label': `Move ${title} to column`,
         'data-mj-move-select': cardId,
       });
       for (const colKey of columnKeys) {
-        const opt = CreateHtmlElement(doc, 'option', { value: colKey }, colKey);
+        const opt = CreateHtmlElement(doc, 'option', { value: colKey }, this.resolveColumnLabel(colKey));
         if (IdsEqual(colKey, columnKey)) opt.selected = true;
         moveSelect.appendChild(opt);
       }
       this.Listen(moveSelect, 'click', (e) => e.stopPropagation());
-      this.Listen(moveSelect, 'keydown', (e) => e.stopPropagation());
+      this.Listen(moveSelect, 'keydown', (e) => {
+        const ke = e as KeyboardEvent;
+        ke.stopPropagation();
+        if (ke.key === 'Escape') {
+          ke.preventDefault();
+          FocusElementWithClearance(card);
+        }
+      });
       this.Listen(moveSelect, 'change', (e) => {
         e.stopPropagation();
         const nextCol = moveSelect.value;
@@ -876,6 +890,10 @@ export class MJKanbanController extends BaseDisplayController<
     }
   }
 
+  private resolveColumnLabel(colKey: string): string {
+    return this.columnLabelMap.get(colKey.toLowerCase()) ?? colKey;
+  }
+
   private toggleGrabCard(
     cardId: string,
     title: string,
@@ -894,7 +912,7 @@ export class MJKanbanController extends BaseDisplayController<
       } else {
         this.RequestFocusKey(cardId, 'data-mj-grab-btn', cardId);
         if (this.IsMounted) this.Refresh();
-        this.Announce(`Dropped ${title} in ${target}.`);
+        this.Announce(`Dropped ${title} in ${this.resolveColumnLabel(target)}.`);
       }
       return;
     }
@@ -905,7 +923,7 @@ export class MJKanbanController extends BaseDisplayController<
     if (this.IsMounted) this.Refresh();
     const colIdx = columnKeys.findIndex((k) => IdsEqual(k, columnKey));
     this.Announce(
-      `Picked up ${title} from ${columnKey} (column ${colIdx + 1} of ${columnKeys.length}). Use Left or Right arrow to choose a column, Space to drop, Escape to cancel.`,
+      `Picked up ${title} from ${this.resolveColumnLabel(columnKey)} (column ${colIdx + 1} of ${columnKeys.length}). Use Left or Right arrow to choose a column, Space to drop, Escape to cancel.`,
     );
   }
 
@@ -942,7 +960,15 @@ export class MJKanbanController extends BaseDisplayController<
       const targetCol = columnKeys[nextIdx];
       if (targetCol) {
         this.grabbedTargetColKey = targetCol;
-        this.Announce(`${title} over column ${targetCol} (column ${nextIdx + 1} of ${columnKeys.length}). Press Space to drop.`);
+        const colEls = this.rootElement?.querySelectorAll<HTMLElement>('[data-column-key]') ?? [];
+        for (const el of colEls) {
+          if (IdsEqual(el.getAttribute('data-column-key') ?? '', targetCol)) {
+            el.setAttribute('data-mj-drop-target', 'true');
+          } else {
+            el.removeAttribute('data-mj-drop-target');
+          }
+        }
+        this.Announce(`${title} over column ${this.resolveColumnLabel(targetCol)} (column ${nextIdx + 1} of ${columnKeys.length}). Press Space to drop.`);
       }
     }
   }
@@ -975,6 +1001,14 @@ export class MJKanbanController extends BaseDisplayController<
       return;
     }
 
+    if ((ev.key === 'm' || ev.key === 'M') && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      const sel = card.querySelector<HTMLElement>('[data-mj-move-select]');
+      if (sel) {
+        ev.preventDefault();
+        FocusElementWithClearance(sel);
+        return;
+      }
+    }
     const colCards = allCards.filter((el) => IdsEqual(el.getAttribute('data-column-key') ?? '', columnKey));
     const colPos = colCards.indexOf(card);
 
@@ -1021,7 +1055,12 @@ export class MJKanbanController extends BaseDisplayController<
       this.ActivateItem(cardId);
     } else if (ev.key === ' ') {
       ev.preventDefault();
-      this.SelectItems([cardId]);
+      if ((ev.shiftKey || (this.grabbedCardId && IdsEqual(this.grabbedCardId, cardId))) && columnKeys.length > 1) {
+        const cardTitle = card.getAttribute('aria-label')?.split(', in column ')[0] ?? cardId;
+        this.toggleGrabCard(cardId, cardTitle, columnKey, columnKeys, swimlaneKey);
+      } else {
+        this.SelectItems([cardId]);
+      }
     } else if (ev.key === 'Escape' && this.grabbedCardId) {
       ev.preventDefault();
       this.grabbedCardId = null;

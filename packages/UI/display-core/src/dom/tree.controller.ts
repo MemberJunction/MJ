@@ -297,10 +297,13 @@ export class MJTreeController extends BaseDisplayController<
     if (!node) return;
     const doc = this.rootElement.ownerDocument;
     const allNodes = this.lastLayout.Nodes;
+    let untrackOverlay: (() => void) | null = null;
     const close = OpenAccessibleModalDialog(doc, {
       Title: `Move "${node.Name}" to parent`,
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      RestoreFocus: () => this.FocusItemOrContainer(nodeId),
       RenderBody: (body, dismiss) => {
         const selId = NextA11yId('tree-move-parent');
         const field = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
@@ -336,7 +339,7 @@ export class MJTreeController extends BaseDisplayController<
         body.appendChild(footer);
       },
     });
-    this.TrackOverlayCleanup(close);
+    untrackOverlay = this.TrackOverlayCleanup(close);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -663,8 +666,12 @@ export class MJTreeController extends BaseDisplayController<
           } else {
             this.SelectNode(node.ID);
           }
+        } else if ((ke.key === 'm' || ke.key === 'M') && allowDrag && !ke.altKey && !ke.ctrlKey && !ke.metaKey) {
+          ke.preventDefault();
+          this.OpenMoveNodeDialog(node.ID, li);
         } else if (ke.key === 'Escape' && this.grabbedNodeId) {
           ke.preventDefault();
+          ke.stopPropagation();
           const canceledId = this.grabbedNodeId;
           this.grabbedNodeId = null;
           this.RequestFocusKey(canceledId);

@@ -52,6 +52,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-bar-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [Orientation]="Config.orientation ?? 'vertical'"
@@ -65,6 +68,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-area-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             StackMode="none"
@@ -79,6 +85,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-area-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [StackMode]="Config.stacked ? 'stacked' : 'none'"
@@ -92,6 +101,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-donut-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="0"
             [ShowPercentLabels]="Config.showDataLabels ?? true"
@@ -103,6 +115,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-donut-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="Model.InnerRadiusRatio"
             [CenterLabel]="Model.CenterLabel"
@@ -116,6 +131,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-combo-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [BarSeries]="Model.BarSeries"
             [LineSeries]="Model.LineSeries"
@@ -129,6 +147,9 @@ interface ChartConfigWithHeight extends ChartViewConfigSpec {
           <mj-scatter-chart
             [AriaLabel]="AriaLabel"
             [Height]="ResolvedChartHeight"
+            [AriaLabelledBy]="AriaLabelledBy"
+            [Summary]="Summary"
+            [HideTableToggle]="HideTableToggle"
             [Points]="Model.ScatterPoints"
             [Trendline]="Model.Trendline"
             [ShowTrendline]="Config.showTrendline ?? false"

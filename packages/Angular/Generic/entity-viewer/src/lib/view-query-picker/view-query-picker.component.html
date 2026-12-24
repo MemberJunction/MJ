@@ -60,11 +60,6 @@
     }
   </div>
 
-  <!-- Polite Live Region for Screen Readers -->
-  <div class="mj-vqp__sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="vqp-live-region">
-    {{ LiveAnnouncement }}
-  </div>
-
   <!-- Expandable Discovery Panel -->
   @if (IsListboxExpanded) {
     <div class="mj-vqp__panel" tabindex="-1" data-testid="vqp-panel">
@@ -88,7 +83,7 @@
       }
 
       @if (ShowFilters) {
-        <div class="mj-vqp__filters">
+        <div class="mj-vqp__filters" role="group" aria-label="Filter views and queries">
           @if (EntityOptions.length > 0 && Mode !== 'queries') {
             <label class="mj-vqp__filter">
               <span class="mj-vqp__sr-only">Filter by Entity</span>

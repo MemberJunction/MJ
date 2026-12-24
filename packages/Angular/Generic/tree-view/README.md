@@ -29,3 +29,20 @@ Pure `L1A` standalone Angular TreeView widget with WAI-ARIA tree keyboard naviga
 ## Imperative API (`@ViewChild(TreeViewComponent)`)
 
 `GetSelectedNodes()`, `GetSelectedIDs()`, `SelectItems()`, `ClearSelection()`, `ExpandAll()`, `CollapseAll()`, `ExpandToNode()`, `FindNode()`, `FindNodes()`, `Filter()`, `ResetFilter()`, `GetState()`, `ApplyState()`.
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `tree` · Item `treeitem`
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Move focus to previous or next visible tree node |
+| `ArrowRight` | Expand collapsed node, or move to its first child if already expanded |
+| `ArrowLeft` | Collapse expanded node, or move to its parent node |
+| `Home / End` | Jump to first or last visible tree node |
+| `A-Z / 0-9` | Type-ahead focus jump to matching visible node |
+| `Shift+Space / Space / M` | Shift+Space picks up node, arrows choose target parent, Space drops, Escape cancels; M opens Move-to parent dialog |
+| `Move to picker` | Direct parent selection menu invoking identical BeforeNodeReparent validation |
+| `Enter` | Activate or select the focused node |
+<!-- WIDGET_KEYBOARD_MAP:END -->

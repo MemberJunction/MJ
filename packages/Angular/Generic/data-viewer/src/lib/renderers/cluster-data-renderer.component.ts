@@ -28,6 +28,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [ShowSemanticLabels]="Config.showSemanticLabels ?? true"
       [IsLoading]="Loading"
       [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
       (BeforePointClick)="OnBeforePointClick($event)"
       (AfterPointClick)="OnAfterPointClick($event)"
       (OpenRecordRequested)="OnOpenPoint($event)">

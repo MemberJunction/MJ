@@ -220,6 +220,47 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
     return this._ariaLabel;
   }
 
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public set AriaLabelledBy(value: string | undefined) {
+    if (value === this._ariaLabelledBy) {
+      return;
+    }
+    this._ariaLabelledBy = value;
+    this.MarkForCheck();
+  }
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+
+  @Input()
+  public set Summary(value: string | undefined) {
+    if (value === this._summary) {
+      return;
+    }
+    this._summary = value;
+    this.MarkForCheck();
+  }
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+
+  @Input()
+  public set HideTableToggle(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._hideTableToggle) {
+      return;
+    }
+    this._hideTableToggle = next;
+    this.MarkForCheck();
+  }
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+
   @Output() public readonly BeforeRowSelect = new EventEmitter<DataViewerRowEventArgs>();
   @Output() public readonly AfterRowSelect = new EventEmitter<DataViewerRowEventArgs>();
   @Output() public readonly BeforeRowOpen = new EventEmitter<DataViewerRowEventArgs>();

@@ -113,6 +113,7 @@ export class MJClusterScatterController extends BaseDisplayController<
   private zoomBehavior: d3.ZoomBehavior<SVGSVGElement, unknown> | null = null;
   private currentTransform: d3.ZoomTransform = d3.zoomIdentity;
   private tooltipEl: HTMLElement | null = null;
+  private tooltipHideTimer: ReturnType<typeof setTimeout> | null = null;
   private containerEl: HTMLElement | null = null;
 
   constructor(options: MJClusterScatterControllerOptions = {}) {
@@ -192,6 +193,7 @@ export class MJClusterScatterController extends BaseDisplayController<
   }
 
   protected override CleanupBeforeRender(): void {
+    this.cancelTooltipHide();
     if (this.svgSelection) {
       this.svgSelection.on('.zoom', null);
     }
@@ -245,7 +247,7 @@ export class MJClusterScatterController extends BaseDisplayController<
       class: 'mj-cluster-svg',
       viewBox: `0 0 ${SCATTER_W} ${SCATTER_H}`,
       preserveAspectRatio: 'xMidYMid meet',
-      role: 'img',
+      role: 'group',
       'aria-label': `${this.ariaLabel} (${visiblePts.length} points in ${visibleHulls.length} clusters)`,
     });
 
@@ -444,7 +446,7 @@ export class MJClusterScatterController extends BaseDisplayController<
           this.Listen(dotNode, 'mousemove', (ev) => this.positionTooltip(ev as MouseEvent));
           this.Listen(dotNode, 'mouseleave', () => {
             knnGroup.selectAll('*').remove();
-            this.hideTooltip();
+            this.scheduleTooltipHide();
           });
           this.Listen(dotNode, 'focus', () => {
             this.renderKnnConnectors(knnGroup, p, groupedPts, pointById, xScale, yScale);
@@ -496,6 +498,7 @@ export class MJClusterScatterController extends BaseDisplayController<
               this.SelectClusterPoint(p.ClusterId, p.Id, ke.metaKey || ke.ctrlKey);
             } else if (ke.key === 'Escape') {
               ke.preventDefault();
+              ke.stopPropagation();
               this.hideTooltip();
             }
           });
@@ -665,6 +668,7 @@ export class MJClusterScatterController extends BaseDisplayController<
   }
 
   private showTooltip(point: EnrichedScatterPoint, isOutlier: boolean, ev?: MouseEvent): void {
+    this.cancelTooltipHide();
     const tt = this.tooltipEl;
     if (!tt) return;
     const doc = tt.ownerDocument;
@@ -684,7 +688,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     }
     tt.classList.add('visible');
     tt.setAttribute('aria-hidden', 'false');
-    if (ev) if (ev) this.positionTooltip(ev);
+    if (ev) this.positionTooltip(ev);
   }
 
   private positionTooltip(ev: MouseEvent): void {
@@ -697,7 +701,23 @@ export class MJClusterScatterController extends BaseDisplayController<
     tt.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
   }
 
+  private cancelTooltipHide(): void {
+    if (this.tooltipHideTimer !== null) {
+      clearTimeout(this.tooltipHideTimer);
+      this.tooltipHideTimer = null;
+    }
+  }
+
+  private scheduleTooltipHide(): void {
+    this.cancelTooltipHide();
+    this.tooltipHideTimer = setTimeout(() => {
+      this.tooltipHideTimer = null;
+      this.hideTooltip();
+    }, 120); // Grace window allowing pointer to travel from point into hoverable tooltip (WCAG 1.4.13)
+  }
+
   private hideTooltip(): void {
+    this.cancelTooltipHide();
     if (!this.tooltipEl) return;
     this.tooltipEl.classList.remove('visible');
     this.tooltipEl.setAttribute('aria-hidden', 'true');

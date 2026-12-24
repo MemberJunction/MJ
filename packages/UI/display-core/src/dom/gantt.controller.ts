@@ -632,10 +632,13 @@ export class MJGanttController extends BaseDisplayController<
     const node = this.lastWbsNodes.find((n) => IdsEqual(n.ID, taskId));
     if (!node) return;
     const doc = this.rootElement.ownerDocument;
+    let untrackOverlay: (() => void) | null = null;
     const close = OpenAccessibleModalDialog(doc, {
       Title: `Edit task: ${node.Name}`,
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      RestoreFocus: () => this.FocusItemOrContainer(taskId),
       RenderBody: (body, dismiss) => {
         const startId = NextA11yId('gantt-start');
         const endId = NextA11yId('gantt-end');
@@ -731,7 +734,7 @@ export class MJGanttController extends BaseDisplayController<
         body.appendChild(footer);
       },
     });
-    this.TrackOverlayCleanup(close);
+    untrackOverlay = this.TrackOverlayCleanup(close);
   }
 
   public override ResetViewport(): void {
@@ -879,7 +882,6 @@ export class MJGanttController extends BaseDisplayController<
     if (model.Cpm.HasCycle) {
       shell.appendChild(CreateHtmlElement(doc, 'div', {
         class: 'mj-gantt-cycle-banner',
-        role: 'alert',
         'data-mj-gantt-cycle-alert': 'true',
       }, model.Cpm.Error ?? 'Dependency cycle detected.'));
     }
@@ -1163,7 +1165,6 @@ export class MJGanttController extends BaseDisplayController<
     const srcName = nodes.find((n) => IdsEqual(n.ID, this.pendingLinkSourceId ?? ''))?.Name ?? this.pendingLinkSourceId ?? '';
     const banner = CreateHtmlElement(doc, 'div', {
       class: 'mj-gantt-link-mode-banner',
-      role: 'status',
       'data-mj-gantt-link-banner': 'true',
     });
     banner.appendChild(CreateHtmlElement(doc, 'span', {}, `Linking from "${srcName}" — press Alt+L on target task to finish, or click Cancel.`));
@@ -1255,8 +1256,20 @@ export class MJGanttController extends BaseDisplayController<
       tbody.appendChild(this.createSpacerRow(doc, 'top', topSpacerPx));
     }
 
+    const siblingCounts = new Map<string, number>();
+    const siblingIndexById = new Map<string, number>();
+    for (const n of this.lastWbsNodes) {
+      const parentBucket = (n.ParentID ?? '__root__').toLowerCase();
+      const nextPos = (siblingCounts.get(parentBucket) ?? 0) + 1;
+      siblingCounts.set(parentBucket, nextPos);
+      siblingIndexById.set(n.ID.toLowerCase(), nextPos);
+    }
+
     windowed.forEach((node, offset) => {
       const globalIdx = startIdx + offset;
+      const parentBucket = (node.ParentID ?? '__root__').toLowerCase();
+      const posInSet = siblingIndexById.get(node.ID.toLowerCase()) ?? 1;
+      const setSize = siblingCounts.get(parentBucket) ?? 1;
       const isCollapsed = this.collapsedTaskIds.has(node.ID);
       const isSelected = this.IsKeySelected(node.ID);
       const isCrit = Boolean(this.config.showCriticalPath && node.IsCritical);
@@ -1273,8 +1286,8 @@ export class MJGanttController extends BaseDisplayController<
         class: rowClasses,
         role: 'row',
         'aria-level': String(node.Depth + 1),
-        'aria-posinset': String(globalIdx + 1),
-        'aria-setsize': String(totalRows),
+        'aria-posinset': String(posInSet),
+        'aria-setsize': String(setSize),
         'aria-rowindex': String(globalIdx + 1),
         ...(node.IsSummary ? { 'aria-expanded': String(!isCollapsed) } : {}),
         ...(this.canEditProgress() ? { 'aria-keyshortcuts': '[ ]' } : {}),
@@ -1361,7 +1374,12 @@ export class MJGanttController extends BaseDisplayController<
         'data-mj-gantt-critical-badge': node.ID,
       }, 'Critical'));
     }
-    const preds = this.links.filter((l) => IdsEqual(l.SuccessorID, node.ID)).map((l) => l.PredecessorID);
+    const preds = this.links
+      .filter((l) => IdsEqual(l.SuccessorID, node.ID))
+      .map((l) => {
+        const predNode = this.lastWbsNodes.find((n) => IdsEqual(n.ID, l.PredecessorID));
+        return predNode ? predNode.Name : l.PredecessorID;
+      });
     if (preds.length > 0) {
       treeWrap.appendChild(CreateHtmlElement(doc, 'span', {
         class: 'mj-a11y-sr-only',
@@ -2718,6 +2736,11 @@ export class MJGanttController extends BaseDisplayController<
       ev.preventDefault();
       const step = ev.key === 'ArrowRight' ? 1 : -1;
       this.ResizeTask(node.ID, AddWorkingDays(node.EndDate, step, calendar));
+      return;
+    }
+    if ((ev.key === 'e' || ev.key === 'E' || ev.key === 'Enter') && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      this.OpenTaskEditDialog(node.ID, tr);
       return;
     }
     if (ev.key === ']' || ev.key === '[') {

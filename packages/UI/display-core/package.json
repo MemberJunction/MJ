@@ -52,7 +52,8 @@
     "test:watch": "vitest",
     "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json",
     "catalog:generate": "node dist/catalog/cli.js generate",
-    "gates:run": "node dist/catalog/cli.js gates"
+    "gates:run": "node dist/catalog/cli.js gates",
+    "test:e2e": "playwright test --config tests/playwright/playwright.config.ts"
   },
   "keywords": [
     "MemberJunction",
@@ -80,9 +81,13 @@
     "leaflet": "^1.9.4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@playwright/test": "^1.58.1",
     "@types/d3": "^7.4.3",
     "@types/leaflet": "^1.9.17",
     "@types/node": "24.10.11",
+    "axe-core": "4.11.1",
+    "esbuild": "^0.28.2",
     "rimraf": "^5.0.10",
     "typescript": "5.9.3",
     "vitest": "^4.0.18"

@@ -363,7 +363,39 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
         this._enableExport = value;
     }
 
-    @Input()
+    
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get AriaSummary(): string | undefined {
+    return this._summary;
+  }
+  public set AriaSummary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
+  @Input()
     public get AriaLabel(): string {
         return this._ariaLabel;
     }
@@ -566,6 +598,9 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
         this.controller = new MJGanttController({
             KeyField: 'ID',
             AriaLabel: this._ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
             RowHeightPx: this._rowHeight,
             Today: this._today,
             ShowToolbar: this._showToolbar || this._showZoomControls,
@@ -872,6 +907,9 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
             Records: records,
             KeyField: 'ID',
             AriaLabel: this._ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
             Config: this.buildControllerConfig(),
         });
 

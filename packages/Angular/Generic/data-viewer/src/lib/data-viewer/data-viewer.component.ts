@@ -21,7 +21,9 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { DOCUMENT } from '@angular/common';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { AnnounceLive, type StructuralDocument } from '@memberjunction/ui-primitives-core/core';
 import {
   BuildDrilldownSqlFilterPredicates,
   BuildDrilldownTabId,
@@ -127,6 +129,8 @@ import {
 })
 export class MJDataViewerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly doc = inject(DOCUMENT, { optional: true });
   private static nextInstanceId = 0;
   private static readonly searchReloadDebounceMs = 250; // 250ms typing debounce before reloading DataSource
 
@@ -411,6 +415,26 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Input() public ShowSearchBar = true;
   @Input() public AllowViewSwitch = true;
   @Input() public AriaLabel = 'Data viewer';
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+
+  @Input()
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncRendererInputs();
+  }
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+
+  @Input()
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncRendererInputs();
+  }
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
 
@@ -545,7 +569,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.requestedViewType = nextViewType;
     this.activeViewType = target;
     this.DelegatedFromTimeline = resolution.DelegatedFromTimelineGantt;
+    const focusedKey = this.captureActiveItemKey();
     this.mountOrSyncRenderer();
+    this.restoreActiveItemKey(focusedKey);
     this.AfterViewTypeSwitch.emit(
       new AfterViewTypeSwitchEventArgs(this, previous, target, resolution.DelegatedFromTimelineGantt),
     );
@@ -919,6 +945,18 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     if ('GeoResolver' in ref.instance) {
       ref.setInput('GeoResolver', this.geoResolver);
     }
+    if (this.rendererDeclaresInput(ref, 'AriaLabelledBy')) {
+      ref.setInput('AriaLabelledBy', this.AriaLabelledBy);
+    }
+    if (this.rendererDeclaresInput(ref, 'Summary')) {
+      ref.setInput('Summary', this.Summary);
+    }
+    if (this.rendererDeclaresInput(ref, 'HideTableToggle')) {
+      const gridAvailable = this.AvailableViewTypes.some((o) =>
+        DoViewTypeKeysMatch(o.ViewTypeName, 'Grid', this.viewTypes),
+      );
+      ref.setInput('HideTableToggle', gridAvailable);
+    }
     this.syncDrilldownPane();
   }
 
@@ -1278,7 +1316,33 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
+  private captureActiveItemKey(): string | null {
+    const active = this.doc?.activeElement;
+    const hostEl: HTMLElement | null = this.hostRef.nativeElement ?? null;
+    if (!active || !hostEl || !hostEl.contains(active) || typeof active.closest !== 'function') {
+      return null;
+    }
+    const keyed = active.closest('[data-mj-item-key]');
+    if (!keyed || !hostEl.contains(keyed)) return null;
+    return keyed.getAttribute('data-mj-item-key');
+  }
+
+  private restoreActiveItemKey(key: string | null): void {
+    if (!key) return;
+    const hostEl: HTMLElement | null = this.hostRef.nativeElement ?? null;
+    if (!hostEl) return;
+    const escaped = key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const tryFocus = (): void => {
+      const target = hostEl.querySelector<HTMLElement>(`[data-mj-item-key="${escaped}"]`);
+      if (target && target.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
+    };
+    Promise.resolve().then(tryFocus);
+  }
+
   private announce(message: string): void {
     this.LiveAnnouncement = message;
+    AnnounceLive(message, 'polite', (this.doc as unknown as StructuralDocument | null) ?? undefined);
   }
 }

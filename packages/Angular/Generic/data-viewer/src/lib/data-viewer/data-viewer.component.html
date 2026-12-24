@@ -1,6 +1,4 @@
-<div class="mj-dv-root" [class.mj-dv-root--nested]="NestingDepth > 0" [attr.aria-label]="AriaLabel">
-  <div class="mj-dv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
-
+<div class="mj-dv-root" [class.mj-dv-root--nested]="NestingDepth > 0" [attr.aria-label]="AriaLabelledBy ? null : AriaLabel" [attr.aria-labelledby]="AriaLabelledBy || null">
   @if (ShowToolbar) {
     <div class="mj-dv-toolbar" role="toolbar" [attr.aria-label]="AriaLabel + ' toolbar'">
       @if (ShowViewSwitcher && AvailableViewTypes.length > 0) {

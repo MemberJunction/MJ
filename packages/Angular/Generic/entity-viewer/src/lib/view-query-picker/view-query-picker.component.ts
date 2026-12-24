@@ -1,3 +1,5 @@
+import { DOCUMENT } from '@angular/common';
+import { AnnounceLive, type StructuralDocument } from '@memberjunction/ui-primitives-core/core';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -76,6 +78,8 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
   private static readonly SEMANTIC_DEBOUNCE_MS = 220; // Debounce window before issuing remote SearchEntity calls
 
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly doc = inject(DOCUMENT, { optional: true });
+  private announceTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly instanceId = `mj-vqp-${++ViewQueryPickerComponent.nextInstanceId}`;
 
@@ -340,6 +344,10 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
   ngOnDestroy(): void {
     this.clearDebounce();
+    if (this.announceTimer) {
+      clearTimeout(this.announceTimer);
+      this.announceTimer = null;
+    }
     this.searchSequence++;
   }
 
@@ -372,7 +380,17 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     return this.GetOptionId(this.ActiveOptionIndex);
   }
 
-  /** Polite live-region text announcing loading state and result counts. */
+  /** Issues a debounced polite announcement of result count via the shared singleton announcer (A1). */
+  private scheduleLiveAnnouncement(): void {
+    if (this.announceTimer) {
+      clearTimeout(this.announceTimer);
+    }
+    this.announceTimer = setTimeout(() => {
+      this.announceTimer = null;
+      AnnounceLive(this.LiveAnnouncement, 'polite', (this.doc as unknown as StructuralDocument | null) ?? undefined);
+    }, 150);
+  }
+
   public get LiveAnnouncement(): string {
     if (this.IsLoading) {
       return 'Loading accessible views and queries.';
@@ -453,6 +471,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
     this.IsLoading = true;
     this.LoadError = null;
+    this.scheduleLiveAnnouncement();
     const seq = ++this.reloadSequence;
     this.cdr.markForCheck();
 
@@ -842,6 +861,9 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
 
     if (this.ActiveOptionIndex >= this.DisplayedItems.length) {
       this.ActiveOptionIndex = this.DisplayedItems.length > 0 ? 0 : -1;
+    }
+    if (this._isInitialized) {
+      this.scheduleLiveAnnouncement();
     }
     this.cdr.markForCheck();
   }

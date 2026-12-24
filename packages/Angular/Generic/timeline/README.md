@@ -176,16 +176,19 @@ mj-timeline {
   --mj-timeline-card-max-width: 400px;
 }
 ```
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
 
-## Keyboard Navigation
+- **ARIA Roles:** Root `region` · Collection `list` · Item `article`
 
-| Key | Action |
-|-----|--------|
-| Arrow Down/Right | Next event |
-| Arrow Up/Left | Previous event |
-| Enter/Space | Toggle expand/collapse |
-| Escape | Collapse focused event |
-| Home/End | Jump to first/last event |
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Move focus between chronological timeline entries (date announced first) |
+| `PageUp / PageDown` | Jump across multiple timeline entries or period groups |
+| `Home / End` | Jump to earliest or latest visible entry |
+| `Enter / Space` | Activate or toggle expansion of the focused timeline entry |
+| `Load more button` | Load additional entries when lazy-loaded/truncated |
+<!-- WIDGET_KEYBOARD_MAP:END -->
 
 ## Dependencies
 

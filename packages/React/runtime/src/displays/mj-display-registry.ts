@@ -19,6 +19,7 @@ import {
   type IDatasetSchema,
   type IDisplayConfiguration,
 } from '@memberjunction/display-core';
+import { AnnounceLive } from '@memberjunction/ui-primitives-core/core';
 import type {
   ComponentCallbacks,
   ComponentUtilities,
@@ -162,6 +163,9 @@ export interface MJDataViewerProps {
   SelectedKeys?: readonly string[];
   GetRecordKey?: (record: DisplayRecord, index: number) => string;
   AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
+  HideTableToggle?: boolean;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
@@ -197,6 +201,9 @@ export interface MJUserViewViewerProps {
   PageSize?: number;
   MaxRows?: number;
   ReadOnly?: boolean;
+  AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
@@ -227,6 +234,9 @@ export interface MJQueryViewerProps {
   ShowViewTypeSwitcher?: boolean;
   ShowParameterInputs?: boolean;
   MaxRows?: number;
+  AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
@@ -441,6 +451,9 @@ function createDataViewerComponent(
       SelectedKeys,
       GetRecordKey,
       AriaLabel,
+      AriaLabelledBy,
+      Summary,
+      HideTableToggle,
       ClassName,
       Style,
       TestId = 'mj-data-viewer',
@@ -523,11 +536,13 @@ function createDataViewerComponent(
       const beforeArgs = new BeforeViewTypeChangeEventArgs('DataViewer', activeViewType, nextType);
       OnBeforeViewTypeChange?.(beforeArgs);
       if (beforeArgs.Cancel) {
+        AnnounceLive(beforeArgs.CancelReason?.trim() || `Switch to ${nextType} canceled.`, 'polite');
         return;
       }
       setHasUserSelectedViewType(true);
       setActiveViewType(nextType);
       OnAfterViewTypeChange?.(new AfterViewTypeChangeEventArgs('DataViewer', nextType));
+      AnnounceLive(`Switched to ${nextType} view. Showing ${safeData.length} record(s).`, 'polite');
     };
 
     const activeConfig = reactLib.useMemo(
@@ -560,8 +575,24 @@ function createDataViewerComponent(
                 type: 'button',
                 role: 'tab',
                 'aria-selected': isSelected,
+                tabIndex: isSelected ? 0 : -1,
                 'data-testid': `mj-data-viewer-tab-${vt.toLowerCase()}`,
                 onClick: () => handleSwitchViewType(vt),
+                onKeyDown: (ev: { key: string; preventDefault: () => void; currentTarget?: { parentElement?: { querySelectorAll: (s: string) => ArrayLike<{ focus?: () => void }> } } }) => {
+                  const idx = availableTypes.indexOf(vt);
+                  let nextIdx = -1;
+                  if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % availableTypes.length;
+                  else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + availableTypes.length) % availableTypes.length;
+                  else if (ev.key === 'Home') nextIdx = 0;
+                  else if (ev.key === 'End') nextIdx = availableTypes.length - 1;
+                  if (nextIdx >= 0) {
+                    ev.preventDefault();
+                    const nextType = availableTypes[nextIdx]!;
+                    handleSwitchViewType(nextType);
+                    const tabs = ev.currentTarget?.parentElement?.querySelectorAll('[role="tab"]');
+                    tabs?.[nextIdx]?.focus?.();
+                  }
+                },
                 style: {
                   padding: '4px 10px',
                   fontSize: '12px',
@@ -587,6 +618,9 @@ function createDataViewerComponent(
       SelectedKeys,
       GetRecordKey,
       AriaLabel: AriaLabel ?? `${resolvedSchema.DisplayName ?? resolvedSchema.Name} ${activeViewType}`,
+      AriaLabelledBy,
+      Summary,
+      HideTableToggle: HideTableToggle ?? availableTypes.includes('Grid'),
       EmptyLabel,
       OnBeforeRowSelect,
       OnAfterRowSelect,
@@ -643,6 +677,9 @@ function createUserViewViewerComponent(
       ReadOnly = false,
       ClassName,
       Style,
+      AriaLabel,
+      AriaLabelledBy,
+      Summary,
       TestId = 'mj-user-view-viewer',
       Utilities,
       Callbacks,
@@ -950,6 +987,9 @@ function createUserViewViewerComponent(
         Config,
         ShowViewTypeSwitcher,
         ReadOnly,
+        AriaLabel,
+        AriaLabelledBy,
+        Summary,
         Utilities,
         Callbacks,
         OnAfterViewTypeChange: (args: AfterViewTypeChangeEventArgs) => {
@@ -987,6 +1027,9 @@ function createQueryViewerComponent(
       MaxRows,
       ClassName,
       Style,
+      AriaLabel,
+      AriaLabelledBy,
+      Summary,
       TestId = 'mj-query-viewer',
       Utilities,
       Callbacks,
@@ -1143,6 +1186,9 @@ function createQueryViewerComponent(
         Config,
         ShowViewTypeSwitcher,
         ReadOnly: true,
+        AriaLabel,
+        AriaLabelledBy,
+        Summary,
         Utilities,
         Callbacks,
         OnAfterViewTypeChange: (args: AfterViewTypeChangeEventArgs) => {

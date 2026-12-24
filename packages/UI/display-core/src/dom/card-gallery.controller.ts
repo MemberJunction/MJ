@@ -83,6 +83,8 @@ export interface RenderRecordCardDomOptions {
   SearchTerm?: string;
   ShowQuickActions?: boolean;
   ShowSelectionCheckbox?: boolean;
+  /** Optional ARIA role applied to the card root (set to `'listitem'` inside `MJCardGalleryController`; omitted on standalone `<RecordCard />`). */
+  Role?: 'listitem' | null;
   MetricField?: string | null;
   MetricFormat?: PivotNumberFormat;
   CoverField?: string | null;
@@ -195,6 +197,7 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
     Selected: isSelected = false,
     SearchTerm: searchTerm,
     ShowQuickActions: showQuickActions = true,
+    Role: cardRole = null,
     ShowSelectionCheckbox: showSelectionCheckbox = false,
     MetricField: metricField,
     MetricFormat: metricFormat,
@@ -231,10 +234,10 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
   const title = rawTitle || cardKey;
 
   const effectiveVariant = variant ?? (layout === 'compact' ? 'compact' : 'card');
-  const card = CreateHtmlElement(doc, 'article', {
+  const card = CreateHtmlElement(doc, 'div', {
     class: `mj-card mj-card--${effectiveVariant}${isSelected ? ' is-selected' : ''}`,
-    role: 'listitem',
-    'aria-label': title,
+    ...(cardRole ? { role: cardRole } : {}),
+    'aria-label': isSelected ? `${title}, selected` : title,
     'data-testid': 'cg-card',
     'data-card-key': cardKey,
     'data-selected': String(isSelected),
@@ -299,7 +302,7 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
     }
 
     const headerContent = CreateHtmlElement(doc, 'div', { class: 'mj-card-header-content' });
-    const titleEl = CreateHtmlElement(doc, 'h4', { class: 'mj-card-title', 'data-mj-card-title': 'true', title });
+    const titleEl = CreateHtmlElement(doc, 'div', { class: 'mj-card-title', 'data-mj-card-title': 'true', title });
     appendHighlightedText(doc, titleEl, title, searchTerm);
     headerContent.appendChild(titleEl);
 
@@ -583,6 +586,7 @@ export class MJCardGalleryController extends BaseDisplayController<
       Layout: layout,
       Selected: isSelected,
       SearchTerm: this.searchTerm,
+      Role: 'listitem',
       ShowQuickActions: this.config.showQuickActions !== false,
       ShowSelectionCheckbox: Boolean(this.config.enableMultiSelect),
       MetricField: this.config.metricField,

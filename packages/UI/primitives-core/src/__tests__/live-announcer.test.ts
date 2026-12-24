@@ -90,4 +90,24 @@ describe('Roving tabindex shared helpers (K2)', () => {
     expect(ResolveGridRovingIndex({ Key: 'Home', CurrentIndex: 4, ItemCount: 6, Columns: 3 })).toBe(0);
     expect(ResolveGridRovingIndex({ Key: 'End', CurrentIndex: 1, ItemCount: 6, Columns: 3 })).toBe(5);
   });
+  it('preserves multiple announcements within one frame window and tags Source (M1/H10)', () => {
+    const doc = document;
+    DisposeLiveAnnouncer(doc);
+    const srcA = { id: 'a' };
+    const srcB = { id: 'b' };
+    const seenA: string[] = [];
+    const unsub = SubscribeAnnouncements((ev) => {
+      if (ev.Source === srcA) seenA.push(ev.Message);
+    }, doc);
+
+    AnnounceLive('WIP limit reached', 'polite', doc, srcA);
+    AnnounceLive('Move canceled', 'polite', doc, srcB);
+    FlushLiveAnnouncements(doc);
+
+    expect(GetLastLiveAnnouncement('polite', doc)).toBe('WIP limit reached. Move canceled');
+    expect(doc.getElementById('mj-live-announcer-polite')?.textContent).toBe('WIP limit reached. Move canceled');
+    expect(seenA).toEqual(['WIP limit reached']);
+    unsub();
+    DisposeLiveAnnouncer(doc);
+  });
 });

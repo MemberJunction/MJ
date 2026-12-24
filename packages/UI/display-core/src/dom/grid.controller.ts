@@ -197,13 +197,16 @@ const EXPANDER_COLUMN_WIDTH_PX = 44; // Compact pinned-left chevron expander col
 const EXPANDER_COLUMN_ID = '__mjExpand';
 const DEFAULT_DETAIL_GUTTER_WIDTH_PX = 88; // Fallback gutter offset (expander + checkbox columns) before AG Grid column widths settle
 const DEFAULT_DETAIL_EXPANDER_CENTER_PX = 22; // Half of EXPANDER_COLUMN_WIDTH_PX (44px) centering the vertical tree-branch stem under ▼
-const MIN_COLUMN_WIDTH_PX = 80; // Floor column width so header labels and sort icons remain legible during resize/auto-fit
+/** Minimum column width (px) ensuring AG Grid column header label, sort icon, and focus outline remain legible. */
+const MIN_COLUMN_WIDTH_PX = 80;
 const COLUMN_WIDTH_STEP_PX = 24; // Accessible column width stepper increment (K4/K5)
 
-function buildDetailRegionId(rowKey: string): string {
-  const safe = rowKey.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return `mj-grid-detail-${safe}`;
-} // Minimum legible column width during user drag resize
+let gridDetailInstanceSeq = 0;
+
+function buildDetailRegionId(instancePrefix: string, rowKey: string): string {
+  const safe = encodeURIComponent(rowKey).replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `mj-grid-detail-${instancePrefix}-${safe}`;
+}
 const SPARKLINE_WIDTH_PX = 64; // Inline SVG sparkline viewport width inside grid cells
 const SPARKLINE_HEIGHT_PX = 18; // Inline SVG sparkline viewport height fitting compact 32px rows
 const SPARKLINE_PAD_PX = 2; // Vertical padding preventing sparkline stroke clipping
@@ -249,6 +252,7 @@ function detectJsdomEnvironment(doc: Document | null): boolean {
 /** Shared context passed into pure-DOM AG Grid cell renderers. */
 interface GridRendererContext {
   Controller: MJGridController;
+  DetailIdPrefix: string;
   FieldsByName: ReadonlyMap<string, IDataFieldSchema>;
   Rules: readonly GridConditionalFormatRule[];
   Bounds?: ReadonlyMap<string, { Min: number; Max: number }>;
@@ -315,7 +319,7 @@ class MjExpanderCellRenderer implements ICellRendererComp<GridRowEnvelope> {
     const expanded = this.ctx.Controller.ExpandedKeys.some((k) => IdsEqual(k, rowKey));
     this.button.setAttribute('data-mj-expand-btn', rowKey);
     this.button.setAttribute('aria-expanded', String(expanded));
-    this.button.setAttribute('aria-controls', buildDetailRegionId(rowKey));
+    this.button.setAttribute('aria-controls', buildDetailRegionId(this.ctx.DetailIdPrefix, rowKey));
     this.button.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} details for row ${rowKey}`);
     this.button.classList.toggle('is-expanded', expanded);
     this.button.textContent = expanded ? '▼' : '▶';
@@ -402,7 +406,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.currentRowKey = rowKey;
     this.lastMeasuredHeight = 0;
 
-    this.gui.id = buildDetailRegionId(rowKey);
+    this.gui.id = buildDetailRegionId(ctx.DetailIdPrefix, rowKey);
     this.gui.setAttribute('role', 'region');
     this.gui.setAttribute('aria-label', `Details for row ${rowKey}`);
     this.gui.setAttribute('data-mj-detail-for', rowKey);
@@ -802,6 +806,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private contextMenuDismissHandler: ((ev: Event) => void) | null = null;
   private agRendererContext: GridRendererContext;
   private customColumnOrder: string[] | null = null;
+  private readonly detailIdPrefix = String(++gridDetailInstanceSeq);
   private customColumnWidths = new Map<string, number>();
 
   constructor(options: MJGridControllerOptions = {}) {
@@ -815,6 +820,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.explicitUseSemanticTable = options.UseSemanticTable;
     this.agRendererContext = {
       Controller: this,
+      DetailIdPrefix: this.detailIdPrefix,
       FieldsByName: new Map(),
       Rules: [],
       Slots: this.gridSlots,
@@ -924,10 +930,23 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   public OpenColumnMenu(focusField?: string | null, opener?: HTMLElement | null): void {
     if (!this.rootElement) return;
     const doc = this.rootElement.ownerDocument;
+    let untrackOverlay: (() => void) | null = null;
     const close = OpenAccessibleModalDialog(doc, {
       Title: 'Column order and width',
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      RestoreFocus: () => {
+        if (opener && opener.isConnected) {
+          FocusElementWithClearance(opener);
+          return;
+        }
+        if (focusField && this.rootElement) {
+          const btn = this.rootElement.querySelector<HTMLElement>(`[data-mj-col-menu="${focusField.replace(/"/g, '\\"')}"]`);
+          if (btn) { FocusElementWithClearance(btn); return; }
+        }
+        this.FocusItemOrContainer();
+      },
       RenderBody: (body, dismiss) => {
         const renderList = (): void => {
           body.textContent = '';
@@ -1012,7 +1031,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         renderList();
       },
     });
-    this.TrackOverlayCleanup(close);
+    untrackOverlay = this.TrackOverlayCleanup(close);
   }
 
   public BuildAgGridCompatibleOptions(): AgGridCompatibleOptions {
@@ -1287,6 +1306,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const rowData = this.buildFlattenedAgRows(sorted, detailRecords);
     this.agRendererContext = {
       Controller: this,
+      DetailIdPrefix: this.detailIdPrefix,
       FieldsByName: fieldsByName,
       Rules: rules,
       Bounds: bounds,
@@ -2098,7 +2118,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const sorted = this.buildSortedRecords(filtered);
     const rules = this.config.conditionalFormatRules ?? [];
     const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(sorted, rules) : undefined;
-    const showSelectCol = true;
+    const selMode = this.config.selectionMode ?? 'multi';
+    const showSelectCol = selMode === 'multi' || selMode === 'checkbox';
     const colCount = fields.length + (this.rowExpandable ? 1 : 0) + (showSelectCol ? 1 : 0);
     const density = this.config.density ?? 'comfortable';
 
@@ -2203,12 +2224,21 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       const colBtn = CreateHtmlElement(doc, 'button', {
         type: 'button',
         class: 'mj-a11y-grab-btn',
+        tabindex: '-1',
         'aria-label': `Column options for ${field.DisplayName}`,
         'data-mj-col-menu': field.Name,
       }, '⋮');
       this.Listen(colBtn, 'click', (e) => {
         e.stopPropagation();
         this.OpenColumnMenu(field.Name, colBtn);
+      });
+      this.Listen(colBtn, 'keydown', (e) => {
+        const ke = e as KeyboardEvent;
+        if (ke.key === 'Enter' || ke.key === ' ') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          this.OpenColumnMenu(field.Name, colBtn);
+        }
       });
       th.appendChild(colBtn);
       if (sortable) {
@@ -2221,7 +2251,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           if (!this.keyboardNavigation) return;
           const ke = ev as KeyboardEvent;
           const pos = headerEls.indexOf(th);
-          if (ke.key === 'Enter' || ke.key === ' ') {
+          if (ke.key === 'm' || ke.key === 'M' || (ke.shiftKey && ke.key === 'F10')) {
+            ke.preventDefault();
+            this.OpenColumnMenu(field.Name, th);
+          } else if (ke.key === 'Enter' || ke.key === ' ') {
             ke.preventDefault();
             cycleSort();
           } else if (ke.key === 'ArrowRight') {
@@ -2269,6 +2302,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       const selTd = CreateHtmlElement(doc, 'td', { role: 'gridcell', class: 'mj-grid-select-col' });
       const cb = CreateHtmlElement(doc, 'input', {
         type: 'checkbox',
+        tabindex: '-1',
         'aria-label': `Select row ${rowKey}`,
         'data-mj-row-checkbox': rowKey,
       });
@@ -2293,7 +2327,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           type: 'button',
           class: `mj-grid-expand-btn${isExpanded ? ' is-expanded' : ''}`,
           'aria-expanded': String(isExpanded),
-          'aria-controls': buildDetailRegionId(rowKey),
+          'aria-controls': buildDetailRegionId(this.detailIdPrefix, rowKey),
           'aria-label': `${isExpanded ? 'Collapse' : 'Expand'} details for row ${rowKey}`,
           'data-mj-expand-btn': rowKey,
         },
@@ -2422,6 +2456,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       class: 'mj-grid-detail-panel',
       'data-mj-depth': String(Math.min(this.depth + 1, 3)),
       'data-mj-slot': 'detail-row',
+      id: buildDetailRegionId(this.detailIdPrefix, rowKey),
+      'aria-label': `Details for row ${rowKey}`,
     });
     const clean = this.StripDeniedFields(rec);
     if (this.gridSlots.RenderDetailRow) {

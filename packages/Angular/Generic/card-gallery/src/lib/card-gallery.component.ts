@@ -249,6 +249,38 @@ export class MJCardGalleryComponent implements AfterViewInit, OnDestroy {
     return this.loading;
   }
 
+  
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
   @Input()
   public set AriaLabel(value: string) {
     const next = value ?? 'Card gallery';
@@ -496,6 +528,9 @@ export class MJCardGalleryComponent implements AfterViewInit, OnDestroy {
       KeyField: prepared.KeyField,
       DeniedFields: prepared.DeniedFields,
       AriaLabel: this.ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       EmptyMessage: this.emptyMessage,
       SearchTerm: this.searchText,
       Slots: this.buildSlots(),
@@ -545,6 +580,9 @@ export class MJCardGalleryComponent implements AfterViewInit, OnDestroy {
       KeyField: prepared.KeyField,
       DeniedFields: prepared.DeniedFields,
       AriaLabel: this.ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       EmptyMessage: this.emptyMessage,
     });
     this.controller.SetSearchTerm(this.searchText);

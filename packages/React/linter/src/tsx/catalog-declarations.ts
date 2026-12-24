@@ -375,6 +375,11 @@ interface MJDisplayWidgetProps {
   GetRecordKey?: (record: MJDisplayRecord, index: number) => string;
   SelectedKeys?: readonly string[];
   AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
+  HideTableToggle?: boolean;
+  Loading?: boolean;
+  ErrorMessage?: string | null;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   Id?: string;
@@ -431,6 +436,7 @@ interface MJDisplayRecordCardProps {
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   AriaLabel?: string;
+  AriaLabelledBy?: string;
   RenderCardBody?: (record: MJDisplayRecord, template: MJCardTemplate | null) => MJReactNode;
   RenderCardActions?: (record: MJDisplayRecord, recordKey: string) => MJReactNode;
   OnActivate?: (record: MJDisplayRecord, recordKey: string) => void;

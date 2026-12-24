@@ -388,11 +388,55 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
 
   // --------------- Lifecycle ---------------
 
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabel(): string {
+    return this._ariaLabel;
+  }
+  public set AriaLabel(value: string | null | undefined) {
+    this._ariaLabel = value ?? 'Timeline';
+    this.syncController();
+  }
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
+
   public ngAfterViewInit(): void {
     const hostEl = this.l1HostRef.nativeElement;
     this.controller = new MJTimelineController({
       KeyField: 'ID',
       AriaLabel: this._ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._enableKeyboardNavigation,
       EmptyMessage: this._emptyMessage,
       Config: this.buildControllerConfig(),
@@ -736,6 +780,9 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
       Records: records,
       KeyField: 'ID',
       AriaLabel: this._ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._enableKeyboardNavigation,
       EmptyMessage: this._emptyMessage,
       Config: this.buildControllerConfig(),

@@ -827,7 +827,6 @@ export class MJMapController extends BaseDisplayController<
     const rightGroup = CreateHtmlElement(doc, 'div', { class: 'mj-map-toolbar-right' });
     const health = CreateHtmlElement(doc, 'div', {
       class: 'mj-map-info',
-      role: 'status',
       'data-mj-map-health': 'true',
     });
     this.healthEl = health;
@@ -976,7 +975,7 @@ export class MJMapController extends BaseDisplayController<
         this.ZoomOut();
       } else if (ke.key === 'Enter' || ke.key === 'm' || ke.key === 'M') {
         ke.preventDefault();
-        const pins = Array.from(mapHost.querySelectorAll<HTMLElement | SVGElement>('[data-pin-key]'));
+        const pins = Array.from((this.mapStageEl ?? mapHost).querySelectorAll<HTMLElement | SVGElement>('[data-pin-key]'));
         if (pins.length > 0) {
           SetRovingTabIndex(pins, 0);
           FocusElementWithClearance(pins[0]);
@@ -1327,11 +1326,13 @@ export class MJMapController extends BaseDisplayController<
 
   private renderFallbackSvg(doc: Document, host: HTMLElement, pins: readonly MappedPin[]): void {
     host.textContent = '';
+    this.mapStageEl?.querySelector('[data-mj-map-marker-list="true"]')?.remove();
+
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-map-svg',
       viewBox: `0 0 ${FALLBACK_SVG_W} ${FALLBACK_SVG_H}`,
-      role: 'img',
-      'aria-label': `${this.ariaLabel} (${this.renderMode} mode, ${pins.length} locations)`,
+      'aria-hidden': 'true',
+      focusable: 'false',
     });
 
     svg.appendChild(
@@ -1344,37 +1345,77 @@ export class MJMapController extends BaseDisplayController<
       }),
     );
 
-    for (let i = 1; i < 6; i++) {
-      svg.appendChild(
-        CreateSvgElement(doc, 'line', {
-          x1: String((FALLBACK_SVG_W / 6) * i),
-          y1: '0',
-          x2: String((FALLBACK_SVG_W / 6) * i),
-          y2: String(FALLBACK_SVG_H),
-          class: 'mj-map-graticule',
-        }),
-      );
-    }
+    const markerList = CreateHtmlElement(doc, 'div', {
+      class: 'mj-map-marker-list mj-a11y-sr-only-focusable',
+      role: 'list',
+      'aria-label': `${this.ariaLabel} markers`,
+      'data-mj-map-marker-list': 'true',
+    });
 
-    for (const pin of pins) {
+    const pinEls: HTMLElement[] = [];
+    pins.forEach((pin, idx) => {
       const x = ((pin.Lng + 180) / 360) * FALLBACK_SVG_W;
       const y = ((90 - pin.Lat) / 180) * FALLBACK_SVG_H;
-      const r = this.renderMode === 'heatmap' ? 14 : this.renderMode === 'choropleth' ? 11 : 6;
-      const circle = CreateSvgElement(doc, 'circle', {
-        cx: x.toFixed(1),
-        cy: y.toFixed(1),
-        r: String(r),
-        class: `mj-map-pin${this.IsKeySelected(pin.Key) ? ' selected' : ''}`,
-        tabindex: '0',
-        role: 'button',
-        'aria-label': `${pin.Label} (${pin.Lat.toFixed(2)}, ${pin.Lng.toFixed(2)})`,
-        'data-pin-key': pin.Key,
+      svg.appendChild(
+        CreateSvgElement(doc, 'circle', {
+          cx: String(Number(x.toFixed(2))),
+          cy: String(Number(y.toFixed(2))),
+          r: this.renderMode === 'heatmap' ? '14' : '6',
+          fill: 'var(--mj-display-map-pin-bg)',
+          ...(this.renderMode === 'heatmap' ? { 'fill-opacity': '0.35' } : {}),
+        }),
+      );
+
+      const li = CreateHtmlElement(doc, 'div', { role: 'listitem' });
+      const pinBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: `mj-map-pin-btn${this.IsKeySelected(pin.Key) ? ' selected' : ''}`,
+          tabindex: '-1',
+          'data-pin-key': pin.Key,
+          'aria-label': `${pin.Label} (${pin.Lat.toFixed(2)}, ${pin.Lng.toFixed(2)})`,
+        },
+        pin.Label,
+      );
+      this.listenDynamic(pinBtn, 'click', () => this.SelectPin(pin.Key, pin.Lat, pin.Lng));
+      this.listenDynamic(pinBtn, 'keydown', (ev) => {
+        if (!this.keyboardNavigation) return;
+        const ke = ev as KeyboardEvent;
+        if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+          ke.preventDefault();
+          const next = (idx + 1) % pinEls.length;
+          SetRovingTabIndex(pinEls, next);
+          FocusElementWithClearance(pinEls[next]);
+        } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+          ke.preventDefault();
+          const prev = (idx - 1 + pinEls.length) % pinEls.length;
+          SetRovingTabIndex(pinEls, prev);
+          FocusElementWithClearance(pinEls[prev]);
+        } else if (ke.key === 'Enter') {
+          ke.preventDefault();
+          this.SelectPin(pin.Key, pin.Lat, pin.Lng);
+          this.openMarkerPopup(doc, pin, pinBtn);
+        } else if (ke.key === ' ') {
+          ke.preventDefault();
+          this.SelectPin(pin.Key, pin.Lat, pin.Lng);
+        } else if (ke.key === 'Escape') {
+          ke.preventDefault();
+          for (const el of pinEls) el.setAttribute('tabindex', '-1');
+          this.closeMarkerPopup(true);
+          this.Announce('Exited marker mode back to map viewport.');
+        }
       });
-      circle.addEventListener('click', () => this.SelectPin(pin.Key, pin.Lat, pin.Lng));
-      svg.appendChild(circle);
-    }
+      pinEls.push(pinBtn);
+      li.appendChild(pinBtn);
+      markerList.appendChild(li);
+    });
 
     host.appendChild(svg);
+    if (this.mapStageEl) {
+      this.mapStageEl.appendChild(markerList);
+    }
   }
 
   private fitLeafletToPins(pins: readonly MappedPin[]): void {
@@ -1426,6 +1467,26 @@ export class MJMapController extends BaseDisplayController<
   private isHeadlessJsdom(doc: Document): boolean {
     const ua = doc.defaultView?.navigator?.userAgent ?? '';
     return /jsdom/i.test(ua);
+  }
+
+  private syncSelectedPinClasses(): void {
+    if (!this.mapHostEl) return;
+    (this.mapStageEl ?? this.mapHostEl).querySelectorAll<HTMLElement>('[data-pin-key]').forEach((el) => {
+      const key = el.getAttribute('data-pin-key') ?? '';
+      el.classList.toggle('selected', this.IsKeySelected(key));
+    });
+  }
+
+  private listenDynamic(target: EventTarget, type: string, listener: EventListenerOrEventListenerObject): void {
+    target.addEventListener(type, listener);
+    this.dynamicListeners.push({ Target: target, Type: type, Listener: listener });
+  }
+
+  private clearDynamicListeners(): void {
+    while (this.dynamicListeners.length > 0) {
+      const entry = this.dynamicListeners.pop()!;
+      entry.Target.removeEventListener(entry.Type, entry.Listener);
+    }
   }
 
   private resolveMapRecordId(record: Record<string, unknown>): string {

@@ -51,7 +51,7 @@ export const WIDGET_KEYBOARD_MAP: Readonly<Record<string, WidgetKeyboardSpec>> =
       { Keys: 'Enter / F2', Action: 'Activate row or begin inline cell editing when editable' },
       { Keys: 'Space', Action: 'Toggle row selection checkbox or expand/collapse detail panel' },
       { Keys: 'Escape', Action: 'Cancel active cell edit or close column menu and restore focus' },
-      { Keys: 'Column menu button', Action: 'Move column left/right or adjust column width via stepper' },
+      { Keys: 'M / Shift+F10 / Column menu', Action: 'Open column order and width dialog (Move left/right, width stepper)' },
     ],
   },
   cards: {
@@ -81,7 +81,7 @@ export const WIDGET_KEYBOARD_MAP: Readonly<Record<string, WidgetKeyboardSpec>> =
       { Keys: 'ArrowUp / ArrowDown', Action: 'Move focus between cards inside the current column (or reorder while grabbed)' },
       { Keys: 'ArrowLeft / ArrowRight', Action: 'Move focus between columns (or target column while grabbed)' },
       { Keys: 'Home / End', Action: 'Jump to first or last card in the current column' },
-      { Keys: 'Space (on Grab control)', Action: 'Pick up card for keyboard move; press Space again to drop into target column' },
+      { Keys: 'Shift+Space / M', Action: 'Shift+Space picks up card (arrows choose column, Space drops, Escape cancels); M focuses Move-to-column menu (Escape returns to card)' },
       { Keys: 'Escape', Action: 'Cancel active keyboard drag or close Move-to-column menu and restore focus' },
       { Keys: 'Move to column control', Action: 'Single-step menu to move card to any column with identical BeforeCardMove validation' },
       { Keys: 'Enter', Action: 'Activate the focused card' },
@@ -259,7 +259,8 @@ export const WIDGET_KEYBOARD_MAP: Readonly<Record<string, WidgetKeyboardSpec>> =
       { Keys: 'ArrowLeft', Action: 'Collapse expanded node, or move to its parent node' },
       { Keys: 'Home / End', Action: 'Jump to first or last visible tree node' },
       { Keys: 'A-Z / 0-9', Action: 'Type-ahead focus jump to matching visible node' },
-      { Keys: 'Space (when reparent enabled)', Action: 'Pick up node for keyboard reparent; arrows choose target parent; Space drops; Escape cancels' },
+      { Keys: 'Shift+Space / Space / M', Action: 'Shift+Space picks up node, arrows choose target parent, Space drops, Escape cancels; M opens Move-to parent dialog' },
+      { Keys: 'F / I', Action: 'F focuses the selected node subtree; I opens the node details panel' },
       { Keys: 'Move to picker', Action: 'Direct parent selection menu invoking identical BeforeNodeReparent validation' },
       { Keys: 'Enter', Action: 'Activate or select the focused node' },
     ],
@@ -277,21 +278,36 @@ export const WIDGET_KEYBOARD_MAP: Readonly<Record<string, WidgetKeyboardSpec>> =
       { Keys: 'ArrowLeft', Action: 'Collapse expanded node, or move to its parent node' },
       { Keys: 'Home / End', Action: 'Jump to first or last visible tree node' },
       { Keys: 'A-Z / 0-9', Action: 'Type-ahead focus jump to matching visible node' },
-      { Keys: 'Space (when reparent enabled)', Action: 'Pick up node for keyboard reparent; arrows choose target parent; Space drops; Escape cancels' },
+      { Keys: 'Shift+Space / Space / M', Action: 'Shift+Space picks up node, arrows choose target parent, Space drops, Escape cancels; M opens Move-to parent dialog' },
       { Keys: 'Move to picker', Action: 'Direct parent selection menu invoking identical BeforeNodeReparent validation' },
       { Keys: 'Enter', Action: 'Activate or select the focused node' },
     ],
   },
 };
 
-/** Generates a Markdown keyboard shortcut table for a widget spec (consumed by README/guide generation). */
+/** Generates the canonical WCAG 2.1 AA accessibility & keyboard Markdown section for a widget spec. */
 export function FormatWidgetKeyboardMarkdown(spec: WidgetKeyboardSpec): string {
   const lines: string[] = [
-    '| Key / Control | Action |',
-    '| --- | --- |',
+    '## Accessibility & Keyboard Navigation (WCAG 2.1 AA)',
+    '',
+    `- **ARIA Roles:** Root \`${spec.RootRole}\` · Collection \`${spec.CollectionRole}\` · Item \`${spec.ItemRole}\``,
   ];
+  if (spec.SupportsTableToggle) {
+    lines.push(
+      '- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).',
+    );
+  }
+  lines.push('', '| Key / Control | Action |', '| --- | --- |');
   for (const b of spec.Bindings) {
     lines.push(`| \`${b.Keys}\` | ${b.Action} |`);
+  }
+  if (spec.VariantBindings && spec.VariantBindings.length > 0) {
+    lines.push('', '### Per-Variant Keyboard Mapping', '', '| Variant | Key / Control | Action |', '| --- | --- | --- |');
+    for (const v of spec.VariantBindings) {
+      for (const b of v.Bindings) {
+        lines.push(`| ${v.Variant} | \`${b.Keys}\` | ${b.Action} |`);
+      }
+    }
   }
   return lines.join('\n');
 }

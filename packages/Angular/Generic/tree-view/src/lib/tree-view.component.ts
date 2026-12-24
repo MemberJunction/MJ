@@ -280,6 +280,38 @@ export class TreeViewComponent<TData = Record<string, unknown>> implements After
     return this.animateExpandCollapse;
   }
 
+  
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
   @Input()
   public set AriaLabel(value: string) {
     const next = value ?? 'Tree view';
@@ -545,6 +577,9 @@ export class TreeViewComponent<TData = Record<string, unknown>> implements After
       Config: this.buildConfig(),
       KeyField: 'ID',
       AriaLabel: this.ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.enableKeyboardNavigation,
       EmptyMessage: this.emptyMessage,
       Slots: this.buildSlots(),
@@ -597,6 +632,9 @@ export class TreeViewComponent<TData = Record<string, unknown>> implements After
       Records: this.flattenVisibleRecords(),
       Config: this.buildConfig(),
       AriaLabel: this.ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.enableKeyboardNavigation,
       EmptyMessage: this.emptyMessage,
     });

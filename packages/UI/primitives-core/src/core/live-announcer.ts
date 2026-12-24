@@ -22,6 +22,7 @@ export type LivePoliteness = 'polite' | 'assertive';
 export interface LiveAnnouncementEvent {
   readonly Message: string;
   readonly Politeness: LivePoliteness;
+  readonly Source?: object;
 }
 
 /** Callback invoked whenever an announcement is issued on a document. */
@@ -39,7 +40,7 @@ const ANNOUNCE_WRITE_DELAY_MS = 16; // Single-frame delay ensuring AT detects te
 interface ChannelState {
   Region: StructuralElement | null;
   LastMessage: string;
-  PendingMessage: string | null;
+  PendingMessages: string[];
   PendingTimer: ReturnType<typeof setTimeout> | null;
   PendingRafId: number | null;
 }
@@ -57,7 +58,7 @@ function createChannelState(): ChannelState {
   return {
     Region: null,
     LastMessage: '',
-    PendingMessage: null,
+    PendingMessages: [],
     PendingTimer: null,
     PendingRafId: null,
   };
@@ -150,6 +151,7 @@ export function AnnounceLive(
   message: string,
   politeness: LivePoliteness = 'polite',
   providedDoc?: StructuralDocument | null,
+  source?: object,
 ): void {
   const normalized = message.trim();
   if (!normalized) {
@@ -157,7 +159,9 @@ export function AnnounceLive(
   }
 
   const doc = ResolveDocument(providedDoc);
-  const event: LiveAnnouncementEvent = { Message: normalized, Politeness: politeness };
+  const event: LiveAnnouncementEvent = source !== undefined
+    ? { Message: normalized, Politeness: politeness, Source: source }
+    : { Message: normalized, Politeness: politeness };
 
   if (!doc || !doc.body) {
     headlessLastMessage[politeness] = normalized;
@@ -183,14 +187,19 @@ export function AnnounceLive(
   cancelScheduledWrite(channel);
   // Step 1: Clear so screen readers treat an identical follow-up message as a fresh mutation.
   region.textContent = '';
-  channel.PendingMessage = normalized;
+  // Queue distinct messages arriving in the same flush window so none (e.g. CancelReason) are dropped.
+  if (channel.PendingMessages[channel.PendingMessages.length - 1] !== normalized) {
+    channel.PendingMessages.push(normalized);
+  }
+  const combined = channel.PendingMessages.join('. ');
+  channel.LastMessage = combined;
 
   const commitWrite = (): void => {
     channel.PendingTimer = null;
     channel.PendingRafId = null;
-    if (channel.PendingMessage !== null && channel.Region) {
-      channel.Region.textContent = channel.PendingMessage;
-      channel.PendingMessage = null;
+    if (channel.PendingMessages.length > 0 && channel.Region) {
+      channel.Region.textContent = channel.PendingMessages.join('. ');
+      channel.PendingMessages = [];
     }
   };
 
@@ -216,9 +225,9 @@ export function FlushLiveAnnouncements(providedDoc?: StructuralDocument | null):
   for (const politeness of ['polite', 'assertive'] as const) {
     const channel = state.Channels[politeness];
     cancelScheduledWrite(channel);
-    if (channel.PendingMessage !== null && channel.Region) {
-      channel.Region.textContent = channel.PendingMessage;
-      channel.PendingMessage = null;
+    if (channel.PendingMessages.length > 0 && channel.Region) {
+      channel.Region.textContent = channel.PendingMessages.join('. ');
+      channel.PendingMessages = [];
     }
   }
 }
@@ -275,7 +284,7 @@ export function ClearLiveAnnouncements(providedDoc?: StructuralDocument | null):
   for (const politeness of ['polite', 'assertive'] as const) {
     const channel = state.Channels[politeness];
     cancelScheduledWrite(channel);
-    channel.PendingMessage = null;
+    channel.PendingMessages = [];
     channel.LastMessage = '';
     if (channel.Region) {
       channel.Region.textContent = '';
@@ -296,7 +305,7 @@ export function DisposeLiveAnnouncer(providedDoc?: StructuralDocument | null): v
     cancelScheduledWrite(channel);
     channel.Region?.remove?.();
     channel.Region = null;
-    channel.PendingMessage = null;
+    channel.PendingMessages = [];
     channel.LastMessage = '';
   }
   state.Listeners.clear();

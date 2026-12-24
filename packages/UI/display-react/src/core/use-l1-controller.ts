@@ -28,6 +28,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { SubscribeAnnouncements, type StructuralDocument } from '@memberjunction/ui-primitives-core/core';
 import type {
   DisplayRecord,
   HierarchyNodeInput,
@@ -318,6 +319,11 @@ export function UseL1Controller<
 
     const unbindModality = bindEventsRef.current?.(ctrl);
 
+    if (commonRef.current.AriaLabelledBy !== undefined) ctrl.AriaLabelledBy = commonRef.current.AriaLabelledBy;
+    if (commonRef.current.Summary !== undefined) ctrl.Summary = commonRef.current.Summary;
+    if (commonRef.current.HideTableToggle !== undefined) ctrl.HideTableToggle = commonRef.current.HideTableToggle;
+    if (commonRef.current.Loading !== undefined) ctrl.SetLoading(commonRef.current.Loading);
+    if (commonRef.current.ErrorMessage !== undefined) ctrl.SetError(commonRef.current.ErrorMessage);
     ctrl.Mount(host);
     initialSyncSkippedKeyRef.current = options.RecreateKey;
 
@@ -327,21 +333,19 @@ export function UseL1Controller<
       syncingControlledSelectionRef.current = false;
     }
 
-    let liveRegionObserver: MutationObserver | null = null;
-    const liveEl = ctrl.RootElement?.querySelector('[aria-live]');
-    if (liveEl && typeof MutationObserver !== 'undefined') {
-      liveRegionObserver = new MutationObserver(() => {
-        const text = liveEl.textContent?.trim() ?? '';
-        if (text.length > 0) {
-          commonRef.current.OnAnnouncement?.(text);
+    const unsubAnnouncements = SubscribeAnnouncements(
+      (ev) => {
+        if (ev.Source && ev.Source !== ctrl) return;
+        if (ev.Message.length > 0) {
+          commonRef.current.OnAnnouncement?.(ev.Message);
         }
-      });
-      liveRegionObserver.observe(liveEl, { childList: true, characterData: true, subtree: true });
-    }
+      },
+      host.ownerDocument as unknown as StructuralDocument,
+    );
 
     return () => {
       mountedRef.current = false;
-      liveRegionObserver?.disconnect();
+      unsubAnnouncements();
       unbindModality?.();
       ctrl.Off('BeforeRefresh', onBeforeRefresh);
       ctrl.Off('AfterRefresh', onAfterRefresh);
@@ -371,6 +375,11 @@ export function UseL1Controller<
       ...(options.KeyField !== undefined ? { KeyField: options.KeyField } : {}),
       ...(options.DeniedFields !== undefined ? { DeniedFields: options.DeniedFields } : {}),
       ...(options.AriaLabel !== undefined ? { AriaLabel: options.AriaLabel } : {}),
+      AriaLabelledBy: options.CommonProps.AriaLabelledBy,
+      Summary: options.CommonProps.Summary,
+      ...(options.CommonProps.HideTableToggle !== undefined ? { HideTableToggle: options.CommonProps.HideTableToggle } : {}),
+      ...(options.CommonProps.Loading !== undefined ? { Loading: options.CommonProps.Loading } : {}),
+      ...(options.CommonProps.ErrorMessage !== undefined ? { ErrorMessage: options.CommonProps.ErrorMessage } : {}),
       ...(options.KeyboardNavigation !== undefined
         ? { KeyboardNavigation: options.KeyboardNavigation }
         : {}),

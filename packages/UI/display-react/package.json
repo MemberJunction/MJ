@@ -48,7 +48,8 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/display-core": "6.3.0-edge.6"
+    "@memberjunction/display-core": "6.3.0-edge.6",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.6"
   },
   "peerDependencies": {
     "react": "^19.1.0",
@@ -59,6 +60,7 @@
     "@types/node": "24.10.11",
     "@types/react": "^19.2.13",
     "@types/react-dom": "^19.2.3",
+    "axe-core": "4.11.1",
     "jsdom": "^26.1.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",

@@ -37,6 +37,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [DeniedFields]="DeniedFieldList"
       [Loading]="Loading"
       [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
       (AfterCellDrillDown)="OnCellDrillDown($event)">
     </mj-pivot>
   `,

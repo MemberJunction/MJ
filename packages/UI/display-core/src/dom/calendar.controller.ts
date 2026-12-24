@@ -243,10 +243,13 @@ export class MJCalendarController extends BaseDisplayController<
     const endDate = item?.LastDay ?? startDate;
     const doc = this.rootElement.ownerDocument;
 
+    let untrackOverlay: (() => void) | null = null;
     const close = OpenAccessibleModalDialog(doc, {
       Title: `Edit event: ${title}`,
       MountTarget: this.rootElement,
       OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      OnClose: () => { untrackOverlay?.(); untrackOverlay = null; },
+      RestoreFocus: () => this.FocusItemOrContainer(eventKey),
       RenderBody: (body, dismiss) => {
         const startId = NextA11yId('cal-start');
         const endId = NextA11yId('cal-end');
@@ -305,7 +308,7 @@ export class MJCalendarController extends BaseDisplayController<
         body.appendChild(footer);
       },
     });
-    this.TrackOverlayCleanup(close);
+    untrackOverlay = this.TrackOverlayCleanup(close);
   }
 
   public QuickCreate(date: Date): boolean {
@@ -846,6 +849,7 @@ export class MJCalendarController extends BaseDisplayController<
     this.Listen(popover, 'keydown', (ev) => {
       if ((ev as KeyboardEvent).key === 'Escape') {
         ev.preventDefault();
+        ev.stopPropagation();
         this.overflowPopoverDayIso = null;
         this.Refresh();
         const trigger = this.contentElement?.querySelector<HTMLElement>(`[data-overflow-date="${dayIso}"]`);
@@ -1000,7 +1004,7 @@ export class MJCalendarController extends BaseDisplayController<
       if (ev.key === 'ArrowUp') { ev.preventDefault(); this.MoveEvent(evKey, -WEEK_DAYS_COUNT); return; }
     }
     const pos = eventEls.indexOf(pill);
-    if (ev.key === 'Enter' && this.config.allowDragReschedule) {
+    if (ev.key === 'Enter' && this.config.allowDragReschedule !== false) {
       ev.preventDefault();
       this.OpenEventEditDialog(evKey, pill);
       return;
