@@ -106,9 +106,15 @@ By default, grids open with **clean, uncluttered column headers** (per-column cl
 - **Spreadsheet Navigation & Menus**: Full keyboard arrow/Tab/Enter navigation, multi-cell range selection, TSV copy/paste, column pinning/auto-sizing, sticky column-totals footer, `+ Quick-add` row, and rich context menus (`GridContextMenuComponent`).
 - **Inline FK Picker**: Foreign-key cells open `<mj-grid-fk-cell-editor>` / `<mj-grid-fk-picker>` with live search and instant entity linking.
 
-### `GridEditSessionCore` & Bulk Editing (`TransactionGroup`)
+### `GridEditSessionCore`, Explicit `Select` Mode & `Entity.BulkUpdateField` (RO-3)
 
-`GridEditSessionCore` (`@memberjunction/viewing-core`) validates edit eligibility per field against `EntityInfo.CanUpdate` and `GetDeniedUpdateFields(user)` (FLS), tracks dirty cells with optimistic UI and concurrency checks, and commits multi-row bulk edits (`<mj-grid-bulk-action-bar>` + `<mj-grid-bulk-edit-dialog>`) atomically inside a server `TransactionGroup`.
+`GridEditSessionCore` (`@memberjunction/viewing-core`) validates edit eligibility per field against `EntityInfo.CanUpdate` and `GetDeniedUpdateFields(user)` (FLS) and tracks dirty cells with optimistic UI and concurrency checks.
+
+- **Clean `Select` / `Done` Multi-Select Toggle (`allowMultiSelect`)**: Row selection checkboxes remain **hidden at rest** so grids stay uncluttered. Clicking **Select** in the toolbar reveals multi-row checkboxes and selection controls; clicking **Done** exits selection mode cleanly. `GridViewConfigSpec.allowMultiSelect` defaults to `true` on top-level grids (`Depth === 0`) and `false` on nested Master-Detail sub-grids (`Depth > 0`).
+- **Server-Side `Entity.BulkUpdateField` Remote Operation (RO-3)**: Multi-row bulk edits (`<mj-grid-bulk-action-bar>` + `<mj-grid-bulk-edit-dialog>`) invoke the typed `Entity.BulkUpdateField` Remote Operation (`@memberjunction/viewing-core` + `@memberjunction/server`, `RequiredScope = 'entity:update'`). On the server, `EntityBulkUpdateFieldServerOperation` enforces entity permissions, FLS (`GetDeniedReadFields` / `GetDeniedUpdateFields`), RLS via `BaseEntity.InnerLoad(CompositeKey)`, chunked `TransactionGroup` commits (up to `MAX_REMOTE_BULK_UPDATE_RECORDS = 5000`), built-in `RecordChange` history, and live RO-3 progress updates.
+- **In-Place Page Reload (`PreservePage: true`)**: After bulk edit completes, `EntityViewerComponent.Refresh({ PreservePage: true })` reloads the active page in place without bouncing the user back to page 1.
+
+![Clean Grid with Select/Done multi-select toggle and 3-row Bulk Edit powered by Entity.BulkUpdateField (RO-3)](assets/viewing-and-queries/grid-select-toggle-and-bulk-edit.png)
 
 ---
 
@@ -137,6 +143,24 @@ Or switch the detail layout from **`tabs`** to **`stacked`** for instant card-pl
 Self-referencing entities (such as `MJ: Query Categories`, organizational trees, or WBS tasks) expand recursively down `ParentID` with stepped tree-branch rails at every level:
 
 ![Recursive ParentID Self-Hierarchy — 3-level nested expansion with stepped tree-branch rails and folder icons](assets/viewing-and-queries/master-detail-recursive-hierarchy.png)
+
+### Entity-Bound Record Dashboards Inside Grid Row Expansion (`kind: 'dashboard'`)
+
+Any Grid row — on a **User View** or a **Stored Query** — can expand inline into a full **Entity-Bound Record Dashboard** (`GridDetailDashboardPanelConfig`, `type: 'dashboard'` / `kind: 'dashboard'`), rendering side-by-side **Combo Charts, Pivot Tables, Related Grids, and Form Contributions** inside the expanded row with zero custom code:
+
+- **Direct PK & Outbound FK Binding**: Omit `sourceForeignKeyField` to bind the expanded row's own `CompositeKey` (single or composite PK, e.g., *Member 360* on `People` or *Organization 360* on `Organizations`). Set `sourceForeignKeyField` (e.g., `'BillToPersonID'` on `Order Headers`) to bind a related entity's Record Dashboard — `ViewerQueryPlanner` automatically projects hidden FK columns so FK-bound dashboards resolve even when the FK column is hidden from the visible grid.
+- **Zero-Cycle Host & Recursion Guard**: `DashboardDetailHostComponent` mounts `<mj-dashboard-viewer>` lazily through the decoupled `MJ_GRID_DASHBOARD_DETAIL_RENDERER` / `BaseGridDashboardDetailDriver` contract (zero circular dependency between `ng-data-viewer` and `ng-dashboard-viewer`). `visitedDashboardIds` (`UUIDSet`) and `maxDepth` prevent recursive dashboard-in-grid loops.
+- **Draggable Bottom Splitter & Zero-Animation Tabs**: Users can drag (or keyboard-nudge / double-click reset) the bottom resize splitter of any expanded row; preferred row height persists per entity in `UserInfoEngine.Instance` (never `localStorage`), and tab switching renders instantaneously without layout-jank transitions.
+
+![Member 360 Record Dashboard inside Grid Row Expansion (Dark) — Side-by-side Combo Chart, Medals Pivot, Course Enrollments, and 8 tabs including MoreCheese Membership](assets/viewing-and-queries/row-expansion-member360-dashboard-dark.png)
+
+![Member 360 Record Dashboard inside Grid Row Expansion (Light) — Full semantic design-token parity across embedded ViewParts, charts, pivots, and form panels](assets/viewing-and-queries/row-expansion-member360-dashboard-light.png)
+
+![Organization 360 Insights Record Dashboard inside Grid Row Expansion — Direct PK binding on Organizations](assets/viewing-and-queries/row-expansion-org360-dashboard.png)
+
+![Order Headers FK-Bound Customer 360 Insights inside Grid Row Expansion — Automatic BillToPersonID outbound FK projection](assets/viewing-and-queries/row-expansion-order-customer360-fk.png)
+
+> **See [`DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md#entity-bound-record-dashboards) for authoring `BoundEntityName` Record Dashboards, the `Record dashboards` gallery tab, Generic Entity Record Picker, and `Scope = 'Global'` read-only sharing.**
 
 ### Live Form Contributions Inside Grid Rows (`BaseFormDetailContributionDriver`)
 
@@ -264,7 +288,7 @@ Clicking any bar, pie slice, or pivot cell opens a **color-matched drill-down ta
 
 ![Calendar Month and Agenda View — Multi-Day Spanning Bars and Mini-Month Sidebar](assets/user-views-v2/calendar-month-agenda.png)
 
-![Semantic K-Means Cluster Scatter — 2D Convex Hulls and Cached Semantic Labels](assets/user-views-v2/cluster-semantic-hulls.png)
+![Semantic Cluster View — Matching deterministic geometric shape legend (5 distinct marker shapes), top-layered non-overlapping semantic badge pills, and click-to-inspect record selection](assets/viewing-and-queries/cluster-view-shape-legend-badges.png)
 
 ![Weighted Tag Cloud — Interactive Click-to-Drill-Down](assets/user-views-v2/tag-cloud-drilldown.png)
 
@@ -274,6 +298,10 @@ Saved `MJ: User Views` (across **all 13+ modalities**), Saved Queries, `Componen
 
 - **Live Rendering**: Mounts `<mj-entity-viewer [CompactEmbedMode]="true">` directly with the view's `ViewTypeID` and `DisplayState` (plus optional per-embed `ViewTypeOverride`).
 - **HMAC-Verified Frozen Snapshots**: Clicking **Freeze Snapshot** (or entering Slides Presentation Mode) captures both the HMAC-signed data snapshot and frozen visual configuration.
+
+![ICF Brand Kit Slide Deck with Live Embedded Stacked-Bar Chart View — Full interactive visualization inside MJ Slides](assets/viewing-and-queries/icf-brand-kit-slide-deck-live-embed.png)
+
+![ICF Research Document with Live Embedded Pie Chart View — Live MJ User View rendered inline inside MJ Docs](assets/viewing-and-queries/icf-doc-live-embedded-view.png)
 
 ### Per-View-Type Persistence & Authoring Custom ViewTypes
 
@@ -326,7 +354,9 @@ Press **`Ctrl+Shift+L`** (in DEV mode) on **either** Angular MJExplorer *or* any
 
 ![Angular MJExplorer 10px Nested Layer X-Ray — L3A to L2A to L1A to L1 frames with Legend HUD](assets/viewing-and-queries/xray-angular-explorer.png)
 
-![React Display Showcase 10px Nested Layer X-Ray over EntityFormDrawer and DataGrid — L5 to L2R to L1R to L1 frames](assets/viewing-and-queries/react-entity-form-layer-xray.png)
+![React Display Showcase (L5R) — Live MJAPI DataGrid, all 13+ modalities, and zero-CodeGen EntityFormDrawer in pure React + Vite](assets/viewing-and-queries/react-display-showcase-live.png)
+
+![React Display Showcase 10px Nested Layer X-Ray (Ctrl+Shift+L) — Live L5 to L2R to L1R to L1 architectural boundaries over EntityFormDrawer and DataGrid](assets/viewing-and-queries/react-display-showcase-layer-xray.png)
 
 ![React Display Showcase — Live MJAPI DataGrid automatically inheriting the exact same L1 0px-aligned tree-branch Master-Detail rail](assets/viewing-and-queries/react-showcase-master-detail-gutter.png)
 

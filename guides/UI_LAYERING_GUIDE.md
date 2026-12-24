@@ -7,6 +7,8 @@ fork, without a routing dependency, and without copy-and-paste.
 > **TL;DR** — Six layers (**L0–L5**) with framework suffixes (**`A`** Angular, **`R`** React / Next.js / Skip, **`RN`** React Native; bare = framework-free TS / Vanilla DOM), and two hard boundaries.
 > **L0** pure headless core (zero framework, zero MJ). **L1** standalone widgets (zero MJ; `L1`, `L1A`, `L1R`, `L1RN`). **L2** MJ-aware generic display layer (source-agnostic; `L2`, `L2A`, `L2R`, `L2RN`). **L3** source-bound & domain composites (Router-free; `L3`, `L3A`, `L3R`, `L3RN`). **L4** thin Explorer / app surfaces (`NavigationService` only; `L4A`, `L4R`). **L5** host apps / shells (owns Router, auth, bootstrap; `L5A`, `L5R`, `L5RN`).
 >
+> **Mandatory `L0 → L1 → L5` Push-Down Rule (MJ & All BizApps / OpenApps):** Every new UI capability — and every existing screen refactored going forward — **MUST** be built from the bottom up: pure headless logic at **`L0`**, framework-agnostic DOM widgets/controllers at **`L1`**, and thin wrappers upward through **`L2 → L3 → L4 → L5`** (`A`/`R`/`RN`). Never build Angular-only or Explorer-only monoliths when logic or rendering belongs at `L0`/`L1`.
+>
 > **Boundary 1:** nothing at L0–L1 may depend on `@memberjunction/core*` or `core-entities`; nothing below L4 may import `@angular/router` or any Explorer package. **Boundary 2:** nothing at L4 may contain domain logic or presentation a widget should own.
 >
 > Layers talk **downward with props / `@Input()`** and **upward with events / `@Output()`**, using the canonical `L0` `MJCancellableEventArgs` (`Before*` / `After*`) cancelable event contract. Enforce it with `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)) via `"mjUILayer"` and optional per-subpath `"mjUILayerExports"`. See the [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md) for the audited mapping of all 128 MJ packages.
@@ -511,6 +513,15 @@ fine; having neither is not.
 | `packages/Angular/Generic/task-graph-editor` | L3A | Paint-only run view (L1A-style presentation inside the `L3A` package); `<mj-task-graph-debugger>` is the session-owning `L3A` wrap (`RouteOperation` + frames) so Explorer Runs and the test harness stay zero-code. |
 | `packages/Angular/Generic/dashboard-viewer` | L3A | Unified 1-Platform / 2-Canvas dashboard viewer (`Card Grid` + `Golden Layout`), all 5 part runtimes (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime via `DriverClass` + `ClassFactory.GetRegistrationAsync`), `<mj-dashboard-part-dialog>` (`PartInputsEditor`), and `<mj-dashboard-properties-dialog>` — zero Router/Explorer coupling. Reusable app dashboard parts (`BaseDashboardPart`) live at L3A, read through `ProviderToUse`, emit `NavigationRequested`/`PartEvent`, and register in `MJ: Components` (`metadata/applications/` `relatedEntities["MJ: Components"]`). |
 | `packages/Angular/Explorer/shared` | L5A | `BaseResourceComponent`, `NavigationService`, the query-param round-trip. |
+| `packages/React/display-showcase` | L5R | Permanent React + Vite live test harness proving every `L0`/`L1` display controller (`@memberjunction/display-core`), `L1R` React wrapper (`@memberjunction/display-react`), `L2R` zero-CodeGen `<EntityFormDrawer />` (`@memberjunction/forms-react`), `GridRowDetailComposer` (including `kind: 'dashboard'`), and DEV-only `Ctrl+Shift+L` Layer X-Ray run cleanly against live `MJAPI` with **zero Angular**. |
+
+### Proving `L0 → L1 → L5` Live: `@memberjunction/react-display-showcase` & `Ctrl+Shift+L` Layer X-Ray
+
+Because all 14 display widgets and forms cores live at `L0`/`L1`, the permanent **`@memberjunction/react-display-showcase`** (`L5R`) harness renders live `MJAPI` views, queries, Master-Detail rails, and zero-CodeGen Entity Forms with zero Angular dependencies. Press **`Ctrl+Shift+L`** in DEV mode (in either Angular MJExplorer or React Showcase) to inspect live 10px nested layer frames (`L5 → L2R → L1R → L1`):
+
+![React Display Showcase (L5R) — Permanent live MJAPI test harness proving L0/L1 push-down with zero Angular](assets/viewing-and-queries/react-display-showcase-live.png)
+
+![Live Ctrl+Shift+L MJ Layer X-Ray in React Display Showcase — Inspecting L5 to L2R to L1R to L1 boundaries live](assets/viewing-and-queries/react-display-showcase-layer-xray.png)
 
 ---
 
