@@ -14,16 +14,19 @@ import {
   inject,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import type { IMetadataProvider } from '@memberjunction/core';
 import {
   BUILT_IN_VIEW_TYPE_NAMES,
   ClampMasterDetailMaxDepth,
   DEFAULT_MASTER_DETAIL_MAX_DEPTH,
   DetectSelfReferencingFields,
+  SanitizeDashboardDetailPanelConfig,
   MAX_MASTER_DETAIL_DEPTH_LIMIT,
   ResolveEffectiveDetailLayout,
   type BuiltInViewTypeName,
   type DisplayRecord,
   type DrilldownTargetPanelConfig,
+  type GridDetailDashboardPanelConfig,
   type GridDetailFormContributionPanelConfig,
   type GridDetailNestedViewType,
   type GridDetailPanelConfig,
@@ -41,9 +44,17 @@ import {
   type RowFilterBindingOp,
   type SelfReferencingFieldMatch,
 } from '@memberjunction/display-core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+  BaseGridDashboardDetailDriver,
+  GRID_DASHBOARD_DETAIL_DRIVER_KEY,
+  MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER,
+  type DashboardDetailCatalogProvider,
+  type GridDashboardDetailCatalogItem,
+  type GridDashboardDetailCatalogResult,
+} from '../contracts/grid-dashboard-detail.contracts';
 import {
   AnalyzeDatasetGrain,
   CompileQueryBindings,
@@ -69,7 +80,8 @@ export type MasterDetailAddPickerMode =
   | 'none'
   | 'related-view'
   | 'related-query'
-  | 'form-contribution';
+  | 'form-contribution'
+  | 'dashboard';
 
 /** Result snapshot rendered by the synchronous "Test on Row 1" preview. */
 export interface Row1PreviewResult {
@@ -119,6 +131,10 @@ const MAX_RECOMMENDATIONS_SHOWN = 6; // Keeps 1-click recommendation list compac
 })
 export class MasterDetailPropSheetComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly dashboardCatalogProvider: DashboardDetailCatalogProvider | null = inject(
+    MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER,
+    { optional: true },
+  );
 
   @Input() public Schema: IMJDatasetSchema | IDatasetSchema | null = null;
   @Input() public Config: GridMasterDetailSlotConfig | null = null;
@@ -142,6 +158,7 @@ export class MasterDetailPropSheetComponent extends BaseAngularComponent impleme
 
   public GrainAnalysis: DatasetGrainAnalysis | null = null;
   public Discovery: DrilldownDiscoveryResult | null = null;
+  public DashboardCatalog: GridDashboardDetailCatalogResult = { DirectMatches: [], ForeignKeyMatches: [] };
   public SelfReferencingFields: SelfReferencingFieldMatch[] = [];
   public IncludeNonApprovedQueries = false;
   public ActivePicker: MasterDetailAddPickerMode = 'none';
@@ -202,6 +219,38 @@ export class MasterDetailPropSheetComponent extends BaseAngularComponent impleme
 
   public get AllFormContributions(): readonly RecommendedFormContributionTarget[] {
     return this.Discovery?.FormContributions ?? [];
+  }
+
+  public get HasMatchedDashboards(): boolean {
+    return (
+      this.DashboardCatalog.DirectMatches.length > 0 ||
+      this.DashboardCatalog.ForeignKeyMatches.length > 0
+    );
+  }
+
+  public get FilteredDirectDashboards(): readonly GridDashboardDetailCatalogItem[] {
+    const q = this.PickerSearch.trim().toLowerCase();
+    const list = this.DashboardCatalog.DirectMatches;
+    if (!q) return list;
+    return list.filter(
+      (d) =>
+        d.DashboardName.toLowerCase().includes(q) ||
+        d.BoundEntityName.toLowerCase().includes(q) ||
+        (d.Description ?? '').toLowerCase().includes(q),
+    );
+  }
+
+  public get FilteredForeignKeyDashboards(): readonly GridDashboardDetailCatalogItem[] {
+    const q = this.PickerSearch.trim().toLowerCase();
+    const list = this.DashboardCatalog.ForeignKeyMatches;
+    if (!q) return list;
+    return list.filter(
+      (d) =>
+        d.DashboardName.toLowerCase().includes(q) ||
+        d.BoundEntityName.toLowerCase().includes(q) ||
+        (d.SourceForeignKeyField ?? '').toLowerCase().includes(q) ||
+        (d.SourceForeignKeyDisplayName ?? '').toLowerCase().includes(q),
+    );
   }
 
   public get TotalRecommendationCount(): number {
@@ -368,6 +417,52 @@ export class MasterDetailPropSheetComponent extends BaseAngularComponent impleme
     };
     this.addOrReplacePanel(panel);
     this.ActivePicker = 'none';
+  }
+
+  public OnAddMatchedDashboard(item: GridDashboardDetailCatalogItem): void {
+    const slug = item.DashboardName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const isQuery = IsMJDatasetSchema(this.Schema) && this.Schema.SourceKind === 'query';
+    const anchor = this.GrainAnchors[0];
+    const title = item.MatchKind === 'foreign-key' && item.SourceForeignKeyDisplayName
+      ? `${item.DashboardName} (${item.SourceForeignKeyDisplayName})`
+      : item.DashboardName;
+    const rawPanel: GridDetailDashboardPanelConfig = {
+      id: this.buildUniquePanelId(`dash-${slug}`),
+      type: 'dashboard',
+      kind: 'dashboard',
+      title,
+      dashboardId: item.DashboardID,
+      dashboardName: item.DashboardName,
+      boundEntityName: item.BoundEntityName,
+      ...(item.SourceForeignKeyField ? { sourceForeignKeyField: item.SourceForeignKeyField } : {}),
+      ...(isQuery && anchor && !item.SourceForeignKeyField
+        ? { entityAnchor: { entityName: anchor.EntityName, keyField: anchor.KeyField } }
+        : {}),
+      showOpenFullButton: true,
+    };
+    const sanitized = SanitizeDashboardDetailPanelConfig(rawPanel);
+    if (!sanitized) {
+      return;
+    }
+    const duplicate = this.ActivePanels.some(
+      (p) =>
+        p.type === 'dashboard' &&
+        UUIDsEqual(p.dashboardId, sanitized.dashboardId) &&
+        (p.sourceForeignKeyField ?? '').trim().toLowerCase() === (sanitized.sourceForeignKeyField ?? '').trim().toLowerCase(),
+    );
+    if (duplicate) {
+      this.ActivePicker = 'none';
+      return;
+    }
+    this.addOrReplacePanel(sanitized);
+    this.ActivePicker = 'none';
+  }
+
+  public OnToggleDashboardOpenFullEvent(index: number, event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    const current = this.ActivePanels[index];
+    if (!current || current.type !== 'dashboard') return;
+    this.replacePanelAt(index, { ...current, showOpenFullButton: Boolean(target?.checked) });
   }
 
   public OnAddRecordOverview(): void {
@@ -645,9 +740,11 @@ export class MasterDetailPropSheetComponent extends BaseAngularComponent impleme
     const provider = this.ProviderToUse;
     if (!this.Schema || !provider) {
       this.Discovery = null;
+      this.DashboardCatalog = { DirectMatches: [], ForeignKeyMatches: [] };
       this.cdr.markForCheck();
       return;
     }
+    void this.loadDashboardCatalog(provider, generation);
     void DiscoverDrilldownTargets(this.Schema, provider, provider.CurrentUser, {
       IncludeNonApprovedQueries: this.IncludeNonApprovedQueries,
       SampleRows: this.SampleRows,
@@ -690,6 +787,49 @@ export class MasterDetailPropSheetComponent extends BaseAngularComponent impleme
         .finally(() => {
           this.loadingSavedViews.delete(key);
         });
+    }
+  }
+
+  private resolveDashboardCatalogProvider(): DashboardDetailCatalogProvider | null {
+    if (this.dashboardCatalogProvider) {
+      return this.dashboardCatalogProvider;
+    }
+    try {
+      if (!MJGlobal.Instance.ClassFactory.GetRegistration(BaseGridDashboardDetailDriver, GRID_DASHBOARD_DETAIL_DRIVER_KEY)) {
+        return null;
+      }
+      return MJGlobal.Instance.ClassFactory.CreateInstance<BaseGridDashboardDetailDriver>(
+        BaseGridDashboardDetailDriver,
+        GRID_DASHBOARD_DETAIL_DRIVER_KEY,
+      ) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadDashboardCatalog(provider: IMetadataProvider, generation: number): Promise<void> {
+    const catalogProvider = this.resolveDashboardCatalogProvider();
+    const targetEntityName = IsMJDatasetSchema(this.Schema) && this.Schema.SourceKind === 'query'
+      ? (this.GrainAnchors[0]?.EntityName ?? '')
+      : (this.Schema?.Name || this.GrainAnchors[0]?.EntityName || '');
+    const entityInfo = targetEntityName && typeof provider.EntityByName === 'function' ? provider.EntityByName(targetEntityName) : null;
+    if (!catalogProvider || !entityInfo) {
+      if (!this.destroyed && generation === this.discoveryGeneration) {
+        this.DashboardCatalog = { DirectMatches: [], ForeignKeyMatches: [] };
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    try {
+      const result = await catalogProvider.ListDashboardsForEntity(entityInfo, provider, provider.CurrentUser);
+      if (this.destroyed || generation !== this.discoveryGeneration) return;
+      this.DashboardCatalog = result;
+      this.cdr.markForCheck();
+    } catch {
+      if (!this.destroyed && generation === this.discoveryGeneration) {
+        this.DashboardCatalog = { DirectMatches: [], ForeignKeyMatches: [] };
+        this.cdr.markForCheck();
+      }
     }
   }
 }

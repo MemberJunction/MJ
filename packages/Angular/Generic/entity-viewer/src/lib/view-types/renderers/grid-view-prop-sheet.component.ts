@@ -21,6 +21,8 @@ import {
   MAX_MASTER_DETAIL_DEPTH_LIMIT,
   ResolveEffectiveDetailLayout,
   type BuiltInViewTypeName,
+  type GridDetailDashboardPanelConfig,
+  SanitizeDashboardDetailPanelConfig,
   type GridDetailFormContributionPanelConfig,
   type GridDetailNestedViewType,
   type GridDetailPanelConfig,
@@ -35,6 +37,14 @@ import {
 } from '@memberjunction/display-core';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+  BaseGridDashboardDetailDriver,
+  GRID_DASHBOARD_DETAIL_DRIVER_KEY,
+  MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER,
+  type DashboardDetailCatalogProvider,
+  type GridDashboardDetailCatalogItem,
+  type GridDashboardDetailCatalogResult,
+} from '@memberjunction/ng-data-viewer';
 import {
   BaseFormDetailContributionDriver,
   DiscoverInboundRelationships,
@@ -214,6 +224,18 @@ export function MarkMasterDetailDiscoverySeen(): void {
               <span>+ Form Contribution</span>
             </button>
           }
+
+          @if (HasDashboardOptions) {
+            <button
+              type="button"
+              class="grid-preset-chip"
+              data-testid="preset-open-dashboard-picker"
+              [disabled]="!CanEdit"
+              (click)="ToggleDashboardPicker()">
+              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+              <span>+ Record Dashboard</span>
+            </button>
+          }
         </div>
 
         <!-- Searchable Related Entity View Picker -->
@@ -375,6 +397,75 @@ export function MarkMasterDetailDiscoverySeen(): void {
           </div>
         }
 
+        <!-- Searchable Entity-Bound Record Dashboard Picker (Direct PK + Related FK) -->
+        @if (ShowDashboardPicker && HasDashboardOptions) {
+          <div class="grid-related-picker" data-testid="dashboard-detail-picker">
+            <input
+              type="text"
+              class="grid-related-search"
+              data-testid="dashboard-detail-search"
+              placeholder="Search record dashboards..."
+              [(ngModel)]="DashboardSearchText" />
+
+            <div class="grid-related-list" role="listbox" aria-label="Entity-bound record dashboards">
+              @if (FilteredDirectDashboards.length > 0) {
+                <div class="grid-picker-group-label" data-testid="dashboard-direct-group">
+                  Direct Record Dashboards for {{ Entity?.DisplayNameOrName || Entity?.Name }}
+                </div>
+                @for (d of FilteredDirectDashboards; track d.DashboardID) {
+                  <button
+                    type="button"
+                    role="option"
+                    class="grid-related-option"
+                    [attr.data-testid]="'dashboard-direct-opt-' + d.DashboardID"
+                    (click)="AddMatchedDashboardPanel(d)">
+                    <span class="grid-related-option-main">
+                      <i class="fa-solid fa-gauge-high grid-contribution-icon" aria-hidden="true"></i>
+                      <span>{{ d.DashboardName }}</span>
+                      <span class="grid-kind-badge" data-kind-badge="Record Dashboard">Direct PK</span>
+                    </span>
+                    <span class="grid-related-fk">{{ d.Description || ('Auto-binds ' + d.BoundEntityName + ' primary key') }}</span>
+                  </button>
+                }
+              }
+
+              @if (FilteredForeignKeyDashboards.length > 0) {
+                <div class="grid-picker-group-label" data-testid="dashboard-fk-group">
+                  Related Entity Dashboards (via Foreign Keys)
+                </div>
+                @for (d of FilteredForeignKeyDashboards; track d.DashboardID + '::' + (d.SourceForeignKeyField || '')) {
+                  <button
+                    type="button"
+                    role="option"
+                    class="grid-related-option"
+                    [attr.data-testid]="'dashboard-fk-opt-' + d.DashboardID + '-' + (d.SourceForeignKeyField || '')"
+                    (click)="AddMatchedDashboardPanel(d)">
+                    <span class="grid-related-option-main">
+                      <i class="fa-solid fa-link grid-contribution-icon" aria-hidden="true"></i>
+                      <span>{{ d.DashboardName }}</span>
+                      <span class="grid-kind-badge" data-kind-badge="FK Dashboard">via {{ d.SourceForeignKeyField }}</span>
+                    </span>
+                    <span class="grid-related-fk">{{ d.SourceForeignKeyDisplayName || d.SourceForeignKeyField }} → {{ d.BoundEntityName }}</span>
+                  </button>
+                }
+              }
+
+              @if (FilteredDirectDashboards.length === 0 && FilteredForeignKeyDashboards.length === 0) {
+                <div class="grid-empty-panels">No matching record dashboards.</div>
+              }
+            </div>
+
+            <div class="grid-picker-actions">
+              <button
+                type="button"
+                class="grid-btn-secondary"
+                (click)="ShowDashboardPicker = false">
+                Close
+              </button>
+            </div>
+          </div>
+        }
+
         <!-- Unified Schema-Driven Interop (Related Queries, Binding Mapper & Row 1 Test) -->
         @if (MasterDetailEnabled && EntityDatasetSchema) {
           <div class="grid-shared-md-sheet" data-testid="grid-shared-master-detail-sheet">
@@ -411,6 +502,8 @@ export function MarkMasterDetailDiscoverySeen(): void {
                         <span class="grid-panel-card-sub">via {{ panel.parentKeyField }}</span>
                       } @else if (panel.type === 'form-contribution') {
                         <span class="grid-panel-card-sub">{{ panel.source === 'metadata' ? 'Custom Widget' : 'Form Panel' }}</span>
+                      } @else if (panel.type === 'dashboard') {
+                        <span class="grid-panel-card-sub">{{ panel.sourceForeignKeyField ? (panel.boundEntityName + ' via ' + panel.sourceForeignKeyField) : (panel.boundEntityName + ' · Primary Key') }}</span>
                       }
                     </div>
                     <div class="grid-panel-actions">
@@ -530,6 +623,18 @@ export function MarkMasterDetailDiscoverySeen(): void {
                         <span>Show inner section header</span>
                       </label>
                     </div>
+                  } @else if (panel.type === 'dashboard') {
+                    <div class="grid-panel-inline-options">
+                      <label class="grid-inline-check">
+                        <input
+                          type="checkbox"
+                          class="grid-toggle-input"
+                          [disabled]="!CanEdit"
+                          [checked]="panel.showOpenFullButton !== false"
+                          (change)="OnToggleDashboardOpenFullEvent(idx, $event)" />
+                        <span>Show Open Full Dashboard button</span>
+                      </label>
+                    </div>
                   }
                 </div>
                 }
@@ -610,6 +715,10 @@ export class GridViewPropSheetComponent
   implements IViewPropSheet<GridViewConfigSpec>, OnChanges, OnInit, OnDestroy
 {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly dashboardCatalogProvider: DashboardDetailCatalogProvider | null = inject(
+    MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER,
+    { optional: true },
+  );
   private _entity: EntityInfo | null = null;
   private _config: GridViewConfigSpec = {};
   private cachedEntityDatasetSchema: IMJDatasetSchema | null = null;
@@ -688,6 +797,10 @@ export class GridViewPropSheetComponent
   public ContributionSearchText = '';
   public SelectedContributionKey = '';
   public ContributionDraftTitle = '';
+
+  public DashboardCatalog: GridDashboardDetailCatalogResult = { DirectMatches: [], ForeignKeyMatches: [] };
+  public ShowDashboardPicker = false;
+  public DashboardSearchText = '';
 
   public ngOnChanges(changes: SimpleChanges): void {
     if (changes['Provider'] && !changes['Provider'].firstChange) {
@@ -996,10 +1109,109 @@ export class GridViewPropSheetComponent
   public ToggleContributionPicker(): void {
     this.markDiscoverySeenOnInteraction();
     this.ShowRelatedPicker = false;
+    this.ShowDashboardPicker = false;
     this.ShowContributionPicker = !this.ShowContributionPicker;
     if (this.ShowContributionPicker && !this.SelectedContributionKey && this.FormContributionOptions.length > 0) {
       this.SelectContributionOption(this.FormContributionOptions[0]!);
     }
+  }
+
+  public get HasDashboardOptions(): boolean {
+    return (
+      this.DashboardCatalog.DirectMatches.length > 0 ||
+      this.DashboardCatalog.ForeignKeyMatches.length > 0
+    );
+  }
+
+  public get FilteredDirectDashboards(): readonly GridDashboardDetailCatalogItem[] {
+    const q = this.DashboardSearchText.trim().toLowerCase();
+    const list = this.DashboardCatalog.DirectMatches;
+    if (!q) return list;
+    return list.filter(
+      (d) =>
+        d.DashboardName.toLowerCase().includes(q) ||
+        d.BoundEntityName.toLowerCase().includes(q) ||
+        (d.Description ?? '').toLowerCase().includes(q),
+    );
+  }
+
+  public get FilteredForeignKeyDashboards(): readonly GridDashboardDetailCatalogItem[] {
+    const q = this.DashboardSearchText.trim().toLowerCase();
+    const list = this.DashboardCatalog.ForeignKeyMatches;
+    if (!q) return list;
+    return list.filter(
+      (d) =>
+        d.DashboardName.toLowerCase().includes(q) ||
+        d.BoundEntityName.toLowerCase().includes(q) ||
+        (d.SourceForeignKeyField ?? '').toLowerCase().includes(q) ||
+        (d.SourceForeignKeyDisplayName ?? '').toLowerCase().includes(q),
+    );
+  }
+
+  public ToggleDashboardPicker(): void {
+    this.markDiscoverySeenOnInteraction();
+    this.ShowRelatedPicker = false;
+    this.ShowContributionPicker = false;
+    this.ShowDashboardPicker = !this.ShowDashboardPicker;
+  }
+
+  public AddMatchedDashboardPanel(item: GridDashboardDetailCatalogItem): void {
+    this.markDiscoverySeenOnInteraction();
+    const alreadyExists = this.Panels.some(
+      (p) =>
+        p.type === 'dashboard'
+        && UUIDsEqual(p.dashboardId, item.DashboardID)
+        && (p.sourceForeignKeyField ?? '').toLowerCase() === (item.SourceForeignKeyField ?? '').toLowerCase(),
+    );
+    if (alreadyExists) {
+      this.ShowDashboardPicker = false;
+      this.DashboardSearchText = '';
+      return;
+    }
+
+    const baseSlug = `dash-${item.DashboardName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'panel'}`;
+    const existingIds = new Set(this.Panels.map((p) => p.id));
+    let panelId = baseSlug;
+    let suffix = 2;
+    while (existingIds.has(panelId)) {
+      panelId = `${baseSlug}-${suffix++}`;
+    }
+
+    const title = item.MatchKind === 'foreign-key' && item.SourceForeignKeyDisplayName
+      ? `${item.DashboardName} (${item.SourceForeignKeyDisplayName})`
+      : item.DashboardName;
+    const rawPanel: GridDetailDashboardPanelConfig = {
+      id: panelId,
+      type: 'dashboard',
+      kind: 'dashboard',
+      title,
+      dashboardId: item.DashboardID,
+      dashboardName: item.DashboardName,
+      boundEntityName: item.BoundEntityName,
+      ...(item.SourceForeignKeyField ? { sourceForeignKeyField: item.SourceForeignKeyField } : {}),
+      showOpenFullButton: true,
+    };
+    const sanitized = SanitizeDashboardDetailPanelConfig(rawPanel);
+    if (!sanitized) {
+      return;
+    }
+
+    this.emitMasterDetail({
+      ...this.MasterDetail,
+      enabled: true,
+      panels: [...this.Panels, sanitized],
+    });
+    this.ShowDashboardPicker = false;
+    this.DashboardSearchText = '';
+  }
+
+  public OnToggleDashboardOpenFullEvent(index: number, event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    const current = this.Panels[index];
+    if (!current || current.type !== 'dashboard') return;
+    const next = [...this.Panels];
+    next[index] = { ...current, showOpenFullButton: Boolean(target?.checked) };
+    this.emitMasterDetail({ ...this.MasterDetail, panels: next });
   }
 
   public SelectContributionOption(option: FormDetailContributionDescriptor): void {
@@ -1151,6 +1363,8 @@ export class GridViewPropSheetComponent
         return 'Related Query';
       case 'form-contribution':
         return 'Form Panel';
+      case 'dashboard':
+        return 'Record Dashboard';
       case 'custom-slot':
         return 'Custom Slot';
     }
@@ -1163,6 +1377,7 @@ export class GridViewPropSheetComponent
     if (panel.type === 'related-view') return panel.relatedEntityName;
     if (panel.type === 'self-hierarchy') return `Child Records (${panel.parentKeyField})`;
     if (panel.type === 'form-contribution') return panel.contributionKey || panel.registrationKey || 'Form Panel';
+    if (panel.type === 'dashboard') return panel.dashboardName || 'Record Dashboard';
     return 'Record Overview';
   }
 
@@ -1242,6 +1457,7 @@ export class GridViewPropSheetComponent
       this.SelfReferencingFields = [];
       this.RelatedEntityOptions = [];
       this.FormContributionOptions = [];
+      this.DashboardCatalog = { DirectMatches: [], ForeignKeyMatches: [] };
       return;
     }
 
@@ -1296,6 +1512,7 @@ export class GridViewPropSheetComponent
     }));
 
     void this.loadFormContributionOptions(this._entity.Name, provider, generation);
+    void this.loadDashboardCatalog(this._entity, provider, generation);
   }
 
   private async loadFormContributionOptions(
@@ -1324,6 +1541,50 @@ export class GridViewPropSheetComponent
     } catch {
       if (!this.destroyed && generation === this.metadataGeneration) {
         this.FormContributionOptions = [];
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+
+  private resolveDashboardCatalogProvider(): DashboardDetailCatalogProvider | null {
+    if (this.dashboardCatalogProvider) {
+      return this.dashboardCatalogProvider;
+    }
+    try {
+      if (!MJGlobal.Instance.ClassFactory.GetRegistration(BaseGridDashboardDetailDriver, GRID_DASHBOARD_DETAIL_DRIVER_KEY)) {
+        return null;
+      }
+      return MJGlobal.Instance.ClassFactory.CreateInstance<BaseGridDashboardDetailDriver>(
+        BaseGridDashboardDetailDriver,
+        GRID_DASHBOARD_DETAIL_DRIVER_KEY,
+      ) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadDashboardCatalog(
+    entity: EntityInfo,
+    provider: IMetadataProvider,
+    generation: number,
+  ): Promise<void> {
+    const catalogProvider = this.resolveDashboardCatalogProvider();
+    if (!catalogProvider) {
+      if (!this.destroyed && generation === this.metadataGeneration) {
+        this.DashboardCatalog = { DirectMatches: [], ForeignKeyMatches: [] };
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    try {
+      const result = await catalogProvider.ListDashboardsForEntity(entity, provider, provider.CurrentUser);
+      if (this.destroyed || generation !== this.metadataGeneration) return;
+      this.DashboardCatalog = result;
+      this.cdr.markForCheck();
+    } catch {
+      if (!this.destroyed && generation === this.metadataGeneration) {
+        this.DashboardCatalog = { DirectMatches: [], ForeignKeyMatches: [] };
         this.cdr.markForCheck();
       }
     }

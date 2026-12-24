@@ -270,16 +270,20 @@ export class DataViewerUniversalSortEventArgs extends MJCancellableEventArgs<unk
   }
 }
 
-/** Event emitted when the user clicks "Open Full View" or "Open Query" from a detail panel or drilldown tab. */
+/** Event emitted when the user clicks "Open Full View", "Open Query", or "Open Full Dashboard" from a detail panel or drilldown tab. */
 export class DataViewerDrilldownNavigateEventArgs extends MJEventArgs<unknown> {
   constructor(
     source: unknown,
-    public readonly TargetKind: 'view' | 'query',
+    public readonly TargetKind: 'view' | 'query' | 'dashboard',
     public readonly Options: {
       readonly EntityName?: string;
       readonly SavedViewID?: string;
       readonly QueryID?: string;
       readonly QueryName?: string;
+      readonly DashboardID?: string;
+      readonly DashboardName?: string;
+      readonly BoundEntityName?: string;
+      readonly BoundRecordKey?: string;
       readonly ExtraFilter?: string | PlatformSQL;
       readonly Parameters?: Record<string, unknown>;
       readonly Label?: string;

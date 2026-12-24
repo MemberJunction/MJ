@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EntityInfo, type EntityFieldInfo, type EntityRelationshipInfo } from '@memberjunction/core';
+import { TestBed } from '@angular/core/testing';
+import { EntityInfo, type EntityFieldInfo, type EntityRelationshipInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine, UserViewEngine, type MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import {
@@ -10,6 +11,7 @@ import {
 } from '@memberjunction/viewing-core';
 import type { GridViewConfigSpec } from '@memberjunction/display-core';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
+import { MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER, type DashboardDetailCatalogProvider } from '@memberjunction/ng-data-viewer';
 import { EntityViewerModule } from '../../../module';
 import {
   GridViewPropSheetComponent,
@@ -350,5 +352,88 @@ describe('GridViewPropSheetComponent', () => {
       type: 'related-query',
       queryId: 'q-orders',
     });
+  });
+});
+
+describe('GridViewPropSheetComponent — Record Dashboard picker (Direct + FK)', () => {
+  it('surfaces Direct and Related FK dashboards and adds a dashboard panel in 1 click', async () => {
+    const catalogProvider: DashboardDetailCatalogProvider = {
+      ListDashboardsForEntity: vi.fn(async () => ({
+        DirectMatches: [
+          {
+            DashboardID: '11111111-1111-4111-8111-111111111111',
+            DashboardName: 'AI Agent 360',
+            Description: 'Agent runs & cost',
+            BoundEntityName: 'MJ: AI Agents',
+            MatchKind: 'direct',
+            LayoutMode: 'card-grid',
+          },
+        ],
+        ForeignKeyMatches: [
+          {
+            DashboardID: '22222222-2222-4222-8222-222222222222',
+            DashboardName: 'User Activity 360',
+            Description: 'User roles & changes',
+            BoundEntityName: 'MJ: Users',
+            MatchKind: 'foreign-key',
+            SourceForeignKeyField: 'OwnerUserID',
+            SourceForeignKeyDisplayName: 'Owner User',
+            LayoutMode: 'card-grid',
+          },
+        ],
+      })),
+    };
+
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [EntityViewerModule],
+      providers: [{ provide: MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER, useValue: catalogProvider }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(GridViewPropSheetComponent);
+    const comp = fixture.componentInstance;
+    const changes: Array<{ masterDetail?: { panels?: readonly unknown[] } }> = [];
+    comp.ConfigChange.subscribe((c) => changes.push(c));
+
+    const entity = new EntityInfo({
+      ID: 'ent-agents',
+      Name: 'MJ: AI Agents',
+      DisplayName: 'AI Agents',
+      Fields: [
+        { Name: 'ID', IsPrimaryKey: true },
+        { Name: 'Name' },
+        { Name: 'OwnerUserID', RelatedEntity: 'MJ: Users' },
+      ],
+    });
+    comp.Provider = {
+      Entities: [entity],
+      EntityByName: (n: string) => (n === 'MJ: AI Agents' ? entity : undefined),
+      CurrentUser: { ID: 'U-1', Name: 'Admin' },
+    } as unknown as IMetadataProvider;
+    comp.Entity = entity;
+    comp.Config = { masterDetail: { enabled: true, panels: [] } };
+
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    const toggleBtn = fixture.nativeElement.querySelector('[data-testid="preset-open-dashboard-picker"]') as HTMLButtonElement | null;
+    expect(toggleBtn).not.toBeNull();
+    toggleBtn!.click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="dashboard-direct-group"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="dashboard-fk-group"]')).not.toBeNull();
+
+    const directOpt = fixture.nativeElement.querySelector('[data-testid="dashboard-direct-opt-11111111-1111-4111-8111-111111111111"]') as HTMLButtonElement | null;
+    expect(directOpt).not.toBeNull();
+    directOpt!.click();
+    fixture.detectChanges();
+
+    const lastPanels = changes[changes.length - 1]?.masterDetail?.panels ?? [];
+    expect(lastPanels).toHaveLength(1);
+    expect((lastPanels[0] as { type: string; dashboardId: string }).type).toBe('dashboard');
+    expect((lastPanels[0] as { type: string; dashboardId: string }).dashboardId).toBe('11111111-1111-4111-8111-111111111111');
   });
 });

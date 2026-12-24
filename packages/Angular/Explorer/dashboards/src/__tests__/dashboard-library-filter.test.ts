@@ -98,9 +98,9 @@ describe('BuildLibraryRailSections', () => {
       { ID: 'sales', Name: 'Sales', ParentID: null },
       { ID: 'pipe', Name: 'Pipeline', ParentID: 'sales' },
     ] as unknown as MJDashboardCategoryEntity[];
-    const sections = BuildLibraryRailSections({ all: 3, mine: 2, shared: 1, favorites: 1, recent: 2 }, cats, new Map([['sales', 2], ['pipe', 1]]), 1);
+    const sections = BuildLibraryRailSections({ all: 3, mine: 2, shared: 1, favorites: 1, recent: 2, record: 1 }, cats, new Map([['sales', 2], ['pipe', 1]]), 1);
     expect(sections[0].label).toBe('Dashboards');
-    expect(sections[0].items.map(i => i.id)).toEqual(['lib:all', 'lib:mine', 'lib:shared', 'lib:favorites', 'lib:recent']);
+    expect(sections[0].items.map(i => i.id)).toEqual(['lib:all', 'lib:mine', 'lib:shared', 'lib:favorites', 'lib:recent', 'lib:record']);
     expect(sections[0].items[0].badge).toBe(3);
     expect(sections[1].label).toBe('Categories');
     expect(sections[1].items[0].id).toBe('cat:sales');
@@ -110,7 +110,7 @@ describe('BuildLibraryRailSections', () => {
 
   it('shows a category whose parent the user cannot see at the top level', () => {
     const cats = [{ ID: 'orphan', Name: 'Orphan', ParentID: 'hidden-parent' }] as unknown as MJDashboardCategoryEntity[];
-    const sections = BuildLibraryRailSections({ all: 0, mine: 0, shared: 0, favorites: 0, recent: 0 }, cats, new Map(), 0);
+    const sections = BuildLibraryRailSections({ all: 0, mine: 0, shared: 0, favorites: 0, recent: 0, record: 0 }, cats, new Map(), 0);
     expect(sections[1].items.map(i => i.id)).toEqual(['cat:orphan', 'cat:unc']);
   });
 
@@ -143,7 +143,7 @@ describe('rail counts match the cards the browser shows', () => {
       return folderId ? effective === folderId : !effective;
     });
 
-  const FILTERS: DashboardLibraryFilter[] = ['all', 'mine', 'shared', 'favorites', 'recent'];
+  const FILTERS: DashboardLibraryFilter[] = ['all', 'mine', 'shared', 'favorites', 'recent', 'record'];
 
   it.each(FILTERS)('the %s badge equals the cards the browser shows for that filter', filter => {
     const counts = CountLibraryDashboards(ALL, CONTEXT);
@@ -151,7 +151,7 @@ describe('rail counts match the cards the browser shows', () => {
   });
 
   it('leaves Code and Dynamic Code dashboards out of every Library count', () => {
-    expect(CountLibraryDashboards(ALL, CONTEXT)).toEqual({ all: 4, mine: 2, shared: 2, favorites: 2, recent: 2 });
+    expect(CountLibraryDashboards(ALL, CONTEXT)).toEqual({ all: 4, mine: 2, shared: 2, favorites: 2, recent: 2, record: 0 });
   });
 
   it('each category badge equals the cards the browser shows in that folder', () => {
@@ -307,9 +307,9 @@ describe('LibraryEmptyState', () => {
 });
 
 describe('Browse location and the URL', () => {
-  it('IsDashboardLibraryFilter accepts exactly the five filters', () => {
+  it('IsDashboardLibraryFilter accepts exactly the six filters', () => {
     expect(DASHBOARD_LIBRARY_FILTERS.every(f => IsDashboardLibraryFilter(f))).toBe(true);
-    expect(DASHBOARD_LIBRARY_FILTERS).toEqual(['all', 'mine', 'shared', 'favorites', 'recent']);
+    expect(DASHBOARD_LIBRARY_FILTERS).toEqual(['all', 'mine', 'shared', 'favorites', 'recent', 'record']);
     expect(IsDashboardLibraryFilter('Favorites')).toBe(false);
     expect(IsDashboardLibraryFilter('')).toBe(false);
     expect(IsDashboardLibraryFilter(undefined)).toBe(false);
@@ -402,5 +402,53 @@ describe('rail item ids', () => {
     expect(WithExpandedAncestors(expanded, null, CATS)).toBe(expanded);
     expect(WithExpandedAncestors(expanded, UNCATEGORIZED_CATEGORY_ID, CATS)).toBe(expanded);
     expect(WithExpandedAncestors(expanded, 'CAT-SALES', CATS)).toBe(expanded);
+  });
+});
+
+describe('Entity-bound Record Dashboards gallery filtering', () => {
+  const RECORD_DASH = {
+    ID: 'D-RECORD-AGENT',
+    UserID: ME,
+    Name: 'AI Agent 360',
+    CategoryID: SALES,
+    Type: 'Config',
+    UIConfigDetails: JSON.stringify({ BoundEntityName: 'MJ: AI Agents', layoutMode: 'card-grid' }),
+  } as unknown as MJDashboardEntity;
+  const WITH_RECORD = [...ALL, RECORD_DASH];
+  const RECORD_CTX: LibraryFilterContext = {
+    CurrentUserId: ME,
+    FavoriteIds: [...CONTEXT.FavoriteIds, RECORD_DASH.ID],
+    RecentIds: [RECORD_DASH.ID, ...CONTEXT.RecentIds],
+  };
+
+  it('hides entity-bound dashboards from all, mine, shared, favorites, recent, categories and uncategorized by default', () => {
+    expect(FilterDashboardsForLibrary(WITH_RECORD, 'all', RECORD_CTX).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+    expect(FilterDashboardsForLibrary(WITH_RECORD, 'mine', RECORD_CTX).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+    expect(FilterDashboardsForLibrary(WITH_RECORD, 'shared', RECORD_CTX).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+    expect(FilterDashboardsForLibrary(WITH_RECORD, 'favorites', RECORD_CTX).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+    expect(FilterDashboardsForLibrary(WITH_RECORD, 'recent', RECORD_CTX).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+    expect(VisibleLibraryDashboards(WITH_RECORD, { Filter: 'all', CategoryId: SALES }, RECORD_CTX, EFFECTIVE).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+    expect(VisibleLibraryDashboards(WITH_RECORD, { Filter: 'all', CategoryId: UNCATEGORIZED_CATEGORY_ID }, RECORD_CTX, EFFECTIVE).map(x => x.ID)).not.toContain(RECORD_DASH.ID);
+
+    const catCounts = CountDashboardsByCategory(WITH_RECORD, LIBRARY_CATEGORIES, EFFECTIVE);
+    expect(catCounts.ByCategory.get(SALES)).toBe(1);
+  });
+
+  it('reveals entity-bound dashboards under the record filter with accurate rail badge count', () => {
+    expect(FilterDashboardsForLibrary(WITH_RECORD, 'record', RECORD_CTX).map(x => x.ID)).toEqual([RECORD_DASH.ID]);
+    expect(VisibleLibraryDashboards(WITH_RECORD, { Filter: 'record', CategoryId: null }, RECORD_CTX, EFFECTIVE).map(x => x.ID)).toEqual([RECORD_DASH.ID]);
+    expect(CountLibraryDashboards(WITH_RECORD, RECORD_CTX)).toEqual({
+      all: 4,
+      mine: 2,
+      shared: 2,
+      favorites: 2,
+      recent: 2,
+      record: 1,
+    });
+    expect(LibraryEmptyState({ Filter: 'record', CategoryId: null })).toMatchObject({
+      Title: 'No record dashboards yet',
+      Welcome: false,
+    });
+    expect(ParseLibraryFilter('record')).toBe('record');
   });
 });

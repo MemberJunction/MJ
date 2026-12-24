@@ -985,8 +985,9 @@ import {
     UserViewCategoryHierarchyPanel,
 } from '@memberjunction/ng-core-entity-forms';
 
-// @memberjunction/ng-dashboard-viewer (10 classes)
+// @memberjunction/ng-dashboard-viewer (11 classes)
 import {
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -2148,6 +2149,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     UserHeaderPanel,
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,

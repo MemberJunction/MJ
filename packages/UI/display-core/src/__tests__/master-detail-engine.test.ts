@@ -13,7 +13,11 @@ import {
   SelectRecordOverviewFields,
   TryBuildChildFilterClause,
   ValidateFormContributionPanelConfig,
+  BuildNextVisitedDashboardIds,
+  SanitizeDashboardDetailPanelConfig,
+  ValidateDashboardDetailPanelConfig,
   ValidateGridDetailPanelConfig,
+  WouldCreateDashboardCycle,
   ValidateSqlFilterIdentifier,
   WouldCreateCycle,
   type MasterDetailSchemaLike,
@@ -359,5 +363,88 @@ describe('Master-Detail L0 Engine', () => {
         viewType: 'Gantt',
       }),
     ).toEqual({ Valid: true });
+  });
+});
+
+describe('Dashboard master-detail panel validation, sanitization & cycle guard', () => {
+  it('validates and sanitizes kind: dashboard panels for direct PK and outbound FK bindings', () => {
+    const validDirect = ValidateGridDetailPanelConfig({
+      id: 'dash-1',
+      type: 'dashboard',
+      kind: 'dashboard',
+      dashboardId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      boundEntityName: 'MJ: AI Agents',
+    });
+    expect(validDirect.Valid).toBe(true);
+
+    const validFk = ValidateDashboardDetailPanelConfig({
+      id: 'dash-2',
+      type: 'dashboard',
+      dashboardId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      boundEntityName: 'MJ_BizApps_Common: People',
+      sourceForeignKeyField: 'BillToPersonID',
+      propertyBindings: { ContextOrgID: 'OrgID' },
+    });
+    expect(validFk.Valid).toBe(true);
+
+    const invalid = ValidateDashboardDetailPanelConfig({
+      id: 'dash-bad',
+      type: 'dashboard',
+      dashboardId: '',
+      boundEntityName: '',
+      sourceForeignKeyField: 'bad; DROP TABLE',
+    });
+    expect(invalid.Valid).toBe(false);
+    if (!invalid.Valid) {
+      expect(invalid.Errors.length).toBe(3);
+    }
+
+    const sanitized = SanitizeDashboardDetailPanelConfig({
+      id: '  dash-clean  ',
+      type: 'dashboard',
+      dashboardId: '  aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa  ',
+      boundEntityName: '  MJ: Users  ',
+      sourceForeignKeyField: '  UserID  ',
+      propertyBindings: { ExtraProp: '  Email  ', Blank: '   ' },
+    });
+    expect(sanitized).toEqual({
+      id: 'dash-clean',
+      type: 'dashboard',
+      kind: 'dashboard',
+      dashboardId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      boundEntityName: 'MJ: Users',
+      sourceForeignKeyField: 'UserID',
+      propertyBindings: { ExtraProp: 'Email' },
+    });
+  });
+
+  it('detects dashboard recursion cycles case-insensitively and appends immutably', () => {
+    const visited = ['AAAAAAAA-1111-2222-3333-444444444444'];
+    expect(WouldCreateDashboardCycle(visited, 'aaaaaaaa-1111-2222-3333-444444444444')).toBe(true);
+    expect(WouldCreateDashboardCycle(visited, 'BBBBBBBB-1111-2222-3333-444444444444')).toBe(false);
+
+    const next = BuildNextVisitedDashboardIds(visited, 'BBBBBBBB-1111-2222-3333-444444444444');
+    expect(next).toHaveLength(2);
+    expect(visited).toHaveLength(1);
+    expect(BuildNextVisitedDashboardIds(next, 'bbbbbbbb-1111-2222-3333-444444444444')).toHaveLength(2);
+  });
+});
+
+describe('Dashboard detail panel UUID and null safety', () => {
+  it('rejects non-UUID dashboardId and tolerates null sourceForeignKeyField', () => {
+    expect(ValidateDashboardDetailPanelConfig({
+      id: 'd-bad',
+      type: 'dashboard',
+      dashboardId: 'NOT-A-UUID',
+      boundEntityName: 'MJ: AI Agents',
+    }).Valid).toBe(false);
+
+    expect(ValidateDashboardDetailPanelConfig({
+      id: 'd-null-fk',
+      type: 'dashboard',
+      dashboardId: '11111111-1111-4111-8111-111111111111',
+      boundEntityName: 'MJ: AI Agents',
+      sourceForeignKeyField: null as unknown as undefined,
+    }).Valid).toBe(true);
   });
 });

@@ -62,6 +62,7 @@ function buildService() {
   const svc = Object.create(NavigationService.prototype) as NavigationService;
   Object.assign(svc, {
     dashboardEditModeRequests: new Subject<string>(),
+    dashboardRecordKeyRequests: new Subject<{ TabId: string; DashboardId: string; RecordKey: string | null }>(),
     beforeNavigate$: new Subject<BeforeNavigateEvent>(),
     queryParamChanged$: new Subject(),
     workspaceManager: manager,
@@ -187,5 +188,56 @@ describe('NavigationService.OpenDrilldownTarget (H2)', () => {
     const tabs = (svc as unknown as { workspaceManager: { GetConfiguration: () => { tabs: Array<{ configuration: Record<string, unknown> }> } } }).workspaceManager.GetConfiguration().tabs;
     const matched = tabs.find((t) => t.configuration['queryId'] === 'q-cohort-1');
     expect(matched?.configuration['parameters']).toBeUndefined();
+  });
+
+  it('opens an entity-bound Record Dashboard with recordKey in configuration and queryParams when TargetKind is dashboard', () => {
+    const { svc, openTabSpy, openTabForcedSpy } = buildService();
+
+    const tabId = svc.OpenDrilldownTarget({
+      TargetKind: 'dashboard',
+      Options: {
+        DashboardID: 'DASH-AGENT-360',
+        DashboardName: 'AI Agent 360',
+        BoundEntityName: 'MJ: AI Agents',
+        BoundRecordKey: 'AGENT-42',
+      },
+    });
+
+    expect(tabId).toBeTruthy();
+    const call = openTabSpy.mock.calls[0]?.[0] ?? openTabForcedSpy.mock.calls[0]?.[0];
+    expect(call).toBeDefined();
+    expect(call!.Configuration.dashboardId).toBe('DASH-AGENT-360');
+    expect(call!.Configuration.recordKey).toBe('AGENT-42');
+  });
+
+  it('updates reused open dashboard tab with a second different recordKey via DashboardRecordKeyRequested$ (H1)', () => {
+    const { svc } = buildService();
+    const events: Array<{ TabId: string; DashboardId: string; RecordKey: string | null }> = [];
+    svc.DashboardRecordKeyRequested$.subscribe(e => events.push(e));
+
+    const tab1 = svc.OpenDrilldownTarget({
+      TargetKind: 'dashboard',
+      Options: {
+        DashboardID: '11111111-1111-4111-8111-111111111111',
+        DashboardName: 'AI Agent 360',
+        BoundEntityName: 'MJ: AI Agents',
+        BoundRecordKey: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      },
+    });
+    const tab2 = svc.OpenDrilldownTarget({
+      TargetKind: 'dashboard',
+      Options: {
+        DashboardID: '11111111-1111-4111-8111-111111111111',
+        DashboardName: 'AI Agent 360',
+        BoundEntityName: 'MJ: AI Agents',
+        BoundRecordKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      },
+    });
+
+    expect(tab2).toBe(tab1);
+    expect(events.map(e => e.RecordKey)).toEqual([
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    ]);
   });
 });

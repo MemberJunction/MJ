@@ -1,0 +1,24 @@
+{
+  "entity": "MJ: User Views",
+  "filePattern": "**/.*.json",
+  "pull": {
+    "lookupFields": {
+      "UserID": {
+        "entity": "MJ: Users",
+        "field": "Name"
+      },
+      "EntityID": {
+        "entity": "MJ: Entities",
+        "field": "Name"
+      },
+      "CategoryID": {
+        "entity": "MJ: User View Categories",
+        "field": "Name"
+      },
+      "ViewTypeID": {
+        "entity": "MJ: View Types",
+        "field": "Name"
+      }
+    }
+  }
+}
