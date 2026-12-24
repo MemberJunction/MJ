@@ -21,9 +21,9 @@ Data reaches screens through the hook → service → MJ object model chain
 - **Structure:** Imports `@/polyfills` first, calls `LoadHostedMobileResources()` and
   `LoadMobileArtifactRenderers()`, then mounts:
   `RootErrorBoundary` › `ThemeProvider` (`@memberjunction/theme-engine`) ›
-  `GestureHandlerRootView` › `SafeAreaProvider` › `MJProviderRoot` › `StatusBar` +
-  `PushNotificationsBoot` + `OfflineQueueBoot` + `AppLockGate` + **`BootGate`** +
-  `UpdateBanner` + `Stack` (headerless, `slide_from_right`).
+  `GestureHandlerRootView` › `SafeAreaProvider` › `MJProviderRoot` › (`StatusBar` +
+  `PushNotificationsBoot` + `OfflineQueueBoot` + `AppLockGate` › **`BootGate`** ›
+  (`UpdateBanner` + `Stack`, headerless, `slide_from_right`)).
 - **Data:** `MJProviderRoot` owns the MJ auth/connection lifecycle exposed via `useMJ()`;
   `ReadExpoStampedMobileBrandConfig()` hydrates initial brand tokens before first paint.
 
@@ -67,7 +67,7 @@ Data reaches screens through the hook → service → MJ object model chain
 ### `app/(tabs)/(home)/artifacts/[id].tsx` — Artifact dock — `/artifacts/:id`
 - **Route param:** `id` is the **conversation** id.
 - **Purpose:** list all artifacts in a conversation, filterable by agent or type.
-- **Data:** `useConversationArtifacts(id)` → `loadConversationArtifacts`.
+- **Data:** `useConversationArtifacts(id)` → `LoadConversationArtifacts`.
 - **Interactions:** filter row; tap card → `/artifact/[id]`.
 - **Mockup:** `artifacts-dock-open.html`.
 
@@ -75,7 +75,7 @@ Data reaches screens through the hook → service → MJ object model chain
 - **Route param:** `id` is the **artifact** id.
 - **Purpose:** render one artifact by classified `kind` (json-table / json / markdown / html /
   chart / code / text / interactive via sandboxed `DomComponentHost` WebView).
-- **Data:** `useArtifact(id)` → `loadArtifact`.
+- **Data:** `useArtifact(id)` → `LoadArtifact`.
 - **Interactions:** back → `router.back()`; mic → `/voice-mode`.
 - **Mockup:** `artifact-detail.html`.
 

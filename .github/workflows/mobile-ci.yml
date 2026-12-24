@@ -308,6 +308,10 @@ jobs:
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.run_integration == true)
     env:
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
       MJ_TEST_JWT: ${{ secrets.MJ_MOBILE_TEST_JWT }}
       EXPO_PUBLIC_MJ_GRAPHQL_URL: ${{ vars.MJ_MOBILE_TEST_GRAPHQL_URL || secrets.MJ_MOBILE_TEST_GRAPHQL_URL }}
       MJ_TEST_USER_EMAIL: ${{ vars.MJ_MOBILE_TEST_USER_EMAIL }}

@@ -11,6 +11,9 @@
  *   - Computes size delta against an optional `--baseline=<report.json>` snapshot.
  *   - Prints top contributing modules and package groups when a source map
  *     (`.hbc.map` / `.js.map`) or `--stats=<stats.json>` file is present.
+ *     Source-map attribution measures UTF-8 byte length of original `sourcesContent`
+ *     text (including comments), not compiled Hermes bytecode bytes, as a directional
+ *     ranking guide.
  *
  * Usage:
  *   node packages/MobileApp/scripts/check-bundle-budget.mjs [options]
@@ -139,7 +142,10 @@ function aggregateContributors(entries, topN) {
 }
 
 /**
- * Extracts per-module byte attribution from a standard source map (`sources` + `sourcesContent`).
+ * Extracts per-module original source-text byte attribution from a standard source map
+ * (`sources` + `sourcesContent`). Measures UTF-8 byte length of original source text (including
+ * comments), not compiled Hermes bytecode bytes; shares are percentages of the attributed source
+ * total and serve as a directional ranking guide.
  */
 export function ExtractModulesFromSourceMap(sourceMapJson, topN = DEFAULT_TOP_MODULES) {
   if (!sourceMapJson || !Array.isArray(sourceMapJson.sources)) {
@@ -239,6 +245,7 @@ function resolvePlatformAttribution(bundlePath, statsJson, topN) {
   if (statsJson) {
     return {
       source: 'stats',
+      metric: 'stats-bytes',
       ...ExtractModulesFromStats(statsJson, topN),
     };
   }
@@ -247,12 +254,14 @@ function resolvePlatformAttribution(bundlePath, statsJson, topN) {
     const parsedMap = readJsonFile(mapPath, 'source map');
     return {
       source: 'sourcemap',
+      metric: 'original-source-bytes',
       sourceMapFile: path.basename(mapPath),
       ...ExtractModulesFromSourceMap(parsedMap, topN),
     };
   }
   return {
     source: 'none',
+    metric: 'none',
     totalAttributedBytes: 0,
     topModules: [],
     topPackages: [],
@@ -297,7 +306,7 @@ export function EvaluateBundleBudget(packageRoot, options = {}) {
         megabytes: null,
         deltaBytes: null,
         deltaPercent: null,
-        attribution: { source: 'none', totalAttributedBytes: 0, topModules: [], topPackages: [] },
+        attribution: { source: 'none', metric: 'none', totalAttributedBytes: 0, topModules: [], topPackages: [] },
       });
       continue;
     }
@@ -371,6 +380,24 @@ export function EvaluateBundleBudget(packageRoot, options = {}) {
   };
 }
 
+function formatAttributedTotal(bytes) {
+  if (bytes >= 1_000_000) {
+    return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  }
+  if (bytes >= 1000) {
+    return `${(bytes / 1000).toFixed(1)} KB`;
+  }
+  return `${bytes} B`;
+}
+
+function formatAttributionScope(attribution) {
+  const totalLabel = formatAttributedTotal(attribution.totalAttributedBytes ?? 0);
+  if (attribution.source === 'sourcemap') {
+    return `by original source size, ${totalLabel} total; not Hermes bytecode bytes`;
+  }
+  return `source=${attribution.source}, ${totalLabel} total`;
+}
+
 /**
  * Formats a human-readable CI diagnostics report including deltas and top contributors.
  */
@@ -399,14 +426,15 @@ export function FormatBundleBudgetText(report) {
         : '';
     lines.push(`[${plat.status.toUpperCase()}] ${plat.platform}: ${plat.megabytes} MB (${plat.bytes} B)${deltaLabel} — ${plat.file}`);
 
+    const attributionScope = formatAttributionScope(plat.attribution);
     if (plat.attribution.topPackages.length > 0) {
-      lines.push(`  Top packages (source=${plat.attribution.source}):`);
+      lines.push(`  Top packages (${attributionScope}):`);
       for (const pkg of plat.attribution.topPackages) {
         lines.push(`    - ${pkg.name}: ${pkg.kilobytes} KB (${pkg.sharePercent}%)`);
       }
     }
     if (plat.attribution.topModules.length > 0) {
-      lines.push(`  Top modules (source=${plat.attribution.source}):`);
+      lines.push(`  Top modules (${attributionScope}):`);
       for (const mod of plat.attribution.topModules) {
         lines.push(`    - ${mod.name}: ${mod.kilobytes} KB (${mod.sharePercent}%)`);
       }

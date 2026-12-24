@@ -152,13 +152,79 @@ describe('check-bundle-budget', () => {
             expect(ios?.deltaBytes).toBe(50);
             expect(ios?.deltaPercent).toBe(25);
             expect(ios?.attribution.source).toBe('sourcemap');
+            expect(ios?.attribution.metric).toBe('original-source-bytes');
             expect(ios?.attribution.topModules[0].name).toBe('packages/MJCoreEntities/dist/generated/entities/__mj.js');
             expect(android?.deltaBytes).toBe(-20);
 
             const text = FormatBundleBudgetText(report);
             expect(text).toContain('[WARN] ios:');
-            expect(text).toContain('Top modules (source=sourcemap):');
+            expect(text).toContain('Top packages (by original source size, 4.1 KB total; not Hermes bytecode bytes):');
+            expect(text).toContain('Top modules (by original source size, 4.1 KB total; not Hermes bytecode bytes):');
             expect(text).toContain('packages/MJCoreEntities/dist/generated/entities/__mj.js');
+        });
+
+        it('labels MB-scale source-map totals clearly as original source bytes and stats reports separately', () => {
+            writeHbc(tempRoot, 'ios', 7_180_000);
+            const androidPath = writeHbc(tempRoot, 'android', 7_180_000);
+            const statsPath = path.join(tempRoot, 'stats.json');
+            fs.writeFileSync(
+                statsPath,
+                JSON.stringify({
+                    modules: [
+                        { name: 'node_modules/graphql/index.js', size: 4200 },
+                        { name: 'node_modules/uuid/index.js', size: 800 },
+                    ],
+                }),
+            );
+
+            const statsReport = EvaluateBundleBudget(tempRoot, { statsPath, requireBundle: true });
+            const statsText = FormatBundleBudgetText(statsReport);
+            expect(statsReport.platforms[0].attribution.metric).toBe('stats-bytes');
+            expect(statsText).toContain('Top packages (source=stats, 5.0 KB total):');
+            expect(statsText).toContain('Top modules (source=stats, 5.0 KB total):');
+
+            const largeMapReport = {
+                ok: true,
+                status: 'pass',
+                bundleDir: path.join(tempRoot, 'dist'),
+                warnBytes: DEFAULT_WARN_BYTES,
+                failBytes: DEFAULT_FAIL_BYTES,
+                requireBundle: true,
+                platforms: [
+                    {
+                        platform: 'android',
+                        status: 'pass',
+                        file: path.relative(path.join(tempRoot, 'dist'), androidPath),
+                        bytes: 7_180_000,
+                        megabytes: 7.18,
+                        deltaBytes: null,
+                        deltaPercent: null,
+                        attribution: {
+                            source: 'sourcemap',
+                            metric: 'original-source-bytes',
+                            totalAttributedBytes: 20_800_000,
+                            topPackages: [{ name: 'packages/MJCoreEntities', bytes: 4_683_100, kilobytes: 4683.1, sharePercent: 22.5 }],
+                            topModules: [
+                                {
+                                    name: 'packages/MJCoreEntities/dist/generated/entities/__mj.js',
+                                    bytes: 4_683_100,
+                                    kilobytes: 4683.1,
+                                    sharePercent: 22.5,
+                                },
+                            ],
+                        },
+                    },
+                ],
+                warnings: [],
+                errors: [],
+            };
+            const largeMapText = FormatBundleBudgetText(largeMapReport);
+            expect(largeMapText).toContain(
+                'Top packages (by original source size, 20.8 MB total; not Hermes bytecode bytes):',
+            );
+            expect(largeMapText).toContain(
+                'Top modules (by original source size, 20.8 MB total; not Hermes bytecode bytes):',
+            );
         });
 
         it('fails with exit code 1 when any platform exceeds failBytes', () => {
