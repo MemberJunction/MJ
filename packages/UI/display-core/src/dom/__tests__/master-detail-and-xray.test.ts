@@ -328,4 +328,101 @@ describe('Feature 4: Master-Detail draggable resize splitter & bounded Chart siz
     expect(colNames).not.toContain('OrganizationID');
     expect(colNames).not.toContain('ID');
   });
+
+  it('hides row checkboxes at rest, exposes Select/Done toggle on root grids, and disables multi-select on nested sub-grids', () => {
+    const schema: IDatasetSchema = {
+      Name: 'People',
+      KeyFields: ['ID'],
+      Fields: [
+        { Name: 'ID', DisplayName: 'ID', DataType: 'uuid', IsKey: true, Sequence: 1, Capabilities: { DefaultVisible: false } },
+        { Name: 'Name', DisplayName: 'Name', DataType: 'string', Sequence: 2, Capabilities: { DefaultVisible: true } },
+      ],
+    };
+    const records = [
+      { ID: '1', Name: 'Henri Dubois' },
+      { ID: '2', Name: 'Jarek Dubois' },
+      { ID: '3', Name: 'Claire Dubois' },
+    ];
+
+    // Root grid (Depth 0): AllowMultiSelect defaults to true, checkboxes hidden at rest
+    const rootHost = document.createElement('div');
+    document.body.appendChild(rootHost);
+    const modeEvents: boolean[] = [];
+    const rootGrid = new MJGridController({
+      Container: rootHost,
+      AriaLabel: 'People grid',
+      UseSemanticTable: true,
+      Records: records,
+      Schema: schema,
+      OnMultiSelectActiveChanged: (active) => modeEvents.push(active),
+    });
+
+    expect(rootGrid.AllowMultiSelect).toBe(true);
+    expect(rootGrid.MultiSelectActive).toBe(false);
+    expect(rootHost.querySelectorAll('[data-mj-row-checkbox]').length).toBe(0);
+
+    const toggle = rootHost.querySelector<HTMLButtonElement>('[data-mj-grid-select-toggle="true"]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.textContent).toBe('Select');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+
+    // Enter Select mode -> checkboxes appear & multi-row selection works cleanly
+    toggle.click();
+    expect(rootGrid.MultiSelectActive).toBe(true);
+    expect(modeEvents).toEqual([true]);
+    const checkboxes = rootHost.querySelectorAll<HTMLInputElement>('[data-mj-row-checkbox]');
+    expect(checkboxes.length).toBe(3);
+    for (const cb of Array.from(checkboxes)) {
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    expect(rootGrid.SelectedKeys).toEqual(['1', '2', '3']);
+
+    // Exit Select mode via Done -> clears selection and hides checkboxes
+    const doneBtn = rootHost.querySelector<HTMLButtonElement>('[data-mj-grid-select-toggle="true"]')!;
+    expect(doneBtn.textContent).toBe('Done');
+    doneBtn.click();
+    expect(rootGrid.MultiSelectActive).toBe(false);
+    expect(rootGrid.SelectedKeys).toEqual([]);
+    expect(rootHost.querySelectorAll('[data-mj-row-checkbox]').length).toBe(0);
+    expect(modeEvents).toEqual([true, false]);
+    rootGrid.Destroy();
+    rootHost.remove();
+
+    // Nested Master-Detail sub-grid (Depth 1): AllowMultiSelect defaults to false, no Select toggle or checkboxes
+    const nestedHost = document.createElement('div');
+    document.body.appendChild(nestedHost);
+    const nestedGrid = new MJGridController({
+      Container: nestedHost,
+      AriaLabel: 'Nested orders grid',
+      UseSemanticTable: true,
+      Depth: 1,
+      Records: records,
+      Schema: schema,
+    });
+    expect(nestedGrid.AllowMultiSelect).toBe(false);
+    expect(nestedGrid.MultiSelectActive).toBe(false);
+    expect(nestedHost.querySelector('[data-mj-grid-select-toggle="true"]')).toBeNull();
+    nestedGrid.SetMultiSelectActive(true, true);
+    expect(nestedGrid.MultiSelectActive).toBe(false);
+    expect(nestedHost.querySelectorAll('[data-mj-row-checkbox]').length).toBe(0);
+    nestedGrid.Destroy();
+    nestedHost.remove();
+
+    // Explicit AllowMultiSelect: false on root grid omits Select toggle completely
+    const optOutHost = document.createElement('div');
+    document.body.appendChild(optOutHost);
+    const optOutGrid = new MJGridController({
+      Container: optOutHost,
+      AriaLabel: 'Readonly grid',
+      UseSemanticTable: true,
+      AllowMultiSelect: false,
+      Records: records,
+      Schema: schema,
+    });
+    expect(optOutGrid.AllowMultiSelect).toBe(false);
+    expect(optOutHost.querySelector('[data-mj-grid-select-toggle="true"]')).toBeNull();
+    optOutGrid.Destroy();
+    optOutHost.remove();
+  });
 });

@@ -425,40 +425,6 @@ export class MJClusterScatterController extends BaseDisplayController<
           .attr('d', diamond)
           .attr('fill', color)
           .attr('data-cluster-centroid', String(hull.ClusterId));
-<<<<<<< HEAD
-
-        if (this.config.showSemanticLabels !== false) {
-          const rawLabel = this.clusterLabel(hull.ClusterId);
-          const fullBadgeLabel = `${rawLabel} (${hull.PointCount})`;
-          const maxLabelChars = 36;
-          const displayLabel = rawLabel.length > maxLabelChars
-            ? `${rawLabel.slice(0, maxLabelChars - 1).trimEnd()}… (${hull.PointCount})`
-            : fullBadgeLabel;
-          const badgeW = Math.max(80, Math.min(260, displayLabel.length * 6.8 + 16));
-          const badgeG = centroidsGroup
-            .append('g')
-            .attr('class', 'cluster-semantic-badge')
-            .attr('data-testid', 'cluster-semantic-badge')
-            .attr('transform', `translate(${cx.toFixed(1)}, ${Math.max(14, cy - 22).toFixed(1)})`);
-          badgeG.append('title').text(fullBadgeLabel);
-          badgeG
-            .append('rect')
-            .attr('class', 'cluster-semantic-badge-bg')
-            .attr('x', String(-badgeW / 2))
-            .attr('y', '-10')
-            .attr('width', String(badgeW))
-            .attr('height', '20')
-            .attr('rx', '10')
-            .attr('stroke', color);
-          badgeG
-            .append('text')
-            .attr('class', 'cluster-semantic-badge-text')
-            .attr('text-anchor', 'middle')
-            .attr('dy', '0.35em')
-            .text(displayLabel);
-        }
-=======
->>>>>>> origin/feat/ux-cluster-view-polish
       }
 
       // Scatter points grouped deterministically by cluster with distinct shapes per cluster (V3)
@@ -610,13 +576,8 @@ export class MJClusterScatterController extends BaseDisplayController<
 
     wrap.appendChild(svg);
 
-<<<<<<< HEAD
     if (this.showLegend && (allHulls.length > 0 || (this.config.colorBy === 'entity' && allPts.length > 0))) {
-      wrap.appendChild(this.renderLegend(doc, allHulls, allPts));
-=======
-    if (allHulls.length > 0) {
-      wrap.appendChild(this.renderLegend(doc, allHulls, shapeIndexByClusterId));
->>>>>>> origin/feat/ux-cluster-view-polish
+      wrap.appendChild(this.renderLegend(doc, allHulls, allPts, shapeIndexByClusterId));
     }
 
     const tooltip = CreateHtmlElement(doc, 'div', {
@@ -696,12 +657,6 @@ export class MJClusterScatterController extends BaseDisplayController<
     return bar;
   }
 
-<<<<<<< HEAD
-  private renderLegend(
-    doc: Document,
-    hulls: readonly ClusterHullSummary[],
-    allPts: readonly EnrichedScatterPoint[],
-=======
   private renderSemanticBadges(
     zoomLayer: d3.Selection<SVGGElement, unknown, null, undefined>,
     hulls: readonly ClusterHullSummary[],
@@ -853,8 +808,8 @@ export class MJClusterScatterController extends BaseDisplayController<
   private renderLegend(
     doc: Document,
     hulls: readonly ClusterHullSummary[],
+    allPts: readonly EnrichedScatterPoint[],
     shapeIndexByClusterId: ReadonlyMap<number, number>,
->>>>>>> origin/feat/ux-cluster-view-polish
   ): HTMLElement {
     const legend = CreateHtmlElement(doc, 'div', {
       class: 'mj-cluster-legend legend',
@@ -895,22 +850,6 @@ export class MJClusterScatterController extends BaseDisplayController<
       const row = CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-row' });
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
-<<<<<<< HEAD
-        class: 'mj-cluster-legend-btn legend-select-btn',
-        'aria-pressed': String(visible),
-        'data-category-toggle': String(hull.ClusterId),
-      });
-      const dot = CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-dot', 'aria-hidden': 'true' });
-      dot.style.backgroundColor = this.clusterColor(hull.ClusterId);
-      btn.appendChild(dot);
-      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'legend-label' }, label));
-      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(hull.PointCount)));
-      this.Listen(btn, 'click', () => {
-        this.SelectClusterPoint(hull.ClusterId, null);
-        this.ToggleCluster(hull.ClusterId);
-      });
-      legend.appendChild(btn);
-=======
         class: isHidden ? 'mj-cluster-legend-btn is-hidden' : 'mj-cluster-legend-btn',
         'aria-pressed': String(isSelected),
         'aria-label': `Select ${label} (${hull.PointCount})`,
@@ -949,7 +888,6 @@ export class MJClusterScatterController extends BaseDisplayController<
       row.appendChild(btn);
       row.appendChild(visBtn);
       legend.appendChild(row);
->>>>>>> origin/feat/ux-cluster-view-polish
     }
     return legend;
   }

@@ -16,7 +16,8 @@ export * from './filters/filter-pill.adapter.js';
 // Query Planner
 export * from './query/viewer-query-planner.js';
 
-// Inline & Bulk Grid Edit Session
+// Inline & Bulk Grid Edit Session (+ Entity.BulkUpdateField Remote Operation Contract)
+export * from './editing/bulk-update.operation.js';
 export * from './editing/grid-edit-session.util.js';
 
 // Workspace Draft State & Layout Preferences

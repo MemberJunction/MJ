@@ -372,6 +372,12 @@ export interface GridViewConfigSpec {
   enableInlineEdit?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   enableQuickAddRow?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   selectionMode?: 'none' | 'single' | 'multi' | 'checkbox'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  /**
+   * Controls whether multi-row selection (and the toolbar "Select" mode toggle) is available.
+   * Defaults to `true` on top-level grids (`Depth === 0`) and `false` on nested Master-Detail sub-grids (`Depth > 0`).
+   * Row checkboxes stay hidden at rest even when enabled until the user enters selection mode.
+   */
+  allowMultiSelect?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showBulkActionBar?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showTotalsFooter?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   columnSummaries?: Record<string, GridColumnSummaryOp>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

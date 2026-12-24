@@ -764,11 +764,8 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       ShowLegend: this._showLegend,
       NeighborHighlightCount: this.NeighborHighlightCount,
       AriaLabel: this._ariaLabel,
-<<<<<<< HEAD
       AriaLabelledBy: this._ariaLabelledBy,
       Summary: this._summary,
-=======
->>>>>>> origin/feat/ux-cluster-view-polish
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._keyboardNavigation,
       Slots: this.buildSlotHooks(),
@@ -789,13 +786,6 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
 
     ctrl.On('AfterClusterSelect', (l1Args: AfterClusterSelectEventArgs) => {
       if (!l1Args.PointId) {
-<<<<<<< HEAD
-        const cluster = this._clusters.find((c) => c.Id === l1Args.ClusterId);
-        if (cluster) {
-          this.ClusterSelected.emit(new ClusterSelectedEventArgs(this, cluster.Id, cluster.Label, cluster.Color, cluster.MemberCount));
-          this.cdr.markForCheck();
-        }
-=======
         if (this.SelectedPoint && this.SelectedPoint.ClusterId !== l1Args.ClusterId) {
           this.SelectedPoint = null;
           this.HighlightedKey = null;
@@ -814,7 +804,6 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
         );
         this.LiveAnnouncement = `Selected ${label}.`;
         this.cdr.markForCheck();
->>>>>>> origin/feat/ux-cluster-view-polish
         return;
       }
       const point = this.pointByKey.get(l1Args.PointId);
@@ -851,11 +840,8 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       ShowLegend: this._showLegend,
       NeighborHighlightCount: this.NeighborHighlightCount,
       AriaLabel: this._ariaLabel,
-<<<<<<< HEAD
       AriaLabelledBy: this._ariaLabelledBy,
       Summary: this._summary,
-=======
->>>>>>> origin/feat/ux-cluster-view-polish
       HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this._keyboardNavigation,
       Slots: this.buildSlotHooks(),

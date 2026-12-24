@@ -117,6 +117,12 @@ export interface IDataRenderer<TConfig = Record<string, unknown>> {
   DetailRowHeightPx?: number | null;
   /** Emitted when the user resizes a grid detail panel via the bottom splitter or double-clicks to reset (null). */
   readonly DetailRowHeightChanged?: EventEmitter<number | null>;
+  /** Controls whether multi-row selection mode is permitted on Grid renderers (defaults to true at Depth 0, false on nested sub-grids). */
+  AllowMultiSelect?: boolean;
+  /** Controls whether multi-row checkbox selection mode is currently active (checkboxes hidden at rest). */
+  MultiSelectActive?: boolean;
+  /** Emitted when the user toggles multi-row selection mode inside the renderer toolbar. */
+  readonly MultiSelectActiveChanged?: EventEmitter<boolean>;
   /** Emitted when the renderer asks to create a new record. */
   readonly CreateRecordRequested?: EventEmitter<void>;
   /** Optional imperative refresh hook. */

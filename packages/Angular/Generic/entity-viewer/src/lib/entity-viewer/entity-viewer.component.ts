@@ -277,6 +277,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.viewTypeConfigById.Clear();
       }
       this.InternalSortState = null;
+      this.IsMultiSelectMode = false;
+      this.DataViewerSelectedKeys = [];
       // The canonical grid state, when WE captured it from the renderer. It was the other entity's
       // column list, and `resolveCanonicalGridState()` prefers this field over the new entity's own
       // saved view — so leaving it set applies the old entity's columnSettings to the new one and
@@ -432,6 +434,19 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
   set SelectedRecordID(value: string | null) {
     this._selectedRecordId = value;
+    if (this.IsMultiSelectMode || this.DataViewerSelectedKeys.length > 1) {
+      // Preserve multi-row selection when the host re-binds single-record SelectedRecordID.
+      this.pushDynamicRendererInputs();
+      return;
+    }
+    if (
+      value &&
+      this.DataViewerSelectedKeys.length === 1 &&
+      this.doesSelectedRecordIdMatchKey(value, this.DataViewerSelectedKeys[0]!)
+    ) {
+      this.pushDynamicRendererInputs();
+      return;
+    }
     this.DataViewerSelectedKeys = value ? [value] : [];
     this.pushDynamicRendererInputs();
   }
@@ -981,6 +996,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private static readonly DETAIL_ROW_HEIGHT_SETTING_PREFIX = 'MJ.Grid.DetailRowHeight.';
   /** User-preferred expanded detail row height in pixels for the current entity (null = auto-fit). */
   public PreferredDetailRowHeightPx: number | null = null;
+  /** Whether explicit checkbox multi-row selection mode is currently active on the Grid view (hidden at rest). */
+  public IsMultiSelectMode = false;
   private loadedDetailHeightEntityKey = '';
 
   /** Selected primary-key strings forwarded to `<mj-data-viewer>`. */
@@ -3514,6 +3531,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.CanonicalDisplayConfig,
         this.ViewTypeRowsForDataViewer,
       );
+      if (this.DataViewerActiveViewType !== 'Grid' && this.IsMultiSelectMode) {
+        this.IsMultiSelectMode = false;
+        this.DataViewerSelectedKeys = [];
+      }
       if (option?.descriptor.RequiresAllRecords === true || this.DataViewerActiveViewType === 'Gantt') {
         this._loadAllRecords = true;
       }
@@ -3613,6 +3634,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /** Handles `<mj-data-viewer>` `AfterRowSelect` by forwarding `RecordSelected`. */
   public OnDataViewerRowSelect(args: DataViewerRowEventArgs): void {
+    if (this.IsMultiSelectMode) {
+      return;
+    }
     this.onDynamicRecordSelected(args.Row);
   }
 
@@ -3882,10 +3906,60 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return Boolean(entity && user && entity.GetUserPermisions(user).CanDelete);
   }
 
+  private doesSelectedRecordIdMatchKey(selectedRecordId: string, existingKey: string): boolean {
+    const a = selectedRecordId.trim().toLowerCase();
+    const b = existingKey.trim().toLowerCase();
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // Compare single-PK concatenated format ("ID|<val>") against raw key ("<val>").
+    const pipeA = a.indexOf('|');
+    if (pipeA > 0 && a.indexOf('||') === -1 && a.slice(pipeA + 1) === b) {
+      return true;
+    }
+    const pipeB = b.indexOf('|');
+    if (pipeB > 0 && b.indexOf('||') === -1 && b.slice(pipeB + 1) === a) {
+      return true;
+    }
+    return false;
+  }
+
+  public get AllowGridMultiSelect(): boolean {
+    if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
+    if (this.EffectiveConfig.gridShowBulkActionBar === false) return false;
+    const cfg = this.getActiveDataViewerViewConfig();
+    if (cfg['allowMultiSelect'] === false) return false;
+    const selMode = cfg['selectionMode'];
+    if (selMode === 'none' || selMode === 'single') return false;
+    return true;
+  }
+
+  public get ShowL3GridTopBar(): boolean {
+    return this.AllowGridMultiSelect || this.ShowL3GridDensitySelector;
+  }
+
+  public ToggleGridMultiSelectMode(): void {
+    if (!this.AllowGridMultiSelect) return;
+    this.SetGridMultiSelectMode(!this.IsMultiSelectMode);
+  }
+
+  public SetGridMultiSelectMode(active: boolean): void {
+    const next = this.AllowGridMultiSelect ? Boolean(active) : false;
+    if (next === this.IsMultiSelectMode) return;
+    this.IsMultiSelectMode = next;
+    if (!next) {
+      this.DataViewerSelectedKeys = [];
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnDataViewerMultiSelectActiveChanged(active: boolean): void {
+    this.SetGridMultiSelectMode(active);
+  }
+
   public get ShowL3GridBulkActionBar(): boolean {
     if (!this.UseDataViewerHost || this.DataViewerActiveViewType !== 'Grid') return false;
     if (this.EffectiveConfig.gridShowBulkActionBar === false) return false;
-    return this.DataViewerSelectedKeys.length > 0;
+    return this.DataViewerSelectedKeys.length > 0 && (this.IsMultiSelectMode || this.DataViewerSelectedKeys.length > 1);
   }
 
   public get ShowL3GridDensitySelector(): boolean {
@@ -3926,7 +4000,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         'success',
         3000,
       );
-      this.Refresh();
+      this.DataViewerSelectedKeys = [];
+      this.IsMultiSelectMode = false;
+      this.RefreshInPlace();
     }
     this.cdr.markForCheck();
   }
@@ -3989,7 +4065,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         3000,
       );
       this.DataViewerSelectedKeys = [];
-      this.Refresh();
+      this.IsMultiSelectMode = false;
+      this.RefreshInPlace();
     }
     if (outcome.FailedCount > 0) {
       MJNotificationService.Instance.CreateSimpleNotification(

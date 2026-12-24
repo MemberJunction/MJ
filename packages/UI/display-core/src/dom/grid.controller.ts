@@ -33,6 +33,7 @@ import {
   type IsFullWidthRowParams,
   type RowDoubleClickedEvent,
   type RowHeightParams,
+  type RowSelectionOptions,
   type SelectionChangedEvent,
   type SortChangedEvent,
 } from 'ag-grid-community';
@@ -162,6 +163,7 @@ export interface GridEventMap extends BaseDisplayEventMap<GridControllerState> {
   AfterColumnResize: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly Width: number };
   AfterColumnMove: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly ToIndex: number; readonly ColumnOrder: readonly string[] };
   AfterDetailHeightChange: { readonly Source: unknown; readonly Timestamp: Date; readonly HeightPx: number | null };
+  AfterMultiSelectModeChange: { readonly Source: unknown; readonly Timestamp: Date; readonly Active: boolean };
 }
 
 /** Construction options for {@link MJGridController}. */
@@ -173,6 +175,15 @@ export interface MJGridControllerOptions extends BaseDisplayControllerOptions<Gr
   DetailRowHeightPx?: number | null;
   /** Invoked when the user commits a detail splitter resize or double-clicks to reset (null). */
   OnDetailHeightChanged?: (heightPx: number | null) => void;
+  /**
+   * Enables multi-row selection mode toggle (checkboxes stay hidden at rest until active).
+   * Defaults to `true` for root grids (`Depth === 0`) and `false` for nested Master-Detail sub-grids (`Depth > 0`).
+   */
+  AllowMultiSelect?: boolean;
+  /** Initial active state for multi-row checkbox selection mode (defaults to `false` at rest unless `selectionMode === 'checkbox'`). */
+  MultiSelectActive?: boolean;
+  /** Invoked when the user toggles multi-row selection mode via the grid toolbar or `SetMultiSelectActive(active, true)`. */
+  OnMultiSelectActiveChanged?: (active: boolean) => void;
   SortField?: string | null;
   SortDirection?: SortDirection;
   QuickFilterText?: string;
@@ -1046,13 +1057,18 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private agSearchInputEl: HTMLInputElement | null = null;
   private agSearchClearEl: HTMLButtonElement | null = null;
   private agBulkBarEl: HTMLElement | null = null;
+  private agSelectToggleBtn: HTMLButtonElement | null = null;
   private agDensityButtons: Map<GridDensity, HTMLButtonElement> = new Map();
+  private explicitAllowMultiSelect: boolean | undefined;
+  private multiSelectActive = false;
+  private onMultiSelectActiveChanged: ((active: boolean) => void) | null = null;
   private lastColumnSignature = '';
   private lastShowColumnFilters = false;
   private lastAppliedSortKey = '';
   private lastAppliedQuickFilter = '';
   private lastAppliedSchemaName = '';
   private pendingSemanticScrollTop = 0;
+  private lastRowSelectionSig = '';
   private syncingAgSelection = false;
   private syncingAgSort = false;
   private activeContextMenuEl: HTMLElement | null = null;
@@ -1066,6 +1082,11 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     super(DEFAULT_GRID_CONFIG, options);
     this.rowExpandable = options.RowExpandable ?? Boolean(options.Config?.masterDetail?.enabled);
     this.depth = Math.max(0, Math.floor(options.Depth ?? 0));
+    this.explicitAllowMultiSelect = options.AllowMultiSelect;
+    this.onMultiSelectActiveChanged = options.OnMultiSelectActiveChanged ?? null;
+    this.multiSelectActive = this.AllowMultiSelect
+      ? Boolean(options.MultiSelectActive ?? (options.Config?.selectionMode === 'checkbox'))
+      : false;
     this.userDetailHeightPx = clampUserDetailHeight(options.DetailRowHeightPx);
     this.onDetailHeightChanged = options.OnDetailHeightChanged ?? null;
     this.sortField = options.SortField ?? null;
@@ -1107,7 +1128,90 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const next = Math.max(0, Math.floor(value));
     if (next === this.depth) return;
     this.depth = next;
+    if (!this.AllowMultiSelect && this.multiSelectActive) {
+      this.multiSelectActive = false;
+      this.ClearSelection();
+    }
     if (this.IsMounted) this.Refresh();
+  }
+
+  /**
+   * Whether multi-row selection mode is permitted on this grid.
+   * Defaults to `true` on root grids (`Depth === 0`) and `false` on nested Master-Detail sub-grids (`Depth > 0`).
+   */
+  public get AllowMultiSelect(): boolean {
+    const selMode = this.config.selectionMode;
+    if (selMode === 'none' || selMode === 'single') return false;
+    if (this.explicitAllowMultiSelect !== undefined) return this.explicitAllowMultiSelect;
+    if (this.config.allowMultiSelect !== undefined) return this.config.allowMultiSelect;
+    return this.depth === 0;
+  }
+
+  public set AllowMultiSelect(value: boolean | undefined) {
+    if (value === this.explicitAllowMultiSelect) return;
+    this.explicitAllowMultiSelect = value;
+    if (!this.AllowMultiSelect && this.multiSelectActive) {
+      this.SetMultiSelectActive(false, true);
+      return;
+    }
+    if (this.gridApi) {
+      this.applyAgRowSelectionIfChanged();
+      this.updateAgToolbarChrome(this.GetFilteredRecords());
+      this.syncDetailGutterMetrics();
+    } else if (this.IsMounted) {
+      this.Refresh();
+    }
+  }
+
+  /** Whether checkbox multi-row selection mode is currently active (always `false` at rest unless toggled on). */
+  public get MultiSelectActive(): boolean {
+    return this.AllowMultiSelect && this.multiSelectActive;
+  }
+
+  /**
+   * Enters or exits multi-row checkbox selection mode.
+   * Exiting selection mode clears the active selection and hides row/header checkboxes cleanly.
+   */
+  public SetMultiSelectActive(active: boolean, emitChange = false): void {
+    if (this.destroyed) return;
+    const next = this.AllowMultiSelect ? Boolean(active) : false;
+    const changed = next !== this.multiSelectActive;
+    this.multiSelectActive = next;
+
+    if (!next && this.selectedKeys.size > 0) {
+      this.ClearSelection();
+    }
+
+    if (this.gridApi) {
+      this.applyAgRowSelectionIfChanged();
+      this.syncAgSelectionFromController();
+      this.updateAgToolbarChrome(this.GetFilteredRecords());
+      this.syncDetailGutterMetrics();
+    } else if (this.IsMounted && changed) {
+      this.Refresh();
+    }
+
+    if (changed && emitChange) {
+      this.onMultiSelectActiveChanged?.(next);
+      this.EmitAfter('AfterMultiSelectModeChange', {
+        Source: this,
+        Timestamp: new Date(),
+        Active: next,
+      });
+    }
+  }
+
+  public override SelectItems(keys: readonly string[]): boolean {
+    const ok = super.SelectItems(keys);
+    if (ok && !this.destroyed) {
+      if (this.gridApi && !this.syncingAgSelection) {
+        this.syncAgSelectionFromController();
+      }
+      if (this.IsMounted) {
+        this.updateAgToolbarChrome(this.GetFilteredRecords());
+      }
+    }
+    return ok;
   }
 
   public get RowExpandable(): boolean {
@@ -1705,13 +1809,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           filter: false,
           minWidth: MIN_COLUMN_WIDTH_PX,
         },
-        rowSelection: {
-          mode: 'multiRow',
-          checkboxes: (params) => !params.data?.__mjDetailForKey && !params.data?.__mjIsFooterSummary,
-          headerCheckbox: true,
-          enableClickSelection: true,
-          isRowSelectable: (node) => !node.data?.__mjDetailForKey && !node.data?.__mjIsFooterSummary,
-        },
+        rowSelection: this.buildAgRowSelection(),
         postSortRows: (params) => {
           const nodes = params.nodes;
           if (!nodes || nodes.length === 0) return;
@@ -1806,6 +1904,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         this.gridApi = createGrid(this.agHostEl!, gridOptions);
         this.lastColumnSignature = colSignature;
         this.lastShowColumnFilters = this.config.showColumnFilters === true;
+        this.lastRowSelectionSig = this.computeAgRowSelectionSignature();
         this.syncAgSelectionFromController();
         this.syncDetailGutterMetrics();
       } finally {
@@ -1839,6 +1938,13 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           : [],
         defaultState: { sort: null },
       });
+      if (!this.AllowMultiSelect && this.multiSelectActive) {
+        this.multiSelectActive = false;
+        if (this.selectedKeys.size > 0) {
+          this.ClearSelection();
+        }
+      }
+      this.applyAgRowSelectionIfChanged();
       this.gridApi.setGridOption('animateRows', !this.reducedMotion && !this.rowExpandable);
       this.gridApi.setGridOption('rowHeight', baseRowHeight);
       this.gridApi.setGridOption('rowData', rowData);
@@ -2001,6 +2107,27 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agToolbarCountEl = countPill;
 
     const right = CreateHtmlElement(doc, 'div', { class: 'mj-grid-toolbar-right' });
+    this.agSelectToggleBtn = null;
+    if (this.AllowMultiSelect) {
+      const active = this.MultiSelectActive;
+      const selectBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: `mj-grid-select-toggle${active ? ' is-active' : ''}`,
+          'aria-pressed': String(active),
+          'aria-label': active ? 'Exit row selection mode' : 'Enter row selection mode',
+          'data-mj-grid-select-toggle': 'true',
+        },
+        active ? 'Done' : 'Select',
+      );
+      this.Listen(selectBtn, 'click', () => {
+        this.SetMultiSelectActive(!this.MultiSelectActive, true);
+      });
+      right.appendChild(selectBtn);
+      this.agSelectToggleBtn = selectBtn;
+    }
     if (this.config.showDensitySelector !== false) {
       const seg = CreateHtmlElement(doc, 'div', {
         class: 'mj-grid-density-segmented',
@@ -2053,6 +2180,15 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   private updateAgToolbarChrome(records: readonly DisplayRecord[]): void {
+    if (this.agSelectToggleBtn) {
+      const allowed = this.AllowMultiSelect;
+      const active = this.MultiSelectActive;
+      this.agSelectToggleBtn.hidden = !allowed;
+      this.agSelectToggleBtn.classList.toggle('is-active', active);
+      this.agSelectToggleBtn.setAttribute('aria-pressed', String(active));
+      this.agSelectToggleBtn.setAttribute('aria-label', active ? 'Exit row selection mode' : 'Enter row selection mode');
+      this.agSelectToggleBtn.textContent = active ? 'Done' : 'Select';
+    }
     const activeDensity = this.config.density ?? 'comfortable';
     for (const [key, btn] of this.agDensityButtons.entries()) {
       const isActive = key === activeDensity;
@@ -2383,6 +2519,45 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     ].join('::');
   }
 
+  private computeAgRowSelectionSignature(): string {
+    return `${this.config.selectionMode ?? 'multi'}:${this.AllowMultiSelect}:${this.MultiSelectActive}`;
+  }
+
+  private buildAgRowSelection(): RowSelectionOptions<GridRowEnvelope> {
+    if (this.config.selectionMode === 'none') {
+      return {
+        mode: 'singleRow',
+        checkboxes: false,
+        enableClickSelection: false,
+        isRowSelectable: () => false,
+      };
+    }
+    if (this.MultiSelectActive) {
+      return {
+        mode: 'multiRow',
+        checkboxes: (params) => !params.data?.__mjDetailForKey && !params.data?.__mjIsFooterSummary,
+        headerCheckbox: true,
+        enableClickSelection: true,
+        enableSelectionWithoutKeys: true,
+        isRowSelectable: (node) => !node.data?.__mjDetailForKey && !node.data?.__mjIsFooterSummary,
+      };
+    }
+    return {
+      mode: 'singleRow',
+      checkboxes: false,
+      enableClickSelection: true,
+      isRowSelectable: (node) => !node.data?.__mjDetailForKey && !node.data?.__mjIsFooterSummary,
+    };
+  }
+
+  private applyAgRowSelectionIfChanged(): void {
+    if (!this.gridApi) return;
+    const sig = this.computeAgRowSelectionSignature();
+    if (sig === this.lastRowSelectionSig) return;
+    this.lastRowSelectionSig = sig;
+    this.gridApi.setGridOption('rowSelection', this.buildAgRowSelection());
+  }
+
   private syncAgSelectionFromController(): void {
     if (!this.gridApi) return;
     this.syncingAgSelection = true;
@@ -2529,8 +2704,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const sorted = this.buildSortedRecords(filtered);
     const rules = this.config.conditionalFormatRules ?? [];
     const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(sorted, rules) : undefined;
-    const selMode = this.config.selectionMode ?? 'multi';
-    const showSelectCol = selMode === 'multi' || selMode === 'checkbox';
+    if (!this.AllowMultiSelect && this.multiSelectActive) {
+      this.multiSelectActive = false;
+    }
+    const showSelectCol = this.MultiSelectActive;
     const colCount = fields.length + (this.rowExpandable ? 1 : 0) + (showSelectCol ? 1 : 0);
     const density = this.config.density ?? 'comfortable';
 
