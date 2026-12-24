@@ -80,6 +80,85 @@ function makeSolidPng(
     ]);
 }
 
+function makeWhiteSilhouettePng(width: number, height: number): Buffer {
+    const channels = 4;
+    const stride = width * channels;
+    const raw = Buffer.alloc((stride + 1) * height);
+    const minX = Math.floor(width / 4);
+    const maxX = Math.floor((width * 3) / 4);
+    const minY = Math.floor(height / 4);
+    const maxY = Math.floor((height * 3) / 4);
+    for (let y = 0; y < height; y += 1) {
+        const rowOffset = y * (stride + 1);
+        raw[rowOffset] = 0;
+        for (let x = 0; x < width; x += 1) {
+            const p = rowOffset + 1 + x * channels;
+            const inside = x >= minX && x < maxX && y >= minY && y < maxY;
+            raw[p] = inside ? 255 : 0;
+            raw[p + 1] = inside ? 255 : 0;
+            raw[p + 2] = inside ? 255 : 0;
+            raw[p + 3] = inside ? 255 : 0;
+        }
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    return Buffer.concat([
+        PNG_SIGNATURE,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', deflateSync(raw)),
+        pngChunk('IEND', Buffer.alloc(0)),
+    ]);
+}
+
+function makeRawPng(
+    width: number,
+    height: number,
+    options: {
+        bitDepth?: number;
+        colorType?: number;
+        interlaceMethod?: number;
+        includeIdat?: boolean;
+        idatPayload?: Buffer;
+        trnsPayload?: Buffer;
+        corruptCrc?: boolean;
+    } = {},
+): Buffer {
+    const bitDepth = options.bitDepth ?? 8;
+    const colorType = options.colorType ?? 2;
+    const interlaceMethod = options.interlaceMethod ?? 0;
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = bitDepth;
+    ihdr[9] = colorType;
+    ihdr[12] = interlaceMethod;
+
+    const chunks: Buffer[] = [pngChunk('IHDR', ihdr)];
+    if (options.trnsPayload) {
+        chunks.push(pngChunk('tRNS', options.trnsPayload));
+    }
+    if (options.includeIdat !== false) {
+        if (options.idatPayload) {
+            chunks.push(pngChunk('IDAT', options.idatPayload));
+        } else {
+            const channels = colorType === 6 ? 4 : colorType === 4 ? 2 : colorType === 2 ? 3 : 1;
+            const stride = Math.ceil((width * channels * bitDepth) / 8);
+            const raw = Buffer.alloc((stride + 1) * height);
+            chunks.push(pngChunk('IDAT', deflateSync(raw)));
+        }
+    }
+    chunks.push(pngChunk('IEND', Buffer.alloc(0)));
+
+    if (options.corruptCrc) {
+        const ihdrChunk = chunks[0];
+        ihdrChunk[ihdrChunk.length - 1] ^= 0xff;
+    }
+    return Buffer.concat([PNG_SIGNATURE, ...chunks]);
+}
+
 function writeFile(rootDir: string, relPath: string, content: string | Buffer): void {
     const fullPath = path.join(rootDir, relPath);
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
@@ -90,7 +169,7 @@ function seedValidStoreFixture(rootDir: string): void {
     writeFile(rootDir, 'assets/icon.png', makeSolidPng(1024, 1024, 2, [15, 42, 68, 255]));
     writeFile(rootDir, 'assets/adaptive-icon.png', makeSolidPng(1024, 1024, 6, [255, 255, 255, 255]));
     writeFile(rootDir, 'assets/splash-icon.png', makeSolidPng(1024, 1024, 6, [255, 255, 255, 255]));
-    writeFile(rootDir, 'assets/notification-icon.png', makeSolidPng(96, 96, 6, [255, 255, 255, 255]));
+    writeFile(rootDir, 'assets/notification-icon.png', makeWhiteSilhouettePng(96, 96));
     writeFile(rootDir, 'assets/favicon.png', makeSolidPng(48, 48, 6, [15, 42, 68, 255]));
     writeFile(
         rootDir,
@@ -241,6 +320,99 @@ describe('preflight-store-check', () => {
                 /not a valid PNG/,
             );
         });
+
+        it('rejects missing IDAT, corrupt IDAT, bad CRC, tRNS on icon.png, opaque notification icon, and uninspectable notification pixels', () => {
+            seedValidStoreFixture(tempRoot);
+            const appJson = JSON.parse(fs.readFileSync(path.join(tempRoot, 'app.json'), 'utf8'));
+
+            // Missing IDAT chunk
+            writeFile(tempRoot, 'assets/icon.png', makeRawPng(1024, 1024, { includeIdat: false }));
+            let result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('missing required IDAT chunk');
+
+            // Corrupt IDAT payload on adaptive-icon.png
+            seedValidStoreFixture(tempRoot);
+            writeFile(
+                tempRoot,
+                'assets/adaptive-icon.png',
+                makeRawPng(1024, 1024, { colorType: 6, idatPayload: Buffer.from('garbage') }),
+            );
+            result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('Failed to decompress PNG IDAT data');
+
+            // Invalid CRC on splash-icon.png
+            seedValidStoreFixture(tempRoot);
+            writeFile(
+                tempRoot,
+                'assets/splash-icon.png',
+                makeRawPng(1024, 1024, { colorType: 6, corruptCrc: true }),
+            );
+            result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('Invalid CRC for PNG chunk');
+
+            // tRNS transparency chunk on RGB icon.png must fail requireNoAlpha
+            seedValidStoreFixture(tempRoot);
+            writeFile(
+                tempRoot,
+                'assets/icon.png',
+                makeRawPng(1024, 1024, { colorType: 2, trnsPayload: Buffer.from([0, 0, 0, 0, 0, 0]) }),
+            );
+            result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('tRNS transparency chunk');
+
+            // Fully opaque white 96x96 notification icon must fail transparent-background requirement
+            seedValidStoreFixture(tempRoot);
+            writeFile(tempRoot, 'assets/notification-icon.png', makeSolidPng(96, 96, 6, [255, 255, 255, 255]));
+            result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('monochrome white silhouette on a transparent background');
+
+            // Unsupported bit depth (16-bit) on notification icon must fail pixel inspection explicitly
+            seedValidStoreFixture(tempRoot);
+            writeFile(
+                tempRoot,
+                'assets/notification-icon.png',
+                makeRawPng(96, 96, { bitDepth: 16, colorType: 6 }),
+            );
+            result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('Cannot inspect PNG pixels');
+
+            // Interlaced notification icon with valid Adam7-sized IDAT must fail pixel inspection explicitly
+            seedValidStoreFixture(tempRoot);
+            const adam7Passes: ReadonlyArray<readonly [number, number, number, number]> = [
+                [0, 0, 8, 8],
+                [4, 0, 8, 8],
+                [0, 4, 4, 8],
+                [2, 0, 4, 4],
+                [0, 2, 2, 4],
+                [1, 0, 2, 2],
+                [0, 1, 1, 2],
+            ];
+            let adam7Bytes = 0;
+            for (const [sx, sy, dx, dy] of adam7Passes) {
+                const pw = Math.ceil((96 - sx) / dx);
+                const ph = Math.ceil((96 - sy) / dy);
+                adam7Bytes += (pw * 4 + 1) * ph;
+            }
+            writeFile(
+                tempRoot,
+                'assets/notification-icon.png',
+                makeRawPng(96, 96, {
+                    bitDepth: 8,
+                    colorType: 6,
+                    interlaceMethod: 1,
+                    idatPayload: deflateSync(Buffer.alloc(adam7Bytes)),
+                }),
+            );
+            result = ValidateStoreAssets(tempRoot, appJson);
+            expect(result.passed).toBe(false);
+            expect(result.errors.join('\n')).toContain('Cannot inspect PNG pixels');
+        });
     });
 
     describe('ValidateIdentifiers', () => {
@@ -300,22 +472,108 @@ describe('preflight-store-check', () => {
                     'appId: com.wrong.app',
                     '---',
                     '\t- launchApp',
-                    '- assertVisible: "unterminated',
-                    '- bogusUnknownCommand: true',
-                    '- openLink: "mjmobile://chat/1"',
-                    '- openLink: "https://app.memberjunction.example/home"',
                 ].join('\n'),
                 'bad.yaml',
                 'org.memberjunction.mobile',
             );
             expect(badDetails.passed).toBe(false);
-            const joined = badDetails.errors.join('\n');
+            expect(badDetails.errors.join('\n')).toMatch(/bad\.yaml:\d+: YAML parse error/);
+
+            const badSemantic = ValidateMaestroFlowYaml(
+                [
+                    'appId: com.wrong.app',
+                    '---',
+                    '- assertVisible: "ok"',
+                    '- bogusUnknownCommand: true',
+                    '- openLink: "mjmobile://chat/1"',
+                    '- openLink: "https://app.memberjunction.example/home"',
+                ].join('\n'),
+                'semantic.yaml',
+                'org.memberjunction.mobile',
+            );
+            expect(badSemantic.passed).toBe(false);
+            const joined = badSemantic.errors.join('\n');
             expect(joined).toContain('does not match app.json');
-            expect(joined).toContain('tab indentation');
-            expect(joined).toContain('unbalanced quote');
             expect(joined).toContain('unknown or invalid Maestro step');
             expect(joined).toContain('deprecated mjmobile:// scheme');
             expect(joined).toContain('placeholder domain');
+
+            // Inconsistent mapping indentation
+            const badIndent = ValidateMaestroFlowYaml(
+                ['appId: org.memberjunction.mobile', '---', '- tapOn:', '      id: foo', '   bad: x'].join('\n'),
+                'indent.yaml',
+                'org.memberjunction.mobile',
+            );
+            expect(badIndent.passed).toBe(false);
+            expect(badIndent.errors.join('\n')).toMatch(/indent\.yaml:\d+: YAML parse error/);
+
+            // Unclosed flow map
+            const badFlowMap = ValidateMaestroFlowYaml(
+                ['appId: org.memberjunction.mobile', '---', '- tapOn: {id: foo'].join('\n'),
+                'flowmap.yaml',
+                'org.memberjunction.mobile',
+            );
+            expect(badFlowMap.passed).toBe(false);
+            expect(badFlowMap.errors.join('\n')).toMatch(/flowmap\.yaml:\d+: YAML parse error/);
+
+            // Nested unknown command and .example openLink inside runFlow / repeat / retry
+            const badNested = ValidateMaestroFlowYaml(
+                [
+                    'appId: org.memberjunction.mobile',
+                    '---',
+                    '- runFlow:',
+                    '    when:',
+                    '      visible: "Open"',
+                    '    commands:',
+                    '      - bogusNestedCommand',
+                    '      - openLink: "https://app.memberjunction.example/nested"',
+                    '- repeat:',
+                    '    times: 2',
+                    '    commands:',
+                    '      - openLink:',
+                    '          link: mjmobile://repeat',
+                    '- retry:',
+                    '    maxRetries: 1',
+                    '    commands:',
+                    '      - anotherUnknownCmd: 123',
+                ].join('\n'),
+                'nested.yaml',
+                'org.memberjunction.mobile',
+            );
+            expect(badNested.passed).toBe(false);
+            const nestedJoined = badNested.errors.join('\n');
+            expect(nestedJoined).toContain('bogusNestedCommand');
+            expect(nestedJoined).toContain('placeholder domain');
+            expect(nestedJoined).toContain('deprecated mjmobile:// scheme');
+            expect(nestedJoined).toContain('anotherUnknownCmd');
+
+            // Map form of openLink bypass check
+            const badOpenLinkMap = ValidateMaestroFlowYaml(
+                [
+                    'appId: org.memberjunction.mobile',
+                    '---',
+                    '- openLink:',
+                    '    link: mjmobile://chat',
+                ].join('\n'),
+                'openlink-map.yaml',
+                'org.memberjunction.mobile',
+            );
+            expect(badOpenLinkMap.passed).toBe(false);
+            expect(badOpenLinkMap.errors.join('\n')).toContain('deprecated mjmobile:// scheme');
+
+            // Valid apostrophe in plain scalar and valid assertWithAI command must PASS
+            const validEdge = ValidateMaestroFlowYaml(
+                [
+                    'appId: org.memberjunction.mobile',
+                    '---',
+                    "- assertVisible: Don't stop",
+                    '- assertWithAI:',
+                ].join('\n'),
+                'valid-edge.yaml',
+                'org.memberjunction.mobile',
+            );
+            expect(validEdge.passed).toBe(true);
+            expect(validEdge.errors).toEqual([]);
         });
     });
 });
