@@ -554,16 +554,16 @@ export class BufferedTelemetryTransport {
             const outcome = await this.sendBatch(batch);
 
             if (outcome === 'ok') {
-                this.buffer.splice(0, batch.length);
+                this.removeEventsById(batch);
                 sent += batch.length;
                 this.retryAttempt = 0;
                 continue;
             }
 
             if (outcome === 'drop') {
-                this.buffer.splice(0, batch.length);
-                dropped += batch.length;
-                this.droppedCount += batch.length;
+                const removed = this.removeEventsById(batch);
+                dropped += removed;
+                this.droppedCount += removed;
                 this.retryAttempt = 0;
                 continue;
             }
@@ -572,9 +572,9 @@ export class BufferedTelemetryTransport {
             failed += batch.length;
             this.retryAttempt += 1;
             if (this.retryAttempt > this.maxRetries) {
-                this.buffer.splice(0, batch.length);
-                dropped += batch.length;
-                this.droppedCount += batch.length;
+                const removed = this.removeEventsById(batch);
+                dropped += removed;
+                this.droppedCount += removed;
                 this.retryAttempt = 0;
                 break;
             }
@@ -583,6 +583,31 @@ export class BufferedTelemetryTransport {
         }
 
         return { Sent: sent, Failed: failed, Dropped: dropped, Remaining: this.buffer.length };
+    }
+
+    /**
+     * Removes only the specific events from `batch` (by `EventId`) that are still present in
+     * the ring buffer. Prevents deleting newer events when concurrent enqueues shift the buffer
+     * during an in-flight network send.
+     */
+    private removeEventsById(batch: readonly TelemetryEventRecord[]): number {
+        if (batch.length === 0 || this.buffer.length === 0) {
+            return 0;
+        }
+        const ids = new Set<string>(batch.map((event) => event.EventId));
+        let writeIdx = 0;
+        let removed = 0;
+        for (let i = 0; i < this.buffer.length; i++) {
+            const entry = this.buffer[i];
+            if (ids.has(entry.EventId)) {
+                removed += 1;
+            } else {
+                this.buffer[writeIdx] = entry;
+                writeIdx += 1;
+            }
+        }
+        this.buffer.length = writeIdx;
+        return removed;
     }
 
     private async sendBatch(batch: readonly TelemetryEventRecord[]): Promise<'ok' | 'retry' | 'drop'> {

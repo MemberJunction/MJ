@@ -43,6 +43,7 @@ import {
 import { ResetModalityCache } from '@/data/services/attachment-storage';
 import {
     CreateMobileAttachmentUploadService,
+    ResolveAttachmentApiBaseUrl,
     type AttachmentUploadService,
 } from '@/data/services/attachment-upload-service';
 import { UnregisterDeviceToken } from '@/data/services/notifications';
@@ -546,11 +547,17 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     const attachmentUploadService = useMemo(
         () =>
             CreateMobileAttachmentUploadService({
-                ApiBaseUrl: Env.MjApiBaseUrl,
+                ApiBaseUrl: () =>
+                    ResolveAttachmentApiBaseUrl({
+                        ExplicitApiBaseUrl: Env.MjApiBaseUrl,
+                        StampedDefaultServerUrl: stampedBrand.DefaultServerUrl,
+                        ActiveGraphqlUrl:
+                            brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl,
+                    }),
                 ExecuteGql: (query, variables) =>
                     getMobileGraphQLProvider().ExecuteGQL(query, variables) as Promise<Record<string, unknown>>,
             }),
-        [],
+        [stampedBrand.DefaultServerUrl],
     );
 
     const value = useMemo<MJState>(() => ({

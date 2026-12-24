@@ -34,6 +34,10 @@ vi.mock('type-graphql', () => {
     };
 });
 
+vi.mock('../apiRoot.js', () => ({
+    ApiRoute: (routePath: string) => (routePath.startsWith('/') ? routePath : `/${routePath}`),
+}));
+
 vi.mock('../auth/scopeLimitedAccess.js', () => ({
     RefuseScopeLimitedPrincipals: () => () => undefined,
 }));
@@ -87,7 +91,7 @@ vi.mock('@memberjunction/core', async () => {
     };
 });
 
-import type { UserInfo } from '@memberjunction/core';
+import { EntityPermissionType, type UserInfo } from '@memberjunction/core';
 import {
     AttachmentUploadResolver,
     DEFAULT_MAX_SCOPED_ATTACHMENT_BYTES,
@@ -116,6 +120,7 @@ function buildMockProvider(options?: {
     contactsCanUpdate?: boolean;
     attachmentCanCreate?: boolean;
     updateRlsClause?: string;
+    getEffectiveRowFilterSpy?: ReturnType<typeof vi.fn>;
 }) {
     const detailUsers = options?.detailUserById ?? {
         [DETAIL_MINE]: UI_USER_ID,
@@ -149,14 +154,47 @@ function buildMockProvider(options?: {
             Name: 'Contacts',
             FirstPrimaryKey: { Name: 'ID' },
             PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
-            Fields: [{ Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', NeedsQuotes: true }],
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', NeedsQuotes: true },
+                { Name: 'ParentID', IsPrimaryKey: false, Type: 'uniqueidentifier', NeedsQuotes: true },
+            ],
             GetUserPermisions: () => ({
                 CanRead: true,
                 CanCreate: false,
                 CanUpdate: options?.contactsCanUpdate ?? true,
                 CanDelete: false,
             }),
-            GetUserRowLevelSecurityWhereClause: () => options?.updateRlsClause ?? '',
+            GetEffectiveRowFilterWhereClause: (user: UserInfo, type: EntityPermissionType, returnPrefix: string) => {
+                options?.getEffectiveRowFilterSpy?.(user, type, returnPrefix);
+                const raw = options?.updateRlsClause ?? '';
+                if (!raw) return '';
+                return returnPrefix && returnPrefix.length > 0 ? `${returnPrefix} ${raw}` : raw;
+            },
+        },
+        OrgMembers: {
+            ID: 'ent-org-members',
+            Name: 'OrgMembers',
+            FirstPrimaryKey: { Name: 'OrgID' },
+            PrimaryKeys: [
+                { Name: 'OrgID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { Name: 'MemberID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+            ],
+            Fields: [
+                { Name: 'OrgID', IsPrimaryKey: true, Type: 'uniqueidentifier', NeedsQuotes: true },
+                { Name: 'MemberID', IsPrimaryKey: true, Type: 'uniqueidentifier', NeedsQuotes: true },
+            ],
+            GetUserPermisions: () => ({
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: true,
+                CanDelete: false,
+            }),
+            GetEffectiveRowFilterWhereClause: (user: UserInfo, type: EntityPermissionType, returnPrefix: string) => {
+                options?.getEffectiveRowFilterSpy?.(user, type, returnPrefix);
+                const raw = options?.updateRlsClause ?? '';
+                if (!raw) return '';
+                return returnPrefix && returnPrefix.length > 0 ? `${returnPrefix} ${raw}` : raw;
+            },
         },
     };
 
@@ -272,6 +310,7 @@ describe('AttachmentUploadResolver (F-2)', () => {
             Token: 'signed-upload-jwt',
             Url: '/media/upload-stage',
         });
+        expect(mocks.signUpload).toHaveBeenCalledWith(UI_USER_ID, undefined, twoMb);
 
         mocks.consumeUpload.mockReturnValue({
             buffer: Buffer.alloc(twoMb, 1),
@@ -435,5 +474,158 @@ describe('AttachmentUploadResolver (F-2)', () => {
         );
         expect(result.Success).toBe(false);
         expect(mocks.signUpload).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-PK record segment (ParentID|<victim>) to prevent record-attachment auth bypass (F-6)', async () => {
+        const provider = buildMockProvider();
+        const victimId = '99999999-9999-4999-8999-999999999999';
+
+        const mint = await resolver.CreateScopedAttachmentUploadToken(
+            {
+                FileName: 'contract.pdf',
+                MimeType: 'application/pdf',
+                SizeBytes: 2048,
+                EntityName: 'Contacts',
+                RecordID: `ParentID|${victimId}`,
+            },
+            makeContext(uiUser, provider),
+        );
+        expect(mint.Success).toBe(false);
+        expect(mint.ErrorMessage).toContain('Invalid primary key');
+        expect(mocks.runView).not.toHaveBeenCalled();
+        expect(mocks.signUpload).not.toHaveBeenCalled();
+
+        mocks.consumeUpload.mockReturnValue({
+            buffer: Buffer.alloc(1024, 1),
+            fileName: 'contract.pdf',
+            mimeType: 'application/pdf',
+            contentLength: 1024,
+        });
+        const finalized = await resolver.FinalizeScopedAttachmentUpload(
+            {
+                UploadToken: 'upt_bypass',
+                FileName: 'contract.pdf',
+                MimeType: 'application/pdf',
+                EntityName: 'Contacts',
+                RecordID: `ParentID|${victimId}`,
+            },
+            makeContext(uiUser, provider),
+        );
+        expect(finalized.Success).toBe(false);
+        expect(mocks.consumeUpload).not.toHaveBeenCalled();
+        expect(mocks.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('rejects duplicate PKs and partial composite keys, and builds stored RecordID from authorized row (F-6)', async () => {
+        const provider = buildMockProvider();
+
+        // Duplicate PK column in composite-key entity
+        const dup = await resolver.CreateScopedAttachmentUploadToken(
+            {
+                FileName: 'doc.pdf',
+                MimeType: 'application/pdf',
+                SizeBytes: 1024,
+                EntityName: 'OrgMembers',
+                RecordID: 'OrgID|org-1||OrgID|org-2',
+            },
+            makeContext(uiUser, provider),
+        );
+        expect(dup.Success).toBe(false);
+        expect(mocks.runView).not.toHaveBeenCalled();
+
+        // Partial composite key (missing MemberID)
+        const partial = await resolver.CreateScopedAttachmentUploadToken(
+            {
+                FileName: 'doc.pdf',
+                MimeType: 'application/pdf',
+                SizeBytes: 1024,
+                EntityName: 'OrgMembers',
+                RecordID: 'OrgID|org-1',
+            },
+            makeContext(uiUser, provider),
+        );
+        expect(partial.Success).toBe(false);
+        expect(mocks.runView).not.toHaveBeenCalled();
+
+        // Valid composite key (case-insensitive input order reversed): stored RecordID comes from authorized row
+        mocks.runView.mockResolvedValue({
+            Success: true,
+            Results: [{ OrgID: 'ORG-CANONICAL-1', MemberID: 'MEM-CANONICAL-2' }],
+        });
+        mocks.consumeUpload.mockReturnValue({
+            buffer: Buffer.alloc(1024, 2),
+            fileName: 'doc.pdf',
+            mimeType: 'application/pdf',
+            contentLength: 1024,
+        });
+
+        const okMint = await resolver.CreateScopedAttachmentUploadToken(
+            {
+                FileName: 'doc.pdf',
+                MimeType: 'application/pdf',
+                SizeBytes: 1024,
+                EntityName: 'OrgMembers',
+                RecordID: 'memberid|mem-canonical-2||orgid|org-canonical-1',
+            },
+            makeContext(uiUser, provider),
+        );
+        expect(okMint.Success).toBe(true);
+        expect(mocks.runView).toHaveBeenCalledWith(
+            expect.objectContaining({
+                EntityName: 'OrgMembers',
+                Fields: ['OrgID', 'MemberID'],
+                ExtraFilter: "OrgID='org-canonical-1' AND MemberID='mem-canonical-2'",
+            }),
+            uiUser,
+        );
+
+        const okFin = await resolver.FinalizeScopedAttachmentUpload(
+            {
+                UploadToken: 'upt_comp',
+                FileName: 'doc.pdf',
+                MimeType: 'application/pdf',
+                EntityName: 'OrgMembers',
+                RecordID: 'memberid|mem-canonical-2||orgid|org-canonical-1',
+            },
+            makeContext(uiUser, provider),
+        );
+        expect(okFin.Success).toBe(true);
+        expect(mocks.savedRecords[0].fields.RecordID).toBe('OrgID|ORG-CANONICAL-1||MemberID|MEM-CANONICAL-2');
+    });
+
+    it('uses GetEffectiveRowFilterWhereClause with empty prefix and valid SQL wrapping (F-7)', async () => {
+        const filterSpy = vi.fn();
+        const provider = buildMockProvider({
+            updateRlsClause: "OwnerID = '11111111-1111-4111-8111-111111111111'",
+            getEffectiveRowFilterSpy: filterSpy,
+        });
+        const contactId = '11111111-1111-4111-8111-222222222222';
+        mocks.runView.mockResolvedValue({
+            Success: true,
+            Results: [{ ID: contactId }],
+        });
+
+        const result = await resolver.CreateScopedAttachmentUploadToken(
+            {
+                FileName: 'contract.pdf',
+                MimeType: 'application/pdf',
+                SizeBytes: 4096,
+                EntityName: 'Contacts',
+                RecordID: contactId,
+            },
+            makeContext(uiUser, provider),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(filterSpy).toHaveBeenCalledWith(uiUser, EntityPermissionType.Update, '');
+        expect(mocks.runView).toHaveBeenCalledWith(
+            expect.objectContaining({
+                EntityName: 'Contacts',
+                Fields: ['ID'],
+                ExtraFilter: `(ID='${contactId}') AND (OwnerID = '11111111-1111-4111-8111-111111111111')`,
+            }),
+            uiUser,
+        );
+        expect(mocks.signUpload).toHaveBeenCalledWith(UI_USER_ID, undefined, 4096);
     });
 });

@@ -23,6 +23,7 @@
 import { ConversationUtility, DEFAULT_INLINE_STORAGE_THRESHOLD_BYTES } from '@memberjunction/ai-core-plus';
 import type { CompositeKey, UserInfo } from '@memberjunction/core';
 import type { CapturedAttachment } from './attachment-meta';
+import { BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
 import {
     AttachCapturedFileToMessage,
     AttachFileIdToMessage,
@@ -67,6 +68,9 @@ export const DEFAULT_ALLOWED_MIME_TYPES: readonly string[] = [
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/rtf',
+    'text/rtf',
+    'application/zip',
 ];
 
 /** Lifecycle phase reported via upload progress callbacks. */
@@ -577,10 +581,43 @@ export function JoinAttachmentApiUrl(apiBaseUrl: string, routePath: string): str
     return cleanPath ? `${cleanBase}/${cleanPath}` : cleanBase;
 }
 
+/** Inputs for {@link ResolveAttachmentApiBaseUrl}. */
+export interface ResolveAttachmentApiBaseUrlOptions {
+    /** Explicit `EXPO_PUBLIC_MJ_API_BASE_URL` override (takes top precedence; preserves custom `MJAPI_BASE_PATH`). */
+    readonly ExplicitApiBaseUrl?: string | null;
+    /** Stamped brand `api.defaultServerUrl` from `brand-app.config.json` / `expoConfig.extra.mjBrand`. */
+    readonly StampedDefaultServerUrl?: string | null;
+    /** Active GraphQL URL (switched tenant, explicit `EXPO_PUBLIC_MJ_GRAPHQL_URL`, or local dev default). */
+    readonly ActiveGraphqlUrl?: string | null;
+}
+
+/**
+ * Resolves the MJAPI HTTP base URL used for non-inline attachment uploads in precedence order:
+ * 1. Explicit `EXPO_PUBLIC_MJ_API_BASE_URL` (verbatim, preserving arbitrary `MJAPI_BASE_PATH`).
+ * 2. Active GraphQL / server URL (including runtime-switched tenants, `EXPO_PUBLIC_MJ_GRAPHQL_URL`,
+ *    stamped brand `api.defaultServerUrl`, and local dev host/port) via {@link BuildMobileApiBaseUrl}.
+ * 3. Stamped brand `api.defaultServerUrl` fallback.
+ */
+export function ResolveAttachmentApiBaseUrl(options: ResolveAttachmentApiBaseUrlOptions): string {
+    const explicit = options.ExplicitApiBaseUrl?.trim();
+    if (explicit) {
+        return explicit.replace(/\/+$/, '');
+    }
+    const activeGraphql = options.ActiveGraphqlUrl?.trim();
+    const stamped = options.StampedDefaultServerUrl?.trim();
+    if (activeGraphql) {
+        return BuildMobileApiBaseUrl(activeGraphql, stamped || undefined);
+    }
+    if (stamped) {
+        return BuildMobileApiBaseUrl('', stamped);
+    }
+    return '';
+}
+
 /** Configuration for {@link MjApiAttachmentUploadTransport}. */
 export interface MjApiAttachmentUploadTransportOptions {
-    /** Explicit MJAPI base URL including any deployment base path (NEVER strips `/graphql`). */
-    readonly ApiBaseUrl: string;
+    /** Explicit MJAPI base URL (or dynamic getter) including any deployment base path. */
+    readonly ApiBaseUrl: string | (() => string);
     /** Optional relative path for raw binary staging (default `/media/upload-stage`). */
     readonly StagePath?: string;
     /** Executes a GraphQL mutation/query against MJAPI. */
@@ -608,10 +645,16 @@ export class MjApiAttachmentUploadTransport implements IAttachmentUploadTranspor
         this.options = options;
     }
 
-    /** Resolves the staging URL from explicit `ApiBaseUrl` + `StagePath`. */
+    /** Resolves the active MJAPI base URL (supports static string or dynamic provider). */
+    public ResolveApiBaseUrl(): string {
+        const raw = typeof this.options.ApiBaseUrl === 'function' ? this.options.ApiBaseUrl() : this.options.ApiBaseUrl;
+        return typeof raw === 'string' ? raw.trim() : '';
+    }
+
+    /** Resolves the staging URL from `ApiBaseUrl` + `StagePath`. */
     public GetStageUrl(): string {
         return JoinAttachmentApiUrl(
-            this.options.ApiBaseUrl,
+            this.ResolveApiBaseUrl(),
             this.options.StagePath ?? DEFAULT_PROXY_UPLOAD_STAGE_PATH,
         );
     }
@@ -907,13 +950,25 @@ export class AttachmentUploadService {
             };
         }
 
+        const effectiveSizeBytes = bytes.byteLength;
+        if (effectiveSizeBytes > this.maxBytes) {
+            const maxMb = (this.maxBytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
+            emitProgress(OnProgress, 'failed', 0, effectiveSizeBytes);
+            return {
+                Ok: false,
+                Reason: 'too-large',
+                Message: `This file exceeds the maximum allowed upload size of ${maxMb} MB.`,
+                Retryable: false,
+            };
+        }
+
         let slot: UploadSlotResponse;
         try {
-            emitProgress(OnProgress, 'negotiating', 0, SizeBytes);
+            emitProgress(OnProgress, 'negotiating', 0, effectiveSizeBytes);
             slot = await this.transport.RequestUploadSlot({
                 FileName: attachment.name,
                 MimeType: attachment.mimeType,
-                SizeBytes,
+                SizeBytes: effectiveSizeBytes,
                 ConversationDetailId: request.ConversationDetailId,
                 EntityRecordTarget: request.EntityRecordTarget,
                 ContextUser: request.ContextUser,
@@ -921,18 +976,18 @@ export class AttachmentUploadService {
             });
         } catch (error) {
             const failure = classifyThrownUploadError(error, Signal);
-            emitProgress(OnProgress, failure.Reason === 'cancelled' ? 'cancelled' : 'failed', 0, SizeBytes);
+            emitProgress(OnProgress, failure.Reason === 'cancelled' ? 'cancelled' : 'failed', 0, effectiveSizeBytes);
             return failure;
         }
 
         if (Signal?.aborted) {
-            emitProgress(OnProgress, 'cancelled', 0, SizeBytes);
+            emitProgress(OnProgress, 'cancelled', 0, effectiveSizeBytes);
             return cancelledResult();
         }
 
         let uploadResponse: BinaryHttpUploadResponse;
         try {
-            emitProgress(OnProgress, 'uploading', 0, SizeBytes);
+            emitProgress(OnProgress, 'uploading', 0, effectiveSizeBytes);
             const headers: Record<string, string> = {
                 'Content-Type': attachment.mimeType,
                 ...(slot.Headers ?? {}),
@@ -944,26 +999,31 @@ export class AttachmentUploadService {
                 Body: bytes,
                 TimeoutMs: this.timeoutMs,
                 Signal,
-                OnByteProgress: (loaded, total) => emitProgress(OnProgress, 'uploading', loaded, total || SizeBytes),
+                OnByteProgress: (loaded, total) => emitProgress(OnProgress, 'uploading', loaded, total || effectiveSizeBytes),
             });
         } catch (error) {
             const failure = classifyThrownUploadError(error, Signal);
-            emitProgress(OnProgress, failure.Reason === 'cancelled' ? 'cancelled' : 'failed', 0, SizeBytes);
+            emitProgress(OnProgress, failure.Reason === 'cancelled' ? 'cancelled' : 'failed', 0, effectiveSizeBytes);
             return failure;
         }
 
         if (!uploadResponse.Ok) {
             const failure = ClassifyUploadHttpFailure(uploadResponse.Status);
-            emitProgress(OnProgress, 'failed', 0, SizeBytes);
+            emitProgress(OnProgress, 'failed', 0, effectiveSizeBytes);
             return failure;
         }
 
         if (Signal?.aborted) {
-            emitProgress(OnProgress, 'cancelled', 0, SizeBytes);
+            emitProgress(OnProgress, 'cancelled', 0, effectiveSizeBytes);
             return cancelledResult();
         }
 
-        return this.finalizeAndLink(request, attachment, slot, uploadResponse.BodyText);
+        return this.finalizeAndLink(
+            { ...request, SizeBytes: effectiveSizeBytes },
+            { ...attachment, size: effectiveSizeBytes },
+            slot,
+            uploadResponse.BodyText,
+        );
     }
 
     private async finalizeAndLink(
@@ -1063,20 +1123,24 @@ export class AttachmentUploadService {
  * inline-only service when `ApiBaseUrl` is empty.
  */
 export function CreateMobileAttachmentUploadService(options: {
-    readonly ApiBaseUrl: string;
+    readonly ApiBaseUrl: string | (() => string);
     readonly ExecuteGql: (query: string, variables?: Record<string, unknown>) => Promise<Record<string, unknown>>;
     readonly GetAuthToken?: () => Promise<string | null> | string | null;
     readonly HttpUploadFn?: BinaryHttpUploadFn;
     readonly InlineSaveFn?: AttachmentUploadServiceOptions['InlineSaveFn'];
 }): AttachmentUploadService {
-    const apiBaseUrl = options.ApiBaseUrl.trim();
-    const transport = apiBaseUrl
-        ? new MjApiAttachmentUploadTransport({
-              ApiBaseUrl: apiBaseUrl,
-              ExecuteGql: options.ExecuteGql,
-              GetAuthToken: options.GetAuthToken,
-          })
-        : undefined;
+    const hasConfiguredBase =
+        typeof options.ApiBaseUrl === 'function'
+            ? options.ApiBaseUrl().trim().length > 0
+            : options.ApiBaseUrl.trim().length > 0;
+    const transport =
+        typeof options.ApiBaseUrl === 'function' || hasConfiguredBase
+            ? new MjApiAttachmentUploadTransport({
+                  ApiBaseUrl: typeof options.ApiBaseUrl === 'function' ? options.ApiBaseUrl : options.ApiBaseUrl.trim(),
+                  ExecuteGql: options.ExecuteGql,
+                  GetAuthToken: options.GetAuthToken,
+              })
+            : undefined;
     return new AttachmentUploadService({
         Transport: transport,
         HttpUploadFn: options.HttpUploadFn,

@@ -37,6 +37,7 @@ export function BuildTelemetryEnvRecord(
         EXPO_PUBLIC_TELEMETRY_ENDPOINT: envConfig.TelemetryEndpoint || undefined,
         EXPO_PUBLIC_TELEMETRY_FORMAT: envConfig.TelemetryFormat,
         EXPO_PUBLIC_MJ_API_BASE_URL: envConfig.MjApiBaseUrl || undefined,
+        EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: envConfig.TelemetryMjApiEnabled || undefined,
         EXPO_PUBLIC_MJ_TELEMETRY_PATH: envConfig.TelemetryPath || undefined,
     };
 }
@@ -53,7 +54,9 @@ export interface ConfigureMobileTelemetryOptions {
 /**
  * Configures {@link CrashTelemetry.Instance} at app boot before {@link RootErrorBoundary}
  * mounts. Keeps {@link NoopCrashTelemetryAdapter} when neither
- * `EXPO_PUBLIC_TELEMETRY_ENDPOINT` nor `EXPO_PUBLIC_MJ_API_BASE_URL` is set.
+ * `EXPO_PUBLIC_TELEMETRY_ENDPOINT` nor opt-in MJAPI telemetry
+ * (`EXPO_PUBLIC_MJ_API_BASE_URL` + `EXPO_PUBLIC_MJ_TELEMETRY_ENABLED=true` or
+ * `EXPO_PUBLIC_MJ_TELEMETRY_PATH`) is configured.
  */
 export function ConfigureMobileTelemetry(
     options?: ConfigureMobileTelemetryOptions,

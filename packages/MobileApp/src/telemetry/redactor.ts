@@ -24,28 +24,33 @@ const DEFAULT_MAX_REDACT_DEPTH = 4; // prevents runaway recursion on deeply nest
 
 /** Normalized sensitive key tokens (lowercase, punctuation stripped). */
 const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
-    /^password$/,
-    /^passwd$/,
+    /password$/,
+    /passwd$/,
     /^pwd$/,
-    /^secret$/,
-    /^clientsecret$/,
-    /^apikey$/,
-    /^xapikey$/,
-    /^xmjapikey$/,
-    /^token$/,
-    /^accesstoken$/,
-    /^refreshtoken$/,
-    /^idtoken$/,
-    /^authtoken$/,
-    /^uploadtoken$/,
-    /^bearertoken$/,
+    /secret$/,
+    /token$/,
+    /apikey$/,
+    /privatekey$/,
+    /encryptionkey$/,
+    /signingkey$/,
+    /masterkey$/,
+    /accesskey$/,
+    /secretkey$/,
+    /accountkey$/,
+    /sharedaccesskey$/,
     /^authorization$/,
     /^proxyauthorization$/,
     /^cookie$/,
     /^setcookie$/,
     /^credential$/,
     /^credentials$/,
-    /^privatekey$/,
+    /^xamzcredential$/,
+    /^xamzsignature$/,
+    /^xamzsecuritytoken$/,
+    /^xgoogsignature$/,
+    /^xgoogcredential$/,
+    /^signature$/,
+    /^sig$/,
     /^sessionid$/,
     /^email$/,
     /^emailaddress$/,
@@ -54,9 +59,22 @@ const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
     /^ssn$/,
 ];
 
-/** Pattern scrubbing `Authorization` / `Proxy-Authorization` headers including their auth scheme. */
+/** Pattern scrubbing password userinfo inside URLs (e.g. `postgres://user:pass@host`, `redis://:secret@host`). */
+const URL_USERINFO_PATTERN = /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@"'<>]*):([^/\s@"'<>]+)@/gi;
+
+/** Secret key alternation shared across JSON, escaped-JSON, query-string, header, and env assignments. */
+const SECRET_KEY_NAMES =
+    '(?:x-mj-api-key|x-api-key|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|set-cookie|cookie|session[_-]?id|credentials?|signature|sig|[A-Za-z0-9_-]*(?:password|passwd|pwd)|[A-Za-z0-9_-]*secret|[A-Za-z0-9_-]*token|[A-Za-z0-9_]+_key|[A-Za-z0-9_-]*(?:api|secret|private|encryption|signing|access|auth|master|client|webhook|service|subscription|session|account|sharedaccess)[_-]?key)';
+
+/** Pattern scrubbing escaped-JSON secret pairs (e.g. `{"body":"{\"password\":\"hunter2\"}"}` and escaped quotes within values). */
+const ESCAPED_JSON_SECRET_PATTERN = new RegExp(
+    `(\\\\+)"(proxy-authorization|authorization|${SECRET_KEY_NAMES})(\\\\+)"(\\s*:\\s*)(\\\\+)"((?:\\\\\\"|\\\\[^"]|[^"\\\\])*)(\\\\+)"`,
+    'gi',
+);
+
+/** Pattern scrubbing `Authorization` / `Proxy-Authorization` headers including their auth scheme and escaped quotes. */
 const AUTHORIZATION_HEADER_PATTERN =
-    /(["']?)\b(proxy-authorization|authorization)\b\1(\s*[=:]\s*)(?:"([^"]*)"|'([^']*)'|(?!\[REDACTED(?:_[A-Z]+)?\])((?:(?:Bearer|Basic|Digest|ApiKey|Token|AWS4-HMAC-SHA256|Negotiate|NTLM)\s+)?[^\s,;&}\]"']+))/gi;
+    /(["']?)\b(proxy-authorization|authorization)\b\1(\s*[=:]\s*)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|(?!\[REDACTED(?:_[A-Z]+)?\])((?:(?:Bearer|Basic|Digest|ApiKey|Token|AWS4-HMAC-SHA256|Negotiate|NTLM)\s+)?[^\s,;&}\]"']+))/gi;
 
 /** Pattern scrubbing standalone `Bearer <token>` values (case-insensitive). */
 const BEARER_TOKEN_PATTERN = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
@@ -64,13 +82,23 @@ const BEARER_TOKEN_PATTERN = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 /** Pattern scrubbing standard 3-segment Base64URL JWTs. */
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g;
 
-/** Pattern scrubbing common prefixed API keys / cloud tokens (including MJ's `mj_sk_` keys). */
+/** Pattern scrubbing common prefixed API keys / cloud tokens (including MJ `mj_sk_` and `upt_` upload tokens). */
 const PREFIXED_API_KEY_PATTERN =
-    /\b(?:mj_sk_[A-Za-z0-9]{16,}|sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
+    /\b(?:mj_sk_[A-Za-z0-9]{16,}|upt_[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
 
-/** Pattern scrubbing key=value, key: value, and JSON `"key":"value"` secret assignments. */
-const KEY_VALUE_SECRET_PATTERN =
-    /(["']?)\b(x-mj-api-key|x-api-key|api[_-]?key|password|passwd|pwd|client[_-]?secret|secret|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|upload[_-]?token|session[_-]?id|token|set-cookie|cookie)\b\1(\s*[=:]\s*)(?:"([^"]*)"|'([^']*)'|(?!\[REDACTED(?:_[A-Z]+)?\])([^\s,;&}\]"']+))/gi;
+/** Pattern scrubbing semicolon-delimited connection-string passwords/keys that may contain spaces (e.g. `Password=My Secret Pass;`). */
+const CONNECTION_STRING_SECRET_PATTERN =
+    /(\b(?:password|passwd|pwd|client[_-]?secret|sharedaccesskey|accountkey)\b)(\s*=\s*)(?!(?:"|'|\[REDACTED))([^;\r\n"'&}]+)(?=;)/gi;
+
+/** Pattern scrubbing trailing semicolon-preceded connection-string passwords/keys (e.g. `Server=db;Password=My Secret Pass`). */
+const CONNECTION_STRING_TRAILING_SECRET_PATTERN =
+    /(;\s*(?:password|passwd|pwd|client[_-]?secret|sharedaccesskey|accountkey)\b)(\s*=\s*)(?!(?:"|'|\[REDACTED))([^;\r\n"'&}]+)/gi;
+
+/** Pattern scrubbing key=value, key: value, and JSON `"key":"value"` secret assignments (handling escaped quotes). */
+const KEY_VALUE_SECRET_PATTERN = new RegExp(
+    `(["']?)\\b(${SECRET_KEY_NAMES})\\b\\1(\\s*[=:]\\s*)(?:"((?:\\\\.|[^"\\\\])*)"|'((?:\\\\.|[^'\\\\])*)'|(?!\\[REDACTED(?:_[A-Z]+)?\\])([^\\s,;&}\\]"']+))`,
+    'gi',
+);
 
 /** Pattern scrubbing email addresses. */
 const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
@@ -101,6 +129,9 @@ export type TelemetryDiagnosticValue =
  * Returns `true` when an object key names a secret, credential, token, or PII field.
  */
 export function IsSensitiveTelemetryKey(key: string): boolean {
+    if (/[A-Za-z0-9]_key$/i.test(key.trim())) {
+        return true;
+    }
     const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (normalized.length === 0) {
         return false;
@@ -109,14 +140,24 @@ export function IsSensitiveTelemetryKey(key: string): boolean {
 }
 
 /**
- * Scrubs Bearer tokens, JWTs, API keys, key-value secret assignments, passwords,
- * and email addresses from arbitrary text.
+ * Scrubs Bearer tokens, JWTs, API keys, upload tokens, URL credentials, escaped/nested JSON
+ * secrets, connection-string passwords, cloud signatures, key-value secret assignments, and
+ * email addresses from arbitrary text.
  */
 export function RedactString(input: string): string {
     if (!input) {
         return input;
     }
     let result = input;
+    result = result.replace(
+        URL_USERINFO_PATTERN,
+        (_match, scheme: string, user: string) => `${scheme}${user}:${REDACTED_VALUE}@`,
+    );
+    result = result.replace(
+        ESCAPED_JSON_SECRET_PATTERN,
+        (_match, bs1: string, key: string, bs2: string, sep: string, bs3: string, _val: string, bs4: string) =>
+            `${bs1}"${key}${bs2}"${sep}${bs3}"${REDACTED_VALUE}${bs4}"`,
+    );
     result = result.replace(
         AUTHORIZATION_HEADER_PATTERN,
         (_match, quote: string, key: string, sep: string, dq?: string, sq?: string) => {
@@ -131,7 +172,14 @@ export function RedactString(input: string): string {
     );
     result = result.replace(BEARER_TOKEN_PATTERN, (_match, scheme: string) => `${scheme} ${REDACTED_VALUE}`);
     result = result.replace(JWT_PATTERN, REDACTED_JWT);
-    result = result.replace(PREFIXED_API_KEY_PATTERN, REDACTED_KEY);
+    result = result.replace(
+        CONNECTION_STRING_SECRET_PATTERN,
+        (_match, key: string, sep: string) => `${key}${sep}${REDACTED_VALUE}`,
+    );
+    result = result.replace(
+        CONNECTION_STRING_TRAILING_SECRET_PATTERN,
+        (_match, key: string, sep: string) => `${key}${sep}${REDACTED_VALUE}`,
+    );
     result = result.replace(
         KEY_VALUE_SECRET_PATTERN,
         (_match, quote: string, key: string, sep: string, dq?: string, sq?: string) => {
@@ -144,6 +192,7 @@ export function RedactString(input: string): string {
             return `${quote}${key}${quote}${sep}${REDACTED_VALUE}`;
         },
     );
+    result = result.replace(PREFIXED_API_KEY_PATTERN, REDACTED_KEY);
     result = result.replace(EMAIL_PATTERN, REDACTED_EMAIL);
     return result;
 }

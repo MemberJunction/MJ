@@ -498,14 +498,34 @@ describe('MjApiTelemetrySink', () => {
         sink.Dispose();
     });
 
-    it('factory returns null when EXPO_PUBLIC_MJ_API_BASE_URL is unset', () => {
+    it('factory requires explicit opt-in and returns null when only EXPO_PUBLIC_MJ_API_BASE_URL is set (F-9)', () => {
         expect(CreateMjApiTelemetrySinkFromEnv({})).toBeNull();
-        const sink = CreateMjApiTelemetrySinkFromEnv({
+        expect(
+            CreateMjApiTelemetrySinkFromEnv({
+                EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/subpath',
+            }),
+        ).toBeNull();
+        expect(
+            CreateMjApiTelemetrySinkFromEnv({
+                EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/subpath',
+                EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: 'false',
+                EXPO_PUBLIC_MJ_TELEMETRY_PATH: '/custom/errors',
+            }),
+        ).toBeNull();
+
+        const enabledDefault = CreateMjApiTelemetrySinkFromEnv({
+            EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/subpath',
+            EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: 'true',
+        });
+        expect(enabledDefault?.GetEndpointUrl()).toBe(`https://api.acme.org/subpath${DEFAULT_MJAPI_TELEMETRY_PATH}`);
+        enabledDefault?.Dispose();
+
+        const explicitPath = CreateMjApiTelemetrySinkFromEnv({
             EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/subpath',
             EXPO_PUBLIC_MJ_TELEMETRY_PATH: '/custom/errors',
         });
-        expect(sink?.GetEndpointUrl()).toBe('https://api.acme.org/subpath/custom/errors');
-        sink?.Dispose();
+        expect(explicitPath?.GetEndpointUrl()).toBe('https://api.acme.org/subpath/custom/errors');
+        explicitPath?.Dispose();
     });
 });
 
@@ -557,5 +577,119 @@ describe('CompositeCrashTelemetryAdapter & CrashTelemetry integration', () => {
     it('ConfigureFromEnv restores noop when no telemetry env vars are configured', () => {
         const configured = CrashTelemetry.Instance.ConfigureFromEnv({});
         expect(configured).toBeInstanceOf(NoopCrashTelemetryAdapter);
+    });
+});
+
+describe('telemetry redactor — F-11 leak coverage', () => {
+    it('redacts nested escaped JSON secrets and passwords containing escaped quotes', () => {
+        const nested = '{"body":"{\\"password\\":\\"hunter2\\"}"}';
+        const scrubbedNested = RedactString(nested);
+        expect(scrubbedNested).not.toContain('hunter2');
+        expect(scrubbedNested).toContain(REDACTED_VALUE);
+
+        const escapedQuoteDirect = '{"password":"headVal\\"tailSecretValue"}';
+        const scrubbedDirect = RedactString(escapedQuoteDirect);
+        expect(scrubbedDirect).not.toContain('headVal');
+        expect(scrubbedDirect).not.toContain('tailSecretValue');
+        expect(scrubbedDirect).toBe(`{"password":"${REDACTED_VALUE}"}`);
+
+        const escapedQuoteNested = JSON.stringify({
+            body: JSON.stringify({ password: 'abc"tailSecretValue' }),
+        });
+        const scrubbedNestedEscaped = RedactString(escapedQuoteNested);
+        expect(scrubbedNestedEscaped).not.toContain('abc');
+        expect(scrubbedNestedEscaped).not.toContain('tailSecretValue');
+    });
+
+    it('redacts connection-string passwords with spaces, URL userinfo, SAS/AWS signatures, upt_ tokens, and *_KEY/*Token/*_token assignments', () => {
+        const connStr = 'Server=sql.internal;User Id=sa;Password=My Secret Value;Encrypt=true';
+        const scrubbedConn = RedactString(connStr);
+        expect(scrubbedConn).not.toContain('My');
+        expect(scrubbedConn).not.toContain('Secret');
+        expect(scrubbedConn).not.toContain('Value');
+        expect(scrubbedConn).toBe(`Server=sql.internal;User Id=sa;Password=${REDACTED_VALUE};Encrypt=true`);
+
+        const trailingConn = 'Server=sql.internal;Password=Another Secret Value';
+        const scrubbedTrailing = RedactString(trailingConn);
+        expect(scrubbedTrailing).not.toContain('Another');
+        expect(scrubbedTrailing).not.toContain('Secret');
+        expect(scrubbedTrailing).not.toContain('Value');
+        expect(scrubbedTrailing).toBe(`Server=sql.internal;Password=${REDACTED_VALUE}`);
+
+        const dbUrl = 'postgres://dbadmin:superPass123@db.internal:5432/mj';
+        const scrubbedDbUrl = RedactString(dbUrl);
+        expect(scrubbedDbUrl).not.toContain('superPass123');
+        expect(scrubbedDbUrl).toBe(`postgres://dbadmin:${REDACTED_VALUE}@db.internal:5432/mj`);
+
+        const azureSas = 'https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=aBcDeFgHiJkLmN%3D&se=2026';
+        const scrubbedSas = RedactString(azureSas);
+        expect(scrubbedSas).not.toContain('aBcDeFgHiJkLmN');
+        expect(scrubbedSas).toContain(`sig=${REDACTED_VALUE}`);
+
+        const awsPresigned = 'https://bucket.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeefcafebabe0123456789';
+        const scrubbedAws = RedactString(awsPresigned);
+        expect(scrubbedAws).not.toContain('deadbeefcafebabe0123456789');
+        expect(scrubbedAws).toContain(`X-Amz-Signature=${REDACTED_VALUE}`);
+
+        const uploadTok = 'Stage failed for token upt_9f8e7d6c5b4a3210fedcba in upload';
+        const scrubbedUpt = RedactString(uploadTok);
+        expect(scrubbedUpt).not.toContain('upt_9f8e7d6c5b4a3210fedcba');
+        expect(scrubbedUpt).toContain(REDACTED_KEY);
+
+        const envLeak = 'MJ_BASE_ENCRYPTION_KEY=encKeyValue999 devToken=devTokValue888 session_token=sessTokValue777';
+        const scrubbedEnv = RedactString(envLeak);
+        expect(scrubbedEnv).not.toContain('encKeyValue999');
+        expect(scrubbedEnv).not.toContain('devTokValue888');
+        expect(scrubbedEnv).not.toContain('sessTokValue777');
+        expect(scrubbedEnv).toContain(`MJ_BASE_ENCRYPTION_KEY=${REDACTED_VALUE}`);
+        expect(scrubbedEnv).toContain(`devToken=${REDACTED_VALUE}`);
+        expect(scrubbedEnv).toContain(`session_token=${REDACTED_VALUE}`);
+
+        expect(IsSensitiveTelemetryKey('MJ_BASE_ENCRYPTION_KEY')).toBe(true);
+        expect(IsSensitiveTelemetryKey('devToken')).toBe(true);
+        expect(IsSensitiveTelemetryKey('session_token')).toBe(true);
+        expect(IsSensitiveTelemetryKey('sig')).toBe(true);
+        expect(IsSensitiveTelemetryKey('X-Amz-Signature')).toBe(true);
+        expect(IsSensitiveTelemetryKey('primaryKey')).toBe(false);
+        expect(IsSensitiveTelemetryKey('screen')).toBe(false);
+    });
+});
+
+describe('telemetry transport — concurrent enqueue during in-flight send (F-13)', () => {
+    it('does not lose newer events enqueued into a full ring buffer while a send is in flight', async () => {
+        const deliveredMessages: string[] = [];
+        const releaseGate: { resolve: (() => void) | null } = { resolve: null };
+        let sendCount = 0;
+
+        const sink = new HttpTelemetrySink({
+            Endpoint: 'https://telemetry.acme.org/v1/events',
+            MaxBufferSize: 2,
+            FetchFn: async (_url, init) => {
+                sendCount += 1;
+                const payload = JSON.parse(String(init.body)) as { events: Array<{ message: string }> };
+                if (sendCount === 1) {
+                    await new Promise<void>((resolve) => {
+                        releaseGate.resolve = resolve;
+                    });
+                }
+                for (const ev of payload.events) {
+                    deliveredMessages.push(ev.message);
+                }
+                return { ok: true, status: 200 };
+            },
+        });
+
+        // Capture event-1 (starts send #1 with [event-1], paused on releaseGate),
+        // then fill ring buffer (cap=2) with event-2 and overflow with event-3 (shifts event-1 out).
+        sink.CaptureMessage('event-1', 'info');
+        sink.CaptureMessage('event-2', 'info');
+        sink.CaptureMessage('event-3', 'info');
+        // Under the old splice(0, batch.length) bug, completing send #1 deleted event-2 (unsent!).
+        releaseGate.resolve?.();
+        await sink.Flush();
+
+        expect(deliveredMessages).toEqual(['event-1', 'event-2', 'event-3']);
+        expect(sink.GetBufferSize()).toBe(0);
+        sink.Dispose();
     });
 });

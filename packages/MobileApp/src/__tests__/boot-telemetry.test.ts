@@ -32,6 +32,7 @@ describe('boot telemetry wiring (F-3)', () => {
             EXPO_PUBLIC_TELEMETRY_ENDPOINT: 'https://telemetry.acme.org/ingest',
             EXPO_PUBLIC_TELEMETRY_FORMAT: 'otlp',
             EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/mj-api',
+            EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: 'true',
             EXPO_PUBLIC_MJ_TELEMETRY_PATH: '/custom/client-errors',
         });
 
@@ -39,6 +40,7 @@ describe('boot telemetry wiring (F-3)', () => {
             EXPO_PUBLIC_TELEMETRY_ENDPOINT: 'https://telemetry.acme.org/ingest',
             EXPO_PUBLIC_TELEMETRY_FORMAT: 'otlp',
             EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/mj-api',
+            EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: 'true',
             EXPO_PUBLIC_MJ_TELEMETRY_PATH: '/custom/client-errors',
         });
     });
@@ -70,8 +72,8 @@ describe('boot telemetry wiring (F-3)', () => {
         adapter.Dispose?.();
     });
 
-    it('activates MjApiTelemetrySink preserving base path and Composite when both sinks are configured', () => {
-        const mjOnly = ConfigureMobileTelemetry({
+    it('keeps MjApiTelemetrySink disabled when only EXPO_PUBLIC_MJ_API_BASE_URL is set (opt-in F-9)', () => {
+        const baseOnly = ConfigureMobileTelemetry({
             Env: ResolveMobileEnv({
                 EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/api',
             }),
@@ -79,16 +81,45 @@ describe('boot telemetry wiring (F-3)', () => {
             Platform: 'android',
             Environment: 'production',
         });
-        expect(mjOnly).toBeInstanceOf(MjApiTelemetrySink);
-        expect((mjOnly as MjApiTelemetrySink).GetEndpointUrl()).toBe(
+        expect(baseOnly).toBeInstanceOf(NoopCrashTelemetryAdapter);
+    });
+
+    it('activates MjApiTelemetrySink only when opted in and Composite when both sinks are configured (F-9)', () => {
+        const mjOptIn = ConfigureMobileTelemetry({
+            Env: ResolveMobileEnv({
+                EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/api',
+                EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: 'true',
+            }),
+            AppVersion: '6.3.0',
+            Platform: 'android',
+            Environment: 'production',
+        });
+        expect(mjOptIn).toBeInstanceOf(MjApiTelemetrySink);
+        expect((mjOptIn as MjApiTelemetrySink).GetEndpointUrl()).toBe(
             'https://api.acme.org/api/telemetry/client-errors',
         );
-        mjOnly.Dispose?.();
+        mjOptIn.Dispose?.();
+
+        const mjExplicitPath = ConfigureMobileTelemetry({
+            Env: ResolveMobileEnv({
+                EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/api',
+                EXPO_PUBLIC_MJ_TELEMETRY_PATH: '/ops/client-errors',
+            }),
+            AppVersion: '6.3.0',
+            Platform: 'ios',
+            Environment: 'production',
+        });
+        expect(mjExplicitPath).toBeInstanceOf(MjApiTelemetrySink);
+        expect((mjExplicitPath as MjApiTelemetrySink).GetEndpointUrl()).toBe(
+            'https://api.acme.org/api/ops/client-errors',
+        );
+        mjExplicitPath.Dispose?.();
 
         const both = ConfigureMobileTelemetry({
             Env: ResolveMobileEnv({
                 EXPO_PUBLIC_TELEMETRY_ENDPOINT: 'https://telemetry.acme.org/v1/events',
                 EXPO_PUBLIC_MJ_API_BASE_URL: 'https://api.acme.org/api',
+                EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: 'true',
             }),
             AppVersion: '6.3.0',
             Platform: 'ios',

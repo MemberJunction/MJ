@@ -266,8 +266,9 @@ export class CrashTelemetry extends BaseSingleton<CrashTelemetry> {
     /**
      * Configures the active telemetry adapter from `EXPO_PUBLIC_*` environment variables:
      * wires {@link HttpTelemetrySink} when `EXPO_PUBLIC_TELEMETRY_ENDPOINT` is set, and/or
-     * {@link MjApiTelemetrySink} when `EXPO_PUBLIC_MJ_API_BASE_URL` is explicitly configured
-     * (never strips `/graphql`). Keeps {@link NoopCrashTelemetryAdapter} when neither is set.
+     * opt-in {@link MjApiTelemetrySink} when `EXPO_PUBLIC_MJ_API_BASE_URL` is set alongside
+     * `EXPO_PUBLIC_MJ_TELEMETRY_ENABLED=true` or `EXPO_PUBLIC_MJ_TELEMETRY_PATH` (never
+     * strips `/graphql`). Keeps {@link NoopCrashTelemetryAdapter} when neither is enabled.
      */
     public ConfigureFromEnv(
         env?: Readonly<Record<string, string | undefined>>,

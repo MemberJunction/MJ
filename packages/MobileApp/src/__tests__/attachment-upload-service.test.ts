@@ -12,6 +12,7 @@ import {
     JoinAttachmentApiUrl,
     MjApiAttachmentUploadTransport,
     NormalizeMimeType,
+    ResolveAttachmentApiBaseUrl,
     ValidateAttachmentForUpload,
     type AttachmentUploadProgress,
     type IAttachmentUploadTransport,
@@ -33,6 +34,8 @@ describe('attachment validation & MIME allowlist', () => {
         expect(NormalizeMimeType('Image/PNG; charset=utf-8')).toBe('image/png');
         expect(IsMimeTypeAllowed('application/pdf')).toBe(true);
         expect(IsMimeTypeAllowed('image/jpeg; boundary=1')).toBe(true);
+        expect(IsMimeTypeAllowed('application/rtf')).toBe(true);
+        expect(IsMimeTypeAllowed('application/zip')).toBe(true);
         expect(IsMimeTypeAllowed('application/x-msdownload')).toBe(false);
         expect(IsMimeTypeAllowed('text/html')).toBe(false);
         expect(IsMimeTypeAllowed('image/svg+xml', ['image/*'])).toBe(true);
@@ -532,5 +535,54 @@ describe('MjApiAttachmentUploadTransport', () => {
         expect(IsActiveUploadPhase('uploading')).toBe(true);
         expect(IsActiveUploadPhase('completed')).toBe(false);
         expect(FormatUploadProgressLabel(progressEvents.find((p) => p.Phase === 'uploading' && p.Percent > 0)!)).toContain('%');
+    });
+});
+
+describe('ResolveAttachmentApiBaseUrl and dynamic transport base URL (F-10)', () => {
+    it('prefers explicit EXPO_PUBLIC_MJ_API_BASE_URL verbatim (preserving custom base path)', () => {
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: 'https://api.acme.org/custom-api/',
+                StampedDefaultServerUrl: 'https://brand.acme.org',
+                ActiveGraphqlUrl: 'https://other.acme.org/graphql',
+            }),
+        ).toBe('https://api.acme.org/custom-api');
+    });
+
+    it('falls back to active GraphQL origin or stamped brand defaultServerUrl when explicit base URL is unset', () => {
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: '',
+                StampedDefaultServerUrl: 'https://api.acme-assoc.org',
+                ActiveGraphqlUrl: 'https://api.acme-assoc.org/graphql',
+            }),
+        ).toBe('https://api.acme-assoc.org');
+
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: '',
+                StampedDefaultServerUrl: '',
+                ActiveGraphqlUrl: 'https://api.acme-assoc.org/mj-api/graphql',
+            }),
+        ).toBe('https://api.acme-assoc.org/mj-api');
+
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: '',
+                StampedDefaultServerUrl: 'https://api.acme-assoc.org',
+                ActiveGraphqlUrl: '',
+            }),
+        ).toBe('https://api.acme-assoc.org');
+    });
+
+    it('supports dynamic ApiBaseUrl getter in MjApiAttachmentUploadTransport for tenant switching', () => {
+        let activeBase = 'https://tenant-a.acme.org';
+        const transport = new MjApiAttachmentUploadTransport({
+            ApiBaseUrl: () => activeBase,
+            ExecuteGql: vi.fn(async () => ({})),
+        });
+        expect(transport.GetStageUrl()).toBe('https://tenant-a.acme.org/media/upload-stage');
+        activeBase = 'https://tenant-b.acme.org/api';
+        expect(transport.GetStageUrl()).toBe('https://tenant-b.acme.org/api/media/upload-stage');
     });
 });

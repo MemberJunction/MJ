@@ -140,9 +140,28 @@ export class MjApiTelemetrySink implements ICrashTelemetryAdapter {
     }
 }
 
+function parseOptInFlag(raw: string | undefined): boolean | null {
+    const normalized = raw?.trim().toLowerCase() ?? '';
+    if (!normalized) {
+        return null;
+    }
+    if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') {
+        return true;
+    }
+    if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
+        return false;
+    }
+    return null;
+}
+
 /**
- * Constructs an {@link MjApiTelemetrySink} when an explicit `EXPO_PUBLIC_MJ_API_BASE_URL`
- * environment variable is set. Returns `null` when unset (never strips `/graphql`).
+ * Constructs an opt-in {@link MjApiTelemetrySink} when `EXPO_PUBLIC_MJ_API_BASE_URL` is set
+ * AND the deployment explicitly opts in via `EXPO_PUBLIC_MJ_TELEMETRY_ENABLED=true` or an
+ * explicit `EXPO_PUBLIC_MJ_TELEMETRY_PATH` (never strips `/graphql`, and never auto-enables
+ * just because `EXPO_PUBLIC_MJ_API_BASE_URL` is configured for non-inline uploads).
+ *
+ * Deployments enabling this sink must mount a matching server-side telemetry ingestion endpoint
+ * at `<ApiBaseUrl><EndpointPath>`.
  */
 export function CreateMjApiTelemetrySinkFromEnv(
     env: Readonly<Record<string, string | undefined>> = typeof process !== 'undefined' && process.env ? process.env : {},
@@ -152,10 +171,18 @@ export function CreateMjApiTelemetrySinkFromEnv(
     if (!baseUrl) {
         return null;
     }
+    const explicitFlag = parseOptInFlag(env.EXPO_PUBLIC_MJ_TELEMETRY_ENABLED);
+    if (explicitFlag === false) {
+        return null;
+    }
+    const explicitPath = overrides.EndpointPath?.trim() || env.EXPO_PUBLIC_MJ_TELEMETRY_PATH?.trim() || '';
+    if (explicitFlag !== true && !explicitPath) {
+        return null;
+    }
     const sink = new MjApiTelemetrySink({
         ...overrides,
         ApiBaseUrl: baseUrl,
-        EndpointPath: overrides.EndpointPath ?? (env.EXPO_PUBLIC_MJ_TELEMETRY_PATH?.trim() || DEFAULT_MJAPI_TELEMETRY_PATH),
+        EndpointPath: explicitPath || DEFAULT_MJAPI_TELEMETRY_PATH,
     });
     return sink.IsEnabled ? sink : null;
 }

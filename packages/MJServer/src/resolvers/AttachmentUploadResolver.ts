@@ -87,6 +87,9 @@ export const DEFAULT_ALLOWED_ATTACHMENT_MIME_TYPES: readonly string[] = [
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/rtf',
+    'text/rtf',
+    'application/zip',
 ];
 
 const ALLOWED_MIME_SET = new Set<string>(DEFAULT_ALLOWED_ATTACHMENT_MIME_TYPES);
@@ -283,8 +286,54 @@ function modalityNameForMime(mimeType: string): 'Image' | 'Audio' | 'Video' | 'F
 }
 
 /**
+ * Validates that a parsed {@link CompositeKey} specifies every primary key column of `entityInfo`
+ * exactly once (case-insensitive, no non-PK columns, no duplicates, no empty values), and returns
+ * a canonicalized key ordered to match `entityInfo.PrimaryKeys`.
+ */
+function validateAndCanonicalizePrimaryKey(entityInfo: EntityInfo, candidate: CompositeKey): CompositeKey | null {
+    const primaryKeys = entityInfo.PrimaryKeys;
+    if (!primaryKeys || primaryKeys.length === 0) {
+        return null;
+    }
+    if (candidate.KeyValuePairs.length !== primaryKeys.length) {
+        return null;
+    }
+    const pkByLowerName = new Map<string, string>();
+    for (const pk of primaryKeys) {
+        pkByLowerName.set(pk.Name.toLowerCase(), pk.Name);
+    }
+
+    const valueByCanonicalName = new Map<string, string | number | boolean>();
+    for (const pair of candidate.KeyValuePairs) {
+        const canonicalName = pkByLowerName.get(pair.FieldName.toLowerCase());
+        if (!canonicalName || valueByCanonicalName.has(canonicalName)) {
+            return null;
+        }
+        if (pair.Value === null || pair.Value === undefined) {
+            return null;
+        }
+        const trimmed = String(pair.Value).trim();
+        if (trimmed.length === 0) {
+            return null;
+        }
+        valueByCanonicalName.set(canonicalName, pair.Value as string | number | boolean);
+    }
+
+    if (valueByCanonicalName.size !== primaryKeys.length) {
+        return null;
+    }
+
+    return CompositeKey.FromKeyValuePairs(
+        primaryKeys.map((pk) => ({
+            FieldName: pk.Name,
+            Value: valueByCanonicalName.get(pk.Name)!,
+        })),
+    );
+}
+
+/**
  * Verifies the caller owns the target conversation detail OR has Read+Update permission
- * (including Update RLS) on the target entity record.
+ * (including effective Update row filters) on the target entity record.
  */
 async function authorizeAttachmentTarget(
     params: {
@@ -385,23 +434,33 @@ async function authorizeAttachmentTarget(
         };
     }
 
-    const recordKey = CompositeKey.FromURLSegment(entityInfo, recordId);
-    if (recordKey.KeyValuePairs.length === 0) {
+    const primaryKeys = entityInfo.PrimaryKeys;
+    if (!primaryKeys || primaryKeys.length === 0) {
+        return {
+            Ok: false,
+            ErrorMessage: `Entity '${entityInfo.Name}' does not define primary key columns.`,
+        };
+    }
+
+    const parsedKey = CompositeKey.FromURLSegment(entityInfo, recordId);
+    const canonicalKey = validateAndCanonicalizePrimaryKey(entityInfo, parsedKey);
+    if (!canonicalKey) {
         return {
             Ok: false,
             ErrorMessage: `Invalid primary key for entity '${entityInfo.Name}'.`,
         };
     }
 
-    const updateRlsClause = entityInfo.GetUserRowLevelSecurityWhereClause(user, EntityPermissionType.Update, 'AND');
-    const extraFilter = updateRlsClause
-        ? `(${recordKey.ToWhereClause()}) AND (${updateRlsClause})`
-        : recordKey.ToWhereClause();
+    const updateRowFilter = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '').trim();
+    const pkWhereClause = canonicalKey.ToWhereClause();
+    const extraFilter = updateRowFilter ? `(${pkWhereClause}) AND (${updateRowFilter})` : pkWhereClause;
 
+    const pkFieldNames = primaryKeys.map((pk) => pk.Name);
     const rv = RunView.FromMetadataProvider(provider);
     const recordRes = await rv.RunView<Record<string, unknown>>(
         {
             EntityName: entityInfo.Name,
+            Fields: pkFieldNames,
             ExtraFilter: extraFilter,
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -416,12 +475,21 @@ async function authorizeAttachmentTarget(
         };
     }
 
+    const authorizedRecordKey = CompositeKey.FromEntityRecord(entityInfo, recordRes.Results[0]);
+    const verifiedAuthorizedKey = validateAndCanonicalizePrimaryKey(entityInfo, authorizedRecordKey);
+    if (!verifiedAuthorizedKey) {
+        return {
+            Ok: false,
+            ErrorMessage: `Target record primary key could not be verified.`,
+        };
+    }
+
     return {
         Ok: true,
         Target: {
             Kind: 'entity-record',
             EntityInfo: entityInfo,
-            RecordKey: recordKey,
+            RecordKey: verifiedAuthorizedKey,
         },
     };
 }
@@ -532,7 +600,8 @@ export class AttachmentUploadResolver {
                 return { Success: false, ErrorMessage: account.ErrorMessage };
             }
 
-            const mint = MediaAccessKeyManager.Instance.SignUpload(user.ID);
+            const boundMaxBytes = Math.min(Math.floor(input.SizeBytes), ResolveMaxScopedAttachmentBytes());
+            const mint = MediaAccessKeyManager.Instance.SignUpload(user.ID, undefined, boundMaxBytes);
             return {
                 Success: true,
                 Token: mint.Token,

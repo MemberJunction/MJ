@@ -37,7 +37,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { File } from 'expo-file-system';
 import type { UserInfo } from '@memberjunction/core';
-import { AttachCapturedFileToMessage, type AttachResult } from './attachment-storage';
+import { AttachCapturedFileToMessage, Base64SizeBytes, type AttachResult } from './attachment-storage';
 import {
     type AttachmentUploadProgressCallback,
     type AttachmentUploadService,
@@ -68,6 +68,8 @@ export {
     IsMimeTypeAllowed,
     ClassifyUploadHttpFailure,
     JoinAttachmentApiUrl,
+    ResolveAttachmentApiBaseUrl,
+    type ResolveAttachmentApiBaseUrlOptions,
     DEFAULT_ALLOWED_MIME_TYPES,
     DEFAULT_MAX_ATTACHMENT_BYTES,
     DEFAULT_PROXY_UPLOAD_STAGE_PATH,
@@ -269,6 +271,44 @@ export interface AttachCapturedFileOptions {
  * @param contextUser Optional context user; defaults to the signed-in user.
  * @param options Optional upload service, progress listener, and abort signal.
  */
+/** Resolved attachment size along with any eagerly read bytes/base64 cached to avoid double reads. */
+export interface ResolvedAttachmentSize {
+    readonly SizeBytes: number;
+    readonly CachedBytes?: Uint8Array;
+    readonly CachedBase64?: string;
+}
+
+/**
+ * Resolves a captured attachment's byte length when the picker omitted `att.size`.
+ * Checks `att.size`, then `expo-file-system` `File.size`, then `bytes()` / `base64()` fallback.
+ */
+export async function ResolveAttachmentSizeBytes(att: CapturedAttachment): Promise<ResolvedAttachmentSize | null> {
+    if (typeof att.size === 'number' && Number.isFinite(att.size) && att.size > 0) {
+        return { SizeBytes: att.size };
+    }
+    try {
+        const file = new File(att.uri);
+        const reportedSize = Reflect.get(file, 'size');
+        if (typeof reportedSize === 'number' && Number.isFinite(reportedSize) && reportedSize > 0) {
+            return { SizeBytes: reportedSize };
+        }
+    } catch {
+        // Fall through to byte/base64 read below
+    }
+    const bytes = await ReadAttachmentBytes(att);
+    if (bytes && bytes.byteLength > 0) {
+        return { SizeBytes: bytes.byteLength, CachedBytes: bytes };
+    }
+    const base64 = await ReadAttachmentBase64(att);
+    if (base64) {
+        const computed = Base64SizeBytes(base64);
+        if (computed > 0) {
+            return { SizeBytes: computed, CachedBase64: base64 };
+        }
+    }
+    return null;
+}
+
 export async function AttachCapturedFile(
     att: CapturedAttachment,
     conversationDetailId: string,
@@ -276,12 +316,21 @@ export async function AttachCapturedFile(
     options?: AttachCapturedFileOptions,
 ): Promise<AttachResult> {
     if (options?.UploadService) {
-        const sizeBytes = att.size ?? 0;
+        const resolvedSize = await ResolveAttachmentSizeBytes(att);
+        if (!resolvedSize) {
+            return { ok: false, reason: 'invalid', message: 'The file could not be read from this device.' };
+        }
         const outcome = await options.UploadService.Upload({
-            Attachment: att,
-            SizeBytes: sizeBytes,
-            GetBase64: () => ReadAttachmentBase64(att),
-            GetBytes: () => ReadAttachmentBytes(att),
+            Attachment: { ...att, size: resolvedSize.SizeBytes },
+            SizeBytes: resolvedSize.SizeBytes,
+            GetBase64: () =>
+                resolvedSize.CachedBase64 !== undefined
+                    ? Promise.resolve(resolvedSize.CachedBase64)
+                    : ReadAttachmentBase64(att),
+            GetBytes: () =>
+                resolvedSize.CachedBytes !== undefined
+                    ? Promise.resolve(resolvedSize.CachedBytes)
+                    : ReadAttachmentBytes(att),
             AgentInlineThresholdBytes: options.AgentInlineThresholdBytes,
             ConversationDetailId: conversationDetailId,
             ContextUser: contextUser,
