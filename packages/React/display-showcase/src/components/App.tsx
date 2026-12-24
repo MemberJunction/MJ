@@ -37,6 +37,7 @@ import {
 import { ConnectionBar } from './ConnectionBar.js';
 import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
+import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
 import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBar.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
@@ -97,6 +98,7 @@ export function App(props: AppProps) {
   const [showPropertySheet, setShowPropertySheet] = useState<boolean>(true);
   const [events, setEvents] = useState<ShowcaseEventRecord[]>([]);
   const [cancelBeforeEvents, setCancelBeforeEvents] = useState<boolean>(false);
+  const [formStack, setFormStack] = useState<FormNavigationEntry[]>([]);
 
   const autoConnectedRef = useRef(false);
 
@@ -416,6 +418,36 @@ export function App(props: AppProps) {
           <span>
             {effectiveRows.length} / {dataset.TotalRowCount} rows · {effectiveSchema.Fields.length} fields · {dataset.ExecutionTimeMs}ms
           </span>
+          {sourceKind === 'entity' && selectedEntityName ? (
+            <div className="showcase-form-actions">
+              {effectiveRows.length > 0 ? (
+                <button
+                  type="button"
+                  className="showcase-btn showcase-btn-sm"
+                  data-variant="primary"
+                  data-testid="showcase-open-first-form-btn"
+                  onClick={() => {
+                    const firstRow = effectiveRows[0];
+                    const pkField = effectiveSchema.KeyFields?.[0];
+                    const rowId = firstRow && pkField ? String(firstRow[pkField] ?? '') : '';
+                    if (rowId) {
+                      setFormStack([{ EntityName: selectedEntityName, RecordId: rowId }]);
+                    }
+                  }}
+                >
+                  Open Form
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="showcase-btn showcase-btn-sm"
+                data-testid="showcase-new-record-btn"
+                onClick={() => setFormStack([{ EntityName: selectedEntityName, RecordId: null }])}
+              >
+                + New Record
+              </button>
+            </div>
+          ) : null}
         </div>
         <DisplayStage
           ActiveViewType={activeViewType}
@@ -424,6 +456,12 @@ export function App(props: AppProps) {
           Schema={effectiveSchema}
           ViewConfig={activeViewConfig}
           CancelBeforeEvents={cancelBeforeEvents}
+          CanOpenEntityForm={sourceKind === 'entity' && Boolean(selectedEntityName)}
+          OnOpenEntityForm={(recordId) => {
+            if (selectedEntityName && recordId) {
+              setFormStack([{ EntityName: selectedEntityName, RecordId: recordId }]);
+            }
+          }}
           OnRecordEvent={handleRecordEvent}
         />
       </>
@@ -520,6 +558,23 @@ export function App(props: AppProps) {
           />
         ) : null}
       </div>
+
+      {provider && formStack.length > 0 ? (
+        <EntityFormDrawer
+          Stack={formStack}
+          Provider={provider}
+          OnNavigate={(entityName, recordId) =>
+            setFormStack((prev) => [...prev, { EntityName: entityName, RecordId: recordId }])
+          }
+          OnBack={() => setFormStack((prev) => prev.slice(0, -1))}
+          OnClose={() => setFormStack([])}
+          OnSaved={() => handleReload()}
+          OnDeleted={() => {
+            setFormStack([]);
+            handleReload();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

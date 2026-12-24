@@ -1,0 +1,62 @@
+{
+  "name": "@memberjunction/forms-svelte",
+  "version": "6.3.0-edge.6",
+  "description": "L2S Svelte 5 runes entity forms library built on @memberjunction/entity-forms-core and @memberjunction/forms-core: CreateMJFormState / CreateMJFieldState / CreateMJFormChromeState adapters and EntityForm.svelte, FormSection.svelte, FormField.svelte, and DeclarativeFormContributionHost.svelte.",
+  "type": "module",
+  "mjUILayer": "L2S",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./EntityForm.svelte": "./dist/components/EntityForm.svelte",
+    "./FormSection.svelte": "./dist/components/FormSection.svelte",
+    "./FormField.svelte": "./dist/components/FormField.svelte",
+    "./DeclarativeFormContributionHost.svelte": "./dist/components/DeclarativeFormContributionHost.svelte"
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist",
+    "copy:svelte": "node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/components',{recursive:true}); for(const f of fs.readdirSync('src/components')) if(f.endsWith('.svelte')) fs.copyFileSync('src/components/'+f,'dist/components/'+f);\"",
+    "build": "pnpm run clean && tsc && pnpm run copy:svelte",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Svelte",
+    "Svelte5",
+    "Forms",
+    "EntityForm",
+    "L2S"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/core": "6.3.0-edge.6",
+    "@memberjunction/entity-forms-core": "6.3.0-edge.6",
+    "@memberjunction/forms-core": "6.3.0-edge.6",
+    "@memberjunction/global": "6.3.0-edge.6"
+  },
+  "peerDependencies": {
+    "svelte": "^5.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "rimraf": "^5.0.10",
+    "svelte": "^5.25.0",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

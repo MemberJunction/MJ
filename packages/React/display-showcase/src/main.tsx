@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import '@memberjunction/ui-primitives-core/styles/tokens.css';
 import '@memberjunction/display-core/display-tokens.css';
 import '@memberjunction/display-react/display-react.css';
+import '@memberjunction/forms-core/forms.css';
 import './styles/app.css';
 import { App } from './components/App.js';
 

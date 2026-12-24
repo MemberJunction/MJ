@@ -54,6 +54,8 @@ export interface DisplayStageProps {
   Schema: IDatasetSchema;
   ViewConfig: Record<string, unknown>;
   CancelBeforeEvents: boolean;
+  CanOpenEntityForm?: boolean;
+  OnOpenEntityForm?: (recordId: string, record: DisplayRecord) => void;
   OnRecordEvent: (entry: ShowcaseEventRecord) => void;
 }
 
@@ -68,7 +70,11 @@ function formatDetailValue(value: unknown): string {
   return String(value);
 }
 
-function renderGridDetailRow(context: GridDetailRowContext): ReactNode {
+function renderGridDetailRow(
+  context: GridDetailRowContext,
+  canOpenForm?: boolean,
+  onOpenForm?: (recordId: string, record: DisplayRecord) => void,
+): ReactNode {
   const entries = Object.entries(context.Record);
   return (
     <div
@@ -81,13 +87,26 @@ function renderGridDetailRow(context: GridDetailRowContext): ReactNode {
         <h3 className="showcase-detail-title">
           Master-Detail Row Slot · Row #{context.RowIndex + 1} ({context.RowKey})
         </h3>
-        <button
-          type="button"
-          className="showcase-btn showcase-btn-sm"
-          onClick={context.Collapse}
-        >
-          Collapse
-        </button>
+        <div className="showcase-detail-actions">
+          {canOpenForm && onOpenForm ? (
+            <button
+              type="button"
+              className="showcase-btn showcase-btn-sm"
+              data-variant="primary"
+              data-testid="showcase-open-form-btn"
+              onClick={() => onOpenForm(context.RowKey, context.Record)}
+            >
+              Open Entity Form
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="showcase-btn showcase-btn-sm"
+            onClick={context.Collapse}
+          >
+            Collapse
+          </button>
+        </div>
       </div>
       <div className="showcase-detail-grid">
         {entries.map(([key, value]) => (
@@ -133,6 +152,8 @@ export function DisplayStage(props: DisplayStageProps) {
     Schema,
     ViewConfig,
     CancelBeforeEvents,
+    CanOpenEntityForm,
+    OnOpenEntityForm,
     OnRecordEvent,
   } = props;
 
@@ -184,7 +205,13 @@ export function DisplayStage(props: DisplayStageProps) {
             AriaLabel={ariaLabel}
             TestId="active-widget-Grid"
             RowExpandable
-            RenderDetailRow={renderGridDetailRow}
+            RenderDetailRow={(ctx) => renderGridDetailRow(ctx, CanOpenEntityForm, OnOpenEntityForm)}
+            OnAfterRowActivate={(args) => {
+              emitInfo('DataGrid', 'AfterRowActivate', `Activated row ${args.RowKey}`);
+              if (CanOpenEntityForm && OnOpenEntityForm) {
+                OnOpenEntityForm(args.RowKey, args.Record);
+              }
+            }}
             OnBeforeRowExpand={(args) =>
               emitCancelable('DataGrid', 'BeforeRowExpand', args, `Row ${args.RowKey} → ${args.Expanding ? 'expand' : 'collapse'}`)
             }

@@ -558,3 +558,14 @@ describe('mjUILayerExports per-subpath enforcement', () => {
         expect(messages.some((m) => m.includes('must be "." or start with "./"'))).toBe(true);
     });
 });
+
+describe('Svelte UI layers (L1S-L5S)', () => {
+    it('recognizes L1S through L5S as valid canonical UI layers', () => {
+        for (const layer of ['L1S', 'L2S', 'L3S', 'L4S', 'L5S'] as const) {
+            expect(IsValidUILayer(layer)).toBe(true);
+            const parsed = ParseCanonicalUILayer(layer);
+            expect(parsed).not.toBeNull();
+            expect(parsed?.Suffix).toBe('S');
+        }
+    });
+});
