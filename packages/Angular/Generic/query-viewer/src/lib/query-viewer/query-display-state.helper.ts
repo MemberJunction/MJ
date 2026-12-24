@@ -220,13 +220,15 @@ export function ResolveQueryInfo(
     const raw = typeof queryEntity.GetAll === 'function' ? queryEntity.GetAll() : null;
     if (raw) {
       const info = new QueryInfo(raw, provider ?? undefined);
-      // Hydrate Fields / Parameters from MJQueryEntityExtended (QueryEngine) so Row Grain & recommendations work without deprecated Metadata.Queries
+      // Hydrate Fields directly from MJQueryEntityExtended (QueryEngine) without triggering deprecated Metadata.QueryFields
       const extFields = queryEntity.QueryFields;
-      if (Array.isArray(extFields) && extFields.length > 0 && (!info.Fields || info.Fields.length === 0)) {
-        for (const f of extFields) {
-          const fieldInit = typeof f.GetAll === 'function' ? f.GetAll() : f;
-          info.Fields.push(new QueryFieldInfo(fieldInit));
-        }
+      if (Array.isArray(extFields) && extFields.length > 0) {
+        const hydratedFields = extFields.map((f) => new QueryFieldInfo(typeof f.GetAll === 'function' ? f.GetAll() : f));
+        Object.defineProperty(info, 'Fields', {
+          value: hydratedFields,
+          enumerable: true,
+          configurable: true,
+        });
       }
       return info;
     }

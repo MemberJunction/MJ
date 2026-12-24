@@ -1098,7 +1098,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       ? this.buildDrilldownContextRow(activeEntry)
       : {};
 
-    const showConnectCta = !target && this.IsAggregatedQuerySchema;
+    const isQuerySchema = Boolean(this.schema && IsMJDatasetSchema(this.schema) && this.schema.SourceKind === 'query');
+    const showConnectCta = !target && isQuerySchema && (this.IsAggregatedQuerySchema || (activeEntry !== null && activeEntry.Records.length <= 1));
     const onConnectTarget = showConnectCta
       ? () => {
           this.ConfigureDrilldownRequested.emit(
