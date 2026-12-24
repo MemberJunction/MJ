@@ -318,6 +318,73 @@ export function FormatNotetakerMarkdown(
     return lines.join('\n');
 }
 
+/** Dependencies injected into {@link CreateNotetakerConversationSaver}. */
+export interface NotetakerConversationSaverOptions {
+    InitialConversationId?: string;
+    CreateConversation: (title: string) => Promise<{ id: string } | null>;
+    SaveConversationNote: (params: {
+        ConversationId: string;
+        Text: string;
+    }) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+}
+
+/** Stateful target manager that persists notes to a conversation without creating duplicates on retry. */
+export interface NotetakerConversationSaver {
+    Save(markdown: string, summary: NotetakerSessionSummary): Promise<void>;
+    SyncRouteConversationId(conversationId: string | undefined): void;
+    ResetForNewSession(): void;
+    GetActiveConversationId(): string | undefined;
+}
+
+/**
+ * Tracks the target conversation ID for Notetaker summary saves so that:
+ * - Re-renders (including failed save retries and post-edit re-saves) reuse an already-created
+ *   conversation rather than creating duplicate empty conversations.
+ * - Actual route parameter changes update both the baseline and active conversation ID.
+ * - Starting a new note session resets the active target back to the route parameter so a
+ *   second session does not post into the previous session's newly created conversation.
+ */
+export function CreateNotetakerConversationSaver(
+    options: NotetakerConversationSaverOptions,
+): NotetakerConversationSaver {
+    let routeConversationId = options.InitialConversationId;
+    let activeConversationId = options.InitialConversationId;
+
+    return {
+        async Save(markdown: string, summary: NotetakerSessionSummary): Promise<void> {
+            let targetId = activeConversationId;
+            if (!targetId) {
+                const created = await options.CreateConversation(summary.Title);
+                if (!created) {
+                    throw new Error('Could not create a conversation for these notes.');
+                }
+                targetId = created.id;
+                activeConversationId = targetId;
+            }
+            const result = await options.SaveConversationNote({
+                ConversationId: targetId,
+                Text: markdown,
+            });
+            if (!result.Success) {
+                throw new Error(result.ErrorMessage ?? 'Could not save notes to conversation.');
+            }
+        },
+        SyncRouteConversationId(conversationId: string | undefined): void {
+            if (conversationId === routeConversationId) {
+                return;
+            }
+            routeConversationId = conversationId;
+            activeConversationId = conversationId;
+        },
+        ResetForNewSession(): void {
+            activeConversationId = routeConversationId;
+        },
+        GetActiveConversationId(): string | undefined {
+            return activeConversationId;
+        },
+    };
+}
+
 /** Structural contract satisfied by `MobileNotetakerController` for UI orchestration and testing. */
 export interface INotetakerCaptureController {
     GetState(): MobileBackgroundControlsState;
@@ -336,7 +403,6 @@ export interface INotetakerCaptureController {
     ResumeCapture(): Promise<MobileBackgroundControlsState>;
     StopCapture(): Promise<MobileBackgroundControlsState>;
     AddBookmark(noteLine: string): Promise<MobileScratchpadBookmark>;
-    SyncOfflineQueue(): Promise<{ UploadedCount: number; RemainingCount: number }>;
 }
 
 /** Options for {@link NotetakerSessionPresenter}. */
@@ -346,6 +412,8 @@ export interface NotetakerSessionPresenterOptions {
     CopyText?: (text: string) => Promise<void>;
     SaveToConversation?: (markdown: string, summary: NotetakerSessionSummary) => Promise<void>;
     ConfirmOverwrite?: (snapshot: NotetakerUISnapshot) => Promise<boolean>;
+    /** Invoked after a new capture session starts so callers can reset per-session targets. */
+    OnSessionStarted?: (sessionId: string) => void;
     CreateSessionId?: () => string;
     Now?: () => Date;
     TimerIntervalMs?: number;
@@ -362,6 +430,7 @@ export class NotetakerSessionPresenter {
     private readonly copyText?: (text: string) => Promise<void>;
     private readonly saveToConversation?: (markdown: string, summary: NotetakerSessionSummary) => Promise<void>;
     private readonly confirmOverwrite?: (snapshot: NotetakerUISnapshot) => Promise<boolean>;
+    private readonly onSessionStarted?: (sessionId: string) => void;
     private readonly createSessionId: () => string;
     private readonly nowFn: () => Date;
     private readonly timerIntervalMs: number;
@@ -387,6 +456,7 @@ export class NotetakerSessionPresenter {
         this.copyText = options.CopyText;
         this.saveToConversation = options.SaveToConversation;
         this.confirmOverwrite = options.ConfirmOverwrite;
+        this.onSessionStarted = options.OnSessionStarted;
         this.nowFn = options.Now ?? (() => new Date());
         this.timerIntervalMs = options.TimerIntervalMs ?? NOTETAKER_TIMER_TICK_MS;
         this.createSessionId = options.CreateSessionId ?? (() => `nt-${this.nowFn().getTime()}`);
@@ -459,6 +529,7 @@ export class NotetakerSessionPresenter {
                 },
             });
             this.controlState = nextState;
+            this.onSessionStarted?.(nextState.SessionId);
             this.startTimer();
             return true;
         } catch (err) {
@@ -573,23 +644,6 @@ export class NotetakerSessionPresenter {
             },
         ];
         this.emit();
-    }
-
-    /** Attempts to drain queued offline shards and refreshes queue count. */
-    public async SyncOfflineQueue(): Promise<void> {
-        if (this.disposed || this.isBusy) return;
-        this.isBusy = true;
-        this.errorMessage = null;
-        this.emit();
-        try {
-            await this.controller.SyncOfflineQueue();
-            this.controlState = this.controller.GetState();
-        } catch (err) {
-            this.errorMessage = err instanceof Error ? err.message : String(err);
-        } finally {
-            this.isBusy = false;
-            this.emit();
-        }
     }
 
     /** Toggles completion state on an action item in the summary sheet. */

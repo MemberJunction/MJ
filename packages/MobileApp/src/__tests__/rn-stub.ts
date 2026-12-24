@@ -29,3 +29,6 @@ export const AppState = {
     currentState: 'active' as const,
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
 };
+export const BackHandler = {
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+};

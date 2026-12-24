@@ -178,7 +178,7 @@ export class EncryptedOfflineShardQueue {
  */
 export class MobileNotetakerController {
     private readonly backgroundHost: MobileBackgroundCaptureHost;
-    private readonly queue: EncryptedOfflineShardQueue;
+    private readonly queue: EncryptedOfflineShardQueue | null;
     private readonly nowFn: () => Date;
     private readonly onBookmark?: (sessionId: string, bookmark: MobileScratchpadBookmark) => Promise<void> | void;
 
@@ -198,14 +198,20 @@ export class MobileNotetakerController {
 
     constructor(options: {
         BackgroundHost: MobileBackgroundCaptureHost;
-        Queue: EncryptedOfflineShardQueue;
+        /** Optional encrypted offline audio shard queue; omit for typed-notes-only mode without audio capture. */
+        Queue?: EncryptedOfflineShardQueue;
         OnBookmark?: (sessionId: string, bookmark: MobileScratchpadBookmark) => Promise<void> | void;
         Now?: () => Date;
     }) {
         this.backgroundHost = options.BackgroundHost;
-        this.queue = options.Queue;
+        this.queue = options.Queue ?? null;
         this.onBookmark = options.OnBookmark;
         this.nowFn = options.Now ?? (() => new Date());
+    }
+
+    /** True when an encrypted audio shard pipeline is attached to this controller. */
+    public get HasAudioShardQueue(): boolean {
+        return this.queue != null;
     }
 
     public GetState(): MobileBackgroundControlsState {
@@ -278,6 +284,9 @@ export class MobileNotetakerController {
 
     /** Captures one `MJOPUS1` shard into the encrypted offline queue and immediately attempts to drain when online. */
     public async CaptureShard(shardBytes: Uint8Array, isOnline: boolean): Promise<{ UploadedCount: number; RemainingCount: number }> {
+        if (!this.queue) {
+            throw new Error('Audio shard capture is not configured on this MobileNotetakerController instance.');
+        }
         if (!this.sessionId || (this.status !== 'recording' && this.status !== 'paused')) {
             throw new Error('No active mobile capture session.');
         }
@@ -307,6 +316,9 @@ export class MobileNotetakerController {
      * governs server-side retention (`MJ: Files`), never leaving redundant local device audio copies to re-upload.
      */
     public async SyncOfflineQueue(): Promise<{ UploadedCount: number; RemainingCount: number }> {
+        if (!this.queue) {
+            return { UploadedCount: 0, RemainingCount: 0 };
+        }
         const res = await this.queue.Drain({
             SessionId: this.sessionId ?? undefined,
             PurgeLocalOnAck: true,

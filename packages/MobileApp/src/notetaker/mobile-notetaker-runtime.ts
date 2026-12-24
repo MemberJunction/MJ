@@ -1,10 +1,12 @@
 /**
  * @fileoverview Runtime factory wiring {@link MobileNotetakerController} for the Expo screen.
  *
- * Keeps native host dependencies injectable so a native dev-client build can supply an iOS Live
- * Activity / Android Foreground Service host, Keychain/Keystore AES-GCM shard store, and server
- * shard uploader while the JS shell operates cleanly with honest capability boundaries (never
- * persisting unencrypted audio bytes offline or pretending a mock upload succeeded).
+ * The M4 Expo build operates in typed-notes and timestamped-bookmarks mode without a microphone
+ * audio capture pipeline (no native PCM streaming module or `NotetakerRecordingShard` server
+ * endpoint is linked on `origin/next`). Native audio capture, Keychain/Keystore AES-GCM shard
+ * storage, and server transcription are tracked for a dedicated native dev-client follow-up slice;
+ * callers can inject a real {@link MobileNotetakerAudioShardPipeline} or {@link EncryptedOfflineShardQueue}
+ * once those native/server seams exist.
  */
 
 import { Platform } from 'react-native';
@@ -17,7 +19,6 @@ import {
     type MobileNotetakerPlatform,
     type MobileScratchpadBookmark,
     type MobileShardUploadFn,
-    type QueuedMobileShardRecord,
 } from './MobileNotetakerController';
 
 /** Control action emitted by a background host or notification bar. */
@@ -71,39 +72,19 @@ export function CreateInAppBackgroundCaptureHost(
     };
 }
 
-/**
- * Fail-closed shard store used when no hardware-backed AES-GCM encrypted store is linked.
- * Refuses to write plaintext audio bytes to disk or pretend encryption succeeded.
- */
-export function CreateFailClosedEncryptedShardStore(): IMobileEncryptedShardStore {
-    return {
-        async EncryptAndSave(): Promise<QueuedMobileShardRecord> {
-            throw new Error(
-                'Offline audio shard encryption requires a native Keychain/Keystore AES-GCM store in this build.',
-            );
-        },
-        async ListPending(): Promise<QueuedMobileShardRecord[]> {
-            return [];
-        },
-        async Decrypt(): Promise<Uint8Array> {
-            throw new Error('No encrypted shard store is configured.');
-        },
-        async Purge(): Promise<void> {
-            // No persisted shards exist when fail-closed.
-        },
-    };
+/** Paired native encrypted shard store and server uploader for dev-client audio capture builds. */
+export interface MobileNotetakerAudioShardPipeline {
+    ShardStore: IMobileEncryptedShardStore;
+    Uploader: MobileShardUploadFn;
 }
-
-/** Default fail-closed shard uploader used when no streaming shard transport is injected. */
-export const DefaultUnavailableShardUploader: MobileShardUploadFn = async () => ({
-    Acknowledged: false,
-});
 
 /** Options for {@link CreateMobileNotetakerController}. */
 export interface CreateMobileNotetakerControllerOptions {
     BackgroundHost?: MobileBackgroundCaptureHost;
-    ShardStore?: IMobileEncryptedShardStore;
-    Uploader?: MobileShardUploadFn;
+    /** Optional pre-built encrypted offline shard queue for native audio capture builds. */
+    Queue?: EncryptedOfflineShardQueue;
+    /** Optional paired encrypted shard store and server uploader (omitted in typed-notes mode). */
+    AudioShardPipeline?: MobileNotetakerAudioShardPipeline;
     OnBookmark?: (sessionId: string, bookmark: MobileScratchpadBookmark) => Promise<void> | void;
     Now?: () => Date;
 }
@@ -113,9 +94,14 @@ export function CreateMobileNotetakerController(
     options: CreateMobileNotetakerControllerOptions = {},
 ): MobileNotetakerController {
     const backgroundHost = options.BackgroundHost ?? CreateInAppBackgroundCaptureHost();
-    const shardStore = options.ShardStore ?? CreateFailClosedEncryptedShardStore();
-    const uploader = options.Uploader ?? DefaultUnavailableShardUploader;
-    const queue = new EncryptedOfflineShardQueue(shardStore, uploader);
+    const queue =
+        options.Queue ??
+        (options.AudioShardPipeline
+            ? new EncryptedOfflineShardQueue(
+                  options.AudioShardPipeline.ShardStore,
+                  options.AudioShardPipeline.Uploader,
+              )
+            : undefined);
     return new MobileNotetakerController({
         BackgroundHost: backgroundHost,
         Queue: queue,

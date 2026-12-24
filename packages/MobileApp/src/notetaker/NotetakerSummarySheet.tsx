@@ -5,6 +5,7 @@
  */
 
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { UseIsAppLocked } from '@/auth/app-lock-context';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { ControlHeights, Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -47,8 +48,9 @@ export function NotetakerSummarySheet({
 }: NotetakerSummarySheetProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const isAppLocked = UseIsAppLocked();
 
-    if (!Visible || !Summary) {
+    if (!Visible || !Summary || isAppLocked) {
         return null;
     }
 

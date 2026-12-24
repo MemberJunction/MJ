@@ -38,7 +38,6 @@ export interface NotetakerScreenBodyProps {
     OnStop: () => void;
     OnBookmark: () => void;
     OnAddNote: () => void;
-    OnSyncQueue: () => void;
     OnDismissError: () => void;
     OnToggleActionItem: (id: string) => void;
     OnAddActionItem: () => void;
@@ -82,7 +81,6 @@ export function NotetakerScreenBody(props: NotetakerScreenBodyProps) {
                 OnResume={props.OnResume}
                 OnBookmark={props.OnBookmark}
                 OnStop={props.OnStop}
-                OnSyncQueue={props.OnSyncQueue}
             />
 
             {!isActive ? (

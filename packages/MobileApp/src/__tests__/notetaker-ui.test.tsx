@@ -27,12 +27,13 @@ import {
     type QueuedMobileShardRecord,
 } from '@/notetaker/MobileNotetakerController';
 import {
-    CreateFailClosedEncryptedShardStore,
     CreateInAppBackgroundCaptureHost,
+    CreateMobileNotetakerController,
 } from '@/notetaker/mobile-notetaker-runtime';
 import {
     BuildSessionSummary,
     CreateBeforeRemoveGuard,
+    CreateNotetakerConversationSaver,
     DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
     ExtractActionItems,
     FormatElapsedDuration,
@@ -233,18 +234,6 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
         vi.advanceTimersByTime(1000);
         expect(presenter.GetSnapshot().ElapsedLabel).toBe('00:04');
 
-        // Capture offline shard
-        const shard0 = EncodeRecordingShard({
-            ShardIndex: 0,
-            StartSample: 0,
-            SampleCount: 960,
-            PacketCount: 1,
-            Packets: [new Uint8Array([1, 2, 3])],
-        });
-        await controller.CaptureShard(shard0, false);
-        presenter.RefreshState();
-        expect(presenter.GetSnapshot().ControlState.QueuedOfflineShards).toBe(1);
-
         // Add note & bookmark
         presenter.AppendEntry({ Speaker: 'You', Text: 'TODO: Send proposal Friday', Kind: 'note' });
         await presenter.AddBookmark('Pricing agreement');
@@ -258,11 +247,6 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
         await presenter.Resume();
         expect(presenter.GetSnapshot().ControlState.Status).toBe('recording');
         expect(presenter.GetSnapshot().ElapsedLabel).toBe('00:04');
-
-        // Sync offline queue
-        await presenter.SyncOfflineQueue();
-        expect(uploader).toHaveBeenCalledTimes(1);
-        expect(presenter.GetSnapshot().ControlState.QueuedOfflineShards).toBe(0);
 
         // Stop opens summary sheet
         nowMs += 2000;
@@ -496,18 +480,122 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
         await presenter.Dispose();
     });
 
-    it('fail-closed encrypted shard store refuses plaintext persistence', async () => {
-        const store = CreateFailClosedEncryptedShardStore();
-        await expect(
-            store.EncryptAndSave({
-                Key: 'k1',
-                SessionId: 's1',
-                ShardIndex: 0,
-                RecordedAtIso: '2026-12-24T00:00:00.000Z',
-                PlaintextBytes: new Uint8Array([1, 2, 3]),
-            }),
-        ).rejects.toThrow(/AES-GCM/);
-        expect(await store.ListPending()).toEqual([]);
+    it('runtime factory defaults to typed-notes mode without throwing shard stubs and supports injecting a real pipeline (F-2)', async () => {
+        const typedController = CreateMobileNotetakerController();
+        expect(typedController.HasAudioShardQueue).toBe(false);
+        expect(await typedController.SyncOfflineQueue()).toEqual({ UploadedCount: 0, RemainingCount: 0 });
+
+        await typedController.StartCapture({
+            SessionId: 'typed-1',
+            Title: 'Typed Notes',
+            Disclosure: {
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+                DisclosurePostedAt: new Date('2026-12-24T10:00:00.000Z'),
+            },
+        });
+        const shard0 = EncodeRecordingShard({
+            ShardIndex: 0,
+            StartSample: 0,
+            SampleCount: 960,
+            PacketCount: 1,
+            Packets: [new Uint8Array([1, 2, 3])],
+        });
+        await expect(typedController.CaptureShard(shard0, false)).rejects.toThrow(/not configured/);
+        await typedController.StopCapture();
+
+        const store = createMemoryShardStore();
+        const uploader = vi.fn(async () => ({ Acknowledged: true }));
+        const audioController = CreateMobileNotetakerController({
+            AudioShardPipeline: { ShardStore: store, Uploader: uploader },
+            Now: () => new Date('2026-12-24T10:05:00.000Z'),
+        });
+        expect(audioController.HasAudioShardQueue).toBe(true);
+        await audioController.StartCapture({
+            SessionId: 'audio-1',
+            Title: 'Audio Notes',
+            Disclosure: {
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+                DisclosurePostedAt: new Date('2026-12-24T10:00:00.000Z'),
+            },
+        });
+        await audioController.CaptureShard(shard0, false);
+        expect(audioController.GetState().QueuedOfflineShards).toBe(1);
+        const synced = await audioController.SyncOfflineQueue();
+        expect(synced).toEqual({ UploadedCount: 1, RemainingCount: 0 });
+        expect(uploader).toHaveBeenCalledTimes(1);
+        await audioController.StopCapture();
+    });
+
+    it('CreateNotetakerConversationSaver reuses created conversation ID on retry/re-save and resets for a new session (F-7)', async () => {
+        let createdSeq = 0;
+        const createConversation = vi.fn(async (_title: string) => {
+            createdSeq += 1;
+            return { id: `conv-new-${createdSeq}` };
+        });
+        const saveConversationNote = vi
+            .fn<
+                (params: { ConversationId: string; Text: string }) => Promise<{ Success: boolean; ErrorMessage?: string }>
+            >()
+            .mockResolvedValueOnce({ Success: false, ErrorMessage: 'Transient network error' })
+            .mockResolvedValue({ Success: true });
+
+        const saver = CreateNotetakerConversationSaver({
+            InitialConversationId: undefined,
+            CreateConversation: createConversation,
+            SaveConversationNote: saveConversationNote,
+        });
+
+        const summary = BuildSessionSummary({
+            SessionId: 's-1',
+            Title: 'Roadmap Review',
+            DisclosureMethod: 'In-Person Written Notice',
+            DurationMs: 60_000,
+            BookmarkCount: 0,
+            Entries: [],
+        });
+
+        // Attempt 1: conversation created, note save fails
+        await expect(saver.Save('# Roadmap Review', summary)).rejects.toThrow(/Transient network error/);
+        expect(createConversation).toHaveBeenCalledTimes(1);
+        expect(saver.GetActiveConversationId()).toBe('conv-new-1');
+
+        // Re-render with unchanged undefined route param must NOT wipe created ID
+        saver.SyncRouteConversationId(undefined);
+        expect(saver.GetActiveConversationId()).toBe('conv-new-1');
+
+        // Retry reuses conv-new-1 instead of creating a duplicate conversation
+        await saver.Save('# Roadmap Review', summary);
+        expect(createConversation).toHaveBeenCalledTimes(1);
+        expect(saveConversationNote).toHaveBeenLastCalledWith({
+            ConversationId: 'conv-new-1',
+            Text: '# Roadmap Review',
+        });
+
+        // Re-saving after editing action items still reuses conv-new-1
+        await saver.Save('# Roadmap Review (edited)', summary);
+        expect(createConversation).toHaveBeenCalledTimes(1);
+        expect(saveConversationNote).toHaveBeenLastCalledWith({
+            ConversationId: 'conv-new-1',
+            Text: '# Roadmap Review (edited)',
+        });
+
+        // Starting a new note session resets back to route param (undefined) -> creates conv-new-2
+        saver.ResetForNewSession();
+        expect(saver.GetActiveConversationId()).toBeUndefined();
+        await saver.Save('# Second Meeting', { ...summary, SessionId: 's-2', Title: 'Second Meeting' });
+        expect(createConversation).toHaveBeenCalledTimes(2);
+        expect(saveConversationNote).toHaveBeenLastCalledWith({
+            ConversationId: 'conv-new-2',
+            Text: '# Second Meeting',
+        });
+
+        // Actual route param change switches target cleanly
+        saver.SyncRouteConversationId('conv-linked-99');
+        expect(saver.GetActiveConversationId()).toBe('conv-linked-99');
+        saver.ResetForNewSession();
+        expect(saver.GetActiveConversationId()).toBe('conv-linked-99');
     });
 });
 
@@ -534,13 +622,12 @@ describe('Notetaker UI component rendering & accessibility', () => {
         ...overrides,
     });
 
-    it('NotetakerCaptureBar renders idle, recording, paused, and offline queue states with accessible controls', () => {
+    it('NotetakerCaptureBar renders idle, active, and paused states with accessible controls and no unreachable queue UI', () => {
         const onStart = vi.fn();
         const onPause = vi.fn();
         const onResume = vi.fn();
         const onStop = vi.fn();
         const onBookmark = vi.fn();
-        const onSync = vi.fn();
 
         // Idle & disabled before disclosure
         const idleTree = renderTree(
@@ -554,7 +641,6 @@ describe('Notetaker UI component rendering & accessibility', () => {
                 OnResume: onResume,
                 OnBookmark: onBookmark,
                 OnStop: onStop,
-                OnSyncQueue: onSync,
             }),
         );
         const startBtn = collectHosts(idleTree).find((n) => n.props.testID === 'notetaker-start-button');
@@ -563,7 +649,7 @@ describe('Notetaker UI component rendering & accessibility', () => {
         expect(collectText(idleTree)).toContain('audio is not recorded or transcribed');
         expect(collectHosts(idleTree).some((n) => n.type === 'Icon' && n.props.name === 'Mic')).toBe(false);
 
-        // Active typed-note session with queued offline shards
+        // Active typed-note session renders status, elapsed timer, and bookmarks without dead queue/sync UI
         const recTree = renderTree(
             createElement(NotetakerCaptureBar, {
                 ControlState: { ...baseSnapshot().ControlState, Status: 'recording', QueuedOfflineShards: 3, BookmarkCount: 2 },
@@ -575,15 +661,14 @@ describe('Notetaker UI component rendering & accessibility', () => {
                 OnResume: onResume,
                 OnBookmark: onBookmark,
                 OnStop: onStop,
-                OnSyncQueue: onSync,
             }),
         );
         const recText = collectText(recTree);
         expect(recText).toContain('TAKING NOTES');
         expect(recText).not.toContain('RECORDING');
+        expect(recText).not.toContain('queued');
         expect(recText).toContain('01:23');
         expect(recText).toContain('2 bookmarks');
-        expect(recText).toContain('3 queued');
         const pauseBtn = collectHosts(recTree).find((n) => n.props.testID === 'notetaker-pause-button');
         (pauseBtn?.props.onPress as () => void)();
         expect(onPause).toHaveBeenCalledTimes(1);
@@ -731,7 +816,6 @@ describe('Notetaker UI component rendering & accessibility', () => {
                 OnStop: vi.fn(),
                 OnBookmark: vi.fn(),
                 OnAddNote: vi.fn(),
-                OnSyncQueue: vi.fn(),
                 OnDismissError: onDismissError,
                 OnToggleActionItem: vi.fn(),
                 OnAddActionItem: vi.fn(),

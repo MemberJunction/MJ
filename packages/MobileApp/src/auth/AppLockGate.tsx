@@ -1,27 +1,67 @@
 /**
  * Biometric app-lock gate (P2.4).
  *
- * Wraps the app's navigation stack. While the lock is engaged it renders a
- * minimal, full-screen {@link LockScreen} over the content — so nothing behind
- * it (or its snapshot in the app switcher) is visible until the user passes a
- * biometric prompt. Unlocking is driven by {@link useAppLock}.
+ * Wraps the app's navigation stack. While the lock is engaged it keeps `children`
+ * mounted underneath an opaque full-screen {@link LockScreen} overlay so long-lived
+ * in-memory screens (such as active meeting notes) are never discarded when locking
+ * the device or switching apps. Underlying content is non-interactive and hidden
+ * from assistive technology, Android hardware Back is intercepted while locked, and
+ * {@link UseIsAppLocked} lets modal sheets yield the foreground until unlock.
  */
-import type { ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, type ReactNode } from 'react';
+import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppLockContext } from '@/auth/app-lock-context';
+import { UseAppLock } from '@/auth/useAppLock';
 import { Icons } from '@/components/Icon';
-import { useAppLock } from '@/auth/useAppLock';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
+/** Stacking elevation placing the lock screen above all mounted in-tree content. */
+const LOCK_OVERLAY_Z_INDEX = 9999; // Full-screen lock overlay layer above mounted navigation stack
+
 /**
- * Render `children` when unlocked; otherwise render the lock screen.
+ * Keeps `children` mounted at all times and covers them with an opaque full-screen
+ * {@link LockScreen} overlay whenever the biometric app lock is engaged.
  *
  * @param props.children The app content to protect (the router stack).
  */
 export function AppLockGate({ children }: { children: ReactNode }) {
-    const { State: state, Unlock: unlock } = useAppLock();
-    if (state === 'unlocked') return <>{children}</>;
-    return <LockScreen authenticating={state === 'authenticating'} onUnlock={() => void unlock()} />;
+    const { State: state, Unlock: unlock } = UseAppLock();
+    const styles = UseThemedStyles(createStyles);
+    const isLocked = state !== 'unlocked';
+
+    useEffect(() => {
+        if (!isLocked || typeof BackHandler?.addEventListener !== 'function') {
+            return undefined;
+        }
+        const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
+        return () => sub.remove();
+    }, [isLocked]);
+
+    return (
+        <AppLockContext.Provider value={isLocked}>
+            <View style={styles.container}>
+                <View
+                    testID="app-lock-content"
+                    style={styles.content}
+                    pointerEvents={isLocked ? 'none' : 'auto'}
+                    importantForAccessibility={isLocked ? 'no-hide-descendants' : 'auto'}
+                    accessibilityElementsHidden={isLocked}
+                >
+                    {children}
+                </View>
+                {isLocked ? (
+                    <View
+                        testID="app-lock-overlay"
+                        style={styles.overlay}
+                        accessibilityViewIsModal
+                    >
+                        <LockScreen authenticating={state === 'authenticating'} onUnlock={() => void unlock()} />
+                    </View>
+                ) : null}
+            </View>
+        </AppLockContext.Provider>
+    );
 }
 
 /**
@@ -54,6 +94,14 @@ function LockScreen({ authenticating, onUnlock }: { authenticating: boolean; onU
 }
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
+    container: { flex: 1 },
+    content: { flex: 1 },
+    overlay: {
+        ...StyleSheet.absoluteFillObject,
+        zIndex: LOCK_OVERLAY_Z_INDEX,
+        elevation: LOCK_OVERLAY_Z_INDEX,
+        backgroundColor: Colors.bg,
+    },
     root: { flex: 1, backgroundColor: Colors.bg, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },
     badge: {
         width: 72,

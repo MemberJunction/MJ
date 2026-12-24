@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { router, Stack, useLocalSearchParams, useNavigation } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -18,10 +18,12 @@ import { NotetakerScreenBody } from '@/notetaker/NotetakerScreenBody';
 import {
     CreateBeforeRemoveGuard,
     CreateIdleControlsState,
+    CreateNotetakerConversationSaver,
     DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
     GetNotetakerStatusLabel,
+    HasUnsavedNotetakerSession,
     NotetakerSessionPresenter,
-    type NotetakerSessionSummary,
+    type NotetakerConversationSaver,
     type NotetakerUISnapshot,
 } from '@/notetaker/notetaker-session-state';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -66,8 +68,18 @@ export default function NotetakerScreen() {
     const snapshotRef = useRef<NotetakerUISnapshot>(snapshot);
     snapshotRef.current = snapshot;
     const allowLeaveRef = useRef(false);
-    const activeConversationIdRef = useRef<string | undefined>(conversationId);
-    activeConversationIdRef.current = conversationId;
+    const conversationSaverRef = useRef<NotetakerConversationSaver | null>(null);
+    if (!conversationSaverRef.current) {
+        conversationSaverRef.current = CreateNotetakerConversationSaver({
+            InitialConversationId: conversationId,
+            CreateConversation,
+            SaveConversationNote,
+        });
+    }
+
+    useEffect(() => {
+        conversationSaverRef.current?.SyncRouteConversationId(conversationId);
+    }, [conversationId]);
 
     useEffect(() => {
         const controller = CreateMobileNotetakerController();
@@ -95,23 +107,15 @@ export default function NotetakerScreen() {
                         { cancelable: true, onDismiss: () => settle(false) },
                     );
                 }),
-            SaveToConversation: async (markdown: string, summary: NotetakerSessionSummary) => {
-                let targetId = activeConversationIdRef.current;
-                if (!targetId) {
-                    const created = await CreateConversation(summary.Title);
-                    if (!created) {
-                        throw new Error('Could not create a conversation for these notes.');
-                    }
-                    targetId = created.id;
-                    activeConversationIdRef.current = targetId;
+            OnSessionStarted: () => {
+                conversationSaverRef.current?.ResetForNewSession();
+            },
+            SaveToConversation: (markdown, summary) => {
+                const saver = conversationSaverRef.current;
+                if (!saver) {
+                    throw new Error('Conversation saver is not initialized.');
                 }
-                const result = await SaveConversationNote({
-                    ConversationId: targetId,
-                    Text: markdown,
-                });
-                if (!result.Success) {
-                    throw new Error(result.ErrorMessage ?? 'Could not save notes to conversation.');
-                }
+                return saver.Save(markdown, summary);
             },
         });
         presenterRef.current = presenter;
@@ -174,8 +178,12 @@ export default function NotetakerScreen() {
         setDraftActionItem('');
     };
 
+    const hasUnsaved = HasUnsavedNotetakerSession(snapshot);
+
     return (
-        <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+        <>
+            <Stack.Screen options={{ gestureEnabled: !hasUnsaved }} />
+            <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
             <KeyboardAvoidingView style={styles.flex} behavior="padding">
                 <View style={styles.header}>
                     <Pressable
@@ -225,7 +233,6 @@ export default function NotetakerScreen() {
                     OnStop={() => void presenterRef.current?.Stop()}
                     OnBookmark={handleBookmark}
                     OnAddNote={handleAddNote}
-                    OnSyncQueue={() => void presenterRef.current?.SyncOfflineQueue()}
                     OnDismissError={() => presenterRef.current?.DismissError()}
                     OnToggleActionItem={(id) => presenterRef.current?.ToggleActionItem(id)}
                     OnAddActionItem={handleAddActionItem}
@@ -235,7 +242,8 @@ export default function NotetakerScreen() {
                     OnReopenSummary={() => presenterRef.current?.ReopenSummary()}
                 />
             </KeyboardAvoidingView>
-        </SafeAreaView>
+            </SafeAreaView>
+        </>
     );
 }
 

@@ -1,7 +1,6 @@
 /**
  * @fileoverview Accessible session control bar for the Mobile Notetaker screen (typed notes).
- * Shows session status indicator, elapsed timer, optional queued shard badge (only surfaced
- * when a native encrypted shard store is linked), and start / pause / resume / bookmark / end controls.
+ * Shows session status indicator, elapsed timer, bookmark count, and start / pause / resume / bookmark / end controls.
  *
  * Audio microphone capture and live transcription are NOT wired in this Expo build; this UI is
  * intentionally labeled for typed note-taking with an explicit on-screen notice.
@@ -25,10 +24,9 @@ export interface NotetakerCaptureBarProps {
     OnResume: () => void;
     OnBookmark: () => void;
     OnStop: () => void;
-    OnSyncQueue?: () => void;
 }
 
-/** Capture control bar: status pill, live clock, offline queue badge, and transport buttons. */
+/** Capture control bar: status pill, live clock, bookmark count, and session controls. */
 export function NotetakerCaptureBar({
     ControlState,
     ElapsedLabel,
@@ -39,11 +37,10 @@ export function NotetakerCaptureBar({
     OnResume,
     OnBookmark,
     OnStop,
-    OnSyncQueue,
 }: NotetakerCaptureBarProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { Status, QueuedOfflineShards, BookmarkCount } = ControlState;
+    const { Status, BookmarkCount } = ControlState;
     const isActive = IsNotetakerCaptureActive(Status);
     const isRecording = Status === 'recording';
     const isPaused = Status === 'paused';
@@ -76,20 +73,6 @@ export function NotetakerCaptureBar({
                 <Text style={styles.metaText}>
                     {BookmarkCount} bookmark{BookmarkCount === 1 ? '' : 's'}
                 </Text>
-                {QueuedOfflineShards > 0 ? (
-                    <Pressable
-                        style={styles.queueBadge}
-                        onPress={OnSyncQueue}
-                        disabled={IsBusy || !OnSyncQueue}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Sync ${QueuedOfflineShards} queued offline shard${QueuedOfflineShards === 1 ? '' : 's'}`}
-                    >
-                        <Icons.Refresh size={13} color={Colors.warn} strokeWidth={2.2} />
-                        <Text style={styles.queueBadgeText}>
-                            {QueuedOfflineShards} queued
-                        </Text>
-                    </Pressable>
-                ) : null}
             </View>
 
             <View style={styles.controlsRow}>
@@ -235,20 +218,6 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         fontSize: Type.small,
         color: Colors.ink3,
         fontWeight: Type.medium,
-    },
-    queueBadge: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: Spacing.xs,
-        paddingHorizontal: Spacing.sm,
-        paddingVertical: Spacing.xs,
-        borderRadius: Radius.pill,
-        backgroundColor: Colors.warnSoft,
-    },
-    queueBadgeText: {
-        fontSize: Type.caption,
-        fontWeight: Type.semibold,
-        color: Colors.warn,
     },
     controlsRow: {
         flexDirection: 'row',
