@@ -942,8 +942,11 @@ export class MJBulkEditStudioController {
   ): HTMLElement {
     const bar = makeEl(doc, 'div', 'mj-bes-live-eval');
     const left = makeEl(doc, 'span', '');
-    const liveBadge = FormatRecordKeyDisplay(live.RecordLabel, live.RecordLabel);
-    left.appendChild(doc.createTextNode(`Row 1 (${liveBadge.Label}): `));
+    const looksLikeRawKey =
+      live.RecordLabel.includes('|') ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(live.RecordLabel.trim());
+    const liveLabel = looksLikeRawKey ? FormatRecordKeyDisplay('', live.RecordLabel).Label : live.RecordLabel;
+    left.appendChild(doc.createTextNode(`Row 1 (${liveLabel}): `));
     if (live.Error) {
       left.appendChild(makeEl(doc, 'span', 'mj-bes-eval-err', `⚠ ${live.Error}`));
     } else if (live.Skipped) {
