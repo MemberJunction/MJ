@@ -115,6 +115,9 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   private allowMultipleExpanded = true;
   private detailRowHeight = DEFAULT_DETAIL_ROW_HEIGHT_PX;
   private detailRowHeightPx: number | null = null;
+  private allowMultiSelect: boolean | undefined = undefined;
+  private multiSelectActive = false;
+  private selectedRowKeys: string[] = [];
   private expandedRowKeys: string[] = [];
   private masterDetailConfig: GridMasterDetailSlotConfig | null = null;
   private nestingDepth = 0;
@@ -466,6 +469,52 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
     return this.detailRowHeightPx;
   }
 
+  /** Enables multi-row selection mode (defaults to true at Depth 0, false on nested sub-grids). Checkboxes stay hidden at rest until active. */
+  @Input()
+  public set AllowMultiSelect(value: boolean | undefined) {
+    if (value === this.allowMultiSelect) return;
+    this.allowMultiSelect = value;
+    if (this.controller && this.isMounted) {
+      this.controller.AllowMultiSelect = value;
+    }
+  }
+  public get AllowMultiSelect(): boolean | undefined {
+    return this.allowMultiSelect;
+  }
+
+  /** Controls whether multi-row checkbox selection mode is currently active (checkboxes hidden at rest). */
+  @Input()
+  public set MultiSelectActive(value: boolean) {
+    const next = Boolean(value);
+    if (next === this.multiSelectActive) return;
+    this.multiSelectActive = next;
+    if (this.controller && this.isMounted) {
+      this.controller.SetMultiSelectActive(next, false);
+    }
+  }
+  public get MultiSelectActive(): boolean {
+    return this.controller ? this.controller.MultiSelectActive : this.multiSelectActive;
+  }
+
+  /** Controlled selected row keys pushed from the host (syncs AG Grid checkboxes without re-emitting identical sets). */
+  @Input()
+  public set SelectedRowKeys(value: readonly string[] | null | undefined) {
+    const next = value ? [...value] : [];
+    const nextSig = next.join('\u0000');
+    const prevSig = this.selectedRowKeys.join('\u0000');
+    if (nextSig === prevSig && (!this.controller || this.controller.SelectedKeys.join('\u0000') === nextSig)) {
+      return;
+    }
+    this.selectedRowKeys = next;
+    this.lastSelectionEmitKey = nextSig;
+    if (this.controller && this.isMounted) {
+      this.controller.SelectItems(next);
+    }
+  }
+  public get SelectedRowKeys(): string[] {
+    return this.controller ? [...this.controller.SelectedKeys] : [...this.selectedRowKeys];
+  }
+
   @Input()
   public set ExpandedRowKeys(value: string[] | null | undefined) {
     this.expandedRowKeys = value ? [...value] : [];
@@ -543,6 +592,8 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly ExportRequested = new EventEmitter<string>();
   /** Emitted when the user resizes a master-detail row via the bottom splitter or double-clicks to reset (null). */
   @Output() public readonly DetailRowHeightChanged = new EventEmitter<number | null>();
+  /** Emitted when the user toggles multi-row selection mode via the grid toolbar. */
+  @Output() public readonly MultiSelectActiveChanged = new EventEmitter<boolean>();
 
   // ── Public Getters ─────────────────────────────────────────────────────────
 
@@ -557,10 +608,6 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
 
   public get MasterRowCount(): number {
     return this.controller ? this.controller.Records.length : this.rows.length;
-  }
-
-  public get SelectedRowKeys(): string[] {
-    return this.controller ? [...this.controller.SelectedKeys] : [];
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -720,6 +767,13 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       EmptyMessage: this.emptyMessage,
       RowExpandable: this.rowExpandable,
       Depth: this.nestingDepth,
+      AllowMultiSelect: this.allowMultiSelect,
+      MultiSelectActive: this.multiSelectActive,
+      OnMultiSelectActiveChanged: (active: boolean) => {
+        this.multiSelectActive = active;
+        this.MultiSelectActiveChanged.emit(active);
+        this.cdr.markForCheck();
+      },
       DetailRowHeightPx: this.detailRowHeightPx,
       OnDetailHeightChanged: (heightPx: number | null) => {
         this.detailRowHeightPx = heightPx;
@@ -734,6 +788,10 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
 
     this.wireControllerEvents(ctrl);
     this.controller = ctrl;
+    if (this.selectedRowKeys.length > 0) {
+      this.lastSelectionEmitKey = this.selectedRowKeys.join('\u0000');
+      ctrl.SelectItems(this.selectedRowKeys);
+    }
     ctrl.Mount(host);
     this.isMounted = true;
   }
@@ -800,6 +858,8 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       conditionalFormatRules: [...this.conditionalFormatRules],
       pinnedLeftFields: pinnedLeft,
       pinnedRightFields: pinnedRight,
+      selectionMode: this.selectionMode === 'multiple' ? 'multi' : this.selectionMode,
+      ...(this.allowMultiSelect !== undefined ? { allowMultiSelect: this.allowMultiSelect } : {}),
       enableInlineEdit: !this.readOnly && (this.editable || anyColEditable),
       masterDetail: {
         ...(this.masterDetailConfig ?? {}),

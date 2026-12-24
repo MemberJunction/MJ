@@ -47,6 +47,8 @@ class DataViewerStub {
   @Input() ShowSearchBar = false;
   @Input() AriaLabel = '';
   @Input() DetailRowHeightPx: number | null = null;
+  @Input() AllowMultiSelect: boolean | undefined = undefined;
+  @Input() MultiSelectActive = false;
 }
 
 const CHILDREN = [SwitcherStub, RecycleChipStub, DataViewerStub, StubEmptyStateComponent, StubLoadingComponent];

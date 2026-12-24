@@ -97,6 +97,10 @@ import {
       [Summary]="Summary"
       [HideTableToggle]="HideTableToggle"
       [SelectionMode]="SelectionMode"
+      [SelectedRowKeys]="SelectedKeys"
+      [AllowMultiSelect]="EffectiveAllowMultiSelect"
+      [MultiSelectActive]="MultiSelectActive"
+      (MultiSelectActiveChanged)="MultiSelectActiveChanged.emit($event)"
       (BeforeRowSelect)="OnBeforeRowSelect($event)"
       (AfterRowSelect)="OnAfterRowSelect($event)"
       (BeforeRowClick)="OnBeforeRowClick($event)"
@@ -126,6 +130,19 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
   @Input() public DetailRowHeightPx: number | null = null;
   /** Emitted when the user resizes an expanded master-detail row via the bottom splitter or resets it (null). */
   @Output() public readonly DetailRowHeightChanged = new EventEmitter<number | null>();
+  /** Controls whether multi-row selection is permitted (defaults to true at Depth 0, false on nested sub-grids). */
+  @Input() public AllowMultiSelect: boolean | undefined = undefined;
+  /** Controls whether multi-row checkbox selection mode is currently active (checkboxes hidden at rest). */
+  @Input() public MultiSelectActive: boolean = false;
+  /** Emitted when the user toggles multi-row selection mode inside the grid toolbar. */
+  @Output() public readonly MultiSelectActiveChanged = new EventEmitter<boolean>();
+
+  public get EffectiveAllowMultiSelect(): boolean {
+    if (this.Config.selectionMode === 'none' || this.Config.selectionMode === 'single') return false;
+    if (this.AllowMultiSelect !== undefined) return this.AllowMultiSelect;
+    if (this.Config.allowMultiSelect !== undefined) return this.Config.allowMultiSelect;
+    return this.NestingDepth === 0;
+  }
 
   public ColumnDefs: DataGridColumnDef[] = [];
   public MergedFormatRules: GridConditionalFormatRule[] = [];
@@ -148,9 +165,9 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
   private resolveSelectionMode(): 'none' | 'single' | 'multiple' {
     const raw = (this.Config as Record<string, unknown>)['selectionMode'];
     if (raw === 'none') return 'none';
-    if (raw === 'multiple' || raw === 'checkbox') return 'multiple';
+    if (raw === 'multi' || raw === 'multiple' || raw === 'checkbox') return 'multiple';
     if (raw === 'single') return 'single';
-    return this.Config.showBulkActionBar ? 'multiple' : 'single';
+    return this.EffectiveAllowMultiSelect ? 'multiple' : 'single';
   }
 
   private buildColumnDefs(): DataGridColumnDef[] {

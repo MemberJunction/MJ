@@ -65,6 +65,12 @@ export interface DataGridProps extends CommonDisplayWidgetProps {
   DetailRowHeightPx?: number | null;
   /** Invoked when the user resizes a detail row via the bottom splitter or double-clicks to reset (null). */
   OnDetailHeightChanged?: (heightPx: number | null) => void;
+  /** Enables multi-row selection mode (defaults to true at Depth 0, false on nested sub-grids). Checkboxes stay hidden at rest until active. */
+  AllowMultiSelect?: boolean;
+  /** Controls whether multi-row checkbox selection mode is currently active. */
+  MultiSelectActive?: boolean;
+  /** Invoked when the user toggles multi-row selection mode from the grid toolbar. */
+  OnMultiSelectActiveChanged?: (active: boolean) => void;
   RenderDetailRow?: (context: GridDetailRowContext) => ReactNode;
   RenderCell?: (context: GridCellRenderContext) => ReactNode;
   RenderToolbarActions?: () => ReactNode;
@@ -190,6 +196,9 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
         Depth: propsRef.current.Depth ?? 0,
         DetailRowHeightPx: propsRef.current.DetailRowHeightPx ?? null,
         OnDetailHeightChanged: (heightPx) => propsRef.current.OnDetailHeightChanged?.(heightPx),
+        AllowMultiSelect: propsRef.current.AllowMultiSelect,
+        MultiSelectActive: propsRef.current.MultiSelectActive,
+        OnMultiSelectActiveChanged: (active) => propsRef.current.OnMultiSelectActiveChanged?.(active),
         SortField: primarySort?.field ?? null,
         SortDirection: primarySort?.direction ?? null,
         Slots: slots,
@@ -206,6 +215,12 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
       }
       if (props.DetailRowHeightPx !== undefined && ctrl.DetailRowHeightPx !== (props.DetailRowHeightPx ?? null)) {
         ctrl.SetDetailRowHeight(props.DetailRowHeightPx ?? null, false);
+      }
+      if (props.AllowMultiSelect !== undefined && ctrl.AllowMultiSelect !== props.AllowMultiSelect) {
+        ctrl.AllowMultiSelect = props.AllowMultiSelect;
+      }
+      if (props.MultiSelectActive !== undefined && ctrl.MultiSelectActive !== props.MultiSelectActive) {
+        ctrl.SetMultiSelectActive(props.MultiSelectActive, false);
       }
       if (primarySort && (ctrl.SortField !== primarySort.field || ctrl.SortDirection !== primarySort.direction)) {
         ctrl.SetSort(primarySort.field, primarySort.direction);

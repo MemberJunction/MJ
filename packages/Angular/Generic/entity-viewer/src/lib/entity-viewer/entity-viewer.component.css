@@ -359,10 +359,23 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--mj-border-subtle);
   background: var(--mj-bg-surface-sunken);
+}
+
+.l3-grid-density-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.l3-grid-bar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--mj-border-default);
+  flex-shrink: 0;
 }
 
 .data-viewer-pager {

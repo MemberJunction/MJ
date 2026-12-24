@@ -418,6 +418,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private _ariaLabelledBy?: string;
   private _summary?: string;
   private _detailRowHeightPx: number | null = null;
+  private _allowMultiSelect: boolean | undefined = undefined;
+  private _multiSelectActive = false;
 
   @Input()
   public set AriaLabelledBy(value: string | undefined) {
@@ -447,6 +449,29 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get DetailRowHeightPx(): number | null {
     return this._detailRowHeightPx;
+  }
+
+  /** Enables multi-row selection mode on Grid renderers (defaults to true at NestingDepth 0, false on nested sub-grids). */
+  @Input()
+  public set AllowMultiSelect(value: boolean | undefined) {
+    if (value === this._allowMultiSelect) return;
+    this._allowMultiSelect = value;
+    this.syncRendererInputs();
+  }
+  public get AllowMultiSelect(): boolean | undefined {
+    return this._allowMultiSelect;
+  }
+
+  /** Controls whether multi-row checkbox selection mode is currently active (checkboxes hidden at rest). */
+  @Input()
+  public set MultiSelectActive(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._multiSelectActive) return;
+    this._multiSelectActive = next;
+    this.syncRendererInputs();
+  }
+  public get MultiSelectActive(): boolean {
+    return this._multiSelectActive;
   }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
@@ -498,6 +523,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Output() public readonly DataRequest = new EventEmitter<DataViewerDataRequest>();
   /** Emitted when the user resizes a Grid master-detail row via the bottom splitter or double-clicks to reset (null). */
   @Output() public readonly DetailRowHeightChanged = new EventEmitter<number | null>();
+  /** Emitted when the user toggles multi-row selection mode from the Grid renderer toolbar. */
+  @Output() public readonly MultiSelectActiveChanged = new EventEmitter<boolean>();
   @Output() public readonly ConfigureRequested = new EventEmitter<void>();
   @Output() public readonly CreateRecordRequested = new EventEmitter<void>();
   @Output() public readonly RefreshRequested = new EventEmitter<void>();
@@ -959,6 +986,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     if (this.rendererDeclaresInput(ref, 'DetailRowHeightPx')) {
       ref.setInput('DetailRowHeightPx', this._detailRowHeightPx);
     }
+    if (this.rendererDeclaresInput(ref, 'AllowMultiSelect')) {
+      ref.setInput('AllowMultiSelect', this._allowMultiSelect ?? (this.nestingDepth === 0));
+    }
+    if (this.rendererDeclaresInput(ref, 'MultiSelectActive')) {
+      ref.setInput('MultiSelectActive', this._multiSelectActive);
+    }
     ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
     if ('GeoResolver' in ref.instance) {
       ref.setInput('GeoResolver', this.geoResolver);
@@ -1050,6 +1083,10 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     track(inst.DetailRowHeightChanged, (heightPx) => {
       this._detailRowHeightPx = heightPx;
       this.DetailRowHeightChanged.emit(heightPx);
+    });
+    track(inst.MultiSelectActiveChanged, (active) => {
+      this._multiSelectActive = active;
+      this.MultiSelectActiveChanged.emit(active);
     });
     track(inst.ConfigureRequested, () => this.ConfigureRequested.emit());
     track(inst.CreateRecordRequested, () => this.CreateRecordRequested.emit());
