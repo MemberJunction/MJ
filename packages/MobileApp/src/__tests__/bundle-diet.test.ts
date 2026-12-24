@@ -6,8 +6,25 @@ import { HasNativeInteractiveRuntime, GetInteractiveRuntime } from '@/interactiv
 import { BuildHostPage } from '@/interactive/dom-host/host-page';
 import { SerializeNativeMessage, type InitMessage } from '@/interactive/dom-host/bridge-protocol';
 
+interface StubManifestEntry {
+    id: string;
+    stubFile: string;
+    stubPath: string;
+    ownerPackage: string;
+    category: 'server-only' | 'desktop-only' | 'unsupported-transport' | 'bundle-size-shim';
+    matchKind: 'specifier' | 'path' | 'custom';
+    specifiers?: readonly string[];
+    exactSpecifiers?: readonly string[];
+    patterns?: readonly RegExp[];
+    predicate?: (normalizedPath: string) => boolean;
+    rationale: string;
+}
+
 const require = createRequire(import.meta.url);
 const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
+    STUBS_DIR: string;
+    STUB_MANIFEST: readonly StubManifestEntry[];
+    FORBIDDEN_SERVER_PACKAGES: readonly string[];
     EMPTY_MODULE_STUB: string;
     CORE_ENTITIES_NOOP_STUB: string;
     GOOGLE_GENAI_STUB: string;
@@ -593,5 +610,88 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         const arg = serialized.slice('window.__mjReceive('.length, serialized.lastIndexOf(')'));
         const decoded = JSON.parse(JSON.parse(arg) as string) as InitMessage;
         expect(decoded.ComponentProps).toEqual({ region: 'West', metricKey: 'ARR' });
+    });
+
+    it('declares a valid, complete STUB_MANIFEST with existing targets and zero orphaned metro-stubs files', () => {
+        const validCategories = new Set(['server-only', 'desktop-only', 'unsupported-transport', 'bundle-size-shim']);
+        const seenIds = new Set<string>();
+        const referencedStubFiles = new Set<string>();
+
+        expect(bundleDiet.STUB_MANIFEST.length).toBeGreaterThanOrEqual(15);
+
+        for (const entry of bundleDiet.STUB_MANIFEST) {
+            expect(entry.id.trim().length, 'manifest entry id must be non-empty').toBeGreaterThan(0);
+            expect(seenIds.has(entry.id), `duplicate manifest id "${entry.id}"`).toBe(false);
+            seenIds.add(entry.id);
+
+            expect(entry.ownerPackage.trim().length, `${entry.id} must declare ownerPackage`).toBeGreaterThan(0);
+            expect(validCategories.has(entry.category), `${entry.id} has invalid category "${entry.category}"`).toBe(true);
+            expect(entry.rationale.trim().length, `${entry.id} must document rationale`).toBeGreaterThan(10);
+            expect(existsSync(entry.stubPath), `${entry.id} stub target missing on disk: ${entry.stubPath}`).toBe(true);
+            referencedStubFiles.add(entry.stubFile);
+
+            if (entry.matchKind === 'specifier') {
+                const count = (entry.specifiers?.length ?? 0) + (entry.exactSpecifiers?.length ?? 0);
+                expect(count, `${entry.id} specifier rule must declare at least one specifier`).toBeGreaterThan(0);
+            } else if (entry.matchKind === 'path') {
+                expect(entry.patterns?.length ?? 0, `${entry.id} path rule must declare at least one pattern`).toBeGreaterThan(0);
+            } else if (entry.matchKind === 'custom') {
+                expect(typeof entry.predicate, `${entry.id} custom rule must provide predicate`).toBe('function');
+            }
+        }
+
+        const diskStubFiles = readdirSync(bundleDiet.STUBS_DIR)
+            .filter((name) => !name.startsWith('.'))
+            .sort();
+        expect(diskStubFiles.filter((name) => !referencedStubFiles.has(name))).toEqual([]);
+    });
+
+    it('blocks server-only packages (mssql, pg, typeorm, express, playwright, etc.) from entering the mobile dependency graph', () => {
+        const mobilePkgDir = resolve(__dirname, '../..');
+        const forbidden = new Set(bundleDiet.FORBIDDEN_SERVER_PACKAGES);
+        for (const required of ['mssql', 'pg', 'typeorm', 'express', 'playwright']) {
+            expect(forbidden.has(required), `FORBIDDEN_SERVER_PACKAGES must include "${required}"`).toBe(true);
+        }
+
+        const mobilePkgJson = JSON.parse(readFileSync(join(mobilePkgDir, 'package.json'), 'utf8')) as {
+            dependencies?: Record<string, string>;
+            peerDependencies?: Record<string, string>;
+        };
+        const violations: string[] = [];
+        for (const dep of [...Object.keys(mobilePkgJson.dependencies ?? {}), ...Object.keys(mobilePkgJson.peerDependencies ?? {})]) {
+            if (forbidden.has(dep)) {
+                violations.push(`@memberjunction/mobile-app -> ${dep}`);
+            }
+        }
+
+        const transitivePackages = collectTransitiveMemberJunctionPackages(mobilePkgDir);
+        expect(transitivePackages.length).toBeGreaterThan(10);
+        for (const pkg of transitivePackages) {
+            const pkgJson = JSON.parse(readFileSync(join(pkg.dir, 'package.json'), 'utf8')) as {
+                dependencies?: Record<string, string>;
+            };
+            for (const dep of Object.keys(pkgJson.dependencies ?? {})) {
+                if (forbidden.has(dep)) {
+                    violations.push(`${pkg.name} -> ${dep}`);
+                }
+            }
+        }
+
+        const runtimeFiles = [
+            ...collectRuntimeSourceFiles(resolve(__dirname, '..')),
+            ...collectRuntimeSourceFiles(resolve(__dirname, '../../app')),
+        ];
+        for (const filePath of runtimeFiles) {
+            const content = readFileSync(filePath, 'utf8');
+            for (const pkg of forbidden) {
+                const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const importRe = new RegExp(`(?:from\\s+|import\\s*\\(\\s*|import\\s+|require\\s*\\(\\s*)['"]${escaped}(?:/[^'"]*)?['"]`);
+                if (importRe.test(content)) {
+                    violations.push(`${relative(resolve(mobilePkgDir, '../..'), filePath)} imports "${pkg}"`);
+                }
+            }
+        }
+
+        expect(violations).toEqual([]);
     });
 });
