@@ -136,7 +136,7 @@ export interface ComponentProps {
   /** Callback functions */
   callbacks: any;
   /** Host-injected MJ UI Primitives registry (strictly isolated from `components`). */
-  primitives?: Record<string, unknown>;
+  primitives?: object;
   /** Host-injected MJ Display registry (13 pure L1R widgets + DataViewer/UserViewViewer/QueryViewer). */
   displays?: Record<string, unknown>;
   /** Child components available for use */

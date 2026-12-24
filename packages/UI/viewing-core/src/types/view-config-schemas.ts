@@ -460,7 +460,7 @@ export function ValidateTypedViewConfig(
   const errors = result.Errors.map((err) => {
     let msg = err.replace('references restricted field', 'references FLS-restricted field');
     if (entityInfo) {
-      msg = msg.replace(`on dataset '${entityInfo.Name}'`, `on entity '${entityInfo.Name}'`);
+      msg = msg.replace(`on dataset '${entityInfo.Name}'`, () => `on entity '${entityInfo.Name}'`);
     }
     return msg;
   });
