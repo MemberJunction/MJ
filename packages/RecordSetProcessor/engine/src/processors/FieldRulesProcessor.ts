@@ -53,7 +53,7 @@ export class FieldRulesProcessor implements IRecordProcessor {
             if (typeof obj === 'string') {
                 return { Status: 'Failed', ErrorMessage: obj, DurationMs: Date.now() - started };
             }
-            const rules = new EntityFieldRules(context.ContextUser, this.buildPromptResolver(context), this.buildEntityDocumentResolver(context));
+            const rules = new EntityFieldRules(context.ContextUser, this.buildPromptResolver(context), this.buildEntityDocumentResolver(context), context.Provider);
             // A dry-run context previews too, whatever this processor was built with
             const result = await rules.ApplyToEntity(obj, this.options.RuleSet, { DryRun: this.options.DryRun === true || context.DryRun === true });
             return this.toRecordResult(result, started);

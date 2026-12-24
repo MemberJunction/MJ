@@ -5,9 +5,15 @@
  * @module @memberjunction/record-set-processor
  */
 
-import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
-import { MJProcessRunEntity } from '@memberjunction/core-entities';
+import { RegisterClass, type FieldRuleSet } from '@memberjunction/global';
+import {
+    AuthorizationEvaluator,
+    BaseRemotableOperation,
+    IMetadataProvider,
+    RemoteOpServerContext,
+    UserInfo,
+} from '@memberjunction/core';
+import { MJProcessRunEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
 import {
     RecordProcessRunNowOperation,
     RecordProcessPauseRunOperation,
@@ -20,6 +26,44 @@ import {
 } from '@memberjunction/core-entities';
 import { RecordProcessExecutor } from '../RecordProcessExecutor';
 
+const RUN_RECORD_PROCESSES_AUTH_NAME = 'Run Record Processes';
+const BULK_EDIT_QUICK_AUTH_NAME = 'Bulk Edit: Quick';
+const BULK_EDIT_RULES_AUTH_NAME = 'Bulk Edit: Rules & Formulas';
+const BULK_EDIT_AI_RULES_AUTH_NAME = 'Bulk Edit: AI Rules';
+
+function hasNamedAuthorization(
+    user: UserInfo,
+    authName: string,
+    provider: IMetadataProvider,
+): boolean {
+    const auths = provider.Authorizations;
+    if (!Array.isArray(auths) || auths.length === 0) return false;
+    const target = auths.find((a) => a.Name.toLowerCase() === authName.toLowerCase());
+    if (!target || !target.IsActive) return false;
+    return new AuthorizationEvaluator().UserCanExecuteWithAncestors(target, user, auths);
+}
+
+function requiredBulkEditAuthForFieldRulesConfig(configJson: string | null | undefined): string {
+    if (!configJson) return BULK_EDIT_QUICK_AUTH_NAME;
+    try {
+        const parsed = JSON.parse(configJson) as { ruleSet?: FieldRuleSet; RuleSet?: FieldRuleSet; work?: { ruleSet?: FieldRuleSet; RuleSet?: FieldRuleSet } };
+        const ruleSet = parsed.RuleSet ?? parsed.ruleSet ?? parsed.work?.RuleSet ?? parsed.work?.ruleSet;
+        const rules = ruleSet?.Rules ?? [];
+        let needsRulesAuth = false;
+        for (const rule of rules) {
+            if (rule.Source.Kind === 'prompt' || rule.Source.Kind === 'entityDocument') {
+                return BULK_EDIT_AI_RULES_AUTH_NAME;
+            }
+            if (rule.Source.Kind !== 'static' || (rule.Condition && rule.Condition.trim().length > 0) || (rule.Transforms && rule.Transforms.length > 0)) {
+                needsRulesAuth = true;
+            }
+        }
+        return needsRulesAuth ? BULK_EDIT_RULES_AUTH_NAME : BULK_EDIT_QUICK_AUTH_NAME;
+    } catch {
+        return RUN_RECORD_PROCESSES_AUTH_NAME;
+    }
+}
+
 /**
  * Server implementation of `RecordProcess.RunNow` — runs a Record Process on demand, honoring an optional
  * dry-run (compute-only preview) and runtime scope override (the rows a UI selected). Extends the
@@ -29,6 +73,30 @@ import { RecordProcessExecutor } from '../RecordProcessExecutor';
  */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.RunNow')
 export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOperation {
+    protected override async Authorize(
+        input: RecordProcessRunNowInput,
+        user: UserInfo,
+        context?: RemoteOpServerContext,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false) return false;
+        const provider = context?.provider;
+        if (!provider || !input?.recordProcessID) return false;
+
+        // Primary gate: holders of `Run Record Processes` (or ancestor `Record Processing`) may run any permitted process.
+        if (hasNamedAuthorization(user, RUN_RECORD_PROCESSES_AUTH_NAME, provider)) {
+            return true;
+        }
+
+        // Secondary scoped allowance: users with Bulk Edit capabilities may run FieldRules processes they can read.
+        const rp = await provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', user);
+        const loaded = await rp.Load(input.recordProcessID);
+        if (!loaded) return false;
+        if (rp.WorkType !== 'FieldRules') return false;
+
+        const requiredAuth = requiredBulkEditAuthForFieldRulesConfig(rp.Configuration);
+        return hasNamedAuthorization(user, requiredAuth, provider);
+    }
+
     protected async InternalExecute(input: RecordProcessRunNowInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<RecordProcessRunNowOutput> {
         if (!input?.recordProcessID) {
             throw new Error('recordProcessID is required');
@@ -66,9 +134,6 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
     }
 }
 
-// ProcessRunControlInput / ProcessRunControlOutput are now CodeGen-emitted into @memberjunction/core-entities
-// (generated/remote_operations.ts) from the MJ: Remote Operations rows, and imported above.
-
 /** Sets `CancellationRequested` on a run to the given value, returning the run's status. */
 async function setCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
     if (!processRunID) {
@@ -86,9 +151,6 @@ async function setCancellation(processRunID: string, value: boolean, provider: I
     }
     return { status: run.Status };
 }
-
-// Each server operation extends its CodeGen-emitted base (which carries OperationKey / ExecutionMode /
-// RequiredScope / RequiresSystemUser from metadata) and supplies only the InternalExecute body + @RegisterClass.
 
 /** Requests a graceful pause of a running process (honored at the next checkpoint). */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.PauseRun')

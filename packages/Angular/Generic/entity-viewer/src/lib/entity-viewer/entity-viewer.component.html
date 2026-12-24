@@ -209,8 +209,8 @@
         @if (ShowL3GridBulkActionBar) {
           <mj-grid-bulk-action-bar
             [SelectedCount]="DataViewerSelectedKeys.length"
-            [ShowBulkEdit]="CanUpdateEntity"
-            [CanBulkEdit]="CanUpdateEntity"
+            [ShowBulkEdit]="CanBulkEditEntity"
+            [CanBulkEdit]="CanBulkEditEntity"
             [ShowAddToList]="EffectiveConfig.gridShowAddToListButton !== false"
             [ShowExport]="false"
             [ShowDelete]="CanDeleteEntity"

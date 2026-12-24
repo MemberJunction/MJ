@@ -30,6 +30,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import {
     BuildEntityFieldEditEligibilityCache,
+    BulkEditAuthPolicy,
     BulkUpdateEntityFieldOperation,
     CanInlineEditField,
     DescribeFieldReadonlyReason,
@@ -89,14 +90,26 @@ export class EntityBulkUpdateFieldServerOperation extends BulkUpdateEntityFieldO
         return entityName.length > 0 ? [entityName] : [];
     }
 
-    protected override async Authorize(input: BulkUpdateEntityFieldInput, user: UserInfo): Promise<boolean> {
+    protected override async Authorize(
+        input: BulkUpdateEntityFieldInput,
+        user: UserInfo,
+        context?: RemoteOpServerContext,
+    ): Promise<boolean> {
         if (!user || !user.ID || user.IsActive === false) return false;
         if (IsScopeLimitedPrincipal(user)) return false;
         if (!input || typeof input.EntityName !== 'string' || input.EntityName.trim().length === 0) return false;
         if (typeof input.FieldName !== 'string' || input.FieldName.trim().length === 0) return false;
         if (!Array.isArray(input.RecordKeys) || input.RecordKeys.length === 0) return false;
         if (input.RecordKeys.length > MAX_REMOTE_BULK_UPDATE_RECORDS) return false;
-        return true;
+        const provider = context?.provider;
+        if (!provider) return false;
+        const authCheck = BulkEditAuthPolicy.CheckRuleSetAuthorization(
+            { Rules: [{ TargetField: input.FieldName, Source: { Kind: 'static', Value: input.NewValue } }] },
+            input.RecordKeys.length,
+            user,
+            provider,
+        );
+        return authCheck.Authorized;
     }
 
     protected override async InternalExecute(

@@ -1,0 +1,326 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  EntityFieldInfo,
+  EntityFieldTSType,
+  EntityInfo,
+  RunView,
+  type AuthorizationInfo,
+  type IMetadataProvider,
+  type UserInfo,
+} from '@memberjunction/core';
+import { BulkEditAuthPolicy, BULK_EDIT_AUTH_NAMES } from './bulk-edit-auth-policy.js';
+import { BulkEditSessionCore } from './bulk-edit-session.core.js';
+import { ENTITY_BULK_EXECUTE_FIELD_RULES_KEY } from './bulk-execute-field-rules.operation.js';
+import { BULK_EDIT_SUGGEST_RULES_KEY } from './bulk-edit-suggest-rules.operation.js';
+import type { GridMutationProvider } from './grid-edit-session.util.js';
+
+function makeAuth(id: string, name: string, allowed: boolean, parentId: string | null = null): AuthorizationInfo {
+  return {
+    ID: id,
+    Name: name,
+    ParentID: parentId,
+    IsActive: true,
+    UserCanExecute: () => allowed,
+  } as unknown as AuthorizationInfo;
+}
+
+function makeField(overrides: Partial<EntityFieldInfo> & { Name: string }): EntityFieldInfo {
+  return {
+    DisplayName: overrides.Name,
+    DisplayNameOrName: overrides.Name,
+    CodeName: overrides.Name,
+    IsPrimaryKey: false,
+    Encrypt: false,
+    AutoIncrement: false,
+    IsVirtual: false,
+    AllowUpdateAPI: true,
+    ReadOnly: false,
+    AllowsNull: true,
+    Length: 100,
+    Type: 'nvarchar',
+    TSType: EntityFieldTSType.String,
+    EntityFieldValues: [],
+    ...overrides,
+  } as EntityFieldInfo;
+}
+
+function makeEntity(opts: { deniedRead?: string[]; deniedUpdate?: string[] } = {}): EntityInfo {
+  const fields = [
+    makeField({ Name: 'ID', IsPrimaryKey: true }),
+    makeField({ Name: 'Status', EntityFieldValues: [{ Value: 'Lead' }, { Value: 'Active' }] as EntityFieldInfo['EntityFieldValues'] }),
+    makeField({ Name: 'LastName' }),
+    makeField({ Name: 'SecretSalary', TSType: EntityFieldTSType.Number }),
+    makeField({ Name: 'LockedTier' }),
+  ];
+  const entity = new EntityInfo({
+    ID: 'ent-contacts',
+    Name: 'Contacts',
+    AllowUpdateAPI: true,
+  });
+  Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+  entity.GetUserPermisions = vi.fn().mockReturnValue({
+    CanCreate: true,
+    CanRead: true,
+    CanUpdate: true,
+    CanDelete: false,
+  });
+  entity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase())));
+  entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set((opts.deniedUpdate ?? []).map((f) => f.toLowerCase())));
+  return entity;
+}
+
+function makeUser(): UserInfo {
+  return {
+    ID: 'user-1',
+    Name: 'Analyst',
+    IsActive: true,
+    UserRoles: [{ RoleID: 'role-1' }],
+  } as unknown as UserInfo;
+}
+
+function makeProvider(
+  entity: EntityInfo,
+  opts: {
+    allowRoot?: boolean;
+    allowQuick?: boolean;
+    allowRules?: boolean;
+    allowAiRules?: boolean;
+    allowAiAssistant?: boolean;
+    routeOp?: ReturnType<typeof vi.fn>;
+  } = {},
+): GridMutationProvider & IMetadataProvider {
+  const authorizations: AuthorizationInfo[] = [
+    makeAuth('a-root', BULK_EDIT_AUTH_NAMES.Root, opts.allowRoot ?? false),
+    makeAuth('a-quick', BULK_EDIT_AUTH_NAMES.Quick, opts.allowQuick ?? true, 'a-root'),
+    makeAuth('a-rules', BULK_EDIT_AUTH_NAMES.RulesAndFormulas, opts.allowRules ?? true, 'a-root'),
+    makeAuth('a-airules', BULK_EDIT_AUTH_NAMES.AiRules, opts.allowAiRules ?? false, 'a-root'),
+    makeAuth('a-aiassist', BULK_EDIT_AUTH_NAMES.AiAssistant, opts.allowAiAssistant ?? true, 'a-root'),
+    makeAuth('a-share', BULK_EDIT_AUTH_NAMES.SaveSharedTemplates, false, 'a-root'),
+    makeAuth('a-hv', BULK_EDIT_AUTH_NAMES.HighVolume, false, 'a-root'),
+  ];
+  return {
+    Authorizations: authorizations,
+    Entities: [entity],
+    EntityByName: (name: string) => (name.toLowerCase() === entity.Name.toLowerCase() ? entity : undefined),
+    RouteOperation: opts.routeOp ?? vi.fn(),
+    GetEntityObject: vi.fn(),
+  } as unknown as GridMutationProvider & IMetadataProvider;
+}
+
+describe('BulkEditAuthPolicy & BulkEditSessionCore (L2 pure TS)', () => {
+  it('evaluates ancestor inheritance and sibling isolation in BulkEditAuthPolicy', () => {
+    const entity = makeEntity();
+    const user = makeUser();
+
+    const quickOnlyProvider = makeProvider(entity, { allowQuick: true, allowRules: false, allowAiRules: false, allowAiAssistant: true });
+    const capsQuick = BulkEditAuthPolicy.ResolveCapabilities(entity, user, quickOnlyProvider);
+    expect(capsQuick.CanQuickEdit).toBe(true);
+    expect(capsQuick.CanUseRules).toBe(false);
+    expect(capsQuick.CanUseAiRules).toBe(false);
+    expect(capsQuick.CanUseAiAssistant).toBe(true);
+    expect(capsQuick.MaxRecords).toBe(500);
+
+    const rootProvider = makeProvider(entity, { allowRoot: true, allowQuick: false, allowRules: false, allowAiRules: false });
+    const capsRoot = BulkEditAuthPolicy.ResolveCapabilities(entity, user, rootProvider);
+    expect(capsRoot.CanQuickEdit).toBe(true);
+    expect(capsRoot.CanUseRules).toBe(true);
+    expect(capsRoot.CanUseAiRules).toBe(true);
+    expect(capsRoot.CanHighVolume).toBe(true);
+    expect(capsRoot.MaxRecords).toBe(5000);
+  });
+
+  it('filters FLS-denied fields from writable/readable catalogs and computes Row #1 live formula preview locally', async () => {
+    const entity = makeEntity({ deniedRead: ['SecretSalary'], deniedUpdate: ['LockedTier', 'SecretSalary'] });
+    const user = makeUser();
+    const provider = makeProvider(entity);
+
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: user,
+      Provider: provider,
+      SelectedRows: [
+        { ID: 'c-1', LastName: 'Chen', Status: 'Lead', SecretSalary: 250000, LockedTier: 'Gold' },
+      ],
+    });
+
+    const snap = session.GetSnapshot();
+    expect(snap.WritableFields.map((f) => f.Name)).toEqual(['LastName', 'Status']);
+    expect(snap.ReadableFields.map((f) => f.Name)).not.toContain('SecretSalary');
+
+    session.SetMode('rules');
+    session.SetRules([{
+      Id: 'r1',
+      TargetField: 'LastName',
+      SourceKind: 'formula',
+      StaticValue: '',
+      SourceField: 'LastName',
+      FormulaExpression: "CONCAT(fields.LastName, '-y')",
+      LookupEntity: '',
+      LookupMatchField: '',
+      LookupMatchValueField: '',
+      LookupReturnField: '',
+      PromptID: '',
+      Condition: '',
+    }]);
+
+    // Wait a microtask for live preview computation
+    await session.RecomputeLiveRowPreviewsAsync();
+    const updated = session.GetSnapshot();
+    expect(updated.LiveRowPreviews['r1']?.NewValue).toBe('Chen-y');
+  });
+
+  it('routes preview/apply via Entity.BulkExecuteFieldRules and binds PreviewToken', async () => {
+    const entity = makeEntity();
+    const user = makeUser();
+    const routeOp = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === ENTITY_BULK_EXECUTE_FIELD_RULES_KEY && input['Mode'] === 'preview') {
+        return {
+          Success: true,
+          Output: {
+            Success: true,
+            Mode: 'preview',
+            PreviewToken: 'signed-tok-123',
+            TotalAttempted: 2,
+            ChangedRecordCount: 2,
+            UpdatedCount: 0,
+            SkippedCount: 0,
+            FailedCount: 0,
+            FailedRecordKeys: [],
+            Diffs: [
+              { RecordKey: 'ID|c-1', RecordDisplayName: 'Maya', FieldName: 'Status', OldValue: 'Lead', NewValue: 'Active', Status: 'ready' },
+            ],
+            ValidationErrors: [],
+            Warnings: [],
+          },
+        };
+      }
+      if (key === ENTITY_BULK_EXECUTE_FIELD_RULES_KEY && input['Mode'] === 'apply') {
+        return {
+          Success: true,
+          Output: {
+            Success: true,
+            Mode: 'apply',
+            ProcessRunID: 'run-999',
+            TotalAttempted: 2,
+            ChangedRecordCount: 2,
+            UpdatedCount: 2,
+            SkippedCount: 0,
+            FailedCount: 0,
+            FailedRecordKeys: [],
+            Diffs: [],
+            ValidationErrors: [],
+            Warnings: [],
+          },
+        };
+      }
+      return { Success: false, ErrorMessage: 'Unexpected op' };
+    });
+
+    const provider = makeProvider(entity, { routeOp });
+    const onApplyCompleted = vi.fn();
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: user,
+      Provider: provider,
+      SelectedRows: [
+        { ID: 'c-1', LastName: 'Chen', Status: 'Lead' },
+        { ID: 'c-2', LastName: 'Kim', Status: 'Lead' },
+      ],
+      OnApplyCompleted: onApplyCompleted,
+    });
+
+    session.SetRules([{
+      Id: 'r1',
+      TargetField: 'Status',
+      SourceKind: 'static',
+      StaticValue: 'Active',
+      SourceField: 'Status',
+      FormulaExpression: '',
+      LookupEntity: '',
+      LookupMatchField: '',
+      LookupMatchValueField: '',
+      LookupReturnField: '',
+      PromptID: '',
+      Condition: '',
+    }]);
+
+    await session.RunPreviewAsync();
+    expect(session.GetSnapshot().Preview.HasCompletedPreview).toBe(true);
+    expect(session.GetSnapshot().Preview.IsStale).toBe(false);
+
+    await session.ApplyAsync();
+    expect(routeOp).toHaveBeenCalledWith(
+      ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
+      expect.objectContaining({ Mode: 'apply', PreviewToken: 'signed-tok-123' }),
+      expect.anything(),
+    );
+    expect(onApplyCompleted).toHaveBeenCalledTimes(1);
+    expect(session.GetSnapshot().Progress.ProcessRunID).toBe('run-999');
+  });
+
+  it('hydrates rules from BulkEdit.SuggestRules and auto-triggers read-only Dry-Run Preview (never auto-applies)', async () => {
+    const entity = makeEntity();
+    const user = makeUser();
+    const routeOp = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === BULK_EDIT_SUGGEST_RULES_KEY) {
+        return {
+          Success: true,
+          Output: {
+            Success: true,
+            RuleSet: {
+              Rules: [{ TargetField: 'LastName', Source: { Kind: 'formula', Expression: "fields.LastName + '-y'" } }],
+            },
+            RuleExplanations: ["Append '-y' to LastName"],
+            Summary: "Drafted 1 formula rule appending '-y' to LastName.",
+            Warnings: [],
+          },
+        };
+      }
+      if (key === ENTITY_BULK_EXECUTE_FIELD_RULES_KEY && input['Mode'] === 'preview') {
+        return {
+          Success: true,
+          Output: {
+            Success: true,
+            Mode: 'preview',
+            PreviewToken: 'tok-ai',
+            TotalAttempted: 1,
+            ChangedRecordCount: 1,
+            UpdatedCount: 0,
+            SkippedCount: 0,
+            FailedCount: 0,
+            FailedRecordKeys: [],
+            Diffs: [{ RecordKey: 'ID|c-1', RecordDisplayName: 'Chen', FieldName: 'LastName', OldValue: 'Chen', NewValue: 'Chen-y', Status: 'ready' }],
+            ValidationErrors: [],
+            Warnings: [],
+          },
+        };
+      }
+      throw new Error(`Unexpected op call: ${key} (${String(input['Mode'])})`);
+    });
+
+    const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const provider = makeProvider(entity, { routeOp });
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: user,
+      Provider: provider,
+      SelectedRows: [{ ID: 'c-1', LastName: 'Chen', Status: 'Lead' }],
+    });
+
+    await session.SuggestRulesFromPromptAsync("Append '-y' to LastName");
+
+    expect(session.GetSnapshot().Mode).toBe('rules');
+    expect(session.GetSnapshot().Rules[0]?.FormulaExpression).toBe("fields.LastName + '-y'");
+    expect(session.GetSnapshot().Preview.HasCompletedPreview).toBe(true);
+    // Must NEVER call Mode: 'apply' automatically!
+    expect(routeOp).not.toHaveBeenCalledWith(
+      ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
+      expect.objectContaining({ Mode: 'apply' }),
+      expect.anything(),
+    );
+    rvSpy.mockRestore();
+  });
+});
