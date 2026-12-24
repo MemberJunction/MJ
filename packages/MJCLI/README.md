@@ -1231,6 +1231,29 @@ mj queue validate-bindings --transport AWS-prod
 
 ---
 
+### mj release
+
+Deterministic release preparation driven by `mj-release.json` or the `"release"` block in `mj-app.json` (`mj release` displays topic help). Works for Core MJ, MemberJunction BizApps, and external third-party Open Apps.
+
+```bash
+# Preview the release metadata-migration plan without mutating files or databases
+mj release metadata-migration --dry-run --json
+
+# Generate a consolidated Open App Metadata_Sync migration with holdback, token verification, and PG conversion
+mj release metadata-migration --dir ./my-open-app --app-schema acme_crm --holdback-unreleased --check-codegen-drift --json
+
+# Skip PostgreSQL conversion when generating SQL Server only
+mj release metadata-migration --skip-pg --json
+```
+
+| Command | Key Flags / Notes |
+|---------|-------------------|
+| `mj release` | Displays release preparation commands |
+| `mj release check-fresh-db` | `--schema <schema>`, `--json` — verifies `<schema>.flyway_schema_history` has 0 applied migrations |
+| `mj release metadata-migration` | `--dry-run`, `--recover-holdback`, `--dir <path>`, `--app-schema <schema>`, `--core-schema <schema>`, `--[no-]holdback-unreleased`, `--initial-release`, `--replace-held-back`, `--allow-nonfresh-db`, `--skip-pg`, `--pg-env-file <file>`, `--bake-codegen`, `--[no-]check-codegen-drift`, `--last-release-tag <tag>`, `--version-label <ver>`, `--json` |
+
+---
+
 ### mj rls
 
 Reconcile database-level Row-Level Security enforcement policies (`sp_rls_*` on SQL Server, `pol_rls_*` on PostgreSQL) against current `MJ: Entity Permissions` and `MJ: Row Level Security Filters` metadata without running a full CodeGen cycle.
@@ -1448,6 +1471,7 @@ mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs 
 
 # Plan or execute layered OpenApp estate certification (world seeding, no-teardown IT, tiered bench, SHA-bound receipt)
 mj test estate-certify --ref=HEAD --tier=edge --dry-run
+mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
 mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
 mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
 

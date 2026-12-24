@@ -174,7 +174,9 @@
     "check:test-ids": "node .github/scripts/check-test-ids.mjs",
     "check:test-ids:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-test-ids",
     "check:resolver-coverage": "node .github/scripts/check-graphql-resolver-coverage.mjs",
-    "check:resolver-coverage:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-graphql-resolver-coverage"
+    "check:resolver-coverage:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-graphql-resolver-coverage",
+    "check:release-contract": "node .github/scripts/check-release-contract.mjs",
+    "check:release-contract:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-release-contract"
   },
   "repository": {
     "type": "git",

@@ -130,6 +130,45 @@ describe('SqlLoggingSessionImpl — schemaPlaceholders', () => {
     expect(blankRules).toBe(legacy);
   });
 
+  it('never rewrites schema references inside SQL string literals or comments when schemaPlaceholders are configured', async () => {
+    const out = await capture(migration(OPEN_APP_RULES), [
+      `-- Comment mentioning [${APP_SCHEMA}].Invoice and ${CORE_SCHEMA}.Entity
+/* Block comment with /* nested [${APP_SCHEMA}].Nested */ ${CORE_SCHEMA}.Outer */
+EXEC [${CORE_SCHEMA}].spUpdateEntity @Note = N'User''s doc for [${APP_SCHEMA}].Invoice and ${CORE_SCHEMA}.Entity'`,
+    ]);
+    expect(out).toContain('EXEC [${mjSchema}].spUpdateEntity');
+    expect(out).toContain(`N'User''s doc for [${APP_SCHEMA}].Invoice and ${CORE_SCHEMA}.Entity'`);
+    expect(out).not.toContain("N'User''s doc for [${flyway:defaultSchema}]");
+    expect(out).not.toContain('and ${mjSchema}.Entity');
+  });
+
+  it('matches schema identifiers case-insensitively and preserves double-quoted identifiers', async () => {
+    const out = await capture(migration(OPEN_APP_RULES), [
+      'EXEC [__MJ_BIZAPPSACCOUNTING].spCreateInvoice; SELECT 1 FROM "__mj".Entity;',
+    ]);
+    expect(out).toContain('EXEC [${flyway:defaultSchema}].spCreateInvoice');
+    expect(out).toContain('FROM "${mjSchema}".Entity');
+  });
+
+  it('emits -- mj-app-schema header when Open App schemaPlaceholders are active', async () => {
+    const file = path.join(dir, 'header-check.sql');
+    const session = new SqlLoggingSessionImpl('hdr', file, migration(OPEN_APP_RULES));
+    await session.initialize();
+    await session.LogSqlStatement(`EXEC [${APP_SCHEMA}].spCreateInvoice`, undefined, undefined, true);
+    await session.dispose();
+    const raw = fs.readFileSync(file, 'utf8');
+    expect(raw).toContain(`-- mj-app-schema: ${APP_SCHEMA}`);
+  });
+
+  it("rewrites SQL code inside PostgreSQL dollar-quoted blocks while preserving single-quoted strings and [User's Name] identifiers", async () => {
+    const out = await capture(migration(OPEN_APP_RULES), [
+      `DO $$ BEGIN PERFORM [${APP_SCHEMA}].spCreateInvoice(); PERFORM [${CORE_SCHEMA}].spUpdateEntity('Keep ${APP_SCHEMA}.Invoice'); END $$; SELECT [User's Name] FROM [${APP_SCHEMA}].Invoice;`,
+    ]);
+    expect(out).toContain('PERFORM [${flyway:defaultSchema}].spCreateInvoice()');
+    expect(out).toContain("PERFORM [${mjSchema}].spUpdateEntity('Keep __mj_BizAppsAccounting.Invoice')");
+    expect(out).toContain("SELECT [User's Name] FROM [${flyway:defaultSchema}].Invoice");
+  });
+
   it('ignores the rules when formatAsMigration is off', async () => {
     const out = await capture({ schemaPlaceholders: OPEN_APP_RULES }, [`EXEC [${APP_SCHEMA}].spCreateInvoice`]);
     expect(out).toBe(`EXEC [${APP_SCHEMA}].spCreateInvoice;`);

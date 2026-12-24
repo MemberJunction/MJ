@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schema.memberjunction.org/mj-release/v1.0.json",
+  "title": "MemberJunction Per-Repository Release Contract",
+  "description": "Canonical per-repository release contract for Core MJ, MemberJunction BizApps, and any external third-party Open App. May live at repo root as mj-release.json or embedded under the \"release\" key of mj-app.json (see $defs.embeddedRelease).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "repoType",
+    "topoDependencies",
+    "metadataSync",
+    "certification",
+    "publish",
+    "backport"
+  ],
+  "$defs": {
+    "nonEmptyNoEdgeWhitespace": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(?:[^\\r\\n]*\\S)?$"
+    },
+    "safeRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/|\\\\|[A-Za-z]:)(?!\\s)(?!.*\\s$)(?!.*(?:^|[/\\\\])\\.\\.(?:$|[/\\\\]))[^\\u0000\\r\\n]+$",
+      "description": "Repository-relative path without leading/trailing whitespace, newlines, absolute prefix, drive letter, null bytes, or '..' traversal."
+    },
+    "gitTagPattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^-\\s\\u0000-\\u001f\\u007f][^\\s\\u0000-\\u001f\\u007f]{0,127}$",
+      "description": "Git tag glob pattern used by git describe --match (e.g. 'v*' or '@acme/pkg@*'). Must not start with '-' or contain whitespace/control characters."
+    },
+    "repoSlug": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9-]{1,126}[a-z0-9]$",
+      "description": "Canonical lowercase repository/app slug matching estate-certify AppSlug (e.g. 'core-mj', 'mj-bizapps-common', 'acme-crm')."
+    },
+    "sqlSchemaName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 63,
+      "pattern": "^_{0,2}[a-zA-Z][a-zA-Z0-9_]{0,60}[a-zA-Z0-9]$",
+      "description": "Cross-dialect SQL schema identifier (max 63 chars for PostgreSQL NAMEDATALEN portability)."
+    },
+    "metadataSync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "includedDirs", "migrationsDir"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether release prep generates a consolidated Metadata_Sync migration."
+        },
+        "includedDirs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/safeRelativePath" },
+          "description": "Relative metadata directories pushed into the release seed migration."
+        },
+        "excludedOptionalDirs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/safeRelativePath" },
+          "description": "Relative directories deliberately excluded from the release seed."
+        },
+        "holdbackUnreleasedGlob": {
+          "$ref": "#/$defs/safeRelativePath",
+          "description": "Relative glob matching unreleased Metadata_Sync migrations to hold aside during fresh seed regeneration."
+        },
+        "tagPattern": {
+          "$ref": "#/$defs/gitTagPattern",
+          "default": "v*",
+          "description": "Optional git tag glob pattern used to locate the previous release tag (defaults to 'v*')."
+        },
+        "migrationsDir": {
+          "$ref": "#/$defs/safeRelativePath",
+          "description": "Relative SQL Server migrations directory where generated Metadata_Sync files are written."
+        },
+        "pgMigrationsDir": {
+          "$ref": "#/$defs/safeRelativePath",
+          "description": "Optional relative PostgreSQL migrations directory."
+        },
+        "pgConvert": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether to deterministically convert generated SQL Server Metadata_Sync migrations to PostgreSQL via mj migrate convert --split."
+        },
+        "splitMaxLines": {
+          "type": "integer",
+          "minimum": 100,
+          "description": "Optional maximum line count per generated Metadata_Sync SQL part file when splitting at top-level GO batch boundaries."
+        },
+        "verifyCodeGenNoDrift": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether to run a post-seed mj codegen check and fail if any working-tree drift is detected."
+        },
+        "versionSource": {
+          "$ref": "#/$defs/safeRelativePath",
+          "description": "Optional relative path to a JSON file carrying a semver 'version' field (e.g. 'packages/MJCore/package.json') used to derive the migration filename version label."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          },
+          "then": {
+            "properties": {
+              "includedDirs": { "minItems": 1 }
+            }
+          }
+        }
+      ]
+    },
+    "certification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this repository participates in Release Fortress certification."
+        },
+        "worldManifestPath": {
+          "oneOf": [
+            { "$ref": "#/$defs/safeRelativePath" },
+            { "type": "null" }
+          ],
+          "description": "Optional relative path to the repository world-manifest JSON file."
+        },
+        "testSuites": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "deterministic": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" },
+            "liveModel": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" },
+            "uiRegression": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" },
+            "mjBench": { "type": "boolean" }
+          }
+        },
+        "estateCertifyConfig": {
+          "$ref": "#/$defs/safeRelativePath",
+          "description": "Optional relative path to an estate-certify DAG configuration file."
+        }
+      }
+    },
+    "publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strategy", "hitlPolicy"],
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": ["changesets-npm", "open-app-bundle", "none"],
+          "description": "Artifact publishing mechanism."
+        },
+        "dryRunOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Safety latch: when true (default), automation prepares and verifies release artifacts without executing live publishes."
+        },
+        "credentialRef": {
+          "$ref": "#/$defs/nonEmptyNoEdgeWhitespace",
+          "description": "Opaque secret/OIDC credential reference name (never store raw secret values)."
+        },
+        "hitlPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["edge", "lts"],
+          "properties": {
+            "edge": {
+              "type": "string",
+              "enum": ["github-issue", "pr-approval"]
+            },
+            "lts": {
+              "type": "string",
+              "const": "github-issue"
+            }
+          }
+        }
+      }
+    },
+    "backport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "ltsBranches"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "ltsBranches": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" }
+        },
+        "labels": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" }
+        },
+        "autoProposeCategories": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["security", "data-loss", "critical-regression"]
+          }
+        }
+      }
+    },
+    "embeddedRelease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "metadataSync",
+        "certification",
+        "publish",
+        "backport"
+      ],
+      "properties": {
+        "$schema": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" },
+        "schemaVersion": { "const": "1.0" },
+        "repoType": { "type": "string", "enum": ["core", "open-app", "tool"], "default": "open-app" },
+        "appName": { "$ref": "#/$defs/repoSlug" },
+        "schema": { "$ref": "#/$defs/sqlSchemaName" },
+        "topoDependencies": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/repoSlug" }
+        },
+        "metadataSync": { "$ref": "#/$defs/metadataSync" },
+        "certification": { "$ref": "#/$defs/certification" },
+        "publish": { "$ref": "#/$defs/publish" },
+        "backport": { "$ref": "#/$defs/backport" },
+        "runbookPath": { "$ref": "#/$defs/safeRelativePath" }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "$ref": "#/$defs/nonEmptyNoEdgeWhitespace" },
+    "schemaVersion": { "const": "1.0" },
+    "repoType": {
+      "type": "string",
+      "enum": ["core", "open-app", "tool"]
+    },
+    "appName": { "$ref": "#/$defs/repoSlug" },
+    "schema": { "$ref": "#/$defs/sqlSchemaName" },
+    "topoDependencies": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/repoSlug" }
+    },
+    "metadataSync": { "$ref": "#/$defs/metadataSync" },
+    "certification": { "$ref": "#/$defs/certification" },
+    "publish": { "$ref": "#/$defs/publish" },
+    "backport": { "$ref": "#/$defs/backport" },
+    "runbookPath": { "$ref": "#/$defs/safeRelativePath" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "repoType": { "const": "open-app" },
+          "metadataSync": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["repoType", "metadataSync"]
+      },
+      "then": {
+        "required": ["schema"],
+        "properties": {
+          "schema": {
+            "not": { "pattern": "^__[mM][jJ]$" }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -151,7 +151,7 @@ export {
 // field-level access on an FLS-enabled entity.
 export { SystemUserFieldAccessCheck, LoadSystemUserFieldAccessCheck } from './SystemUserFieldAccessCheck.js';
 export { SqlLoggingOptions, SqlLoggingSession, SqlSchemaPlaceholder, DatabasePoolStats } from './types.js';
-export { SqlLoggingSessionImpl, SCHEMA_PLACEHOLDER_LOOKBEHIND } from './SqlLogger.js';
+export { SqlLoggingSessionImpl } from './SqlLogger.js';
 export { QueryCompositionEngine, CompositionCTEInfo, CompositionResult } from './queryCompositionEngine.js';
 export { CountOnlyBatchCoalescer, IsCoalescibleCountBatch } from './countOnlyBatch.js';
 export type { CountOnlyRow, CountSQLExecutor } from './countOnlyBatch.js';
@@ -186,3 +186,12 @@ export type {
     ConflictDiagnosticEntry,
     FieldConcurrencyCheckResult,
 } from './concurrency/fieldConflictDetector.js';
+export {
+    SCHEMA_PLACEHOLDER_LOOKBEHIND,
+    TransformSqlCodeSegments,
+    ApplySchemaPlaceholderRules,
+    CompileSchemaPlaceholderRules,
+    ApplyCompiledSchemaPlaceholders,
+    SplitSqlAtTopLevelGo,
+} from './sqlLexicalTransform.js';
+export type { CompiledSchemaPlaceholderMatcher } from './sqlLexicalTransform.js';
