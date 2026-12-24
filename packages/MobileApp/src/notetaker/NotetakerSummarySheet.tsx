@@ -4,8 +4,8 @@
  * and Save to conversation actions.
  */
 
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { UseIsAppLocked } from '@/auth/app-lock-context';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { ControlHeights, Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -48,9 +48,8 @@ export function NotetakerSummarySheet({
 }: NotetakerSummarySheetProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const isAppLocked = UseIsAppLocked();
 
-    if (!Visible || !Summary || isAppLocked) {
+    if (!Visible || !Summary) {
         return null;
     }
 
@@ -66,7 +65,7 @@ export function NotetakerSummarySheet({
         CopyFeedback === 'copied' ? 'Copied' : CopyFeedback === 'failed' ? 'Copy failed' : 'Copy summary';
 
     return (
-        <Modal visible transparent animationType="slide" onRequestClose={OnDismiss}>
+        <LockAwareModal visible={Visible} transparent animationType="slide" onRequestClose={OnDismiss}>
             <View style={styles.backdrop}>
                 <View style={styles.sheet}>
                     <View style={styles.header}>
@@ -205,7 +204,7 @@ export function NotetakerSummarySheet({
                     </View>
                 </View>
             </View>
-        </Modal>
+        </LockAwareModal>
     );
 }
 

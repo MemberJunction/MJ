@@ -349,17 +349,36 @@ export function CreateNotetakerConversationSaver(
 ): NotetakerConversationSaver {
     let routeConversationId = options.InitialConversationId;
     let activeConversationId = options.InitialConversationId;
+    let sessionGeneration = 0;
+    let inFlightCreate: { Generation: number; Promise: Promise<string> } | null = null;
 
     return {
         async Save(markdown: string, summary: NotetakerSessionSummary): Promise<void> {
+            const generationAtStart = sessionGeneration;
             let targetId = activeConversationId;
             if (!targetId) {
-                const created = await options.CreateConversation(summary.Title);
-                if (!created) {
-                    throw new Error('Could not create a conversation for these notes.');
+                if (inFlightCreate && inFlightCreate.Generation === generationAtStart) {
+                    targetId = await inFlightCreate.Promise;
+                } else {
+                    const createPromise = (async () => {
+                        const created = await options.CreateConversation(summary.Title);
+                        if (!created) {
+                            throw new Error('Could not create a conversation for these notes.');
+                        }
+                        return created.id;
+                    })();
+                    inFlightCreate = { Generation: generationAtStart, Promise: createPromise };
+                    try {
+                        targetId = await createPromise;
+                    } finally {
+                        if (inFlightCreate?.Promise === createPromise) {
+                            inFlightCreate = null;
+                        }
+                    }
                 }
-                targetId = created.id;
-                activeConversationId = targetId;
+                if (sessionGeneration === generationAtStart) {
+                    activeConversationId = targetId;
+                }
             }
             const result = await options.SaveConversationNote({
                 ConversationId: targetId,
@@ -373,10 +392,14 @@ export function CreateNotetakerConversationSaver(
             if (conversationId === routeConversationId) {
                 return;
             }
+            sessionGeneration += 1;
+            inFlightCreate = null;
             routeConversationId = conversationId;
             activeConversationId = conversationId;
         },
         ResetForNewSession(): void {
+            sessionGeneration += 1;
+            inFlightCreate = null;
             activeConversationId = routeConversationId;
         },
         GetActiveConversationId(): string | undefined {
@@ -445,6 +468,8 @@ export class NotetakerSessionPresenter {
     private copyFeedback: NotetakerUISnapshot['CopyFeedback'] = 'idle';
     private saveFeedback: NotetakerUISnapshot['SaveFeedback'] = 'idle';
     private saveError: string | null = null;
+    private saveInFlight = false;
+    private saveRevision = 0;
     private activeDisclosureMethod: MobileNotetakerDisclosureMethod = 'In-Person Written Notice';
     private entrySeq = 0;
     private timerId: ReturnType<typeof setInterval> | null = null;
@@ -511,6 +536,7 @@ export class NotetakerSessionPresenter {
         this.errorMessage = null;
         this.summary = null;
         this.summaryVisible = false;
+        this.saveRevision += 1;
         this.copyFeedback = 'idle';
         this.saveFeedback = 'idle';
         this.saveError = null;
@@ -653,6 +679,7 @@ export class NotetakerSessionPresenter {
             item.Id === actionId ? { ...item, Completed: !item.Completed } : item,
         );
         this.summary = { ...this.summary, ActionItems: nextItems };
+        this.saveRevision += 1;
         this.saveFeedback = 'idle';
         this.saveError = null;
         this.emit();
@@ -670,6 +697,7 @@ export class NotetakerSessionPresenter {
             Completed: false,
         };
         this.summary = { ...this.summary, ActionItems: [...this.summary.ActionItems, nextItem] };
+        this.saveRevision += 1;
         this.saveFeedback = 'idle';
         this.saveError = null;
         this.emit();
@@ -690,19 +718,29 @@ export class NotetakerSessionPresenter {
 
     /** Saves the formatted Markdown summary to a conversation via the injected callback. */
     public async SaveSummaryToConversation(): Promise<void> {
-        if (this.disposed || !this.summary || !this.saveToConversation || this.saveFeedback === 'saving') return;
+        if (this.disposed || !this.summary || !this.saveToConversation || this.saveInFlight) return;
+        const startedRevision = this.saveRevision;
+        const summarySnapshot = this.summary;
+        const markdown = FormatNotetakerMarkdown(summarySnapshot, this.entries);
+        this.saveInFlight = true;
         this.saveFeedback = 'saving';
         this.saveError = null;
         this.emit();
         try {
-            const markdown = FormatNotetakerMarkdown(this.summary, this.entries);
-            await this.saveToConversation(markdown, this.summary);
-            this.saveFeedback = 'saved';
+            await this.saveToConversation(markdown, summarySnapshot);
+            if (!this.disposed && this.saveRevision === startedRevision) {
+                this.saveFeedback = 'saved';
+                this.emit();
+            }
         } catch (err) {
-            this.saveFeedback = 'failed';
-            this.saveError = err instanceof Error ? err.message : String(err);
+            if (!this.disposed && this.saveRevision === startedRevision) {
+                this.saveFeedback = 'failed';
+                this.saveError = err instanceof Error ? err.message : String(err);
+                this.emit();
+            }
+        } finally {
+            this.saveInFlight = false;
         }
-        this.emit();
     }
 
     /** Opens the last post-session review sheet if one exists. */

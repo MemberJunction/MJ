@@ -6,7 +6,7 @@
  * in-memory screens (such as active meeting notes) are never discarded when locking
  * the device or switching apps. Underlying content is non-interactive and hidden
  * from assistive technology, Android hardware Back is intercepted while locked, and
- * {@link UseIsAppLocked} lets modal sheets yield the foreground until unlock.
+ * {@link UseIsAppLocked} and {@link LockAwareModal} make every app modal yield until unlock.
  */
 import { useEffect, type ReactNode } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';

@@ -597,6 +597,209 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
         saver.ResetForNewSession();
         expect(saver.GetActiveConversationId()).toBe('conv-linked-99');
     });
+
+    it('guards against concurrent save races: new session mid-save, action edit mid-save, edit+resave mid-save, and late CreateConversation ID (F-1)', async () => {
+        function createDeferred<T>() {
+            let resolve!: (value: T) => void;
+            let reject!: (reason?: unknown) => void;
+            const promise = new Promise<T>((res, rej) => {
+                resolve = res;
+                reject = rej;
+            });
+            return { promise, resolve, reject };
+        }
+
+        // --- Case 1: New session started during an in-flight save + late CreateConversation ID ---
+        {
+            const firstCreate = createDeferred<{ id: string } | null>();
+            let createCount = 0;
+            const createConversation = vi.fn((_title: string) => {
+                createCount += 1;
+                if (createCount === 1) {
+                    return firstCreate.promise;
+                }
+                return Promise.resolve({ id: `conv-fresh-${createCount}` });
+            });
+            const saveConversationNote = vi.fn(async () => ({ Success: true }));
+            const saver = CreateNotetakerConversationSaver({
+                InitialConversationId: undefined,
+                CreateConversation: createConversation,
+                SaveConversationNote: saveConversationNote,
+            });
+            const controller = CreateMobileNotetakerController();
+            const presenter = new NotetakerSessionPresenter({
+                Controller: controller,
+                OnListener: () => {},
+                ConfirmOverwrite: async () => true,
+                OnSessionStarted: () => saver.ResetForNewSession(),
+                SaveToConversation: (md, summary) => saver.Save(md, summary),
+                CreateSessionId: () => `race-s-${createCount}`,
+            });
+
+            await presenter.Start({
+                Title: 'Session One',
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+                Confirmed: true,
+            });
+            presenter.AppendEntry({ Speaker: 'You', Text: 'First session note', Kind: 'note' });
+            await presenter.Stop();
+
+            // Begin saving Session One (suspended inside CreateConversation)
+            const pendingSave = presenter.SaveSummaryToConversation();
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('saving');
+
+            // User closes summary sheet and starts Session Two while Session One's save is still in flight
+            presenter.DismissSummary();
+            expect(
+                await presenter.Start({
+                    Title: 'Session Two',
+                    DisclosureMethod: 'In-Person Written Notice',
+                    DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+                    Confirmed: true,
+                }),
+            ).toBe(true);
+            presenter.AppendEntry({ Speaker: 'You', Text: 'Second session note', Kind: 'note' });
+
+            // Now Session One's deferred CreateConversation finally resolves
+            firstCreate.resolve({ id: 'conv-stale-1' });
+            await pendingSave;
+
+            // Session Two must NOT be marked saved, and activeConversationId must NOT be polluted by conv-stale-1
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
+            expect(HasUnsavedNotetakerSession(presenter.GetSnapshot())).toBe(true);
+            expect(saver.GetActiveConversationId()).toBeUndefined();
+
+            // Stop Session Two: still unsaved (swipe-back/beforeRemove guards stay active)
+            await presenter.Stop();
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
+            expect(HasUnsavedNotetakerSession(presenter.GetSnapshot())).toBe(true);
+
+            // Saving Session Two must create a brand-new conversation (not reuse conv-stale-1!)
+            await presenter.SaveSummaryToConversation();
+            expect(createConversation).toHaveBeenCalledTimes(2);
+            expect(saveConversationNote).toHaveBeenLastCalledWith(
+                expect.objectContaining({ ConversationId: 'conv-fresh-2' }),
+            );
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('saved');
+            await presenter.Dispose();
+        }
+
+        // --- Cases 2 & 3: Action-item edit during an in-flight save, and edit + immediate re-save mid-save ---
+        {
+            const firstCreate = createDeferred<{ id: string } | null>();
+            const createConversation = vi.fn((_title: string) => firstCreate.promise);
+            const saveConversationNote = vi.fn(async () => ({ Success: true }));
+            const saver = CreateNotetakerConversationSaver({
+                InitialConversationId: undefined,
+                CreateConversation: createConversation,
+                SaveConversationNote: saveConversationNote,
+            });
+            const controller = CreateMobileNotetakerController();
+            const presenter = new NotetakerSessionPresenter({
+                Controller: controller,
+                OnListener: () => {},
+                OnSessionStarted: () => saver.ResetForNewSession(),
+                SaveToConversation: (md, summary) => saver.Save(md, summary),
+                CreateSessionId: () => 'race-edit',
+            });
+
+            await presenter.Start({
+                Title: 'Design Critique',
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+                Confirmed: true,
+            });
+            presenter.AppendEntry({ Speaker: 'You', Text: 'TODO: Ship dark mode polish', Kind: 'note' });
+            await presenter.Stop();
+
+            // Start save #1 (suspended in CreateConversation)
+            const save1 = presenter.SaveSummaryToConversation();
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('saving');
+
+            // Mid-save: user toggles action item (resets saveFeedback to 'idle' & bumps revision)
+            const actionId = presenter.GetSnapshot().Summary!.ActionItems[0].Id;
+            presenter.ToggleActionItem(actionId);
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
+
+            // Mid-save: user taps Save again while save #1 is still in flight -> MUST be ignored (no duplicate CreateConversation!)
+            const save2WhileInFlight = presenter.SaveSummaryToConversation();
+            await save2WhileInFlight;
+            expect(createConversation).toHaveBeenCalledTimes(1);
+
+            // Resolve save #1 -> must NOT mark the edited summary as 'saved'
+            firstCreate.resolve({ id: 'conv-edit-1' });
+            await save1;
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
+            expect(HasUnsavedNotetakerSession(presenter.GetSnapshot())).toBe(true);
+            expect(createConversation).toHaveBeenCalledTimes(1);
+            expect(saveConversationNote).toHaveBeenCalledTimes(1);
+            expect(saveConversationNote).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    ConversationId: 'conv-edit-1',
+                    Text: expect.stringContaining('- [ ] Ship dark mode polish'),
+                }),
+            );
+
+            // Now that save #1 has settled, user saves the edited version -> reuses conv-edit-1 and persists checked item
+            await presenter.SaveSummaryToConversation();
+            expect(createConversation).toHaveBeenCalledTimes(1);
+            expect(saveConversationNote).toHaveBeenCalledTimes(2);
+            expect(saveConversationNote).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    ConversationId: 'conv-edit-1',
+                    Text: expect.stringContaining('- [x] Ship dark mode polish'),
+                }),
+            );
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('saved');
+            expect(HasUnsavedNotetakerSession(presenter.GetSnapshot())).toBe(false);
+            await presenter.Dispose();
+        }
+
+        // --- Direct saver concurrency + route-change invalidation ---
+        {
+            const firstCreate = createDeferred<{ id: string } | null>();
+            const createConversation = vi.fn(() => firstCreate.promise);
+            const saveConversationNote = vi.fn(async () => ({ Success: true }));
+            const saver = CreateNotetakerConversationSaver({
+                InitialConversationId: undefined,
+                CreateConversation: createConversation,
+                SaveConversationNote: saveConversationNote,
+            });
+            const summary = BuildSessionSummary({
+                SessionId: 's-concurrent',
+                Title: 'Concurrent Save',
+                DisclosureMethod: 'In-Person Written Notice',
+                DurationMs: 10_000,
+                BookmarkCount: 0,
+                Entries: [],
+            });
+
+            // Two direct concurrent Save calls share one CreateConversation call
+            const p1 = saver.Save('v1', summary);
+            const p2 = saver.Save('v2', summary);
+            expect(createConversation).toHaveBeenCalledTimes(1);
+            firstCreate.resolve({ id: 'conv-shared' });
+            await Promise.all([p1, p2]);
+            expect(createConversation).toHaveBeenCalledTimes(1);
+            expect(saveConversationNote).toHaveBeenNthCalledWith(1, { ConversationId: 'conv-shared', Text: 'v1' });
+            expect(saveConversationNote).toHaveBeenNthCalledWith(2, { ConversationId: 'conv-shared', Text: 'v2' });
+
+            // Late CreateConversation after SyncRouteConversationId does not overwrite the new route target
+            const lateCreate = createDeferred<{ id: string } | null>();
+            const create2 = vi.fn(() => lateCreate.promise);
+            const saver2 = CreateNotetakerConversationSaver({
+                InitialConversationId: undefined,
+                CreateConversation: create2,
+                SaveConversationNote: saveConversationNote,
+            });
+            const pending = saver2.Save('old', summary);
+            saver2.SyncRouteConversationId('conv-route-new');
+            lateCreate.resolve({ id: 'conv-late-stale' });
+            await pending;
+            expect(saver2.GetActiveConversationId()).toBe('conv-route-new');
+        }
+    });
 });
 
 describe('Notetaker UI component rendering & accessibility', () => {

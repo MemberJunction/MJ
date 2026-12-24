@@ -1,11 +1,16 @@
 /**
- * @fileoverview Tests for {@link AppLockGate} verifying F-6:
- * Locking and unlocking the app keeps children (including active Notetaker sessions)
- * mounted underneath an opaque full-screen overlay instead of unmounting the stack and
- * silently discarding in-progress meeting notes, while hiding native modals via
- * {@link UseIsAppLocked} and intercepting Android hardware Back until unlock.
+ * @fileoverview Tests for {@link AppLockGate} and {@link LockAwareModal} verifying F-6 / F-2:
+ * 1. Locking and unlocking keeps children (including active Notetaker sessions) mounted underneath
+ *    an opaque full-screen overlay instead of unmounting the stack and calling `presenter.Dispose()`.
+ * 2. Every app modal (NotetakerSummarySheet, AgentPicker, AttachmentPicker, etc.) yields while
+ *    `locked` and `authenticating` (`Modal.visible === false`) and restores on `unlocked`.
+ * 3. Static source guard guarantees no runtime file in `src/` or `app/` bypasses
+ *    {@link LockAwareModal} with a raw React Native `Modal`.
  */
 
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createElement, Fragment, isValidElement, useEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -156,12 +161,27 @@ vi.mock('@/auth/useAppLock', () => ({
     useAppLock: () => ({ State: appLockMock.state, Unlock: appLockMock.unlock }),
 }));
 
+vi.mock('@/hooks/useAgents', () => ({
+    useAgents: () => ({
+        agents: [{ id: 'a-1', name: 'Sage', description: 'General assistant', initial: 'S', color: '#4A6CF7' }],
+        loading: false,
+    }),
+}));
+
+vi.mock('@/data/services/attachments', () => ({
+    CapturePhoto: vi.fn(async () => null),
+    PickDocument: vi.fn(async () => null),
+    PickImageFromLibrary: vi.fn(async () => null),
+}));
+
 vi.mock('@/components/Icon', async () => {
     const { createElement: h } = await import('react');
     return { Icons: new Proxy({}, { get: (_target, name) => () => h('Icon', { name: String(name) }) }) };
 });
 
 import { AppLockGate } from '@/auth/AppLockGate';
+import { AgentPicker } from '@/components/AgentPicker';
+import { AttachmentPicker } from '@/components/AttachmentPicker';
 import { CreateMobileNotetakerController } from '@/notetaker/mobile-notetaker-runtime';
 import {
     DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
@@ -259,7 +279,21 @@ function collectHosts(node: RenderOutput): HostNode[] {
     return [node, ...collectHosts(node.children)];
 }
 
-describe('AppLockGate preserves mounted session state across lock -> unlock (F-6)', () => {
+function listRuntimeTsFiles(dir: string, acc: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+        if (entry === '__tests__' || entry === 'node_modules') continue;
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+            listRuntimeTsFiles(full, acc);
+        } else if (full.endsWith('.ts') || full.endsWith('.tsx')) {
+            acc.push(full);
+        }
+    }
+    return acc;
+}
+
+describe('AppLockGate preserves mounted session state and hides all native Modals across lock -> unlock', () => {
     beforeEach(() => {
         runtime.reset();
         appLockMock.state = 'unlocked';
@@ -272,7 +306,7 @@ describe('AppLockGate preserves mounted session state across lock -> unlock (F-6
         runtime.reset();
     });
 
-    it('keeps Notetaker presenter mounted without Dispose, hides summary Modal while locked, and restores it on unlock', async () => {
+    it('keeps Notetaker presenter mounted without Dispose, hides summary Modal while locked/authenticating, and restores it on unlock', async () => {
         let mountCount = 0;
         let unmountCount = 0;
         const presenterBox: { current: NotetakerSessionPresenter | null } = { current: null };
@@ -347,7 +381,7 @@ describe('AppLockGate preserves mounted session state across lock -> unlock (F-6
         tree = commitRender(appTree());
         let hosts = collectHosts(tree);
         expect(hosts.find((n) => n.props.testID === 'app-lock-overlay')).toBeUndefined();
-        expect(hosts.find((n) => n.type === 'Modal')).toBeDefined();
+        expect(hosts.find((n) => n.type === 'Modal')?.props.visible).toBe(true);
         expect(snapshotBox.current?.Entries).toHaveLength(2);
         expect(snapshotBox.current?.Summary?.Title).toBe('Board Sync');
 
@@ -368,18 +402,20 @@ describe('AppLockGate preserves mounted session state across lock -> unlock (F-6
         expect(content?.props.pointerEvents).toBe('none');
         expect(content?.props.importantForAccessibility).toBe('no-hide-descendants');
         expect(content?.props.accessibilityElementsHidden).toBe(true);
-        expect(hosts.find((n) => n.type === 'Modal')).toBeUndefined();
+        expect(hosts.find((n) => n.type === 'Modal')?.props.visible).toBe(false);
         expect(backHandlerMock.listeners.size).toBe(1);
         for (const handler of backHandlerMock.listeners) {
             expect(handler()).toBe(true);
         }
 
-        // 3. Biometric prompt in flight ('authenticating') still preserves mount and keeps overlay active
+        // 3. Biometric prompt in flight ('authenticating') still preserves mount, overlay, and hidden Modal
         appLockMock.state = 'authenticating';
         tree = commitRender(appTree());
+        hosts = collectHosts(tree);
         expect(mountCount).toBe(1);
         expect(unmountCount).toBe(0);
-        expect(collectHosts(tree).find((n) => n.props.testID === 'app-lock-overlay')).toBeDefined();
+        expect(hosts.find((n) => n.props.testID === 'app-lock-overlay')).toBeDefined();
+        expect(hosts.find((n) => n.type === 'Modal')?.props.visible).toBe(false);
 
         // 4. Unlock -> overlay disappears, Modal summary sheet & all entries are restored untouched
         appLockMock.state = 'unlocked';
@@ -393,12 +429,83 @@ describe('AppLockGate preserves mounted session state across lock -> unlock (F-6
         expect(unlockedContent?.props.pointerEvents).toBe('auto');
         expect(unlockedContent?.props.importantForAccessibility).toBe('auto');
         expect(unlockedContent?.props.accessibilityElementsHidden).toBe(false);
-        expect(hosts.find((n) => n.type === 'Modal')).toBeDefined();
+        expect(hosts.find((n) => n.type === 'Modal')?.props.visible).toBe(true);
         expect(backHandlerMock.listeners.size).toBe(0);
 
         expect(presenterBox.current!.GetSnapshot().Entries).toHaveLength(2);
         expect(presenterBox.current!.GetSnapshot().Entries[0].Text).toBe('TODO: Send board packet');
         expect(presenterBox.current!.GetSnapshot().Entries[1].Text).toBe('Q4 budget approved');
         expect(presenterBox.current!.GetSnapshot().Summary?.Title).toBe('Board Sync');
+    });
+
+    it('hides open AgentPicker and AttachmentPicker Modals during locked and authenticating and restores them on unlock', () => {
+        const renderPickers = () =>
+            createElement(
+                AppLockGate,
+                null,
+                createElement(
+                    Fragment,
+                    null,
+                    createElement(AgentPicker, {
+                        Visible: true,
+                        Title: 'Choose default agent',
+                        Subtitle: 'Applies to new chats',
+                        SelectedName: 'Sage',
+                        OnClose: vi.fn(),
+                        OnSelect: vi.fn(),
+                    }),
+                    createElement(AttachmentPicker, {
+                        Visible: true,
+                        OnClose: vi.fn(),
+                        OnPicked: vi.fn(),
+                    }),
+                ),
+            );
+
+        // Unlocked: both native Modals are visible
+        appLockMock.state = 'unlocked';
+        let modals = collectHosts(commitRender(renderPickers())).filter((n) => n.type === 'Modal');
+        expect(modals).toHaveLength(2);
+        expect(modals.every((m) => m.props.visible === true)).toBe(true);
+
+        // Locked: both native Modals yield (visible === false) so neither floats above LockScreen
+        appLockMock.state = 'locked';
+        modals = collectHosts(commitRender(renderPickers())).filter((n) => n.type === 'Modal');
+        expect(modals).toHaveLength(2);
+        expect(modals.every((m) => m.props.visible === false)).toBe(true);
+
+        // Authenticating: both native Modals remain hidden
+        appLockMock.state = 'authenticating';
+        modals = collectHosts(commitRender(renderPickers())).filter((n) => n.type === 'Modal');
+        expect(modals).toHaveLength(2);
+        expect(modals.every((m) => m.props.visible === false)).toBe(true);
+
+        // Unlocked again: both native Modals seamlessly reappear with their open state preserved
+        appLockMock.state = 'unlocked';
+        modals = collectHosts(commitRender(renderPickers())).filter((n) => n.type === 'Modal');
+        expect(modals).toHaveLength(2);
+        expect(modals.every((m) => m.props.visible === true)).toBe(true);
+    });
+
+    it('static guard: no runtime source file under src/ or app/ uses raw react-native Modal outside LockAwareModal', () => {
+        const mobileAppRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+        const files = [
+            ...listRuntimeTsFiles(join(mobileAppRoot, 'src')),
+            ...listRuntimeTsFiles(join(mobileAppRoot, 'app')),
+        ];
+        const allowedPath = join(mobileAppRoot, 'src', 'auth', 'LockAwareModal.tsx');
+        const violations: string[] = [];
+
+        for (const file of files) {
+            if (file === allowedPath) continue;
+            const content = readFileSync(file, 'utf8');
+            const importsRawModal = /imports*{[^}]*Modal[^}]*}s*froms*['"]react-native['"]/.test(content);
+            const rendersRawModal = /<Modal[s>]/.test(content);
+            if (importsRawModal || rendersRawModal) {
+                violations.push(relative(mobileAppRoot, file));
+            }
+        }
+
+        expect(violations).toEqual([]);
     });
 });
