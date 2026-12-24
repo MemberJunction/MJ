@@ -95,9 +95,10 @@ describe('DataArtifactViewerComponent — synced saved-query export & multi-tabl
 
     const snapshot = viewer.GetCurrentStateSnapshot();
     expect(snapshot).not.toBeNull();
-    expect(snapshot!.tables[0].rows).toEqual(liveRows);
-    expect(snapshot!.tables[0].metadata?.rowCount).toBe(2);
-    expect(snapshot!.tables[0].metadata?.totalAvailableRows).toBe(15);
-    expect(snapshot!.tables[0].metadata?.executionTimeMs).toBe(48);
+    const firstTable = snapshot!.tables?.[0];
+    expect(firstTable?.rows).toEqual(liveRows);
+    expect(firstTable?.metadata?.rowCount).toBe(2);
+    expect(firstTable?.metadata?.totalAvailableRows).toBe(15);
+    expect(firstTable?.metadata?.executionTimeMs).toBe(48);
   });
 });
