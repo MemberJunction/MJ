@@ -3,7 +3,7 @@
   <div class="mj-qv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
 
   <!-- Header bar when query is loaded -->
-  @if (QueryInfo) {
+  @if (QueryInfo && !HideHeader) {
     <div class="query-header">
       <div class="query-info">
         <h3 class="query-name">{{ QueryInfo.Name }}</h3>
@@ -130,22 +130,26 @@
         }
         <!-- Configure Display & Drill-Downs button -->
         <button
+          mjButton
+          Variant="outline"
+          Size="sm"
           type="button"
-          (click)="OpenDisplayConfigDrawer()"
+          (click)="OpenDisplayConfigDrawer('display')"
           [disabled]="IsLoading"
-          class="btn btn-secondary"
           data-testid="qv-configure-display-btn"
-          title="Configure display and drill-downs"
+          title="Configure display options and drill-downs"
           aria-label="Configure display and drill-downs">
-          <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
-          Drill-Downs
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          Display &amp; Drill-Downs
         </button>
         <!-- Info button -->
         <button
+          mjButton
+          Variant="outline"
+          Size="sm"
           type="button"
           (click)="OpenInfoPanel()"
           [disabled]="IsLoading"
-          class="btn btn-secondary"
           title="Query information"
           aria-label="Query information">
           <i class="fa-solid fa-info-circle" aria-hidden="true"></i>
@@ -154,13 +158,15 @@
         <!-- Parameters button -->
         @if (HasParameters) {
           <button
+            mjButton
+            Variant="outline"
+            Size="sm"
             type="button"
             (click)="OpenParametersPanel()"
             [disabled]="IsLoading"
-            class="btn btn-secondary"
             title="Edit parameters"
             aria-label="Edit parameters">
-            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            <i class="fa-solid fa-filter" aria-hidden="true"></i>
             Parameters
           </button>
         }
@@ -233,7 +239,7 @@
         (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
         [AllowDrilldownNavigation]="DrilldownNavigateRequested.observed"
         (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)"
-        (ConfigureDrilldownRequested)="OpenDisplayConfigDrawer()"
+        (ConfigureDrilldownRequested)="OpenDisplayConfigDrawer('drilldowns')"
         (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
         (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
         (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
@@ -259,7 +265,7 @@
     }
   </div>
 
-  <!-- Configure Display & Drill-Downs slide-over drawer -->
+  <!-- Configure Display & Drill-Downs 2-tab resizable slide-over drawer -->
   @if (ShowDisplayConfigDrawer && QueryInfo) {
     <div
       class="qv-config-drawer-backdrop"
@@ -269,16 +275,34 @@
     <aside
       #displayConfigDrawer
       class="qv-config-drawer"
+      [class.qv-config-drawer--resizing]="IsResizingDisplayDrawer"
+      [style.width.px]="DisplayDrawerWidthPx"
       role="dialog"
       aria-modal="true"
       tabindex="-1"
       aria-label="Configure Display and Drill-Downs"
       data-testid="qv-display-config-drawer"
       (keydown.escape)="CloseDisplayConfigDrawer()">
+      <div
+        class="qv-drawer-resize-handle"
+        [class.qv-drawer-resize-handle--active]="IsResizingDisplayDrawer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize display configuration drawer"
+        tabindex="0"
+        data-testid="qv-display-drawer-resize-handle"
+        [attr.aria-valuenow]="DisplayDrawerWidthPx"
+        [attr.aria-valuemin]="MinDisplayDrawerWidthPx"
+        [attr.aria-valuemax]="MaxDisplayDrawerWidthPx"
+        title="Drag to resize (double-click to reset)"
+        (mousedown)="OnDisplayDrawerResizeStart($event)"
+        (dblclick)="ResetDisplayDrawerWidth()"
+        (keydown)="OnDisplayDrawerResizeKeydown($event)">
+      </div>
       <div class="qv-config-drawer-header">
         <div class="qv-config-drawer-title-wrap">
-          <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
-          <h4>Configure Display &amp; Drill-Downs</h4>
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          <h4>Display &amp; Drill-Downs</h4>
           <span class="qv-config-drawer-mode">{{ NormalizedActiveViewType }}</span>
         </div>
         <button
@@ -290,38 +314,83 @@
           ×
         </button>
       </div>
-      <div class="qv-config-drawer-body">
-        <mj-master-detail-prop-sheet
-          [Provider]="ProviderToUse"
-          [Schema]="QuerySchema"
-          [SampleRows]="DisplayRows"
-          [ParentQueryParameters]="LastRunParameters"
-          [DrilldownTargetMode]="IsDrilldownTargetModalityActive"
-          [Config]="ActiveGridMasterDetailConfig"
-          [DrilldownTarget]="ActiveModalityDrilldownTarget"
-          (ConfigChange)="OnQueryMasterDetailConfigChange($event)"
-          (DrilldownTargetChange)="OnQueryDrilldownTargetChange($event)">
-        </mj-master-detail-prop-sheet>
+      <div class="qv-config-drawer-tabs" role="tablist" aria-label="Configuration sections">
+        <button
+          type="button"
+          role="tab"
+          class="qv-config-drawer-tab"
+          [class.qv-config-drawer-tab--active]="DisplayConfigDrawerTab === 'display'"
+          [attr.aria-selected]="DisplayConfigDrawerTab === 'display'"
+          data-testid="qv-drawer-tab-display"
+          (click)="SelectDisplayConfigDrawerTab('display')">
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          Display
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="qv-config-drawer-tab"
+          [class.qv-config-drawer-tab--active]="DisplayConfigDrawerTab === 'drilldowns'"
+          [attr.aria-selected]="DisplayConfigDrawerTab === 'drilldowns'"
+          data-testid="qv-drawer-tab-drilldowns"
+          (click)="SelectDisplayConfigDrawerTab('drilldowns')">
+          <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+          Drill-Downs
+        </button>
       </div>
-      @if (CanSaveView) {
-        <div class="qv-config-drawer-footer">
+      <div class="qv-config-drawer-body">
+        @if (DisplayConfigDrawerTab === 'display') {
+          <mj-display-config-prop-sheet
+            [ViewType]="NormalizedActiveViewType"
+            [Schema]="QuerySchema"
+            [DisplayConfiguration]="ActiveDisplayConfig"
+            [ViewTypes]="ViewTypes ?? []"
+            [AllowViewTypeSwitch]="AllowViewSwitch"
+            (ViewTypeChange)="OnDisplayPropSheetViewTypeChange($event)"
+            (DisplayConfigurationChange)="OnDisplayPropSheetConfigChange($event)">
+          </mj-display-config-prop-sheet>
+        } @else {
+          <mj-master-detail-prop-sheet
+            [Provider]="ProviderToUse"
+            [Schema]="QuerySchema"
+            [SampleRows]="DisplayRows"
+            [ParentQueryParameters]="LastRunParameters"
+            [DrilldownTargetMode]="IsDrilldownTargetModalityActive"
+            [Config]="ActiveGridMasterDetailConfig"
+            [DrilldownTarget]="ActiveModalityDrilldownTarget"
+            (ConfigChange)="OnQueryMasterDetailConfigChange($event)"
+            (DrilldownTargetChange)="OnQueryDrilldownTargetChange($event)">
+          </mj-master-detail-prop-sheet>
+        }
+      </div>
+      <div class="qv-config-drawer-footer">
+        @if (CanSaveView) {
           <button
+            mjButton
+            Variant="primary"
+            Size="sm"
             type="button"
-            class="btn btn-primary"
             data-testid="qv-display-config-save-btn"
             [disabled]="IsSavingView"
             (click)="SaveDisplayState()">
             <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
             Save to Query
           </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            (click)="CloseDisplayConfigDrawer()">
-            Done
-          </button>
-        </div>
-      }
+        } @else {
+          <span class="qv-config-drawer-readonly-note" data-testid="qv-display-config-readonly-note">
+            <i class="fa-solid fa-eye" aria-hidden="true"></i>
+            Session preview only (read-only)
+          </span>
+        }
+        <button
+          mjButton
+          Variant="outline"
+          Size="sm"
+          type="button"
+          (click)="CloseDisplayConfigDrawer()">
+          Done
+        </button>
+      </div>
     </aside>
   }
 

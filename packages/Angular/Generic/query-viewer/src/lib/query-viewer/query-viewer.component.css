@@ -370,7 +370,8 @@ mj-data-viewer {
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(480px, 92vw);
+    min-width: 380px;
+    max-width: 85vw;
     display: flex;
     flex-direction: column;
     background: var(--mj-bg-surface);
@@ -378,6 +379,73 @@ mj-data-viewer {
     border-left: 1px solid var(--mj-border-default);
     box-shadow: -8px 0 24px color-mix(in srgb, var(--mj-text-primary) 16%, transparent);
     z-index: 1050;
+}
+
+.qv-config-drawer--resizing {
+    user-select: none;
+}
+
+.qv-drawer-resize-handle {
+    position: absolute;
+    top: 0;
+    left: -3px;
+    bottom: 0;
+    width: 7px;
+    cursor: ew-resize;
+    z-index: 2;
+    background: transparent;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.qv-drawer-resize-handle:hover,
+.qv-drawer-resize-handle:focus-visible,
+.qv-drawer-resize-handle--active {
+    background: color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--mj-brand-primary) 55%, transparent);
+    outline: none;
+}
+
+.qv-config-drawer-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    padding: 6px 12px 0;
+    border-bottom: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface-card);
+}
+
+.qv-config-drawer-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--mj-text-secondary);
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.qv-config-drawer-tab:hover {
+    color: var(--mj-text-primary);
+}
+
+.qv-config-drawer-tab--active {
+    color: var(--mj-brand-primary);
+    border-bottom-color: var(--mj-brand-primary);
+}
+
+.qv-config-drawer-readonly-note {
+    margin-right: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--mj-text-muted);
 }
 
 .qv-config-drawer-header {
@@ -438,7 +506,7 @@ mj-data-viewer {
 .qv-config-drawer-footer {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 8px;
     padding: 10px 16px;
     border-top: 1px solid var(--mj-border-default);

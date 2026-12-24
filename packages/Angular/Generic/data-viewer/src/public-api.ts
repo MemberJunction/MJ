@@ -28,6 +28,7 @@ export * from './lib/renderers/cluster-data-renderer.component';
 export * from './lib/renderers/tag-cloud-data-renderer.component';
 export * from './lib/renderers/graph-data-renderer.component';
 export * from './lib/renderers/hierarchy-data-renderer.component';
+export * from './lib/prop-sheets/display-config-prop-sheet.component';
 export * from './lib/prop-sheets/master-detail-prop-sheet.component';
 export * from './lib/data-viewer/data-viewer.component';
 export * from './lib/data-viewer.module';

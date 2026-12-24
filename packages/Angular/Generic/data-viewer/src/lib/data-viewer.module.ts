@@ -1,5 +1,6 @@
 import { NgModule } from '@angular/core';
 import { MJDataViewerComponent } from './data-viewer/data-viewer.component';
+import { DisplayConfigPropSheetComponent } from './prop-sheets/display-config-prop-sheet.component';
 import { MasterDetailPropSheetComponent } from './prop-sheets/master-detail-prop-sheet.component';
 import { CalendarDataRendererComponent } from './renderers/calendar-data-renderer.component';
 import { CardsDataRendererComponent } from './renderers/cards-data-renderer.component';
@@ -17,6 +18,7 @@ import { TimelineDataRendererComponent } from './renderers/timeline-data-rendere
 
 const STANDALONE_COMPONENTS = [
   MJDataViewerComponent,
+  DisplayConfigPropSheetComponent,
   MasterDetailPropSheetComponent,
   GridDataRendererComponent,
   CardsDataRendererComponent,

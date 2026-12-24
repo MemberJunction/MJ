@@ -82,6 +82,14 @@ import {
     ToQueryEntityLinkEvent,
     ToQueryRowClickEvent,
 } from './query-display-state.helper';
+import {
+    ClampDrawerWidthPx,
+    ComputeDrawerKeyboardWidthPx,
+    DRAWER_RESIZE_FALLBACK_VIEWPORT_PX,
+    DRAWER_RESIZE_MIN_WIDTH_PX,
+    MaxDrawerWidthPx,
+    ParseSavedDrawerWidthPx,
+} from './drawer-resize.helper';
 
 /**
  * L3A source-bound composite component wrapping `<mj-data-viewer>` + `SavedQueryDataSource`
@@ -217,6 +225,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     /** Selection mode for the grid. */
     @Input() SelectionMode: QueryGridSelectionMode = 'single';
 
+    /** When true, suppresses the viewer'''s own top header bar (used when embedded inside an entity form). */
+    @Input() HideHeader: boolean = false;
+
     /** Whether to show the `<mj-data-viewer>` toolbar. */
     @Input() ShowToolbar: boolean = true;
 
@@ -296,6 +307,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     /** Fired when user wants to open the full query record. */
     @Output() OpenQueryRecord = new EventEmitter<{ queryId: string; queryName: string }>();
 
+    /** L3A-canonical alias fired when the user requests opening the full `MJ: Queries` entity form. */
+    @Output() OpenRecordRequested = new EventEmitter<{ queryId: string; queryName: string }>();
+
     /** Fired when a composition token ({{query:"..."}}) is clicked in the SQL info panel. */
     @Output() CompositionTokenClick = new EventEmitter<CompositionTokenClickEvent>();
 
@@ -368,9 +382,19 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public IsLoading: boolean = false;
     public IsSavingView: boolean = false;
     public ShowParamsPanel: boolean = false;
+    /** Per-user `UserInfoEngine` setting key storing preferred Display & Drill-Downs drawer width. */
+    public static readonly DISPLAY_DRAWER_WIDTH_SETTING_KEY = 'MJ.Queries.DisplayDrawerWidthPx';
+    /** Default pixel width of the 2-tab Display & Drill-Downs slide-over drawer. */
+    public static readonly DEFAULT_DISPLAY_DRAWER_WIDTH_PX = 520; // Comfortable 2-column property sheet width before user resize
+
     public ShowDisplayConfigDrawer: boolean = false;
+    public DisplayConfigDrawerTab: 'display' | 'drilldowns' = 'display';
+    public DisplayDrawerWidthPx: number = QueryViewerComponent.DEFAULT_DISPLAY_DRAWER_WIDTH_PX;
+    public IsResizingDisplayDrawer: boolean = false;
     @ViewChild('displayConfigDrawer') private displayConfigDrawerRef?: ElementRef<HTMLElement>;
     private previousDrawerTriggerEl: HTMLElement | null = null;
+    private readonly boundOnDisplayDrawerResizeMove = (event: MouseEvent): void => this.onDisplayDrawerResizeMove(event);
+    private readonly boundOnDisplayDrawerResizeEnd = (): void => this.onDisplayDrawerResizeEnd();
     public ShowInfoPanel: boolean = false;
     public ShowExportDialog: boolean = false;
     public ExportDialogConfig: ExportDialogConfig | null = null;
@@ -437,11 +461,14 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.exportService = exportService ?? tryInjectExportService();
     }
 
-    ngOnInit(): void {}
+    ngOnInit(): void {
+        this.loadSavedDisplayDrawerWidth();
+    }
 
     ngOnDestroy(): void {
         this.destroyed = true;
         this.clearPersistDebounce();
+        this.detachDisplayDrawerResizeListeners();
         document.removeEventListener('click', this.handleExcelMenuOutsideClick);
         this.destroy$.next();
         this.destroy$.complete();
@@ -1124,9 +1151,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return null;
     }
 
-    public OpenDisplayConfigDrawer(): void {
+    public OpenDisplayConfigDrawer(tab: 'display' | 'drilldowns' = 'display'): void {
         const active = typeof document !== 'undefined' ? document.activeElement : null;
         this.previousDrawerTriggerEl = active instanceof HTMLElement ? active : null;
+        this.DisplayConfigDrawerTab = tab;
+        this.loadSavedDisplayDrawerWidth();
         this.ShowDisplayConfigDrawer = true;
         this.cdr.markForCheck();
         queueMicrotask(() => {
@@ -1134,14 +1163,136 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         });
     }
 
+    public SelectDisplayConfigDrawerTab(tab: 'display' | 'drilldowns'): void {
+        if (this.DisplayConfigDrawerTab === tab) {
+            return;
+        }
+        this.DisplayConfigDrawerTab = tab;
+        this.cdr.markForCheck();
+    }
+
     public CloseDisplayConfigDrawer(): void {
         this.ShowDisplayConfigDrawer = false;
+        this.detachDisplayDrawerResizeListeners();
+        this.IsResizingDisplayDrawer = false;
         this.cdr.markForCheck();
         const trigger = this.previousDrawerTriggerEl;
         this.previousDrawerTriggerEl = null;
         if (trigger && trigger.isConnected) {
             queueMicrotask(() => trigger.focus());
         }
+    }
+
+    public OnDisplayPropSheetViewTypeChange(viewType: string): void {
+        this.SwitchViewType(viewType);
+    }
+
+    public OnDisplayPropSheetConfigChange(config: IDisplayConfiguration): void {
+        this.OnDataViewerDisplayConfigurationChange(config);
+        this.cdr.markForCheck();
+    }
+
+    public get MinDisplayDrawerWidthPx(): number {
+        return DRAWER_RESIZE_MIN_WIDTH_PX;
+    }
+
+    public get MaxDisplayDrawerWidthPx(): number {
+        return MaxDrawerWidthPx(this.getViewportWidthPx());
+    }
+
+    public OnDisplayDrawerResizeStart(event: MouseEvent): void {
+        event.preventDefault();
+        this.IsResizingDisplayDrawer = true;
+        this.cdr.markForCheck();
+        const attach = (): void => {
+            document.addEventListener('mousemove', this.boundOnDisplayDrawerResizeMove);
+            document.addEventListener('mouseup', this.boundOnDisplayDrawerResizeEnd);
+        };
+        if (this.ngZone) {
+            this.ngZone.runOutsideAngular(attach);
+        } else {
+            attach();
+        }
+    }
+
+    public OnDisplayDrawerResizeKeydown(event: KeyboardEvent): void {
+        const nextWidth = ComputeDrawerKeyboardWidthPx(
+            event.key,
+            event.shiftKey,
+            this.DisplayDrawerWidthPx,
+            QueryViewerComponent.DEFAULT_DISPLAY_DRAWER_WIDTH_PX,
+            this.getViewportWidthPx(),
+        );
+        if (nextWidth === null) {
+            return;
+        }
+        event.preventDefault();
+        this.DisplayDrawerWidthPx = nextWidth;
+        this.persistDisplayDrawerWidth();
+        this.cdr.markForCheck();
+    }
+
+    public ResetDisplayDrawerWidth(): void {
+        this.DisplayDrawerWidthPx = ClampDrawerWidthPx(
+            QueryViewerComponent.DEFAULT_DISPLAY_DRAWER_WIDTH_PX,
+            this.getViewportWidthPx(),
+        );
+        this.persistDisplayDrawerWidth();
+        this.cdr.markForCheck();
+    }
+
+    private loadSavedDisplayDrawerWidth(): void {
+        const raw = this.userInfoEngine?.GetSetting?.(QueryViewerComponent.DISPLAY_DRAWER_WIDTH_SETTING_KEY);
+        this.DisplayDrawerWidthPx = ParseSavedDrawerWidthPx(
+            raw,
+            QueryViewerComponent.DEFAULT_DISPLAY_DRAWER_WIDTH_PX,
+            this.getViewportWidthPx(),
+        );
+    }
+
+    private persistDisplayDrawerWidth(): void {
+        this.userInfoEngine?.SetSettingDebounced?.(
+            QueryViewerComponent.DISPLAY_DRAWER_WIDTH_SETTING_KEY,
+            String(this.DisplayDrawerWidthPx),
+        );
+    }
+
+    private onDisplayDrawerResizeMove(event: MouseEvent): void {
+        if (!this.IsResizingDisplayDrawer) {
+            return;
+        }
+        const viewport = this.getViewportWidthPx();
+        const nextWidth = ClampDrawerWidthPx(viewport - event.clientX, viewport);
+        if (nextWidth === this.DisplayDrawerWidthPx) {
+            return;
+        }
+        this.runInZoneAndMarkForCheck(() => {
+            this.DisplayDrawerWidthPx = nextWidth;
+        });
+    }
+
+    private onDisplayDrawerResizeEnd(): void {
+        if (!this.IsResizingDisplayDrawer) {
+            return;
+        }
+        this.detachDisplayDrawerResizeListeners();
+        this.persistDisplayDrawerWidth();
+        this.runInZoneAndMarkForCheck(() => {
+            this.IsResizingDisplayDrawer = false;
+        });
+    }
+
+    private detachDisplayDrawerResizeListeners(): void {
+        if (typeof document !== 'undefined') {
+            document.removeEventListener('mousemove', this.boundOnDisplayDrawerResizeMove);
+            document.removeEventListener('mouseup', this.boundOnDisplayDrawerResizeEnd);
+        }
+    }
+
+    private getViewportWidthPx(): number {
+        return typeof window !== 'undefined' && window.innerWidth > 0
+            ? window.innerWidth
+            : DRAWER_RESIZE_FALLBACK_VIEWPORT_PX;
     }
 
     public OnQueryMasterDetailConfigChange(nextSlot: GridMasterDetailSlotConfig): void {
@@ -1609,6 +1760,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     public OnOpenQueryRecord(event: { queryId: string; queryName: string }): void {
         this.OpenQueryRecord.emit(event);
+        this.OpenRecordRequested.emit(event);
     }
 
     public OnCompositionTokenClick(event: CompositionTokenClickEvent): void {
