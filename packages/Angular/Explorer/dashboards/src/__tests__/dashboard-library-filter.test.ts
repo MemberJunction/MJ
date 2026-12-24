@@ -120,7 +120,7 @@ describe('BuildLibraryRailSections', () => {
       { ID: 'x', Name: 'X', ParentID: 'y' },
       { ID: 'y', Name: 'Y', ParentID: 'x' },
     ] as unknown as MJDashboardCategoryEntity[];
-    const sections = BuildLibraryRailSections({ all: 0, mine: 0, shared: 0, favorites: 0, recent: 0 }, cats, new Map(), 0);
+    const sections = BuildLibraryRailSections({ all: 0, mine: 0, shared: 0, favorites: 0, recent: 0, record: 0 }, cats, new Map(), 0);
     expect(sections[1].items.map(i => i.id)).toEqual(['cat:root', 'cat:unc']);
   });
 });

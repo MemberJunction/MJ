@@ -89,6 +89,7 @@ describe('MJ: Queries Modern Left-Nav Form Architecture', () => {
     const spec: FormChromeSpec = {
       Layout: 'accordion',
       Groups: [],
+      RelatedRoles: new Map(),
       MoreSectionKeys: [],
       TitleBySectionKey: new Map(),
     };

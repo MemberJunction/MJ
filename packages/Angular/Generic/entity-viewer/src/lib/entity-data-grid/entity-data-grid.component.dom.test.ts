@@ -150,10 +150,6 @@ describe('EntityDataGridComponent (DOM)', () => {
       paginationGetTotalPages(): number;
       paginationGoToPage(p: number): void;
     }
-    interface GridApiTestAccessor {
-      gridApi: FakeBulkEditGridApi;
-    }
-
     const f = render();
     const grid = f.componentInstance;
     const viewport = document.createElement('div');
@@ -163,18 +159,19 @@ describe('EntityDataGridComponent (DOM)', () => {
 
     const goToPage = vi.fn();
     let totalPages = 5;
-    (grid as GridApiTestAccessor).gridApi = {
+    const fakeGridApi: FakeBulkEditGridApi = {
       isDestroyed: () => false,
       getGridOption: (k: string) => (k === 'pagination' ? true : undefined),
       paginationGetCurrentPage: () => 3,
       paginationGetTotalPages: () => totalPages,
       paginationGoToPage: goToPage,
     };
+    Object.defineProperty(grid, 'gridApi', { value: fakeGridApi, writable: true, configurable: true });
     const refreshSpy = vi.spyOn(grid, 'Refresh').mockImplementation(async () => {
       viewport.scrollTop = 0; // Simulate AG Grid resetting viewport scroll on rowData replace
     });
 
-    await grid.OnBulkEditCompleted({ success: true, updatedCount: 2, failedCount: 0, errors: [] });
+    await grid.OnBulkEditCompleted({ success: true, totalAttempted: 2, updatedCount: 2, batchCount: 1, failedBatchIndices: [] });
     await Promise.resolve();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(goToPage).toHaveBeenCalledWith(3);
@@ -183,7 +180,7 @@ describe('EntityDataGridComponent (DOM)', () => {
     // Clamps to last valid page when total pages shrank after bulk edit
     goToPage.mockClear();
     totalPages = 2;
-    await grid.OnBulkEditCompleted({ success: true, updatedCount: 2, failedCount: 0, errors: [] });
+    await grid.OnBulkEditCompleted({ success: true, totalAttempted: 2, updatedCount: 2, batchCount: 1, failedBatchIndices: [] });
     await Promise.resolve();
     expect(goToPage).toHaveBeenCalledWith(1);
     expect(viewport.scrollTop).toBe(320);
