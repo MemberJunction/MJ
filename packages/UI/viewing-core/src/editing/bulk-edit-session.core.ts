@@ -58,6 +58,7 @@ import type { ViewingRecord } from '../types/view-metadata.types.js';
 import { BuildPkString } from '../utils/record.util.js';
 import { BulkEditAuthPolicy } from './bulk-edit-auth-policy.js';
 import {
+  DEFAULT_BULK_EDIT_PREVIEW_LIMIT,
   ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
   type BulkExecuteFieldRulesInput,
   type BulkExecuteFieldRulesOutput,
@@ -271,7 +272,10 @@ export class BulkEditSessionCore {
   }
 
   /** Runs a server-side non-mutating Dry-Run Preview via `Entity.BulkExecuteFieldRules` (`Mode: 'preview'`), optionally scoped to a subset of keys (e.g. partial-failure retry). */
-  public async RunPreviewAsync(recordKeysOverride?: readonly string[]): Promise<BulkExecuteFieldRulesOutput | null> {
+  public async RunPreviewAsync(
+    recordKeysOverride?: readonly string[],
+    previewLimit: number = DEFAULT_BULK_EDIT_PREVIEW_LIMIT,
+  ): Promise<BulkExecuteFieldRulesOutput | null> {
     const targetKeys = recordKeysOverride ? [...recordKeysOverride] : [...this.selectedKeys];
     const ruleSet = this.ToFieldRuleSet();
     const validation = this.validateRuleSet(ruleSet);
@@ -313,6 +317,7 @@ export class BulkEditSessionCore {
       RuleSet: ruleSet,
       Mode: 'preview',
       TemplateRecordProcessID: this.activeTemplateId,
+      PreviewLimit: previewLimit,
     };
 
     try {
@@ -350,6 +355,8 @@ export class BulkEditSessionCore {
           TotalRecordCount: out.TotalAttempted,
           TotalFieldUpdates: changedUpdates,
           ErrorCount: errorCount,
+          PreviewSampled: out.PreviewSampled,
+          PreviewedRecordCount: out.PreviewedRecordCount,
           EstimatedAiCostUsd: out.EstimatedAiCostUsd,
           EstimatedAiTokens: out.EstimatedAiTokens,
           Items: items,
@@ -835,11 +842,7 @@ export class BulkEditSessionCore {
       }
     }
 
-    const nameField = this.entity.NameField?.Name;
-    const rawLabel = nameField ? safeRow[nameField] : undefined;
-    const recordLabel = rawLabel != null && String(rawLabel).trim().length > 0
-      ? String(rawLabel)
-      : (this.selectedKeys[0] ?? 'Row 1');
+    const recordLabel = this.resolveRowDisplayName(safeRow, this.selectedKeys[0] ?? 'Row 1');
 
     const previews: Record<string, BulkEditStudioLiveRowPreview> = {};
     for (const draft of this.state.Rules) {
@@ -870,21 +873,90 @@ export class BulkEditSessionCore {
     this.updateState({ LiveRowPreviews: previews });
   }
 
+  private resolveRowDisplayName(row: Readonly<Record<string, unknown>>, fallbackKey: string): string {
+    const denied = this.currentUser && typeof this.entity.GetDeniedReadFields === 'function'
+      ? this.entity.GetDeniedReadFields(this.currentUser)
+      : new Set<string>();
+    const readSafe = (fieldName: string): string | null => {
+      if (denied.has(fieldName.toLowerCase())) return null;
+      const raw = row[fieldName];
+      if (raw === null || raw === undefined) return null;
+      const text = String(raw).trim();
+      return text.length > 0 ? text : null;
+    };
+
+    const nameFields = this.entity.Fields
+      .filter((f) => f.IsNameField)
+      .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
+    const hasLiteralName = nameFields.some((f) => f.Name.trim().toLowerCase() === 'name');
+    if (nameFields.length > 1 && !hasLiteralName) {
+      const parts = nameFields.map((f) => readSafe(f.Name)).filter((v): v is string => Boolean(v));
+      if (parts.length > 0) return parts.join(' ');
+    }
+
+    const nameField = this.entity.NameField?.Name;
+    if (nameField) {
+      const val = readSafe(nameField);
+      if (val) return val;
+    }
+
+    const firstField = this.entity.Fields.find((f) => f.Name.toLowerCase() === 'firstname');
+    const lastField = this.entity.Fields.find((f) => f.Name.toLowerCase() === 'lastname');
+    if (firstField || lastField) {
+      const parts = [firstField ? readSafe(firstField.Name) : null, lastField ? readSafe(lastField.Name) : null]
+        .filter((v): v is string => Boolean(v));
+      if (parts.length > 0) return parts.join(' ');
+    }
+
+    return fallbackKey;
+  }
+
+  private buildSelectedRowDisplayNameMap(): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const row of this.selectedRows) {
+      const key = BuildPkString(row, this.entity);
+      if (!key) continue;
+      const displayName = this.resolveRowDisplayName(row as Record<string, unknown>, '');
+      if (!displayName) continue;
+      const normalizedKey = key.trim().toLowerCase();
+      map.set(normalizedKey, displayName);
+      if (normalizedKey.includes('|') && !normalizedKey.includes('||')) {
+        const bare = normalizedKey.slice(normalizedKey.indexOf('|') + 1).trim();
+        if (bare) map.set(bare, displayName);
+      }
+    }
+    return map;
+  }
+
   private mapDiffItems(diffs: readonly BulkExecuteFieldRulesOutput['Diffs'][number][]): BulkEditStudioDiffItem[] {
     const displayByField = new Map<string, string>();
     for (const f of this.entity.Fields) {
       displayByField.set(f.Name.toLowerCase(), f.DisplayNameOrName || f.Name);
     }
-    return diffs.map((d) => ({
-      RecordKey: d.RecordKey,
-      RecordDisplayName: d.RecordDisplayName,
-      FieldName: d.FieldName,
-      FieldDisplayName: displayByField.get(d.FieldName.toLowerCase()) ?? d.FieldName,
-      OldValue: d.OldValue,
-      NewValue: d.NewValue,
-      Status: d.Status,
-      Message: d.Message,
-    }));
+    const clientNamesByKey = this.buildSelectedRowDisplayNameMap();
+    return diffs.map((d) => {
+      const trimmedServerName = (d.RecordDisplayName ?? '').trim();
+      const keyLower = d.RecordKey.trim().toLowerCase();
+      const bareKeyLower = keyLower.includes('|') ? keyLower.slice(keyLower.indexOf('|') + 1) : keyLower;
+      const serverNameIsRawKey =
+        trimmedServerName.length === 0 ||
+        trimmedServerName.toLowerCase() === keyLower ||
+        trimmedServerName.toLowerCase() === bareKeyLower;
+      const resolvedDisplayName = serverNameIsRawKey
+        ? (clientNamesByKey.get(keyLower) ?? clientNamesByKey.get(bareKeyLower) ?? (trimmedServerName || d.RecordKey))
+        : trimmedServerName;
+
+      return {
+        RecordKey: d.RecordKey,
+        RecordDisplayName: resolvedDisplayName,
+        FieldName: d.FieldName,
+        FieldDisplayName: displayByField.get(d.FieldName.toLowerCase()) ?? d.FieldName,
+        OldValue: d.OldValue,
+        NewValue: d.NewValue,
+        Status: d.Status,
+        Message: d.Message,
+      };
+    });
   }
 
   private fromFieldRuleSet(ruleSet: FieldRuleSet, explanations: readonly string[] = []): BulkEditStudioDraftRule[] {

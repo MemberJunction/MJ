@@ -11,11 +11,16 @@
 import {
   CreateDefaultBulkEditDraftRule,
   DraftRequiresDryRunPreview,
-  FilterBulkEditDiffItems,
+  FilterBulkEditPreviewGroups,
   FormatBulkEditDisplayValue,
+  FormatRecordKeyDisplay,
   GetBulkEditFormulaChips,
   GetBulkEditStarterChips,
+  GroupBulkEditPreviewByRecord,
   type BulkEditDiffFilter,
+  type BulkEditPreviewFieldChange,
+  type BulkEditPreviewGroupSummary,
+  type BulkEditPreviewRecordGroup,
   type BulkEditRuleSourceKind,
   type BulkEditStudioDraftRule,
   type BulkEditStudioFieldOption,
@@ -937,7 +942,8 @@ export class MJBulkEditStudioController {
   ): HTMLElement {
     const bar = makeEl(doc, 'div', 'mj-bes-live-eval');
     const left = makeEl(doc, 'span', '');
-    left.appendChild(doc.createTextNode(`Row 1 (${live.RecordLabel}): `));
+    const liveBadge = FormatRecordKeyDisplay(live.RecordLabel, live.RecordLabel);
+    left.appendChild(doc.createTextNode(`Row 1 (${liveBadge.Label}): `));
     if (live.Error) {
       left.appendChild(makeEl(doc, 'span', 'mj-bes-eval-err', `⚠ ${live.Error}`));
     } else if (live.Skipped) {
@@ -976,8 +982,11 @@ export class MJBulkEditStudioController {
     const panel = makeEl(doc, 'section', 'mj-bes-diff-panel');
     panel.setAttribute('aria-label', 'Dry-Run Diff Preview');
 
+    const fieldMetaMap = this.buildFieldDisplayMap();
+    const summary = GroupBulkEditPreviewByRecord(this.state.Preview.Items, fieldMetaMap);
+
     const head = makeEl(doc, 'div', 'mj-bes-diff-head');
-    head.appendChild(this.renderDiffFilterPills(doc));
+    head.appendChild(this.renderDiffFilterPills(doc, summary));
 
     const refreshBtn = makeEl(
       doc,
@@ -990,6 +999,10 @@ export class MJBulkEditStudioController {
     refreshBtn.addEventListener('click', () => this.onPreviewRequested?.());
     head.appendChild(refreshBtn);
     panel.appendChild(head);
+
+    if (this.state.Preview.HasCompletedPreview && !this.state.Preview.IsLoading) {
+      panel.appendChild(this.renderDiffSummaryBar(doc, summary));
+    }
 
     if (this.state.Preview.ErrorMessage) {
       const err = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--error', this.state.Preview.ErrorMessage);
@@ -1005,60 +1018,99 @@ export class MJBulkEditStudioController {
       panel.appendChild(warn);
     }
 
-    const scroll = makeEl(doc, 'div', 'mj-bes-diff-scroll');
-    const table = makeEl(doc, 'table', 'mj-bes-diff-table');
-    const thead = makeEl(doc, 'thead', '');
-    const htr = makeEl(doc, 'tr', '');
-    for (const col of ['Record', 'Field', 'Before → After', 'Status']) {
-      htr.appendChild(makeEl(doc, 'th', '', col));
-    }
-    thead.appendChild(htr);
-    table.appendChild(thead);
-
-    const tbody = makeEl(doc, 'tbody', '');
-    const visibleItems = FilterBulkEditDiffItems(this.state.Preview.Items, this.state.DiffFilter);
-    if (this.state.Preview.IsLoading) {
-      const tr = makeEl(doc, 'tr', '');
-      const td = makeEl(doc, 'td', 'mj-bes-diff-empty', 'Running server dry-run preview…');
-      td.colSpan = 4;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else if (visibleItems.length === 0) {
-      const tr = makeEl(doc, 'tr', '');
-      const msg = this.state.Preview.HasCompletedPreview
-        ? 'No diff rows match the current filter.'
-        : 'Click Preview Diff to inspect exact Before → After changes before applying.';
-      const td = makeEl(doc, 'td', 'mj-bes-diff-empty', msg);
-      td.colSpan = 4;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else {
-      for (const item of visibleItems) {
-        tbody.appendChild(this.renderDiffRow(doc, item));
-      }
-    }
-
-    table.appendChild(tbody);
-    scroll.appendChild(table);
-    panel.appendChild(scroll);
+    panel.appendChild(this.renderGroupedDiffBody(doc, summary));
     return panel;
   }
 
-  private renderDiffFilterPills(doc: Document): HTMLElement {
-    const pills = makeEl(doc, 'div', 'mj-bes-pills');
-    const allItems = this.state.Preview.Items;
-    const counts: Record<BulkEditDiffFilter, number> = {
-      all: allItems.length,
-      changed: allItems.filter((i) => i.Status === 'ready').length,
-      errors: allItems.filter((i) => i.Status === 'error').length,
-      unchanged: allItems.filter((i) => i.Status === 'unchanged' || i.Status === 'skipped').length,
-    };
+  private buildFieldDisplayMap(): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const f of this.state.WritableFields) {
+      map.set(f.Name.toLowerCase(), f.DisplayName);
+    }
+    for (const rf of this.state.ReadableFields) {
+      if (!map.has(rf.Name.toLowerCase())) {
+        map.set(rf.Name.toLowerCase(), rf.DisplayName);
+      }
+    }
+    return map;
+  }
 
+  private renderDiffSummaryBar(doc: Document, summary: BulkEditPreviewGroupSummary): HTMLElement {
+    const preview = this.state.Preview;
+    const isSampled = Boolean(preview.PreviewSampled && preview.PreviewedRecordCount != null);
+    const barCls = isSampled ? 'mj-bes-diff-summary mj-bes-diff-summary--sampled' : 'mj-bes-diff-summary';
+    const bar = makeEl(doc, 'div', barCls);
+
+    if (isSampled) {
+      const sampledCount = (preview.PreviewedRecordCount ?? summary.AllRecords).toLocaleString();
+      const totalCount = preview.TotalRecordCount.toLocaleString();
+      bar.appendChild(
+        makeEl(
+          doc,
+          'span',
+          'mj-bes-diff-summary-text',
+          `Showing first ${sampledCount} of ${totalCount} records — all ${totalCount} will be updated on Apply`,
+        ),
+      );
+      const changeWord = summary.TotalFieldChanges === 1 ? 'field change' : 'field changes';
+      bar.appendChild(
+        makeEl(doc, 'span', 'mj-bes-diff-summary-meta', `${summary.TotalFieldChanges.toLocaleString()} ${changeWord} in sample`),
+      );
+      return bar;
+    }
+
+    const recWord = summary.AllRecords === 1 ? 'record' : 'records';
+    const changeWord = summary.TotalFieldChanges === 1 ? 'field change' : 'field changes';
+    const caption =
+      summary.TotalFieldChanges > 0
+        ? `${summary.TotalFieldChanges.toLocaleString()} ${changeWord} across ${summary.AllRecords.toLocaleString()} ${recWord}`
+        : `No field changes across ${summary.AllRecords.toLocaleString()} ${recWord}`;
+    bar.appendChild(makeEl(doc, 'span', 'mj-bes-diff-summary-text', caption));
+    return bar;
+  }
+
+  private renderGroupedDiffBody(doc: Document, summary: BulkEditPreviewGroupSummary): HTMLElement {
+    const scroll = makeEl(doc, 'div', 'mj-bes-diff-scroll');
+    const visibleGroups = FilterBulkEditPreviewGroups(summary.Groups, this.state.DiffFilter);
+
+    if (this.state.Preview.IsLoading) {
+      scroll.appendChild(makeEl(doc, 'div', 'mj-bes-diff-empty', 'Running server dry-run preview…'));
+      return scroll;
+    }
+
+    if (visibleGroups.length === 0) {
+      const msg = this.state.Preview.HasCompletedPreview
+        ? 'No records match the current filter.'
+        : 'Click Preview Diff to inspect exact Before → After changes before applying.';
+      scroll.appendChild(makeEl(doc, 'div', 'mj-bes-diff-empty', msg));
+      return scroll;
+    }
+
+    const list = makeEl(doc, 'div', 'mj-bes-diff-list');
+    list.setAttribute('role', 'list');
+    list.setAttribute('aria-label', 'Previewed record changes');
+    for (const group of visibleGroups) {
+      list.appendChild(this.renderDiffRecordGroup(doc, group));
+    }
+    scroll.appendChild(list);
+    return scroll;
+  }
+
+  private renderDiffFilterPills(doc: Document, summary: BulkEditPreviewGroupSummary): HTMLElement {
+    const pills = makeEl(doc, 'div', 'mj-bes-pills');
     const defs: { key: BulkEditDiffFilter; label: string; extra?: string }[] = [
-      { key: 'all', label: `All (${counts.all})` },
-      { key: 'changed', label: `Changed (${counts.changed})`, extra: counts.changed > 0 ? 'mj-bes-pill--ok' : undefined },
-      { key: 'errors', label: `Errors (${counts.errors})`, extra: counts.errors > 0 ? 'mj-bes-pill--err' : undefined },
-      { key: 'unchanged', label: `Unchanged (${counts.unchanged})` },
+      { key: 'all', label: `All (${summary.AllRecords})` },
+      {
+        key: 'changed',
+        label: `Changed (${summary.ChangedRecords})`,
+        extra: summary.ChangedRecords > 0 ? 'mj-bes-pill--ok' : undefined,
+      },
+      {
+        key: 'errors',
+        label: `Errors (${summary.ErrorRecords})`,
+        extra: summary.ErrorRecords > 0 ? 'mj-bes-pill--err' : undefined,
+      },
+      { key: 'unchanged', label: `Unchanged (${summary.UnchangedRecords})` },
     ];
 
     for (const d of defs) {
@@ -1074,46 +1126,82 @@ export class MJBulkEditStudioController {
     return pills;
   }
 
-  private renderDiffRow(
-    doc: Document,
-    item: { RecordDisplayName: string; FieldDisplayName: string; OldValue: unknown; NewValue: unknown; Status: string; Message?: string },
-  ): HTMLElement {
-    const tr = makeEl(doc, 'tr', '');
-    tr.appendChild(makeEl(doc, 'td', '', item.RecordDisplayName));
-    tr.appendChild(makeEl(doc, 'td', '', item.FieldDisplayName));
+  private renderDiffRecordGroup(doc: Document, group: BulkEditPreviewRecordGroup): HTMLElement {
+    const toneMod =
+      group.Status === 'error'
+        ? 'mj-bes-rec-card--error'
+        : group.Status === 'ready'
+          ? 'mj-bes-rec-card--ready'
+          : 'mj-bes-rec-card--unchanged';
+    const card = makeEl(doc, 'div', `mj-bes-rec-card ${toneMod}`);
+    card.setAttribute('role', 'listitem');
+    card.dataset['recordKey'] = group.RecordKey;
 
-    const valTd = makeEl(doc, 'td', '');
-    if (item.Status === 'error') {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-status-err', item.Message ?? 'Evaluation error'));
-    } else if (item.Status === 'skipped') {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-status-skip', item.Message ?? 'Condition false (unchanged)'));
-    } else if (item.Status === 'unchanged') {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-status-skip', FormatBulkEditDisplayValue(item.OldValue)));
-    } else {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-val-old', FormatBulkEditDisplayValue(item.OldValue)));
-      valTd.appendChild(doc.createTextNode('→ '));
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-val-new', FormatBulkEditDisplayValue(item.NewValue)));
+    const formatted = FormatRecordKeyDisplay(group.RecordDisplayName, group.RecordKey);
+    const head = makeEl(doc, 'div', 'mj-bes-rec-head');
+    const titleWrap = makeEl(doc, 'div', 'mj-bes-rec-title');
+    const pillCls = formatted.IsAbbreviatedKey
+      ? 'mj-bes-rec-name-pill mj-bes-rec-name-pill--key'
+      : 'mj-bes-rec-name-pill';
+    const nameEl = makeEl(doc, 'span', pillCls, formatted.Label);
+    nameEl.dataset['testid'] = 'bulk-edit-preview-record-pill';
+    if (formatted.FullKeyTooltip) {
+      nameEl.title = formatted.FullKeyTooltip;
     }
-    tr.appendChild(valTd);
+    titleWrap.appendChild(nameEl);
+    head.appendChild(titleWrap);
+    head.appendChild(this.renderRecordGroupBadge(doc, group));
+    card.appendChild(head);
 
-    const statusTd = makeEl(doc, 'td', '');
-    const statusCls =
-      item.Status === 'ready'
-        ? 'mj-bes-status-ready'
-        : item.Status === 'error'
-          ? 'mj-bes-status-err'
-          : 'mj-bes-status-skip';
-    const statusText =
-      item.Status === 'ready'
-        ? '✓ Ready'
-        : item.Status === 'error'
-          ? 'Error'
-          : item.Status === 'skipped'
-            ? 'Skipped'
-            : 'Unchanged';
-    statusTd.appendChild(makeEl(doc, 'span', statusCls, statusText));
-    tr.appendChild(statusTd);
-    return tr;
+    const changesWrap = makeEl(doc, 'div', 'mj-bes-rec-changes');
+    for (const change of group.Changes) {
+      changesWrap.appendChild(this.renderRecordFieldChangeRow(doc, change));
+    }
+    card.appendChild(changesWrap);
+    return card;
+  }
+
+  private renderRecordGroupBadge(doc: Document, group: BulkEditPreviewRecordGroup): HTMLElement {
+    if (group.Status === 'error') {
+      const errWord = group.ErrorFieldCount === 1 ? 'error' : 'errors';
+      const label =
+        group.ChangedFieldCount > 0
+          ? `✕ ${group.ErrorFieldCount} ${errWord} · ${group.ChangedFieldCount} ready`
+          : `✕ ${group.ErrorFieldCount} ${errWord}`;
+      return makeEl(doc, 'span', 'mj-bes-rec-badge mj-bes-rec-badge--error', label);
+    }
+    if (group.Status === 'ready') {
+      const chWord = group.ChangedFieldCount === 1 ? 'change' : 'changes';
+      return makeEl(doc, 'span', 'mj-bes-rec-badge mj-bes-rec-badge--ready', `✓ ${group.ChangedFieldCount} ${chWord}`);
+    }
+    const label = group.Status === 'skipped' ? 'Skipped' : 'No changes';
+    return makeEl(doc, 'span', 'mj-bes-rec-badge mj-bes-rec-badge--skip', label);
+  }
+
+  private renderRecordFieldChangeRow(doc: Document, change: BulkEditPreviewFieldChange): HTMLElement {
+    const row = makeEl(doc, 'div', 'mj-bes-rec-change-row');
+    const fieldEl = makeEl(doc, 'span', 'mj-bes-rec-field', change.FieldDisplayName);
+    fieldEl.title = change.FieldDisplayName;
+    row.appendChild(fieldEl);
+
+    const valEl = makeEl(doc, 'div', 'mj-bes-rec-val');
+    if (change.Status === 'error') {
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-status-err', `✕ ${change.Message ?? 'Evaluation error'}`));
+    } else if (change.Status === 'skipped') {
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-status-skip', change.Message ?? 'Condition false (unchanged)'));
+    } else if (change.Status === 'unchanged') {
+      valEl.appendChild(
+        makeEl(doc, 'span', 'mj-bes-status-skip', `${FormatBulkEditDisplayValue(change.OldValue)} (unchanged)`),
+      );
+    } else {
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-val-old', FormatBulkEditDisplayValue(change.OldValue)));
+      const arrow = makeEl(doc, 'span', 'mj-bes-val-arrow', '→');
+      arrow.setAttribute('aria-hidden', 'true');
+      valEl.appendChild(arrow);
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-val-new', FormatBulkEditDisplayValue(change.NewValue)));
+    }
+    row.appendChild(valEl);
+    return row;
   }
 
   private renderProgressBanner(doc: Document): HTMLElement {
@@ -1180,8 +1268,10 @@ export class MJBulkEditStudioController {
     const applyLabel = this.state.Progress.IsRunning
       ? 'Applying…'
       : hasFreshValidPreview && this.state.Preview.TotalFieldUpdates > 0
-        ? `✓ Apply ${this.state.Preview.TotalFieldUpdates} Changes to ${this.state.Preview.ChangedRecordCount} Record(s)`
-        : `✓ Apply to ${this.state.SelectedCount} Record(s)`;
+        ? this.state.Preview.PreviewSampled
+          ? `✓ Apply to All ${this.state.SelectedCount.toLocaleString()} Record(s)`
+          : `✓ Apply ${this.state.Preview.TotalFieldUpdates} Changes to ${this.state.Preview.ChangedRecordCount} Record(s)`
+        : `✓ Apply to ${this.state.SelectedCount.toLocaleString()} Record(s)`;
 
     const applyBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--primary', applyLabel);
     applyBtn.type = 'button';

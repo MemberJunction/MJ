@@ -106,6 +106,46 @@ export interface BulkEditStudioDiffItem {
   Message?: string;
 }
 
+/** Resolved record header badge label & hover tooltip metadata for Dry-Run Preview cards. */
+export interface FormattedRecordKeyDisplay {
+  /** Human display name (e.g. `Jarek Ledoux`) or sleek abbreviated PK (e.g. `#ef2ac8eb`, `#4281`, `OrgID: ef2ac8eb · PersonID: 4ff5a9b0`). */
+  Label: string;
+  /** True when `Label` is a formatted primary-key fallback rather than a human display name. */
+  IsAbbreviatedKey: boolean;
+  /** Full human-readable primary key shown in hover tooltips (`title`). */
+  FullKeyTooltip: string;
+}
+
+/** Single field-level change nested inside a {@link BulkEditPreviewRecordGroup}. */
+export interface BulkEditPreviewFieldChange {
+  FieldName: string;
+  FieldDisplayName: string;
+  OldValue: unknown;
+  NewValue: unknown;
+  Status: 'ready' | 'unchanged' | 'skipped' | 'error';
+  Message?: string;
+}
+
+/** Aggregate per-record Dry-Run Preview group (one card/row per record containing all field changes). */
+export interface BulkEditPreviewRecordGroup {
+  RecordKey: string;
+  RecordDisplayName: string;
+  Status: 'ready' | 'unchanged' | 'skipped' | 'error';
+  Changes: readonly BulkEditPreviewFieldChange[];
+  ChangedFieldCount: number;
+  ErrorFieldCount: number;
+}
+
+/** Record-level filter counts and total field-change tally for the grouped Dry-Run Preview panel. */
+export interface BulkEditPreviewGroupSummary {
+  Groups: readonly BulkEditPreviewRecordGroup[];
+  AllRecords: number;
+  ChangedRecords: number;
+  ErrorRecords: number;
+  UnchangedRecords: number;
+  TotalFieldChanges: number;
+}
+
 /** Dry-run preview state rendered inside the studio drawer. */
 export interface BulkEditStudioPreviewState {
   IsLoading: boolean;
@@ -115,6 +155,8 @@ export interface BulkEditStudioPreviewState {
   TotalRecordCount: number;
   TotalFieldUpdates: number;
   ErrorCount: number;
+  PreviewSampled?: boolean;
+  PreviewedRecordCount?: number;
   EstimatedAiCostUsd?: number;
   EstimatedAiTokens?: number;
   Items: readonly BulkEditStudioDiffItem[];
@@ -282,6 +324,215 @@ export function GetBulkEditStarterChips(
     });
   }
   return chips;
+}
+
+/**
+ * Groups flat per-field dry-run diff items into one {@link BulkEditPreviewRecordGroup} per record,
+ * preserving first-seen record order and computing record-level filter counts (`error` > `ready` > `skipped` > `unchanged`).
+ */
+export function GroupBulkEditPreviewByRecord(
+  diffs: readonly BulkEditStudioDiffItem[],
+  fieldMetaMap?: ReadonlyMap<string, string>,
+): BulkEditPreviewGroupSummary {
+  const byRecord = new Map<
+    string,
+    {
+      RecordKey: string;
+      RecordDisplayName: string;
+      Changes: BulkEditPreviewFieldChange[];
+      ChangedFieldCount: number;
+      ErrorFieldCount: number;
+      HasSkipped: boolean;
+    }
+  >();
+
+  for (const item of diffs) {
+    const key = item.RecordKey;
+    let bucket = byRecord.get(key);
+    const trimmedName = (item.RecordDisplayName ?? '').trim();
+    const hasHumanName = trimmedName.length > 0 && trimmedName.toLowerCase() !== key.trim().toLowerCase();
+
+    if (!bucket) {
+      bucket = {
+        RecordKey: key,
+        RecordDisplayName: trimmedName || key,
+        Changes: [],
+        ChangedFieldCount: 0,
+        ErrorFieldCount: 0,
+        HasSkipped: false,
+      };
+      byRecord.set(key, bucket);
+    } else if (hasHumanName && bucket.RecordDisplayName.toLowerCase() === key.trim().toLowerCase()) {
+      bucket.RecordDisplayName = trimmedName;
+    }
+
+    const fieldDisplayName =
+      fieldMetaMap?.get(item.FieldName.toLowerCase()) ??
+      fieldMetaMap?.get(item.FieldName) ??
+      item.FieldDisplayName ??
+      item.FieldName;
+
+    bucket.Changes.push({
+      FieldName: item.FieldName,
+      FieldDisplayName: fieldDisplayName,
+      OldValue: item.OldValue,
+      NewValue: item.NewValue,
+      Status: item.Status,
+      Message: item.Message,
+    });
+
+    if (item.Status === 'ready') bucket.ChangedFieldCount++;
+    else if (item.Status === 'error') bucket.ErrorFieldCount++;
+    else if (item.Status === 'skipped') bucket.HasSkipped = true;
+  }
+
+  const groups: BulkEditPreviewRecordGroup[] = [];
+  let changedRecords = 0;
+  let errorRecords = 0;
+  let unchangedRecords = 0;
+  let totalFieldChanges = 0;
+
+  for (const bucket of byRecord.values()) {
+    const status: BulkEditPreviewRecordGroup['Status'] =
+      bucket.ErrorFieldCount > 0
+        ? 'error'
+        : bucket.ChangedFieldCount > 0
+          ? 'ready'
+          : bucket.HasSkipped
+            ? 'skipped'
+            : 'unchanged';
+
+    if (status === 'error') errorRecords++;
+    else if (status === 'ready') changedRecords++;
+    else unchangedRecords++;
+    totalFieldChanges += bucket.ChangedFieldCount;
+
+    groups.push({
+      RecordKey: bucket.RecordKey,
+      RecordDisplayName: bucket.RecordDisplayName,
+      Status: status,
+      Changes: bucket.Changes,
+      ChangedFieldCount: bucket.ChangedFieldCount,
+      ErrorFieldCount: bucket.ErrorFieldCount,
+    });
+  }
+
+  return {
+    Groups: groups,
+    AllRecords: groups.length,
+    ChangedRecords: changedRecords,
+    ErrorRecords: errorRecords,
+    UnchangedRecords: unchangedRecords,
+    TotalFieldChanges: totalFieldChanges,
+  };
+}
+
+/** Filters grouped per-record dry-run preview entries according to the active diff tab filter. */
+export function FilterBulkEditPreviewGroups(
+  groups: readonly BulkEditPreviewRecordGroup[],
+  filter: BulkEditDiffFilter,
+): BulkEditPreviewRecordGroup[] {
+  switch (filter) {
+    case 'changed':
+      return groups.filter((group) => group.Status === 'ready');
+    case 'errors':
+      return groups.filter((group) => group.Status === 'error');
+    case 'unchanged':
+      return groups.filter((group) => group.Status === 'unchanged' || group.Status === 'skipped');
+    case 'all':
+    default:
+      return [...groups];
+  }
+}
+
+const UUID_KEY_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHORT_SHA_UUID_LENGTH = 8; // Standard git short-SHA prefix length for compact UUID primary-key pills
+
+function abbreviateKeyValue(value: string): string {
+  const trimmed = value.trim();
+  return UUID_KEY_REGEX.test(trimmed) ? trimmed.slice(0, SHORT_SHA_UUID_LENGTH).toLowerCase() : trimmed;
+}
+
+function parseCompositeKeySegments(recordKey: string): Array<{ Field?: string; Value: string }> {
+  const trimmed = recordKey.trim();
+  if (!trimmed) return [];
+  return trimmed
+    .split('||')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      const pipeIdx = part.indexOf('|');
+      if (pipeIdx > 0) {
+        return {
+          Field: part.slice(0, pipeIdx).trim(),
+          Value: part.slice(pipeIdx + 1).trim(),
+        };
+      }
+      return { Value: part };
+    });
+}
+
+/**
+ * Formats a record's display name and composite primary key for UI pills & badges so internal
+ * `ID|<uuid>` URL segments are never exposed verbatim:
+ * - Real human name → `{ Label: 'Jarek Ledoux', IsAbbreviatedKey: false, FullKeyTooltip: 'ID: ...' }`
+ * - Single UUID PK → `{ Label: '#ef2ac8eb', IsAbbreviatedKey: true, FullKeyTooltip: 'ID: EF2AC8EB-...' }`
+ * - Single non-UUID PK → `{ Label: '#4281', IsAbbreviatedKey: true, FullKeyTooltip: 'ID: 4281' }`
+ * - Composite PK → `{ Label: 'OrgID: ef2ac8eb · PersonID: 4ff5a9b0', IsAbbreviatedKey: true, FullKeyTooltip: '...' }`
+ */
+export function FormatRecordKeyDisplay(
+  recordDisplayName: string | null | undefined,
+  recordKey: string,
+): FormattedRecordKeyDisplay {
+  const segments = parseCompositeKeySegments(recordKey);
+  const fullKeyTooltip =
+    segments.length > 0
+      ? segments.map((s) => (s.Field ? `${s.Field}: ${s.Value}` : s.Value)).join(' · ')
+      : recordKey.trim();
+
+  const trimmedName = (recordDisplayName ?? '').trim();
+  const rawKeyLower = recordKey.trim().toLowerCase();
+  const singleValLower = segments.length === 1 ? (segments[0]?.Value.toLowerCase() ?? '') : '';
+  const nameIsRawKey =
+    trimmedName.length === 0 ||
+    trimmedName.toLowerCase() === rawKeyLower ||
+    (singleValLower.length > 0 && trimmedName.toLowerCase() === singleValLower) ||
+    UUID_KEY_REGEX.test(trimmedName) ||
+    /^[A-Za-z0-9_]+\|[0-9a-f-]{8,}$/i.test(trimmedName);
+
+  if (!nameIsRawKey) {
+    return {
+      Label: trimmedName,
+      IsAbbreviatedKey: false,
+      FullKeyTooltip: fullKeyTooltip,
+    };
+  }
+
+  if (segments.length === 1) {
+    const val = segments[0]?.Value ?? recordKey.trim();
+    return {
+      Label: `#${abbreviateKeyValue(val)}`,
+      IsAbbreviatedKey: true,
+      FullKeyTooltip: fullKeyTooltip,
+    };
+  }
+
+  if (segments.length > 1) {
+    const label = segments
+      .map((s) => (s.Field ? `${s.Field}: ${abbreviateKeyValue(s.Value)}` : abbreviateKeyValue(s.Value)))
+      .join(' · ');
+    return {
+      Label: label,
+      IsAbbreviatedKey: true,
+      FullKeyTooltip: fullKeyTooltip,
+    };
+  }
+
+  return {
+    Label: '(record)',
+    IsAbbreviatedKey: true,
+    FullKeyTooltip: fullKeyTooltip,
+  };
 }
 
 /** Filters dry-run diff rows according to the active diff tab filter. */

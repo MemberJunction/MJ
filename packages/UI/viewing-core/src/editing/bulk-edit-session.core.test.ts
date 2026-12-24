@@ -577,4 +577,74 @@ describe('BulkEditAuthPolicy & BulkEditSessionCore (L2 pure TS)', () => {
       expect.anything(),
     );
   });
+
+  it('falls back to client SelectedRows multi-field IsNameField display name when server echoes raw RecordKey, and passes PreviewLimit + sampling flags', async () => {
+    const fields = [
+      makeField({ Name: 'ID', IsPrimaryKey: true, Sequence: 1 }),
+      makeField({ Name: 'FirstName', IsNameField: true, Sequence: 2 }),
+      makeField({ Name: 'LastName', IsNameField: true, Sequence: 3 }),
+      makeField({ Name: 'MiddleName', Sequence: 4 }),
+    ];
+    const peopleEntity = new EntityInfo({ ID: 'ent-people', Name: 'People', AllowUpdateAPI: true });
+    Object.defineProperty(peopleEntity, 'Fields', { value: fields, configurable: true });
+    peopleEntity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
+    peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+    peopleEntity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
+
+    const routeOp = vi.fn().mockResolvedValue({
+      Success: true,
+      Output: {
+        Success: true,
+        Mode: 'preview',
+        PreviewToken: 'tok-sampled',
+        TotalAttempted: 120,
+        PreviewSampled: true,
+        PreviewedRecordCount: 50,
+        ChangedRecordCount: 50,
+        UpdatedCount: 0,
+        SkippedCount: 0,
+        FailedCount: 0,
+        FailedRecordKeys: [],
+        Diffs: [
+          { RecordKey: 'ID|p-1', RecordDisplayName: 'ID|p-1', FieldName: 'MiddleName', OldValue: null, NewValue: 'Roberto', Status: 'ready' },
+          { RecordKey: 'ID|p-1', RecordDisplayName: 'ID|p-1', FieldName: 'LastName', OldValue: 'Ledoux', NewValue: 'Ledoux-Y', Status: 'ready' },
+        ],
+        ValidationErrors: [],
+        Warnings: [],
+      },
+    });
+    const provider = makeProvider(peopleEntity, { routeOp });
+    const session = new BulkEditSessionCore({
+      Entity: peopleEntity,
+      CurrentUser: makeUser(),
+      Provider: provider,
+      SelectedRows: [{ ID: 'p-1', FirstName: 'Jarek', LastName: 'Ledoux', MiddleName: null }],
+    });
+
+    session.SetRules([{
+      Id: 'r1',
+      TargetField: 'MiddleName',
+      SourceKind: 'static',
+      StaticValue: 'Roberto',
+      SourceField: 'MiddleName',
+      FormulaExpression: '',
+      LookupEntity: '',
+      LookupMatchField: '',
+      LookupMatchValueField: '',
+      LookupReturnField: '',
+      PromptID: '',
+      Condition: '',
+    }]);
+
+    await session.RunPreviewAsync();
+    expect(routeOp).toHaveBeenCalledWith(
+      ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
+      expect.objectContaining({ Mode: 'preview', PreviewLimit: 50 }),
+    );
+    const snap = session.GetSnapshot();
+    expect(snap.Preview.PreviewSampled).toBe(true);
+    expect(snap.Preview.PreviewedRecordCount).toBe(50);
+    expect(snap.Preview.TotalRecordCount).toBe(120);
+    expect(snap.Preview.Items.every((i) => i.RecordDisplayName === 'Jarek Ledoux')).toBe(true);
+  });
 });
