@@ -1296,7 +1296,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // Client-side filtering fallback (memoized on records ref + filter text + entity ID so child bindings stay referentially stable)
     const filterText = this.DebouncedFilterText?.trim().toLowerCase() ?? '';
     if (!filterText || !this.Entity) {
-      if (this.HiddenFieldMatches.size > 0) this.HiddenFieldMatches.clear();
+      if (this.HiddenFieldMatches.size > 0) {
+        this.HiddenFieldMatches.clear();
+        this.cachedFilteredSource = null;
+      }
       return records;
     }
     if (
