@@ -596,8 +596,12 @@ function uploadViaXhr(request: BinaryHttpUploadRequest): Promise<BinaryHttpUploa
 /** Fetch-based binary upload fallback (Node / environments without `XMLHttpRequest`). */
 async function uploadViaFetch(request: BinaryHttpUploadRequest): Promise<BinaryHttpUploadResponse> {
     const controller = new AbortController();
+    let timedOut = false;
     const onExternalAbort = (): void => controller.abort();
-    const timer = setTimeout(() => controller.abort(), request.TimeoutMs);
+    const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, request.TimeoutMs);
     request.Signal?.addEventListener('abort', onExternalAbort, { once: true });
     try {
         request.OnByteProgress?.(0, request.Body.byteLength);
@@ -612,6 +616,11 @@ async function uploadViaFetch(request: BinaryHttpUploadRequest): Promise<BinaryH
             request.OnByteProgress?.(request.Body.byteLength, request.Body.byteLength);
         }
         return { Ok: response.ok, Status: response.status, BodyText: bodyText };
+    } catch (error) {
+        if (timedOut && !request.Signal?.aborted) {
+            throw new Error(`File upload timed out after ${request.TimeoutMs}ms.`);
+        }
+        throw error;
     } finally {
         clearTimeout(timer);
         request.Signal?.removeEventListener('abort', onExternalAbort);
@@ -651,11 +660,12 @@ function hasDifferentOrigin(urlA: string, urlB: string): boolean {
 
 /**
  * Resolves the MJAPI HTTP base URL used for non-inline attachment uploads:
- * 1. If the user switched away from the build's default server (Tier 1 multi-tenant switch),
- *    always resolve from `ActiveGraphqlUrl` so file bytes never go to the previous tenant.
- * 2. Otherwise, if `ExplicitApiBaseUrl` (`EXPO_PUBLIC_MJ_API_BASE_URL`) is configured and
- *    targets the same origin as `ActiveGraphqlUrl` (or `ActiveGraphqlUrl` is unset), use it
- *    verbatim (preserving arbitrary `MJAPI_BASE_PATH`).
+ * 1. When a default server is known (`DefaultServerUrl` or `StampedDefaultServerUrl`),
+ *    detect a Tier 1 tenant switch strictly by `!AreSameMobileServerEndpoints(ActiveGraphqlUrl, defaultServer)`;
+ *    when no default server is known, fall back to comparing origins against `ExplicitApiBaseUrl`.
+ *    If switched, resolve from `ActiveGraphqlUrl` so bytes never post to a prior tenant.
+ * 2. Otherwise, when `ExplicitApiBaseUrl` (`EXPO_PUBLIC_MJ_API_BASE_URL`) is configured,
+ *    return it verbatim (preserving custom hosts/origins and arbitrary `MJAPI_BASE_PATH`).
  * 3. Otherwise normalize `ActiveGraphqlUrl` or `StampedDefaultServerUrl` via {@link BuildMobileApiBaseUrl}
  *    (cleanly handling `defaultServerUrl` values with or without a trailing `/graphql`).
  */
@@ -667,8 +677,9 @@ export function ResolveAttachmentApiBaseUrl(options: ResolveAttachmentApiBaseUrl
 
     const switchedTenant =
         Boolean(activeGraphql) &&
-        ((Boolean(defaultServer) && !AreSameMobileServerEndpoints(activeGraphql, defaultServer)) ||
-            (Boolean(explicit) && hasDifferentOrigin(activeGraphql, explicit)));
+        (Boolean(defaultServer)
+            ? !AreSameMobileServerEndpoints(activeGraphql, defaultServer)
+            : Boolean(explicit) && hasDifferentOrigin(activeGraphql, explicit));
 
     if (switchedTenant) {
         return BuildMobileApiBaseUrl(activeGraphql);

@@ -755,3 +755,76 @@ describe('telemetry redactor — F-16, F-17, F-18 hardening', () => {
         expect(elapsedGiant).toBeLessThan(500);
     });
 });
+
+describe('telemetry redactor & OTLP — F-21, F-22, F-23 hardening', () => {
+    it('redacts unterminated secrets and secrets/JWTs straddling MAX_REDACT_STRING_LENGTH (F-21)', () => {
+        const unterminated = '{"password":"hunter2secret';
+        const scrubbedUnterminated = RedactString(unterminated);
+        expect(scrubbedUnterminated).not.toContain('hunter2');
+        expect(scrubbedUnterminated).not.toContain('secret');
+
+        const unterminatedEscaped = '{"body":"{\\"password\\":\\"hunter2secret';
+        const scrubbedEscaped = RedactString(unterminatedEscaped);
+        expect(scrubbedEscaped).not.toContain('hunter2');
+        expect(scrubbedEscaped).not.toContain('secret');
+
+        // Password straddling the 16 KB truncation cut
+        const padBeforePass = 'x '.repeat(Math.floor((MAX_REDACT_STRING_LENGTH - 24) / 2));
+        const straddlingPass = `${padBeforePass}{"password":"hunter2secretvalue999"}`;
+        const scrubbedStraddlingPass = RedactString(straddlingPass);
+        expect(scrubbedStraddlingPass).not.toContain('hunter2');
+        expect(scrubbedStraddlingPass).not.toContain('secretvalue');
+
+        // JWT straddling the 16 KB truncation cut
+        const padBeforeJwt = 'y '.repeat(Math.floor((MAX_REDACT_STRING_LENGTH - 40) / 2));
+        const straddlingJwt = `${padBeforeJwt}${SAMPLE_JWT}`;
+        const scrubbedStraddlingJwt = RedactString(straddlingJwt);
+        expect(scrubbedStraddlingJwt).not.toContain('eyJhbGci');
+        expect(scrubbedStraddlingJwt).not.toContain('eyJzdWIi');
+    });
+
+    it('redacts array-valued secrets in plain and escaped JSON (F-22)', () => {
+        const plainCookieArray = '{"set-cookie":["sid=SECRETX; Path=/","b=SECRETY"],"ok":true}';
+        const scrubbedPlain = RedactString(plainCookieArray);
+        expect(scrubbedPlain).not.toContain('SECRETX');
+        expect(scrubbedPlain).not.toContain('SECRETY');
+        expect(scrubbedPlain).toBe(`{"set-cookie":${REDACTED_VALUE},"ok":true}`);
+
+        const escapedArray = '{"body":"{\\"password\\":[\\"hunter2\\",\\"hunter3\\"],\\"a\\":1}"}';
+        const scrubbedEscaped = RedactString(escapedArray);
+        expect(scrubbedEscaped).not.toContain('hunter2');
+        expect(scrubbedEscaped).not.toContain('hunter3');
+        expect(scrubbedEscaped).toBe(`{"body":"{\\"password\\":${REDACTED_VALUE},\\"a\\":1}"}`);
+    });
+
+    it('emits OTLP doubleValue for fractional numbers and intValue for integers (F-23)', async () => {
+        let capturedBody = '';
+        const sink = new HttpTelemetrySink({
+            Endpoint: 'https://otlp.acme.org/v1/logs',
+            Format: 'otlp',
+            FetchFn: async (_url, init) => {
+                capturedBody = String(init.body);
+                return { ok: true, status: 200 };
+            },
+        });
+
+        sink.CaptureMessage('metrics', 'info', {
+            Extra: { ratio: 0.75, retries: 3 },
+        });
+        await sink.Flush();
+
+        const payload = JSON.parse(capturedBody) as {
+            resourceLogs: Array<{
+                scopeLogs: Array<{
+                    logRecords: Array<{
+                        attributes: Array<{ key: string; value: { intValue?: string; doubleValue?: number } }>;
+                    }>;
+                }>;
+            }>;
+        };
+        const attrs = payload.resourceLogs[0].scopeLogs[0].logRecords[0].attributes;
+        expect(attrs.find((a) => a.key === 'extra.ratio')?.value).toEqual({ doubleValue: 0.75 });
+        expect(attrs.find((a) => a.key === 'extra.retries')?.value).toEqual({ intValue: '3' });
+        sink.Dispose();
+    });
+});

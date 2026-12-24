@@ -601,7 +601,7 @@ describe('inline vs non-inline MIME policy and extension inference (F-15)', () =
 });
 
 describe('ResolveAttachmentApiBaseUrl and dynamic transport base URL (F-10, F-14)', () => {
-    it('prefers explicit EXPO_PUBLIC_MJ_API_BASE_URL verbatim when targeting the active default server', () => {
+    it('prefers explicit EXPO_PUBLIC_MJ_API_BASE_URL verbatim when active equals default even on a different origin (F-20)', () => {
         expect(
             ResolveAttachmentApiBaseUrl({
                 ExplicitApiBaseUrl: 'https://api.acme.org/custom-api/',
@@ -610,6 +610,14 @@ describe('ResolveAttachmentApiBaseUrl and dynamic transport base URL (F-10, F-14
                 ActiveGraphqlUrl: 'https://api.acme.org/graphql',
             }),
         ).toBe('https://api.acme.org/custom-api');
+
+        expect(
+            ResolveAttachmentApiBaseUrl({
+                ExplicitApiBaseUrl: 'https://files.acme.org/mj/',
+                DefaultServerUrl: 'https://gql.acme.org/graphql',
+                ActiveGraphqlUrl: 'https://gql.acme.org/graphql',
+            }),
+        ).toBe('https://files.acme.org/mj');
     });
 
     it('switches upload base URL to tenant B when runtime active server differs from build-time tenant A (F-14)', () => {
@@ -680,5 +688,60 @@ describe('ResolveAttachmentApiBaseUrl and dynamic transport base URL (F-10, F-14
         expect(transport.GetStageUrl()).toBe('https://tenant-a.acme.org/media/upload-stage');
         activeBase = 'https://tenant-b.acme.org/api';
         expect(transport.GetStageUrl()).toBe('https://tenant-b.acme.org/api/media/upload-stage');
+    });
+});
+
+describe('DefaultBinaryHttpUpload fetch timeout classification (F-24)', () => {
+    it('classifies a fetch fallback timeout as a retryable network-error instead of cancelled', async () => {
+        const origXhr = globalThis.XMLHttpRequest;
+        const origFetch = globalThis.fetch;
+        try {
+            // Force fetch fallback path (no XMLHttpRequest)
+            Reflect.deleteProperty(globalThis, 'XMLHttpRequest');
+            globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+                new Promise((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => {
+                        const err = new Error('The operation was aborted.');
+                        err.name = 'AbortError';
+                        reject(err);
+                    });
+                })) as typeof fetch;
+
+            const transport: IAttachmentUploadTransport = {
+                RequestUploadSlot: vi.fn(async () => ({
+                    Mode: 'proxy' as const,
+                    UploadUrl: 'https://api.acme.org/media/upload-stage',
+                    Method: 'POST' as const,
+                    Headers: { Authorization: 'Bearer tok' },
+                })),
+                FinalizeUpload: vi.fn(),
+            };
+            const service = new AttachmentUploadService({
+                Transport: transport,
+                DefaultInlineThresholdBytes: 10,
+                TimeoutMs: 25,
+            });
+
+            const result = await service.Upload({
+                Attachment: makeAttachment({ name: 'big.pdf', mimeType: 'application/pdf', size: 128 }),
+                SizeBytes: 128,
+                ConversationDetailId: 'detail-1',
+                GetBytes: async () => new Uint8Array(128).fill(1),
+            });
+
+            expect(result).toMatchObject({
+                Ok: false,
+                Reason: 'network-error',
+                Retryable: true,
+            });
+            if (!result.Ok) {
+                expect(result.Message).toContain('timed out');
+            }
+        } finally {
+            if (origXhr !== undefined) {
+                globalThis.XMLHttpRequest = origXhr;
+            }
+            globalThis.fetch = origFetch;
+        }
     });
 });

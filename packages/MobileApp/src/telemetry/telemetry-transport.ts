@@ -146,6 +146,7 @@ interface OtlpAttribute {
     value: {
         stringValue?: string;
         intValue?: string;
+        doubleValue?: number;
         boolValue?: boolean;
     }; // case-violation-ok-legacy-back-compat: OpenTelemetry OTLP/JSON wire spec
 }
@@ -271,7 +272,9 @@ function toOtlpAttribute(key: string, value: string | number | boolean | null): 
         return { key, value: { boolValue: value } };
     }
     if (typeof value === 'number' && Number.isFinite(value)) {
-        return { key, value: { intValue: String(Math.trunc(value)) } };
+        return Number.isInteger(value)
+            ? { key, value: { intValue: String(value) } }
+            : { key, value: { doubleValue: value } };
     }
     return { key, value: { stringValue: value === null ? '' : String(value) } };
 }
