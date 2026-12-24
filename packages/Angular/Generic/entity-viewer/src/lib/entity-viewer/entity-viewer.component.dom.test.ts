@@ -30,6 +30,7 @@ class SwitcherStub { @Input() ActiveViewTypeID: string | null = null; @Input() E
 class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string | null = null; }
 @Component({ standalone: true, selector: 'mj-data-viewer', template: '<div class="data-viewer-stub"></div>' })
 class DataViewerStub {
+  @Input() AllowDrilldownNavigation?: boolean;
   @Input() Provider: unknown;
   @Input() GeoResolver: unknown;
   @Input() Schema: unknown;

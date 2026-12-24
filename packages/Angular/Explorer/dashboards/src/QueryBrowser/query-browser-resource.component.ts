@@ -1,3 +1,4 @@
+import type { DrilldownNavigateRequest } from '@memberjunction/ng-shared';
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, ElementRef, NgZone, HostListener, ViewChild } from '@angular/core';
 import { CodeEditorComponent } from '@memberjunction/ng-code-editor';
 import { Subject } from 'rxjs';
@@ -1445,6 +1446,11 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     private resetSelectedQueryRunState(): void {
         this.selectedQueryHasRun = false;
         this.selectedQueryRowCount = null;
+    }
+
+    /** Opens a drill-down target View or Query in a full Explorer tab. */
+    public OnDrilldownNavigateRequested(event: DrilldownNavigateRequest): void {
+      this.navigationService.OpenDrilldownTarget(event);
     }
 
     public OnOpenQueryRecord(event: { queryId: string; queryName: string }): void {

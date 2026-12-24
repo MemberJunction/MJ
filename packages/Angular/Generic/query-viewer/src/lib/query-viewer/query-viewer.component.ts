@@ -22,6 +22,8 @@ import { GeoDataEngine, MJQueryEntity, MJQueryEntityExtended, QueryEngine, UserI
 import {
     NormalizeBuiltInViewTypeName,
     type DisplayRecord,
+    type DrilldownTargetPanelConfig,
+    type GridMasterDetailSlotConfig,
     type IDisplayConfiguration,
 } from '@memberjunction/display-core';
 import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
@@ -34,7 +36,10 @@ import {
     MJDataViewerComponent,
     type AfterViewTypeSwitchEventArgs,
     type BeforeViewTypeSwitchEventArgs,
+    GetViewTypeConfigEntry,
+    UpsertViewTypeConfigEntry,
     type DataViewerDataRequest,
+    type DataViewerDrilldownNavigateEventArgs,
     type DataViewerRelatedRecordEventArgs,
     type DataViewerRowEventArgs,
     type ViewTypeRowLike,
@@ -314,6 +319,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     @Output() BeforeRowOpen = new EventEmitter<DataViewerRowEventArgs>();
     @Output() AfterRowOpen = new EventEmitter<DataViewerRowEventArgs>();
 
+    /** Fired when a nested detail panel or target-bound drilldown requests opening a target View or Query in a full tab. */
+    @Output() DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
+
     // ========================================
     // View Children
     // ========================================
@@ -360,6 +368,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public IsLoading: boolean = false;
     public IsSavingView: boolean = false;
     public ShowParamsPanel: boolean = false;
+    public ShowDisplayConfigDrawer: boolean = false;
+    @ViewChild('displayConfigDrawer') private displayConfigDrawerRef?: ElementRef<HTMLElement>;
+    private previousDrawerTriggerEl: HTMLElement | null = null;
     public ShowInfoPanel: boolean = false;
     public ShowExportDialog: boolean = false;
     public ExportDialogConfig: ExportDialogConfig | null = null;
@@ -1078,6 +1089,86 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.ActiveDisplayConfig = config;
         this.DisplayConfigurationChange.emit(config);
         this.schedulePerUserDisplayStateSave(config);
+    }
+
+    private static readonly DRILLDOWN_TARGET_MODALITIES: ReadonlySet<string> = new Set([
+        'Chart',
+        'Pivot',
+        'Map',
+        'Kanban',
+        'Cards',
+        'TagCloud',
+        'Cluster',
+        'Graph',
+    ]);
+
+    public get IsDrilldownTargetModalityActive(): boolean {
+        return QueryViewerComponent.DRILLDOWN_TARGET_MODALITIES.has(this.NormalizedActiveViewType);
+    }
+
+    public get ActiveGridMasterDetailConfig(): GridMasterDetailSlotConfig | null {
+        const cfg = GetViewTypeConfigEntry<Record<string, unknown>>(this.ActiveDisplayConfig, 'Grid', this.ViewTypes);
+        const md = cfg ? cfg['masterDetail'] : undefined;
+        if (md && typeof md === 'object' && !Array.isArray(md)) {
+            return md as GridMasterDetailSlotConfig;
+        }
+        return null;
+    }
+
+    public get ActiveModalityDrilldownTarget(): DrilldownTargetPanelConfig | null {
+        const cfg = GetViewTypeConfigEntry<Record<string, unknown>>(this.ActiveDisplayConfig, this.NormalizedActiveViewType, this.ViewTypes);
+        const dt = cfg ? cfg['drilldownTarget'] : undefined;
+        if (dt && typeof dt === 'object' && !Array.isArray(dt)) {
+            return dt as DrilldownTargetPanelConfig;
+        }
+        return null;
+    }
+
+    public OpenDisplayConfigDrawer(): void {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        this.previousDrawerTriggerEl = active instanceof HTMLElement ? active : null;
+        this.ShowDisplayConfigDrawer = true;
+        this.cdr.markForCheck();
+        queueMicrotask(() => {
+            this.displayConfigDrawerRef?.nativeElement?.focus();
+        });
+    }
+
+    public CloseDisplayConfigDrawer(): void {
+        this.ShowDisplayConfigDrawer = false;
+        this.cdr.markForCheck();
+        const trigger = this.previousDrawerTriggerEl;
+        this.previousDrawerTriggerEl = null;
+        if (trigger && trigger.isConnected) {
+            queueMicrotask(() => trigger.focus());
+        }
+    }
+
+    public OnQueryMasterDetailConfigChange(nextSlot: GridMasterDetailSlotConfig): void {
+        const writeKey = ResolveQueryViewTypeIdForPersistence('Grid', this.ViewTypes) || 'Grid';
+        const existing = GetViewTypeConfigEntry<Record<string, unknown>>(this.ActiveDisplayConfig, 'Grid', this.ViewTypes) ?? {};
+        const nextConfig = UpsertViewTypeConfigEntry(
+            this.ActiveDisplayConfig,
+            writeKey,
+            { ...existing, masterDetail: nextSlot },
+            this.ViewTypes,
+        );
+        this.OnDataViewerDisplayConfigurationChange(nextConfig);
+        this.cdr.markForCheck();
+    }
+
+    public OnQueryDrilldownTargetChange(target: DrilldownTargetPanelConfig | null): void {
+        const activeType = this.NormalizedActiveViewType;
+        const writeKey = ResolveQueryViewTypeIdForPersistence(activeType, this.ViewTypes) || activeType;
+        const existing = GetViewTypeConfigEntry<Record<string, unknown>>(this.ActiveDisplayConfig, activeType, this.ViewTypes) ?? {};
+        const nextConfig = UpsertViewTypeConfigEntry(
+            this.ActiveDisplayConfig,
+            writeKey,
+            { ...existing, drilldownTarget: target },
+            this.ViewTypes,
+        );
+        this.OnDataViewerDisplayConfigurationChange(nextConfig);
+        this.cdr.markForCheck();
     }
 
     /** Handles view-type changes triggered by the unified header switcher. */

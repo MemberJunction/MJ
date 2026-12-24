@@ -1,3 +1,4 @@
+import type { PlatformSQL } from '@memberjunction/core';
 import {
   MJCancellableEventArgs,
   MJEventArgs,
@@ -264,6 +265,36 @@ export class DataViewerUniversalSortEventArgs extends MJCancellableEventArgs<unk
   constructor(
     source: unknown,
     public readonly Sort: readonly SortState[],
+  ) {
+    super(source);
+  }
+}
+
+/** Event emitted when the user clicks "Open Full View" or "Open Query" from a detail panel or drilldown tab. */
+export class DataViewerDrilldownNavigateEventArgs extends MJEventArgs<unknown> {
+  constructor(
+    source: unknown,
+    public readonly TargetKind: 'view' | 'query',
+    public readonly Options: {
+      readonly EntityName?: string;
+      readonly SavedViewID?: string;
+      readonly QueryID?: string;
+      readonly QueryName?: string;
+      readonly ExtraFilter?: string | PlatformSQL;
+      readonly Parameters?: Record<string, unknown>;
+      readonly Label?: string;
+    },
+  ) {
+    super(source);
+  }
+}
+
+/** Event emitted when the user clicks the 1-click "Connect a Detail View or Query ->" CTA on an unconfigured drilldown tab. */
+export class DataViewerConfigureDrilldownEventArgs extends MJEventArgs<unknown> {
+  constructor(
+    source: unknown,
+    public readonly ViewType: BuiltInViewTypeName | string,
+    public readonly ContextRow?: DisplayRecord,
   ) {
     super(source);
   }

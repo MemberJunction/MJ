@@ -105,8 +105,28 @@
       </div>
       <div
         class="mj-drilldown-bottom-pane"
+        [class.mj-drilldown-bottom-pane--target-bound]="HasActiveDrilldownTarget"
         [style.flex]="'0 0 ' + DrilldownSplitSize + '%'">
-        <div #drilldownHost style="width: 100%; height: 100%; min-height: 0;"></div>
+        <div #drilldownHost class="mj-drilldown-pane-chrome" [class.mj-drilldown-pane-chrome--header-only]="HasActiveDrilldownTarget"></div>
+        @if (HasActiveDrilldownTarget && ActiveDrilldownTargetSlot) {
+          <div class="mj-drilldown-target-body" data-testid="drilldown-target-body">
+            <mj-grid-row-detail-composer
+              [Provider]="Provider"
+              [Record]="ActiveDrilldownContextRow"
+              [RowKey]="ActiveDrilldownTabId || ''"
+              [Schema]="Schema"
+              [MasterDetail]="ActiveDrilldownTargetSlot"
+              [NestingDepth]="NestingDepth"
+              [AncestorKeys]="AncestorKeys"
+              [ParentQueryParameters]="ParentQueryParameters"
+        [AllowDrilldownNavigation]="EffectiveAllowDrilldownNavigation"
+              [ReadOnly]="ReadOnly"
+              (OpenRecordRequested)="OnTargetDrilldownOpenRecord($event)"
+              (RelatedRecordOpenRequested)="OnTargetDrilldownRelatedRecord($event)"
+              (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)">
+            </mj-grid-row-detail-composer>
+          </div>
+        }
       </div>
     }
   </div>

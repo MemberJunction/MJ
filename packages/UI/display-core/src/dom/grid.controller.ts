@@ -37,7 +37,7 @@ import {
   type SortChangedEvent,
 } from 'ag-grid-community';
 import { GridFormattingEngine } from '../engines/grid-formatting.engine.js';
-import { ClampMasterDetailMaxDepth } from '../engines/master-detail.engine.js';
+import { ClampMasterDetailMaxDepth, ResolveStableRowKeys } from '../engines/master-detail.engine.js';
 import type {
   DisplayFieldValue,
   DisplayRecord,
@@ -402,7 +402,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     gutterBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-line', 'aria-hidden': 'true' }));
     gutterBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-branch-elbow', 'aria-hidden': 'true' }));
     const railNode = CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-node', 'aria-hidden': 'true' });
-    railNode.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-depth' }, `L${panelDepth}`));
+    railNode.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-dot' }));
     railNode.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-chevron' }, '⌃'));
     gutterBtn.appendChild(railNode);
     this.gutterClickHandler = (ev: Event) => {
@@ -745,6 +745,11 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private readonly explicitUseSemanticTable: boolean | undefined;
   private readonly measuredDetailHeights = new Map<string, number>();
   private hasAutoExpanded = false;
+  private stableKeyCacheRecords: readonly DisplayRecord[] | null = null;
+  private stableKeyCacheSchema: unknown = null;
+  private stableKeyCacheKeyField = '';
+  private stableKeyCacheDeniedSize = -1;
+  private stableKeyByRecord = new Map<DisplayRecord, string>();
 
   private gridApi: GridApi<GridRowEnvelope> | null = null;
   private agShellEl: HTMLElement | null = null;
@@ -1106,10 +1111,59 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     if (this.IsMounted) this.Refresh();
   }
 
+  /** Ensures the sort-invariant record -> rowKey cache matches the current `records` + `schema`. */
+  private ensureStableRowKeyCache(): void {
+    const denied = this.GetDeniedFieldSet();
+    if (
+      this.stableKeyCacheRecords === this.records &&
+      this.stableKeyCacheSchema === this.schema &&
+      this.stableKeyCacheKeyField === this.keyField &&
+      this.stableKeyCacheDeniedSize === denied.size
+    ) {
+      return;
+    }
+    this.stableKeyCacheRecords = this.records;
+    this.stableKeyCacheSchema = this.schema;
+    this.stableKeyCacheKeyField = this.keyField;
+    this.stableKeyCacheDeniedSize = denied.size;
+    this.stableKeyByRecord = new Map<DisplayRecord, string>();
+    const stableKeys = ResolveStableRowKeys(this.records, this.schema, this.keyField, denied);
+    for (let i = 0; i < this.records.length; i++) {
+      this.stableKeyByRecord.set(this.records[i]!, stableKeys[i]!);
+    }
+  }
+
+  /** Resolves the sort-invariant row key for a record belonging to this grid. */
+  private resolveStableKeyForRecord(record: DisplayRecord, fallbackIndex: number): string {
+    this.ensureStableRowKeyCache();
+    return this.stableKeyByRecord.get(record) ?? ResolveRecordKey(record, this.keyField, fallbackIndex);
+  }
+
+  /** Resolves a record using the grid's sort-invariant row keys (Query `qk:<hash>` or Entity PK). */
+  protected override FindRecordByKey(key: string): DisplayRecord | null {
+    this.ensureStableRowKeyCache();
+    for (let i = 0; i < this.records.length; i++) {
+      const rec = this.records[i]!;
+      const rowKey = this.stableKeyByRecord.get(rec) ?? ResolveRecordKey(rec, this.keyField, i);
+      if (IdsEqual(rowKey, key)) return rec;
+    }
+    return null;
+  }
+
+  /** Expands all currently visible rows using sort-invariant row keys. */
+  public override ExpandAll(): void {
+    if (this.destroyed) return;
+    this.expandedKeys = new Set(
+      this.GetFilteredRecords().map((r, i) => this.resolveStableKeyForRecord(r, i)),
+    );
+    if (this.IsMounted) this.Refresh();
+    this.Announce('Expanded all items.');
+  }
+
   /** Edits a single cell value; cancelable via `BeforeCellEdit`. */
   public EditCell(rowKey: string, field: string, nextValue: DisplayFieldValue): boolean {
     if (this.destroyed || this.GetDeniedFieldSet().has(field.toLowerCase())) return false;
-    const idx = this.records.findIndex((r, i) => IdsEqual(ResolveRecordKey(r, this.keyField, i), rowKey));
+    const idx = this.records.findIndex((r, i) => IdsEqual(this.resolveStableKeyForRecord(r, i), rowKey));
     if (idx < 0) return false;
     const target = this.records[idx]!;
     const prevValue = target[field];
@@ -1533,7 +1587,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       if (showBulk) {
         this.agBulkBarEl.textContent = '';
         const selectedKeys = this.SelectedKeys;
-        const selectedRecords = records.filter((rec, i) => this.IsKeySelected(ResolveRecordKey(rec, this.keyField, i)));
+        const selectedRecords = records.filter((rec, i) => this.IsKeySelected(this.resolveStableKeyForRecord(rec, i)));
         if (this.gridSlots.RenderBulkActionBar) {
           this.gridSlots.RenderBulkActionBar(this.agBulkBarEl, selectedRecords, selectedKeys);
         } else {
@@ -1627,7 +1681,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private buildFlattenedAgRows(sortedRecords: readonly DisplayRecord[], detailRecords: Map<string, DisplayRecord>): GridRowEnvelope[] {
     const out: GridRowEnvelope[] = [];
     sortedRecords.forEach((rec, idx) => {
-      const rowKey = ResolveRecordKey(rec, this.keyField, idx);
+      const rowKey = this.resolveStableKeyForRecord(rec, idx);
       const clean = this.StripDeniedFields(rec);
       out.push({ ...clean, __mjRowKey: rowKey });
       if (this.rowExpandable && this.IsKeyExpanded(rowKey)) {
@@ -1674,7 +1728,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const rowLimit = this.config.masterDetail?.allowMultipleExpanded === false ? 1 : MAX_AUTO_EXPANDED_ROWS;
     const autoKeys = this.records
       .slice(0, rowLimit)
-      .map((rec, idx) => ResolveRecordKey(rec, this.keyField, idx));
+      .map((rec, idx) => this.resolveStableKeyForRecord(rec, idx));
     this.expandedKeys = new Set(autoKeys);
     if (this.IsMounted) {
       this.Refresh();
@@ -1776,8 +1830,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private pruneMeasuredDetailHeights(nextRecords: readonly DisplayRecord[]): void {
     if (this.measuredDetailHeights.size === 0) return;
     const activeKeys = new Set<string>();
-    for (let i = 0; i < nextRecords.length; i++) {
-      const rec = nextRecords[i]; if (rec) activeKeys.add(ResolveRecordKey(rec, this.keyField, i).toLowerCase());
+    const stableKeys = ResolveStableRowKeys(nextRecords, this.schema, this.keyField, this.GetDeniedFieldSet());
+    for (let i = 0; i < stableKeys.length; i++) {
+      const key = stableKeys[i];
+      if (key) activeKeys.add(key.toLowerCase());
     }
     for (const key of Array.from(this.measuredDetailHeights.keys())) {
       if (!activeKeys.has(key.toLowerCase())) {
@@ -1968,7 +2024,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const tbody = doc.createElement('tbody');
 
     sorted.forEach((rec, rowIdx) => {
-      const rowKey = ResolveRecordKey(rec, this.keyField, rowIdx);
+      const rowKey = this.resolveStableKeyForRecord(rec, rowIdx);
       const tr = this.renderDataRow(doc, rec, rowKey, rowIdx, fields, rules, bounds, rowElements, showSelectCol);
       rowElements.push(tr);
       tbody.appendChild(tr);
@@ -2000,7 +2056,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const tr = CreateHtmlElement(doc, 'tr', { role: 'row' });
     if (showSelectCol) {
       const selTh = CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col', class: 'mj-grid-select-col' });
-      const allKeys = sortedRecords.map((r, i) => ResolveRecordKey(r, this.keyField, i));
+      const allKeys = sortedRecords.map((r, i) => this.resolveStableKeyForRecord(r, i));
       const allSelected = allKeys.length > 0 && allKeys.every((k) => this.IsKeySelected(k));
       const selectAll = CreateHtmlElement(doc, 'input', {
         type: 'checkbox',

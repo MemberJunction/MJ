@@ -121,6 +121,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'groupByField', Type: 'string', IsFieldReference: true, Nullable: true, Description: 'Section grouping field.' },
       { Name: 'showQuickActions', Type: 'boolean', Description: 'Show hover quick-action buttons.' },
       { Name: 'enableMultiSelect', Type: 'boolean', Description: 'Enable multi-select checkboxes.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Kanban: {
@@ -151,6 +152,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'enableQuickAdd', Type: 'boolean', Description: 'Enable inline + Add card action.' },
       { Name: 'allowCardDrag', Type: 'boolean', Description: 'Enable drag-and-drop card moves.' },
       { Name: 'compactMode', Type: 'boolean', Description: 'Render compact Kanban card density.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Chart: {
@@ -184,6 +186,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab ID.' },
       { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Drill-down split percentage.' },
       { Name: 'compactCardMode', Type: 'boolean', Description: 'Compact chrome layout.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Pivot: {
@@ -212,6 +215,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab ID.' },
       { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Drill-down split percentage.' },
       { Name: 'compactCardMode', Type: 'boolean', Description: 'Compact chrome layout.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Timeline: {
@@ -300,6 +304,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'showUnmappedIndicator', Type: 'boolean', Description: 'Show geocoding health pill.' },
       { Name: 'spatialBoundsFilter', Type: 'object', Nullable: true, Description: 'Bounding box filter.' },
       { Name: 'displayState', Type: 'object', Description: 'Viewport and layer display state.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Cluster: {
@@ -317,6 +322,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'showOutlierCallouts', Type: 'boolean', Description: 'Highlight 2-sigma outliers.' },
       { Name: 'showSemanticLabels', Type: 'boolean', Description: 'Render floating cluster badges.' },
       { Name: 'cachedLabels', Type: 'object', Nullable: true, Description: 'Cached cluster labels keyed by membership fingerprint.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   TagCloud: {
@@ -335,6 +341,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'drilldownTabs', Type: 'object[]', Description: 'Persisted drill-down tabs.' },
       { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab ID.' },
       { Name: 'drilldownSplitSize', Type: 'number', Min: 10, Max: 90, Description: 'Drill-down split percentage.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Graph: {
@@ -357,6 +364,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'directedEdges', Type: 'boolean', Description: 'Render directional arrowheads on edges.' },
       { Name: 'drilldownTabs', Type: 'object[]', Description: 'Persisted drill-down tabs.' },
       { Name: 'activeDrilldownTabId', Type: 'string', Nullable: true, Description: 'Active drill-down tab ID.' },
+      { Name: 'drilldownTarget', Type: 'object', Nullable: true, Description: 'Optional target-bound related view or parameterized query rendered inside drill-down tabs.' },
     ],
   },
   Hierarchy: {

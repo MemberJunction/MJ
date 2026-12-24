@@ -826,7 +826,7 @@
   border-bottom-color: var(--mj-detail-accent);
 }
 
-/* Restrained depth pill nestled on the vertical rail; reveals collapse chevron on hover */
+/* Subtle resting dot along the vertical rail; blooms into a circular collapse chevron on hover/focus */
 .mj-detail-rail-node {
   position: absolute;
   top: 44px;
@@ -835,23 +835,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
+  width: 20px;
   height: 20px;
-  padding: 0 5px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--mj-detail-accent) 36%, var(--mj-border-default));
-  background: var(--mj-bg-surface);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--mj-detail-accent);
-  font-family: var(--mj-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1;
-  box-shadow: var(--mj-shadow-xs);
   transition: background-color var(--mj-display-transition-ms, 160ms) ease,
               color var(--mj-display-transition-ms, 160ms) ease,
               border-color var(--mj-display-transition-ms, 160ms) ease,
-              transform var(--mj-display-transition-ms, 160ms) ease;
+              transform var(--mj-display-transition-ms, 160ms) ease,
+              box-shadow var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-detail-rail-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mj-detail-accent) 55%, var(--mj-bg-surface));
+  box-shadow: 0 0 0 2px var(--mj-bg-surface-sunken);
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease;
 }
 
 .mj-detail-rail-chevron {
@@ -866,11 +869,12 @@
   background: var(--mj-detail-accent);
   border-color: var(--mj-detail-accent);
   color: var(--mj-detail-on-accent);
+  box-shadow: var(--mj-shadow-xs);
   transform: translateX(-50%) scale(1.06);
 }
 
-.mj-detail-gutter:hover .mj-detail-rail-depth,
-.mj-detail-gutter:focus-visible .mj-detail-rail-depth {
+.mj-detail-gutter:hover .mj-detail-rail-dot,
+.mj-detail-gutter:focus-visible .mj-detail-rail-dot {
   display: none;
 }
 

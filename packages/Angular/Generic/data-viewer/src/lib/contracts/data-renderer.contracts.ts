@@ -22,6 +22,7 @@ import type {
   DataViewerRowExpandEventArgs,
   DataViewerTaskRescheduleEventArgs,
   DataViewerTaskResizeEventArgs,
+  DataViewerDrilldownNavigateEventArgs,
   DataViewerDrilldownRequest,
   DataViewerDataRequest,
 } from './data-viewer.events';
@@ -102,6 +103,9 @@ export interface IDataRenderer<TConfig = Record<string, unknown>> {
   readonly SelectionChange: EventEmitter<string[]>;
   /** Emitted when an analytical renderer requests drilling into a filtered Grid slice. */
   readonly DrilldownRequested?: EventEmitter<DataViewerDrilldownRequest>;
+  /** Emitted when a nested detail panel requests opening its target View or Query in a full tab. */
+  readonly AllowDrilldownNavigation?: boolean;
+  DrilldownNavigateRequested?: EventEmitter<DataViewerDrilldownNavigateEventArgs>;
   /** Emitted when the renderer needs the host to re-fetch (sort/page/loadAll). */
   readonly DataRequest?: EventEmitter<DataViewerDataRequest>;
   /** Emitted when the renderer requests opening its configuration panel. */

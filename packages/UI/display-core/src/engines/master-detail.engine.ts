@@ -9,13 +9,18 @@
 
 import type { DisplayRecord, IDataFieldSchema, IDatasetSchema } from '../types/dataset-schema.js';
 import type {
+  ChartDateBucket,
   GridDetailFormContributionPanelConfig,
   GridDetailPanelConfig,
   GridDetailPanelLayout,
+  GridDetailQueryParamBinding,
+  GridDetailRelatedQueryPanelConfig,
   GridDetailRelatedViewPanelConfig,
+  GridDetailRowFilterBinding,
   GridDetailSelfHierarchyPanelConfig,
   GridMasterDetailSlotConfig,
 } from '../types/display-config.js';
+import { BuildDateBucketRange } from '../utils/date-utils.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
 
 /** Default maximum nesting depth for recursive master-detail rows. */
@@ -62,6 +67,205 @@ export interface ChildFilterBuildOptions {
   PolymorphicRecordIds?: readonly string[] | null;
   /** Optional schema name qualifying an unqualified M:N `joinView` (validated strictly). */
   JoinViewSchema?: string | null;
+}
+
+/** Target kind encoded in generalized 3-segment ancestor frames (`TargetKind::TargetId::BindingFingerprint`). */
+export type AncestorFrameTargetKind = 'entity' | 'query';
+
+/** Runtime context passed into {@link TryBuildRowFilterBindingsClause}. */
+export interface RowFilterBindingsOptions {
+  /** Active parent query parameter values enabling `source: "parent-param"` pass-through. */
+  ParentQueryParameters?: Readonly<Record<string, unknown>> | null;
+  /** Lower- or original-cased field names denied by FLS for the active user. */
+  DeniedFieldNames?: ReadonlySet<string> | null;
+}
+
+const FNV1A_64_OFFSET_BASIS = 0xcbf29ce484222325n; // Standard 64-bit FNV-1a offset basis constant
+const FNV1A_64_PRIME = 0x100000001b3n; // Standard 64-bit FNV-1a prime multiplier
+const FNV1A_64_MASK = 0xffffffffffffffffn; // 64-bit unsigned bitmask for FNV-1a modular arithmetic
+const FNV1A_64_HEX_WIDTH = 16; // Fixed 16-hex-character width for 64-bit digest strings
+const ISO_YEAR_BUCKET_RE = /^\d{4}$/;
+const ISO_QUARTER_BUCKET_RE = /^\d{4}-Q[1-4]$/i;
+const ISO_MONTH_BUCKET_RE = /^\d{4}-(?:0[1-9]|1[0-2])$/;
+const ISO_WEEK_BUCKET_RE = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/i;
+const ISO_DAY_BUCKET_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+
+/** Computes a deterministic 64-bit FNV-1a hex digest for sort-invariant Query row identity & binding fingerprints. */
+export function ComputeFnv1a64Hex(input: string): string {
+  let hash = FNV1A_64_OFFSET_BASIS;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= BigInt(input.charCodeAt(i));
+    hash = (hash * FNV1A_64_PRIME) & FNV1A_64_MASK;
+  }
+  return hash.toString(16).padStart(FNV1A_64_HEX_WIDTH, '0');
+}
+
+function canonicalizeTupleValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'invalid-date' : `date:${value.toISOString()}`;
+  if (typeof value === 'string') return `str:${value.trim()}`;
+  if (typeof value === 'number') return Number.isFinite(value) ? `num:${value}` : 'num:nan';
+  if (typeof value === 'boolean') return `bool:${value}`;
+  if (Array.isArray(value)) return `arr:[${value.map((v) => canonicalizeTupleValue(v)).join(',')}]`;
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${canonicalizeTupleValue(v)}`);
+    return `obj:{${entries.join(';')}}`;
+  }
+  return `other:${String(value)}`;
+}
+
+function buildCanonicalRowTuple(record: DisplayRecord, fieldNames: readonly string[]): string {
+  return fieldNames
+    .map((field) => `${field.toLowerCase()}=${canonicalizeTupleValue(readRecordFieldValue(record, field))}`)
+    .join('|');
+}
+
+function resolveSimpleRecordKey(record: DisplayRecord, keyField: string, fallbackIndex: number): string {
+  const val = readRecordFieldValue(record, keyField);
+  if (val !== null && val !== undefined && String(val).trim().length > 0) {
+    return String(val);
+  }
+  return `row-${fallbackIndex}`;
+}
+
+function tryBuildUniqueQueryPkKeys(
+  records: readonly DisplayRecord[],
+  keyFields: readonly string[],
+): string[] | null {
+  if (keyFields.length === 0) return null;
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const rec of records) {
+    const parts: string[] = [];
+    for (const kf of keyFields) {
+      const val = readRecordFieldValue(rec, kf);
+      if (val === null || val === undefined || String(val).trim().length === 0) {
+        return null;
+      }
+      parts.push(String(val).trim());
+    }
+    const key = parts.length === 1 ? parts[0]! : parts.join('||');
+    const normalized = key.toLowerCase();
+    if (seen.has(normalized)) {
+      return null;
+    }
+    seen.add(normalized);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function buildDeniedFieldSetLower(
+  schema: MasterDetailSchemaLike | null | undefined,
+  deniedFieldNames?: ReadonlySet<string>,
+): Set<string> {
+  const deniedLower = new Set<string>();
+  if (deniedFieldNames) {
+    for (const f of deniedFieldNames) {
+      if (f && f.trim().length > 0) deniedLower.add(f.trim().toLowerCase());
+    }
+  }
+  for (const f of schema?.Fields ?? []) {
+    const metaDenied = (f as { Metadata?: { IsDeniedByFLS?: boolean } }).Metadata?.IsDeniedByFLS === true;
+    if (f.IsDenied === true || metaDenied) {
+      deniedLower.add(f.Name.trim().toLowerCase());
+    }
+  }
+  return deniedLower;
+}
+
+function resolveQueryTupleFields(
+  records: readonly DisplayRecord[],
+  schema: MasterDetailSchemaLike | null | undefined,
+  includeSummary: boolean,
+  deniedLower: ReadonlySet<string>,
+): string[] {
+  if (schema && schema.Fields.length > 0) {
+    const picked = schema.Fields
+      .filter(
+        (f) =>
+          !f.Name.startsWith('__mj') &&
+          !deniedLower.has(f.Name.trim().toLowerCase()) &&
+          (includeSummary || !f.IsAggregate),
+      )
+      .map((f) => f.Name)
+      .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    if (picked.length > 0) return picked;
+  }
+  const keySet = new Set<string>();
+  for (const rec of records) {
+    for (const k of Object.keys(rec)) {
+      if (!k.startsWith('__mj') && !deniedLower.has(k.trim().toLowerCase())) {
+        keySet.add(k);
+      }
+    }
+  }
+  return Array.from(keySet).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+/**
+ * Resolves deterministic, sort-invariant row identity keys for every record in `records`.
+ *
+ * - For Entity / non-query datasets: preserves the existing `ResolveRecordKey` PK behavior unchanged.
+ * - For Query datasets (`SourceKind === 'query'`): verifies whether `schema.KeyFields` is strictly
+ *   unique across the loaded row set; when it repeats (1:N join) or is empty (`GROUP BY` query),
+ *   computes a sort-invariant `qk:<fnv1a64>` digest over canonical non-summary columns (widening to
+ *   full tuple and appending `#occ` only for truly identical duplicate rows).
+ */
+export function ResolveStableRowKeys(
+  records: readonly DisplayRecord[],
+  schema: (MasterDetailSchemaLike & { SourceKind?: string }) | null | undefined,
+  keyField: string = 'ID',
+  deniedFieldNames?: ReadonlySet<string>,
+): string[] {
+  if (records.length === 0) return [];
+  const isQuery = schema?.SourceKind === 'query';
+  if (!isQuery) {
+    return records.map((rec, idx) => resolveSimpleRecordKey(rec, keyField, idx));
+  }
+
+  const deniedLower = buildDeniedFieldSetLower(schema, deniedFieldNames);
+  const declaredKeyFields = (schema?.KeyFields ?? []).filter(
+    (k) => k && k.trim().length > 0 && !deniedLower.has(k.trim().toLowerCase()),
+  );
+  const uniquePkKeys = tryBuildUniqueQueryPkKeys(records, declaredKeyFields);
+  if (uniquePkKeys) {
+    return uniquePkKeys;
+  }
+
+  const nonSummaryFields = resolveQueryTupleFields(records, schema, false, deniedLower);
+  const allFields = resolveQueryTupleFields(records, schema, true, deniedLower);
+  const primaryHashes = records.map((rec) => ComputeFnv1a64Hex(buildCanonicalRowTuple(rec, nonSummaryFields)));
+
+  const primaryCounts = new Map<string, number>();
+  for (const h of primaryHashes) {
+    primaryCounts.set(h, (primaryCounts.get(h) ?? 0) + 1);
+  }
+
+  const finalCounts = new Map<string, number>();
+  return records.map((rec, idx) => {
+    const primary = primaryHashes[idx]!;
+    const baseKey = (primaryCounts.get(primary) ?? 0) > 1
+      ? `qk:${ComputeFnv1a64Hex(buildCanonicalRowTuple(rec, allFields))}`
+      : `qk:${primary}`;
+    const occ = (finalCounts.get(baseKey) ?? 0) + 1;
+    finalCounts.set(baseKey, occ);
+    return occ === 1 ? baseKey : `${baseKey}#${occ}`;
+  });
+}
+
+/** Infers a `ChartDateBucket` granularity from a formatted time-bucket string (e.g. `2025-10`, `2025-Q4`, `2025`). */
+export function InferDateBucketGranularityFromValue(value: string): ChartDateBucket | null {
+  const trimmed = value.trim();
+  if (ISO_DAY_BUCKET_RE.test(trimmed)) return 'day';
+  if (ISO_WEEK_BUCKET_RE.test(trimmed)) return 'week';
+  if (ISO_MONTH_BUCKET_RE.test(trimmed)) return 'month';
+  if (ISO_QUARTER_BUCKET_RE.test(trimmed)) return 'quarter';
+  if (ISO_YEAR_BUCKET_RE.test(trimmed)) return 'year';
+  return null;
 }
 
 /** Validation outcome returned by {@link ValidateFormContributionPanelConfig} and {@link ValidateGridDetailPanelConfig}. */
@@ -547,6 +751,265 @@ export function ValidateFormContributionPanelConfig(
   return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
 }
 
+function resolveBindingRawValue(
+  binding: Pick<GridDetailRowFilterBinding, 'source' | 'parentField' | 'parentParam' | 'staticValue'>,
+  parentRow: DisplayRecord,
+  options?: RowFilterBindingsOptions,
+): { Ok: true; Value: unknown } | { Ok: false; Reason: 'invalid-config' | 'missing-key'; Error: string } {
+  if (binding.source === 'static') {
+    return { Ok: true, Value: binding.staticValue };
+  }
+  if (binding.source === 'parent-param') {
+    const paramName = binding.parentParam?.trim();
+    if (!paramName) {
+      return { Ok: false, Reason: 'invalid-config', Error: 'Binding with source "parent-param" requires parentParam.' };
+    }
+    const params = options?.ParentQueryParameters;
+    if (!params) {
+      return { Ok: true, Value: undefined };
+    }
+    if (paramName in params) {
+      return { Ok: true, Value: params[paramName] };
+    }
+    const lower = paramName.toLowerCase();
+    for (const [k, v] of Object.entries(params)) {
+      if (k.toLowerCase() === lower) {
+        return { Ok: true, Value: v };
+      }
+    }
+    return { Ok: true, Value: undefined };
+  }
+  const fieldName = binding.parentField?.trim();
+  if (!fieldName) {
+    return { Ok: false, Reason: 'invalid-config', Error: 'Binding with source "row-field" requires parentField.' };
+  }
+  if (options?.DeniedFieldNames) {
+    const lower = fieldName.toLowerCase();
+    for (const denied of options.DeniedFieldNames) {
+      if (denied.trim().toLowerCase() === lower) {
+        return { Ok: false, Reason: 'invalid-config', Error: `Parent field "${fieldName}" is restricted by field-level security.` };
+      }
+    }
+  }
+  return { Ok: true, Value: readRecordFieldValue(parentRow, fieldName) };
+}
+
+function escapeSqlLikePattern(value: string, dialect: SqlFilterDialect): string {
+  const withoutNulls = value.replace(/\0/g, '');
+  const escapedWildcards = withoutNulls
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_');
+  const dialectEscaped = dialect === 'sqlserver'
+    ? escapedWildcards.replace(/\[/g, '\\[')
+    : escapedWildcards;
+  return EscapeSqlFilterLiteral(dialectEscaped);
+}
+
+function formatIsoWeekLocal(d: Date): string {
+  const tmp = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = tmp.getUTCDay() || 7;
+  tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function formatDateValueForBucket(value: Date, granularity?: ChartDateBucket): string | null {
+  if (Number.isNaN(value.getTime())) return null;
+  const year = value.getFullYear();
+  const monthNum = value.getMonth() + 1;
+  const month = String(monthNum).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  switch (granularity) {
+    case 'year':
+      return String(year);
+    case 'quarter':
+      return `${year}-Q${Math.floor((monthNum - 1) / 3) + 1}`;
+    case 'month':
+      return `${year}-${month}`;
+    case 'week':
+      return formatIsoWeekLocal(value);
+    default:
+      return `${year}-${month}-${day}`;
+  }
+}
+
+type SingleBindingPredicateResult =
+  | { readonly Ok: true; readonly Clause: string | null }
+  | { readonly Ok: false; readonly Reason: 'invalid-config' | 'missing-key'; readonly Error: string };
+
+function buildSingleFilterBindingPredicate(
+  binding: GridDetailRowFilterBinding,
+  parentRow: DisplayRecord,
+  dialect: SqlFilterDialect,
+  options?: RowFilterBindingsOptions,
+): SingleBindingPredicateResult {
+  const formattedCol = tryFormatColumn(binding.targetField, dialect);
+  if (!formattedCol.Ok) {
+    return { Ok: false, Reason: 'invalid-config', Error: formattedCol.Error };
+  }
+  const resolved = resolveBindingRawValue(binding, parentRow, options);
+  if (!resolved.Ok) {
+    return resolved;
+  }
+  const val = resolved.Value;
+  const col = formattedCol.Formatted;
+  const matchNull = binding.matchNullAsIsNull !== false;
+
+  // Distinguish absent values (`undefined`) from explicit SQL `null`:
+  // - Optional unprovided `parent-param` is skipped (never silently turned into `IS NULL`).
+  // - Absent row fields or static values return `missing-key` so missing columns never fabricate `IS NULL`.
+  if (val === undefined) {
+    if (binding.source === 'parent-param') {
+      return { Ok: true, Clause: null };
+    }
+    return {
+      Ok: false,
+      Reason: 'missing-key',
+      Error: `Binding for "${binding.targetField}" could not be resolved because source value is absent.`,
+    };
+  }
+
+  switch (binding.op) {
+    case 'eq': {
+      if (val === null) {
+        return matchNull
+          ? { Ok: true, Clause: `${col} IS NULL` }
+          : { Ok: false, Reason: 'missing-key', Error: `Binding for "${binding.targetField}" resolved to null.` };
+      }
+      return { Ok: true, Clause: `${col} = ${formatSqlScalarLiteral(val, dialect)}` };
+    }
+    case 'date-bucket': {
+      if (val === null) {
+        return matchNull
+          ? { Ok: true, Clause: `${col} IS NULL` }
+          : { Ok: false, Reason: 'missing-key', Error: `Date bucket for "${binding.targetField}" is null.` };
+      }
+      const bucketStr = val instanceof Date ? (formatDateValueForBucket(val, binding.dateGranularity) ?? '') : String(val).trim();
+      if (bucketStr === '') {
+        return { Ok: false, Reason: 'missing-key', Error: `Date bucket for "${binding.targetField}" is empty.` };
+      }
+      const granularity = binding.dateGranularity ?? InferDateBucketGranularityFromValue(bucketStr);
+      if (!granularity) {
+        return { Ok: false, Reason: 'invalid-config', Error: `Cannot determine date bucket granularity for value "${bucketStr}".` };
+      }
+      const range = BuildDateBucketRange(bucketStr, granularity, true);
+      if (!range) {
+        return { Ok: false, Reason: 'invalid-config', Error: `Invalid ${granularity} date bucket value "${bucketStr}".` };
+      }
+      return {
+        Ok: true,
+        Clause: `(${col} >= '${EscapeSqlFilterLiteral(range.StartDate)}' AND ${col} < '${EscapeSqlFilterLiteral(range.EndExclusiveDate)}')`,
+      };
+    }
+    case 'in': {
+      const list = (Array.isArray(val) ? val : [val]).filter((item) => item !== null && item !== undefined && String(item).trim() !== '');
+      if (list.length === 0) {
+        return { Ok: false, Reason: 'missing-key', Error: `Binding list for "${binding.targetField}" is empty.` };
+      }
+      const formatted = list.map((item) => formatSqlScalarLiteral(item, dialect)).join(', ');
+      return { Ok: true, Clause: `${col} IN (${formatted})` };
+    }
+    case 'gte':
+    case 'lte': {
+      if (val === null || String(val).trim() === '') {
+        return { Ok: false, Reason: 'missing-key', Error: `Bound value for "${binding.targetField}" is empty.` };
+      }
+      const opSql = binding.op === 'gte' ? '>=' : '<=';
+      return { Ok: true, Clause: `${col} ${opSql} ${formatSqlScalarLiteral(val, dialect)}` };
+    }
+    case 'contains': {
+      if (val === null || String(val).trim() === '') {
+        return { Ok: false, Reason: 'missing-key', Error: `Contains filter value for "${binding.targetField}" is empty.` };
+      }
+      const pattern = escapeSqlLikePattern(String(val), dialect);
+      if (dialect === 'postgresql') {
+        return { Ok: true, Clause: `${col} ILIKE '%${pattern}%' ESCAPE '\\'` };
+      }
+      const prefix = dialect === 'sqlserver' ? 'N' : '';
+      return { Ok: true, Clause: `${col} LIKE ${prefix}'%${pattern}%' ESCAPE '\\'` };
+    }
+  }
+}
+
+/**
+ * Compiles generalized `filterBindings[]` into a dialect-safe SQL `WHERE` predicate for
+ * Query -> View or View -> View drilldowns (supporting `eq` + `IS NULL`, half-open `date-bucket`
+ * ranges, `in`, `gte`, `lte`, and escaped `contains`, with strict identifier validation and FLS checks).
+ */
+export function TryBuildRowFilterBindingsClause(
+  bindings: readonly GridDetailRowFilterBinding[],
+  parentRow: DisplayRecord,
+  dialect: SqlFilterDialect = 'ansi',
+  options?: RowFilterBindingsOptions,
+): ChildFilterClauseResult {
+  if (!bindings || bindings.length === 0) {
+    return { Ok: false, Reason: 'invalid-config', Error: 'At least one filter binding is required.' };
+  }
+  const clauses: string[] = [];
+  for (const binding of bindings) {
+    const built = buildSingleFilterBindingPredicate(binding, parentRow, dialect, options);
+    if (!built.Ok) {
+      return built;
+    }
+    if (built.Clause !== null) {
+      clauses.push(built.Clause);
+    }
+  }
+  if (clauses.length === 0) {
+    return { Ok: false, Reason: 'missing-key', Error: 'No filter bindings resolved to a concrete value.' };
+  }
+  return { Ok: true, Clause: clauses.join(' AND ') };
+}
+
+function validateQueryParamBinding(binding: GridDetailQueryParamBinding, index: number): string[] {
+  const errors: string[] = [];
+  if (!binding.parameterName?.trim()) {
+    errors.push(`Parameter binding #${index + 1} requires parameterName.`);
+  }
+  if (binding.source === 'row-field' && !binding.parentField?.trim()) {
+    errors.push(`Parameter binding "${binding.parameterName || index + 1}" with source "row-field" requires parentField.`);
+  }
+  if (binding.source === 'parent-param' && !binding.parentParam?.trim()) {
+    errors.push(`Parameter binding "${binding.parameterName || index + 1}" with source "parent-param" requires parentParam.`);
+  }
+  return errors;
+}
+
+/** Validates a `related-query` detail panel configuration. */
+export function ValidateRelatedQueryPanelConfig(
+  panel: GridDetailRelatedQueryPanelConfig,
+): DetailPanelValidationResult {
+  const errors: string[] = [];
+  if (!panel.id || panel.id.trim().length === 0) {
+    errors.push('Related query panel requires a non-empty id.');
+  }
+  if (panel.type !== 'related-query') {
+    errors.push('Related query panel type must be "related-query".');
+  }
+  if (!panel.queryId?.trim()) {
+    errors.push('Related query panel requires a non-empty queryId.');
+  }
+  if (!Array.isArray(panel.parameterBindings)) {
+    errors.push('Related query panel requires parameterBindings array.');
+  } else {
+    panel.parameterBindings.forEach((b, i) => errors.push(...validateQueryParamBinding(b, i)));
+  }
+  if (panel.maxRows !== undefined && (!Number.isFinite(panel.maxRows) || panel.maxRows <= 0)) {
+    errors.push('Related query panel maxRows must be a positive number.');
+  }
+  if (panel.masterDetail?.panels) {
+    for (const nested of panel.masterDetail.panels) {
+      const nestedCheck = ValidateGridDetailPanelConfig(nested);
+      if (!nestedCheck.Valid) {
+        errors.push(...nestedCheck.Errors);
+      }
+    }
+  }
+  return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
+}
+
 /** Validates any declarative master-detail panel configuration. */
 export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): DetailPanelValidationResult {
   if (!panel.id || panel.id.trim().length === 0) {
@@ -555,6 +1018,8 @@ export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): Det
   switch (panel.type) {
     case 'form-contribution':
       return ValidateFormContributionPanelConfig(panel);
+    case 'related-query':
+      return ValidateRelatedQueryPanelConfig(panel);
     case 'record-overview':
     case 'custom-slot':
       return { Valid: true };
@@ -568,7 +1033,19 @@ export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): Det
       if (!panel.relatedEntityName?.trim()) {
         errors.push('Related view panel requires relatedEntityName.');
       }
-      if (panel.relationshipKind === 'many-to-many' || panel.joinView?.trim()) {
+      if (panel.filterBindings && panel.filterBindings.length > 0) {
+        for (const fb of panel.filterBindings) {
+          if (!fb.targetField?.trim()) {
+            errors.push('Every filterBinding requires targetField.');
+          }
+          if (fb.source === 'row-field' && !fb.parentField?.trim()) {
+            errors.push(`Filter binding on "${fb.targetField}" requires parentField.`);
+          }
+          if (fb.source === 'parent-param' && !fb.parentParam?.trim()) {
+            errors.push(`Filter binding on "${fb.targetField}" requires parentParam.`);
+          }
+        }
+      } else if (panel.relationshipKind === 'many-to-many' || panel.joinView?.trim()) {
         if (!panel.joinView?.trim() || !panel.joinEntityJoinField?.trim() || !panel.joinEntityInverseJoinField?.trim() || !panel.foreignKeyField?.trim()) {
           errors.push('Many-to-many related view requires foreignKeyField, joinView, joinEntityJoinField, and joinEntityInverseJoinField.');
         }
@@ -581,7 +1058,7 @@ export function ValidateGridDetailPanelConfig(panel: GridDetailPanelConfig): Det
           errors.push('Every composite keyBinding requires childField and parentField.');
         }
       } else if (!panel.foreignKeyField?.trim() && !(panel.foreignKeyFields && panel.foreignKeyFields.some((f) => f.trim()))) {
-        errors.push('Related view panel requires foreignKeyField or foreignKeyFields.');
+        errors.push('Related view panel requires foreignKeyField, foreignKeyFields, or filterBindings.');
       }
       return errors.length === 0 ? { Valid: true } : { Valid: false, Errors: errors };
     }
@@ -604,14 +1081,24 @@ export function FormatAncestorEntry(entityName: string | null | undefined, rowKe
 }
 
 function parseAncestorEntry(entry: string): { Entity: string; Key: string } {
-  const sepIdx = entry.indexOf(ANCESTOR_ENTITY_SEP);
-  if (sepIdx < 0) {
-    return { Entity: '', Key: entry };
+  const parts = entry.split(ANCESTOR_ENTITY_SEP);
+  if (parts.length >= 3) {
+    const kind = parts[0]?.trim().toLowerCase();
+    if (kind === 'entity') {
+      return {
+        Entity: (parts[1] ?? '').trim().toLowerCase(),
+        Key: parts.slice(2).join(ANCESTOR_ENTITY_SEP),
+      };
+    }
+    return { Entity: `__query__:${(parts[1] ?? '').trim().toLowerCase()}`, Key: parts.slice(2).join(ANCESTOR_ENTITY_SEP) };
   }
-  return {
-    Entity: entry.slice(0, sepIdx).trim().toLowerCase(),
-    Key: entry.slice(sepIdx + ANCESTOR_ENTITY_SEP.length),
-  };
+  if (parts.length === 2) {
+    return {
+      Entity: (parts[0] ?? '').trim().toLowerCase(),
+      Key: parts[1] ?? '',
+    };
+  }
+  return { Entity: '', Key: entry };
 }
 
 /**
@@ -669,6 +1156,127 @@ export function BuildNextAncestorKeys(
   entityName?: string | null,
 ): string[] {
   return [...ancestorKeys, FormatAncestorEntry(entityName, currentKey)];
+}
+
+/**
+ * Computes a deterministic canonical fingerprint from a map of bound parameters or filter values
+ * (key-order independent and case-insensitive for strings/UUIDs) for target-scoped cycle detection.
+ */
+export function ComputeBindingFingerprint(bindings: Readonly<Record<string, unknown>>): string {
+  const entries = Object.entries(bindings)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => [k.trim().toLowerCase(), normalizeFingerprintValue(v)] as const)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) {
+    return 'empty';
+  }
+  const canonical = entries.map(([k, v]) => `${k}=${v}`).join('&');
+  return ComputeFnv1a64Hex(canonical);
+}
+
+function normalizeFingerprintValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value instanceof Date) return value.toISOString().toLowerCase();
+  if (typeof value === 'string') return value.trim().toLowerCase();
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => normalizeFingerprintValue(item)).sort().join(',')}]`;
+  }
+  return canonicalizeTupleValue(value).toLowerCase();
+}
+
+/**
+ * Encodes a generalized 3-segment ancestor frame: `${targetKind}::${targetId}::${bindingFingerprint}`.
+ * Backwards-compatible with legacy 2-segment `entity::rowKey` entries.
+ */
+export function FormatTargetAncestorFrame(
+  targetKind: AncestorFrameTargetKind,
+  targetId: string,
+  bindingFingerprint: string,
+): string {
+  return `${targetKind}${ANCESTOR_ENTITY_SEP}${targetId.trim().toLowerCase()}${ANCESTOR_ENTITY_SEP}${bindingFingerprint.trim().toLowerCase()}`;
+}
+
+function parseGeneralizedAncestorFrame(
+  entry: string,
+): { Kind: AncestorFrameTargetKind; TargetId: string; Fingerprint: string } | null {
+  const parts = entry.split(ANCESTOR_ENTITY_SEP);
+  if (parts.length >= 3) {
+    const rawKind = parts[0]?.trim().toLowerCase();
+    if (rawKind === 'entity' || rawKind === 'query') {
+      return {
+        Kind: rawKind,
+        TargetId: (parts[1] ?? '').trim().toLowerCase(),
+        Fingerprint: parts.slice(2).join(ANCESTOR_ENTITY_SEP).trim().toLowerCase(),
+      };
+    }
+  }
+  if (parts.length === 2) {
+    return {
+      Kind: 'entity',
+      TargetId: (parts[0] ?? '').trim().toLowerCase(),
+      Fingerprint: (parts[1] ?? '').trim().toLowerCase(),
+    };
+  }
+  return null;
+}
+
+/**
+ * Returns `true` when expanding `(targetKind, targetId, bindingFingerprint)` would revisit an
+ * identical frame already present in `ancestorKeys` (blocking `Query A(x) -> Query B -> Query A(x)`
+ * while allowing hierarchical `Query A(All) -> Query A(Alpine)` up to `maxDepth`).
+ * Backwards-compatible with 2-segment `entity::rowKey` ancestor entries.
+ */
+export function WouldCreateTargetCycle(
+  ancestorKeys: readonly string[],
+  targetKind: AncestorFrameTargetKind,
+  targetId: string,
+  bindingFingerprint: string,
+): boolean {
+  const normTargetId = targetId.trim().toLowerCase();
+  const normFingerprint = bindingFingerprint.trim().toLowerCase();
+  if (!normTargetId || !normFingerprint || SYNTHETIC_INDEX_KEY_PATTERN.test(normFingerprint)) {
+    return false;
+  }
+  return ancestorKeys.some((entry) => {
+    const parsed = parseGeneralizedAncestorFrame(entry);
+    if (!parsed || SYNTHETIC_INDEX_KEY_PATTERN.test(parsed.Fingerprint)) {
+      return false;
+    }
+    return (
+      parsed.Kind === targetKind &&
+      parsed.TargetId === normTargetId &&
+      IdsEqual(parsed.Fingerprint, normFingerprint)
+    );
+  });
+}
+
+/** Depth-safe and generalized cycle-safe expansion guard for both Entity Views and Parameterized Queries. */
+export function CanExpandTargetFurther(
+  ancestorKeys: readonly string[],
+  targetKind: AncestorFrameTargetKind,
+  targetId: string,
+  bindingFingerprint: string,
+  maxDepth?: number | null,
+): boolean {
+  if (!targetId.trim() || !bindingFingerprint.trim()) {
+    return false;
+  }
+  const effectiveMax = ClampMasterDetailMaxDepth(maxDepth);
+  if (ancestorKeys.length >= effectiveMax) {
+    return false;
+  }
+  return !WouldCreateTargetCycle(ancestorKeys, targetKind, targetId, bindingFingerprint);
+}
+
+/** Returns an immutable ancestor chain with the generalized `TargetKind::TargetId::BindingFingerprint` frame appended. */
+export function BuildNextTargetAncestorKeys(
+  ancestorKeys: readonly string[],
+  targetKind: AncestorFrameTargetKind,
+  targetId: string,
+  bindingFingerprint: string,
+): string[] {
+  return [...ancestorKeys, FormatTargetAncestorFrame(targetKind, targetId, bindingFingerprint)];
 }
 
 /**

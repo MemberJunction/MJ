@@ -58,9 +58,12 @@ import {
         [MasterDetail]="Config.masterDetail ?? null"
         [NestingDepth]="NestingDepth"
         [AncestorKeys]="AncestorKeys"
+        [ParentQueryParameters]="ParentQueryParameters"
+        [AllowDrilldownNavigation]="AllowDrilldownNavigation"
         [ReadOnly]="ReadOnly"
         (OpenRecordRequested)="OnDetailOpenRecord($event)"
-        (RelatedRecordOpenRequested)="OnDetailRelatedRecordOpen($event)">
+        (RelatedRecordOpenRequested)="OnDetailRelatedRecordOpen($event)"
+        (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)">
       </mj-grid-row-detail-composer>
     </ng-template>
     <mj-data-grid

@@ -17,7 +17,7 @@ import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-act
 import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
-import { MJDataViewerComponent } from '@memberjunction/ng-data-viewer';
+import { MJDataViewerComponent, MasterDetailPropSheetComponent } from '@memberjunction/ng-data-viewer';
 import { MJCardGalleryComponent } from '@memberjunction/ng-card-gallery';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
 
@@ -159,6 +159,7 @@ LoadEntityActionUX();
     FilterBuilderModule,
     CodeEditorModule,
     MJDataViewerComponent,
+    MasterDetailPropSheetComponent,
     MJCardGalleryComponent,
     ResourcePermissionsModule,
     EntityActionUXHostComponent,

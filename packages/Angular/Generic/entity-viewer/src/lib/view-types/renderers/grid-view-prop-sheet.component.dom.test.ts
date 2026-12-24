@@ -293,4 +293,62 @@ describe('GridViewPropSheetComponent', () => {
       showChrome: false,
     });
   });
+  it('mounts shared <mj-master-detail-prop-sheet> when Master-Detail is enabled and emits related-query panels cleanly', () => {
+    const mockEngine = Object.create(UserInfoEngine.prototype) as UserInfoEngine;
+    mockEngine.GetSetting = vi.fn().mockReturnValue('true');
+    mockEngine.SetSetting = vi.fn().mockResolvedValue(true);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(mockEngine);
+
+    const emitted: GridViewConfigSpec[] = [];
+    const fixture = renderComponentFixture(GridViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: makeEntityWithHierarchyAndRelations(),
+        Config: { masterDetail: { enabled: true, panels: [] } },
+        CanEdit: true,
+      },
+    });
+    const comp = fixture.componentInstance;
+    comp.ConfigChange.subscribe((cfg) => emitted.push(cfg));
+    fixture.detectChanges();
+
+    expect(query(fixture, '[data-testid="grid-shared-master-detail-sheet"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="master-detail-prop-sheet"]')).not.toBeNull();
+    // H1: schema and slot config must be referentially stable across CD passes
+    expect(comp.EntityDatasetSchema).toBe(comp.EntityDatasetSchema);
+    expect(comp.MasterDetailSlotConfig).toBe(comp.MasterDetailSlotConfig);
+    // H1-R: no duplicate Enable toggles or duplicate panel cards when both related-view and related-query exist
+    fixture.componentRef.setInput('Config', {
+      masterDetail: {
+        enabled: true,
+        panels: [
+          { id: 'rv-1', type: 'related-view', relatedEntityName: 'Orders', foreignKeyField: 'MemberID' },
+          { id: 'rq-1', type: 'related-query', queryId: 'q-1', queryName: 'LTV', parameterBindings: [] },
+        ],
+      },
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="md-enabled-checkbox"]')).toHaveLength(0);
+    expect(fixture.nativeElement.querySelectorAll('[data-panel-id="rv-1"]')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="md-panel-card-rv-1"]')).toHaveLength(0);
+    expect(fixture.nativeElement.querySelectorAll('[data-panel-id="rq-1"]')).toHaveLength(0);
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="md-panel-card-rq-1"]')).toHaveLength(1);
+
+    comp.OnSharedMasterDetailConfigChange({
+      enabled: true,
+      panels: [
+        {
+          id: 'rq-person-orders',
+          type: 'related-query',
+          queryId: 'q-orders',
+          queryName: 'Person Orders',
+          parameterBindings: [{ parameterName: 'PersonID', source: 'row-field', parentField: 'ID' }],
+        },
+      ],
+    });
+    expect(emitted.at(-1)?.masterDetail?.panels?.[0]).toMatchObject({
+      type: 'related-query',
+      queryId: 'q-orders',
+    });
+  });
 });

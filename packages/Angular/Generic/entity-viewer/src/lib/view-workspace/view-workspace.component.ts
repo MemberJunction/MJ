@@ -15,6 +15,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
+import type { PlatformSQL } from '@memberjunction/core';
 import { IndexByUUID, MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
@@ -33,6 +34,7 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
+import type { DataViewerDrilldownNavigateEventArgs } from '@memberjunction/ng-data-viewer';
 import {
   BuildPkString,
   ColumnLayoutCore,
@@ -345,6 +347,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * Optional semantic name (`EntityAlternateBaseView.Name`) of an alternate base view to read from
    * when no saved view is active or to override the active view's `AlternateBaseView`.
    */
+  /** Optional additive SQL/PlatformSQL filter forwarded to `<mj-entity-viewer>`. */
+  @Input() ExtraFilter?: string | PlatformSQL;
+
   @Input()
   get AlternateBaseView(): string | null {
     return this._alternateBaseView;
@@ -447,6 +452,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * record on a (possibly different) entity — e.g. a grid foreign-key drill-through. The host routes.
    */
   @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  /** Bubbled from inner viewer when user clicks "Open Full View" or "Open Query" on a detail/drilldown panel. */
+  @Output() DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
 
   /**
    * Emitted when a record is selected (single click) in the viewer.

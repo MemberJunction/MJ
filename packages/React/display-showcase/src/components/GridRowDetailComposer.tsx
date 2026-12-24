@@ -81,6 +81,8 @@ function getPanelIcon(
       if (relIcon) return relIcon;
       return panel.viewType === 'Chart' ? 'fa-solid fa-chart-column' : 'fa-solid fa-table-list';
     }
+    case 'related-query':
+      return panel.viewType === 'Chart' ? 'fa-solid fa-chart-column' : 'fa-solid fa-database';
     case 'self-hierarchy':
       return parentIcon || 'fa-solid fa-sitemap';
     case 'form-contribution':
@@ -97,6 +99,8 @@ function getPanelTitle(panel: GridDetailPanelConfig, schema: IDatasetSchema): st
       return 'Record Overview';
     case 'related-view':
       return panel.relatedEntityName;
+    case 'related-query':
+      return panel.queryName || 'Query Results';
     case 'self-hierarchy':
       return `Child ${schema.DisplayName ?? schema.Name}`;
     case 'form-contribution':
