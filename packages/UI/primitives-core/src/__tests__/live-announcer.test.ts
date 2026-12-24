@@ -111,3 +111,149 @@ describe('Roving tabindex shared helpers (K2)', () => {
     DisposeLiveAnnouncer(doc);
   });
 });
+
+describe('Live-announcer & roving-tabindex full branch coverage', () => {
+  afterEach(() => {
+    DisposeLiveAnnouncer(document);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('handles headless (no document/body), empty messages, default arguments, and uninitialized documents cleanly', () => {
+    const noBodyDoc = {
+      body: null,
+      getElementById: () => null,
+      createElement: () => ({ id: '' }),
+    };
+    expect(EnsureLiveAnnouncerRegion('polite', noBodyDoc)).toBeNull();
+
+    // Headless subscribe, announce, get last, clear, and unsubscribe
+    const headlessSeen: LiveAnnouncementEvent[] = [];
+    const unsubHeadless = SubscribeAnnouncements((e) => headlessSeen.push(e), noBodyDoc);
+    AnnounceLive('   ', 'polite', noBodyDoc);
+    expect(headlessSeen).toHaveLength(0);
+    AnnounceLive('Headless status', 'polite', noBodyDoc);
+    AnnounceLive('Headless alert', 'assertive', noBodyDoc, { id: 'h' });
+    expect(headlessSeen).toHaveLength(2);
+    unsubHeadless();
+
+    // Real null doc path when ambient globalThis.document is temporarily unavailable
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      Object.defineProperty(globalThis, 'document', { value: undefined, configurable: true });
+      expect(EnsureLiveAnnouncerRegion()).toBeNull();
+      expect(GetLastLiveAnnouncement()).toBe('Headless status');
+      FlushLiveAnnouncements();
+      ClearLiveAnnouncements();
+      expect(GetLastLiveAnnouncement('polite')).toBe('');
+      expect(GetLastLiveAnnouncement('assertive')).toBe('');
+      DisposeLiveAnnouncer();
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, 'document', origDesc);
+      }
+    }
+
+    // Uninitialized fresh document with no state yet
+    const freshDoc = document.implementation.createHTMLDocument('fresh');
+    expect(GetLastLiveAnnouncement('polite', freshDoc)).toBe('');
+    FlushLiveAnnouncements(freshDoc);
+    ClearLiveAnnouncements(freshDoc);
+    DisposeLiveAnnouncer(freshDoc);
+  });
+
+  it('reuses pre-existing DOM region by ID, tolerates missing el.style, deduplicates identical queued messages, and covers rAF + timeout fallback paths', () => {
+    vi.useFakeTimers();
+
+    // Pre-existing region in DOM before announcer state exists
+    const existingEl = document.createElement('div');
+    existingEl.id = 'mj-live-announcer-polite';
+    document.body.appendChild(existingEl);
+    expect(EnsureLiveAnnouncerRegion('polite', document)).toBe(existingEl);
+
+    // Clear with only polite region created (assertive region is still null)
+    ClearLiveAnnouncements(document);
+    DisposeLiveAnnouncer(document);
+
+    // Element without .style property
+    const stylelessEl: { id: string; textContent: string; isConnected: boolean; setAttribute: () => void } = {
+      id: '',
+      textContent: '',
+      isConnected: true,
+      setAttribute: () => {},
+    };
+    const fakeDoc = {
+      body: { appendChild: () => {} },
+      getElementById: () => null,
+      createElement: () => stylelessEl,
+    };
+    const created = EnsureLiveAnnouncerRegion('polite', fakeDoc);
+    expect(created).toBe(stylelessEl);
+    DisposeLiveAnnouncer(fakeDoc);
+
+    // Document whose body disappears between check and EnsureLiveAnnouncerRegion return
+    let bodyReads = 0;
+    const vanishingBodyDoc = {
+      get body() {
+        bodyReads++;
+        return bodyReads <= 1 ? { appendChild: () => {} } : null;
+      },
+      getElementById: () => null,
+      createElement: () => ({ id: '' }),
+    };
+    AnnounceLive('Skipped region', 'polite', vanishingBodyDoc);
+
+    // Exercise rAF + cancelAnimationFrame + deduplication of identical rapid message
+    const g = globalThis as {
+      requestAnimationFrame?: (cb: () => void) => number;
+      cancelAnimationFrame?: (id: number) => void;
+    };
+    const origRaf = g.requestAnimationFrame;
+    const origCancelRaf = g.cancelAnimationFrame;
+    const canceledIds: number[] = [];
+    let rafSeq = 10;
+    let lastRafCb: (() => void) | null = null;
+    try {
+      g.requestAnimationFrame = (cb: () => void) => {
+        lastRafCb = cb;
+        return ++rafSeq;
+      };
+      g.cancelAnimationFrame = (id: number) => {
+        canceledIds.push(id);
+      };
+
+      AnnounceLive('Same message', 'polite', document);
+      AnnounceLive('Same message', 'polite', document); // cancels prior rAF & deduplicates
+      expect(canceledIds.length).toBeGreaterThanOrEqual(1);
+      expect(lastRafCb).not.toBeNull();
+      const staleRaf = lastRafCb!;
+      staleRaf();
+      vi.runAllTimers();
+      expect(document.getElementById('mj-live-announcer-polite')?.textContent).toBe('Same message');
+      // Invoking a stale rAF callback after PendingMessages was already drained exercises the empty-queue guard at line 200
+      staleRaf();
+      vi.runAllTimers();
+
+      // Exercise setTimeout-only path + cancelScheduledWrite clearing PendingTimer (lines 98-99)
+      g.requestAnimationFrame = undefined;
+      AnnounceLive('Timeout first', 'polite', document);
+      AnnounceLive('Timeout second', 'polite', document);
+      vi.runAllTimers();
+      expect(document.getElementById('mj-live-announcer-polite')?.textContent).toBe('Timeout first. Timeout second');
+      // Also exercise commitWrite when region was already cleared/flushed and default politeness on AnnounceLive
+      AnnounceLive('Default politeness');
+      vi.runAllTimers();
+      expect(GetLastLiveAnnouncement('polite', document)).toBe('Default politeness');
+    } finally {
+      g.requestAnimationFrame = origRaf;
+      g.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('covers empty collections and ArrowLeft/unknown keys in roving-tabindex helpers', () => {
+    expect(ApplyRovingTabIndex([], 0)).toBe(-1);
+    expect(ResolveGridRovingIndex({ Key: 'ArrowRight', CurrentIndex: 0, ItemCount: 0, Columns: 3 })).toBeNull();
+    expect(ResolveGridRovingIndex({ Key: 'ArrowLeft', CurrentIndex: 2, ItemCount: 6, Columns: 3 })).toBe(1);
+    expect(ResolveGridRovingIndex({ Key: 'Escape', CurrentIndex: 2, ItemCount: 6, Columns: 3 })).toBeNull();
+  });
+});

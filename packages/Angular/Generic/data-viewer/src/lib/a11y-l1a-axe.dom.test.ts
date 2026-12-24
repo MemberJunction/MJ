@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DisposeLiveAnnouncer, FlushLiveAnnouncements, GetLastLiveAnnouncement } from '@memberjunction/ui-primitives-core/core';
 import { ExpectNoAxeViolations, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { IDatasetSchema } from '@memberjunction/display-core';
-import { MJDataViewerComponent } from '../lib/data-viewer/data-viewer.component';
+import { MJDataViewerComponent } from './data-viewer/data-viewer.component';
 
 const SCHEMA: IDatasetSchema = {
   Name: 'Tasks',

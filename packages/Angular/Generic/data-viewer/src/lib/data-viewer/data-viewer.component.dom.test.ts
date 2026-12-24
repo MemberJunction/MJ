@@ -7,24 +7,24 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
 import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
 import type { IViewingDataSource, ViewingDataLoadRequest, ViewingDataLoadResult } from '@memberjunction/viewing-core/datasources';
-import type { ViewTypeRowLike } from '../lib/contracts/data-renderer.contracts';
-import { MJDataViewerComponent } from '../lib/data-viewer/data-viewer.component';
+import type { ViewTypeRowLike } from '../contracts/data-renderer.contracts';
+import { MJDataViewerComponent } from './data-viewer.component';
 import {
   DataViewerCellEditEventArgs,
   DataViewerRowEventArgs,
   type BeforeViewTypeSwitchEventArgs,
-} from '../lib/contracts/data-viewer.events';
-import { GridDataRendererComponent } from '../lib/renderers/grid-data-renderer.component';
-import { GanttDataRendererComponent } from '../lib/renderers/gantt-data-renderer.component';
-import { KanbanDataRendererComponent } from '../lib/renderers/kanban-data-renderer.component';
-import { HierarchyDataRendererComponent } from '../lib/renderers/hierarchy-data-renderer.component';
+} from '../contracts/data-viewer.events';
+import { GridDataRendererComponent } from '../renderers/grid-data-renderer.component';
+import { GanttDataRendererComponent } from '../renderers/gantt-data-renderer.component';
+import { KanbanDataRendererComponent } from '../renderers/kanban-data-renderer.component';
+import { HierarchyDataRendererComponent } from '../renderers/hierarchy-data-renderer.component';
 import {
   BeforeDataGridCellEditEventArgs,
   BeforeDataGridRowSelectEventArgs,
 } from '@memberjunction/ng-data-grid';
 
 function loadRealViewTypes(): ViewTypeRowLike[] {
-  const filePath = resolve(__dirname, '../../../../../../metadata/view-types/.view-types.json');
+  const filePath = resolve(__dirname, '../../../../../../../metadata/view-types/.view-types.json');
   const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Array<{
     primaryKey: { ID: string };
     fields: { Name: string; DriverClass: string };

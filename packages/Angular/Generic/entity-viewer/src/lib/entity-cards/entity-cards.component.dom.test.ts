@@ -98,12 +98,15 @@ describe('EntityCardsComponent (DOM — thin wrapper over <mj-card-gallery>)', (
     const f = render();
     const copied = capture(f.componentInstance.CopyLinkRequested);
     const key1 = BuildPkString(RECORDS[0], ENTITY);
-    f.componentInstance.OnGalleryCardAction({
+    const actionArg: Parameters<EntityCardsComponent['OnGalleryCardAction']>[0] = {
       Source: null,
       CardKey: key1,
       Record: RECORDS[0],
       ActionName: 'copy-link',
-    } as never);
+      Cancel: false,
+      CancelReason: undefined,
+    };
+    f.componentInstance.OnGalleryCardAction(actionArg);
     expect(copied).toEqual([{ Record: RECORDS[0], PkString: key1 }]);
   });
 

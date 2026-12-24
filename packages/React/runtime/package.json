@@ -37,6 +37,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
     "rxjs": "^7.8.2"
   },

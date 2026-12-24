@@ -17095,6 +17095,9 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.7
         version: link:../../InteractiveComponents
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.7
         version: link:../../UI/viewing-core

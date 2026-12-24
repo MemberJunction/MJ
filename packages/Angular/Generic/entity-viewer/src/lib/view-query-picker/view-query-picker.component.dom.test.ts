@@ -9,12 +9,12 @@ import { RenderComponentFixture, Query, QueryAll } from '@memberjunction/ng-test
 import {
   ViewQueryPickerComponent,
   type ViewQueryPickerSelectionEvent,
-} from '../lib/view-query-picker/view-query-picker.component';
+} from './view-query-picker.component';
 import type {
   ViewQueryQueryInput,
   ViewQueryUserViewInput,
   ViewQueryViewTypeInput,
-} from '../lib/view-query-picker/view-query-discovery.helper';
+} from './view-query-discovery.helper';
 
 const RESTRICTED_USER_ID = '10000000-0000-0000-0000-000000000001';
 const OTHER_USER_ID = '20000000-0000-0000-0000-000000000002';
