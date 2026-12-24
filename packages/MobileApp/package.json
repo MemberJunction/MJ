@@ -24,7 +24,7 @@
     "@config-plugins/react-native-webrtc": "^13.0.0",
     "@expo/metro-config": "^54.0.17",
     "@livekit/react-native": "^2.12.0",
-    "@livekit/react-native-expo-plugin": "^1.1.0",
+    "@livekit/react-native-expo-plugin": "1.1.0",
     "@livekit/react-native-webrtc": "^144.2.0",
     "@memberjunction/ai": "6.3.0-edge.7",
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",

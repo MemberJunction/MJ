@@ -95,6 +95,7 @@ function createHarness(overrides: {
     mintTokenSuccess?: boolean;
     roomName?: string;
     initialVoiceResponses?: boolean;
+    OnCallEndedByAgent?: (reason?: string) => void;
 } = {}): TestHarness {
     const fakeRoom = createFakeRoomWithMediaState(overrides.roomName ?? 'room-northstar-1');
     const audioCalls: string[] = [];
@@ -194,6 +195,7 @@ function createHarness(overrides: {
         RoomControllerFactory: () => new LiveKitRoomController({ RoomFactory: () => fakeRoom }),
         AudioAdapter: audioAdapter,
         InitialVoiceResponsesEnabled: overrides.initialVoiceResponses ?? true,
+        OnCallEndedByAgent: overrides.OnCallEndedByAgent,
     });
 
     return {
@@ -600,5 +602,90 @@ describe('app.json background audio, OS permissions, and LiveKit Expo plugins', 
         const pluginNames = parsed.expo.plugins.map((entry) => (Array.isArray(entry) ? entry[0] : entry));
         expect(pluginNames).toContain('@livekit/react-native-expo-plugin');
         expect(pluginNames).toContain('@config-plugins/react-native-webrtc');
+    });
+
+    it('pins @livekit/react-native-expo-plugin to 1.1.0 with satisfied peer ranges for installed @livekit packages (F-1)', () => {
+        const pkg = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8')) as {
+            dependencies: Record<string, string>;
+        };
+        expect(pkg.dependencies['@livekit/react-native-expo-plugin']).toBe('1.1.0');
+
+        const pluginPkg = JSON.parse(
+            readFileSync(resolve(__dirname, '../../node_modules/@livekit/react-native-expo-plugin/package.json'), 'utf8'),
+        ) as { version: string; peerDependencies: Record<string, string> };
+        const rnPkg = JSON.parse(
+            readFileSync(resolve(__dirname, '../../node_modules/@livekit/react-native/package.json'), 'utf8'),
+        ) as { version: string; peerDependencies: Record<string, string> };
+        const rtcPkg = JSON.parse(
+            readFileSync(resolve(__dirname, '../../node_modules/@livekit/react-native-webrtc/package.json'), 'utf8'),
+        ) as { version: string };
+
+        expect(pluginPkg.version).toBe('1.1.0');
+        const rnMajor = Number.parseInt(rnPkg.version.split('.')[0], 10);
+        // 1.1.0 accepts @livekit/react-native ^2.1.0 || ^3.0.0; 1.2.0 breaks on 2.x / webrtc 144.x.
+        expect(pluginPkg.peerDependencies['@livekit/react-native']).toContain('^2.');
+        expect(rnMajor).toBe(2);
+        const rtcMajor = Number.parseInt(rtcPkg.version.split('.')[0], 10);
+        expect(rnPkg.peerDependencies['@livekit/react-native-webrtc']).toContain(`^${rtcMajor}.`);
+    });
+
+    it('forwards ConversationID to StartAgentRoomSession and voice-mode passes params.conversationId (F-4)', async () => {
+        const h = createHarness();
+        const started = await h.session.StartAgentSession({
+            TargetAgentID: 'target-agent-1',
+            AgentName: 'Contoso Assist',
+            ConversationID: 'conv-chat-42',
+        });
+        expect(started).toBe(true);
+        expect(h.liveKitClient.StartAgentRoomSession).toHaveBeenCalledWith(
+            expect.objectContaining({
+                ConversationID: 'conv-chat-42',
+            }),
+        );
+
+        const voiceModeSrc = readFileSync(resolve(__dirname, '../../app/voice-mode.tsx'), 'utf8');
+        expect(voiceModeSrc).toMatch(/ConversationID:\s*params\.conversationId\?\.trim\(\)\s*\|\|\s*undefined/);
+
+        await h.session.EndSession();
+    });
+
+    it('handles authorized mj.callControl EndVoiceCall, StopCamera, and StopScreenShare and ignores spoofed human senders (F-3)', async () => {
+        const onCallEnded = vi.fn();
+        const h = createHarness({ OnCallEndedByAgent: onCallEnded });
+        await h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+        await h.session.SetCameraEnabled(true);
+        expect(h.fakeRoom.localParticipant.isCameraEnabled).toBe(true);
+
+        const encoder = new TextEncoder();
+        const emitControl = (payload: Record<string, unknown>, fromIdentity: string) => {
+            const participant = fromIdentity
+                ? ({ identity: fromIdentity, name: fromIdentity } as RemoteParticipant)
+                : undefined;
+            h.fakeRoom.Emit(
+                RoomEvent.DataReceived,
+                encoder.encode(JSON.stringify(payload)),
+                participant,
+                undefined,
+                'mj.callControl',
+            );
+        };
+
+        // Human spoofing must be ignored for both EndVoiceCall and StopCamera.
+        emitControl({ Action: 'EndVoiceCall', Reason: 'spoof' }, 'user-attacker');
+        emitControl({ Action: 'StopCamera' }, 'user-attacker');
+        await new Promise((r) => setTimeout(r, 10));
+        expect(onCallEnded).not.toHaveBeenCalled();
+        expect(h.liveKitClient.StopAgentRoomSession).not.toHaveBeenCalled();
+        expect(h.fakeRoom.localParticipant.isCameraEnabled).toBe(true);
+
+        // Authorized agent StopCamera turns off local camera.
+        emitControl({ Action: 'StopCamera' }, 'agent-sage-bot');
+        await vi.waitFor(() => expect(h.fakeRoom.localParticipant.isCameraEnabled).toBe(false));
+
+        // Authorized server-originated (empty FromIdentity) EndVoiceCall tears down bridge, audio, and fires callback.
+        emitControl({ Action: 'EndVoiceCall', Reason: 'User said goodbye' }, '');
+        await vi.waitFor(() => expect(onCallEnded).toHaveBeenCalledWith('User said goodbye'));
+        expect(h.liveKitClient.StopAgentRoomSession).toHaveBeenCalledWith('bridge-001');
+        expect(h.audioCalls).toContain('resetAudioSession');
     });
 });

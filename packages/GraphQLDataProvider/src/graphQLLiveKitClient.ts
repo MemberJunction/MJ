@@ -72,6 +72,12 @@ export interface StartLiveKitAgentRoomSessionInput {
   TurnAddressing?: 'Auto' | 'ModelSide' | 'Regex';
   /** The avatar the caller picked for this agent (overrides the agent's configured avatar). Absent: the agent's own. */
   PreferredAvatarId?: string;
+  /**
+   * Optional existing `MJ: Conversations` ID owned by the caller. When supplied, the server validates
+   * ownership, forwards it as the model session's conversation context, and persists finalized bridge
+   * transcripts into that conversation instead of creating a separate Meet room conversation.
+   */
+  ConversationID?: string;
 }
 
 /**

@@ -104,6 +104,11 @@ export default function VoiceModeScreen() {
         const session = new MobileVoiceSession({
             InitialVoiceResponsesEnabled: readLiveVoiceResponsesEnabled(),
             InitialAudioRoute: 'speaker',
+            OnCallEndedByAgent: () => {
+                if (!cancelled) {
+                    router.back();
+                }
+            },
         });
         sessionRef.current = session;
         const notice = new AvatarNoticePresenter(session.AvatarNotice$, setAvatarNotice);
@@ -172,6 +177,7 @@ export default function VoiceModeScreen() {
                 await session.StartAgentSession({
                     TargetAgentID: agent.id,
                     AgentName: agent.name,
+                    ConversationID: params.conversationId?.trim() || undefined,
                     RoomName: params.roomName?.trim() || undefined,
                     DisplayName: displayName,
                     VoiceResponsesEnabled: readLiveVoiceResponsesEnabled(),
@@ -194,7 +200,7 @@ export default function VoiceModeScreen() {
             }
             void session.EndSession();
         };
-    }, [isMeetMode, params.roomName, preferredAgentId, sessionEpoch]);
+    }, [isMeetMode, params.conversationId, params.roomName, preferredAgentId, sessionEpoch]);
 
     // ── Keep live session synchronized with `pref.voiceResponses` ───────────────
     useEffect(() => {

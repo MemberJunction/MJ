@@ -112,12 +112,17 @@ Data reaches screens through the hook → service → MJ object model chain
   MJ Meet rooms (`?mode=join&roomName=...`).
 - **Data:** `MobileVoiceSession` orchestrates `MJLiveKitSessionBinding` (`StartAgentRoomSession` /
   `MintClientToken`) and `LiveKitRoomController`, publishing live captions, agent states
-  (`listening`/`thinking`/`speaking`), participant roster, and model/voice metadata.
+  (`listening`/`thinking`/`speaking`), participant roster, and model/voice metadata. When opened from
+  a chat (`?conversationId=...`), the ID is forwarded to `StartLiveKitAgentRoomSession`, verified for
+  caller ownership server-side, and used for both conversation context and finalized transcript
+  persistence into that conversation (via `CreateBridgeSessionTranscriptSink`).
 - **Interactions:** Mute/unmute microphone, speaker/earpiece audio route toggle, `pref.voiceResponses`
   spoken-audio toggle (synced via `UserInfoEngine`), agent picker (1:1 mode), optional camera toggle
-  (Meet mode), and hang up (`router.back()` tears down the LiveKit room, server bridge, and native
-  `AudioSession`). (The dark background colors here are intentionally static, an allowed design-token
-  exception for the immersive surface.)
+  (Meet mode), agent-initiated L0 call control over `mj.callControl` (`EndVoiceCall`, `StopCamera`,
+  `StopScreenShare` — honoring only server-originated or agent-bot packets), and hang up
+  (`router.back()` tears down the LiveKit room, server bridge, and native `AudioSession`). (The dark
+  background colors here are intentionally static, an allowed design-token exception for the
+  immersive surface.)
 
 ---
 

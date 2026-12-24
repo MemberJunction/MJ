@@ -4,7 +4,9 @@ import type { IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
 import {
+    IsCallControlTopic,
     LiveKitRoomController,
+    ParseCallControlMessage,
     ReadAgentStateAttribute,
     type ILiveKitRoomController,
     type LiveKitCaptionSegment,
@@ -96,6 +98,8 @@ export interface MobileVoiceStartAgentOptions {
     TargetAgentID?: string | null;
     /** Display name of the agent being addressed. */
     AgentName?: string | null;
+    /** Optional existing `MJ: Conversations` ID to bind context and persist finalized voice transcripts into. */
+    ConversationID?: string | null;
     /** Optional existing room name to bind to. */
     RoomName?: string | null;
     /** Local participant display name published into the LiveKit room. */
@@ -158,6 +162,8 @@ export interface MobileVoiceSessionOptions {
     InitialVoiceResponsesEnabled?: boolean;
     /** Optional initial audio route (defaults to `'speaker'`). */
     InitialAudioRoute?: MobileAudioRoute;
+    /** Optional callback invoked when the agent/server ends the call via `mj.callControl` (`EndVoiceCall`). */
+    OnCallEndedByAgent?: (reason?: string) => void;
 }
 
 /** Structural view of a LiveKit remote audio track that supports playout volume or track muting. */
@@ -231,6 +237,7 @@ export class MobileVoiceSession {
     private readonly binding: MJLiveKitSessionBinding;
     private readonly roomControllerFactory: () => ILiveKitRoomController;
     private readonly audioAdapter: MobileVoiceAudioAdapter;
+    private readonly onCallEndedByAgent?: (reason?: string) => void;
 
     private controller: ILiveKitRoomController | null = null;
     private subscriptions: Subscription[] = [];
@@ -263,6 +270,7 @@ export class MobileVoiceSession {
         this.binding = options.Binding ?? new MJLiveKitSessionBinding({ Provider: options.Provider ?? null });
         this.roomControllerFactory = options.RoomControllerFactory ?? (() => new LiveKitRoomController());
         this.audioAdapter = options.AudioAdapter ?? DEFAULT_AUDIO_ADAPTER;
+        this.onCallEndedByAgent = options.OnCallEndedByAgent;
         this.audioRouteSubject = new BehaviorSubject<MobileAudioRoute>(options.InitialAudioRoute ?? 'speaker');
         this.voiceResponsesEnabledSubject = new BehaviorSubject<boolean>(options.InitialVoiceResponsesEnabled ?? true);
     }
@@ -360,6 +368,7 @@ export class MobileVoiceSession {
             AgentID: options.AgentID ?? undefined,
             TargetAgentID: options.TargetAgentID ?? undefined,
             AgentName: options.AgentName ?? undefined,
+            ConversationID: options.ConversationID?.trim() || undefined,
             RoomName: options.RoomName ?? undefined,
             DisplayName: options.DisplayName ?? undefined,
             RealtimeModelID: options.RealtimeModelID ?? undefined,
@@ -461,7 +470,8 @@ export class MobileVoiceSession {
 
     /** Enables or disables the local microphone track. */
     public async SetMicrophoneEnabled(enabled: boolean): Promise<void> {
-        if (!this.controller) {
+        const controller = this.controller;
+        if (!controller) {
             this.isMutedSubject.next(!enabled);
             return;
         }
@@ -471,9 +481,14 @@ export class MobileVoiceSession {
                 this.lastSessionError = 'Microphone permission was not granted.';
                 return;
             }
+            if (this.controller !== controller) {
+                return;
+            }
         }
-        await this.controller.SetMicrophoneEnabled(enabled);
-        this.isMutedSubject.next(!this.controller.State.LocalMedia.MicrophoneEnabled);
+        await controller.SetMicrophoneEnabled(enabled);
+        if (this.controller === controller) {
+            this.isMutedSubject.next(!controller.State.LocalMedia.MicrophoneEnabled);
+        }
     }
 
     /** Toggles the local microphone mute state and returns the new muted flag (`true` = muted). */
@@ -485,18 +500,21 @@ export class MobileVoiceSession {
 
     /** Enables or disables the local camera track (for MJ Meet video). */
     public async SetCameraEnabled(enabled: boolean): Promise<void> {
-        if (!this.controller) {
+        const controller = this.controller;
+        if (!controller) {
             this.isCameraEnabledSubject.next(false);
             return;
         }
         if (enabled) {
             const granted = await this.audioAdapter.RequestCameraPermission();
-            if (!granted) {
+            if (!granted || this.controller !== controller) {
                 return;
             }
         }
-        await this.controller.SetCameraEnabled(enabled);
-        this.isCameraEnabledSubject.next(this.controller.State.LocalMedia.CameraEnabled);
+        await controller.SetCameraEnabled(enabled);
+        if (this.controller === controller) {
+            this.isCameraEnabledSubject.next(controller.State.LocalMedia.CameraEnabled);
+        }
     }
 
     /** Toggles the local camera and returns the new enabled state. */
@@ -877,6 +895,10 @@ export class MobileVoiceSession {
     }
 
     private handleDataMessage(msg: LiveKitDataMessage): void {
+        if (IsCallControlTopic(msg.Topic)) {
+            this.handleCallControlMessage(msg);
+            return;
+        }
         const trimmed = msg.Text.trim();
         if (!trimmed.startsWith('{')) {
             return;
@@ -919,6 +941,32 @@ export class MobileVoiceSession {
             });
         } catch {
             // Non-JSON or unrelated data-channel payload.
+        }
+    }
+
+    private handleCallControlMessage(msg: LiveKitDataMessage): void {
+        // Security: only honor server-originated packets (empty FromIdentity) or agent bots;
+        // never let another human participant spoof EndVoiceCall / StopCamera / StopScreenShare.
+        const isAuthorized = !msg.FromIdentity || IsAgentParticipantIdentity(msg.FromIdentity);
+        if (!isAuthorized) {
+            return;
+        }
+        const command = ParseCallControlMessage(msg.Text);
+        if (!command) {
+            return;
+        }
+        switch (command.Action) {
+            case 'EndVoiceCall':
+                void this.EndSession().then(() => {
+                    this.onCallEndedByAgent?.(command.Reason);
+                });
+                break;
+            case 'StopCamera':
+                void this.SetCameraEnabled(false);
+                break;
+            case 'StopScreenShare':
+                void this.controller?.SetScreenShareEnabled?.(false);
+                break;
         }
     }
 

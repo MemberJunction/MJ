@@ -136,6 +136,8 @@ export interface MJLiveKitStartSessionRequest {
   BehaviorMode?: MeetAgentBehaviorMode;
   EnableHandoff?: boolean;
   ConnectTimeoutMs?: number;
+  /** Optional existing `MJ: Conversations` ID to bind context and persist finalized bridge transcripts into. */
+  ConversationID?: string | null;
 }
 
 /** Outcome of {@link MJLiveKitSessionBinding.ResolveConnection}. */
@@ -557,6 +559,7 @@ export class MJLiveKitSessionBinding {
       TurnMode: request.TurnMode ?? undefined,
       TurnAddressing: request.TurnAddressing ?? undefined,
       EnableHandoff: request.EnableHandoff || undefined,
+      ConversationID: request.ConversationID?.trim() || undefined,
     });
 
     if (!result.Success) {

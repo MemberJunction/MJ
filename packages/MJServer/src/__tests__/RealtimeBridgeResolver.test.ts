@@ -127,6 +127,7 @@ vi.mock('../resolvers/agentVisionConsentAudit', () => ({
 // into this thin resolver test (the binding only needs the symbol to exist).
 vi.mock('@memberjunction/ai-agents', () => ({
   CreateBridgeRealtimeSession: vi.fn(),
+  CreateBridgeSessionTranscriptSink: vi.fn((opts: unknown) => ({ _sinkOpts: opts })),
   FinalizeBridgeCoAgentRuns: vi.fn(),
   GetRealtimeModelVoices: vi.fn(),
   CreateBridgeRoomTranscriptSink: vi.fn(),
@@ -1018,6 +1019,89 @@ describe('RealtimeBridgeResolver', () => {
       ];
       vi.mocked(GetRealtimeModelVoices).mockResolvedValueOnce(models);
       expect(await resolver.GetRealtimeModelVoices(ctx)).toEqual(models);
+    });
+  });
+
+  describe('ConversationID ownership and bridged L0 call-control tools (F-3 / F-4)', () => {
+    it('rejects a ConversationID owned by a different user without starting the agent', async () => {
+      const convProvider = {
+        GetEntityObject: async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            return {
+              UserID: 'someone-else',
+              Load: async () => true,
+            };
+          }
+          throw new Error(`Unexpected entity ${entityName}`);
+        },
+      } as unknown as IMetadataProvider;
+      const convCtx = { providers: [{ type: 'Read-Write', provider: convProvider }] } as unknown as AppContext;
+      const createSessionSpy = vi.spyOn(sessionManagerOf(resolver), 'CreateSession');
+      h.startAgentRoomSession.mockClear();
+
+      const res = await resolver.StartLiveKitAgentRoomSession(
+        Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+          AgentID: 'co-agent',
+          TargetAgentID: 'target-agent',
+          ConversationID: 'conv-foreign-1',
+        }),
+        convCtx,
+      );
+
+      expect(res.Success).toBe(false);
+      expect(res.ErrorMessage).toMatch(/unauthorized or invalid conversationid/i);
+      expect(createSessionSpy).not.toHaveBeenCalled();
+      expect(h.startAgentRoomSession).not.toHaveBeenCalled();
+    });
+
+    it('binds Host.ConversationID, TranscriptSink, and L0 call-control tools for an owned conversation', async () => {
+      const convProvider = {
+        GetEntityObject: async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            return {
+              UserID: 'u1', // lowercase to verify UUIDsEqual case-insensitivity against 'U1'
+              Load: async (id: string) => id === 'conv-owned-1',
+            };
+          }
+          throw new Error(`Unexpected entity ${entityName}`);
+        },
+      } as unknown as IMetadataProvider;
+      const convCtx = { providers: [{ type: 'Read-Write', provider: convProvider }] } as unknown as AppContext;
+      vi.spyOn(sessionManagerOf(resolver), 'CreateSession').mockResolvedValueOnce({ ID: 'AS-owned-1' } as unknown as MJAIAgentSessionEntity);
+      h.startAgentRoomSession.mockResolvedValueOnce({
+        SessionBridgeID: 'bridge-owned-1',
+        RoomName: 'mj-generated',
+        ServerUrl: 'wss://lk.example',
+      });
+
+      const res = await resolver.StartLiveKitAgentRoomSession(
+        Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+          AgentID: 'co-agent',
+          TargetAgentID: 'target-agent',
+          ConversationID: 'conv-owned-1',
+        }),
+        convCtx,
+      );
+
+      expect(res.Success).toBe(true);
+      const passedParams = h.startAgentRoomSession.mock.calls.at(-1)?.[0] as {
+        Host?: {
+          ConversationID?: string;
+          TranscriptSink?: unknown;
+          HostTools?: Array<{ Name: string }>;
+        };
+      };
+      expect(passedParams.Host?.ConversationID).toBe('conv-owned-1');
+      expect(passedParams.Host?.TranscriptSink).toEqual({
+        _sinkOpts: {
+          ConversationID: 'conv-owned-1',
+          AgentSessionID: 'AS-owned-1',
+          AgentID: 'target-agent',
+        },
+      });
+      expect(passedParams.Host?.HostTools?.map((t) => t.Name)).toEqual(
+        expect.arrayContaining(['EndVoiceCall', 'StopScreenShare', 'StopCamera']),
+      );
     });
   });
 });

@@ -185,6 +185,8 @@ export {
   LIVEKIT_ANNOTATE_TOPIC,
   LIVEKIT_REACTION_TOPIC,
   LIVEKIT_MODERATION_TOPIC,
+  LIVEKIT_CALL_CONTROL_TOPIC,
+  LIVEKIT_CALL_CONTROL_ACTIONS,
   LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC,
   LIVEKIT_VISION_ATTACHMENT_TOPIC,
   LIVEKIT_TRANSCRIPTION_TOPIC,
@@ -202,6 +204,10 @@ export {
   IsRoomStateTopic,
   IsAnnotateTopic,
   IsReactionTopic,
+  IsCallControlTopic,
+  IsValidCallControlAction,
+  SerializeCallControlMessage,
+  ParseCallControlMessage,
   IsWhiteboardSyncReqTopic,
   IsVisionAttachmentTopic,
   IsTranscriptionTopic,
@@ -213,6 +219,8 @@ export {
   type LiveKitKnownTopic,
   type LiveKitCanonicalAttribute,
   type LiveKitAgentState,
+  type LiveKitCallControlAction,
+  type LiveKitCallControlMessage,
 } from './topic-registry';
 
 export {

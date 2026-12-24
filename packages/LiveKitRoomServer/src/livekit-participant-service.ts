@@ -534,6 +534,42 @@ export class LiveKitParticipantService {
   }
 
   /**
+   * Dispatches a server-originated `mj.callControl` data packet (empty `FromIdentity` on clients,
+   * proving server authority) for L0 session-lifecycle tools (`EndVoiceCall`, `StopScreenShare`, `StopCamera`).
+   */
+  public async BroadcastCallControlEvent(
+    roomName: string,
+    payload: { Action: 'EndVoiceCall' | 'StopScreenShare' | 'StopCamera'; Reason?: string; TimestampMs?: number },
+    destinationIdentities?: string[],
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.sendData) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.sendData is unavailable.' };
+    }
+    try {
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          Action: payload.Action,
+          ...(payload.Reason ? { Reason: payload.Reason } : {}),
+          TimestampMs: payload.TimestampMs ?? Date.now(),
+        }),
+      );
+      await this.client.sendData(roomName, encoded, DataPacket_Kind.RELIABLE, {
+        ...(destinationIdentities && destinationIdentities.length > 0 ? { destinationIdentities } : {}),
+        topic: 'mj.callControl',
+      });
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `Room ${roomName} not found.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
    * Dispatches a server-originated `mj.moderation` data packet (empty `FromIdentity` on clients,
    * proving server authority) to all participants or a targeted subset of identities.
    */
