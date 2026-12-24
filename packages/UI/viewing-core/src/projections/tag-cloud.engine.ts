@@ -115,7 +115,7 @@ export class TagCloudAggregatorEngine {
       };
     }
 
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const weightField = config.WeightField?.trim();
     if (
       denied.has(fieldName.toLowerCase()) ||
@@ -221,7 +221,7 @@ export class TagCloudAggregatorEngine {
     const weightOp: TagCloudWeightOp = explicitWeightOp ?? 'count';
 
     if (weightField && opts.EntityInfo && opts.User) {
-      const denied = opts.EntityInfo.GetDeniedReadFields(opts.User);
+      const denied = opts.EntityInfo.GetEffectiveDeniedReadFields(opts.User);
       if (denied.has(weightField.toLowerCase())) {
         return {
           FieldName: '__tagged_items__',

@@ -1507,8 +1507,8 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
         denied.add(fieldName.trim().toLowerCase());
       }
     }
-    if (typeof entity.GetDeniedReadFields === 'function') {
-      for (const fieldName of entity.GetDeniedReadFields(user)) {
+    if (typeof entity.GetEffectiveDeniedReadFields === 'function') {
+      for (const fieldName of entity.GetEffectiveDeniedReadFields(user)) {
         denied.add(fieldName.trim().toLowerCase());
       }
     }

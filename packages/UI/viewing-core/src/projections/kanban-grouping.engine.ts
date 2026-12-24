@@ -121,7 +121,7 @@ export class KanbanGroupingEngine {
     user?: UserInfo | null
   ): EntityFieldInfo[] {
     if (!entity?.Fields) return [];
-    const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const keywords = ['status', 'stage', 'state', 'phase', 'priority', 'category', 'type'];
 
     return entity.Fields.filter((f) => {
@@ -158,7 +158,7 @@ export class KanbanGroupingEngine {
       };
     }
 
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : new Set<string>();
     if (denied.has(groupFieldName.toLowerCase())) {
       return {
         GroupByField: groupFieldName,

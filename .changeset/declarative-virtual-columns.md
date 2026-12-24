@@ -1,0 +1,54 @@
+---
+"@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/server-bootstrap": minor
+"@memberjunction/actions-base": minor
+"@memberjunction/ai-mcp-server": minor
+"@memberjunction/ai-vector-dupe": minor
+"@memberjunction/ai-vector-sync": minor
+"@memberjunction/ai-vectors-memory": minor
+"@memberjunction/cli": minor
+"@memberjunction/codegen-lib": minor
+"@memberjunction/communication-engine": minor
+"@memberjunction/content-autotagging": minor
+"@memberjunction/core": minor
+"@memberjunction/core-actions": minor
+"@memberjunction/core-entities": minor
+"@memberjunction/core-entities-server": minor
+"@memberjunction/data-context": minor
+"@memberjunction/entity-communications-server": minor
+"@memberjunction/entity-documents": minor
+"@memberjunction/excel-addin-server": minor
+"@memberjunction/export-engine": minor
+"@memberjunction/feature-pipelines-engine": minor
+"@memberjunction/generic-database-provider": minor
+"@memberjunction/graphql-dataprovider": minor
+"@memberjunction/integration-test-suite": minor
+"@memberjunction/messaging-adapters": minor
+"@memberjunction/mobile-app": minor
+"@memberjunction/ng-artifacts": minor
+"@memberjunction/ng-base-forms": minor
+"@memberjunction/ng-clustering": minor
+"@memberjunction/ng-core-entity-forms": minor
+"@memberjunction/ng-dashboards": minor
+"@memberjunction/ng-entity-viewer": minor
+"@memberjunction/ng-explorer-core": minor
+"@memberjunction/ng-link-directives": minor
+"@memberjunction/ng-react": minor
+"@memberjunction/postgresql-dataprovider": minor
+"@memberjunction/react-runtime": minor
+"@memberjunction/search-engine": minor
+"@memberjunction/server": minor
+"@memberjunction/sql-parser": minor
+"@memberjunction/sqlserver-dataprovider": minor
+"@memberjunction/task-graph": minor
+"@memberjunction/testing-engine": minor
+"@memberjunction/viewing-core": minor
+---
+
+Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
+
+- Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
+- A declared column is hidden from users who may not read what it is built from.
+- `spDeleteUnneededEntityFields` keeps the fields of columns declared in `additionalSchemaInfo.json`.
+- Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
+- `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".

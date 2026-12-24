@@ -27,6 +27,7 @@ function buildDealsEntity(categoryReadable = true): EntityInfo {
   });
 
   if (!categoryReadable) {
+    entity.EnableFieldLevelSecurity = true;
     vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['stage']));
   }
   return entity;

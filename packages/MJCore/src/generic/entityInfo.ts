@@ -35,6 +35,9 @@ import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./enti
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
 import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
+import { DeclaredColumnGraph } from "./declaredColumns"
+import { ImpersonationEntityPolicy } from "./impersonationEntityPolicy"
+import type { IDeclaredColumnSource } from "./JSONType-interfaces/IEntityFieldConfiguration"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -1474,6 +1477,38 @@ export class EntityFieldInfo extends BaseInfo {
      */
     get ConfigurationObject(): IEntityFieldConfiguration | null {
         return this.Configuration;
+    }
+
+    /**
+     * CodeGen's record of a declared column on this field (`Configuration.DeclaredColumn`):
+     * `None` when there is none, `Invalid` when there is one that cannot be read.
+     */
+    get DeclaredColumnRecord(): DeclaredColumnRecordState {
+        const record = this.ConfigurationObject?.DeclaredColumn;
+        if (record === undefined) {
+            const unreadable = this.ConfigurationObject === null && !!this._configuration?.includes('"DeclaredColumn"');
+            return unreadable ? { Kind: 'Invalid' } : { Kind: 'None' };
+        }
+        const sources = record?.Sources;
+        const valid = Array.isArray(sources) && sources.every((s) => isNonBlankText(s?.Entity) && isNonBlankText(s?.Field));
+        return valid ? { Kind: 'Valid', Sources: sources } : { Kind: 'Invalid' };
+    }
+
+    /**
+     * The extra view columns this foreign key joins in under `RelatedEntityJoinFields`, each with
+     * its alias (CodeGen's default when none is declared) and the related field it copies. The
+     * related entity's name column is not among them; see `RelatedEntityNameFieldMap`.
+     */
+    get JoinedViewColumns(): Array<{ Alias: string; SourceField: string }> {
+        const config = this.RelatedEntityJoinFieldsConfig;
+        if (!config?.fields || config.mode === 'disable') {
+            return [];
+        }
+        const base = this.Name.endsWith('ID') ? this.Name.slice(0, -2) : this.Name;
+        return config.fields.map((f) => ({
+            SourceField: f.field,
+            Alias: f.alias || (base.toLowerCase() === f.field.toLowerCase() ? base : base + f.field),
+        }));
     }
 
     /**
@@ -3293,6 +3328,29 @@ function sameAncestors(a: readonly EntityInfo[], b: readonly EntityInfo[]): bool
     return true;
 }
 
+/** What {@link EntityFieldInfo.DeclaredColumnRecord} found on a field. */
+export type DeclaredColumnRecordState =
+    | { Kind: 'None' }
+    | { Kind: 'Invalid' }
+    | { Kind: 'Valid'; Sources: IDeclaredColumnSource[] };
+
+function isNonBlankText(value: unknown): boolean {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
+type DeclaredColumnWithheldMemoEntry = {
+    generation: number;
+    columns: object;
+    apiKeyRowFilters: UserInfo['APIKeyRowFilters'];
+    impersonated: boolean;
+    rolesKey: string;
+    withheld: Set<string>;
+};
+
+const _entityDeclaredColumnWithheldCache = new WeakMap<EntityInfo, WeakMap<UserInfo, DeclaredColumnWithheldMemoEntry>>();
+/** Memo for {@link EntityInfo.GetEffectiveDeniedReadFields}: valid while both underlying sets are the same objects. */
+const _entityEffectiveDeniedReadCache = new WeakMap<EntityInfo, WeakMap<UserInfo, { denied: Set<string>; withheld: Set<string>; union: Set<string> }>>();
+
 /**
  * The role IDs a user holds, in order, as one string: changes whenever a role is added, removed
  * or swapped. Field-level security reads nothing else about a user, so this, with
@@ -4716,7 +4774,10 @@ export class EntityInfo extends BaseInfo {
      * `MjFormFieldComponent`. The server is the real boundary; a UI that blanked out fields
      * because no user had resolved yet would be worse than one that shows them.
      *
-     * PERFORMANCE: this delegates to {@link GetDeniedReadFields}, which walks every field on the
+     * Answers from {@link GetEffectiveDeniedReadFields}, so a hidden declared column reads as
+     * unreadable here exactly as `BaseEntity.Get()` refuses it.
+     *
+     * PERFORMANCE: this delegates to {@link GetEffectiveDeniedReadFields}, which walks every field on the
      * entity. Fine for the handful of chrome reads it exists for; do NOT call it per row in a
      * grid loop — compute the denied set once and test against it.
      *
@@ -4724,10 +4785,10 @@ export class EntityInfo extends BaseInfo {
      * @param user the acting user
      */
     public IsFieldReadableByUser(fieldName: string | null | undefined, user: UserInfo | null | undefined): boolean {
-        if (!this.FieldLevelSecurityApplies || !fieldName || !user) {
+        if (!this.EffectiveReadFieldSecurityApplies || !fieldName || !user) {
             return true;
         }
-        return !this.GetDeniedReadFields(user).has(fieldName.trim().toLowerCase());
+        return !this.GetEffectiveDeniedReadFields(user).has(fieldName.trim().toLowerCase());
     }
 
     /**
@@ -4931,6 +4992,146 @@ export class EntityInfo extends BaseInfo {
     private addDeniedField(denied: Set<string>, field: EntityFieldInfo): void {
         denied.add(field.Name.trim().toLowerCase());
         denied.add(field.CodeName.trim().toLowerCase());
+    }
+
+    /** True when `AdditionalSchemaInfo.NewColumns` of this entity names `columnName`. */
+    public DeclaresColumn(columnName: string): boolean {
+        const columns = this.ConfigurationObject?.AdditionalSchemaInfo?.NewColumns;
+        if (!Array.isArray(columns)) {
+            return false;
+        }
+        const wanted = columnName.trim().toLowerCase();
+        return columns.some((c) => typeof c?.Name === 'string' && c.Name.trim().toLowerCase() === wanted);
+    }
+
+    /**
+     * The gate every read-enforcement point checks before it narrows what a user may see:
+     * {@link FieldLevelSecurityApplies}, or this entity has a declared column (or a copy of one),
+     * which can be hidden because of what it reads elsewhere. When false,
+     * {@link GetEffectiveDeniedReadFields} is empty for every user.
+     */
+    public get EffectiveReadFieldSecurityApplies(): boolean {
+        return this.FieldLevelSecurityApplies || this.HasDeclaredColumns;
+    }
+
+    /**
+     * The first foreign key this entity's record name is built from, according to the name field's
+     * declared-column sources. Null when the name is not a declared column or reads no related record.
+     * A UI uses it to offer "open the related record" beside a record.
+     */
+    public get RecordNameSubjectField(): EntityFieldInfo | null {
+        const record = this.NameField?.DeclaredColumnRecord;
+        if (record?.Kind !== 'Valid') {
+            return null;
+        }
+        for (const source of record.Sources) {
+            const key = this.foreignKeyBehind(source);
+            if (key) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    /** The foreign key a declared-column source is reached through, or null for a plain own column. */
+    private foreignKeyBehind(source: IDeclaredColumnSource): EntityFieldInfo | null {
+        const same = (a: string | null | undefined, b: string) => a?.trim().toLowerCase() === b.trim().toLowerCase();
+        const keys = this.Fields.filter((f) => !!f.RelatedEntityID);
+        const related = MetadataProviderFor(this)?.EntityByName(source.Entity);
+        const found = same(this.Name, source.Entity)
+            ? keys.find((f) => same(f.RelatedEntityNameFieldMap, source.Field) || f.JoinedViewColumns.some((c) => same(c.Alias, source.Field)))
+            : keys.find((f) => !!related && UUIDsEqual(f.RelatedEntityID, related.ID));
+        return found ?? null;
+    }
+
+    /** True when this entity has a declared column, or a column that copies one. */
+    public get HasDeclaredColumns(): boolean {
+        return DeclaredColumnGraph.For(this).size > 0;
+    }
+
+    /**
+     * Every field `user` may not read on this entity: {@link GetDeniedReadFields} together with
+     * {@link GetDeclaredColumnWithheldFields}. Lowercased (Name and CodeName), as both sets are.
+     *
+     * Enforcement points read this set, never one half alone, so a hidden declared column is left
+     * out of SELECT lists, refused in filters, sorts and searches, and kept out of hydrated objects
+     * exactly as a field-security denial is.
+     */
+    public GetEffectiveDeniedReadFields(user: UserInfo): Set<string> {
+        const denied = this.GetDeniedReadFields(user);
+        if (!this.HasDeclaredColumns) {
+            return denied;
+        }
+        const withheld = this.GetDeclaredColumnWithheldFields(user);
+        if (withheld.size === 0) {
+            return denied;
+        }
+        return denied.size === 0 ? withheld : this.unionDeniedAndWithheld(user, denied, withheld);
+    }
+
+    /** The memoized union behind {@link GetEffectiveDeniedReadFields}. */
+    private unionDeniedAndWithheld(user: UserInfo, denied: Set<string>, withheld: Set<string>): Set<string> {
+        let byUser = _entityEffectiveDeniedReadCache.get(this);
+        if (!byUser) {
+            byUser = new WeakMap();
+            _entityEffectiveDeniedReadCache.set(this, byUser);
+        }
+        const cached = byUser.get(user);
+        if (cached && cached.denied === denied && cached.withheld === withheld) {
+            return cached.union;
+        }
+        const union = new Set<string>([...denied, ...withheld]);
+        byUser.set(user, { denied, withheld, union });
+        return union;
+    }
+
+    /**
+     * Lowercased names (and `CodeName`s) of the declared columns, and copies of them, hidden from
+     * `user` because of what they read. Field rules on the columns themselves are
+     * {@link GetDeniedReadFields}'s answer, not this one's.
+     */
+    public GetDeclaredColumnWithheldFields(user: UserInfo): Set<string> {
+        const columns = DeclaredColumnGraph.For(this);
+        if (columns.size === 0 || !user) {
+            return this.computeWithheldColumns(user);
+        }
+        const rolesKey = userRolesKey(user);
+        const impersonated = ImpersonationEntityPolicy.Instance.IsImpersonated(user);
+        let byUser = _entityDeclaredColumnWithheldCache.get(this);
+        if (!byUser) {
+            byUser = new WeakMap();
+            _entityDeclaredColumnWithheldCache.set(this, byUser);
+        }
+        const cached = byUser.get(user);
+        if (cached && cached.generation === _fieldSecurityGeneration && cached.columns === columns
+            && cached.apiKeyRowFilters === user.APIKeyRowFilters && cached.impersonated === impersonated && cached.rolesKey === rolesKey) {
+            return cached.withheld;
+        }
+        const withheld = this.computeWithheldColumns(user);
+        byUser.set(user, {
+            generation: _fieldSecurityGeneration,
+            columns,
+            apiKeyRowFilters: user.APIKeyRowFilters,
+            impersonated,
+            rolesKey,
+            withheld,
+        });
+        return withheld;
+    }
+
+    private computeWithheldColumns(user: UserInfo): Set<string> {
+        const withheld = new Set<string>();
+        for (const [field, node] of DeclaredColumnGraph.For(this)) {
+            if (DeclaredColumnGraph.IsClosed(node, user)) {
+                this.addDeniedField(withheld, field);
+            }
+        }
+        return withheld;
+    }
+
+    /** The entities whose declared columns read this one, so a change here makes their cached rows stale. */
+    public get DeclaredColumnDependents(): EntityInfo[] {
+        return DeclaredColumnGraph.DependentsOf(this);
     }
 
     /**

@@ -170,10 +170,10 @@ function closeIsFollowedBySuffix(line: string, closeAt: number, suffixes: readon
  */
 export function SaveErrorMessageForUser(message: string, entityInfo: EntityInfo, user: UserInfo | undefined): string {
     const withoutSQL = UnwrapSQLExecutionError(StripExecutedSQL(message));
-    if (!entityInfo?.FieldLevelSecurityApplies) {
+    if (!entityInfo?.EffectiveReadFieldSecurityApplies) {
         return withoutSQL;
     }
-    if (user && entityInfo.GetDeniedReadFields(user).size === 0) {
+    if (user && entityInfo.GetEffectiveDeniedReadFields(user).size === 0) {
         return withoutSQL;
     }
     return RedactConstraintValues(withoutSQL);

@@ -254,6 +254,24 @@ export type {
     StrictAggregateResult,
 } from './strict/strictTypes.js';
 
+// ─── Declared-column scalar expressions ───
+export { AnalyzeDeclaredExpression } from './declared/declaredExpression.js';
+export { ListColumnMarkers, ReplaceColumnMarkers, FindUnmarkedColumnNames } from './declared/columnMarkers.js';
+export type { ColumnMarkerReplacement } from './declared/columnMarkers.js';
+export type {
+    DeclaredTableName,
+    DeclaredTableColumn,
+    DeclaredColumnReference,
+    DeclaredColumnKind,
+    DeclaredExpressionContext,
+    DeclaredRenderOptions,
+    DeclaredRenderResult,
+    DeclaredExpression,
+    DeclaredParsedAnalysis,
+    DeclaredRejectedAnalysis,
+    DeclaredExpressionAnalysis,
+} from './declared/declaredTypes.js';
+
 // ─── Deterministic Row-Level Security Filter Classifier & Native Rewriter ───
 export {
     RLS_FILTER_CLASSIFIER_VERSION,

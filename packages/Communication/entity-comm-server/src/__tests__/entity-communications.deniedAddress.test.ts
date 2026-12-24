@@ -12,21 +12,28 @@ type Row = Record<string, string>;
 type SentRecipient = { To: string; ContextData: object };
 
 const captured: { sent: SentRecipient[][] } = { sent: [] };
-const state: { preferredField: string; denied: string[]; rows: Row[] } = { preferredField: '', denied: [], rows: [] };
+/**
+ * `withheld`: lowercased declared columns withheld from the sender. `fls` off
+ * stands for an entity with no field security of its own, where only the effective set names them.
+ */
+const state: { preferredField: string; denied: string[]; withheld: string[]; fls: boolean; rows: Row[] } = { preferredField: '', denied: [], withheld: [], fls: true, rows: [] };
 
 function narrow(rows: Row[]): Row[] {
-    return rows.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !state.denied.includes(k.toLowerCase()))));
+    return rows.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !state.denied.includes(k.toLowerCase()) && !state.withheld.includes(k.toLowerCase()))));
 }
 
 const CUSTOMERS = {
     ID: 'customers-id',
     Name: 'Customers',
     EnableFieldLevelSecurity: true,
-    FieldLevelSecurityApplies: true,
+    get FieldLevelSecurityApplies() { return state.fls; },
     Fields: ['ID', 'PreferredField', 'Email', 'Phone'].map(n => ({ Name: n })),
     FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
     get PreferredCommunicationField() { return state.preferredField; },
-    GetDeniedReadFields: () => new Set(state.denied),
+    // As the real EntityInfo: field security, or a declared column that can be withheld.
+    get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies || state.withheld.length > 0; },
+    GetEffectiveDeniedReadFields(): Set<string> { return new Set([...this.GetDeniedReadFields(), ...state.withheld]); },
+    GetDeniedReadFields: () => new Set(state.fls ? state.denied : []),
 };
 
 vi.mock('@memberjunction/core', () => ({
@@ -104,6 +111,8 @@ describe.each([true, false])('EntityCommunicationsEngine — address the sender 
         captured.sent = [];
         state.preferredField = '';
         state.denied = [];
+        state.withheld = [];
+        state.fls = true;
         state.rows = [
             { ID: 'c1', PreferredField: 'Email', Email: 'secret-1@example.com', Phone: '555-0001' },
             { ID: 'c2', PreferredField: 'Phone', Email: 'secret-2@example.com', Phone: '555-0002' },
@@ -149,6 +158,17 @@ describe.each([true, false])('EntityCommunicationsEngine — address the sender 
         const result = await new EntityCommunicationsEngine().RunEntityCommunication(params(previewOnly));
 
         expect(captured.sent.flat()).toHaveLength(0);
+        expect((result.Results ?? []).every(r => r.Skipped)).toBe(true);
+    });
+
+    it('skips every recipient when the address field is withheld as a declared column', async () => {
+        state.fls = false;
+        state.withheld = ['email'];
+        const result = await new EntityCommunicationsEngine().RunEntityCommunication(params(previewOnly));
+
+        expect(captured.sent.flat()).toHaveLength(0);
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(SKIP_MESSAGE);
         expect((result.Results ?? []).every(r => r.Skipped)).toBe(true);
     });
 

@@ -233,7 +233,7 @@ export interface EnrollmentEntityDouble {
     BaseView: string;
     GetUserPermisions(user: UserInfo): EntityUserPermissionInfo;
     GetEffectiveRowFilterWhereClause(user: UserInfo, type: number, prefix: string): string;
-    GetDeniedReadFields(user: UserInfo): Set<string>;
+    GetEffectiveDeniedReadFields(user: UserInfo): Set<string>;
 }
 
 /**
@@ -407,7 +407,7 @@ export class EnrollmentWorld {
             },
             GetEffectiveRowFilterWhereClause: (_user, _type, prefix) =>
                 permissions.EffectiveRowFilter ? `${prefix ? `${prefix} ` : ''}${permissions.EffectiveRowFilter}` : '',
-            GetDeniedReadFields: () => new Set(permissions.DeniedReadFields),
+            GetEffectiveDeniedReadFields: () => new Set(permissions.DeniedReadFields),
         };
     }
 

@@ -66,10 +66,10 @@ export class GraphQLTransactionGroup extends TransactionGroupBase {
      */
     private deniedReadFieldNames(entity: BaseEntity): ReadonlySet<string> {
         const user = this._provider.CurrentUser;
-        if (!entity.EntityInfo?.FieldLevelSecurityApplies || !user) {
+        if (!entity.EntityInfo?.EffectiveReadFieldSecurityApplies || !user) {
             return GraphQLTransactionGroup.noDeniedFields;
         }
-        return entity.EntityInfo.GetDeniedReadFields(user);
+        return entity.EntityInfo.GetEffectiveDeniedReadFields(user);
     }
 
     // new implementation

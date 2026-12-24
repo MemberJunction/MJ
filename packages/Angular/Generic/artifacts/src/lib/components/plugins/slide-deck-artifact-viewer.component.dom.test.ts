@@ -1099,7 +1099,9 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
         { Name: 'InternalMargin', DisplayNameOrName: 'Internal Margin' },
       ],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetDeniedReadFields: () => new Set(['internalmargin']),
+      GetEffectiveDeniedReadFields: () => new Set(['internalmargin']),
     } as unknown as EntityInfo;
 
     const flsProvider = {

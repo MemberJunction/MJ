@@ -4794,6 +4794,10 @@ export class MJAIAgentPersona_ {
     @MaxLength(100)
     Persona?: string;
         
+    @Field({nullable: true, description: "The agent's name, then the persona's name."}) 
+    @MaxLength(358)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -8621,6 +8625,10 @@ export class MJAIAgentSkill_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Skill?: string;
+        
+    @Field({nullable: true, description: "The agent's name, then the skill's name."}) 
+    @MaxLength(513)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -13450,6 +13458,10 @@ export class MJAIModelPersona_ {
     @MaxLength(100)
     Persona?: string;
         
+    @Field({nullable: true, description: "The model's name, then the persona's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -17553,6 +17565,10 @@ export class MJAISkillAction_ {
     @MaxLength(425)
     Action?: string;
         
+    @Field({nullable: true, description: "The skill's name, then the action's name."}) 
+    @MaxLength(683)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -20639,6 +20655,10 @@ export class MJActionExecutionLog_ {
     User?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     EntityActionInvocationType?: string;
         
@@ -22722,6 +22742,10 @@ export class MJApplicationRole_ {
     @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The application's name, then the role's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -49403,6 +49427,10 @@ export class MJEntityActionFilter_ {
     _mj__UpdatedAt: Date;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     ActionFilter?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
@@ -49638,8 +49666,16 @@ export class MJEntityActionInvocation_ {
     RuntimeUXDriverClass?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     InvocationType?: string;
+        
+    @Field({nullable: true, description: "The entity action's name, then the invocation type's name."}) 
+    @MaxLength(941)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -49767,6 +49803,10 @@ export class MJEntityActionParam_ {
         
     @Field(() => Boolean, {nullable: true, description: "Optional per-binding override of ActionParam.LogValue. NULL (the default) inherits the parameter definition. Set to 0 when this particular binding passes something sensitive through a parameter that is ordinarily safe to log - a message body through a generic Text parameter, for instance. Cannot re-enable logging for a value type the hard rule suppresses."}) 
     LogValue?: boolean;
+        
+    @Field({nullable: true}) 
+    @MaxLength(683)
+    EntityAction?: string;
         
     @Field({nullable: true}) 
     @MaxLength(255)
@@ -49932,6 +49972,10 @@ export class MJEntityAction_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     ScopeEntity?: string;
+        
+    @Field({nullable: true, description: "The entity's name, then the action's name."}) 
+    @MaxLength(683)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -51152,8 +51196,16 @@ export class MJEntityFieldPermission_ {
     EntityField?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(255)
+    EntityFieldEntity?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The field as Entity.Field, then the role's name."}) 
+    @MaxLength(564)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -96623,6 +96675,10 @@ export class MJTaskDependency_ {
     @MaxLength(255)
     DependsOnTask?: string;
         
+    @Field({nullable: true, description: "The task's name, then the name of the task it depends on."}) 
+    @MaxLength(513)
+    RecordName?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -100033,6 +100089,10 @@ export class MJTestSuiteTest_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Test?: string;
+        
+    @Field({nullable: true, description: "The suite's name, then the test's name."}) 
+    @MaxLength(513)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -106306,6 +106366,10 @@ export class MJUserRole_ {
     @Field({nullable: true}) 
     @MaxLength(50)
     Role?: string;
+        
+    @Field({nullable: true, description: "The user's name, then the role's name."}) 
+    @MaxLength(153)
+    RecordName?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];

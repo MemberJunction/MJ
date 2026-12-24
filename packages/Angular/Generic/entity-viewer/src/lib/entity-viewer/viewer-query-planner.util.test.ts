@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CompositeKey, EntityInfo, UserInfo } from '@memberjunction/core';
 import type { IViewRenderer } from '../view-types/view-type.contracts';
 import {
@@ -43,6 +43,35 @@ function makeCompositePkEntity(): EntityInfo {
 }
 
 describe('viewer-query-planner.util', () => {
+  it.each<'field-security' | 'declared-column'>(['field-security', 'declared-column'])(
+    'leaves a %s-withheld column out of the full field list when the renderer names no fields',
+    (kind) => {
+      const entity = makeSinglePkEntity();
+      if (kind === 'field-security') {
+        entity.EnableFieldLevelSecurity = true;
+        vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['email']));
+      } else {
+        Object.defineProperty(entity, 'HasDeclaredColumns', { get: () => true, configurable: true });
+        vi.spyOn(entity, 'GetDeclaredColumnWithheldFields').mockReturnValue(new Set(['email']));
+      }
+      const fullRenderer: Partial<IViewRenderer> = { GetRequiredFields: () => null };
+
+      const planned = PlanEntityViewerQuery({
+        EntityInfo: entity,
+        User: { ID: 'u-1', Name: 'Alice' } as UserInfo,
+        ActiveRenderer: fullRenderer,
+        ActiveViewTypeKey: 'CardsViewType',
+        PageIndex: 0,
+        PageSize: 50,
+        LoadAll: false,
+        LoadAllMaxRows: 10000,
+        State: CreateViewerQueryCursorState(),
+      });
+
+      expect(planned.DataParams.Fields).toEqual(['ID', 'FullName', 'Notes', '__mj_UpdatedAt']);
+    },
+  );
+
   it('emits columnar WireFormat, narrows Grid Fields via GetRequiredFields, and preserves PK & __mj_UpdatedAt', () => {
     const entity = makeSinglePkEntity();
     const state = CreateViewerQueryCursorState();

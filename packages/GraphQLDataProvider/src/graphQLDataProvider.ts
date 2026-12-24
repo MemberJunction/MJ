@@ -10,6 +10,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          RunViewParams, IsMaterializedDataSource, ProviderBase, ProviderType, UserInfo, UserRoleInfo, RecordChange,
          ILocalStorageProvider, EntitySaveOptions, EntityMergeOptions, LogError, LogStatus, LogStatusEx,
          TransactionGroupBase, TransactionItem, DatasetContextChangedError, DatasetItemFilterType, DatasetResultType, DatasetStatusResultType, EntityRecordNameInput, EntityRecordNameCache,
+         type EntityRecordNameCacheEntry, type EntityRecordNameFetchOutcome,
          EntityRecordNameResult, RecordDependency, GetRecordDependenciesOptions, RecordMergeRequest, RecordMergeResult,
          RunQueryResult, PotentialDuplicateRequest, PotentialDuplicateResponse, CompositeKey, EntityDeleteOptions,
          RunQueryParams, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec, QueryCacheAuthorization, FindQueryContextTokens, type ContextToken,
@@ -22,7 +23,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
          CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch, type ISAChildDiscoveryResult,
          DEFAULT_DATABASE_PLATFORM, ResolvePlatformKey, type DatabasePlatform } from "@memberjunction/core";
-import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
+import { MJGlobal, MJEvent, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
 import { gql, GraphQLClient } from 'graphql-request'
@@ -230,19 +231,22 @@ export type AuthenticationErrorCallback = (error: Error) => void;
 interface QueuedEntityRecordNameRequest {
     entityName: string;
     compositeKey: CompositeKey;
-    contextUser?: UserInfo;
-    forceRefresh: boolean;
-    resolve: (value: string) => void;
+    resolve: (value: EntityRecordNameResult) => void;
     reject: (reason: Error) => void;
 }
 
 /** One (entity, key) lookup in a coalesced batch; settling it settles every caller that asked for it. */
-interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
+interface UniqueRecordNameBatchItem extends CoalescedCaller<EntityRecordNameResult> {
+    key: string;
     entityName: string;
     compositeKey: CompositeKey;
-    contextUser?: UserInfo;
-    forceRefresh: boolean;
     callers: QueuedEntityRecordNameRequest[];
+}
+
+/** The entity a BaseEntity event changed, as the record-name cache needs it. */
+interface RecordNameSourceChange {
+    Name: string;
+    Info: EntityInfo | undefined;
 }
 
 // These fixed documents have no comments or string literals. Compact them
@@ -553,6 +557,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * are coalesced into a single batched `GetEntityRecordNames` network request.
      */
     public static CoalesceEntityRecordNames: boolean = true;
+
+    /**
+     * Off switch for the per-connection record-name cache. When false, every `GetEntityRecordName(s)`
+     * call goes to the server (still coalesced when {@link CoalesceEntityRecordNames} is on), no name
+     * is stored, and the synchronous `*CachedRecordName*` accessors report nothing cached.
+     */
+    public static CacheEntityRecordNames: boolean = true;
 
     /**
      * Global Object Store key — follows BaseSingleton's naming convention so the
@@ -2958,10 +2969,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * server's own `ReadableFields___`; see {@link ApplyServerFieldAccess}.
      */
     private getDeniedReadFieldNamesForCurrentUser(entityInfo: EntityInfo): Set<string> {
-        if (!entityInfo?.FieldLevelSecurityApplies || !this.CurrentUser) {
+        if (!entityInfo?.EffectiveReadFieldSecurityApplies || !this.CurrentUser) {
             return new Set<string>();
         }
-        return entityInfo.GetDeniedReadFields(this.CurrentUser);
+        return entityInfo.GetEffectiveDeniedReadFields(this.CurrentUser);
     }
 
     /**
@@ -2980,7 +2991,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * non-nullable column is broken on such a server regardless.
      */
     private fieldSecurityTransportSelection(entityInfo: EntityInfo): string {
-        return entityInfo?.FieldLevelSecurityApplies ? ReadableFieldsTransportKey : '';
+        return entityInfo?.EffectiveReadFieldSecurityApplies ? ReadableFieldsTransportKey : '';
     }
 
     /**
@@ -4342,68 +4353,91 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     /**
      * Record names this connection has seen, for synchronous display code. Safe to keep here
-     * because every request on a connection is answered as the same user.
+     * because every request on a connection is answered as the same user. Reach it through
+     * {@link recordNames}, which subscribes the listener that keeps it coherent.
      */
     private readonly _recordNames = new EntityRecordNameCache();
+    /** The one MJGlobal listener that marks names stale on save, delete and remote-invalidate. */
+    private _recordNameListener: Subscription | null = null;
     private readonly _recordNameCoalesceQueue: QueuedEntityRecordNameRequest[] = [];
     private _recordNameCoalesceMicrotaskScheduled = false;
 
-    private recordLookupKey(entityName: string, compositeKey: CompositeKey): string {
-        const keyParts = compositeKey?.KeyValuePairs
-            ? compositeKey.KeyValuePairs.map((kv) => {
-                const val = typeof kv.Value === 'string' ? NormalizeUUID(kv.Value) : String(kv.Value ?? '');
-                return `${kv.FieldName.toLowerCase()}|${val}`;
-            }).join('||')
-            : '';
-        return `${(entityName || '').trim().toLowerCase()}:::${keyParts}`;
+    /** The record-name cache, with its invalidation listener subscribed on first use. */
+    private get recordNames(): EntityRecordNameCache {
+        this.ensureRecordNameListener();
+        return this._recordNames;
     }
 
+    /**
+     * The cached name for a record. With `loadIfNeeded`, a missing or stale name is looked up
+     * (see {@link GetEntityRecordName}); without it, a stale name is returned as it is.
+     */
     public override async GetCachedRecordName(entityName: string, compositeKey: CompositeKey, loadIfNeeded?: boolean): Promise<string | undefined> {
-        const cached = this._recordNames.Get(entityName, compositeKey);
-        if (!cached && loadIfNeeded) {
+        const entry = this.peekRecordName(entityName, compositeKey);
+        if (loadIfNeeded && (!entry || entry.Stale)) {
             return this.GetEntityRecordName(entityName, compositeKey);
         }
-        return cached;
+        return entry?.Name;
     }
 
+    /** Whether a name, current or stale, is cached for a record. */
     public override HasCachedRecordName(entityName: string, compositeKey: CompositeKey): boolean {
-        return this._recordNames.Has(entityName, compositeKey);
+        return this.peekRecordName(entityName, compositeKey) !== undefined;
     }
 
+    /** The cached name for a record, current or stale, for synchronous display; never fetches. */
     public override GetCachedRecordNameOnlyIfCached(entityName: string, compositeKey: CompositeKey): string | undefined {
-        return this._recordNames.Get(entityName, compositeKey);
+        return this.peekRecordName(entityName, compositeKey)?.Name;
     }
 
     public override SetCachedRecordName(entityName: string, compositeKey: CompositeKey, recordName: string): void {
-        this._recordNames.Set(entityName, compositeKey, recordName);
+        if (GraphQLDataProvider.CacheEntityRecordNames) {
+            this.recordNames.Set(entityName, compositeKey, recordName);
+        }
     }
 
-    public override async GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh: boolean = false): Promise<string> {
-        if (!GraphQLDataProvider.CoalesceEntityRecordNames) {
-            return this._recordNames.GetOrFetch(entityName, compositeKey, forceRefresh,
-                () => this.InternalGetEntityRecordName(entityName, compositeKey));
-        }
+    private peekRecordName(entityName: string, compositeKey: CompositeKey): EntityRecordNameCacheEntry | undefined {
+        return GraphQLDataProvider.CacheEntityRecordNames ? this.recordNames.Peek(entityName, compositeKey) : undefined;
+    }
 
+    /**
+     * A record's name: from the cache when a current one is held, otherwise from the lookup
+     * already on the wire for it, otherwise from a new lookup (coalesced with other lookups made
+     * in the same turn). A stale name whose lookup fails is returned; a failed lookup with no
+     * stale name to fall back on rejects. A record the user may not read answers no name.
+     */
+    public override async GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh: boolean = false): Promise<string> {
         if (!entityName || !compositeKey || !compositeKey.KeyValuePairs || compositeKey.KeyValuePairs.length === 0) {
             return this.InternalGetEntityRecordName(entityName, compositeKey);
         }
+        const fetch = () => this.fetchRecordNameOutcome(entityName, compositeKey);
+        const result = GraphQLDataProvider.CacheEntityRecordNames
+            ? await this.recordNames.GetOrFetch(entityName, compositeKey, forceRefresh, fetch)
+            : EntityRecordNameCache.ResolveSingleOutcome({ EntityName: entityName, CompositeKey: compositeKey }, await fetch(), undefined);
+        return result.Success ? result.RecordName : undefined;
+    }
 
-        if (!forceRefresh) {
-            const cached = this._recordNames.Get(entityName, compositeKey);
-            if (cached !== undefined) {
-                return cached;
-            }
+    /** Looks one record's name up, through the coalescer when it is on, and reports how that went. */
+    private async fetchRecordNameOutcome(entityName: string, compositeKey: CompositeKey): Promise<EntityRecordNameFetchOutcome> {
+        try {
+            const result = GraphQLDataProvider.CoalesceEntityRecordNames
+                ? await this.enqueueRecordNameLookup(entityName, compositeKey)
+                : await this.querySingleRecordName(entityName, compositeKey);
+            return { Kind: 'Answered', Result: result };
+        } catch (err) {
+            return GraphQLDataProvider.recordNameFailureOutcome(err);
         }
+    }
 
-        return new Promise<string>((resolve, reject) => {
-            this._recordNameCoalesceQueue.push({
-                entityName,
-                compositeKey,
-                contextUser,
-                forceRefresh,
-                resolve,
-                reject,
-            });
+    /** A thrown record-name request as an outcome. */
+    private static recordNameFailureOutcome(err: unknown): EntityRecordNameFetchOutcome {
+        return { Kind: 'Failed', Error: err instanceof Error ? err : new Error(String(err)) };
+    }
+
+    /** Queues one lookup for the next coalesced batch; settles with that lookup's own answer or error. */
+    private enqueueRecordNameLookup(entityName: string, compositeKey: CompositeKey): Promise<EntityRecordNameResult> {
+        return new Promise<EntityRecordNameResult>((resolve, reject) => {
+            this._recordNameCoalesceQueue.push({ entityName, compositeKey, resolve, reject });
             if (!this._recordNameCoalesceMicrotaskScheduled) {
                 this._recordNameCoalesceMicrotaskScheduled = true;
                 this.scheduleRecordNameMicrotaskCoalesceDrain(this._recordNameCoalesceQueue.length, 1);
@@ -4429,44 +4463,44 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private async flushRecordNameCoalesceQueue(): Promise<void> {
         const queue = this._recordNameCoalesceQueue.splice(0);
-        // The callers do not know about each other, so a batch that fails as a whole (the server
-        // throws for the entire GetEntityRecordNames query when one entity is denied) is re-run per
+        // Answers a merged batch did return, kept for the per-lookup re-run below when the batch
+        // failed only because the server skipped some lookups: those answers cost no second request.
+        const answeredByBatch = new Map<string, EntityRecordNameResult>();
+        // The callers do not know about each other, so a batch that fails as a whole is re-run per
         // lookup: one bad lookup never fails another (#6278).
         await SettleCoalescedBatch(
             this.groupRecordNameRequests(queue),
-            items => this.fetchRecordNameBatch(items),
-            item => this._recordNames.GetOrFetch(
-                item.entityName,
-                item.compositeKey,
-                item.forceRefresh,
-                () => this.InternalGetEntityRecordName(item.entityName, item.compositeKey)
-            ),
+            items => this.queryRecordNameBatch(items, answeredByBatch),
+            item => this.answerRecordNameAlone(item, answeredByBatch),
             'GraphQLDataProvider.flushRecordNameCoalesceQueue'
         );
     }
 
+    private async answerRecordNameAlone(item: UniqueRecordNameBatchItem, answeredByBatch: Map<string, EntityRecordNameResult>): Promise<EntityRecordNameResult> {
+        return answeredByBatch.get(item.key) ?? this.querySingleRecordName(item.entityName, item.compositeKey);
+    }
+
     /**
      * Folds queued record-name requests into one lookup per (entity, key), each settling every
-     * caller that asked for it. A forced refresh by any caller forces the shared lookup.
+     * caller that asked for it. With the cache on, the cache's in-flight map already shares one
+     * lookup per record; this still dedupes when the cache is off.
      */
     private groupRecordNameRequests(queue: QueuedEntityRecordNameRequest[]): UniqueRecordNameBatchItem[] {
         const uniqueMap = new Map<string, UniqueRecordNameBatchItem>();
         for (const item of queue) {
-            const key = this.recordLookupKey(item.entityName, item.compositeKey);
+            const key = EntityRecordNameCache.KeyOf(item.entityName, item.compositeKey);
             const existing = uniqueMap.get(key);
             if (existing) {
                 existing.callers.push(item);
-                existing.forceRefresh = existing.forceRefresh || item.forceRefresh;
                 continue;
             }
             const callers: QueuedEntityRecordNameRequest[] = [item];
             uniqueMap.set(key, {
+                key,
                 entityName: item.entityName,
                 compositeKey: item.compositeKey,
-                contextUser: item.contextUser,
-                forceRefresh: item.forceRefresh,
                 callers,
-                resolve: (name: string) => callers.forEach(caller => caller.resolve(name)),
+                resolve: (result: EntityRecordNameResult) => callers.forEach(caller => caller.resolve(result)),
                 reject: (err: unknown) => {
                     const error = err instanceof Error ? err : new Error(String(err));
                     callers.forEach(caller => caller.reject(error));
@@ -4477,52 +4511,147 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     /**
-     * Fetches every lookup's record name in one GetEntityRecordNames query and returns them in
-     * lookup order; a lookup the server could not answer gets `undefined`. Throws when the query
-     * fails as a whole.
+     * Asks for every lookup's record name in one GetEntityRecordNames query and returns the
+     * answers in lookup order, recording each answer in `answered`. Throws when the query fails
+     * as a whole or leaves a lookup unanswered.
      */
-    private async fetchRecordNameBatch(uniqueItems: readonly UniqueRecordNameBatchItem[]): Promise<string[]> {
-        const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
-            EntityName: u.entityName,
-            CompositeKey: u.compositeKey,
-        }));
-        const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
-        const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
-        // The name cache fills a short server answer with holes. A lookup the server did not
-        // answer is a failed batch, so each lookup is asked alone, never resolved as undefined.
-        const answered = results?.filter(r => r !== undefined && r !== null).length ?? 0;
-        if (answered !== uniqueItems.length) {
-            throw new Error(`GetEntityRecordNames answered ${answered} of ${uniqueItems.length} lookups`);
-        }
-
-        return uniqueItems.map((unique, i) => {
-            let result: EntityRecordNameResult | undefined = results && results[i];
-            if (
-                !result ||
-                result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
-                (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
-            ) {
-                result = results?.find(
-                    (r) =>
-                        !!r &&
-                        r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
-                        ((!unique.compositeKey && !r.CompositeKey) ||
-                            (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
-                );
+    private async queryRecordNameBatch(
+        uniqueItems: readonly UniqueRecordNameBatchItem[],
+        answered: Map<string, EntityRecordNameResult>
+    ): Promise<EntityRecordNameResult[]> {
+        const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({ EntityName: u.entityName, CompositeKey: u.compositeKey }));
+        const results = await this.InternalGetEntityRecordNames(inputs);
+        const matched = inputs.map((input, i) => GraphQLDataProvider.matchRecordNameResult(input, results, i));
+        matched.forEach((result, i) => {
+            if (result) {
+                answered.set(uniqueItems[i].key, result);
             }
-            return (result?.Success ? result.RecordName : undefined) as string;
         });
+        const answeredCount = matched.filter(r => r !== undefined).length;
+        if (answeredCount !== uniqueItems.length) {
+            throw new Error(`GetEntityRecordNames answered ${answeredCount} of ${uniqueItems.length} lookups`);
+        }
+        return matched;
     }
 
+    /** The server's answer for `input`: the one at its own position, else the first that matches it. */
+    private static matchRecordNameResult(
+        input: EntityRecordNameInput,
+        results: EntityRecordNameResult[] | null | undefined,
+        index: number
+    ): EntityRecordNameResult | undefined {
+        const matches = (r: EntityRecordNameResult | null | undefined): boolean =>
+            !!r && r.EntityName?.toLowerCase() === input.EntityName.toLowerCase() &&
+            !!r.CompositeKey && input.CompositeKey.Equals(r.CompositeKey);
+        const atIndex = results?.[index];
+        return matches(atIndex) ? atIndex : results?.find(matches);
+    }
+
+    /**
+     * Record names for a batch, in input order, served from the cache where a current name is
+     * held. Never rejects: a lookup that failed answers `Status: 'Error'` (or its stale name).
+     */
     public override async GetEntityRecordNames(info: EntityRecordNameInput[], contextUser?: UserInfo, forceRefresh: boolean = false): Promise<EntityRecordNameResult[]> {
-        return this._recordNames.GetOrFetchMany(info, forceRefresh, (uncached) => this.InternalGetEntityRecordNames(uncached));
+        if (!info || info.length === 0) {
+            return [];
+        }
+        if (!GraphQLDataProvider.CacheEntityRecordNames) {
+            const outcomes = await this.fetchRecordNameOutcomes(info);
+            return info.map((item, i) => EntityRecordNameCache.ResolveBatchOutcome(item, outcomes[i], undefined));
+        }
+        return this.recordNames.GetOrFetchMany(info, forceRefresh, (inputs) => this.fetchRecordNameOutcomes(inputs));
+    }
+
+    /** Looks a batch up in one query and reports each lookup's outcome. */
+    private async fetchRecordNameOutcomes(inputs: EntityRecordNameInput[]): Promise<EntityRecordNameFetchOutcome[]> {
+        try {
+            const results = await this.InternalGetEntityRecordNames(inputs);
+            return inputs.map((input, i): EntityRecordNameFetchOutcome => {
+                const result = GraphQLDataProvider.matchRecordNameResult(input, results, i);
+                return result
+                    ? { Kind: 'Answered', Result: result }
+                    : { Kind: 'Failed', Error: new Error(`GetEntityRecordNames returned no answer for a ${input.EntityName} record`) };
+            });
+        } catch (err) {
+            const failure = GraphQLDataProvider.recordNameFailureOutcome(err);
+            return inputs.map(() => failure);
+        }
+    }
+
+    /** Subscribes the record-name listener once; {@link DisposeWebSocketResources} releases it. */
+    private ensureRecordNameListener(): void {
+        if (this._recordNameListener) {
+            return;
+        }
+        this._recordNameListener = MJGlobal.Instance.GetEventListener(false).subscribe((event: MJEvent) => this.onRecordNameSourceChanged(event));
+    }
+
+    private releaseRecordNameListener(): void {
+        this._recordNameListener?.unsubscribe();
+        this._recordNameListener = null;
+    }
+
+    /**
+     * Marks stale the names of an entity that was saved, deleted or remotely invalidated, and the
+     * names of every entity whose declared columns read it, through any number of links.
+     */
+    private onRecordNameSourceChanged(event: MJEvent): void {
+        if (event.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) {
+            return;
+        }
+        const changed = this.recordNameSourceOf(event.args as BaseEntityEvent);
+        if (changed) {
+            const dependents = changed.Info?.DeclaredColumnDependents ?? [];
+            this._recordNames.InvalidateEntities([changed.Name, ...dependents.map(d => d.Name)]);
+        }
+    }
+
+    /**
+     * The entity a save, delete or remote-invalidate event changed, or null for any other event
+     * and for an event raised for a different provider (another server's records).
+     */
+    private recordNameSourceOf(event: BaseEntityEvent | null | undefined): RecordNameSourceChange | null {
+        if (!event) {
+            return null;
+        }
+        if (event.type === 'remote-invalidate') {
+            if (!event.entityName || (event.provider && event.provider !== this)) {
+                return null;
+            }
+            return { Name: event.entityName, Info: this.EntityByName(event.entityName) };
+        }
+        const info = event.baseEntity?.EntityInfo;
+        if ((event.type !== 'save' && event.type !== 'delete') || !info) {
+            return null;
+        }
+        const source = event.provider ?? event.baseEntity.ProviderToUse;
+        return source && source !== this ? null : { Name: info.Name, Info: info };
+    }
+
+    /**
+     * Marks every cached record name stale and detaches every lookup on the wire: invalidation
+     * events may have been missed (a full refresh from the server, or a socket reconnect).
+     */
+    private markAllRecordNamesStale(): void {
+        this._recordNames.InvalidateAll();
     }
 
     protected async InternalGetEntityRecordName(entityName: string, primaryKey: CompositeKey): Promise<string> {
         if (!entityName || !primaryKey || primaryKey.KeyValuePairs?.length === 0){
             return null;
         }
+        const result = await this.querySingleRecordName(entityName, primaryKey);
+        if (EntityRecordNameResult.IsLookupFailure(result)) {
+            throw EntityRecordNameResult.LookupFailureError(entityName);
+        }
+        return result.Success ? result.RecordName : undefined;
+    }
 
+    /**
+     * Asks the server for one record's name with the single-record query. A response that carries
+     * no answer is reported as a failed lookup ({@link EntityRecordNameResult.ErrorStatus}).
+     */
+    private async querySingleRecordName(entityName: string, primaryKey: CompositeKey): Promise<EntityRecordNameResult> {
         const query = gql`query GetEntityRecordNameQuery ($EntityName: String!, $CompositeKey: CompositeKeyInputType!) {
             GetEntityRecordName(EntityName: $EntityName, CompositeKey: $CompositeKey) {
                 Success
@@ -4535,8 +4664,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                                                                     EntityName: entityName,
                                                                     CompositeKey: {KeyValuePairs: this.ensureKeyValuePairValueIsString(primaryKey.KeyValuePairs)}
                                                                 });
-        if (data && data.GetEntityRecordName && data.GetEntityRecordName.Success)
-            return data.GetEntityRecordName.RecordName;
+        const answer = data?.GetEntityRecordName;
+        if (!answer) {
+            return { EntityName: entityName, CompositeKey: primaryKey, Success: false, Status: EntityRecordNameResult.ErrorStatus };
+        }
+        return { EntityName: entityName, CompositeKey: primaryKey, Success: answer.Success === true, Status: answer.Status, RecordName: answer.RecordName };
     }
 
     protected async InternalGetEntityRecordNames(info: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> {
@@ -5536,7 +5668,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         // re-emit 'connected' without an intervening 'disconnected' when the close was
                         // suppressed. Anything published while the socket was down was dropped with no
                         // replay, so a listener must reconcile against durable state (MJ #4222).
-                        this._socketReconnectedSubject.next();
+                        this.onSocketReconnected();
                     }
                 });
                 client.on('closed', (event: unknown) => {
@@ -6096,6 +6228,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Call this when shutting down the provider or on logout
      */
     public DisposeWebSocketResources(): void {
+        this.releaseRecordNameListener();
         this.ExecuteInBackgroundScope(() => {
             // Stop cleanup timer
             if (this._subscriptionCleanupTimer) {
@@ -6413,6 +6546,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             this._lastCacheInvalidationSequence = catchUp.CurrentSequence;
         }
         if (catchUp.RequiresFullRefresh) {
+            this.markAllRecordNamesStale();
             if (this._tabInvalidationMultiplexer?.IsLeader) {
                 this._tabInvalidationMultiplexer.PublishWatermarkSync(
                     catchUp.CurrentSequence,
@@ -6436,6 +6570,33 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             );
         }
         return true;
+    }
+
+    /**
+     * A leader tab's watermark broadcast, applied by a follower: adopt the server process and the
+     * newer sequence, and when the leader could not replay what was missed, mark every cached
+     * record name stale and catch up.
+     */
+    private applyWatermarkSync(sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean): void {
+        if (serverProcessId) {
+            this._lastCacheServerProcessId = serverProcessId;
+        }
+        if (sequence > this._lastCacheInvalidationSequence) {
+            this._lastCacheInvalidationSequence = sequence;
+        }
+        if (requiresFullRefresh) {
+            this.markAllRecordNamesStale();
+            void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+        }
+    }
+
+    /**
+     * The socket reconnected: anything published while it was down was dropped, so every cached
+     * record name is marked stale before the reconnect is announced to listeners.
+     */
+    private onSocketReconnected(): void {
+        this.markAllRecordNamesStale();
+        this._socketReconnectedSubject.next();
     }
 
     private dispatchCacheInvalidationEvent(event: CacheInvalidationEventData): void {
@@ -6569,7 +6730,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             OnSocketStateChanged: (state: SocketConnectionState, reconnected: boolean) => {
                 this._socketStateSubject.next(state);
                 if (reconnected) {
-                    this._socketReconnectedSubject.next();
+                    this.onSocketReconnected();
                 }
             },
             OnAuthError: (err: Error) => {
@@ -6603,17 +6764,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 },
                 GetCurrentSequence: () => this._lastCacheInvalidationSequence,
                 GetServerProcessId: () => this._lastCacheServerProcessId,
-                OnWatermarkSync: (sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean) => {
-                    if (serverProcessId) {
-                        this._lastCacheServerProcessId = serverProcessId;
-                    }
-                    if (sequence > this._lastCacheInvalidationSequence) {
-                        this._lastCacheInvalidationSequence = sequence;
-                    }
-                    if (requiresFullRefresh) {
-                        void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
-                    }
-                },
+                OnWatermarkSync: (sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean) =>
+                    this.applyWatermarkSync(sequence, serverProcessId, requiresFullRefresh),
             },
         });
 
@@ -6730,17 +6882,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     },
                     GetCurrentSequence: () => this._lastCacheInvalidationSequence,
                     GetServerProcessId: () => this._lastCacheServerProcessId,
-                    OnWatermarkSync: (sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean) => {
-                        if (serverProcessId) {
-                            this._lastCacheServerProcessId = serverProcessId;
-                        }
-                        if (sequence > this._lastCacheInvalidationSequence) {
-                            this._lastCacheInvalidationSequence = sequence;
-                        }
-                        if (requiresFullRefresh) {
-                            void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
-                        }
-                    },
+                    OnWatermarkSync: (sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean) =>
+                        this.applyWatermarkSync(sequence, serverProcessId, requiresFullRefresh),
                 },
             });
             const mux = this._tabInvalidationMultiplexer;

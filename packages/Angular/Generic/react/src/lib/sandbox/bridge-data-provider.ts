@@ -236,13 +236,14 @@ interface PendingRpcEntry {
 /**
  * Projects `EntityInfo` instances into enriched, FLS-filtered JSON-safe {@link BridgeEntityMetadata}
  * descriptors for sandbox initialization and `GetEntityMetadata` RPC responses.
- * When `user` is supplied, read-denied fields (`entity.GetDeniedReadFields(user)`) are omitted.
+ * When `user` is supplied, read-denied fields (`entity.GetEffectiveDeniedReadFields(user)`, which includes
+ * hidden declared columns) are omitted.
  */
 export function SerializeEntityMetadata(entities: readonly EntityInfo[], user?: UserInfo | null): BridgeEntityMetadata[] {
   return entities
     .filter((entity) => !user || !entity.Permissions?.length || entity.GetUserPermisions(user).CanRead)
     .map((entity) => {
-      const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+      const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
       return {
         ...(entity.ID ? { ID: entity.ID } : {}),
         Name: entity.Name,
@@ -1507,7 +1508,7 @@ export class BridgeHostDispatcher {
 
   /**
    * Serializes entity metadata strictly for entities declared in {@link ComponentAccessPolicy},
-   * stripped of any fields the current user lacks read permission for (`GetDeniedReadFields`).
+   * stripped of any fields the current user lacks read permission for (`GetEffectiveDeniedReadFields`).
    */
   public SerializePermittedEntityMetadata(): BridgeEntityMetadata[] {
     const allowedNames = new Set(this.policy.GetAllowedEntityNames().map((name) => name.trim().toLowerCase()));
@@ -1614,7 +1615,7 @@ export class BridgeHostDispatcher {
     if (!entityInfo.GetUserPermisions(currentUser).CanRead) {
       throw new FieldSecurityError('*', entityInfo.Name, `Current user does not have Read permission on entity "${entityInfo.Name}".`);
     }
-    const denied = entityInfo.GetDeniedReadFields(currentUser);
+    const denied = entityInfo.GetEffectiveDeniedReadFields(currentUser);
     if (denied.size === 0 || !Array.isArray(viewParams.Fields)) {
       return { filteredParams: viewParams, entityInfo, denied };
     }
@@ -1761,7 +1762,7 @@ export class BridgeHostDispatcher {
     if (entityInfo && currentUser && !entityInfo.GetUserPermisions(currentUser).CanRead) {
       throw new FieldSecurityError('*', entityInfo.Name, `Current user does not have Read permission on entity "${entityInfo.Name}".`);
     }
-    const denied = entityInfo && currentUser ? entityInfo.GetDeniedReadFields(currentUser) : undefined;
+    const denied = entityInfo && currentUser ? entityInfo.GetEffectiveDeniedReadFields(currentUser) : undefined;
     const serialized = SerializeUserViewEntity(view, denied);
     return serializeUserViewInfoToJson(serialized);
   }
@@ -1780,7 +1781,7 @@ export class BridgeHostDispatcher {
       throw new FieldSecurityError('*', entityInfo.Name, `Current user does not have Read permission on entity "${entityInfo.Name}".`);
     }
 
-    const denied = currentUser ? entityInfo.GetDeniedReadFields(currentUser) : undefined;
+    const denied = currentUser ? entityInfo.GetEffectiveDeniedReadFields(currentUser) : undefined;
     const accessible = UserViewEngine.Instance.GetAccessibleViewsForEntity(entityInfo.ID);
     const permitted = accessible.filter(
       (v) =>
@@ -1848,7 +1849,7 @@ export class BridgeHostDispatcher {
       throw new FieldSecurityError('*', entityInfo.Name, `Current user does not have Read permission on entity "${entityInfo.Name}".`);
     }
 
-    const denied = entityInfo && currentUser ? entityInfo.GetDeniedReadFields(currentUser) : new Set<string>();
+    const denied = entityInfo && currentUser ? entityInfo.GetEffectiveDeniedReadFields(currentUser) : new Set<string>();
     const requestedFields = Array.isArray(params['fields'])
       ? params['fields']
           .filter((f): f is string => typeof f === 'string')

@@ -40,6 +40,8 @@ function makeEntityInfo(options: {
     canRead?: boolean;
     flsApplies?: boolean;
     deniedReadFieldsByUserId?: Record<string, string[]>;
+    /** Declared columns withheld per user; only the effective denied set names them. */
+    withheldReadFieldsByUserId?: Record<string, string[]>;
     fields?: MockFieldOptions[];
 }): EntityInfo {
     const fields = (options.fields ?? [{ Name: 'ID', IsPrimaryKey: true, TSType: EntityFieldTSType.String }]).map(f => ({
@@ -64,6 +66,13 @@ function makeEntityInfo(options: {
         GetDeniedReadFields: vi.fn((user: UserInfo) => {
             const list = options.deniedReadFieldsByUserId?.[user.ID] ?? [];
             return new Set(list.map(n => n.toLowerCase()));
+        }),
+        // As the real EntityInfo: field security, or a declared column that can be withheld.
+        EffectiveReadFieldSecurityApplies: (options.flsApplies ?? false) || Boolean(options.withheldReadFieldsByUserId),
+        GetEffectiveDeniedReadFields: vi.fn((user: UserInfo) => {
+            const denied = (options.flsApplies ?? false) ? options.deniedReadFieldsByUserId?.[user.ID] ?? [] : [];
+            const withheld = options.withheldReadFieldsByUserId?.[user.ID] ?? [];
+            return new Set([...denied, ...withheld].map(n => n.toLowerCase()));
         })
     } as unknown as EntityInfo;
 }
@@ -118,6 +127,16 @@ describe('AnchoredConversationSecurity', () => {
             const metadata = { restrictedFields: ['Salary'] };
             expect(IsConversationHiddenByFieldSecurity(entityWithFLS, restrictedUser, 'Record', null, metadata)).toBe(true);
             expect(IsConversationHiddenByFieldSecurity(entityWithFLS, allowedUser, 'Record', null, metadata)).toBe(false);
+        });
+
+        it('hides a conversation anchored on a declared column withheld from the user', () => {
+            const declaredEntity = makeEntityInfo({
+                flsApplies: false,
+                withheldReadFieldsByUserId: { [restrictedUser.ID]: ['RecordName'] },
+                fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'RecordName' }]
+            });
+            expect(IsConversationHiddenByFieldSecurity(declaredEntity, restrictedUser, 'Field', 'RecordName', null)).toBe(true);
+            expect(IsConversationHiddenByFieldSecurity(declaredEntity, allowedUser, 'Field', 'RecordName', null)).toBe(false);
         });
 
         it('allows a Field-anchored conversation on an unrestricted field', () => {

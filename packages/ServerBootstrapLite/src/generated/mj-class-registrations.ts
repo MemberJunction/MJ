@@ -1520,7 +1520,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1600,6 +1600,7 @@ import {
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -3350,6 +3351,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -3490,11 +3492,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
-    DelayAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
@@ -3694,11 +3696,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
-    TestingApplyProposalServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
     TestingPreviewPromotionServerOperation,
@@ -3797,7 +3799,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1679;
+export const CLASS_REGISTRATIONS_COUNT = 1680;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

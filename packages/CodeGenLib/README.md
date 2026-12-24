@@ -865,6 +865,58 @@ as if the guard were not there. You do not need to order the migrations around i
   to name the emitted file, and which object to refresh, and any two disagreeing produce a view under
   a name nothing reads.
 
+## Declared (virtual) columns
+
+An entity can declare a column that CodeGen calculates in its base view, or adds to its table, in
+`Configuration.AdditionalSchemaInfo` in the entity's metadata file:
+
+```json
+{
+  "fields": {
+    "Name": "MJ: Application Roles",
+    "Configuration": {
+      "AdditionalSchemaInfo": {
+        "NewColumns": [
+          {
+            "Name": "RecordName",
+            "Expressions": [
+              {
+                "Platform": "sqlserver",
+                "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Application), ''), NULLIF(TRIM(Role), '')), '')"
+              }
+            ],
+            "Field": { "IsNameField": true }
+          }
+        ]
+      }
+    }
+  },
+  "primaryKey": { "ID": "@lookup:MJ: Entities.Name=MJ: Application Roles" }
+}
+```
+
+Run `mj sync push`, then `mj codegen`.
+
+| Key | What it does |
+|---|---|
+| `NewColumns[].Expressions` | One SQL expression per language. CodeGen uses the entry for its database. Without one it translates the first entry when every function and operator means the same on both, and otherwise stops |
+| `NewColumns[].Sources` | What the expression reads, when CodeGen cannot work it out: a custom function, a subquery over a table that is no entity, or syntax the parser cannot read (mark those columns as `{{Name}}`). List it even as `[]` |
+| `NewColumns[].Computed` | Adds a computed column (SQL Server) or stored generated column (PostgreSQL) to the table. The expression may read only that table. Changing it drops and re-adds the column |
+| `NewColumns[].Field` | Any `EntityField` property. Properties that describe the column (`Type`, `Length`, `AllowsNull`, …) must agree with the view |
+| `Fields[]` | `{ Name, Field }`: the same for a field the entity already has, such as `IncludeRelatedEntityNameFieldInBaseView` |
+
+Rules:
+
+- Every declaration is checked before any view is written. A view that fails keeps its old definition and fields.
+- CodeGen records what it applied in `EntityField.Configuration.DeclaredColumn`. While `NewColumns` is missing
+  (metadata not pushed yet) it rebuilds the column from that record. An empty list removes the columns.
+- `additionalSchemaInfo.json` can declare `NewColumns` and `Fields` under a table too. `Configuration` wins for
+  the same name, and each place removes only its own columns; the file does so only with `retractRemovedSoftKeys`.
+- To add columns to an entity you do not own, extend it with IS-A. See
+  [Building Apps on MJ](../../guides/BUILDING_APPS_ON_MJ.md#adding-columns-to-an-entity-you-do-not-own).
+- A declared column is hidden from users who may not read its sources. See the
+  [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md).
+
 ## Force Regeneration
 
 Regenerate specific SQL objects without schema changes using surgical filtering:

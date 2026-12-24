@@ -1,0 +1,452 @@
+/**
+ * The declared columns of one CodeGen pass: validation, name fields, records, view order, and the
+ * database steps around them (design §4, §6).
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
+import type { ViewColumn } from '../Database/declared-columns/column-sql';
+import type { ColumnChange } from '../Database/declared-columns/computed-columns';
+import { DeclaredColumnRun, type DeclaredColumnRunInputs } from '../Database/declared-columns/declared-column-run';
+import {
+    CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements,
+    LoadFieldRows, OrderSchemas,
+} from '../Database/declared-columns/declared-column-pass';
+import {
+    ApplyComputedColumns, ApplyFieldSettings, WriteColumnRecords, type DeclaredMetadataContext,
+} from '../Database/declared-columns/metadata-pass';
+import type { FieldRow } from '../Database/declared-columns/field-settings';
+import { fieldRow, foreignKey, idOf, record, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
+
+const SCHEMA = '__mj';
+const tsql = new SQLServerDialect();
+const lower = (s: string) => s.toLowerCase();
+
+const col = (Name: string, SQL = 'Name', extra: Record<string, unknown> = {}) =>
+    ({ Name, Expressions: [{ Platform: 'sqlserver', SQL }], ...extra });
+
+const applied = (Name: string, extra: Record<string, unknown> = {}, DeclaredIn: 'Metadata' | 'File' = 'Metadata') => ({
+    Name, IsVirtual: true, Configuration: record([['Cats', 'Name']], { Declaration: col(Name, 'Name', extra) as never, DeclaredIn }),
+});
+
+function run(specs: EntitySpec[], inputs: Partial<DeclaredColumnRunInputs> = {}): { run: DeclaredColumnRun; world: World } {
+    const world = useMetadata(specs);
+    return {
+        world,
+        run: new DeclaredColumnRun({ Entities: world.Entities, File: null, Platform: 'sqlserver', RetractRemovedFileColumns: false, ...inputs }),
+    };
+}
+
+const cats = (Info?: Record<string, unknown>, extra: Partial<EntitySpec> = {}): EntitySpec =>
+    ({ Name: 'Cats', Table: 'Cat', Fields: [{ Name: 'Name' }, { Name: 'Age', Type: 'int' }], Info, ...extra });
+
+const messages = (r: DeclaredColumnRun) => r.Errors.map(e => e.message);
+
+function viewColumns(entityName: string, ...names: string[]): Map<string, ViewColumn> {
+    return new Map(names.map(Name => [lower(Name), { Name, SQL: `c.[${Name}]`, Kind: 'text' as const, Sources: [{ Entity: entityName, Field: Name }] }]));
+}
+
+afterEach(restoreMetadata);
+
+describe('DeclaredColumnRun: resolving', () => {
+    it('is empty when nothing is declared or recorded', () => {
+        const { run: r } = run([cats()]);
+        expect(r.IsEmpty).toBe(true);
+        expect(r.Declaring).toEqual([]);
+        expect(r.For('Cats')).toBeUndefined();
+        expect(r.Platform).toBe('sqlserver');
+    });
+
+    it('a record with no declaration (a name copy) still gives it something to do', () => {
+        const { run: r } = run([cats(undefined, { Fields: [{ Name: 'Owner', Configuration: record([['Owners', 'Label']]) }] })]);
+        expect(r.IsEmpty).toBe(false);
+        expect(r.Declaring).toEqual([]);
+    });
+
+    it('takes columns from Configuration and the file, and Fields with Configuration winning', () => {
+        const file = { app: [{ TableName: 'Cat', NewColumns: [col('Mine')], Fields: [{ Name: 'age', Field: { Description: 'file' } }, { Name: 'Name', Field: { Description: 'file name' } }] }] };
+        const { run: r } = run([cats({ NewColumns: [col('Label'), col('Stored', 'Name', { Computed: true })], Fields: [{ Name: 'Age', Field: { Description: 'core' } }] })], { File: file });
+        expect(messages(r)).toEqual([]);
+        expect(r.For('CATS')!.Columns.map(c => c.DeclaredIn)).toEqual(['Metadata', 'Metadata', 'File']);
+        expect(r.For('Cats')!.Fields.map(f => f.Field.Description)).toEqual(['file name', 'core']);
+        expect([...r.ViewColumnNames('Cats')]).toEqual(['label', 'mine']);
+        expect([...r.ViewColumnNames('Dogs')]).toEqual([]);
+    });
+
+    it.each([
+        ['a custom view', { BaseViewGenerated: false }],
+        ['a virtual entity', { VirtualEntity: true }],
+        ['an external entity', { ExternalDataSourceID: 'x' }],
+    ])('refuses a view column on %s and says to add it to that view', (_what, Extra) => {
+        const { run: r } = run([cats({ NewColumns: [col('Label')] }, { Extra })]);
+        expect(messages(r)).toEqual(['Declared column "Label" on Cats: CodeGen does not write the view vwCat. Add the column to that view.']);
+    });
+
+    it('allows a layered view, and a computed column on a custom view', () => {
+        const layered = run([cats({ NewColumns: [col('Label')] }, { Extra: { BaseViewGenerated: false, GeneratedBaseViewName: 'vwCatInner' } })]);
+        expect(messages(layered.run)).toEqual([]);
+        const computed = run([cats({ NewColumns: [col('Label', 'Name', { Computed: true })] }, { Extra: { BaseViewGenerated: false } })]);
+        expect(messages(computed.run)).toEqual([]);
+    });
+
+    it('refuses a computed column where there is no table to hold it', () => {
+        const { run: r } = run([cats({ NewColumns: [col('Label', 'Name', { Computed: true })] }, { Extra: { VirtualEntity: true } })]);
+        expect(messages(r)).toHaveLength(1);
+    });
+
+    it('Fields may name a field, a declared column, or a foreign-key name about to be created', () => {
+        const { run: r } = run([cats(
+            { NewColumns: [col('Label')], Fields: [{ Name: 'label', Field: {} }, { Name: 'Owner', Field: {} }, { Name: 'Nope', Field: {} }] },
+            { Fields: [{ Name: 'Name' }, { Name: 'OwnerID' }] },
+        )]);
+        expect(messages(r)).toEqual(['Declared column "Nope" on Cats: "Fields" names a field the entity does not have.']);
+    });
+
+    it('reports settings-only errors under the field\'s name', () => {
+        const { run: r } = run([cats({ Fields: [{ Name: 'Nope', Field: {} }] })]);
+        expect(r.Errors[0].ColumnName).toBe('Nope');
+    });
+
+    it.each<[string, Record<string, unknown>, string]>([
+        ['NewColumns that is not a list', { NewColumns: {} }, '"NewColumns" must be a list.'],
+        ['Fields that is not a list', { Fields: 'x' }, '"Fields" must be a list of { "Name", "Field" }.'],
+        ['a Fields entry with no Field', { Fields: [{ Name: 'Age' }] }, '"Fields" must be a list of { "Name", "Field" }.'],
+    ])('reports %s instead of crashing or dropping columns', (_what, info, reason) => {
+        const { run: r } = run([cats(info, { Fields: [{ Name: 'Name' }, { Name: 'Age' }, applied('Old')] })]);
+        expect(messages(r).some(m => m.endsWith(reason))).toBe(true);
+        expect(r.For('Cats')?.Removed ?? []).toEqual([]);
+    });
+
+    it('NewColumns: null is read as missing, not as an empty list', () => {
+        const { run: r } = run([cats({ NewColumns: null }, { Fields: [{ Name: 'Name' }, applied('Old')] })]);
+        expect(r.For('Cats')!.Removed).toEqual([]);
+        expect(r.For('Cats')!.Columns.map(c => c.Column.Name)).toEqual(['Old']);
+        expect(r.Warnings[0]).toContain('not pushed yet');
+    });
+
+    it('never removes a file column when the file could not be read', () => {
+        const fields = [{ Name: 'Name' }, applied('Mine', {}, 'File')];
+        const unread = run([cats(undefined, { Fields: fields })], { RetractRemovedFileColumns: true, File: null });
+        expect(unread.run.For('Cats')!.Removed).toEqual([]);
+        const read = run([cats(undefined, { Fields: fields })], { RetractRemovedFileColumns: true, File: { app: [] } });
+        expect(read.run.For('Cats')!.Removed).toEqual(['Mine']);
+    });
+
+    it('collects the errors of every entry, and is not empty when every entry is bad', () => {
+        const { run: r } = run([cats({ NewColumns: [{ Name: 'A' }, { Name: 'B' }] })]);
+        expect(r.Errors).toHaveLength(2);
+        expect(r.IsEmpty).toBe(false);
+        r.AddError('Cats', 'C', 'x');
+        r.AddError('Cats', 'C', 'x');
+        expect(r.Errors).toHaveLength(3);
+    });
+});
+
+describe('DeclaredColumnRun: name fields', () => {
+    const named = (Name: string) => col(Name, 'Name', { Field: { IsNameField: true } });
+    const pinned = { Name: 'Name', IsNameField: true, AutoUpdateIsNameField: false };
+
+    it('refuses a second pinned name among declarations', () => {
+        const { run: r } = run([cats({ NewColumns: [named('A')], Fields: [{ Name: 'Name', Field: { IsNameField: true } }] })]);
+        expect(messages(r)).toEqual(['Declared column "A" on Cats: the entity would have two pinned name fields: A, Name.']);
+    });
+
+    it('refuses a declared name beside a hand-pinned one, unless Fields unpins it', () => {
+        const fields = { Fields: [pinned] };
+        expect(run([cats({ NewColumns: [named('A')] }, fields)]).run.Errors).toHaveLength(1);
+        expect(run([cats({ NewColumns: [named('A')], Fields: [{ Name: 'Name', Field: { IsNameField: false } }] }, fields)]).run.Errors).toEqual([]);
+    });
+
+    it('does not count a column being removed, or a guessed name', () => {
+        const old = { ...applied('Old'), IsNameField: true, AutoUpdateIsNameField: false };
+        const { run: r } = run([cats({ NewColumns: [named('A')] }, { Fields: [{ Name: 'Name', IsNameField: true }, old] })]);
+        expect(r.Errors).toEqual([]);
+    });
+
+    it('NameFieldOverride prefers the declared column, then a Fields setting', () => {
+        const a = run([cats({ NewColumns: [col('A', 'Name', { Computed: true, Field: { IsNameField: true } })] })]);
+        expect(a.run.NameFieldOverride(a.world.Entity('Cats'))).toEqual({ NameField: 'A', IsVirtual: true, IsComputed: true });
+        const b = run([cats({ Fields: [{ Name: 'age', Field: { IsNameField: true } }] })]);
+        expect(b.run.NameFieldOverride(b.world.Entity('Cats'))).toEqual({ NameField: 'Age', IsVirtual: false, IsComputed: false });
+    });
+
+    it('NameFieldOverride clears a removed name, and otherwise leaves the metadata\'s', () => {
+        const old = { ...applied('Old'), IsNameField: true };
+        const removed = run([cats({ NewColumns: [] }, { Fields: [{ Name: 'Name' }, old] })]);
+        expect(removed.run.NameFieldOverride(removed.world.Entity('Cats'))).toEqual({ NameField: '', IsVirtual: false, IsComputed: false });
+        const other = run([cats({ NewColumns: [col('A')] }), { Name: 'Dogs', Fields: [] }]);
+        expect(other.run.NameFieldOverride(other.world.Entity('Cats'))).toBeNull();
+        expect(other.run.NameFieldOverride(other.world.Entity('Dogs'))).toBeNull();
+    });
+});
+
+/** Accounts declares Label; Contacts copies it and declares Card from the copy; Deals copies Card. */
+const chain = (): EntitySpec[] => [
+    { Name: 'Deals', Fields: [foreignKey('ContactID', 'Contacts')] },
+    { Name: 'Contacts', Fields: [foreignKey('AccountID', 'Accounts'), { Name: 'Title' }], Info: { NewColumns: [col('Card', 'CONCAT(Account, Title)')] } },
+    { Name: 'Accounts', Fields: [{ Name: 'Name' }], Info: { NewColumns: [col('Label')] } },
+];
+
+function composedChain() {
+    const built = run(chain());
+    const { run: r, world } = built;
+    const copy = (EntityName: string, Alias: string, RelatedEntityName: string, SourceField: string) =>
+        r.AddJoinedColumn({ EntityName, Alias, RelatedEntityName, SourceField, JoinsView: true });
+    copy('Deals', 'Contact', 'Contacts', 'Card');
+    copy('Contacts', 'Account', 'Accounts', 'Label');
+    r.Compose(world.Entity('Accounts'), r.For('Accounts')!.Columns[0], viewColumns('Accounts', 'Name'));
+    r.Compose(world.Entity('Contacts'), r.For('Contacts')!.Columns[0], viewColumns('Contacts', 'Account', 'Title'));
+    return built;
+}
+
+describe('DeclaredColumnRun: copies, records and order', () => {
+    it('follows copies of declared columns through any number of links', () => {
+        const { run: r } = composedChain();
+        r.AddJoinedColumn({ EntityName: 'Deals', Alias: 'Plain', RelatedEntityName: 'Accounts', SourceField: 'Name', JoinsView: false });
+        expect(r.CopiesOfDeclared().map(c => c.Alias).sort()).toEqual(['Account', 'Contact']);
+        const records = r.Records();
+        expect(records.get('deals')!.get('contact')).toEqual({ Sources: [{ Entity: 'Contacts', Field: 'Card' }] });
+        expect(records.get('deals')!.has('plain')).toBe(false);
+        expect(records.get('accounts')!.get('label')).toMatchObject({ DeclaredIn: 'Metadata', Sources: [{ Entity: 'Accounts', Field: 'Name' }] });
+        expect(records.get('contacts')!.get('card')!.Declaration!.Name).toBe('Card');
+    });
+
+    it('writes each view after the ones it joins, in one run', () => {
+        const { run: r, world } = composedChain();
+        expect(EntitiesNeedingViewOrder(world.Entities, r.Dependencies()).map(e => e.Name)).toEqual(['Contacts', 'Deals']);
+    });
+
+    it('a subquery reading a declared column also orders the views; a join of an unknown entity does not', () => {
+        const { run: r, world } = run([
+            { Name: 'Sums', Fields: [], Info: { NewColumns: [col('Total', '(SELECT MAX(Label) FROM app.vwAccounts)')] } },
+            ...chain(),
+        ]);
+        r.AddJoinedColumn({ EntityName: 'Sums', Alias: 'X', RelatedEntityName: 'Missing', SourceField: 'Name', JoinsView: true });
+        r.Compose(world.Entity('Sums'), r.For('Sums')!.Columns[0], viewColumns('Sums', 'ID'));
+        expect(messages(r)).toEqual([]);
+        expect(r.Dependencies()).toEqual([{ From: idOf('Sums'), To: idOf('Accounts'), Declared: true }]);
+    });
+
+    it('a failed composition is kept once and records nothing', () => {
+        const { run: r, world } = run([cats({ NewColumns: [col('A', 'Nope')] })]);
+        const column = r.For('Cats')!.Columns[0];
+        expect(r.Compose(world.Entity('Cats'), column, viewColumns('Cats', 'Name'))).toBeNull();
+        expect(r.Compose(world.Entity('Cats'), column, viewColumns('Cats', 'Name'))).toBeNull();
+        expect(r.Errors).toHaveLength(1);
+        expect(r.Records().get('cats')).toBeUndefined();
+    });
+
+});
+
+describe('declared column pass', () => {
+    const specs = (): EntitySpec[] => [
+        cats({ NewColumns: [col('Label', 'Name', { Field: { Description: 'col' } })], Fields: [{ Name: 'Label', Field: { Description: 'field', DisplayName: 'L' } }] }),
+        { Name: 'Copies', Schema: 'zoo', Fields: [{ Name: 'C', Configuration: record([['Cats', 'Label']]) }] },
+        { Name: 'Plain', Fields: [] },
+    ];
+
+    it('plans the entities with declarations or records, Field winning over Fields', () => {
+        const { run: r, world } = run(specs());
+        expect(EntitiesWithFieldPlans(r, world.Entities).map(e => e.Name)).toEqual(['Cats', 'Copies']);
+        const plan = FieldPlanFor(r, 'Cats');
+        expect(plan.Settings.get('label')).toEqual({ Description: 'col', DisplayName: 'L' });
+        expect(plan.Columns).toEqual(['Label']);
+        expect(FieldPlanFor(r, 'Plain')).toMatchObject({ Columns: [], Records: new Map(), Settings: new Map() });
+    });
+
+    it('loads the field rows of the entities in one query, grouped by entity', async () => {
+        const { world } = run(specs());
+        const queries: string[] = [];
+        const query = async (sql: string) => {
+            queries.push(sql);
+            return [{ EntityID: idOf('Cats').toUpperCase(), Name: 'a' }, { EntityID: idOf('Cats'), Name: 'b' }];
+        };
+        const rows = await LoadFieldRows(query, [world.Entity('Cats'), world.Entity('Plain')], SCHEMA, tsql);
+        expect(queries).toEqual([`SELECT * FROM [__mj].[EntityField] WHERE [EntityID] IN ('${idOf('Cats')}', '${idOf('Plain')}')`]);
+        expect([...rows.values()].map(v => v.length)).toEqual([2]);
+        expect(await LoadFieldRows(query, [], SCHEMA, tsql)).toEqual(new Map());
+        expect(queries).toHaveLength(1);
+    });
+
+    it('syncs only entities whose view was written', async () => {
+        const { run: r, world } = run(specs());
+        const rows = await LoadFieldRows(async () => [
+            fieldRow('Label', { EntityID: idOf('Cats') }),
+            fieldRow('C', { EntityID: idOf('Copies'), Configuration: record([['Cats', 'Label']]) }),
+        ], world.Entities, SCHEMA, tsql);
+        expect(CombinedRecordStatements(r, world.Entities, rows, SCHEMA, tsql)).toEqual([]);
+        expect(FieldSyncStatements(r, world.Entities, new Set(), rows, SCHEMA, tsql).Statements).toHaveLength(2);
+        expect(FieldSyncStatements(r, world.Entities, new Set(['Cats', 'Copies', 'Plain']), rows, SCHEMA, tsql)).toEqual({ Statements: [], Failures: [] });
+        const missing = FieldSyncStatements(r, world.Entities, new Set(), new Map(), SCHEMA, tsql);
+        expect(missing.Failures).toHaveLength(1);
+    });
+
+    it('orders a schema after the schemas its views join', () => {
+        const { world } = run(specs());
+        const deps = [{ From: idOf('Cats'), To: idOf('Copies'), Declared: true }, { From: idOf('Plain'), To: idOf('Cats'), Declared: true }, { From: 'gone', To: idOf('Cats'), Declared: true }];
+        expect(OrderSchemas(['app', 'zoo'], world.Entities, deps)).toEqual(['zoo', 'app']);
+    });
+
+    it('generates late only the views that need it, and their dependents', () => {
+        const { world } = run(specs());
+        const [cat, copy, plain] = [idOf('Cats'), idOf('Copies'), idOf('Plain')];
+        expect(EntitiesNeedingViewOrder(world.Entities, [{ From: cat, To: copy, Declared: false }])).toEqual([]);
+        const names = EntitiesNeedingViewOrder(world.Entities, [{ From: plain, To: cat, Declared: false }, { From: cat, To: copy, Declared: true }]);
+        expect(names.map(e => e.Name)).toEqual(['Cats', 'Plain']);
+    });
+});
+
+/** A stand-in that answers each query from the catalog and field rows it holds. */
+class FakeDatabase {
+    public Executed: string[] = [];
+    public Changes: ColumnChange[] = [];
+    public Columns: FieldRow[] = [];
+    public Rows: FieldRow[] = [];
+    public Type: string | Error = 'text';
+    public Refusal: Error | null = null;
+
+    public async Query(sql: string): Promise<FieldRow[]> {
+        if (sql.includes('pg_typeof')) {
+            if (this.Type instanceof Error) throw this.Type;
+            return [{ Type: this.Type }];
+        }
+        if (sql.includes('sys.columns') || sql.includes('pg_attribute')) return this.Columns;
+        return this.Rows.filter(r => sql.includes(String(r.EntityID)));
+    }
+
+    public async Execute(sql: string): Promise<void> {
+        this.Executed.push(sql);
+    }
+
+    public async ApplyColumnChange(change: ColumnChange): Promise<void> {
+        if (this.Refusal) throw this.Refusal;
+        this.Changes.push(change);
+    }
+}
+
+const tableColumn = (Name: string, IsComputed: boolean | number = false, Type = 'nvarchar'): FieldRow => ({ Name, IsComputed, Type });
+
+function context(specs: EntitySpec[], platform: 'sqlserver' | 'postgresql' = 'sqlserver'): { context: DeclaredMetadataContext; db: FakeDatabase } {
+    const { run: r } = run(specs, { Platform: platform });
+    const db = new FakeDatabase();
+    db.Columns = [tableColumn('ID', 0, 'uniqueidentifier'), tableColumn('Name'), tableColumn('Age', false, 'int')];
+    return { db, context: { Run: r, Database: db, Schema: SCHEMA, Dialect: platform === 'sqlserver' ? tsql : new PostgreSQLDialect() } };
+}
+
+const computed = (SQL: string, extra: Record<string, unknown> = {}) => col('Label', SQL, { Computed: true, ...extra });
+
+describe('ApplyComputedColumns', () => {
+    it('adds the column to the table with its sources recorded', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] })]);
+        const result = await ApplyComputedColumns(c);
+        expect(c.Run.Errors).toEqual([]);
+        expect(db.Changes).toEqual([{ Schema: 'app', Table: 'Cat', Column: 'Label', Drop: false, Add: { SQL: 'UPPER([Name])', Type: undefined } }]);
+        expect(result.Changed).toEqual(['Cats']);
+        expect(result.Records[0].Record).toMatchObject({ DeclaredIn: 'Metadata', Sources: [{ Entity: 'Cats', Field: 'Name' }] });
+    });
+
+    it('asks PostgreSQL for the type, and replaces a changed column', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, applied('Label', { Computed: true })] })], 'postgresql');
+        db.Columns.push(tableColumn('Label', true));
+        await ApplyComputedColumns(c);
+        expect(db.Changes).toEqual([{ Schema: 'app', Table: 'Cat', Column: 'Label', Drop: true, Add: { SQL: 'UPPER("Name")', Type: 'text' } }]);
+    });
+
+    it('drops a removed column', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [] }, { Fields: [{ Name: 'Name' }, applied('Label', { Computed: true })] })]);
+        db.Columns.push(tableColumn('Label', 1));
+        const result = await ApplyComputedColumns(c);
+        expect(db.Changes).toEqual([{ Schema: 'app', Table: 'Cat', Column: 'Label', Drop: true }]);
+        expect(result.Records).toEqual([]);
+    });
+
+    it('leaves the table alone when the declaration is merely missing', async () => {
+        const { context: c, db } = context([cats(undefined, { Fields: [{ Name: 'Name' }, applied('Label', { Computed: true })] })]);
+        db.Columns.push(tableColumn('Label', true));
+        await ApplyComputedColumns(c);
+        expect(c.Run.Errors).toEqual([]);
+        expect(db.Changes).toEqual([]);
+    });
+
+    it.each([
+        ['reads another table', '(SELECT COUNT(*) FROM app.Cat)'],
+        ['names a column the table does not have', 'UPPER(Owner)'],
+    ])('refuses an expression that %s, saying to drop Computed, and changes no table', async (_what, sql) => {
+        const { context: c, db } = context([
+            { Name: 'Dogs', Table: 'Dog', Fields: [{ Name: 'Name' }], Info: { NewColumns: [computed('Name')] } },
+            cats({ NewColumns: [computed(sql)] }),
+        ]);
+        await ApplyComputedColumns(c);
+        expect(messages(c.Run)).toHaveLength(1);
+        expect(messages(c.Run)[0]).toContain('Remove "Computed"');
+        expect(db.Changes).toEqual([]);
+    });
+
+    it('does not read another computed column', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Other)')] })]);
+        db.Columns.push(tableColumn('Other', true));
+        await ApplyComputedColumns(c);
+        expect(c.Run.Errors).toHaveLength(1);
+    });
+
+    it('reports a name the table already has, naming the entity once', async () => {
+        const { context: c, db } = context([{ ...cats({ NewColumns: [computed('UPPER(Age)')] }), Name: 'MJ: Cats' }]);
+        db.Columns.push(tableColumn('Label'));
+        await ApplyComputedColumns(c);
+        expect(messages(c.Run)).toEqual(['Declared column "Label" on MJ: Cats: its name matches a column the table already has.']);
+    });
+
+    it.each<[string, (db: FakeDatabase) => void, 'sqlserver' | 'postgresql']>([
+        ['PostgreSQL cannot type the expression', db => { db.Type = new Error('bad type'); }, 'postgresql'],
+        ['the database refuses the column', db => { db.Refusal = new Error('not immutable'); }, 'sqlserver'],
+    ])('reports it when %s', async (_what, arrange, platform) => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] })], platform);
+        arrange(db);
+        const result = await ApplyComputedColumns(c);
+        expect(messages(c.Run)[0]).toMatch(/(bad type|not immutable) Remove "Computed"/);
+        expect(result.Changed).toEqual([]);
+    });
+
+    it('asks nothing of a virtual entity or one with only field settings', async () => {
+        const { context: c, db } = context([cats({ Fields: [{ Name: 'Age', Field: {} }] })]);
+        db.Query = async () => { throw new Error('no query expected'); };
+        await expect(ApplyComputedColumns(c)).resolves.toEqual({ Changed: [], Records: [] });
+    });
+});
+
+describe('WriteColumnRecords and ApplyFieldSettings', () => {
+    const row = (name: string, extra: FieldRow = {}) => fieldRow(name, { EntityID: idOf('Cats'), ...extra });
+
+    it('clears a removed column\'s record, keeping other keys, and writes a replaced column\'s', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, applied('Old', {}, 'Metadata')] })]);
+        db.Rows = [row('Old', { Configuration: JSON.stringify({ Clone: {}, DeclaredColumn: { Sources: [] } }) }), row('Label'), row('Name')];
+        const result = await ApplyComputedColumns(c);
+        const changed = await WriteColumnRecords(c, result);
+        expect(changed).toEqual(['Cats', 'Cats']);
+        expect(db.Executed[0]).toContain(`'{"Clone":{}}' WHERE [ID] = 'row-Old'`);
+        expect(db.Executed[1]).toContain('DeclaredColumn');
+        expect(db.Executed).toHaveLength(2);
+    });
+
+    it('writes nothing when there is no record to clear', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [] }, { Fields: [{ Name: 'Name' }, applied('Old')] })]);
+        db.Rows = [row('Old', { Configuration: null })];
+        expect(await WriteColumnRecords(c, { Changed: [], Records: [] })).toEqual([]);
+        expect(db.Executed).toEqual([]);
+    });
+
+    it('applies Fields to existing rows before the views are written, once', async () => {
+        const { context: c, db } = context([cats({ Fields: [
+            { Name: 'age', Field: { Description: 'd', Type: 'int' } },
+            { Name: 'Name', Field: { Description: 'same' } },
+        ] })]);
+        db.Rows = [row('Age', { Type: 'int' }), row('Name', { Description: 'same', AutoUpdateDescription: false })];
+        expect(await ApplyFieldSettings(c)).toEqual(['Cats']);
+        expect(db.Executed).toEqual([`UPDATE [__mj].[EntityField] SET [Description] = N'd', [AutoUpdateDescription] = 0 WHERE [ID] = 'row-Age'`.replace("N'd'", "'d'")]);
+    });
+
+    it('waits for a field that does not exist yet', async () => {
+        const { context: c, db } = context([cats({ Fields: [{ Name: 'Owner', Field: { Description: 'd' } }] }, { Fields: [{ Name: 'OwnerID' }] })]);
+        expect(await ApplyFieldSettings(c)).toEqual([]);
+        expect(db.Executed).toEqual([]);
+    });
+});

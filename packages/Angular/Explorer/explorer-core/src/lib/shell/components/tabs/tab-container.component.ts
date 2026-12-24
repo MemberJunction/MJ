@@ -2823,6 +2823,12 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         return;
       }
 
+      // A record replaced in its tab can still finish loading afterwards; its name is not this tab's.
+      const live = this.componentRefs.get(tabId);
+      if (live && live.instance !== resourceComponent) {
+        return;
+      }
+
       // Update the tab title in whichever Golden Layout hosts this tab. Its
       // siblings (updateTabDisplayName, onTabShown) already fork on region;
       // this one did not, so a records tab's resource-derived title was

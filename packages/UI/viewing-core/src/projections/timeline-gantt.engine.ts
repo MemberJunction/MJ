@@ -167,7 +167,7 @@ export class TimelineGanttEngine {
     const now = StartOfDay(config.AnchorDate ?? new Date());
     const denied =
       entityInfo && user
-        ? new Set(Array.from(entityInfo.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()))
+        ? new Set(Array.from(entityInfo.GetEffectiveDeniedReadFields(user)).map((f) => f.trim().toLowerCase()))
         : new Set<string>();
     const startName = config.StartDateField?.trim();
 

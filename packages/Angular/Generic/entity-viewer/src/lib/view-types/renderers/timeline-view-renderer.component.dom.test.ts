@@ -533,12 +533,13 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(feedComp.TimelineGroups[0]?.DateFieldName).toBe('DueDate');
   });
 
-  it('P1-8, P1-9, P1-10: aligns right-edge resize with DHTMLX exclusive end date, passes ProgressScale="percent", and suppresses FLS-denied Title field', async () => {
+  it.each<'field-security' | 'declared-column'>(['field-security', 'declared-column'])('P1-8, P1-9, P1-10: aligns right-edge resize with DHTMLX exclusive end date, passes ProgressScale="percent", and suppresses a %s-denied Title field', async (kind) => {
     const entity = new EntityInfo({
       ID: 'E-TML-08',
       Name: 'Releases',
       DisplayName: 'Releases',
       AllowUpdateAPI: true,
+      EnableFieldLevelSecurity: kind === 'field-security',
       Fields: [
         { ID: 'R1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
         { ID: 'R2', Name: 'Title', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true, Sequence: 1 },
@@ -552,8 +553,14 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
       ID: 'p-tml8', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
     });
-    // P1-10: Deny read on Title field
-    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['title']));
+    // P1-10: Deny read on Title field — by field-level security, or as a withheld declared column
+    if (kind === 'field-security') {
+      vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['title']));
+      vi.spyOn(entity, 'GetDeniedUpdateFields').mockReturnValue(new Set<string>());
+    } else {
+      Object.defineProperty(entity, 'HasDeclaredColumns', { get: () => true, configurable: true });
+      vi.spyOn(entity, 'GetDeclaredColumnWithheldFields').mockReturnValue(new Set(['title']));
+    }
 
     const savedEntities: FakeTimelineEntity[] = [];
     const provider = createFakeProvider({ entities: [entity] });
@@ -641,7 +648,7 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
       ID: 'p-r4-13', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
     });
-    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+    vi.spyOn(entity, 'GetEffectiveDeniedReadFields').mockReturnValue(new Set<string>());
 
     let resolveMove1!: (ok: boolean) => void;
     let resolveMove2!: (ok: boolean) => void;
@@ -710,7 +717,7 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
       ID: 'p-r4-10', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
     });
-    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+    vi.spyOn(entity, 'GetEffectiveDeniedReadFields').mockReturnValue(new Set<string>());
 
     const savedEntities: FakeTimelineEntity[] = [];
     const provider = createFakeProvider({ entities: [entity] });

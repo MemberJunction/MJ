@@ -5,15 +5,15 @@ import { StrictGrammarOf, StrictParsingDialect } from './strictDialect.js';
 import type { StrictAggregateResult } from './strictTypes.js';
 
 /** Aggregate functions an aggregate expression may call at its top level. */
-const AGGREGATE_FUNCTIONS = new Set([
+export const AGGREGATE_FUNCTIONS: ReadonlySet<string> = new Set([
     'COUNT', 'COUNT_BIG', 'SUM', 'AVG', 'MIN', 'MAX', 'STDEV', 'STDEVP', 'VAR', 'VARP', 'STRING_AGG', 'CHECKSUM_AGG',
 ]);
 
 /** Scalar functions an aggregate expression may call inside its aggregate. Each is pure and reads no table. */
-const SCALAR_FUNCTIONS = new Set([
+export const SCALAR_FUNCTIONS: ReadonlySet<string> = new Set([
     'ISNULL', 'COALESCE', 'NULLIF', 'IIF',
     'ABS', 'CEILING', 'CEIL', 'FLOOR', 'ROUND', 'POWER', 'SQRT', 'SIGN', 'EXP', 'LOG', 'LOG10',
-    'LEN', 'LENGTH', 'UPPER', 'LOWER', 'LTRIM', 'RTRIM', 'TRIM', 'LEFT', 'RIGHT', 'SUBSTRING', 'CHARINDEX', 'REPLACE', 'CONCAT',
+    'LEN', 'LENGTH', 'UPPER', 'LOWER', 'LTRIM', 'RTRIM', 'TRIM', 'LEFT', 'RIGHT', 'SUBSTRING', 'CHARINDEX', 'REPLACE', 'CONCAT', 'CONCAT_WS',
     'YEAR', 'MONTH', 'DAY', 'DATEPART', 'DATEDIFF', 'DATEADD', 'EOMONTH', 'DATE_PART', 'DATE_TRUNC',
     'GETDATE', 'GETUTCDATE', 'SYSDATETIME', 'NOW',
     // The parser reads `NOT (x)` as a call to a function named NOT.
@@ -28,10 +28,10 @@ const CAST_TYPES = new Set([
 ]);
 
 /** SQL Server functions whose first argument is a date-part keyword (`DATEDIFF(day, a, b)`), which the parser reads as a column. */
-const DATE_PART_FUNCTIONS = new Set(['DATEPART', 'DATEDIFF', 'DATEADD']);
+export const DATE_PART_FUNCTIONS: ReadonlySet<string> = new Set(['DATEPART', 'DATEDIFF', 'DATEADD']);
 
 /** The date-part keywords {@link DATE_PART_FUNCTIONS} accept, lower case. */
-const DATE_PARTS = new Set([
+export const DATE_PARTS: ReadonlySet<string> = new Set([
     'year', 'yy', 'yyyy', 'quarter', 'qq', 'q', 'month', 'mm', 'm', 'dayofyear', 'dy', 'y', 'day', 'dd', 'd',
     'week', 'wk', 'ww', 'weekday', 'dw', 'w', 'hour', 'hh', 'minute', 'mi', 'n', 'second', 'ss', 's',
     'millisecond', 'ms', 'microsecond', 'mcs', 'nanosecond', 'ns', 'iso_week', 'isowk', 'isoww',
@@ -41,6 +41,8 @@ const BINARY_OPERATORS = new Set([
     '+', '-', '*', '/', '%', '||', '=', '<>', '!=', '<', '>', '<=', '>=',
     'AND', 'OR', 'IS', 'IS NOT', 'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE', 'IN', 'NOT IN', 'BETWEEN', 'NOT BETWEEN',
 ]);
+
+const LOGICAL_OPERATORS = new Set(['AND', 'OR']);
 
 const UNARY_OPERATORS = new Set(['-', '+', 'NOT']);
 
@@ -73,7 +75,7 @@ const SINGLE_CALL = 'it must be a single aggregate function call, with nothing b
 
 const BACKSLASH = 'it contains a backslash inside a quoted string or identifier';
 
-type ASTNode = Record<string, unknown>;
+export type ASTNode = Record<string, unknown>;
 
 /**
  * Whether `expression` may be placed as one item of an aggregate SELECT list —
@@ -153,21 +155,21 @@ function parseSingleItem(expression: string, dialect: SQLParserDialect): ASTNode
     const statements: unknown[] = Array.isArray(ast) ? ast : [ast];
     if (statements.length !== 1) return 'it contains more than one statement';
     const select = statements[0];
-    if (!isNode(select) || select.type !== 'select' || !readsOnlyScreenTable(select.from)) return SINGLE_CALL;
+    if (!IsNode(select) || select.type !== 'select' || !readsOnlyScreenTable(select.from)) return SINGLE_CALL;
     const items: unknown = select.columns;
     if (!Array.isArray(items) || items.length !== 1) return SINGLE_CALL;
     const item: unknown = items[0];
-    if (!isNode(item) || item.as || !isNode(item.expr)) return SINGLE_CALL;
+    if (!IsNode(item) || item.as || !IsNode(item.expr)) return SINGLE_CALL;
     return item.expr;
 }
 
 function readsOnlyScreenTable(from: unknown): boolean {
     if (!Array.isArray(from) || from.length !== 1) return false;
     const source: unknown = from[0];
-    return isNode(source) && typeof source.table === 'string' && source.table.toLowerCase() === SCREEN_TABLE && !source.db && !source.join;
+    return IsNode(source) && typeof source.table === 'string' && source.table.toLowerCase() === SCREEN_TABLE && !source.db && !source.join;
 }
 
-function isNode(value: unknown): value is ASTNode {
+export function IsNode(value: unknown): value is ASTNode {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -183,7 +185,7 @@ function assertRead(node: ASTNode, read: ReadonlySet<string>): void {
 /** The name a call node invokes, as written (`SUM`, `dbo.fnX`), or null when the node is not a readable call. */
 function callName(node: ASTNode): string | null {
     if (node.type === 'aggr_func') return typeof node.name === 'string' ? node.name : null;
-    if (node.type !== 'function' || !isNode(node.name)) return null;
+    if (node.type !== 'function' || !IsNode(node.name)) return null;
     const nameParts: unknown = node.name.name;
     if (!Array.isArray(nameParts) || nameParts.length === 0) return null;
     const parts: unknown[] = node.name.schema ? [node.name.schema, ...nameParts] : [...nameParts];
@@ -192,18 +194,18 @@ function callName(node: ASTNode): string | null {
 }
 
 function namePart(part: unknown): string | null {
-    return isNode(part) && typeof part.value === 'string' ? part.value : null;
+    return IsNode(part) && typeof part.value === 'string' ? part.value : null;
 }
 
 /** The column a `column_ref` names: a plain string on SQL Server, `{ expr: { value } }` on PostgreSQL. */
 function columnName(node: ASTNode): unknown {
     if (typeof node.column === 'string') return node.column;
-    return isNode(node.column) && isNode(node.column.expr) ? node.column.expr.value : undefined;
+    return IsNode(node.column) && IsNode(node.column.expr) ? node.column.expr.value : undefined;
 }
 
 /** The date-part keyword a {@link DATE_PART_FUNCTIONS} call starts with, lower case, or null. */
 function datePartOf(value: unknown): string | null {
-    if (!isNode(value) || value.type !== 'column_ref' || value.table) return null;
+    if (!IsNode(value) || value.type !== 'column_ref' || value.table) return null;
     const name = columnName(value);
     return typeof name === 'string' && DATE_PARTS.has(name.toLowerCase()) ? name.toLowerCase() : null;
 }
@@ -249,19 +251,19 @@ function requote(raw: unknown): string {
 }
 
 function isStringConstant(value: unknown): boolean {
-    return isNode(value) && (value.type === 'single_quote_string' || value.type === 'var_string');
+    return IsNode(value) && (value.type === 'single_quote_string' || value.type === 'var_string');
 }
 
 /** The right side of `IS` / `IS NOT`: only NULL, TRUE or FALSE. */
 function renderIsOperand(value: unknown): string {
-    if (isNode(value) && value.type === 'null') return 'NULL';
-    if (isNode(value) && value.type === 'bool') return renderBoolean(value.value);
+    if (IsNode(value) && value.type === 'null') return 'NULL';
+    if (IsNode(value) && value.type === 'bool') return renderBoolean(value.value);
     return refuseWith('it uses IS with something other than NULL, TRUE or FALSE');
 }
 
 /** A CAST target: an allowed type name with an optional length and scale. */
 function renderType(target: unknown): string {
-    if (!isNode(target) || typeof target.dataType !== 'string') return refuseWith('it casts to a type the parser could not read');
+    if (!IsNode(target) || typeof target.dataType !== 'string') return refuseWith('it casts to a type the parser could not read');
     assertRead(target, TYPE_KEYS);
     const type = target.dataType.toUpperCase();
     if (!CAST_TYPES.has(type)) return refuseWith(`it casts to ${type}, which aggregate expressions do not allow`);
@@ -284,7 +286,7 @@ function renderTypeSize(value: unknown): string {
 function callArguments(node: ASTNode, upperName: string): unknown[] {
     const args = node.args;
     if (args === null || args === undefined) return [];
-    if (!isNode(args) || args.type !== 'expr_list' || !Array.isArray(args.value)) {
+    if (!IsNode(args) || args.type !== 'expr_list' || !Array.isArray(args.value)) {
         return refuseWith(`it calls ${upperName} with arguments the parser could not read`);
     }
     assertRead(args, LIST_KEYS);
@@ -316,10 +318,10 @@ class AggregateRenderer {
     private renderAggregate(upperName: string, call: ASTNode): string {
         assertRead(call, AGGREGATE_KEYS);
         const args = call.args;
-        if (!isNode(args)) return refuseWith(SINGLE_CALL);
+        if (!IsNode(args)) return refuseWith(SINGLE_CALL);
         assertRead(args, AGGREGATE_ARG_KEYS);
         const distinct = this.renderDistinct(args.distinct);
-        if ((upperName === 'COUNT' || upperName === 'COUNT_BIG') && !distinct && isNode(args.expr) && args.expr.type === 'star') {
+        if ((upperName === 'COUNT' || upperName === 'COUNT_BIG') && !distinct && IsNode(args.expr) && args.expr.type === 'star') {
             return `${upperName}(*)`;
         }
         const separator = args.separator === null || args.separator === undefined ? '' : `, ${this.renderSeparator(args.separator)}`;
@@ -332,14 +334,14 @@ class AggregateRenderer {
     }
 
     private renderSeparator(separator: unknown): string {
-        if (!isNode(separator)) return refuseWith('it uses a STRING_AGG separator the parser could not read');
+        if (!IsNode(separator)) return refuseWith('it uses a STRING_AGG separator the parser could not read');
         assertRead(separator, SEPARATOR_KEYS);
         return isStringConstant(separator.delimiter) ? this.render(separator.delimiter) : refuseWith('it uses a STRING_AGG separator that is not a constant');
     }
 
     /** Rebuilds one expression inside the aggregate call; `operand` parenthesizes an operation. */
     private render(node: unknown, operand = false): string {
-        if (!isNode(node)) return refuseWith('it contains an expression the parser could not read');
+        if (!IsNode(node)) return refuseWith('it contains an expression the parser could not read');
         if ('ast' in node) return refuseWith('it contains a subquery');
         switch (node.type) {
             case 'column_ref': return this.renderColumn(node);
@@ -386,14 +388,25 @@ class AggregateRenderer {
     private renderBinary(node: ASTNode): string {
         const operator = operatorOf(node, BINARY_OPERATORS);
         assertRead(node, BINARY_KEYS);
-        const left = this.render(node.left, true);
+        const left = this.renderOperand(operator, node.left);
         if (operator === 'IN' || operator === 'NOT IN') return `${left} ${operator} (${this.renderList(node.right).join(', ')})`;
         if (operator === 'BETWEEN' || operator === 'NOT BETWEEN') {
             const bounds = this.renderList(node.right, true);
             return bounds.length === 2 ? `${left} ${operator} ${bounds[0]} AND ${bounds[1]}` : refuseWith(`it uses ${operator} without two bounds`);
         }
         if (operator === 'IS' || operator === 'IS NOT') return `${left} ${operator} ${renderIsOperand(node.right)}`;
-        return `${left} ${operator} ${this.render(node.right, true)}`;
+        return `${left} ${operator} ${this.renderOperand(operator, node.right)}`;
+    }
+
+    /**
+     * An operand, parenthesized to keep the tree's grouping, except an AND or OR under an AND or OR
+     * that the author did not parenthesize: the parser nests `a AND b OR c` as `a AND (b OR c)`, so
+     * it is left as written for the database to group by its own precedence.
+     */
+    private renderOperand(parentOperator: string, operand: unknown): string {
+        const isUnwrittenLogical = LOGICAL_OPERATORS.has(parentOperator) && IsNode(operand) && !operand.parentheses &&
+            operand.type === 'binary_expr' && LOGICAL_OPERATORS.has(String(operand.operator).toUpperCase());
+        return this.render(operand, !isUnwrittenLogical);
     }
 
     private renderUnary(node: ASTNode): string {
@@ -404,8 +417,8 @@ class AggregateRenderer {
     }
 
     private renderList(node: unknown, operands = false): string[] {
-        if (isNode(node) && 'ast' in node) return refuseWith('it contains a subquery');
-        if (!isNode(node) || node.type !== 'expr_list' || !Array.isArray(node.value)) return refuseWith('it contains a list the parser could not read');
+        if (IsNode(node) && 'ast' in node) return refuseWith('it contains a subquery');
+        if (!IsNode(node) || node.type !== 'expr_list' || !Array.isArray(node.value)) return refuseWith('it contains a list the parser could not read');
         assertRead(node, LIST_KEYS);
         return node.value.map((value: unknown) => this.render(value, operands));
     }
@@ -419,7 +432,7 @@ class AggregateRenderer {
     }
 
     private renderBranch(branch: unknown): string {
-        if (!isNode(branch) || (branch.type !== 'when' && branch.type !== 'else')) return refuseWith('it contains a CASE the parser could not read');
+        if (!IsNode(branch) || (branch.type !== 'when' && branch.type !== 'else')) return refuseWith('it contains a CASE the parser could not read');
         assertRead(branch, BRANCH_KEYS);
         return branch.type === 'when'
             ? `WHEN ${this.render(branch.cond)} THEN ${this.render(branch.result)}`

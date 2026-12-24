@@ -65,16 +65,44 @@ export class FieldLink extends BaseLink implements OnInit {
             FieldName: this._targetEntityInfo.FirstPrimaryKey.Name, // first-pk-ok: FK target — a foreign-key column references exactly one key column
             Value: this.field.Value
           }]);
-          md.GetEntityRecordName(relatedEntity, compositeKey).then(recordName => {
-            if (recordName && recordName.length > 0)
-                this.renderer.setProperty(this.el.nativeElement, 'textContent', recordName);
-          });
+          void this.showRecordName(relatedEntity, compositeKey);
         }
       }
     }
     else {
         LogStatus('no linked entity found for field: ' + this.field.Name);
     }
+  }
+
+  /** Replaces the key with the record's name. A failed lookup leaves the key and offers a retry. */
+  private async showRecordName(entityName: string, key: CompositeKey): Promise<void> {
+    try {
+      const recordName = await this.ProviderToUse.GetEntityRecordName(entityName, key);
+      if (recordName) {
+        this.renderer.setProperty(this.el.nativeElement, 'textContent', recordName);
+      }
+    } catch {
+      this.showNameRetry(() => void this.showRecordName(entityName, key));
+    }
+  }
+
+  /** Puts a retry button after the link; pressing it removes the button and runs `retry`. */
+  private showNameRetry(retry: () => void): void {
+    const link = this.el.nativeElement.parentNode;
+    const container = link.parentNode;
+    const label = 'The name could not be loaded. Retry';
+    const button = this.renderer.createElement('button');
+    this.renderer.setAttribute(button, 'type', 'button');
+    this.renderer.setAttribute(button, 'title', label);
+    this.renderer.setAttribute(button, 'aria-label', label);
+    this.renderer.setProperty(button, 'textContent', 'Retry');
+    this.renderer.listen(button, 'click', (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.renderer.removeChild(container, button);
+      retry();
+    });
+    this.renderer.insertBefore(container, button, this.renderer.nextSibling(link));
   }
 
   @HostListener('click', ['$event'])

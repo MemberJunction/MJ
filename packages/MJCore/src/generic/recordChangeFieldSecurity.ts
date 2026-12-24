@@ -385,7 +385,7 @@ export class RecordChangeFieldSecurityProjector {
     private callerCarriesDenials(): boolean {
         if (this.carriesDenials === null) {
             this.carriesDenials = this.provider.Entities.some(
-                (e) => e.FieldLevelSecurityApplies && e.GetDeniedReadFields(this.user).size > 0
+                (e) => e.EffectiveReadFieldSecurityApplies && e.GetEffectiveDeniedReadFields(this.user).size > 0
             );
         }
         return this.carriesDenials;
@@ -498,7 +498,7 @@ export class RecordChangeFieldSecurityProjector {
         if (cached !== undefined) {
             return cached;
         }
-        const denied = entity.GetDeniedReadFields(this.user);
+        const denied = entity.EffectiveReadFieldSecurityApplies ? entity.GetEffectiveDeniedReadFields(this.user) : new Set<string>();
         this.deniedByEntityID.set(rawEntityID, denied);
         return denied;
     }

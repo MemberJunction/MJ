@@ -27,7 +27,7 @@ function lacksStoredValue(field: EntityField): boolean {
  */
 export function FieldsLackingStoredValue(entity: BaseEntity, user: UserInfo | null | undefined): Set<string> {
     const names = new Set<string>();
-    const denied = user && entity.EntityInfo.FieldLevelSecurityApplies ? entity.EntityInfo.GetDeniedReadFields(user) : null;
+    const denied = user && entity.EntityInfo.EffectiveReadFieldSecurityApplies ? entity.EntityInfo.GetEffectiveDeniedReadFields(user) : null;
     if (!denied || denied.size === 0) {
         return names;
     }

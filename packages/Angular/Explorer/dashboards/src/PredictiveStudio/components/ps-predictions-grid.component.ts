@@ -22,7 +22,7 @@ import {
 } from '@memberjunction/ng-ui-components';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { CompositeKey, LogError, RunView, type EntityInfo, type TransactionGroupBase, type IMetadataProvider, type RunViewParams, type UserInfo, EntityRecordNameInput, EntityRecordNameResult } from '@memberjunction/core';
-import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { MJMLModelEntity, UserInfoEngine, type MJListDetailEntity, type MJListEntity, type MJMLModelScoringBindingEntity } from '@memberjunction/core-entities';
 import { AgGridModule } from 'ag-grid-angular';
 import {
@@ -130,6 +130,14 @@ interface RowTier {
   Label: string;
   BadgeColor: string;
   Icon?: string;
+}
+
+/** One deduplicated record-name lookup queued for the visible grid rows. */
+interface PendingRecordNameLookup {
+  key: string;
+  recordId: string;
+  rows: PredictionGridRow[];
+  nodes: IRowNode<PredictionGridRow>[];
 }
 
 /** The surfaces the grid renders as: the business At-Risk list, or the analyst predictions grid. */
@@ -301,12 +309,18 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
   /** The selected record's subject record name, when resolved. */
   public SubjectRecordName: string | null = null;
 
+  /** How many times scrolling retries a failed record-name lookup before only the row's Retry does. */
+  private static readonly MAX_AUTOMATIC_RECORD_NAME_RETRIES = 3; // Enough for a transient failure without asking a failing server on every scroll
+
   private gridApi: GridApi<PredictionGridRow> | null = null;
   private chartGridApi: GridApi<PredictionGridRow> | null = null;
 
-  // Viewport-visible record name lookup cache and state
-  private recordNameCache = new Map<string, string>();
+  // Viewport-visible record name lookup state (name caching is delegated to ProviderToUse)
   private inFlightLookups = new Set<string>();
+  private failedRecordKeys = new Set<string>();
+  private resolvedRecordKeys = new Set<string>();
+  private emptyRecordKeys = new Set<string>();
+  private recordNameRetryCounts = new Map<string, number>();
   private visibleLookupDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ── AG Grid Configuration ──
@@ -417,23 +431,8 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
         headerName: 'Record',
         flex: 2,
         minWidth: 220,
-        cellRenderer: (params: ICellRendererParams<PredictionGridRow>): string => {
-          if (!params.data) return '';
-          const hasCustomName = Boolean(params.data.recordName && params.data.recordName !== params.data.recordId);
-          const name = this.escapeHtml(params.data.recordName || params.data.recordId);
-          const id = this.escapeHtml(params.data.recordId);
-          return `
-            <div class="pg-record-cell">
-              <div class="pg-record-title-row">
-                <a class="pg-record-link" data-action="open-record" href="javascript:void(0)" title="Open record in Explorer">
-                  <span class="pg-record-name">${name}</span>
-                  <i class="fa-solid fa-arrow-up-right-from-square pg-record-open-icon"></i>
-                </a>
-              </div>
-              ${hasCustomName ? `<span class="pg-record-id ps-mono" title="${id}">${id}</span>` : ''}
-            </div>
-          `;
-        },
+        cellRenderer: (params: ICellRendererParams<PredictionGridRow>): string =>
+          params.data ? this.renderRecordCell(params.data) : '',
       },
       {
         field: 'score',
@@ -584,8 +583,11 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
       clearTimeout(this.visibleLookupDebounceTimer);
       this.visibleLookupDebounceTimer = null;
     }
-    this.recordNameCache.clear();
     this.inFlightLookups.clear();
+    this.failedRecordKeys.clear();
+    this.resolvedRecordKeys.clear();
+    this.emptyRecordKeys.clear();
+    this.recordNameRetryCounts.clear();
     this.gridApi = null;
     this.chartGridApi = null;
   }
@@ -756,6 +758,9 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     this.Binding = null;
     this.WhyBadgeBinding = null;
     this.SemanticsProblem = null;
+    // Per-load sets reset on reload; session-wide failed and retry tracking stays so the automatic retry cap holds across refreshes.
+    this.resolvedRecordKeys.clear();
+    this.emptyRecordKeys.clear();
   }
 
   /** The bound model and its binding rows, or nothing when no model id is bound. */
@@ -848,7 +853,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     const tier = this.tierFor(r);
     return {
       recordId: r.RecordID,
-      recordName: r.Label || r.RecordID,
+      recordName: r.Label || '',
       score: r.Score,
       scoreFormatted: FormatPredictionScore(r.Score, this.OutcomeConfig, this.ProblemType),
       riskPct: r.RiskPct,
@@ -954,70 +959,178 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     }, delayMs);
   }
 
-  /**
-   * Resolve display names (e.g. member name, company name) ONLY for visible rows in the viewport
-   * using ProviderToUse.GetEntityRecordNames.
-   */
-  private async resolveVisibleRecordNames(): Promise<void> {
-    if ((!this.gridApi && !this.chartGridApi) || !this.ResolvedEntityName) {
+  /** Renders the Record column cell from the provider cache, resolved name, or retryable failure state. */
+  private renderRecordCell(row: PredictionGridRow): string {
+    const cachedName = this.getCachedRecordNameFromProvider(row.recordId);
+    const displayName = cachedName || row.recordName;
+    const hasCustomName = Boolean(displayName && displayName !== row.recordId);
+    const name = this.escapeHtml(displayName || row.recordId);
+    const id = this.escapeHtml(row.recordId);
+    const isRetryable = !hasCustomName && this.isRecordNameRetryable(row.recordId);
+    const retryBtn = isRetryable
+      ? `<button type="button" class="pg-record-retry-btn" data-action="retry-record-name" aria-label="Retry loading record name for ${id}" title="Name lookup failed — click to retry"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i><span>Retry</span></button>`
+      : '';
+    const subtitle = hasCustomName
+      ? `<span class="pg-record-id ps-mono" title="${id}">${id}</span>`
+      : isRetryable
+        ? `<span class="pg-record-lookup-failed" role="status">Name lookup failed</span>`
+        : '';
+    return `
+      <div class="pg-record-cell">
+        <div class="pg-record-title-row">
+          <a class="pg-record-link" data-action="open-record" href="javascript:void(0)" title="Open record in Explorer">
+            <span class="pg-record-name">${name}</span>
+            <i class="fa-solid fa-arrow-up-right-from-square pg-record-open-icon" aria-hidden="true"></i>
+          </a>
+          ${retryBtn}
+        </div>
+        ${subtitle}
+      </div>
+    `;
+  }
+
+  private resolveGridEntity(): EntityInfo | undefined {
+    const provider = this.ProviderToUse;
+    const entityName = this.ResolvedEntityName || this.EntityName;
+    return provider && entityName ? provider.EntityByName(entityName) : undefined;
+  }
+
+  private recordLookupKey(entityName: string, recordId: string): string {
+    const idKey = IsValidUUID(recordId) ? NormalizeUUID(recordId) : recordId;
+    return `${entityName.trim().toLowerCase()}:::${idKey}`;
+  }
+
+  private getCachedRecordNameFromProvider(recordId: string): string | undefined {
+    const provider = this.ProviderToUse;
+    if (!provider || typeof provider.GetCachedRecordNameOnlyIfCached !== 'function') {
+      return undefined;
+    }
+    const entity = this.resolveGridEntity();
+    if (!entity) {
+      return undefined;
+    }
+    return provider.GetCachedRecordNameOnlyIfCached(entity.Name, CompositeKey.FromURLSegment(entity, recordId));
+  }
+
+  private isRecordNameRetryable(recordId: string): boolean {
+    const entityName = this.ResolvedEntityName || this.EntityName;
+    if (!entityName) {
+      return false;
+    }
+    const key = this.recordLookupKey(entityName, recordId);
+    return this.failedRecordKeys.has(key);
+  }
+
+  /** Retries a failed record-name lookup for a single row, as often as the user asks. */
+  public async RetryRecordName(row: PredictionGridRow): Promise<void> {
+    const entity = this.resolveGridEntity();
+    if (!entity || !row?.recordId || !this.isRecordNameRetryable(row.recordId)) {
       return;
     }
+    const key = this.recordLookupKey(entity.Name, row.recordId);
+    if (this.inFlightLookups.has(key)) {
+      return;
+    }
+    const matchingNodes = this.getVisibleRowNodes().filter(
+      (n) => n.data && this.recordLookupKey(entity.Name, n.data.recordId) === key,
+    );
+    await this.executeRecordNameBatch(entity, [{ key, recordId: row.recordId, rows: [row], nodes: matchingNodes }]);
+  }
 
-    const provider = this.ProviderToUse;
-    const entity = provider.EntityByName(this.ResolvedEntityName);
+  /**
+   * Resolve display names (e.g. member name, company name) ONLY for visible rows in the viewport
+   * using ProviderToUse's record-name cache and GetEntityRecordNames.
+   */
+  private async resolveVisibleRecordNames(): Promise<void> {
+    if (!this.gridApi && !this.chartGridApi) {
+      return;
+    }
+    const entity = this.resolveGridEntity();
     if (!entity) {
       return;
     }
-
     const visibleNodes = this.getVisibleRowNodes();
     if (visibleNodes.length === 0) {
       return;
     }
 
-    const needed: { normId: string; recordId: string; node: IRowNode<PredictionGridRow> }[] = [];
-    const cachedToUpdate: IRowNode<PredictionGridRow>[] = [];
+    const { pending, nodesToRefresh } = this.collectPendingRecordNames(entity, visibleNodes);
+    this.syncAllRowsFromProviderCache(entity);
+    this.refreshRecordNameCells(nodesToRefresh);
+    if (pending.length === 0) {
+      if (nodesToRefresh.length > 0) {
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    await this.executeRecordNameBatch(entity, pending);
+  }
+
+  private collectPendingRecordNames(
+    entity: EntityInfo,
+    visibleNodes: IRowNode<PredictionGridRow>[],
+  ): { pending: PendingRecordNameLookup[]; nodesToRefresh: IRowNode<PredictionGridRow>[] } {
+    const pending: PendingRecordNameLookup[] = [];
+    const nodesToRefresh: IRowNode<PredictionGridRow>[] = [];
+    const byKey = new Map<string, PendingRecordNameLookup>();
 
     for (const node of visibleNodes) {
       const data = node.data;
       if (!data || !data.recordId) continue;
 
-      const normId = NormalizeUUID(data.recordId);
-      if (this.recordNameCache.has(normId)) {
-        const cachedName = this.recordNameCache.get(normId);
-        if (cachedName && data.recordName !== cachedName) {
+      const key = this.recordLookupKey(entity.Name, data.recordId);
+      const cachedName = this.getCachedRecordNameFromProvider(data.recordId);
+      if (cachedName) {
+        this.failedRecordKeys.delete(key);
+        this.emptyRecordKeys.delete(key);
+        this.resolvedRecordKeys.add(key);
+        if (data.recordName !== cachedName) {
           data.recordName = cachedName;
-          cachedToUpdate.push(node);
+          nodesToRefresh.push(node);
         }
         continue;
       }
 
-      if (this.inFlightLookups.has(normId)) {
+      if (this.resolvedRecordKeys.has(key) || this.emptyRecordKeys.has(key) || this.inFlightLookups.has(key)) {
         continue;
       }
 
-      needed.push({ normId, recordId: data.recordId, node });
+      const retriesUsed = this.recordNameRetryCounts.get(key) ?? 0;
+      if (this.failedRecordKeys.has(key) && retriesUsed >= PSPredictionsGridComponent.MAX_AUTOMATIC_RECORD_NAME_RETRIES) {
+        continue;
+      }
+
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.rows.push(data);
+        existing.nodes.push(node);
+        continue;
+      }
+
+      if (this.failedRecordKeys.has(key)) {
+        this.recordNameRetryCounts.set(key, retriesUsed + 1);
+      }
+      const item: PendingRecordNameLookup = { key, recordId: data.recordId, rows: [data], nodes: [node] };
+      byKey.set(key, item);
+      pending.push(item);
     }
 
-    if (cachedToUpdate.length > 0) {
-      if (this.gridApi) {
-        this.gridApi.refreshCells({ rowNodes: cachedToUpdate, columns: ['recordName'], force: true });
-      }
-      if (this.chartGridApi) {
-        this.chartGridApi.refreshCells({ rowNodes: cachedToUpdate, columns: ['recordName'], force: true });
-      }
-    }
+    return { pending, nodesToRefresh };
+  }
 
-    if (needed.length === 0) {
+  private async executeRecordNameBatch(entity: EntityInfo, pending: PendingRecordNameLookup[]): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (!provider || typeof provider.GetEntityRecordNames !== 'function') {
       return;
     }
 
-    // Mark as in-flight
-    for (const item of needed) {
-      this.inFlightLookups.add(item.normId);
+    for (const item of pending) {
+      this.inFlightLookups.add(item.key);
     }
 
+    const nodesToRefresh: IRowNode<PredictionGridRow>[] = [];
     try {
-      const inputs: EntityRecordNameInput[] = needed.map((item) => ({
+      const inputs: EntityRecordNameInput[] = pending.map((item) => ({
         EntityName: entity.Name,
         CompositeKey: CompositeKey.FromURLSegment(entity, item.recordId),
       }));
@@ -1027,49 +1140,96 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
         provider.CurrentUser || undefined,
       );
 
-      const nodesToRefresh: IRowNode<PredictionGridRow>[] = [];
-
-      for (let i = 0; i < results.length; i++) {
-        const res = results[i];
-        const item = needed[i];
-        if (!item) continue;
-
-        if (res && res.Success && res.RecordName) {
-          this.recordNameCache.set(item.normId, res.RecordName);
-          if (item.node.data) {
-            item.node.data.recordName = res.RecordName;
-            nodesToRefresh.push(item.node);
-          }
-        } else {
-          // Fallback: cache the recordId to avoid repeatedly re-querying failed records
-          this.recordNameCache.set(item.normId, item.recordId);
-        }
+      for (let i = 0; i < pending.length; i++) {
+        const item = pending[i];
+        const res = results?.[i];
+        this.applyRecordNameResult(entity, item, res, nodesToRefresh);
       }
 
-      // Keep AllRows in sync so client-side filter and view toggle retain resolved names
-      for (const row of this.AllRows) {
-        const cached = this.recordNameCache.get(NormalizeUUID(row.recordId));
-        if (cached && row.recordName !== cached) {
-          row.recordName = cached;
-        }
-      }
-
-      if (nodesToRefresh.length > 0) {
-        if (this.gridApi) {
-          this.gridApi.refreshCells({ rowNodes: nodesToRefresh, columns: ['recordName'], force: true });
-        }
-        if (this.chartGridApi) {
-          this.chartGridApi.refreshCells({ rowNodes: nodesToRefresh, columns: ['recordName'], force: true });
-        }
-      }
-
+      this.syncAllRowsFromProviderCache(entity);
+      this.refreshRecordNameCells(nodesToRefresh);
       this.cdr.markForCheck();
     } catch (err) {
       LogError(`PSPredictionsGridComponent.resolveVisibleRecordNames failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      for (const item of needed) {
-        this.inFlightLookups.delete(item.normId);
+      for (const item of pending) {
+        this.markRecordNameLookupFailed(item.key);
+        nodesToRefresh.push(...item.nodes);
       }
+      this.refreshRecordNameCells(nodesToRefresh);
+      this.cdr.markForCheck();
+    } finally {
+      for (const item of pending) {
+        this.inFlightLookups.delete(item.key);
+      }
+    }
+  }
+
+  private applyRecordNameResult(
+    entity: EntityInfo,
+    item: PendingRecordNameLookup,
+    res: EntityRecordNameResult | undefined,
+    nodesToRefresh: IRowNode<PredictionGridRow>[],
+  ): void {
+    if (res && res.Success && res.RecordName) {
+      this.failedRecordKeys.delete(item.key);
+      this.emptyRecordKeys.delete(item.key);
+      this.resolvedRecordKeys.add(item.key);
+      for (const r of item.rows) {
+        r.recordName = res.RecordName;
+      }
+      this.syncRowRecordName(entity.Name, item.recordId, res.RecordName);
+      nodesToRefresh.push(...item.nodes);
+      return;
+    }
+
+    if (EntityRecordNameResult.IsLookupFailure(res)) {
+      this.markRecordNameLookupFailed(item.key);
+      nodesToRefresh.push(...item.nodes);
+      return;
+    }
+
+    // Any non-failure Success=false (NotFound, Withheld, etc.) or empty name settles cleanly and shows the key.
+    this.failedRecordKeys.delete(item.key);
+    this.emptyRecordKeys.add(item.key);
+    nodesToRefresh.push(...item.nodes);
+  }
+
+  private markRecordNameLookupFailed(key: string): void {
+    this.failedRecordKeys.add(key);
+    this.emptyRecordKeys.delete(key);
+  }
+
+  private syncRowRecordName(entityName: string, recordId: string, recordName: string): void {
+    const targetKey = this.recordLookupKey(entityName, recordId);
+    for (const row of this.AllRows) {
+      if (this.recordLookupKey(entityName, row.recordId) === targetKey && row.recordName !== recordName) {
+        row.recordName = recordName;
+      }
+    }
+  }
+
+  private syncAllRowsFromProviderCache(entity: EntityInfo): void {
+    const provider = this.ProviderToUse;
+    if (!provider || typeof provider.GetCachedRecordNameOnlyIfCached !== 'function') {
+      return;
+    }
+    for (const row of this.AllRows) {
+      if (!row.recordName) {
+        const cached = provider.GetCachedRecordNameOnlyIfCached(entity.Name, CompositeKey.FromURLSegment(entity, row.recordId));
+        if (cached) {
+          row.recordName = cached;
+        }
+      }
+    }
+  }
+
+  private refreshRecordNameCells(nodes: IRowNode<PredictionGridRow>[]): void {
+    if (nodes.length === 0) return;
+    if (this.gridApi) {
+      this.gridApi.refreshCells({ rowNodes: nodes, columns: ['recordName'], force: true });
+    }
+    if (this.chartGridApi) {
+      this.chartGridApi.refreshCells({ rowNodes: nodes, columns: ['recordName'], force: true });
     }
   }
 
@@ -1087,21 +1247,24 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     this.ScheduleVisibleRowsLookup(50);
   }
 
-  /** Opens the record when its link in the record cell is clicked. */
+  /** Opens the record or retries a failed record-name lookup from the record cell. */
   public OnCellClicked(event: CellClickedEvent<PredictionGridRow>): void {
     const target = event.event?.target as HTMLElement | null;
-    if (target && target.closest('[data-action="open-record"]')) {
-      if (event.data) {
-        this.DrillThrough(event.data);
-      }
+    if (!target || !event.data) return;
+    if (target.closest('[data-action="retry-record-name"]')) {
+      void this.RetryRecordName(event.data);
+      return;
+    }
+    if (target.closest('[data-action="open-record"]')) {
+      this.DrillThrough(event.data);
     }
   }
 
-  /** Opens the detail drawer for a clicked row (not for a click on the record link). */
+  /** Opens the detail drawer for a clicked row (not for clicks on cell action links/buttons). */
   public OnRowClicked(event: RowClickedEvent<PredictionGridRow>): void {
     const target = event.event?.target as HTMLElement | null;
-    if (target && target.closest('[data-action="open-record"]')) {
-      return; // Handled by cell link click; do not open detail drawer
+    if (target && (target.closest('[data-action="open-record"]') || target.closest('[data-action="retry-record-name"]'))) {
+      return; // Handled by cell action; do not open detail drawer
     }
     if (event.data) {
       this.OpenDetail(event.data);
@@ -1334,83 +1497,83 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     }
   }
 
+  /** Display label for {@link SubjectEntityName}, stripping standard namespace prefixes. */
+  public get SubjectEntityDisplayName(): string {
+    if (!this.SubjectEntityName) return '';
+    return this.SubjectEntityName
+      .replace(/^MJ_BizApps_Common:\s*/i, '')
+      .replace(/^MJ_BizApps_[^:]+:\s*/i, '')
+      .replace(/^MJ:\s*/i, '');
+  }
+
   private async resolveSubjectRecord(targetEntityName: string, recordId: string): Promise<void> {
     try {
       const provider = this.ProviderToUse;
       const entity = provider.EntityByName(targetEntityName);
-      if (!entity) return;
+      const subjectField = entity?.RecordNameSubjectField;
+      if (!entity || !subjectField) return;
 
-      const candidates = [
-        { field: 'PersonID', entity: 'MJ_BizApps_Common: People' },
-        { field: 'MemberID', entity: 'MoreCheese: Member Profiles' },
-        { field: 'ContactID', entity: 'MJ_BizApps_Common: Contacts' },
-        { field: 'AccountID', entity: 'MJ_BizApps_Common: Accounts' },
-        { field: 'CustomerID', entity: 'MJ_BizApps_Common: Customers' },
-      ];
+      const relatedEntity = subjectField.RelatedEntity
+        ? provider.EntityByName(subjectField.RelatedEntity)
+        : (subjectField.RelatedEntityID ? provider.EntityByID(subjectField.RelatedEntityID) : undefined);
+      const targetRelatedEntityName = relatedEntity?.Name || subjectField.RelatedEntity || null;
+      if (!targetRelatedEntityName) return;
 
-      let matchedField: string | null = null;
-      let targetRelatedEntityName: string | null = null;
-
-      for (const c of candidates) {
-        const f = entity.Fields.find((fld) => fld.Name.toLowerCase() === c.field.toLowerCase());
-        if (f) {
-          matchedField = f.Name;
-          targetRelatedEntityName = f.RelatedEntity || c.entity;
-          break;
-        }
-      }
-
-      if (!matchedField || !targetRelatedEntityName) {
-        const personField = entity.Fields.find((fld) => fld.RelatedEntity && fld.RelatedEntity.toLowerCase().includes('people'));
-        if (personField) {
-          matchedField = personField.Name;
-          targetRelatedEntityName = personField.RelatedEntity;
-        }
-      }
-
-      if (!matchedField || !targetRelatedEntityName) return;
+      const whereClause = CompositeKey.FromURLSegment(entity, recordId).ToWhereClause();
+      if (!whereClause) return;
 
       const recRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(
         {
           EntityName: entity.Name,
-          ExtraFilter: `${entity.FirstPrimaryKey.Name} = '${EscapeSQLString(recordId)}'`, // first-pk-ok: Single-key entity lookup by recordId
+          ExtraFilter: whereClause,
           MaxRows: 1,
           SkipTotalRowCount: true,
           ResultType: 'simple',
-          Fields: [matchedField],
+          Fields: [subjectField.Name],
         },
         provider.CurrentUser || undefined,
       );
+      if (!this.DetailOpen || this.SelectedRow?.recordId !== recordId) return;
+      if (!recRes.Success || !recRes.Results || recRes.Results.length === 0) return;
 
-      if (recRes.Success && recRes.Results && recRes.Results.length > 0) {
-        const subjectId = recRes.Results[0][matchedField];
-        if (typeof subjectId === 'string' && subjectId) {
-          this.SubjectEntityName = targetRelatedEntityName;
-          this.SubjectRecordId = subjectId;
+      const rawSubjectId = recRes.Results[0][subjectField.Name];
+      const subjectId = typeof rawSubjectId === 'string' ? rawSubjectId : (typeof rawSubjectId === 'number' ? String(rawSubjectId) : '');
+      if (!subjectId) return;
 
-          const relatedEntity = provider.EntityByName(targetRelatedEntityName);
-          if (relatedEntity) {
-            const names = await provider.GetEntityRecordNames(
-              [
-                {
-                  EntityName: targetRelatedEntityName,
-                  CompositeKey: CompositeKey.FromURLSegment(relatedEntity, subjectId),
-                },
-              ],
-              provider.CurrentUser || undefined,
-            );
-
-            if (names && names.length > 0 && names[0].Success) {
-              const recordName = names[0].RecordName;
-              this.SubjectRecordName = recordName === null || recordName === undefined ? null : recordName;
-            }
-          }
-          this.cdr.markForCheck();
-        }
+      this.SubjectEntityName = targetRelatedEntityName;
+      this.SubjectRecordId = subjectId;
+      this.SubjectRecordName = await this.loadSubjectRecordName(provider, relatedEntity, targetRelatedEntityName, subjectId);
+      if (this.DetailOpen && this.SelectedRow?.recordId === recordId) {
+        this.cdr.markForCheck();
       }
     } catch (err) {
       LogError(`PSPredictionsGridComponent.resolveSubjectRecord failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  private async loadSubjectRecordName(
+    provider: IMetadataProvider,
+    relatedEntity: EntityInfo | undefined,
+    targetRelatedEntityName: string,
+    subjectId: string,
+  ): Promise<string | null> {
+    if (!relatedEntity) return null;
+    const subjectKey = CompositeKey.FromURLSegment(relatedEntity, subjectId);
+    const cached = typeof provider.GetCachedRecordNameOnlyIfCached === 'function'
+      ? provider.GetCachedRecordNameOnlyIfCached(targetRelatedEntityName, subjectKey)
+      : undefined;
+    if (cached) return cached;
+
+    if (typeof provider.GetEntityRecordNames !== 'function') return null;
+    const names = await provider.GetEntityRecordNames(
+      [{ EntityName: targetRelatedEntityName, CompositeKey: subjectKey }],
+      provider.CurrentUser || undefined,
+    );
+    const first = names?.[0];
+    if (first && first.Success && first.RecordName) {
+      return first.RecordName;
+    }
+    return null;
   }
 
   private async loadScoreHistory(recordId: string): Promise<void> {

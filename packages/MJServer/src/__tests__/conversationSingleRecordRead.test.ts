@@ -149,7 +149,13 @@ describe('Single-record GraphQL and EntityRecordName read authorization for conv
             ProviderType: 'Database',
             Entities: [convEntity],
             EntityByName: (name: string) => (name === 'MJ: Conversations' ? convEntity : undefined),
-            GetEntityRecordName: vi.fn().mockResolvedValue('Secret Title'),
+            // Like the real lookup, it reads only rows the acting user may read: userB reads none.
+            GetEntityRecordNames: vi.fn().mockImplementation(
+                async (inputs: Array<{ EntityName: string; CompositeKey: CompositeKey }>, user: UserInfo) =>
+                    inputs.map((i) => user === userB
+                        ? { Success: false, Status: 'NotFound', EntityName: i.EntityName, CompositeKey: i.CompositeKey }
+                        : { Success: true, Status: 'OK', EntityName: i.EntityName, CompositeKey: i.CompositeKey, RecordName: 'Secret Title' })
+            ),
         } as unknown as DatabaseProviderBase;
 
         // RunView as userB returns 0 rows because userB cannot read CONV_A_ID

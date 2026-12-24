@@ -190,6 +190,7 @@ describe('TimelineGanttEngine.ProjectToChartItems', () => {
       ],
     });
     // Explicitly test mixed-case Set { 'Title' } to match real & custom mocks
+    entityWithFallback.EnableFieldLevelSecurity = true;
     entityWithFallback.GetDeniedReadFields = () => new Set(['Title']);
 
     const records: ViewingRecord[] = [
@@ -219,6 +220,7 @@ describe('TimelineGanttEngine.ProjectToChartItems', () => {
         new EntityFieldInfo({ ID: 'f4', Name: 'EndDate', Type: 'date', Sequence: 4 }),
       ],
     });
+    entityNoOtherText.EnableFieldLevelSecurity = true;
     entityNoOtherText.GetDeniedReadFields = () => new Set(['Title']);
 
     const proj2 = TimelineGanttEngine.Build(

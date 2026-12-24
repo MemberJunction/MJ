@@ -601,29 +601,41 @@ describe('logSQLForNewOrModifiedEntity — the migration-log (force-log) gate', 
         expect(appendSpy).not.toHaveBeenCalled();
     });
 
-    it('GM-GATE-06: ⚠️ CURRENT BEHAVIOR — an entity with RelatedEntityJoinFieldsConfig logs its base view on EVERY run, changed or not', () => {
-        // ⚠️ The gate keys off the mere PRESENCE of a join-fields config, not off any
-        // drift check — so such an entity re-enters the migration log on every
-        // CodeGen run with logging enabled. Applies to base-view descriptions only.
-        const entity = makeEntity({}, [
-            {
-                ID: 'pk-1', Name: 'ID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: true,
-                AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
-            },
-            {
-                ID: 'f-2', Name: 'AccountID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: false,
-                AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
-                RelatedEntityID: 'ACCOUNT-ENTITY-1',
-                RelatedEntityJoinFields: '{"mode":"extend"}',
-            },
-        ]);
+    /** An entity whose foreign key has a RelatedEntityJoinFields setting. */
+    const joinFieldsEntity = () => {
+            return makeEntity({}, [
+                {
+                    ID: 'pk-1', Name: 'ID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: true,
+                    AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
+                },
+                {
+                    ID: 'f-2', Name: 'AccountID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: false,
+                    AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
+                    RelatedEntityID: 'ACCOUNT-ENTITY-1',
+                    RelatedEntityJoinFields: '{"mode":"extend"}',
+                },
+            ]);
+    };
+
+    const logAllThree = () => {
+        const entity = joinFieldsEntity();
         probe.Log(entity, 'SQL', 'Base View SQL for Regen Target', true, false);
         probe.Log(entity, 'SQL', 'Base View Permissions SQL for Regen Target', true, false);
         probe.Log(entity, 'SQL', 'spCreate SQL for Regen Target', true, false);
+    };
+
+    it('GM-GATE-06: with view text compared, RelatedEntityJoinFields alone logs nothing, so a second run is quiet', () => {
+        logAllThree();
+        expect(loggedDescriptions()).toEqual([]);
+    });
+
+    it('GM-GATE-06b: where only column names can be compared, such an entity logs its base view on every run', () => {
+        vi.spyOn(probe.DBProvider, 'ComparesViewText', 'get').mockReturnValue(false);
+        logAllThree();
+        // spCreate does not log: the branch is scoped to 'base view' descriptions.
         expect(loggedDescriptions()).toEqual([
             'Base View SQL for Regen Target',
             'Base View Permissions SQL for Regen Target',
-            // spCreate did NOT log — the branch is scoped to 'base view' descriptions
         ]);
     });
 

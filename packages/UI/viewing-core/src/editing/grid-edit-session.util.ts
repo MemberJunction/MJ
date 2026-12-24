@@ -39,7 +39,7 @@ export type FieldReadonlyReason =
 
 /**
  * Precomputed per-`(EntityInfo, UserInfo)` field edit eligibility cache.
- * Calls `GetDeniedReadFields(user)` and `GetDeniedUpdateFields(user)` once per session
+ * Calls `GetEffectiveDeniedReadFields(user)` and `GetDeniedUpdateFields(user)` once per session
  * rather than re-evaluating FLS inside every cell render.
  */
 export interface EntityFieldEditEligibilityCache {
@@ -194,7 +194,7 @@ export function BuildEntityFieldEditEligibilityCache(
   entityInfo: EntityInfo,
   user: UserInfo
 ): EntityFieldEditEligibilityCache {
-  const deniedReadFields = entityInfo.GetDeniedReadFields(user);
+  const deniedReadFields = entityInfo.GetEffectiveDeniedReadFields(user);
   const deniedUpdateFields = entityInfo.GetDeniedUpdateFields(user);
   const permissions = entityInfo.GetUserPermisions(user);
   const canUpdateEntity = Boolean(permissions?.CanUpdate);

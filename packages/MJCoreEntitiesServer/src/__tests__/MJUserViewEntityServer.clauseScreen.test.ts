@@ -86,6 +86,7 @@ const CONTACTS = {
     GetUserPermisions: () => ({ CanRead: true }),
     GetEffectiveRowFilterWhereClause: () => '',
     GetDeniedReadFields: () => new Set<string>(),
+    GetEffectiveDeniedReadFields: () => new Set<string>(),
 } as unknown as EntityInfo;
 
 /** A provider double that screens with the real `GenericDatabaseProvider.ScreenClientClause`. */
@@ -224,7 +225,9 @@ describe('MJUserViewEntityServer — stored clauses pass the clause screen at sa
                 { Name: 'Salary', IsPrimaryKey: false },
             ],
             FieldLevelSecurityApplies: true,
+            EffectiveReadFieldSecurityApplies: true,
             GetDeniedReadFields: () => new Set<string>(['salary']),
+            GetEffectiveDeniedReadFields: () => new Set<string>(['salary']),
         } as unknown as EntityInfo;
         const restrictedProvider = {
             ...screeningProvider(new SQLServerDialect()),
