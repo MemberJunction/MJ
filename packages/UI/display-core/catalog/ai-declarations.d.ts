@@ -22,6 +22,7 @@ export interface MJCardsDisplayKeys {
   'badgeField': true;
   'coverField': true;
   'descriptionField': true;
+  'drilldownTarget': true;
   'enableMultiSelect': true;
   'footerFields': true;
   'groupByField': true;
@@ -42,6 +43,7 @@ export interface MJChartDisplayKeys {
   'dateBucket': true;
   'drilldownSplitSize': true;
   'drilldownTabs': true;
+  'drilldownTarget': true;
   'groupOther': true;
   'groupOverflowLabel': true;
   'hiddenSeries': true;
@@ -69,6 +71,7 @@ export interface MJClusterDisplayKeys {
   'cachedLabels': true;
   'colorBy': true;
   'dimensions': true;
+  'drilldownTarget': true;
   'k': true;
   'maxRecords': true;
   'nameClusters': true;
@@ -114,6 +117,7 @@ export interface MJGraphDisplayKeys {
   'activeDrilldownTabId': true;
   'directedEdges': true;
   'drilldownTabs': true;
+  'drilldownTarget': true;
   'edgeLabelField': true;
   'edgeWeightField': true;
   'focusNodeId': true;
@@ -178,6 +182,7 @@ export interface MJKanbanDisplayKeys {
   'collapsedSwimlanes': true;
   'columnOrder': true;
   'compactMode': true;
+  'drilldownTarget': true;
   'dueDateField': true;
   'enableQuickAdd': true;
   'groupByField': true;
@@ -201,6 +206,7 @@ export interface MJMapDisplayKeys {
   'clusterEnabled': true;
   'colorByField': true;
   'displayState': true;
+  'drilldownTarget': true;
   'labelField': true;
   'latitudeField': true;
   'longitudeField': true;
@@ -226,6 +232,7 @@ export interface MJPivotDisplayKeys {
   'dateBuckets': true;
   'drilldownSplitSize': true;
   'drilldownTabs': true;
+  'drilldownTarget': true;
   'iconPosition': true;
   'iconSet': true;
   'rowFields': true;
@@ -242,6 +249,7 @@ export interface MJTagCloudDisplayKeys {
   'colorScheme': true;
   'drilldownSplitSize': true;
   'drilldownTabs': true;
+  'drilldownTarget': true;
   'fieldName': true;
   'maxTags': true;
   'minFrequency': true;

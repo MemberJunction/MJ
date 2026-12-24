@@ -36,6 +36,20 @@ import type {
  * - Header view-type switcher lists all 13 built-in modalities.
  */
 
+@Component({ standalone: true, selector: 'mj-master-detail-prop-sheet', template: '' })
+class MasterDetailPropSheetStub {
+  @Input() Provider: unknown = null;
+  @Input() Schema: unknown = null;
+  @Input() SampleRows: unknown = [];
+  @Input() ParentQueryParameters: unknown = null;
+  @Input() AllowDrilldownNavigation?: boolean;
+  @Input() DrilldownTargetMode = false;
+  @Input() Config: unknown = null;
+  @Input() DrilldownTarget: unknown = null;
+  @Output() ConfigChange = new EventEmitter<unknown>();
+  @Output() DrilldownTargetChange = new EventEmitter<unknown>();
+}
+
 @Component({ standalone: true, selector: 'mj-export-dialog', template: '' })
 class ExportDialogStub {
   @Input() visible = false;
@@ -73,6 +87,7 @@ class DataViewerStub {
   @Input() ShowViewSwitcher = true;
   @Input() ShowSearchBar = true;
   @Input() AllowViewSwitch = true;
+  @Input() ParentQueryParameters: Record<string, unknown> | null = null;
   @Input() AriaLabel = '';
   @Output() BeforeViewTypeSwitch = new EventEmitter<BeforeViewTypeSwitchEventArgs>();
   @Output() AfterViewTypeSwitch = new EventEmitter<AfterViewTypeSwitchEventArgs>();
@@ -82,6 +97,9 @@ class DataViewerStub {
   @Output() AfterRowSelect = new EventEmitter<DataViewerRowEventArgs>();
   @Output() BeforeRowOpen = new EventEmitter<DataViewerRowEventArgs>();
   @Output() AfterRowOpen = new EventEmitter<DataViewerRowEventArgs>();
+  @Input() AllowDrilldownNavigation?: boolean;
+  @Output() DrilldownNavigateRequested = new EventEmitter<unknown>();
+  @Output() ConfigureDrilldownRequested = new EventEmitter<unknown>();
   @Output() SelectionChange = new EventEmitter<string[]>();
   @Output() DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() RefreshRequested = new EventEmitter<void>();
@@ -140,7 +158,8 @@ class InfoPanelStub {
   @Output() CompositionTokenClick = new EventEmitter<unknown>();
 }
 
-const CHILDREN = [DataViewerStub, PaginationStub, ParamFormStub, InfoPanelStub, ExportDialogStub, QueryRowDetailStub, MJButtonDirective];
+const CHILDREN = [DataViewerStub,
+          MasterDetailPropSheetStub, PaginationStub, ParamFormStub, InfoPanelStub, ExportDialogStub, QueryRowDetailStub, MJButtonDirective];
 const query_ = (params: unknown[] = []) =>
   ({ ID: 'q1', Name: 'Active Members', Category: 'Reports', QueryParameters: params } as unknown as MJQueryEntityExtended);
 const QUERY = query_();
@@ -704,8 +723,13 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(err?.getAttribute('role')).toBe('alert');
   });
 
-  it('shows only the info button when the query has no parameters', () => {
-    expect(actionBtns(render({ QueryInfo: query_([]), queryId: 'q1' })).length).toBe(1);
+  it('shows drill-downs and info buttons (and no parameters button) when the query has no parameters', () => {
+    const f = render({ QueryInfo: query_([]), queryId: 'q1' });
+    const btns = actionBtns(f);
+    expect(btns.length).toBe(2);
+    expect(btns.some((b) => b.textContent?.includes('Parameters'))).toBe(false);
+    expect(btns.some((b) => b.textContent?.includes('Drill-Downs'))).toBe(true);
+    expect(btns.some((b) => b.textContent?.includes('Info'))).toBe(true);
   });
 
   it('shows the parameters button when the query has parameters', () => {
@@ -879,5 +903,54 @@ describe('QueryViewerComponent (DOM)', () => {
     );
     expect(f.componentInstance.LiveAnnouncement).toBe('View saved.');
     expect(notifySpy).not.toHaveBeenCalled();
+  });
+  it('opens Configure Display & Drill-Downs drawer, passes LastRunParameters as ParentQueryParameters, and persists Grid masterDetail + Chart drilldownTarget to ActiveDisplayConfig', () => {
+    const f = render({
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      LastRunParameters: { Region: 'Midwest' },
+    });
+    const comp = f.componentInstance;
+
+    const btn = query(f, '[data-testid="qv-configure-display-btn"]') as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+    btn.click();
+    f.detectChanges();
+    expect(query(f, '[data-testid="qv-display-config-drawer"]')).not.toBeNull();
+    expect(comp.IsDrilldownTargetModalityActive).toBe(false);
+
+    // Update Grid masterDetail config via shared prop sheet callback
+    comp.OnQueryMasterDetailConfigChange({
+      enabled: true,
+      panels: [
+        {
+          id: 'rq-sub',
+          type: 'related-query',
+          queryId: 'q-child',
+          queryName: 'Child Query',
+          parameterBindings: [{ parameterName: 'Region', source: 'parent-param', parentParam: 'Region' }],
+        },
+      ],
+    });
+    expect(comp.ActiveGridMasterDetailConfig?.enabled).toBe(true);
+    expect(comp.ActiveGridMasterDetailConfig?.panels?.[0]?.type).toBe('related-query');
+
+    // Switch to Chart modality -> drawer switches to DrilldownTargetMode and updates drilldownTarget
+    comp.ActiveViewType = 'Chart';
+    f.detectChanges();
+    expect(comp.IsDrilldownTargetModalityActive).toBe(true);
+    comp.OnQueryDrilldownTargetChange({
+      id: 'dt-orders',
+      type: 'related-view',
+      relatedEntityName: 'Orders',
+      foreignKeyField: '',
+      filterBindings: [{ targetField: 'OrderDate', op: 'date-bucket', source: 'row-field', parentField: 'OrderMonth' }],
+    });
+    expect(comp.ActiveModalityDrilldownTarget?.type).toBe('related-view');
+
+    comp.CloseDisplayConfigDrawer();
+    f.detectChanges();
+    expect(query(f, '[data-testid="qv-display-config-drawer"]')).toBeNull();
   });
 });

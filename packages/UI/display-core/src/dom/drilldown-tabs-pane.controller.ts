@@ -27,6 +27,16 @@ export interface MJDrilldownTabsPaneOptions {
   OnOpenAsGridFilter?: (tab: PersistedDrilldownTab) => void;
   OnRowSelect?: (record: DisplayRecord, rowKey: string) => void;
   OnRowOpen?: (record: DisplayRecord, rowKey: string) => void;
+  /** Optional CTA rendered in the drilldown header for unconfigured aggregated queries ("Connect a Detail View or Query ->"). */
+  OnConnectTarget?: (() => void) | null;
+  /** Label for the optional connect-target CTA button. */
+  ConnectTargetLabel?: string;
+  /** Optional action button for opening a target-bound View or Query in a full tab. */
+  OnOpenFullTarget?: (tab: PersistedDrilldownTab) => void;
+  /** Label for the optional open-full-target button. */
+  OpenFullTargetLabel?: string;
+  /** When true, suppresses the built-in in-memory L1 grid so a host (e.g. L2A target-bound viewer) can render the tab body. */
+  HideBuiltInGrid?: boolean;
 }
 
 /** Pure L1 multi-tab drilldown pane embedding an L1 `MJGridController`. */
@@ -44,6 +54,11 @@ export class MJDrilldownTabsPaneController {
   private onOpenAsGridFilter?: (tab: PersistedDrilldownTab) => void;
   private onRowSelect?: (record: DisplayRecord, rowKey: string) => void;
   private onRowOpen?: (record: DisplayRecord, rowKey: string) => void;
+  private onConnectTarget?: () => void;
+  private connectTargetLabel: string;
+  private onOpenFullTarget?: (tab: PersistedDrilldownTab) => void;
+  private openFullTargetLabel: string;
+  private hideBuiltInGrid: boolean;
 
   private panelEl: HTMLElement | null = null;
   private tabStripEl: HTMLElement | null = null;
@@ -66,6 +81,11 @@ export class MJDrilldownTabsPaneController {
     this.onOpenAsGridFilter = options.OnOpenAsGridFilter;
     this.onRowSelect = options.OnRowSelect;
     this.onRowOpen = options.OnRowOpen;
+    this.onConnectTarget = options.OnConnectTarget ?? undefined;
+    this.connectTargetLabel = options.ConnectTargetLabel ?? 'Connect a Detail View or Query →';
+    this.onOpenFullTarget = options.OnOpenFullTarget ?? undefined;
+    this.openFullTargetLabel = options.OpenFullTargetLabel ?? 'Open Full View';
+    this.hideBuiltInGrid = Boolean(options.HideBuiltInGrid);
     this.render();
   }
 
@@ -83,6 +103,11 @@ export class MJDrilldownTabsPaneController {
     if (patch.OnOpenAsGridFilter !== undefined) this.onOpenAsGridFilter = patch.OnOpenAsGridFilter;
     if (patch.OnRowSelect !== undefined) this.onRowSelect = patch.OnRowSelect;
     if (patch.OnRowOpen !== undefined) this.onRowOpen = patch.OnRowOpen;
+    if ('OnConnectTarget' in patch) this.onConnectTarget = patch.OnConnectTarget ?? undefined;
+    if (patch.ConnectTargetLabel !== undefined) this.connectTargetLabel = patch.ConnectTargetLabel;
+    if ('OnOpenFullTarget' in patch) this.onOpenFullTarget = patch.OnOpenFullTarget ?? undefined;
+    if (patch.OpenFullTargetLabel !== undefined) this.openFullTargetLabel = patch.OpenFullTargetLabel;
+    if (patch.HideBuiltInGrid !== undefined) this.hideBuiltInGrid = Boolean(patch.HideBuiltInGrid);
     this.render();
   }
 
@@ -208,7 +233,35 @@ export class MJDrilldownTabsPaneController {
     if (!this.actionsEl) return;
     this.actionsEl.textContent = '';
 
-    if (active) {
+    if (active && this.onConnectTarget) {
+      const connectBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-drilldown-action-btn mj-drilldown-action-btn--primary',
+        'data-testid': `${this.testIdPrefix}-drilldown-connect-target-btn`,
+      });
+      connectBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-link', 'aria-hidden': 'true' }));
+      connectBtn.appendChild(CreateHtmlElement(doc, 'span', undefined, this.connectTargetLabel));
+      connectBtn.addEventListener('click', () => {
+        this.onConnectTarget?.();
+      });
+      this.actionsEl.appendChild(connectBtn);
+    }
+
+    if (active && this.onOpenFullTarget) {
+      const openFullBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-drilldown-action-btn mj-drilldown-action-btn--primary',
+        'data-testid': `${this.testIdPrefix}-drilldown-open-full-target-btn`,
+      });
+      openFullBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-arrow-up-right-from-square', 'aria-hidden': 'true' }));
+      openFullBtn.appendChild(CreateHtmlElement(doc, 'span', undefined, this.openFullTargetLabel));
+      openFullBtn.addEventListener('click', () => {
+        this.onOpenFullTarget?.(active.Tab);
+      });
+      this.actionsEl.appendChild(openFullBtn);
+    }
+
+    if (active && !this.hideBuiltInGrid) {
       const openGridBtn = CreateHtmlElement(doc, 'button', {
         type: 'button',
         class: 'mj-drilldown-action-btn',
@@ -238,6 +291,15 @@ export class MJDrilldownTabsPaneController {
 
   private syncGrid(active: HydratedDrilldownTab | null): void {
     if (!this.gridHostEl) return;
+    if (this.hideBuiltInGrid) {
+      if (this.gridController) {
+        this.gridController.Destroy();
+        this.gridController = null;
+      }
+      this.gridHostEl.style.display = 'none';
+      return;
+    }
+    this.gridHostEl.style.display = '';
     const rows = active ? active.Records : [];
     if (!this.gridController) {
       const ctrl = new MJGridController({

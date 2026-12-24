@@ -17,22 +17,28 @@ import {
 import { RunView, type IMetadataProvider, type PlatformSQL } from '@memberjunction/core';
 import {
   BuildNextAncestorKeys,
+  BuildNextTargetAncestorKeys,
   CanExpandFurther,
+  CanExpandTargetFurther,
   ClampMasterDetailMaxDepth,
   DEFAULT_DETAIL_PANEL_MAX_ROWS,
   MAX_DETAIL_PANEL_ROWS,
   FieldFormatterEngine,
+  InferDatasetSchema,
   NormalizeBuiltInViewTypeName,
   ResolveEffectiveDetailLayout,
   SelectRecordOverviewFields,
-  TryBuildChildFilterClause,
+  ValidateRelatedQueryPanelConfig,
   WouldCreateCycle,
+  WouldCreateTargetCycle,
   type BuiltInViewTypeName,
   type ChildFilterBuildOptions,
   type DisplayFieldValue,
   type DisplayRecord,
+  type GridDetailFormContributionPanelConfig,
   type GridDetailPanelConfig,
   type GridDetailRecordOverviewPanelConfig,
+  type GridDetailRelatedQueryPanelConfig,
   type GridDetailRelatedViewPanelConfig,
   type GridDetailSelfHierarchyPanelConfig,
   type GridMasterDetailSlotConfig,
@@ -43,17 +49,22 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
-  BuildInstanceCodePlatformSQL,
   BuildPolymorphicRecordIdCandidates,
-  ComposePlatformSQLAnd,
+  AnalyzeDatasetGrain,
+  CompileQueryBindings,
+  CompileViewFilterBindings,
   EntitySchemaAdapter,
+  GetDeniedFieldSet,
   IsEntityRestrictedForClientSubquery,
+  QuerySchemaAdapter,
+  ResolveAccessibleQueryDetailConfig,
   ResolveSavedViewDetailConfig,
   type FormDetailNavigationEvent,
   type IMJDatasetSchema,
 } from '@memberjunction/viewing-core';
 import { MJ_DATA_VIEWER_COMPONENT_TOKEN } from '../contracts/data-viewer-nesting.token';
 import {
+  DataViewerDrilldownNavigateEventArgs,
   DataViewerRelatedRecordEventArgs,
   DataViewerRowEventArgs,
 } from '../contracts/data-viewer.events';
@@ -67,9 +78,10 @@ export type DetailPanelBlockedReason =
   | 'max-depth'
   | 'missing-key'
   | 'invalid-config'
+  | 'fls-denied'
   | 'viewer-unavailable';
 
-/** Runtime load state for a single `related-view` or `self-hierarchy` detail panel. */
+/** Runtime load state for a single `related-view`, `related-query`, or `self-hierarchy` detail panel. */
 export interface DetailPanelRuntimeState {
   Loading: boolean;
   Loaded: boolean;
@@ -81,6 +93,12 @@ export interface DetailPanelRuntimeState {
   DisplayConfig: IDisplayConfiguration | null;
   EffectiveViewType: BuiltInViewTypeName;
   SavedViewName: string | null;
+  ProvenanceSummary: string | null;
+  ResolvedQueryId: string | null;
+  ResolvedQueryName: string | null;
+  CompiledParameters: Record<string, unknown> | null;
+  CompiledFilter: PlatformSQL | null;
+  ChildAncestorKeys: readonly string[];
 }
 
 /** Curated overview field row rendered by a `record-overview` panel. */
@@ -104,6 +122,7 @@ export interface DetailOpenRecordEvent {
 interface NestedViewerInstanceLike {
   AfterRowOpen?: EventEmitter<DataViewerRowEventArgs>;
   BeforeRelatedRecordOpen?: EventEmitter<DataViewerRelatedRecordEventArgs>;
+  DrilldownNavigateRequested?: EventEmitter<DataViewerDrilldownNavigateEventArgs>;
 }
 
 /**
@@ -135,6 +154,8 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
   private displayConfig: IDisplayConfiguration | null = null;
   private nestingDepth = 1;
   private ancestorKeys: readonly string[] = [];
+  private parentQueryParameters: Record<string, unknown> | null = null;
+  @Input() public AllowDrilldownNavigation?: boolean;
   private readOnly = false;
   private ariaLabel = 'Nested detail view';
 
@@ -202,6 +223,15 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
   }
 
   @Input()
+  public set ParentQueryParameters(value: Record<string, unknown> | null) {
+    this.parentQueryParameters = value ? { ...value } : null;
+    this.syncInputs();
+  }
+  public get ParentQueryParameters(): Record<string, unknown> | null {
+    return this.parentQueryParameters;
+  }
+
+  @Input()
   public set ReadOnly(value: boolean) {
     this.readOnly = Boolean(value);
     this.syncInputs();
@@ -221,6 +251,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
 
   @Output() public readonly NestedRowOpen = new EventEmitter<DataViewerRowEventArgs>();
   @Output() public readonly NestedRelatedRecordOpen = new EventEmitter<DataViewerRelatedRecordEventArgs>();
+  @Output() public readonly NestedDrilldownNavigate = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
 
   public ngAfterViewInit(): void {
     this.viewReady = true;
@@ -253,6 +284,10 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
       const s = inst.BeforeRelatedRecordOpen.subscribe((e) => this.NestedRelatedRecordOpen.emit(e));
       this.unsubscribes.push(() => s.unsubscribe());
     }
+    if (inst.DrilldownNavigateRequested) {
+      const s = inst.DrilldownNavigateRequested.subscribe((e) => this.NestedDrilldownNavigate.emit(e));
+      this.unsubscribes.push(() => s.unsubscribe());
+    }
     this.syncInputs();
   }
 
@@ -267,6 +302,8 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
     this.viewerRef.setInput('DisplayConfiguration', this.displayConfig);
     this.viewerRef.setInput('NestingDepth', this.nestingDepth);
     this.viewerRef.setInput('AncestorKeys', this.ancestorKeys);
+    this.viewerRef.setInput('ParentQueryParameters', this.parentQueryParameters);
+    this.viewerRef.setInput('AllowDrilldownNavigation', this.AllowDrilldownNavigation);
     this.viewerRef.setInput('ReadOnly', this.readOnly);
     this.viewerRef.setInput('ShowToolbar', false);
     this.viewerRef.setInput('ShowViewSwitcher', false);
@@ -319,20 +356,43 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
               <h4 class="mj-detail-panel-title">{{ GetPanelTitle(panel) }}</h4>
               @if (panel.type === 'related-view') {
                 <span class="mj-detail-panel-meta">{{ GetRelatedPanelMeta(panel) }}</span>
+              } @else if (panel.type === 'related-query') {
+                <span class="mj-detail-panel-meta">{{ GetRelatedQueryMeta(panel) }}</span>
               } @else if (panel.type === 'self-hierarchy') {
                 <span class="mj-detail-panel-meta">Children via {{ panel.parentKeyField }}</span>
               } @else if (panel.type === 'form-contribution') {
-                <span class="mj-detail-panel-badge">Form Panel</span>
+                <span class="mj-detail-panel-badge">{{ panel.entityAnchor ? panel.entityAnchor.entityName + ' · Form Panel' : 'Form Panel' }}</span>
+              }
+              @if (GetPanelState(panel.id)?.ProvenanceSummary; as prov) {
+                <span class="mj-detail-panel-badge" data-testid="detail-provenance-pill" [title]="prov">{{ prov }}</span>
               }
             </div>
-            @if (panel.type === 'record-overview' && panel.showOpenRecordButton !== false) {
+            @if (panel.type === 'record-overview' && CanOpenFullRecord(panel)) {
               <button
                 type="button"
                 class="mj-detail-open-btn"
                 data-testid="detail-open-record-btn"
-                (click)="OnOpenFullRecord()">
+                (click)="OnOpenFullRecord(panel)">
                 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
                 <span>Open Full Record</span>
+              </button>
+            } @else if (panel.type === 'related-view' && CanNavigateDrilldown && panel.showOpenFullButton !== false && GetPanelState(panel.id)?.Loaded && !GetPanelState(panel.id)?.BlockedReason) {
+              <button
+                type="button"
+                class="mj-detail-open-btn"
+                data-testid="detail-open-full-view-btn"
+                (click)="OnOpenFullRelatedView(panel)">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                <span>Open Full View</span>
+              </button>
+            } @else if (panel.type === 'related-query' && CanNavigateDrilldown && panel.showOpenFullButton !== false && GetPanelState(panel.id)?.Loaded && !GetPanelState(panel.id)?.BlockedReason) {
+              <button
+                type="button"
+                class="mj-detail-open-btn"
+                data-testid="detail-open-full-query-btn"
+                (click)="OnOpenFullRelatedQuery(panel)">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                <span>Open Query</span>
               </button>
             }
           </div>
@@ -362,19 +422,19 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                 </div>
               }
             </div>
-          } @else if (panel.type === 'related-view' || panel.type === 'self-hierarchy') {
+          } @else if (panel.type === 'related-view' || panel.type === 'related-query' || panel.type === 'self-hierarchy') {
             @if (GetPanelState(panel.id); as state) {
               @if (state.BlockedReason === 'cycle') {
                 <div class="mj-detail-state-box is-warning" role="status" data-testid="detail-cycle-guard">
                   <i class="fa-solid fa-rotate" aria-hidden="true"></i>
-                  <span>Circular hierarchy reference detected for this record; further nesting stopped.</span>
+                  <span>Circular drilldown reference detected; further nesting stopped.</span>
                 </div>
               } @else if (state.BlockedReason === 'max-depth') {
                 <div class="mj-detail-state-box is-warning" role="status" data-testid="detail-depth-guard">
                   <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
                   <span>Maximum nesting depth reached ({{ EffectiveMaxDepth }}).</span>
                 </div>
-              } @else if (state.BlockedReason === 'invalid-config') {
+              } @else if (state.BlockedReason === 'invalid-config' || state.BlockedReason === 'fls-denied') {
                 <div class="mj-detail-state-box is-warning" role="status" data-testid="detail-invalid-config">
                   <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                   <span>{{ state.BlockedMessage || 'Invalid detail panel configuration.' }}</span>
@@ -385,8 +445,8 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                   <span>Nested viewer is unavailable in this standalone host context.</span>
                 </div>
               } @else if (state.BlockedReason === 'missing-key') {
-                <div class="mj-detail-state-box" role="status">
-                  <span>No parent key value available on this row to query related records.</span>
+                <div class="mj-detail-state-box" role="status" data-testid="detail-missing-key">
+                  <span>{{ state.BlockedMessage || 'No parent key value available on this row to query related records.' }}</span>
                 </div>
               } @else if (state.Loading) {
                 <div class="mj-detail-state-box" role="status" aria-busy="true">
@@ -402,7 +462,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                 @if (ShouldShowEmptyState(panel)) {
                   <div class="mj-detail-state-box" role="status" data-testid="detail-empty-state">
                     <i class="fa-regular fa-folder-open" aria-hidden="true"></i>
-                    <span>No matching child records.</span>
+                    <span>No matching records.</span>
                   </div>
                 }
               } @else {
@@ -414,25 +474,36 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
                     [ActiveViewType]="state.EffectiveViewType"
                     [DisplayConfiguration]="state.DisplayConfig"
                     [NestingDepth]="NestingDepth + 1"
-                    [AncestorKeys]="NextAncestorKeys"
+                    [AncestorKeys]="state.ChildAncestorKeys.length > 0 ? state.ChildAncestorKeys : NextAncestorKeys"
+                    [ParentQueryParameters]="panel.type === 'related-query' ? (state.CompiledParameters ?? null) : null"
+                    [AllowDrilldownNavigation]="CanNavigateDrilldown"
                     [ReadOnly]="ReadOnly"
                     [AriaLabel]="GetPanelTitle(panel)"
                     (NestedRowOpen)="OnNestedRowOpen(panel, $event)"
-                    (NestedRelatedRecordOpen)="RelatedRecordOpenRequested.emit($event)">
+                    (NestedRelatedRecordOpen)="RelatedRecordOpenRequested.emit($event)"
+                    (NestedDrilldownNavigate)="DrilldownNavigateRequested.emit($event)">
                   </mj-nested-data-viewer-host>
                 </div>
               }
             }
           } @else if (panel.type === 'form-contribution') {
-            <mj-form-contribution-detail-host
-              [Provider]="ProviderToUse"
-              [EntityName]="Schema?.Name ?? ''"
-              [RowKey]="RowKey"
-              [Record]="Record"
-              [PanelConfig]="panel"
-              (NavigationRequested)="OnContributionNavigate($event)"
-              (RowCountChanged)="OnContributionRowCountChange(panel.id, $event)">
-            </mj-form-contribution-detail-host>
+            @if (ResolveContributionAnchor(panel); as anchor) {
+              @if (anchor.MissingKey) {
+                <div class="mj-detail-state-box" role="status" data-testid="detail-contribution-missing-key">
+                  <span>No {{ anchor.KeyField }} value available on this row to load {{ anchor.EntityName }} form panel.</span>
+                </div>
+              } @else {
+                <mj-form-contribution-detail-host
+                  [Provider]="ProviderToUse"
+                  [EntityName]="anchor.EntityName"
+                  [RowKey]="anchor.RowKey"
+                  [Record]="Record"
+                  [PanelConfig]="panel"
+                  (NavigationRequested)="OnContributionNavigate($event)"
+                  (RowCountChanged)="OnContributionRowCountChange(panel.id, $event)">
+                </mj-form-contribution-detail-host>
+              }
+            }
           } @else {
             <div class="mj-detail-state-box">
               <span>Custom detail slot ({{ panel.title ?? panel.id }}).</span>
@@ -453,6 +524,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   private masterDetail: GridMasterDetailSlotConfig = { enabled: true };
   private nestingDepth = 0;
   private ancestorKeys: readonly string[] = [];
+  private parentQueryParameters: Record<string, unknown> | null = null;
   private readOnly = false;
   private initialized = false;
   private destroyed = false;
@@ -525,6 +597,15 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   }
 
   @Input()
+  public set ParentQueryParameters(value: Record<string, unknown> | null | undefined) {
+    this.parentQueryParameters = value ? { ...value } : null;
+    this.scheduleRebuild();
+  }
+  public get ParentQueryParameters(): Record<string, unknown> | null {
+    return this.parentQueryParameters;
+  }
+
+  @Input()
   public set ReadOnly(value: boolean) {
     this.readOnly = Boolean(value);
     this.cdr.markForCheck();
@@ -535,6 +616,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
 
   @Output() public readonly OpenRecordRequested = new EventEmitter<DetailOpenRecordEvent>();
   @Output() public readonly RelatedRecordOpenRequested = new EventEmitter<DataViewerRelatedRecordEventArgs>();
+  @Input() public AllowDrilldownNavigation?: boolean;
+  @Output() public readonly DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
 
   public get VisiblePanels(): readonly GridDetailPanelConfig[] {
     if (this.EffectiveLayout === 'tabbed' && this.ResolvedPanels.length > 1) {
@@ -557,10 +640,14 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   public SelectTab(panelId: string): void {
     this.ActiveTabId = panelId;
     const panel = this.ResolvedPanels.find((p) => p.id === panelId);
-    if (panel && (panel.type === 'related-view' || panel.type === 'self-hierarchy')) {
+    if (panel) {
       const state = this.panelStates.get(panel.id);
       if (!state?.Loaded && !state?.Loading && !state?.BlockedReason) {
-        void this.loadQueryPanel(panel, this.loadGeneration);
+        if (panel.type === 'related-view' || panel.type === 'self-hierarchy') {
+          void this.loadQueryPanel(panel, this.loadGeneration);
+        } else if (panel.type === 'related-query') {
+          void this.loadRelatedQueryPanel(panel, this.loadGeneration);
+        }
       }
     }
     this.cdr.markForCheck();
@@ -575,6 +662,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
         return 'Record Overview';
       case 'related-view':
         return panel.relatedEntityName;
+      case 'related-query':
+        return panel.queryName || this.panelStates.get(panel.id)?.ResolvedQueryName || 'Related Query';
       case 'self-hierarchy':
         return `Child ${this.schema?.DisplayName ?? this.schema?.Name ?? 'Records'}`;
       case 'form-contribution':
@@ -596,10 +685,46 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     if (panel.relationshipKind === 'polymorphic' || panel.entityIdField) {
       return `${panel.relatedEntityName} (Polymorphic) · ${viewPart}`;
     }
+    if (panel.filterBindings && panel.filterBindings.length > 0) {
+      return `${panel.relatedEntityName} (Filtered) · ${viewPart}`;
+    }
     if (panel.foreignKeyFields && panel.foreignKeyFields.length > 1) {
       return `${panel.relatedEntityName} (Multi-FK) · ${viewPart}`;
     }
     return `${panel.relatedEntityName} · ${viewPart}`;
+  }
+
+  public GetRelatedQueryMeta(panel: GridDetailRelatedQueryPanelConfig): string {
+    const state = this.panelStates.get(panel.id);
+    const effectiveVt =
+      state?.EffectiveViewType ??
+      (panel.viewType && panel.viewType !== 'inherit' ? panel.viewType : 'Grid');
+    const name = state?.ResolvedQueryName || panel.queryName || 'Query';
+    return `Query · ${name} (${effectiveVt})`;
+  }
+
+  public ResolveContributionAnchor(panel: GridDetailFormContributionPanelConfig): {
+    EntityName: string;
+    RowKey: string;
+    KeyField: string;
+    MissingKey: boolean;
+  } {
+    if (panel.entityAnchor?.entityName?.trim() && panel.entityAnchor?.keyField?.trim()) {
+      const raw = this.readField(panel.entityAnchor.keyField);
+      const keyStr = raw !== null && raw !== undefined ? String(raw).trim() : '';
+      return {
+        EntityName: panel.entityAnchor.entityName.trim(),
+        RowKey: keyStr,
+        KeyField: panel.entityAnchor.keyField.trim(),
+        MissingKey: keyStr.length === 0,
+      };
+    }
+    return {
+      EntityName: this.schema?.Name ?? '',
+      RowKey: this.rowKey,
+      KeyField: ResolvePrimaryKeyField(this.schema),
+      MissingKey: false,
+    };
   }
 
   public GetPanelCount(panelId: string): number | null {
@@ -651,16 +776,84 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     return this.overviewItemsByPanelId.get(panelId) ?? [];
   }
 
-  public ShouldShowEmptyState(panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig): boolean {
+  public ShouldShowEmptyState(
+    panel: GridDetailRelatedViewPanelConfig | GridDetailRelatedQueryPanelConfig | GridDetailSelfHierarchyPanelConfig,
+  ): boolean {
     return panel.type === 'self-hierarchy' ? panel.showEmptyChildrenState !== false : true;
   }
 
-  public OnOpenFullRecord(): void {
+  public get CanNavigateDrilldown(): boolean {
+    return this.AllowDrilldownNavigation ?? this.DrilldownNavigateRequested.observed;
+  }
+
+  public CanOpenFullRecord(panel?: GridDetailRecordOverviewPanelConfig): boolean {
+    if (panel && panel.showOpenRecordButton === false) {
+      return false;
+    }
+    if (panel?.entityAnchor?.entityName?.trim() && panel.entityAnchor?.keyField?.trim()) {
+      const raw = this.readField(panel.entityAnchor.keyField);
+      return raw !== null && raw !== undefined && String(raw).trim().length > 0;
+    }
+    const isQuerySource = Boolean(
+      this.schema && 'SourceKind' in this.schema && this.schema.SourceKind === 'query',
+    );
+    if (isQuerySource) {
+      // Pure/anchorless query rows do not map to an authoritative MJ entity record
+      return false;
+    }
+    return true;
+  }
+
+  public OnOpenFullRecord(panel?: GridDetailRecordOverviewPanelConfig): void {
+    if (!this.CanOpenFullRecord(panel)) {
+      return;
+    }
+    if (panel?.entityAnchor?.entityName?.trim() && panel.entityAnchor?.keyField?.trim()) {
+      const raw = this.readField(panel.entityAnchor.keyField);
+      const anchorKey = raw !== null && raw !== undefined ? String(raw).trim() : '';
+      if (anchorKey.length === 0) {
+        return;
+      }
+      this.RelatedRecordOpenRequested.emit(
+        new DataViewerRelatedRecordEventArgs(
+          this,
+          panel.entityAnchor.entityName.trim(),
+          anchorKey,
+          panel.entityAnchor.keyField.trim(),
+          false,
+        ),
+      );
+      return;
+    }
     this.OpenRecordRequested.emit({
       Record: this.record,
       RowKey: this.rowKey,
       EntityName: this.schema?.Name ?? null,
     });
+  }
+
+  public OnOpenFullRelatedView(panel: GridDetailRelatedViewPanelConfig): void {
+    const state = this.panelStates.get(panel.id);
+    this.DrilldownNavigateRequested.emit(
+      new DataViewerDrilldownNavigateEventArgs(this, 'view', {
+        EntityName: panel.relatedEntityName,
+        ...(panel.savedViewId ? { SavedViewID: panel.savedViewId } : {}),
+        ...(state?.CompiledFilter ? { ExtraFilter: state.CompiledFilter } : {}),
+        Label: this.GetPanelTitle(panel),
+      }),
+    );
+  }
+
+  public OnOpenFullRelatedQuery(panel: GridDetailRelatedQueryPanelConfig): void {
+    const state = this.panelStates.get(panel.id);
+    this.DrilldownNavigateRequested.emit(
+      new DataViewerDrilldownNavigateEventArgs(this, 'query', {
+        QueryID: state?.ResolvedQueryId ?? panel.queryId,
+        QueryName: state?.ResolvedQueryName ?? panel.queryName ?? this.GetPanelTitle(panel),
+        ...(state?.CompiledParameters ? { Parameters: state.CompiledParameters } : {}),
+        Label: this.GetPanelTitle(panel),
+      }),
+    );
   }
 
   public OnOpenFkField(item: OverviewFieldDisplayItem): void {
@@ -679,7 +872,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   }
 
   public OnNestedRowOpen(
-    panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
+    panel: GridDetailRelatedViewPanelConfig | GridDetailRelatedQueryPanelConfig | GridDetailSelfHierarchyPanelConfig,
     event: DataViewerRowEventArgs,
   ): void {
     const state = this.panelStates.get(panel.id);
@@ -699,6 +892,23 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
           childPkField,
           false,
         ),
+      );
+      return;
+    }
+    if (panel.type === 'related-query') {
+      const grain = state?.Schema ? AnalyzeDatasetGrain(state.Schema as IMJDatasetSchema) : null;
+      const anchor = grain?.Anchors[0] ?? null;
+      if (!anchor) {
+        // Pure aggregated/computed query row has no authoritative MJ entity to open
+        return;
+      }
+      const rawAnchorVal = event.Row?.[anchor.KeyField];
+      const anchorKey = rawAnchorVal !== null && rawAnchorVal !== undefined ? String(rawAnchorVal).trim() : '';
+      if (anchorKey.length === 0) {
+        return;
+      }
+      this.RelatedRecordOpenRequested.emit(
+        new DataViewerRelatedRecordEventArgs(this, anchor.EntityName, anchorKey, anchor.KeyField, false),
       );
       return;
     }
@@ -747,10 +957,43 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
               eid: p.entityIdField ?? null,
               peid: p.parentEntityId ?? null,
               kb: p.keyBindings?.map((b) => ({ c: b.childField, p: b.parentField, v: this.readField(b.parentField) })) ?? null,
+              fb: p.filterBindings?.map((b) => ({
+                tf: b.targetField,
+                op: b.op,
+                s: b.source,
+                v: b.source === 'row-field' && b.parentField
+                  ? this.readField(b.parentField)
+                  : b.source === 'parent-param' && b.parentParam
+                    ? this.parentQueryParameters?.[b.parentParam]
+                    : b.staticValue ?? null,
+                dg: b.dateGranularity ?? null,
+                mn: b.matchNullAsIsNull ?? null,
+              })) ?? null,
               sv: p.savedViewId ?? null,
               vt: p.viewType ?? null,
               max: p.maxRows ?? null,
             }
+          : p.type === 'related-query'
+            ? {
+                id: p.id,
+                t: p.type,
+                qid: p.queryId,
+                vt: p.viewType ?? null,
+                max: p.maxRows ?? null,
+                pb: p.parameterBindings.map((b) => ({
+                  p: b.parameterName,
+                  s: b.source,
+                  v: b.source === 'row-field' && b.parentField
+                    ? this.readField(b.parentField)
+                    : b.source === 'parent-param' && b.parentParam
+                      ? this.parentQueryParameters?.[b.parentParam]
+                      : b.staticValue ?? null,
+                  tr: b.transform ?? null,
+                  dg: b.dateGranularity ?? null,
+                  req: b.required ?? null,
+                })),
+                sp: p.staticParameters ?? null,
+              }
           : p.type === 'self-hierarchy'
             ? {
                 id: p.id,
@@ -769,6 +1012,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
                   rid: p.rowId ?? null,
                   src: p.source ?? null,
                   chrome: Boolean(p.showChrome),
+                  ea: p.entityAnchor ? { e: p.entityAnchor.entityName, k: p.entityAnchor.keyField, v: this.readField(p.entityAnchor.keyField) } : null,
                 }
               : { id: p.id, t: p.type },
       ),
@@ -812,6 +1056,12 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
         this.initializeQueryPanelState(panel);
         if (shouldLoadNow) {
           void this.loadQueryPanel(panel, generation);
+        }
+      } else if (panel.type === 'related-query') {
+        const shouldLoadNow = this.EffectiveLayout === 'stacked' || panel.id === this.ActiveTabId;
+        this.initializeRelatedQueryPanelState(panel);
+        if (shouldLoadNow) {
+          void this.loadRelatedQueryPanel(panel, generation);
         }
       }
     }
@@ -879,6 +1129,47 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       DisplayConfig: null,
       EffectiveViewType: initialViewType,
       SavedViewName: null,
+      ProvenanceSummary: null,
+      ResolvedQueryId: null,
+      ResolvedQueryName: null,
+      CompiledParameters: null,
+      CompiledFilter: null,
+      ChildAncestorKeys: this.NextAncestorKeys,
+    });
+  }
+
+  private initializeRelatedQueryPanelState(panel: GridDetailRelatedQueryPanelConfig): void {
+    const validation = ValidateRelatedQueryPanelConfig(panel);
+    let blockedReason: DetailPanelBlockedReason | null = null;
+    let blockedMessage: string | null = null;
+    if (!validation.Valid) {
+      blockedReason = 'invalid-config';
+      blockedMessage = validation.Errors.join(' ');
+    } else if (!this.nestedViewerType) {
+      blockedReason = 'viewer-unavailable';
+    } else if (this.ancestorKeys.length >= this.EffectiveMaxDepth) {
+      blockedReason = 'max-depth';
+    }
+    this.panelStates.set(panel.id, {
+      Loading: false,
+      Loaded: false,
+      Error: null,
+      Rows: [],
+      Schema: null,
+      BlockedReason: blockedReason,
+      BlockedMessage: blockedMessage,
+      DisplayConfig: null,
+      EffectiveViewType:
+        panel.viewType && panel.viewType !== 'inherit'
+          ? (NormalizeBuiltInViewTypeName(panel.viewType) ?? 'Grid')
+          : 'Grid',
+      SavedViewName: null,
+      ProvenanceSummary: null,
+      ResolvedQueryId: panel.queryId,
+      ResolvedQueryName: panel.queryName ?? null,
+      CompiledParameters: null,
+      CompiledFilter: null,
+      ChildAncestorKeys: this.NextAncestorKeys,
     });
   }
 
@@ -995,7 +1286,7 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     }
     let effectivePanel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig = panel;
     let trustedSchema: string | null = null;
-    if (panel.type === 'related-view') {
+    if (panel.type === 'related-view' && !(panel.filterBindings && panel.filterBindings.length > 0)) {
       const joinCheck = this.resolveTrustedJoinPanel(panel);
       if (!joinCheck.Ok) {
         return { Reason: 'invalid-config', Message: joinCheck.Error };
@@ -1003,21 +1294,20 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       effectivePanel = joinCheck.EffectivePanel;
       trustedSchema = joinCheck.JoinViewSchema;
     }
-    const defaultPk = ResolvePrimaryKeyField(this.schema);
-    const filterOptions = this.buildFilterOptions(effectivePanel, defaultPk, trustedSchema);
-    const filterResult = TryBuildChildFilterClause(effectivePanel, this.record, 'ansi', defaultPk, filterOptions);
-    if (!filterResult.Ok) {
-      return { Reason: filterResult.Reason, Message: filterResult.Error };
+    const compiled = this.buildCrossPlatformFilter(effectivePanel, trustedSchema);
+    if (!compiled.Ok) {
+      return { Reason: compiled.Reason, Message: compiled.Error };
     }
     return null;
   }
 
   private buildCrossPlatformFilter(
     panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
-  ): { Ok: true; Filter: PlatformSQL } | { Ok: false; Reason: 'missing-key' | 'invalid-config'; Error: string } {
+    precheckedJoinSchema?: string | null,
+  ): { Ok: true; Filter: PlatformSQL; ProvenanceSummary: string } | { Ok: false; Reason: 'missing-key' | 'invalid-config' | 'fls-denied'; Error: string } {
     let effectivePanel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig = panel;
-    let trustedSchema: string | null = null;
-    if (panel.type === 'related-view') {
+    let trustedSchema: string | null = precheckedJoinSchema ?? null;
+    if (panel.type === 'related-view' && precheckedJoinSchema === undefined && !(panel.filterBindings && panel.filterBindings.length > 0)) {
       const joinCheck = this.resolveTrustedJoinPanel(panel);
       if (!joinCheck.Ok) {
         return { Ok: false, Reason: 'invalid-config', Error: joinCheck.Error };
@@ -1027,32 +1317,19 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     }
     const defaultPk = ResolvePrimaryKeyField(this.schema);
     const filterOptions = this.buildFilterOptions(effectivePanel, defaultPk, trustedSchema);
-    const sqlServer = TryBuildChildFilterClause(effectivePanel, this.record, 'sqlserver', defaultPk, filterOptions);
-    if (!sqlServer.Ok) {
-      return sqlServer;
-    }
-    const postgresql = TryBuildChildFilterClause(effectivePanel, this.record, 'postgresql', defaultPk, filterOptions);
-    if (!postgresql.Ok) {
-      return postgresql;
-    }
-    const baseFilter: PlatformSQL = {
-      default: sqlServer.Clause,
-      sqlserver: sqlServer.Clause,
-      postgresql: postgresql.Clause,
-    };
-
     const provider = this.ProviderToUse;
-    if (provider && this.schema?.Name) {
-      const parentEntity = provider.EntityByName(this.schema.Name);
-      const targetName = panel.type === 'related-view' ? panel.relatedEntityName : this.schema.Name;
-      const relatedEntity = targetName ? provider.EntityByName(targetName) : undefined;
-      const instanceFilter = BuildInstanceCodePlatformSQL(parentEntity, this.record, relatedEntity);
-      if (instanceFilter) {
-        return { Ok: true, Filter: ComposePlatformSQLAnd(baseFilter, instanceFilter) };
-      }
-    }
+    const parentEntity = provider && this.schema?.Name ? provider.EntityByName(this.schema.Name) : undefined;
+    const targetName = panel.type === 'related-view' ? panel.relatedEntityName : this.schema?.Name;
+    const relatedEntity = provider && targetName ? provider.EntityByName(targetName) : undefined;
 
-    return { Ok: true, Filter: baseFilter };
+    return CompileViewFilterBindings(effectivePanel, this.record, {
+      ParentQueryParameters: this.parentQueryParameters,
+      SourceSchema: this.schema,
+      DefaultParentKeyField: defaultPk,
+      ChildFilterOptions: filterOptions,
+      ParentEntity: parentEntity ?? null,
+      RelatedEntity: relatedEntity ?? null,
+    });
   }
 
   private async loadQueryPanel(
@@ -1165,6 +1442,11 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       state.Schema = childSchema;
       state.EffectiveViewType = effectiveViewType;
       state.SavedViewName = savedViewName;
+      state.CompiledFilter = filterBuild.Filter;
+      state.ProvenanceSummary =
+        panel.type === 'related-view' && panel.filterBindings && panel.filterBindings.length > 0
+          ? filterBuild.ProvenanceSummary
+          : null;
       state.DisplayConfig = this.buildNestedDisplayConfig(panel, effectiveViewType, savedDisplayConfig);
       state.Loading = false;
       state.Loaded = true;
@@ -1180,8 +1462,137 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     }
   }
 
+  private async loadRelatedQueryPanel(
+    panel: GridDetailRelatedQueryPanelConfig,
+    generation: number,
+  ): Promise<void> {
+    const state = this.panelStates.get(panel.id);
+    if (!state || state.BlockedReason) {
+      return;
+    }
+    const provider = this.ProviderToUse;
+    if (!provider) {
+      state.Error = 'Unable to resolve metadata provider for related query.';
+      state.Loading = false;
+      state.Loaded = true;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    state.Loading = true;
+    state.Error = null;
+    this.cdr.markForCheck();
+
+    try {
+      let blockedMsg: string | null = null;
+      const resolvedQuery = await ResolveAccessibleQueryDetailConfig(panel.queryId, provider, provider.CurrentUser, {
+        OnBlocked: (_reason, msg) => {
+          blockedMsg = msg;
+        },
+      });
+      if (this.destroyed || generation !== this.loadGeneration) {
+        return;
+      }
+      if (!resolvedQuery) {
+        state.Error = blockedMsg ?? 'Related query is unavailable or you do not have permission to run it.';
+        state.Loading = false;
+        state.Loaded = true;
+        this.cdr.markForCheck();
+        return;
+      }
+
+      const compiled = CompileQueryBindings(panel, this.record, resolvedQuery.Parameters, {
+        ParentQueryParameters: this.parentQueryParameters,
+        DeniedFieldNames: GetDeniedFieldSet(this.schema),
+        SourceSchema: this.schema,
+      });
+      if (!compiled.Ok) {
+        state.BlockedReason = compiled.Reason;
+        state.BlockedMessage = compiled.Error;
+        state.Loading = false;
+        state.Loaded = true;
+        this.cdr.markForCheck();
+        return;
+      }
+
+      if (WouldCreateTargetCycle(this.ancestorKeys, 'query', resolvedQuery.QueryID, compiled.BindingFingerprint)) {
+        state.BlockedReason = 'cycle';
+        state.Loading = false;
+        state.Loaded = true;
+        this.cdr.markForCheck();
+        return;
+      }
+      if (!CanExpandTargetFurther(this.ancestorKeys, 'query', resolvedQuery.QueryID, compiled.BindingFingerprint, this.masterDetail.maxDepth)) {
+        state.BlockedReason = 'max-depth';
+        state.Loading = false;
+        state.Loaded = true;
+        this.cdr.markForCheck();
+        return;
+      }
+
+      const maxRows = Math.min(Math.max(1, Math.floor(panel.maxRows ?? DEFAULT_DETAIL_PANEL_MAX_ROWS)), MAX_DETAIL_PANEL_ROWS);
+      const result = await this.RunQueryToUse.RunQuery({
+        QueryID: resolvedQuery.QueryID,
+        Parameters: compiled.Parameters,
+        MaxRows: maxRows,
+        CacheLocal: true,
+      });
+
+      if (this.destroyed || generation !== this.loadGeneration) {
+        return;
+      }
+      if (!result.Success) {
+        state.Error = result.ErrorMessage || `Failed to execute query "${resolvedQuery.QueryName}".`;
+        state.Loading = false;
+        state.Loaded = true;
+        this.cdr.markForCheck();
+        return;
+      }
+
+      const rows: DisplayRecord[] = Array.isArray(result.Results) ? (result.Results as DisplayRecord[]) : [];
+      const childSchema = resolvedQuery.QueryInfo
+        ? QuerySchemaAdapter.FromQuery(resolvedQuery.QueryInfo, {
+            Provider: provider,
+            User: provider.CurrentUser,
+            SampleRows: rows,
+          })
+        : InferDatasetSchema(rows, resolvedQuery.QueryName);
+
+      const effectiveViewType: BuiltInViewTypeName =
+        !panel.viewType || panel.viewType === 'inherit'
+          ? resolvedQuery.ViewTypeName
+          : (NormalizeBuiltInViewTypeName(panel.viewType) ?? 'Grid');
+
+      state.Rows = rows;
+      state.Schema = childSchema;
+      state.EffectiveViewType = effectiveViewType;
+      state.ResolvedQueryId = resolvedQuery.QueryID;
+      state.ResolvedQueryName = resolvedQuery.QueryName;
+      state.CompiledParameters = compiled.Parameters;
+      state.ProvenanceSummary = compiled.ResolvedSummary;
+      state.ChildAncestorKeys = BuildNextTargetAncestorKeys(
+        this.ancestorKeys,
+        'query',
+        resolvedQuery.QueryID,
+        compiled.BindingFingerprint,
+      );
+      state.DisplayConfig = this.buildNestedDisplayConfig(panel, effectiveViewType, resolvedQuery.DisplayConfiguration);
+      state.Loading = false;
+      state.Loaded = true;
+      this.cdr.markForCheck();
+    } catch (err) {
+      if (this.destroyed || generation !== this.loadGeneration) {
+        return;
+      }
+      state.Error = err instanceof Error ? err.message : 'Unexpected error executing related query.';
+      state.Loading = false;
+      state.Loaded = true;
+      this.cdr.markForCheck();
+    }
+  }
+
   private buildNestedDisplayConfig(
-    panel: GridDetailRelatedViewPanelConfig | GridDetailSelfHierarchyPanelConfig,
+    panel: GridDetailRelatedViewPanelConfig | GridDetailRelatedQueryPanelConfig | GridDetailSelfHierarchyPanelConfig,
     effectiveViewType: BuiltInViewTypeName = 'Grid',
     savedDisplayConfig: IDisplayConfiguration | null = null,
   ): IDisplayConfiguration {

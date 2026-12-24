@@ -36,6 +36,8 @@ import {
   type BuiltInViewTypeName,
   type CompositeFilterDescriptor,
   type DisplayRecord,
+  type DrilldownTargetPanelConfig,
+  type GridMasterDetailSlotConfig,
   type DrilldownTabPredicate,
   type HydratedDrilldownTab,
   type IDatasetSchema,
@@ -48,7 +50,12 @@ import {
   MJDrilldownTabsPaneController,
   type MapGeoResolver,
 } from '@memberjunction/display-core/dom';
-import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
+import {
+  AnalyzeDatasetGrain,
+  IsMJDatasetSchema,
+  ViewTypeRegistryCore,
+  type IMJDatasetSchema,
+} from '@memberjunction/viewing-core';
 import type { IViewingDataSource } from '@memberjunction/viewing-core/datasources';
 import type {
   DataViewTypeOption,
@@ -60,7 +67,9 @@ import {
   AfterViewTypeSwitchEventArgs,
   BeforeViewTypeSwitchEventArgs,
   DataViewerCellEditEventArgs,
+  DataViewerConfigureDrilldownEventArgs,
   DataViewerDataRequest,
+  DataViewerDrilldownNavigateEventArgs,
   DataViewerDrilldownRequest,
   DataViewerEventMoveEventArgs,
   DataViewerEventResizeEventArgs,
@@ -89,6 +98,10 @@ import {
 import { ProjectRowsForFLS, CollectDeniedFieldNames, ResolvePrimaryKeyField } from '../helpers/fls-fk.helper';
 import { MJ_DATA_VIEWER_COMPONENT_TOKEN } from '../contracts/data-viewer-nesting.token';
 import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
+import {
+  GridRowDetailComposerComponent,
+  type DetailOpenRecordEvent,
+} from '../renderers/grid-row-detail-composer.component';
 
 /**
  * Source-agnostic L2A Angular `<mj-data-viewer>` orchestrating all 13 PascalCase
@@ -106,7 +119,7 @@ import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
   selector: 'mj-data-viewer',
   host: { 'data-mj-ui-layer': 'L2A', 'data-mj-ui-name': 'mj-data-viewer' },
   providers: [{ provide: MJ_DATA_VIEWER_COMPONENT_TOKEN, useFactory: () => MJDataViewerComponent }],
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, GridRowDetailComposerComponent],
   templateUrl: './data-viewer.component.html',
   styleUrls: ['./data-viewer.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -152,6 +165,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private totalRowCount = 0;
   private nestingDepth = 0;
   private ancestorKeys: readonly string[] = [];
+  private parentQueryParameters: Record<string, unknown> | null = null;
+  public ActiveDrilldownContextRow: DisplayRecord = {};
+  public ActiveDrilldownTargetSlot: GridMasterDetailSlotConfig | null = null;
   private extraDescriptors: IDataViewTypeDescriptor[] = [];
   private isInitialized = false;
   private destroyed = false;
@@ -267,6 +283,37 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     return this.drilldownTabs.length > 0 && this.supportsInlineDrilldownPane();
   }
 
+  public get ActiveDrilldownTabId(): string | null {
+    return this.activeDrilldownTabId;
+  }
+
+  public get ActiveDrilldownTarget(): DrilldownTargetPanelConfig | null {
+    const raw = this.GetActiveViewConfig()['drilldownTarget'];
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const candidate = raw as Partial<DrilldownTargetPanelConfig>;
+      if (candidate.type === 'related-view' || candidate.type === 'related-query') {
+        return candidate as DrilldownTargetPanelConfig;
+      }
+    }
+    return null;
+  }
+
+  public get HasActiveDrilldownTarget(): boolean {
+    return this.HasDrilldownTabs && this.ActiveDrilldownTarget !== null;
+  }
+
+  public get IsAggregatedQuerySchema(): boolean {
+    if (!this.schema || !IsMJDatasetSchema(this.schema) || this.schema.SourceKind !== 'query') {
+      return false;
+    }
+    const analysis = AnalyzeDatasetGrain(this.schema, this.RefinedData);
+    return (
+      analysis.Grain === 'dimension-aggregation' ||
+      analysis.Grain === 'computed-projection' ||
+      analysis.SummaryFieldNames.length > 0
+    );
+  }
+
   @Input()
   public set SelectedKeys(value: string[] | null | undefined) {
     this.selectedKeys = value ? [...value] : [];
@@ -323,6 +370,30 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get AncestorKeys(): readonly string[] {
     return this.ancestorKeys;
+  }
+
+  @Input()
+  public set ParentQueryParameters(value: Record<string, unknown> | null | undefined) {
+    this.parentQueryParameters = value ? { ...value } : null;
+    this.syncRendererInputs();
+  }
+  public get ParentQueryParameters(): Record<string, unknown> | null {
+    return this.parentQueryParameters;
+  }
+
+  private allowDrilldownNavigation?: boolean;
+  /** Explicit host override indicating whether drill-down full-tab navigation is wired. */
+  @Input()
+  public set AllowDrilldownNavigation(value: boolean | undefined) {
+    this.allowDrilldownNavigation = value;
+    this.syncRendererInputs();
+  }
+  public get AllowDrilldownNavigation(): boolean | undefined {
+    return this.allowDrilldownNavigation;
+  }
+
+  public get EffectiveAllowDrilldownNavigation(): boolean {
+    return this.allowDrilldownNavigation ?? this.DrilldownNavigateRequested.observed;
   }
 
   @Input()
@@ -385,6 +456,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Output() public readonly SelectionChange = new EventEmitter<string[]>();
   @Output() public readonly DataChange = new EventEmitter<DisplayRecord[]>();
   @Output() public readonly DrilldownRequested = new EventEmitter<DataViewerDrilldownRequest>();
+  @Output() public readonly DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
+  @Output() public readonly ConfigureDrilldownRequested = new EventEmitter<DataViewerConfigureDrilldownEventArgs>();
   @Output() public readonly DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() public readonly ConfigureRequested = new EventEmitter<void>();
   @Output() public readonly CreateRecordRequested = new EventEmitter<void>();
@@ -836,6 +909,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     if (this.rendererDeclaresInput(ref, 'AncestorKeys')) {
       ref.setInput('AncestorKeys', this.ancestorKeys);
     }
+    if (this.rendererDeclaresInput(ref, 'ParentQueryParameters')) {
+      ref.setInput('ParentQueryParameters', this.parentQueryParameters);
+    }
+    if (this.rendererDeclaresInput(ref, 'AllowDrilldownNavigation')) {
+      ref.setInput('AllowDrilldownNavigation', this.EffectiveAllowDrilldownNavigation);
+    }
     ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
     if ('GeoResolver' in ref.instance) {
       ref.setInput('GeoResolver', this.geoResolver);
@@ -894,6 +973,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       this.SelectionChange.emit([...keys]);
     });
     track(inst.DrilldownRequested, (req) => this.handleRendererDrilldown(req));
+    track(inst.DrilldownNavigateRequested, (e) => this.DrilldownNavigateRequested.emit(e));
     track(inst.DataRequest, (req) => {
       if (req.Sort) {
         this.SetSort(req.Sort);
@@ -918,7 +998,10 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
 
   private supportsInlineDrilldownPane(): boolean {
     const t = String(this.activeViewType ?? '').toLowerCase();
-    return t === 'chart' || t === 'pivot' || t === 'map' || t === 'tagcloud' || t === 'cluster';
+    if (t === 'chart' || t === 'pivot' || t === 'map' || t === 'tagcloud' || t === 'cluster') {
+      return true;
+    }
+    return this.ActiveDrilldownTarget !== null && (t === 'kanban' || t === 'cards' || t === 'graph');
   }
 
   private hydrateDrilldownStateFromActiveConfig(): void {
@@ -1004,6 +1087,29 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     const keyField = ResolvePrimaryKeyField(this.schema);
     const deniedArr = Array.from(deniedSet);
     const prefix = String(this.activeViewType || 'drilldown').toLowerCase();
+    const target = this.ActiveDrilldownTarget;
+    const activeEntry =
+      hydrated.find((entry) => entry.Tab.id === this.activeDrilldownTabId) ?? hydrated[0] ?? null;
+
+    this.ActiveDrilldownTargetSlot = target
+      ? { enabled: true, layout: 'stacked', panels: [target] }
+      : null;
+    this.ActiveDrilldownContextRow = activeEntry
+      ? this.buildDrilldownContextRow(activeEntry)
+      : {};
+
+    const showConnectCta = !target && this.IsAggregatedQuerySchema;
+    const onConnectTarget = showConnectCta
+      ? () => {
+          this.ConfigureDrilldownRequested.emit(
+            new DataViewerConfigureDrilldownEventArgs(
+              this,
+              this.activeViewType,
+              this.ActiveDrilldownContextRow,
+            ),
+          );
+        }
+      : null;
 
     if (!this.drilldownPaneController) {
       this.drilldownPaneController = new MJDrilldownTabsPaneController({
@@ -1014,9 +1120,13 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
         KeyField: keyField,
         DeniedFields: deniedArr,
         TestIdPrefix: prefix,
+        HideBuiltInGrid: Boolean(target),
+        OnConnectTarget: onConnectTarget,
+        ConnectTargetLabel: 'Connect a Detail View or Query →',
         OnTabSelect: (tabId) => {
           this.activeDrilldownTabId = tabId;
           this.syncDrilldownPane();
+          this.cdr.markForCheck();
         },
         OnTabClose: (tabId) => {
           const closed = CloseDrilldownTab(this.drilldownTabs, this.activeDrilldownTabId, tabId);
@@ -1059,6 +1169,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
           this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, rec, rowKey));
         },
       });
+      this.cdr.markForCheck();
       return;
     }
 
@@ -1069,7 +1180,55 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       KeyField: keyField,
       DeniedFields: deniedArr,
       TestIdPrefix: prefix,
+      HideBuiltInGrid: Boolean(target),
+      OnConnectTarget: onConnectTarget,
+      ConnectTargetLabel: 'Connect a Detail View or Query →',
     });
+    this.cdr.markForCheck();
+  }
+
+  /** Builds a synthetic context row from the active drilldown tab's predicates (merged with a unique matched source row when available). */
+  private buildDrilldownContextRow(entry: HydratedDrilldownTab): DisplayRecord {
+    const base: DisplayRecord = entry.Records.length === 1 ? { ...entry.Records[0]! } : {};
+    for (const pred of entry.Tab.filterPredicates) {
+      if (!pred.Field) continue;
+      if (pred.IsBlank) {
+        base[pred.Field] = null;
+      } else if (pred.Value !== null && pred.Value !== undefined) {
+        base[pred.Field] = pred.Value;
+      }
+    }
+    return base;
+  }
+
+  public OnTargetDrilldownOpenRecord(event: DetailOpenRecordEvent): void {
+    const targetEntity = event.EntityName?.trim();
+    if (!targetEntity) {
+      return;
+    }
+    const parentIsSameEntity =
+      !(this.schema && 'SourceKind' in this.schema && this.schema.SourceKind === 'query') &&
+      this.schema?.Name?.trim().toLowerCase() === targetEntity.toLowerCase();
+    if (!parentIsSameEntity) {
+      const relatedEvent = new DataViewerRelatedRecordEventArgs(this, targetEntity, event.RowKey, '', false);
+      this.BeforeRelatedRecordOpen.emit(relatedEvent);
+      if (!relatedEvent.Cancel) {
+        this.AfterRelatedRecordOpen.emit(relatedEvent);
+      }
+      return;
+    }
+    const before = new DataViewerRowEventArgs(this, event.Record, event.RowKey, -1);
+    this.BeforeRowOpen.emit(before);
+    if (!before.Cancel) {
+      this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, event.Record, event.RowKey, -1));
+    }
+  }
+
+  public OnTargetDrilldownRelatedRecord(event: DataViewerRelatedRecordEventArgs): void {
+    this.BeforeRelatedRecordOpen.emit(event);
+    if (!event.Cancel) {
+      this.AfterRelatedRecordOpen.emit(event);
+    }
   }
 
   public OnDrilldownSplitMouseDown(event: MouseEvent): void {

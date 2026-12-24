@@ -187,6 +187,60 @@ export type GridDetailFormContributionSource = 'class' | 'metadata';
 /** Presentation mode for a `record-overview` detail panel. */
 export type GridDetailRecordOverviewMode = 'summary' | 'form-section';
 
+/** Deterministic scalar/array transform applied when binding a parent row or parameter value to a target query parameter. */
+export type RowBindingTransform =
+  | 'identity'
+  | 'date-bucket-start'
+  | 'date-bucket-end-exclusive'
+  | 'date-bucket-end-inclusive'
+  | 'as-array'
+  | 'as-string'
+  | 'as-number'
+  | 'as-year';
+
+/** Value origin for a declarative drilldown parameter or filter binding. */
+export type RowBindingValueSource = 'row-field' | 'parent-param' | 'static';
+
+/** Scalar or scalar-array value accepted by declarative static bindings. */
+export type RowBindingScalarValue = string | number | boolean | readonly (string | number)[] | null;
+
+/** Provenance grade classifying how tightly a drilldown filter maps from parent row to target dataset. */
+export type RowBindingProvenance = 'exact-key' | 'exact-attribute' | 'date-bucket-range' | 'computed-explicit';
+
+/** Declarative parameter binding feeding a target saved query from a parent row, parent query parameter, or static literal. */
+export interface GridDetailQueryParamBinding {
+  parameterName: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  source: RowBindingValueSource; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentParam?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  staticValue?: RowBindingScalarValue; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  transform?: RowBindingTransform; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  dateGranularity?: ChartDateBucket; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  required?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Predicate operator supported by generalized row-to-view filter bindings. */
+export type RowFilterBindingOp = 'eq' | 'date-bucket' | 'in' | 'gte' | 'lte' | 'contains';
+
+/** Generalized predicate binding compiling a parent row/parameter value into a dialect-safe target view filter. */
+export interface GridDetailRowFilterBinding {
+  targetField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  op: RowFilterBindingOp; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  source: RowBindingValueSource; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentParam?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  staticValue?: RowBindingScalarValue; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  dateGranularity?: ChartDateBucket; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  matchNullAsIsNull?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  provenance?: RowBindingProvenance; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Named entity anchor mapping a Query row column onto a canonical MJ entity primary key. */
+export interface GridDetailEntityAnchorConfig {
+  entityName: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  keyField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /** Declarative panel displaying a curated record summary or form-section overview. */
 export interface GridDetailRecordOverviewPanelConfig {
   id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -196,6 +250,7 @@ export interface GridDetailRecordOverviewPanelConfig {
   columns?: 2 | 3 | 4; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showOpenRecordButton?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   mode?: GridDetailRecordOverviewMode; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  entityAnchor?: GridDetailEntityAnchorConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Declarative panel embedding a live nested viewer filtered to a related entity. */
@@ -217,9 +272,32 @@ export interface GridDetailRelatedViewPanelConfig {
   savedViewId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   viewType?: GridDetailNestedViewType; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   displayConfig?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  filterBindings?: readonly GridDetailRowFilterBinding[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   maxRows?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   masterDetail?: GridMasterDetailSlotConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showOpenFullButton?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
+
+/** Declarative panel embedding a live parameterized saved query inside an expanded row or drilldown tab. */
+export interface GridDetailRelatedQueryPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'related-query'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  queryId: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  queryName?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parameterBindings: readonly GridDetailQueryParamBinding[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  staticParameters?: Record<string, RowBindingScalarValue>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  viewType?: GridDetailNestedViewType; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  displayConfig?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  maxRows?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  masterDetail?: GridMasterDetailSlotConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showOpenFullButton?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Target-bound drilldown panel supported across Chart, Pivot, Map, Kanban, Cards, TagCloud, Cluster, and Graph modalities. */
+export type DrilldownTargetPanelConfig =
+  | GridDetailRelatedViewPanelConfig
+  | GridDetailRelatedQueryPanelConfig;
 
 /** Declarative panel recursively expanding child rows of a self-referencing entity. */
 export interface GridDetailSelfHierarchyPanelConfig {
@@ -249,12 +327,14 @@ export interface GridDetailFormContributionPanelConfig {
   rowId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   source?: GridDetailFormContributionSource; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showChrome?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  entityAnchor?: GridDetailEntityAnchorConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Discriminated union of all declarative master-detail row panel configurations. */
 export type GridDetailPanelConfig =
   | GridDetailRecordOverviewPanelConfig
   | GridDetailRelatedViewPanelConfig
+  | GridDetailRelatedQueryPanelConfig
   | GridDetailSelfHierarchyPanelConfig
   | GridDetailCustomSlotPanelConfig
   | GridDetailFormContributionPanelConfig;
@@ -311,6 +391,7 @@ export interface CardsViewConfigSpec {
   groupByField?: string | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showQuickActions?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   enableMultiSelect?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Numeric aggregation shown in Kanban column & swimlane summary chips. */
@@ -341,6 +422,7 @@ export interface KanbanViewConfigSpec {
   enableQuickAdd?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   allowCardDrag?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   compactMode?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Legend placement options for Chart view types. */
@@ -374,6 +456,7 @@ export interface ChartViewConfigSpec {
   activeDrilldownTabId?: string | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   drilldownSplitSize?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   compactCardMode?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Serializable value metric entry inside {@link PivotViewConfigSpec}. */
@@ -478,6 +561,7 @@ export interface PivotViewConfigSpec {
   activeDrilldownTabId?: string | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   drilldownSplitSize?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   compactCardMode?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Timeline zoom granularity. */
@@ -571,6 +655,7 @@ export interface MapViewConfigSpec {
   showUnmappedIndicator?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   spatialBoundsFilter?: MapBoundingBoxFilter | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   displayState?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Persisted semantic label for a single cluster ID. */
@@ -599,6 +684,7 @@ export interface ClusterViewConfigSpec {
   showOutlierCallouts?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showSemanticLabels?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   cachedLabels?: ClusterLabelCache | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Weight aggregation mode for Tag Cloud sizing. */
@@ -620,6 +706,7 @@ export interface TagCloudViewConfigSpec {
   drilldownTabs?: SerializableDrilldownTab[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   activeDrilldownTabId?: string | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   drilldownSplitSize?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Layout algorithm supported by `GraphViewType`. */
@@ -642,6 +729,7 @@ export interface GraphViewConfigSpec {
   directedEdges?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   drilldownTabs?: SerializableDrilldownTab[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   activeDrilldownTabId?: string | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  drilldownTarget?: DrilldownTargetPanelConfig | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Orientation supported by `HierarchyViewType`. */

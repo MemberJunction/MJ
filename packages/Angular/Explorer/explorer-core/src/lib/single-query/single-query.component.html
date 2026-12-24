@@ -1,7 +1,9 @@
 <mj-query-viewer
   [Provider]="Provider"
   [QueryId]="CleanQueryId"
+  [MappedParameters]="MappedParametersForViewer"
   [AutoRun]="true"
   (QueryStart)="OnQueryStart()"
-  (QueryComplete)="OnQueryComplete($any($event))">
+  (QueryComplete)="OnQueryComplete($any($event))"
+  (DrilldownNavigateRequested)="OnDrilldownNavigateRequested($event)">
 </mj-query-viewer>

@@ -44,6 +44,7 @@ import {
   type FormDetailContributionDescriptor,
   type InboundRelationshipDescriptor,
   type InboundRelationshipKindBadge,
+  type IMJDatasetSchema,
   type SavedViewSummaryOption,
 } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
@@ -374,6 +375,21 @@ export function MarkMasterDetailDiscoverySeen(): void {
           </div>
         }
 
+        <!-- Unified Schema-Driven Interop (Related Queries, Binding Mapper & Row 1 Test) -->
+        @if (MasterDetailEnabled && EntityDatasetSchema) {
+          <div class="grid-shared-md-sheet" data-testid="grid-shared-master-detail-sheet">
+            <mj-master-detail-prop-sheet
+              [Provider]="ProviderToUse"
+              [Schema]="EntityDatasetSchema"
+              [Config]="MasterDetailSlotConfig"
+              [ShowDiscoveryBanner]="false"
+              [ShowEnableToggle]="false"
+              [ShowExistingPanels]="false"
+              (ConfigChange)="OnSharedMasterDetailConfigChange($event)">
+            </mj-master-detail-prop-sheet>
+          </div>
+        }
+
         <!-- Configured Panels List -->
         @if (MasterDetailEnabled) {
           <div class="grid-panel-list" data-testid="master-detail-panel-list">
@@ -383,6 +399,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
               </div>
             } @else {
               @for (panel of Panels; track panel.id; let idx = $index) {
+                @if (panel.type !== 'related-query') {
                 <div class="grid-panel-card" [attr.data-panel-id]="panel.id">
                   <div class="grid-panel-card-top">
                     <div class="grid-panel-card-meta">
@@ -515,6 +532,7 @@ export function MarkMasterDetailDiscoverySeen(): void {
                     </div>
                   }
                 </div>
+                }
               }
             }
           </div>
@@ -594,6 +612,8 @@ export class GridViewPropSheetComponent
   private readonly cdr = inject(ChangeDetectorRef);
   private _entity: EntityInfo | null = null;
   private _config: GridViewConfigSpec = {};
+  private cachedEntityDatasetSchema: IMJDatasetSchema | null = null;
+  private cachedMasterDetailSlotConfig: GridMasterDetailSlotConfig = { enabled: false, panels: [] };
   private destroyed = false;
   private metadataGeneration = 0;
 
@@ -617,6 +637,7 @@ export class GridViewPropSheetComponent
       md && !Array.isArray(md.panels) && md.panels !== undefined
         ? { ...raw, masterDetail: { ...md, panels: [] } }
         : { ...raw };
+    this.syncCachedMasterDetailSlot();
     this.preloadSavedViewsForConfiguredPanels();
   }
   public get Config(): GridViewConfigSpec {
@@ -1126,6 +1147,8 @@ export class GridViewPropSheetComponent
         return 'Related View';
       case 'self-hierarchy':
         return 'Recursive Tree';
+      case 'related-query':
+        return 'Related Query';
       case 'form-contribution':
         return 'Form Panel';
       case 'custom-slot':
@@ -1169,6 +1192,7 @@ export class GridViewPropSheetComponent
 
   private emitConfig(next: GridViewConfigSpec): void {
     this._config = next;
+    this.syncCachedMasterDetailSlot();
     this.ConfigChange.emit(next);
     this.cdr.markForCheck();
   }
@@ -1212,6 +1236,7 @@ export class GridViewPropSheetComponent
   }
 
   private recomputeEntityMetadata(): void {
+    this.cachedEntityDatasetSchema = this._entity ? this.buildSafeEntitySchema(this._entity) : null;
     const generation = ++this.metadataGeneration;
     if (!this._entity) {
       this.SelfReferencingFields = [];
@@ -1335,6 +1360,25 @@ export class GridViewPropSheetComponent
     } finally {
       this.loadingSavedViewsForEntityId.delete(entityId);
     }
+  }
+
+  public get EntityDatasetSchema(): IMJDatasetSchema | null {
+    return this.cachedEntityDatasetSchema;
+  }
+
+  public get MasterDetailSlotConfig(): GridMasterDetailSlotConfig {
+    return this.cachedMasterDetailSlotConfig;
+  }
+
+  private syncCachedMasterDetailSlot(): void {
+    this.cachedMasterDetailSlotConfig = this._config.masterDetail ?? { enabled: false, panels: [] };
+  }
+
+  public OnSharedMasterDetailConfigChange(nextSlot: GridMasterDetailSlotConfig): void {
+    this.emitConfig({
+      ...this.Config,
+      masterDetail: nextSlot,
+    });
   }
 
   private buildSafeEntitySchema(entity: EntityInfo) {

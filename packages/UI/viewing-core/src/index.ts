@@ -51,3 +51,6 @@ export * from './projections/spatial-filter.util.js';
 export * from './relationships/inbound-relationships.js';
 export * from './relationships/saved-view-detail.helper.js';
 export * from './contracts/form-detail-contribution.contracts.js';
+
+// Bidirectional View <-> Query Interoperability Kernel (Grain Analyzer, Discovery, Binding Compilers)
+export * from './interoperability/index.js';

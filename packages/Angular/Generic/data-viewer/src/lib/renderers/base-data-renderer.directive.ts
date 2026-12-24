@@ -12,6 +12,7 @@ import type { IDataRenderer } from '../contracts/data-renderer.contracts';
 import type {
   DataViewerCellEditEventArgs,
   DataViewerDataRequest,
+  DataViewerDrilldownNavigateEventArgs,
   DataViewerDrilldownRequest,
   DataViewerEventMoveEventArgs,
   DataViewerEventResizeEventArgs,
@@ -195,6 +196,16 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
     return this._ancestorKeys;
   }
 
+  private _parentQueryParameters: Record<string, unknown> | null = null;
+  @Input()
+  public set ParentQueryParameters(value: Record<string, unknown> | null | undefined) {
+    this._parentQueryParameters = value ? { ...value } : null;
+    this.MarkForCheck();
+  }
+  public get ParentQueryParameters(): Record<string, unknown> | null {
+    return this._parentQueryParameters;
+  }
+
   @Input()
   public set AriaLabel(value: string) {
     const next = value ?? 'Data view';
@@ -243,6 +254,8 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Output() public readonly ConfigChange = new EventEmitter<TConfig>();
   @Output() public readonly SelectionChange = new EventEmitter<string[]>();
   @Output() public readonly DrilldownRequested = new EventEmitter<DataViewerDrilldownRequest>();
+  @Input() public AllowDrilldownNavigation?: boolean;
+  @Output() public readonly DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
   @Output() public readonly DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() public readonly ConfigureRequested = new EventEmitter<void>();
   @Output() public readonly CreateRecordRequested = new EventEmitter<void>();

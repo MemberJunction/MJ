@@ -7,9 +7,13 @@ import { CompositeKey, Metadata } from '@memberjunction/core';
 @Component({
   standalone: false,
     selector: 'mj-query-resource',
-    template: `<mj-single-query [Provider]="Provider" [QueryId]="Data.ResourceRecordID" (LoadComplete)="NotifyLoadComplete()" (LoadStarted)="NotifyLoadStarted()"></mj-single-query>`
+    template: `<mj-single-query [Provider]="Provider" [QueryId]="Data.ResourceRecordID" [Parameters]="QueryParameters" (LoadComplete)="NotifyLoadComplete()" (LoadStarted)="NotifyLoadStarted()"></mj-single-query>`
 })
 export class QueryResource extends BaseResourceComponent implements OnInit {
+    public get QueryParameters(): Record<string, unknown> | null {
+        const params = this.Data?.Configuration?.['parameters'];
+        return params && typeof params === 'object' && !Array.isArray(params) ? (params as Record<string, unknown>) : null;
+    }
     ngOnInit(): void {
         super.ngOnInit();
     }

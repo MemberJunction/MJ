@@ -4,7 +4,7 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewIni
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
-import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GeoDataEngine, MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
@@ -15,6 +15,7 @@ import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasour
 import {
   MJDataViewerComponent,
   type DataViewerDataRequest,
+  type DataViewerDrilldownNavigateEventArgs,
   type DataViewerDrilldownRequest,
   type DataViewerRelatedRecordEventArgs,
   type DataViewerRowEventArgs,
@@ -458,7 +459,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
   private _overrideWhereClause: string | undefined = undefined;
-  private _extraFilter: string | undefined = undefined;
+  private _extraFilter: string | PlatformSQL | undefined = undefined;
   private _replaceViewWhereClause: boolean = false;
   private _suppressFilterDrilldownReset: boolean = false;
 
@@ -467,10 +468,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * (unlike {@link OverrideWhereClause}, which replaces the saved view's `WhereClause`).
    */
   @Input()
-  get ExtraFilter(): string | undefined {
+  get ExtraFilter(): string | PlatformSQL | undefined {
     return this._extraFilter;
   }
-  set ExtraFilter(value: string | undefined) {
+  set ExtraFilter(value: string | PlatformSQL | undefined) {
     if (value === this._extraFilter) {
       return;
     }
@@ -838,6 +839,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * panel; the container just forwards the request. See {@link IViewRenderer.configureRequested}.
    */
   @Output() ConfigureRequested = new EventEmitter<void>();
+  /** Fired when a nested detail panel or target-bound drilldown requests opening a View or Query in a full tab. */
+  @Input() AllowDrilldownNavigation?: boolean;
+  @Output() DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
 
   /**
    * The initial/active view type to open in, by `MJ: View Types` row ID. Hosts that persist
@@ -1752,7 +1756,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     draftFiltersEmpty: boolean;
     replaceViewWhereClause: boolean;
     hasDraftChanges: boolean;
-    effectiveExtraFilter: string | undefined;
+    effectiveExtraFilter: string | PlatformSQL | undefined;
   } {
     const view = this._viewEntity;
     const isPathB = Boolean(view && (this.ViewHasProperties || view.CustomWhereClause || view.SmartFilterEnabled));
@@ -1766,11 +1770,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const hasDraftChanges = this._overrideFilterState !== undefined || replaceViewWhereClause;
 
     const overrideClause = this._overrideWhereClause?.trim() || undefined;
-    const additiveClause = this._extraFilter?.trim() || undefined;
-    let effectiveExtraFilter: string | undefined;
+    const additiveClause: string | PlatformSQL | undefined =
+      typeof this._extraFilter === 'string'
+        ? (this._extraFilter.trim() || undefined)
+        : this._extraFilter && IsPlatformSQL(this._extraFilter)
+          ? this._extraFilter
+          : undefined;
+    let effectiveExtraFilter: string | PlatformSQL | undefined;
     if (replaceViewWhereClause) {
       if (overrideClause && additiveClause) {
-        effectiveExtraFilter = `(${overrideClause}) AND (${additiveClause})`;
+        if (IsPlatformSQL(additiveClause)) {
+          effectiveExtraFilter = {
+            default: `(${overrideClause}) AND (${additiveClause.default})`,
+            ...(additiveClause.sqlserver ? { sqlserver: `(${overrideClause}) AND (${additiveClause.sqlserver})` } : {}),
+            ...(additiveClause.postgresql ? { postgresql: `(${overrideClause}) AND (${additiveClause.postgresql})` } : {}),
+          };
+        } else {
+          effectiveExtraFilter = `(${overrideClause}) AND (${additiveClause})`;
+        }
       } else {
         effectiveExtraFilter = overrideClause ?? additiveClause;
       }

@@ -2,8 +2,10 @@ import { Injectable, OnDestroy } from '@angular/core';
 import { WorkspaceStateManager, NavItem, DynamicNavItem, TabRequest, ApplicationManager } from '@memberjunction/ng-base-application';
 import type { WorkspaceTab } from '@memberjunction/ng-base-application';
 import { DashboardNavigationOptions, NavigationOptions } from './navigation.interfaces';
+import type { DrilldownNavigateRequest } from './navigation.interfaces';
 import { IsRecordTabsStyle, RECORDS_RESOURCE_TYPE, FORM_MODE_QUERY_PARAM, IsRecordsTabConfiguration, RecordSourceContext, GetRecordSourceContext, TruncateRecordOriginChain } from './record-open-style';
 import { CompositeKey, Metadata, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
+import type { PlatformSQL } from '@memberjunction/core';
 import { fromEvent, BehaviorSubject, Subject, Subscription, Observable, combineLatest } from 'rxjs';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { map, distinctUntilChanged, filter, scan } from 'rxjs/operators';
@@ -1191,14 +1193,17 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
-    let forceNew = this.shouldForceNewTab(options);
+    const hasExtraFilter = Boolean(options?.extraFilter);
+    let forceNew = this.shouldForceNewTab(options) || hasExtraFilter;
+    const title = hasExtraFilter && !viewName.includes('(Filtered)') ? `${viewName} (Filtered)` : viewName;
 
     const request: TabRequest = {
       ApplicationId: appId,
-      Title: viewName,
+      Title: title,
       Configuration: {
         resourceType: 'MJ: User Views',
         viewId,
+        ExtraFilter: options?.extraFilter,
         recordId: viewId  // Also needed in Configuration for tab-container.component to populate ResourceRecordID
       },
       ResourceRecordId: viewId,
@@ -1416,7 +1421,7 @@ export class NavigationService implements OnDestroy {
    */
   public OpenDynamicView(
     entityName: string,
-    extraFilter?: string,
+    extraFilter?: string | PlatformSQL,
     options?: NavigationOptions
   ): string {
     const appId = this.getDefaultApplicationId();
@@ -1481,7 +1486,8 @@ export class NavigationService implements OnDestroy {
     })) {
       return '';
     }
-    let forceNew = this.shouldForceNewTab(options);
+    const hasParams = Boolean(options?.parameters && Object.keys(options.parameters).length > 0);
+    let forceNew = this.shouldForceNewTab(options) || hasParams;
 
     const request: TabRequest = {
       ApplicationId: appId,
@@ -1489,6 +1495,7 @@ export class NavigationService implements OnDestroy {
       Configuration: {
         resourceType: 'Queries',
         queryId,
+        parameters: hasParams ? options!.parameters : undefined,
         recordId: queryId  // Also needed in Configuration for tab-container.component to populate ResourceRecordID
       },
       ResourceRecordId: queryId,
@@ -1503,6 +1510,49 @@ export class NavigationService implements OnDestroy {
     } else {
       return this.workspaceManager.OpenTab(request, appColor);
     }
+  }
+
+  /**
+   * Canonical drill-down navigation handler preserving full cross-platform `PlatformSQL` filters,
+   * `SavedViewID + ExtraFilter` combinations, and bound `QueryID + Parameters`.
+   */
+  public OpenDrilldownTarget(
+    event: DrilldownNavigateRequest,
+    options?: NavigationOptions
+  ): string {
+    if (!event || !event.Options) {
+      return '';
+    }
+    if (event.TargetKind === 'query' && event.Options.QueryID) {
+      return this.OpenQuery(
+        event.Options.QueryID,
+        event.Options.QueryName || event.Options.Label || 'Query',
+        {
+          ...options,
+          ...(event.Options.Parameters ? { parameters: event.Options.Parameters } : {}),
+        }
+      );
+    }
+    if (event.TargetKind === 'view') {
+      if (event.Options.SavedViewID) {
+        return this.OpenView(
+          event.Options.SavedViewID,
+          event.Options.Label || event.Options.EntityName || 'View',
+          {
+            ...options,
+            ...(event.Options.ExtraFilter ? { extraFilter: event.Options.ExtraFilter } : {}),
+          }
+        );
+      }
+      if (event.Options.EntityName) {
+        return this.OpenDynamicView(
+          event.Options.EntityName,
+          event.Options.ExtraFilter,
+          options
+        );
+      }
+    }
+    return '';
   }
 
   /**
