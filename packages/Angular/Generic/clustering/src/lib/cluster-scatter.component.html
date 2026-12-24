@@ -23,6 +23,7 @@
     [NeighborHighlightCount]="NeighborHighlightCount"
     [MinZoom]="MinZoom"
     [MaxZoom]="MaxZoom"
+    [HideTableToggle]="HideTableToggle"
     [EmptyTemplate]="mjEmptyTpl"
     [TooltipTemplate]="mjTooltipTpl"
     [DetailCardTemplate]="mjDetailCardTpl"
@@ -66,7 +67,10 @@
             [EntityName]="EntityName"
             [Record]="point.Metadata"
             Variant="detail"
-            CssClass="detail-entity-card">
+            [ShowOpenButton]="true"
+            CssClass="detail-entity-card"
+            (CardClicked)="PointClicked.emit(point)"
+            (OpenRequested)="OpenRecordRequested.emit(point)">
         </mj-entity-card>
     }
 </ng-template>

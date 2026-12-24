@@ -3,7 +3,7 @@ import { EntityInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { GraphQLAIClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { ClusterLabelCache } from '@memberjunction/viewing-core';
+import { BuildCompositeKey, ClusterLabelCache } from '@memberjunction/viewing-core';
 import { capture, createFakeProvider, query, queryAll, renderComponentFixture, text } from '@memberjunction/ng-test-utils';
 import { ClusteringModule } from '../clustering.module';
 import { ClusteringService } from '../clustering.service';
@@ -230,6 +230,154 @@ describe('ClusterViewRendererComponent (DOM)', () => {
     expect(getEntitySpy).not.toHaveBeenCalled();
     expect(savedEntities).toHaveLength(0);
     expect(fixture.componentInstance.SaveListNotice).toContain('missing valid entity RecordID');
+  });
+
+  it('Bug 1: emits real entity PK (never VectorKey) when clicking points/members with bare, prefixed ID|, paginated, custom PK, composite PK, or missing RecordID', async () => {
+    const queriesEntity = new EntityInfo({
+      ID: 'E-QRY-01',
+      Name: 'MJ: Queries',
+      DisplayName: 'Queries',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true },
+      ],
+    });
+    const fakeProvider = createFakeProvider({ runViewResults: [] });
+
+    const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+      imports: [ClusteringModule],
+      setup: (c) => {
+        c.Provider = fakeProvider;
+        c.entity = queriesEntity;
+        // Simulates page 1 containing only 1 of the clustered records
+        c.records = [{ ID: '11111111-1111-1111-1111-111111111111', Name: 'Loaded Query', Extra: 'full-row' }];
+        c.Points = [
+          {
+            X: 10,
+            Y: 10,
+            ClusterId: 0,
+            Label: 'Loaded Query',
+            VectorKey: 'ERD-VEC-001',
+            Metadata: { RecordID: 'ID|11111111-1111-1111-1111-111111111111', Name: 'Loaded Query' },
+          },
+          {
+            X: 20,
+            Y: 20,
+            ClusterId: 0,
+            Label: 'Off-Page Query (prefixed)',
+            VectorKey: 'ERD-VEC-002',
+            Metadata: { RecordID: 'ID|22222222-2222-2222-2222-222222222222', Name: 'Off-Page Query' },
+          },
+          {
+            X: 30,
+            Y: 30,
+            ClusterId: 0,
+            Label: 'Off-Page Query (bare)',
+            VectorKey: 'ERD-VEC-003',
+            Metadata: { RecordID: '33333333-3333-3333-3333-333333333333', Name: 'Off-Page Bare' },
+          },
+          {
+            X: 40,
+            Y: 40,
+            ClusterId: 0,
+            Label: 'Missing RecordID',
+            VectorKey: 'ERD-VEC-004',
+            Metadata: { Name: 'Orphan Vector' },
+          },
+        ];
+        c.Clusters = [{ Id: 0, Label: 'Analytics Queries', Color: '#5b8def', MemberCount: 4 }];
+      },
+    });
+
+    const comp = fixture.componentInstance;
+    const selected = capture<unknown>(comp.recordSelected);
+    const opened = capture<unknown>(comp.recordOpened);
+
+    // 1. Prefixed ID|<uuid> matches loaded record in this.records
+    comp.OnPointClicked(comp.Points[0]);
+    expect(selected[0]).toEqual({ ID: '11111111-1111-1111-1111-111111111111', Name: 'Loaded Query', Extra: 'full-row' });
+
+    // 2. Prefixed ID|<uuid> NOT in this.records strips ID| and emits real entity PK (never VectorKey)
+    comp.OnPointClicked(comp.Points[1]);
+    expect(selected[1]).toEqual({ ID: '22222222-2222-2222-2222-222222222222' });
+    const builtKey = BuildCompositeKey(selected[1] as Record<string, unknown>, queriesEntity);
+    expect(builtKey.HasValue).toBe(true);
+    expect(builtKey.KeyValuePairs).toEqual([{ FieldName: 'ID', Value: '22222222-2222-2222-2222-222222222222' }]);
+
+    // 3. Bare UUID NOT in this.records emits real entity PK (never VectorKey)
+    comp.OnOpenRecordRequested(comp.Points[2]);
+    expect(opened[0]).toEqual({ ID: '33333333-3333-3333-3333-333333333333' });
+
+    // 4. Missing RecordID emits NOTHING (never falls back to { ID: point.VectorKey })
+    const countBefore = selected.length;
+    comp.OnPointClicked(comp.Points[3]);
+    comp.OnOpenRecordRequested(comp.Points[3]);
+    expect(selected.length).toBe(countBefore);
+    expect(opened.length).toBe(1);
+
+    // 5. Custom primary key field name (non-ID) and composite primary key
+    const customPkEntity = new EntityInfo({
+      ID: 'E-CUSTOM-PK',
+      Name: 'CustomItems',
+      DisplayName: 'Custom Items',
+      Fields: [
+        { ID: 'F1', Name: 'OrderID', Type: 'int', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F2', Name: 'LineNumber', Type: 'int', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F3', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true },
+      ],
+    });
+    comp.entity = customPkEntity;
+    comp.records = [{ OrderID: 10, LineNumber: 2, Name: 'Loaded Order Line' }];
+    // Reversed field order in RecordID still matches the loaded record via canonical PK ordering (L5)
+    comp.OnPointClicked({
+      X: 50,
+      Y: 50,
+      ClusterId: 0,
+      Label: 'Order Line',
+      VectorKey: 'ERD-VEC-COMP',
+      Metadata: { RecordID: 'LineNumber|2||OrderID|10' },
+    });
+    expect(selected[selected.length - 1]).toEqual({ OrderID: 10, LineNumber: 2, Name: 'Loaded Order Line' });
+
+    comp.records = [];
+    comp.OnPointClicked({
+      X: 50,
+      Y: 50,
+      ClusterId: 0,
+      Label: 'Order Line Off-Page',
+      VectorKey: 'ERD-VEC-COMP-2',
+      Metadata: { RecordID: 'OrderID|10||LineNumber|3' },
+    });
+    expect(selected[selected.length - 1]).toEqual({ OrderID: '10', LineNumber: '3' });
+    const compKey = BuildCompositeKey(selected[selected.length - 1] as Record<string, unknown>, customPkEntity);
+    expect(compKey.KeyValuePairs).toEqual([
+      { FieldName: 'OrderID', Value: '10' },
+      { FieldName: 'LineNumber', Value: '3' },
+    ]);
+
+    // Partially-empty composite key is rejected (never emitted or saved) (L-1)
+    const countBeforeMalformed = selected.length;
+    comp.OnPointClicked({
+      X: 55,
+      Y: 55,
+      ClusterId: 0,
+      Label: 'Malformed Composite',
+      VectorKey: 'ERD-VEC-BAD-COMP',
+      Metadata: { RecordID: 'OrderID|10||LineNumber|' },
+    });
+    expect(selected.length).toBe(countBeforeMalformed);
+
+    // 6. Bug 4: hosted inside Data Explorer hides redundant View as table toggle & collapses A11y summary strip
+    comp.entity = queriesEntity;
+    comp.Points = [
+      { X: 10, Y: 10, ClusterId: 0, Label: 'Q1', VectorKey: 'v1', Metadata: { RecordID: '11111111-1111-1111-1111-111111111111' } },
+      { X: 20, Y: 20, ClusterId: 0, Label: 'Q2', VectorKey: 'v2', Metadata: { RecordID: '22222222-2222-2222-2222-222222222222' } },
+      { X: 15, Y: 25, ClusterId: 0, Label: 'Q3', VectorKey: 'v3', Metadata: { RecordID: '33333333-3333-3333-3333-333333333333' } },
+    ];
+    comp.Clusters = [{ Id: 0, Label: 'Analytics Queries', Color: '#5b8def', MemberCount: 3 }];
+    fixture.detectChanges();
+    expect(query(fixture, '[data-mj-table-toggle="true"]')).toBeNull();
+    expect(query(fixture, '[data-mj-a11y-bar="true"]')?.classList.contains('mj-a11y-sr-only')).toBe(true);
   });
 
   describe('Semantic Hull Badge Sync & 2-Tier Cluster Label Caching', () => {

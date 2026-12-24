@@ -3,7 +3,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { EntityInfo } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
-import { renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { createFakeProvider, renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { ApplyUniversalRefinements } from '@memberjunction/ng-data-viewer';
 import { EntityViewerComponent } from './entity-viewer.component';
 import { ViewTypeEngine } from '../view-types/view-type.engine';
@@ -282,6 +282,66 @@ describe('EntityViewerComponent (DOM)', () => {
 
     c.RefreshInPlace();
     expect(c._pendingReloadKeepsPage).toBe(false);
+  });
+
+  it('Refresh({ PreservePage: true }) stays on the current page while default Refresh() resets to page 1', () => {
+    const f = render({ entity: ENTITY });
+    const c = f.componentInstance;
+    c.Records = null;
+    c.Pagination.currentPage = 2;
+    const loadSpy = vi.spyOn(c, 'LoadData').mockResolvedValue();
+
+    c.Refresh({ PreservePage: true });
+    expect(c.Pagination.currentPage).toBe(2);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    c.Refresh();
+    expect(c.Pagination.currentPage).toBe(0);
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('clamps an out-of-range page after an in-place refresh shrinks TotalRowCount without emitting an empty DataLoaded flash', async () => {
+    const realEntity = new EntityInfo({
+      ID: 'E-ACC-CLAMP',
+      Name: 'Accounts',
+      DisplayName: 'Accounts',
+      Fields: [
+        { ID: 'F-ID', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'F-NAME', Name: 'Name', Type: 'nvarchar', AllowsNull: false, IsNameField: true },
+      ],
+    });
+    const fakeProvider = createFakeProvider({ runViewResults: [] });
+    let callNum = 0;
+    const nextResult = () => {
+      callNum++;
+      if (callNum === 1) {
+        return { Success: true, Results: [], TotalRowCount: 40, RowCount: 0 };
+      }
+      return { Success: true, Results: [{ ID: 'row-1', Name: 'Remaining' }], TotalRowCount: 40, RowCount: 1 };
+    };
+    fakeProvider.RunView = vi.fn().mockImplementation(async () => nextResult());
+    fakeProvider.RunViews = vi.fn().mockImplementation(async (params: unknown[]) => {
+      const res = nextResult();
+      return params.map(() => res);
+    });
+
+    const f = render({ entity: realEntity });
+    const c = f.componentInstance;
+    c.Provider = fakeProvider;
+    c.Records = null;
+    c.Pagination.pageSize = 50;
+    c.Pagination.currentPage = 2; // Page 3 (0-based 2), beyond the 1 remaining page
+
+    const emittedCounts: number[] = [];
+    c.DataLoaded.subscribe((e) => emittedCounts.push(e.loadedRowCount));
+
+    await c.LoadData();
+    // Allow queued clamped LoadData triggered in finally to settle
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(c.Pagination.currentPage).toBe(0);
+    expect(emittedCounts).not.toContain(0);
+    expect(emittedCounts).toEqual([1]);
   });
 });
 
