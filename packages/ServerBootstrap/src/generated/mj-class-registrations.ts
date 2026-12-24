@@ -2047,11 +2047,12 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (10 classes)
+// @memberjunction/testing-engine (11 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
@@ -4071,6 +4072,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
@@ -4143,11 +4145,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
-    DuckDuckGoWebSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
@@ -4347,11 +4349,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
-    RunRecordProcessAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
@@ -4496,7 +4498,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1924;
+export const CLASS_REGISTRATIONS_COUNT = 1925;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

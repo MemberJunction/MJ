@@ -1,0 +1,226 @@
+import { Command, Flags } from '@oclif/core';
+import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import {
+  BuildEstateCertPlan,
+  BuildEstateCertReceipt,
+  CreateDefaultEstateStepRunner,
+  DEFAULT_ESTATE_DAG,
+  ExecuteEstateCertPlan,
+  LoadEstateDagConfig,
+  ParseDialects,
+  RedactPlanSecrets,
+  type EstateCertPlan,
+  type EstateLayerConfig,
+  type EstateStepRunner,
+  type EstateTier,
+} from '../../lib/estate-certify/index.js';
+
+/** Runs a git command and returns trimmed stdout (throws on failure). */
+export type GitRunner = (args: readonly string[]) => string;
+
+const defaultGitRunner: GitRunner = (args) =>
+  execFileSync('git', [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** Resolves a git ref to a full commit SHA via `git rev-parse --verify <ref>^{commit}`. */
+export function ResolveGitCommit(ref: string, git: GitRunner = defaultGitRunner): string {
+  try {
+    const sha = git(['rev-parse', '--verify', `${ref}^{commit}`]).trim();
+    if (!sha) {
+      throw new Error(`git rev-parse returned an empty commit SHA for '${ref}'`);
+    }
+    return sha;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Unable to resolve git ref '${ref}' to a commit: ${detail}`);
+  }
+}
+
+/** Verifies that `--ref` resolves cleanly, and for non-dry-run matches `HEAD` with a clean tracked tree. */
+export function VerifyRefAndWorkingTree(
+  ref: string,
+  dryRun: boolean,
+  git: GitRunner = defaultGitRunner,
+): { GitSha: string; ErrorMessage?: string } {
+  const gitSha = ResolveGitCommit(ref, git);
+  if (dryRun) {
+    return { GitSha: gitSha };
+  }
+  const headSha = ResolveGitCommit('HEAD', git);
+  if (gitSha !== headSha) {
+    return {
+      GitSha: gitSha,
+      ErrorMessage: `Ref '${ref}' resolves to ${gitSha}, which does not match HEAD (${headSha}). Check out '${ref}' before running estate certification.`,
+    };
+  }
+  const dirtyOutput = git(['status', '--porcelain', '--untracked-files=no']).trim();
+  if (dirtyOutput.length > 0) {
+    return {
+      GitSha: gitSha,
+      ErrorMessage: `Tracked working tree is not clean. Commit or stash changes before running estate certification:\n${dirtyOutput}`,
+    };
+  }
+  return { GitSha: gitSha };
+}
+
+async function writeReceiptFile(filePath: string, data: unknown): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+function hasCommitsSinceTag(layer: EstateLayerConfig, ref: string): boolean {
+  if (layer.HasNewCommitsSincePriorEdge !== undefined) {
+    return layer.HasNewCommitsSincePriorEdge;
+  }
+  if (!layer.LastEdgeTag) {
+    return true;
+  }
+  try {
+    const countRaw = execFileSync(
+      'git',
+      ['rev-list', '--count', `${layer.LastEdgeTag}..${ref}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+    return Number.parseInt(countRaw, 10) > 0;
+  } catch {
+    return true;
+  }
+}
+
+export default class TestEstateCertify extends Command {
+  static description =
+    'Plan or execute layered OpenApp estate certification (world seeding, no-teardown integration suites, tiered benchmarks, UI regression, and SHA-bound certification receipt)';
+
+  static examples = [
+    '<%= config.bin %> <%= command.id %> --ref=HEAD --tier=edge --dry-run',
+    '<%= config.bin %> <%= command.id %> --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --dry-run --receipt-out=./release-cert-receipt.json',
+    '<%= config.bin %> <%= command.id %> --ref=HEAD --apps=core-mj,bizapps-common --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run',
+  ];
+
+  static flags = {
+    ref: Flags.string({
+      description: 'Git ref or tag to certify',
+      default: 'HEAD',
+    }),
+    tier: Flags.string({
+      description: 'Release tier (edge => bench k=2, lts => bench k=3)',
+      options: ['edge', 'lts'],
+      default: 'edge',
+    }),
+    dialects: Flags.string({
+      description: 'Comma-separated database dialects (mssql,postgres)',
+      default: 'mssql,postgres',
+    }),
+    bench: Flags.boolean({
+      description: 'Include performance benchmark steps',
+      default: false,
+    }),
+    apps: Flags.string({
+      description: 'Comma-separated subset of app slugs (upstream DAG dependencies are always retained)',
+    }),
+    'manifest-out': Flags.string({
+      description: 'Output path for emitted world-manifest.json',
+    }),
+    'receipt-out': Flags.string({
+      description: 'Output path for SHA-bound release-cert-receipt.json',
+    }),
+    'dry-run': Flags.boolean({
+      description: 'Emit the full execution plan and planned receipt without executing live steps',
+      default: false,
+    }),
+    'dag-config': Flags.string({
+      description: 'Path to an EstateDagConfig JSON file overriding the built-in core-mj DAG (required for external OpenApp/BizApp layers)',
+    }),
+  };
+
+  /** Overridable hook returning the git runner (defaults to `execFileSync('git', ...)`). */
+  protected createGitRunner(): GitRunner {
+    return defaultGitRunner;
+  }
+
+  /** Overridable hook returning the live {@link EstateStepRunner} (defaults to real `spawn` runner). */
+  protected createStepRunner(): EstateStepRunner | undefined {
+    return CreateDefaultEstateStepRunner();
+  }
+
+  async run(): Promise<void> {
+    const { flags } = await this.parse(TestEstateCertify);
+    const tier = flags.tier as EstateTier;
+    const dialects = ParseDialects(flags.dialects);
+    const dag = flags['dag-config'] ? await LoadEstateDagConfig(flags['dag-config']) : DEFAULT_ESTATE_DAG;
+    const selectedApps = flags.apps ? flags.apps.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const dryRun = flags['dry-run'];
+    const git = this.createGitRunner();
+
+    let verification: { GitSha: string; ErrorMessage?: string };
+    try {
+      verification = VerifyRefAndWorkingTree(flags.ref, dryRun, git);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const failedPlan = this.buildFailedVerificationPlan(flags.ref, flags.ref, tier, dialects, flags.bench);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
+
+    if (verification.ErrorMessage) {
+      const failedPlan = this.buildFailedVerificationPlan(flags.ref, verification.GitSha, tier, dialects, flags.bench);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, verification.ErrorMessage);
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
+
+    const plan = BuildEstateCertPlan({
+      Ref: flags.ref,
+      GitSha: verification.GitSha,
+      Tier: tier,
+      Dialects: dialects,
+      BenchEnabled: flags.bench,
+      Dag: dag,
+      SelectedApps: selectedApps,
+      HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref),
+    });
+
+    const stepRunner = dryRun ? undefined : this.createStepRunner();
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: dryRun,
+      ManifestOutPath: flags['manifest-out'],
+      ReceiptOutPath: flags['receipt-out'],
+      StepRunner: stepRunner,
+    });
+
+    this.log(JSON.stringify({ Plan: RedactPlanSecrets(plan), Receipt: receipt }, null, 2));
+    if (!dryRun && receipt.OverallStatus !== 'passed') {
+      this.exit(1);
+    }
+  }
+
+  private buildFailedVerificationPlan(
+    ref: string,
+    gitSha: string,
+    tier: EstateTier,
+    dialects: EstateCertPlan['Dialects'],
+    benchEnabled: boolean,
+  ): EstateCertPlan {
+    return {
+      SchemaVersion: 1,
+      Ref: ref,
+      GitSha: gitSha,
+      Tier: tier,
+      Dialects: [...dialects],
+      BenchEnabled: benchEnabled,
+      BenchRunsPerTier: tier === 'lts' ? 3 : 2,
+      GeneratedAt: new Date().toISOString(),
+      Layers: [],
+    };
+  }
+}

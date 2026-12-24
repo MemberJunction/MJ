@@ -1,3 +1,4 @@
+// @world-module core-mj/livekit-green-room-gallery
 /**
  * Multi-entity world fixture for LiveKit Pre-Join Green Room UserInfoEngine settings,
  * 9/16/25 gallery pagination with speaker bubbling & Host Spotlight (`mj.roomState`),

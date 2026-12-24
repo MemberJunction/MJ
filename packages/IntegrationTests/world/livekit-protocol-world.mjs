@@ -1,3 +1,4 @@
+// @world-module core-mj/livekit-protocol
 /**
  * Deterministic multi-entity meeting world fixtures for cross-stack LiveKit protocol,
  * token security, meeting controls, and transcript sink integration verification.

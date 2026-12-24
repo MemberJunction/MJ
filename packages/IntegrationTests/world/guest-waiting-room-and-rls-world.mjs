@@ -1,3 +1,4 @@
+// @world-module core-mj/guest-waiting-room-and-rls
 /**
  * Multi-entity domain world fixture for External Guest Access, Waiting Room (D3/D5),
  * Host/Co-Host Moderation, MagicLink Resource Scope isolation, and native DB RLS

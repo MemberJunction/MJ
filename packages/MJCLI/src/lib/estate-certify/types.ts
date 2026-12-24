@@ -1,0 +1,164 @@
+/**
+ * @fileoverview Pure TypeScript types for `mj test estate-certify` DAG planning,
+ * unchanged-app canary enforcement, and SHA-bound release certification receipts.
+ */
+
+/** Release tier being certified (`edge` uses k=2 bench runs, `lts` uses k=3). */
+export type EstateTier = 'edge' | 'lts';
+
+/** Database dialect exercised by estate certification. */
+export type EstateDialect = 'mssql' | 'postgres';
+
+/** Release decision for a layer (unchanged apps skip release, NEVER skip testing). */
+export type EstateReleaseAction = 'release' | 'skip-release';
+
+/** Test decision for a layer (locked rule: every app runs full tests). */
+export type EstateTestAction = 'run-full-tests';
+
+/** Input configuration describing one layer in the OpenApp dependency DAG. */
+export interface EstateLayerConfig {
+  /** Unique app slug (e.g. 'core-mj', 'bizapps-common'). */
+  AppSlug: string;
+  /** Numeric DAG tier (0 = core-mj, 1 = bizapps-common, 2..N = downstream BizApps). */
+  Layer: number;
+  /** Upstream layer AppSlugs that must run and seed before this layer. */
+  DependsOn: string[];
+  /** Optional git repository identifier. */
+  Repo?: string;
+  /** Optional git tag of the prior edge release for change detection. */
+  LastEdgeTag?: string;
+  /** Optional resolved commit SHA for this layer. */
+  CurrentSha?: string;
+  /** Explicit flag indicating new commits since prior edge tag (overrides git diff). */
+  HasNewCommitsSincePriorEdge?: boolean;
+  /** Integration test suites executed for this layer. */
+  SuiteNames?: string[];
+  /** Optional world-seeding script executed via Node (`process.execPath`). */
+  WorldSeedScript?: string;
+  /** Optional per-layer `world-manifest.json` path composed into the output manifest. */
+  WorldManifestPath?: string;
+  /** Optional benchmark suite name executed via `mj test benchmark --suite`. */
+  BenchmarkSuiteName?: string;
+  /** Optional UI regression suite name executed via `mj test regression up --suite`. */
+  RegressionSuiteName?: string;
+  /** Optional per-step execution timeout override in milliseconds. */
+  StepTimeoutMs?: number;
+  /** Optional per-step kill/teardown grace override in milliseconds between SIGTERM and SIGKILL. */
+  KillGraceMs?: number;
+}
+
+/** On-disk DAG config JSON consumed via `--dag-config`. */
+export interface EstateDagConfig {
+  SchemaVersion: 1;
+  Layers: EstateLayerConfig[];
+  /** Optional per-dialect database connection environment overrides. */
+  DialectEnv?: Partial<Record<EstateDialect, Record<string, string>>>;
+  /** Optional default per-step execution timeout in milliseconds. */
+  DefaultStepTimeoutMs?: number;
+  /** Optional default kill/teardown grace period in milliseconds between SIGTERM and SIGKILL. */
+  DefaultKillGraceMs?: number;
+}
+
+/** Benchmark execution configuration derived from `--bench` and `--tier`. */
+export interface EstateBenchConfig {
+  Enabled: boolean;
+  /** Number of benchmark repetitions (`k=2` for edge, `k=3` for lts). */
+  RunsPerTier: number;
+}
+
+/** Kind of step executed within a planned estate layer. */
+export type EstateStepKind = 'world-seed' | 'integration-tests' | 'benchmark' | 'ui-regression';
+
+/** Single deterministic step in an estate certification layer plan. */
+export interface EstatePlannedStep {
+  StepId: string;
+  Kind: EstateStepKind;
+  AppSlug: string;
+  Dialect?: EstateDialect;
+  NoTeardown: boolean;
+  /** Executable binary or token (`'mj'` resolves to the workspace CLI via `node`). */
+  Command: string;
+  /** Argument vector passed directly to `spawn` (zero shell interpolation, process-group termination). */
+  Args: string[];
+  /** Optional repetition count (e.g., `k=2`/`k=3` for tiered benchmarks). */
+  Repetitions?: number;
+  /** Optional execution timeout in milliseconds enforced via `spawn` process-group termination. */
+  TimeoutMs?: number;
+  /** Optional grace period in milliseconds between SIGTERM and SIGKILL on timeout or parent signal. */
+  KillGraceMs?: number;
+  CommandPreview: string;
+  Env: Record<string, string>;
+}
+
+/** Fully resolved execution plan for a single DAG layer. */
+export interface EstatePlannedLayer {
+  AppSlug: string;
+  Layer: number;
+  DependsOn: string[];
+  GitSha: string;
+  HasNewCommitsSincePriorEdge: boolean;
+  ReleaseAction: EstateReleaseAction;
+  TestAction: EstateTestAction;
+  Dialects: EstateDialect[];
+  NoTeardown: true;
+  BenchConfig: EstateBenchConfig;
+  UiRegressionEnabled: boolean;
+  /** Optional per-layer `world-manifest.json` path to compose into the emitted manifest. */
+  WorldManifestPath?: string;
+  Steps: EstatePlannedStep[];
+}
+
+/** Full estate certification plan emitted by `--dry-run` and executed by the runner. */
+export interface EstateCertPlan {
+  SchemaVersion: 1;
+  Ref: string;
+  GitSha: string;
+  Tier: EstateTier;
+  Dialects: EstateDialect[];
+  BenchEnabled: boolean;
+  BenchRunsPerTier: number;
+  GeneratedAt: string;
+  Layers: EstatePlannedLayer[];
+}
+
+/** Result of executing one planned step. */
+export interface EstateStepResult {
+  StepId: string;
+  Kind: EstateStepKind;
+  Dialect?: EstateDialect;
+  Status: 'passed' | 'failed' | 'skipped' | 'planned';
+  DurationMs: number;
+  ErrorMessage?: string;
+}
+
+/** Receipt summary recorded for one DAG layer. */
+export interface EstateLayerReceipt {
+  AppSlug: string;
+  Layer: number;
+  GitSha: string;
+  HasNewCommitsSincePriorEdge: boolean;
+  ReleaseAction: EstateReleaseAction;
+  TestAction: EstateTestAction;
+  Status: 'passed' | 'failed' | 'skipped' | 'planned';
+  StepResults: EstateStepResult[];
+}
+
+/** SHA-bound certification receipt written to `release-cert-receipt.json`. */
+export interface EstateCertReceipt {
+  SchemaVersion: 1;
+  Ref: string;
+  GitSha: string;
+  Tier: EstateTier;
+  Dialects: EstateDialect[];
+  OverallStatus: 'passed' | 'failed' | 'planned';
+  Layers: EstateLayerReceipt[];
+  BenchEnabled: boolean;
+  BenchRunsPerTier: number;
+  UiRegressionStatus: 'passed' | 'failed' | 'skipped' | 'planned';
+  /** Present when loading, composing, or writing `world-manifest.json` failed. */
+  ManifestError?: string;
+  /** Present when `--ref` or working-tree verification failed before execution. */
+  VerificationError?: string;
+  GeneratedAt: string;
+  ReceiptHash: string;
+}

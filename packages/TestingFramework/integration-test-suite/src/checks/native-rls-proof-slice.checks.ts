@@ -150,12 +150,15 @@ const NativeRLSProofLifecycle: BundleLifecycle = {
         personas = BuildProofPersonas();
         harness = await CreateNativeRLSProofHarness(provider);
     },
-    Teardown: async (): Promise<void> => {
+    ResourceTeardown: async (): Promise<void> => {
         if (harness) {
             await harness.Dispose();
             harness = null;
         }
         personas = null;
+    },
+    Teardown: async (): Promise<void> => {
+        // Harness pool/schema disposal runs in ResourceTeardown so connections never leak.
     },
 };
 

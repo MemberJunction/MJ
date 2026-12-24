@@ -1,0 +1,1253 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
+import { Writable } from 'node:stream';
+import { Config } from '@oclif/core';
+import { WORLD_MANIFEST_SCHEMA_VERSION, ValidateWorldManifest, type WorldManifest } from '@memberjunction/testing-engine';
+import {
+  BuildBenchConfig,
+  BuildEstateCertPlan,
+  BuildEstateCertReceipt,
+  ComputeReceiptHash,
+  CreateDefaultEstateStepRunner,
+  DEFAULT_COMPOSE_KILL_GRACE_MS,
+  DEFAULT_ESTATE_DAG,
+  DEFAULT_KILL_GRACE_MS,
+  DEFAULT_STEP_TIMEOUT_MS,
+  DialectToDbPlatform,
+  ExecuteEstateCertPlan,
+  ParseDialects,
+  RedactPlanSecrets,
+  SortEstateLayers,
+  type EstateDagConfig,
+  type EstateSignalHooks,
+  type EstateStepRunner,
+} from '../lib/estate-certify/index.js';
+import {
+  RunComposeWaitFor,
+  type ComposeWaitForLifecycleHooks,
+  type ComposeWaitForRunner,
+} from '../lib/regression/docker-helpers.js';
+import TestEstateCertify, {
+  ResolveGitCommit,
+  VerifyRefAndWorkingTree,
+  type GitRunner,
+} from '../commands/test/estate-certify.js';
+
+const MULTI_LAYER_DAG: EstateDagConfig = {
+  SchemaVersion: 1,
+  Layers: [
+    {
+      AppSlug: 'bizapps-orders',
+      Layer: 2,
+      DependsOn: ['bizapps-common'],
+      HasNewCommitsSincePriorEdge: true,
+      SuiteNames: ['bizapps-orders Integration Tests'],
+      BenchmarkSuiteName: 'bizapps-orders Performance Benchmarks',
+      RegressionSuiteName: 'bizapps-orders Regression Suite',
+    },
+    {
+      AppSlug: 'bizapps-common',
+      Layer: 1,
+      DependsOn: ['core-mj'],
+      HasNewCommitsSincePriorEdge: false,
+      SuiteNames: ['bizapps-common Integration Tests'],
+      BenchmarkSuiteName: 'bizapps-common Performance Benchmarks',
+      RegressionSuiteName: 'bizapps-common Regression Suite',
+    },
+    {
+      AppSlug: 'core-mj',
+      Layer: 0,
+      DependsOn: [],
+      HasNewCommitsSincePriorEdge: true,
+      SuiteNames: ['Integration Tests — Deterministic'],
+      RegressionSuiteName: 'MJ Explorer Regression Suite',
+    },
+    {
+      AppSlug: 'bizapps-billing',
+      Layer: 2,
+      DependsOn: ['bizapps-common'],
+      HasNewCommitsSincePriorEdge: false,
+      SuiteNames: ['bizapps-billing Integration Tests'],
+      RegressionSuiteName: 'bizapps-billing Regression Suite',
+    },
+  ],
+};
+
+function makeLayerManifest(appSlug: string, dependsOn: string[], recordKey: string, recordId: string): WorldManifest {
+  return {
+    SchemaVersion: WORLD_MANIFEST_SCHEMA_VERSION,
+    Layer: {
+      AppSlug: appSlug,
+      Version: '6.3.0-edge.7',
+      GitSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      HasNewCommitsSincePriorEdge: true,
+      DependsOn: dependsOn,
+    },
+    Identities: {
+      admin: {
+        UserId: '11111111-1111-4111-8111-111111111111',
+        Email: 'admin@world.test',
+        AppSlug: 'core-mj',
+      },
+    },
+    Records: {
+      [recordKey]: {
+        Entity: 'MJ: Queries',
+        Id: recordId,
+        AppSlug: appSlug,
+      },
+    },
+    SecurityExpectations: [],
+    UiCoverageMap: [],
+    GeneratedAt: '2026-12-22T12:00:00.000Z',
+  };
+}
+
+describe('mj test estate-certify planner and runner', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes the expected oclif CLI flags', () => {
+    expect(Object.keys(TestEstateCertify.flags)).toEqual(
+      expect.arrayContaining([
+        'ref',
+        'tier',
+        'dialects',
+        'bench',
+        'apps',
+        'manifest-out',
+        'receipt-out',
+        'dry-run',
+        'dag-config',
+      ]),
+    );
+  });
+
+  it('topologically sorts OpenApp DAG layers and detects cycles and unknown deps', () => {
+    const sorted = SortEstateLayers(MULTI_LAYER_DAG.Layers);
+    expect(sorted.map((l) => l.AppSlug)).toEqual([
+      'core-mj',
+      'bizapps-common',
+      'bizapps-billing',
+      'bizapps-orders',
+    ]);
+
+    expect(() =>
+      SortEstateLayers([
+        { AppSlug: 'a', Layer: 1, DependsOn: ['b'] },
+        { AppSlug: 'b', Layer: 1, DependsOn: ['a'] },
+      ]),
+    ).toThrow(/Cycle detected/);
+
+    expect(() =>
+      SortEstateLayers([{ AppSlug: 'a', Layer: 1, DependsOn: ['missing'] }]),
+    ).toThrow(/unknown app 'missing'/);
+  });
+
+  it('enforces the unchanged-app canary rule, uses DB_PLATFORM, and emits real CLI commands', () => {
+    expect(DialectToDbPlatform('mssql')).toBe('sqlserver');
+    expect(DialectToDbPlatform('postgres')).toBe('postgresql');
+
+    const dagWithSeed: EstateDagConfig = {
+      SchemaVersion: 1,
+      DefaultStepTimeoutMs: 120_000,
+      DialectEnv: {
+        postgres: { PG_HOST: 'pg.test', DB_PORT: '5432' },
+      },
+      Layers: MULTI_LAYER_DAG.Layers.map((l) =>
+        l.AppSlug === 'core-mj'
+          ? {
+              ...l,
+              WorldSeedScript: './seed-core.mjs',
+              WorldManifestPath: './world-manifest.json',
+              StepTimeoutMs: 90_000,
+            }
+          : l,
+      ),
+    };
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'v6.3.0-edge.7',
+      GitSha: 'deadbeef',
+      Tier: 'lts',
+      Dialects: ParseDialects('mssql,postgres'),
+      BenchEnabled: true,
+      Dag: dagWithSeed,
+      SelectedApps: ['bizapps-orders'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    expect(plan.Layers.map((l) => l.AppSlug)).toEqual(['core-mj', 'bizapps-common', 'bizapps-orders']);
+    const common = plan.Layers.find((l) => l.AppSlug === 'bizapps-common')!;
+    expect(common.ReleaseAction).toBe('skip-release');
+    expect(common.TestAction).toBe('run-full-tests');
+    expect(common.NoTeardown).toBe(true);
+    expect(common.BenchConfig).toEqual({ Enabled: true, RunsPerTier: 3 });
+
+    const pgIt = common.Steps.find((s) => s.Dialect === 'postgres' && s.Kind === 'integration-tests')!;
+    expect(pgIt.Env.DB_PLATFORM).toBe('postgresql');
+    expect(pgIt.Env.DB_DIALECT).toBeUndefined();
+    expect(pgIt.Env.PG_HOST).toBe('pg.test');
+    expect(pgIt.Env.MJ_ESTATE_CERTIFICATION).toBe('1');
+    expect(pgIt.Env.MJ_IT_NO_TEARDOWN).toBe('1');
+    expect(pgIt.Env.MJ_INTEGRATION_TEST).toBe('1');
+    expect(pgIt.TimeoutMs).toBe(120_000);
+    expect(pgIt.Command).toBe('mj');
+    expect(pgIt.Args).toEqual(['test', 'suite', '--name', 'bizapps-common Integration Tests', '--format', 'json']);
+
+    const mssqlBench = common.Steps.find((s) => s.Dialect === 'mssql' && s.Kind === 'benchmark')!;
+    expect(mssqlBench.Env.DB_PLATFORM).toBe('sqlserver');
+    expect(mssqlBench.Env.MJ_INTEGRATION_TEST).toBe('1');
+    expect(mssqlBench.Repetitions).toBe(3);
+    expect(mssqlBench.TimeoutMs).toBe(120_000);
+    expect(mssqlBench.Args).toEqual([
+      'test',
+      'benchmark',
+      '--suite',
+      'bizapps-common Performance Benchmarks',
+      '--db-engine',
+      'sqlserver',
+      '--format',
+      'json',
+    ]);
+
+    const coreSeed = plan.Layers[0].Steps.find((s) => s.Dialect === 'mssql' && s.Kind === 'world-seed')!;
+    expect(coreSeed.Command).toBe(process.execPath);
+    expect(coreSeed.Args).toEqual(['./seed-core.mjs']);
+    expect(coreSeed.TimeoutMs).toBe(90_000);
+    expect(coreSeed.Env.WORLD_MANIFEST_PATH).toBe('./world-manifest.json');
+    expect(coreSeed.Env.MJ_WORLD_MANIFEST_PATH).toBe('./world-manifest.json');
+
+    const coreUi = plan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!;
+    const resolvedCoreManifest = path.resolve('./world-manifest.json');
+    expect(coreUi.Env.WORLD_MANIFEST_DIR).toBe(path.dirname(resolvedCoreManifest));
+    expect(coreUi.Env.WORLD_MANIFEST_PATH).toBe('/app/world-manifest/world-manifest.json');
+
+    const ordersUi = plan.Layers[2].Steps.find((s) => s.Kind === 'ui-regression')!;
+    expect(ordersUi.Args).toEqual([
+      'test',
+      'regression',
+      'up',
+      '--suite',
+      'bizapps-orders Regression Suite',
+      '--wait-for',
+      'test-runner',
+    ]);
+
+    // Default DAG only references suites shipped in core MJ metadata and rejects --bench with no benchmark suite
+    expect(DEFAULT_ESTATE_DAG.Layers.map((l) => l.AppSlug)).toEqual(['core-mj']);
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: 'abc123',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: true,
+        Dag: DEFAULT_ESTATE_DAG,
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/--bench was requested.*BenchmarkSuiteName/);
+
+    const defaultPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: DEFAULT_ESTATE_DAG,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(defaultPlan.Layers[0].Steps.some((s) => s.Kind === 'benchmark')).toBe(false);
+    const defaultIt = defaultPlan.Layers[0].Steps.find((s) => s.Kind === 'integration-tests')!;
+    expect(defaultIt.Args).toEqual(['test', 'suite', '--name', 'Integration Tests — Deterministic', '--format', 'json']);
+    expect(defaultIt.Env.MJ_INTEGRATION_TEST).toBe('1');
+    expect(defaultIt.TimeoutMs).toBe(DEFAULT_STEP_TIMEOUT_MS);
+    const defaultUi = defaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!;
+    expect(defaultUi.KillGraceMs).toBe(90_000);
+    expect(defaultUi.KillGraceMs).toBe(DEFAULT_COMPOSE_KILL_GRACE_MS);
+    expect(defaultUi.Args).toEqual([
+      'test',
+      'regression',
+      'up',
+      '--suite',
+      'MJ Explorer Regression Suite',
+      '--wait-for',
+      'test-runner',
+    ]);
+  });
+
+  it('maps edge vs lts tier bench config (k=2 vs k=3) and validates dialects', () => {
+    expect(BuildBenchConfig('edge', true)).toEqual({ Enabled: true, RunsPerTier: 2 });
+    expect(BuildBenchConfig('lts', true)).toEqual({ Enabled: true, RunsPerTier: 3 });
+    expect(ParseDialects('mssql')).toEqual(['mssql']);
+    expect(ParseDialects('mssql, postgres, mssql')).toEqual(['mssql', 'postgres']);
+    expect(() => ParseDialects('oracle')).toThrow(/Unsupported dialect/);
+  });
+
+  it('uses Math.max(DefaultKillGraceMs, DEFAULT_COMPOSE_KILL_GRACE_MS) for ui-regression unless overridden on the layer', () => {
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBe(90_000);
+
+    const lowerDefaultPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: { ...DEFAULT_ESTATE_DAG, DefaultKillGraceMs: 5_000 },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(lowerDefaultPlan.Layers[0].Steps.find((s) => s.Kind === 'integration-tests')!.KillGraceMs).toBe(5_000);
+    expect(lowerDefaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!.KillGraceMs).toBe(90_000);
+
+    const higherDefaultPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: { ...DEFAULT_ESTATE_DAG, DefaultKillGraceMs: 120_000 },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(higherDefaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!.KillGraceMs).toBe(120_000);
+
+    const layerOverridePlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        DefaultKillGraceMs: 120_000,
+        Layers: [{ ...DEFAULT_ESTATE_DAG.Layers[0], KillGraceMs: 15_000 }],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    expect(layerOverridePlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!.KillGraceMs).toBe(15_000);
+  });
+
+  it('produces deterministic SHA-256 receipt hashes and composes validated world-manifest.json in dry-run mode', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-'));
+    tempDirs.push(dir);
+    const coreManifestPath = join(dir, 'core-manifest.json');
+    const commonManifestPath = join(dir, 'common-manifest.json');
+    const manifestPath = join(dir, 'world-manifest.json');
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+
+    await writeFile(
+      coreManifestPath,
+      JSON.stringify(makeLayerManifest('core-mj', [], 'world.mj.queries.core', '22222222-2222-4222-8222-222222222222')),
+      'utf8',
+    );
+    await writeFile(
+      commonManifestPath,
+      JSON.stringify(makeLayerManifest('bizapps-common', ['core-mj'], 'world.common.people.alice', '33333333-3333-4333-8333-333333333333')),
+      'utf8',
+    );
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['bizapps-common'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const layerManifestPaths = {
+      'core-mj': coreManifestPath,
+      'bizapps-common': commonManifestPath,
+    };
+    const r1 = await ExecuteEstateCertPlan(plan, {
+      DryRun: true,
+      ManifestOutPath: manifestPath,
+      ReceiptOutPath: receiptPath,
+      LayerManifestPaths: layerManifestPaths,
+    });
+    const r2 = await ExecuteEstateCertPlan(plan, { DryRun: true });
+    expect(r1.OverallStatus).toBe('planned');
+    expect(r1.ReceiptHash).toBe(r2.ReceiptHash);
+    expect(r1.ReceiptHash).toMatch(/^[a-f0-9]{64}$/);
+
+    const { ReceiptHash: _h, ...withoutHash } = r1;
+    expect(ComputeReceiptHash(withoutHash)).toBe(r1.ReceiptHash);
+
+    const diskManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    const validation = ValidateWorldManifest(diskManifest);
+    expect(validation.Valid).toBe(true);
+    expect(diskManifest.Layers).toHaveLength(2);
+    expect(diskManifest.Identities.admin.UserId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(Object.keys(diskManifest.Records).sort()).toEqual([
+      'world.common.people.alice',
+      'world.mj.queries.core',
+    ]);
+
+    const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(diskReceipt.ReceiptHash).toBe(r1.ReceiptHash);
+  });
+
+  it('never certifies non-dry-run as passed without a StepRunner (runner and CLI level)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-norunner-'));
+    tempDirs.push(dir);
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['core-mj'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ReceiptOutPath: receiptPath,
+    });
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.Layers[0].StepResults.every((s) => s.Status === 'skipped')).toBe(true);
+    const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(diskReceipt.OverallStatus).toBe('failed');
+
+    // Exercise the CLI command class directly with no StepRunner
+    class NoRunnerEstateCertify extends TestEstateCertify {
+      protected override createStepRunner(): EstateStepRunner | undefined {
+        return undefined;
+      }
+    }
+    const cliReceiptPath = join(dir, 'cli-receipt.json');
+    const config = await Config.load();
+    const cmd = new NoRunnerEstateCertify(['--ref=HEAD', '--tier=edge', '--dialects=mssql', `--receipt-out=${cliReceiptPath}`], config);
+    vi.spyOn(cmd, 'log').mockImplementation(() => undefined);
+    const exitError = new Error('OCLIF_EXIT_1');
+    const exitSpy = vi.spyOn(cmd, 'exit').mockImplementation(((code?: number) => {
+      expect(code).toBe(1);
+      throw exitError;
+    }) as never);
+
+    await expect(cmd.run()).rejects.toThrow('OCLIF_EXIT_1');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const cliDiskReceipt = JSON.parse(await readFile(cliReceiptPath, 'utf8'));
+    expect(cliDiskReceipt.OverallStatus).toBe('failed');
+  });
+
+  it('never rolls up skipped step results to passed', async () => {
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['core-mj'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'skipped', DurationMs: 1, ErrorMessage: 'env missing' }),
+    });
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.Layers[0].Status).toBe('skipped');
+  });
+
+  it('writes a failed receipt even when a step fails mid-run and skips downstream steps', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-fail-'));
+    tempDirs.push(dir);
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['bizapps-common'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const executed: string[] = [];
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ReceiptOutPath: receiptPath,
+      StepRunner: async (step) => {
+        executed.push(step.StepId);
+        if (step.StepId === 'core-mj:mssql:integration-tests') {
+          return { Status: 'failed', DurationMs: 42, ErrorMessage: 'IT failure' };
+        }
+        return { Status: 'passed', DurationMs: 10 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(executed).toEqual(['core-mj:mssql:integration-tests']);
+    expect(receipt.Layers[1].StepResults.every((s) => s.Status === 'skipped')).toBe(true);
+
+    const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(diskReceipt.OverallStatus).toBe('failed');
+    expect(diskReceipt.ReceiptHash).toBe(BuildEstateCertReceipt(plan, receipt.Layers, receipt.UiRegressionStatus, 'failed').ReceiptHash);
+  });
+
+  it('always writes a failed SHA-bound receipt when manifest composition fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-manifest-fail-'));
+    tempDirs.push(dir);
+    const missingManifestPath = join(dir, 'does-not-exist-manifest.json');
+    const manifestOutPath = join(dir, 'world-manifest.json');
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: DEFAULT_ESTATE_DAG,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ManifestOutPath: manifestOutPath,
+      ReceiptOutPath: receiptPath,
+      LayerManifestPaths: { 'core-mj': missingManifestPath },
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 5 }),
+    });
+
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.ManifestError).toContain('does-not-exist-manifest.json');
+    const { ReceiptHash: _h, ...withoutHash } = receipt;
+    expect(ComputeReceiptHash(withoutHash)).toBe(receipt.ReceiptHash);
+
+    const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(diskReceipt.OverallStatus).toBe('failed');
+    expect(diskReceipt.ManifestError).toBe(receipt.ManifestError);
+    expect(diskReceipt.ReceiptHash).toBe(receipt.ReceiptHash);
+  });
+
+  it('CreateDefaultEstateStepRunner streams stdio, captures stderr tail, and kills process group on timeout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-exec-'));
+    tempDirs.push(dir);
+    const scriptPath = join(dir, 'check-env.mjs');
+    await writeFile(
+      scriptPath,
+      "console.log('step-stdout'); if (process.env.DB_PLATFORM !== 'postgresql' || process.env.MJ_ESTATE_CERTIFICATION !== '1') { console.error('bad env'); process.exit(2); }\n",
+      'utf8',
+    );
+
+    let capturedStdout = '';
+    let capturedStderr = '';
+    const stdoutSink = new Writable({
+      write(chunk, _enc, cb) {
+        capturedStdout += chunk.toString();
+        cb();
+      },
+    });
+    const stderrSink = new Writable({
+      write(chunk, _enc, cb) {
+        capturedStderr += chunk.toString();
+        cb();
+      },
+    });
+
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      Stdout: stdoutSink,
+      Stderr: stderrSink,
+      KillGraceMs: 200,
+    });
+    const passRes = await runner({
+      StepId: 'core-mj:postgres:world-seed',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'postgres',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [scriptPath],
+      CommandPreview: `node ${scriptPath}`,
+      Env: { DB_PLATFORM: 'postgresql', MJ_ESTATE_CERTIFICATION: '1', MJ_IT_NO_TEARDOWN: '1' },
+    });
+    expect(passRes.Status).toBe('passed');
+    expect(capturedStdout).toContain('step-stdout');
+
+    const failRes = await runner({
+      StepId: 'core-mj:mssql:world-seed',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [scriptPath],
+      CommandPreview: `node ${scriptPath}`,
+      Env: { DB_PLATFORM: 'sqlserver', MJ_ESTATE_CERTIFICATION: '1', MJ_IT_NO_TEARDOWN: '1' },
+    });
+    expect(failRes.Status).toBe('failed');
+    expect(failRes.ErrorMessage).toContain('bad env');
+    expect(capturedStderr).toContain('bad env');
+
+    // Timeout kills the whole process group (including grandchild process)
+    const childPidFile = join(dir, 'grandchild.pid');
+    const timeoutScript = join(dir, 'spawn-grandchild.mjs');
+    await writeFile(
+      timeoutScript,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });`,
+        `writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+    const timeoutRes = await runner({
+      StepId: 'core-mj:mssql:timeout-test',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [timeoutScript],
+      TimeoutMs: 400,
+      CommandPreview: `node ${timeoutScript}`,
+      Env: {},
+    });
+    expect(timeoutRes.Status).toBe('failed');
+    expect(timeoutRes.ErrorMessage).toContain('timed out after 400ms');
+    expect(existsSync(childPidFile)).toBe(true);
+    const grandchildPid = Number.parseInt((await readFile(childPidFile, 'utf8')).trim(), 10);
+    await new Promise((r) => setTimeout(r, 150));
+    let alive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) {
+      try {
+        process.kill(grandchildPid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    expect(alive).toBe(false);
+  });
+
+  it('CreateDefaultEstateStepRunner returns ExitCode 124 and SIGKILLs process group when timed-out child exits 0 on SIGTERM', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigterm0-'));
+    tempDirs.push(dir);
+    const childPidFile = join(dir, 'stubborn-grandchild.pid');
+    const trapScript = join(dir, 'trap-sigterm-exit0.mjs');
+    await writeFile(
+      trapScript,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "const grandchild = spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);\"], { stdio: 'ignore' });",
+        `writeFileSync(${JSON.stringify(childPidFile)}, String(grandchild.pid));`,
+        "process.on('SIGTERM', () => process.exit(0));",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ Cwd: dir, KillGraceMs: 5_000 });
+    const res = await runner({
+      StepId: 'core-mj:mssql:timeout-exit0',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [trapScript],
+      TimeoutMs: 400,
+      CommandPreview: `node ${trapScript}`,
+      Env: {},
+    });
+
+    expect(res.Status).toBe('failed');
+    expect(res.ExitCode).toBe(124);
+    expect(res.ErrorMessage).toContain('timed out after 400ms');
+    expect(existsSync(childPidFile)).toBe(true);
+    const grandchildPid = Number.parseInt((await readFile(childPidFile, 'utf8')).trim(), 10);
+    await new Promise((r) => setTimeout(r, 150));
+    let alive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) {
+      try {
+        process.kill(grandchildPid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    expect(alive).toBe(false);
+  });
+
+  it('CreateDefaultEstateStepRunner drains child pipes and waits for graceful SIGTERM teardown before re-raising', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigfwd-'));
+    tempDirs.push(dir);
+    const noopScript = join(dir, 'noop.mjs');
+    await writeFile(noopScript, 'process.exit(0);\n', 'utf8');
+
+    const sigintBefore = process.listenerCount('SIGINT');
+    const sigtermBefore = process.listenerCount('SIGTERM');
+    const noopRunner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const passRes = await noopRunner({
+      StepId: 'core-mj:mssql:listener-cleanup',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [noopScript],
+      CommandPreview: `node ${noopScript}`,
+      Env: {},
+    });
+    expect(passRes.Status).toBe('passed');
+    expect(passRes.ExitCode).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+    expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+
+    // Run against TS source using injected SignalHooks so Vitest itself is never signaled
+    const readyFile = join(dir, 'child-ready');
+    const markerFile = join(dir, 'child-teardown-done');
+    const childScript = join(dir, 'wait-sigterm-drain.mjs');
+    await writeFile(
+      childScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        'process.on(\'SIGTERM\', () => {',
+        '  setTimeout(() => {',
+        "    process.stderr.write('graceful-teardown-complete\\n');",
+        `    writeFileSync(${JSON.stringify(markerFile)}, 'sigterm-drained');`,
+        '    process.exit(0);',
+        '  }, 1000);',
+        '});',
+        `writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const listeners = new Map<NodeJS.Signals, () => void>();
+    const events: string[] = [];
+    let capturedStderr = '';
+    const stderrSink = new Writable({
+      write(chunk, _enc, cb) {
+        capturedStderr += chunk.toString();
+        cb();
+      },
+    });
+    const signalHooks: EstateSignalHooks = {
+      On: vi.fn((sig, handler) => {
+        listeners.set(sig, handler);
+      }),
+      Off: vi.fn((sig) => {
+        listeners.delete(sig);
+      }),
+      Reraise: vi.fn((sig) => {
+        events.push(`reraise:${sig}:marker=${existsSync(markerFile)}:stderr=${capturedStderr.includes('graceful-teardown-complete')}`);
+      }),
+    };
+
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      Stderr: stderrSink,
+      TeardownGraceMs: 5_000,
+      SignalHooks: signalHooks,
+    });
+    const runPromise = runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [childScript],
+      CommandPreview: 'node wait-sigterm-drain.mjs',
+      Env: {},
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(existsSync(readyFile)).toBe(true);
+
+    const sigtermHandler = listeners.get('SIGTERM');
+    expect(sigtermHandler).toBeDefined();
+    sigtermHandler!();
+
+    // Signal handlers must remain registered and Reraise must wait until child closes
+    expect(listeners.has('SIGTERM')).toBe(true);
+    expect(signalHooks.Reraise).not.toHaveBeenCalled();
+
+    const outcome = await runPromise;
+    expect(outcome.Status).toBe('failed');
+    expect(outcome.ExitCode).toBe(143);
+    expect(existsSync(markerFile)).toBe(true);
+    expect(capturedStderr).toContain('graceful-teardown-complete');
+    expect(signalHooks.Reraise).toHaveBeenCalledTimes(1);
+    expect(signalHooks.Reraise).toHaveBeenCalledWith('SIGTERM');
+    expect(events).toEqual(['reraise:SIGTERM:marker=true:stderr=true']);
+    expect(listeners.size).toBe(0);
+  }, 15_000);
+
+  it('CreateDefaultEstateStepRunner escalates to SIGKILL and re-raises after TeardownGraceMs expires', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigkill-'));
+    tempDirs.push(dir);
+    const readyFile = join(dir, 'stubborn-ready');
+    const stubbornScript = join(dir, 'ignore-sigterm.mjs');
+    await writeFile(
+      stubbornScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "process.on('SIGTERM', () => {});",
+        `writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const listeners = new Map<NodeJS.Signals, () => void>();
+    const signalHooks: EstateSignalHooks = {
+      On: vi.fn((sig, handler) => {
+        listeners.set(sig, handler);
+      }),
+      Off: vi.fn((sig) => {
+        listeners.delete(sig);
+      }),
+      Reraise: vi.fn(),
+    };
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      TeardownGraceMs: 250,
+      SignalHooks: signalHooks,
+    });
+    const runPromise = runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [stubbornScript],
+      CommandPreview: 'node ignore-sigterm.mjs',
+      Env: {},
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(existsSync(readyFile)).toBe(true);
+    listeners.get('SIGTERM')!();
+
+    const outcome = await runPromise;
+    expect(outcome.Status).toBe('failed');
+    expect(signalHooks.Reraise).toHaveBeenCalledTimes(1);
+    expect(signalHooks.Reraise).toHaveBeenCalledWith('SIGTERM');
+    expect(listeners.size).toBe(0);
+  }, 10_000);
+
+  it('CreateDefaultEstateStepRunner does not re-signal process group during timeout grace window and finishes teardown before re-raising', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-timeout-sig-'));
+    tempDirs.push(dir);
+    const sigFile = join(dir, 'received-signals.log');
+    const markerFile = join(dir, 'timeout-teardown-done');
+    const childScript = join(dir, 'timeout-then-parent-sig.mjs');
+    await writeFile(
+      childScript,
+      [
+        "import { appendFileSync, writeFileSync } from 'node:fs';",
+        'let tearingDown = false;',
+        'const record = (sig) => {',
+        `  appendFileSync(${JSON.stringify(sigFile)}, sig + '\\n');`,
+        '  if (tearingDown) return;',
+        '  tearingDown = true;',
+        '  setTimeout(() => {',
+        "    process.stderr.write('timeout-grace-drained\\n');",
+        `    writeFileSync(${JSON.stringify(markerFile)}, 'drained');`,
+        '    process.exit(0);',
+        '  }, 600);',
+        '};',
+        "process.on('SIGTERM', () => record('SIGTERM'));",
+        "process.on('SIGINT', () => record('SIGINT'));",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const listeners = new Map<NodeJS.Signals, () => void>();
+    const events: string[] = [];
+    let capturedStderr = '';
+    const stderrSink = new Writable({
+      write(chunk, _enc, cb) {
+        capturedStderr += chunk.toString();
+        cb();
+      },
+    });
+    const signalHooks: EstateSignalHooks = {
+      On: vi.fn((sig, handler) => {
+        listeners.set(sig, handler);
+      }),
+      Off: vi.fn((sig) => {
+        listeners.delete(sig);
+      }),
+      Reraise: vi.fn((sig) => {
+        events.push(`reraise:${sig}:marker=${existsSync(markerFile)}:stderr=${capturedStderr.includes('timeout-grace-drained')}`);
+      }),
+    };
+
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      Stderr: stderrSink,
+      KillGraceMs: 5_000,
+      TeardownGraceMs: 5_000,
+      SignalHooks: signalHooks,
+    });
+    const runPromise = runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [childScript],
+      TimeoutMs: 250,
+      CommandPreview: 'node timeout-then-parent-sig.mjs',
+      Env: {},
+    });
+
+    // Wait until timeout has fired and delivered the first SIGTERM to the child
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(sigFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(existsSync(sigFile)).toBe(true);
+
+    // Send parent SIGINT during the timeout grace window: must NOT re-signal the group
+    listeners.get('SIGINT')!();
+    expect(signalHooks.Reraise).not.toHaveBeenCalled();
+
+    const outcome = await runPromise;
+    expect(outcome.Status).toBe('failed');
+    expect(outcome.ExitCode).toBe(130);
+    const signals = (await readFile(sigFile, 'utf8')).trim().split('\n').filter(Boolean);
+    expect(signals).toEqual(['SIGTERM']);
+    expect(existsSync(markerFile)).toBe(true);
+    expect(capturedStderr).toContain('timeout-grace-drained');
+    expect(signalHooks.Reraise).toHaveBeenCalledTimes(1);
+    expect(signalHooks.Reraise).toHaveBeenCalledWith('SIGINT');
+    expect(events).toEqual(['reraise:SIGINT:marker=true:stderr=true']);
+    expect(listeners.size).toBe(0);
+  }, 15_000);
+
+  it('ui-regression steps use compose-sized kill grace exceeding the short default grace on timeout', async () => {
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBe(90_000);
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBeGreaterThan(DEFAULT_KILL_GRACE_MS);
+
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-compose-grace-'));
+    tempDirs.push(dir);
+    const markerFile = join(dir, 'compose-teardown-done');
+    const slowTeardownScript = join(dir, 'slow-compose-teardown.mjs');
+    const teardownWaitMs = DEFAULT_KILL_GRACE_MS + 400;
+    await writeFile(
+      slowTeardownScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        'process.on(\'SIGTERM\', () => {',
+        `  setTimeout(() => {`,
+        `    writeFileSync(${JSON.stringify(markerFile)}, 'compose-cleaned');`,
+        '    process.exit(0);',
+        `  }, ${teardownWaitMs});`,
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // No KillGraceMs override passed: ui-regression must automatically get DEFAULT_COMPOSE_KILL_GRACE_MS (>= 30s)
+    const runner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const res = await runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [slowTeardownScript],
+      TimeoutMs: 250,
+      CommandPreview: 'node slow-compose-teardown.mjs',
+      Env: {},
+    });
+
+    expect(res.Status).toBe('failed');
+    expect(res.ExitCode).toBe(124);
+    expect(res.ErrorMessage).toContain('timed out after 250ms');
+    expect(existsSync(markerFile)).toBe(true);
+  }, 15_000);
+
+  it('RunComposeWaitFor follows down -v -> up -d -> ps -> logs -f -> wait -> down -v, dumps logs on failure, and propagates exit codes', async () => {
+    const calls: string[] = [];
+    const stoppedLogs = vi.fn();
+    const runner: ComposeWaitForRunner = {
+      Run: vi.fn(async (_cmd, args) => {
+        calls.push(`run:${args.slice(-2).join(' ')}`);
+        if (args.includes('wait')) {
+          return 7;
+        }
+        return 0;
+      }),
+      Capture: vi.fn(async (_cmd, args) => {
+        calls.push(`capture:${args.slice(-1)[0]}`);
+        return { code: 0, stdout: 'container-id-123\n' };
+      }),
+      StartLogs: vi.fn((_cmd, args) => {
+        calls.push(`logs:${args.slice(-3).join(' ')}`);
+        return { Stop: stoppedLogs };
+      }),
+    };
+
+    const code = await RunComposeWaitFor(['compose', '-f', 'docker-compose.test.yml'], 'test-runner', {}, runner);
+    expect(code).toBe(7);
+    expect(stoppedLogs).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([
+      'run:down -v',
+      'run:up -d',
+      'capture:test-runner',
+      'logs:logs -f --no-color',
+      'run:wait test-runner',
+      'run:down -v',
+    ]);
+
+    // Dumps compose logs before tearing down when test-runner was never created/started
+    const noStartCalls: string[] = [];
+    const noStartRunner: ComposeWaitForRunner = {
+      Run: vi.fn(async (_cmd, args) => {
+        noStartCalls.push(`run:${args.slice(-2).join(' ')}`);
+        return 0;
+      }),
+      Capture: vi.fn(async (_cmd, args) => {
+        noStartCalls.push(`capture:${args.slice(-1)[0]}`);
+        return { code: 0, stdout: '' };
+      }),
+      StartLogs: vi.fn(() => ({ Stop: vi.fn() })),
+    };
+    const noStartCode = await RunComposeWaitFor(['compose'], 'test-runner', {}, noStartRunner);
+    expect(noStartCode).toBe(1);
+    expect(noStartCalls).toEqual([
+      'run:down -v',
+      'run:up -d',
+      'capture:test-runner',
+      'run:logs --no-color',
+      'run:down -v',
+    ]);
+
+    // Dumps compose logs before tearing down when up -d fails
+    const upFailCalls: string[] = [];
+    const upFailRunner: ComposeWaitForRunner = {
+      Run: vi.fn(async (_cmd, args) => {
+        const key = `run:${args.slice(-2).join(' ')}`;
+        upFailCalls.push(key);
+        return args.includes('up') ? 2 : 0;
+      }),
+      Capture: vi.fn(async () => ({ code: 0, stdout: 'id' })),
+      StartLogs: vi.fn(() => ({ Stop: vi.fn() })),
+    };
+    const upFailCode = await RunComposeWaitFor(['compose'], 'test-runner', {}, upFailRunner);
+    expect(upFailCode).toBe(2);
+    expect(upFailCalls).toEqual([
+      'run:down -v',
+      'run:up -d',
+      'run:logs --no-color',
+      'run:down -v',
+    ]);
+  });
+
+  it('RunComposeWaitFor handles SIGINT and SIGTERM by stopping logs and running down -v once before exiting', async () => {
+    for (const [signal, expectedExit] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+      const events: string[] = [];
+      const listeners = new Map<'SIGINT' | 'SIGTERM', () => void>();
+      let resolveWait!: (code: number) => void;
+      const hooks: ComposeWaitForLifecycleHooks = {
+        On: vi.fn((sig, listener) => {
+          listeners.set(sig, listener);
+        }),
+        Off: vi.fn((sig) => {
+          listeners.delete(sig);
+        }),
+        Exit: vi.fn((exitCode) => {
+          events.push(`exit:${exitCode}`);
+        }),
+      };
+      const runner: ComposeWaitForRunner = {
+        Run: vi.fn(async (_cmd, args) => {
+          const op = args.slice(-2).join(' ');
+          events.push(`run:${op}`);
+          if (args.includes('wait')) {
+            return await new Promise<number>((r) => {
+              resolveWait = r;
+            });
+          }
+          return 0;
+        }),
+        Capture: vi.fn(async () => ({ code: 0, stdout: 'container-id-123\n' })),
+        StartLogs: vi.fn(() => ({
+          Stop: vi.fn(() => {
+            events.push('logs:stop');
+          }),
+        })),
+      };
+
+      const runPromise = RunComposeWaitFor(['compose'], 'test-runner', {}, runner, hooks);
+      while (!resolveWait) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+
+      const handler = listeners.get(signal);
+      expect(handler).toBeDefined();
+      handler!();
+      await new Promise((r) => setTimeout(r, 10));
+
+      resolveWait(0);
+      await runPromise;
+
+      expect(events).toEqual([
+        'run:down -v',
+        'run:up -d',
+        'run:wait test-runner',
+        'logs:stop',
+        'run:down -v',
+        `exit:${expectedExit}`,
+      ]);
+      expect(listeners.size).toBe(0);
+      expect(hooks.Exit).toHaveBeenCalledTimes(1);
+      expect(hooks.Exit).toHaveBeenCalledWith(expectedExit);
+    }
+  });
+
+  it('verifies --ref against HEAD and requires a clean tracked tree for non-dry-run', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-ref-'));
+    tempDirs.push(dir);
+    const config = await Config.load();
+
+    const makeGit = (headSha: string, refMap: Record<string, string>, dirty = ''): GitRunner => (args) => {
+      if (args[0] === 'rev-parse') {
+        const target = args[2].replace(/\^\{commit\}$/, '');
+        if (target === 'HEAD') {
+          return headSha;
+        }
+        const resolved = refMap[target];
+        if (!resolved) {
+          throw new Error(`Needed a single revision`);
+        }
+        return resolved;
+      }
+      if (args[0] === 'status') {
+        return dirty;
+      }
+      return '';
+    };
+
+    expect(() => ResolveGitCommit('no-such-ref', makeGit('aaa', {}))).toThrow(/Unable to resolve git ref 'no-such-ref'/);
+    expect(VerifyRefAndWorkingTree('v1.0', true, makeGit('aaa', { 'v1.0': 'bbb' }, ' M src/a.ts'))).toEqual({ GitSha: 'bbb' });
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit('aaa', { 'v1.0': 'bbb' })).ErrorMessage).toContain('does not match HEAD');
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit('aaa', { 'v1.0': 'aaa' }, ' M src/a.ts')).ErrorMessage).toContain('not clean');
+    expect(VerifyRefAndWorkingTree('v1.0', false, makeGit('aaa', { 'v1.0': 'aaa' })).ErrorMessage).toBeUndefined();
+
+    // CLI writes failed receipt for unknown ref, mismatched ref, and dirty tree
+    for (const testCase of [
+      { name: 'unknown', ref: 'does-not-exist', git: makeGit('aaa', {}), expectedError: 'Unable to resolve git ref' },
+      { name: 'mismatch', ref: 'other-ref', git: makeGit('aaa', { 'other-ref': 'bbb' }), expectedError: 'does not match HEAD' },
+      { name: 'dirty', ref: 'HEAD', git: makeGit('aaa', { HEAD: 'aaa' }, ' M dirty.ts'), expectedError: 'not clean' },
+    ]) {
+      class TestGitCmd extends TestEstateCertify {
+        protected override createGitRunner(): GitRunner {
+          return testCase.git;
+        }
+        protected override createStepRunner(): EstateStepRunner | undefined {
+          return async () => ({ Status: 'passed', DurationMs: 1 });
+        }
+      }
+      const receiptPath = join(dir, `${testCase.name}-receipt.json`);
+      const cmd = new TestGitCmd([`--ref=${testCase.ref}`, '--tier=edge', '--dialects=mssql', `--receipt-out=${receiptPath}`], config);
+      vi.spyOn(cmd, 'log').mockImplementation(() => undefined);
+      const exitErr = new Error(`EXIT_${testCase.name}`);
+      vi.spyOn(cmd, 'exit').mockImplementation((() => {
+        throw exitErr;
+      }) as never);
+
+      await expect(cmd.run()).rejects.toThrow(`EXIT_${testCase.name}`);
+      const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+      expect(receipt.OverallStatus).toBe('failed');
+      expect(receipt.VerificationError).toContain(testCase.expectedError);
+    }
+  });
+
+  it('redacts secret-looking Env values when printing plan without mutating execution plan', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-redact-'));
+    tempDirs.push(dir);
+    const dagPath = join(dir, 'dag.json');
+    const secretDag: EstateDagConfig = {
+      SchemaVersion: 1,
+      DialectEnv: {
+        mssql: {
+          DB_HOST: 'db.internal',
+          DB_PASSWORD: 'super-secret-password',
+          API_KEY: 'sk-test-123',
+          AUTH_SECRET: 'top-secret',
+          ACCESS_TOKEN: 'tok-xyz',
+        },
+      },
+      Layers: DEFAULT_ESTATE_DAG.Layers,
+    };
+    await writeFile(dagPath, JSON.stringify(secretDag), 'utf8');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: secretDag,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const redacted = RedactPlanSecrets(plan);
+    const rawStep = plan.Layers[0].Steps[0];
+    const redactedStep = redacted.Layers[0].Steps[0];
+    expect(rawStep.Env.DB_PASSWORD).toBe('super-secret-password');
+    expect(redactedStep.Env.DB_PASSWORD).toBe('[REDACTED]');
+    expect(redactedStep.Env.API_KEY).toBe('[REDACTED]');
+    expect(redactedStep.Env.AUTH_SECRET).toBe('[REDACTED]');
+    expect(redactedStep.Env.ACCESS_TOKEN).toBe('[REDACTED]');
+    expect(redactedStep.Env.DB_HOST).toBe('db.internal');
+    expect(redactedStep.Env.DB_PLATFORM).toBe('sqlserver');
+
+    const config = await Config.load();
+    const cmd = new TestEstateCertify(['--ref=HEAD', '--dry-run', '--dialects=mssql', `--dag-config=${dagPath}`], config);
+    const logged: string[] = [];
+    vi.spyOn(cmd, 'log').mockImplementation((msg) => {
+      logged.push(String(msg));
+    });
+    await cmd.run();
+    const output = logged.join('\n');
+    expect(output).not.toContain('super-secret-password');
+    expect(output).not.toContain('sk-test-123');
+    expect(output).not.toContain('top-secret');
+    expect(output).not.toContain('tok-xyz');
+    expect(output).toContain('[REDACTED]');
+  });
+});

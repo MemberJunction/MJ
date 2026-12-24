@@ -1446,6 +1446,11 @@ mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./b
 mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
 mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
 
+# Plan or execute layered OpenApp estate certification (world seeding, no-teardown IT, tiered bench, SHA-bound receipt)
+mj test estate-certify --ref=HEAD --tier=edge --dry-run
+mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
+mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
+
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>
 

@@ -399,6 +399,57 @@ v6.1.0-edge.6 went ([#4382](https://github.com/MemberJunction/MJ/pull/4382)).
 
 ---
 
+## Estate Certification (`mj test estate-certify`)
+
+Layered certification across `core-mj` (Layer 0), `bizapps-common` (Layer 1), and downstream
+BizApps (Layers 2..N) is planned and orchestrated with `mj test estate-certify`:
+
+```bash
+# Dry-run plan + SHA-bound receipt (no database mutations)
+mj test estate-certify --ref=HEAD --tier=edge --dialects=mssql,postgres \
+  --manifest-out=./world-manifest.json \
+  --receipt-out=./release-cert-receipt.json \
+  --dry-run
+```
+
+Key contracts:
+
+- **`world-manifest.json`** (`SchemaVersion: 1`): Additive, immutable OpenApp DAG contract recording
+  each layer (`AppSlug`, `Version`, `GitSha`, `HasNewCommitsSincePriorEdge`, `DependsOn`), canonical
+  fixed-UUID test identities (`Identities`), keyed domain records (`Records`), security expectations
+  (`SecurityExpectations`), and UI coverage mappings (`UiCoverageMap`). Compose layers with
+  `ComposeWorldManifests(...)` (rejects duplicate layer conflicts and identity UUID mismatches across
+  layers). Substitute `{{world.*}}` placeholders via `ResolveWorldVariables(...)` in tests or
+  `docker/regression/scripts/lib/world-vars.mjs` in Docker regression runs (fails closed on unknown
+  tokens when a manifest is provided; substitutes `MJ_TEST_VAR_baseUrl`, `TEST_SUITE_NAME`,
+  `TEST_NAMES`, and temp copies of synced regression/extra metadata directories without mutating the
+  host bind mount).
+- **`noTeardown` throwaway DBs**: Setting `MJ_ESTATE_CERTIFICATION=1` (or `MJ_IT_NO_TEARDOWN=1`, or
+  `Configuration.noTeardown: true`) enables `noTeardown` mode. Fail-safe default: `IntegrationTestDriver`
+  only sets `ctx.PreserveData = true` and skips `BundleLifecycle.Teardown` (data row deletion) for
+  bundles that explicitly separate data cleanup via `BundleLifecycle.ResourceTeardown` or opt in with
+  `SupportsPreserveData: true`, recording `teardownSkipped: true` + reason in result metadata.
+  Non-data resource and state restoration placed in `BundleLifecycle.ResourceTeardown` (timers,
+  LLM/API stubs, env vars, `StartupManager` mode, role/FLS resets, disposable harnesses) **always**
+  runs even when `noTeardown` is active; bundles with only a combined `Teardown` continue to run it
+  so stubs, timers, and security state never leak.
+- **Unchanged-app canary rule**: When comparing each layer against its prior edge tag, apps with no
+  new commits receive `ReleaseAction: 'skip-release'` while **always** retaining
+  `TestAction: 'run-full-tests'`. An unchanged app is never skipped during certification testing.
+- **Tiered benchmarks**: `--bench` schedules `k=2` repetitions for `--tier=edge` and `k=3` for
+  `--tier=lts`, invoking `mj test benchmark --suite <name> --db-engine <sqlserver|postgresql>`.
+- **`release-cert-receipt.json`**: SHA-256 hash-bound receipt (`ReceiptHash` computed over canonical
+  JSON excluding `ReceiptHash`) recording `Ref`, `GitSha`, `Tier`, `Dialects`, `OverallStatus`,
+  per-layer actions/results, benchmark config, and UI regression status. Never reports `'passed'`
+  unless every planned layer and step actually ran and passed; a missing runner or any `'skipped'`
+  step produces `OverallStatus: 'failed'` and a non-zero exit. Written even on partial failure.
+
+CI gating is opt-in and inert by default: `.github/workflows/release-test.yml` contains a commented
+`estate-cert` job template (add a `run_estate_cert` dispatch input and set `vars.ESTATE_CERT_ENABLED = 'true'`
+when arming it), and `.github/workflows/publish.yml` documents the `ESTATE_CERT_ENABLED` repo variable hook.
+
+---
+
 ## Related Guides & Package References
 
 - [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) — Remote build cache accelerating CI and publish workflows
