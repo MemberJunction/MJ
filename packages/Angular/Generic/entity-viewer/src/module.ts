@@ -15,6 +15,7 @@ import { MjGridFkCellEditorComponent } from './lib/entity-data-grid/grid-fk-cell
 import { MjGridFkPickerComponent } from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
 import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
 import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridBulkEditStudioComponent } from './lib/entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MJDataViewerComponent, MasterDetailPropSheetComponent } from '@memberjunction/ng-data-viewer';
@@ -142,6 +143,7 @@ LoadEntityActionUX();
     MjGridFkPickerComponent,
     GridBulkActionBarComponent,
     GridBulkEditDialogComponent,
+    GridBulkEditStudioComponent,
     MJDialogComponent,
     MJDialogActionsComponent,
     MJButtonDirective,
@@ -175,6 +177,7 @@ LoadEntityActionUX();
     MjGridFkPickerComponent,
     GridBulkActionBarComponent,
     GridBulkEditDialogComponent,
+    GridBulkEditStudioComponent,
     ViewConfigPanelComponent,
     ViewPropertiesEditorComponent,
     AggregatePanelComponent,

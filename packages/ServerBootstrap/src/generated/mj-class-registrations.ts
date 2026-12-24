@@ -2431,7 +2431,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (50 classes)
+// @memberjunction/server (52 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2440,6 +2440,7 @@ import {
     ArtifactExportDocumentServerOperation,
     ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
+    BulkEditSuggestRulesServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
@@ -2461,6 +2462,7 @@ import {
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
+    EntityBulkExecuteFieldRulesServerOperation,
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
@@ -4429,6 +4431,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ArtifactExportDocumentServerOperation,
     ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
+    BulkEditSuggestRulesServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
@@ -4450,6 +4453,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
+    EntityBulkExecuteFieldRulesServerOperation,
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
@@ -4508,7 +4512,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1930;
+export const CLASS_REGISTRATIONS_COUNT = 1932;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

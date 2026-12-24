@@ -15873,6 +15873,12 @@ importers:
       '@memberjunction/record-comparison':
         specifier: 6.3.0-edge.7
         version: link:../RecordComparison
+      '@memberjunction/record-set-processor':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordSetProcessor/engine
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordSetProcessor/base
       '@memberjunction/redis-provider':
         specifier: 6.3.0-edge.7
         version: link:../RedisProvider

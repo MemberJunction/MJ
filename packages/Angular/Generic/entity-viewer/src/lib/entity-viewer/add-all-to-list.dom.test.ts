@@ -9,7 +9,7 @@ import { RecordComparisonService } from '@memberjunction/ng-record-merge';
 import { CreateFakeProvider, RenderComponentFixture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { BuildPkString, type ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../entity-data-grid/entity-data-grid.component';
-import { GridBulkEditDialogComponent } from '../entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridBulkEditStudioComponent } from '../entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { GridContextMenuComponent } from '../entity-data-grid/grid-context-menu/grid-context-menu.component';
 import { BaseViewTypeDescriptor, type IViewRenderer } from '../view-types/view-type.contracts';
 import { EntityViewerComponent } from './entity-viewer.component';
@@ -204,7 +204,7 @@ function mount(entity = orders(), source: ViewingRecord[] = rows, view?: typeof 
   TestBed.configureTestingModule({
     imports: [
       ListDialogStub, GridCanvasStub, ViewSwitcherStub, DataViewerNoopStub, RecycleChipStub, PaginationStub, ExportDialogStub, ConfirmDialogStub,
-      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditDialogComponent,
+      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditStudioComponent,
     ],
     declarations: [EntityViewerComponent, GridListHarnessRenderer, EntityDataGridComponent],
     providers: [{ provide: ExportService, useValue: {} }, { provide: RecordComparisonService, useValue: {} }],
