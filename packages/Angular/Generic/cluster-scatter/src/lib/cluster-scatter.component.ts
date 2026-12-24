@@ -309,19 +309,6 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
     this.syncController();
   }
 
-  private _hideTableToggle: boolean = false;
-  @Input()
-  public get HideTableToggle(): boolean {
-    return this._hideTableToggle;
-  }
-  public set HideTableToggle(value: boolean) {
-    const next = Boolean(value);
-    if (this._hideTableToggle !== next) {
-      this._hideTableToggle = next;
-      this.syncController();
-    }
-  }
-
   // ---- TemplateRef Slots ----
   @Input() EmptyTemplate?: TemplateRef<void>;
   @Input() LoadingTemplate?: TemplateRef<void>;

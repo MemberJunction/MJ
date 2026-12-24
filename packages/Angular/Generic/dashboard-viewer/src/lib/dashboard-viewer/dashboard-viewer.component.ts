@@ -18,8 +18,7 @@ import {
     createComponent,
     EnvironmentInjector,
     Type,
-    ViewEncapsulation,
-    Optional
+    ViewEncapsulation
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';

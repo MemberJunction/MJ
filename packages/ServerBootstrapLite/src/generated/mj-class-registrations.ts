@@ -3699,11 +3699,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     DecisionEvalDriver,
     HarborTaskDriver,
     PlaywrightTestDriver,
-    PromptEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
     TestingApplyProposalServerOperation,
@@ -3805,7 +3805,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1682;
+export const CLASS_REGISTRATIONS_COUNT = 1683;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
