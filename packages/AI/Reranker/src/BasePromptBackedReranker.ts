@@ -18,6 +18,18 @@ type ModelRunPromptRun = NonNullable<AIModelRunResult['promptRun']>;
  */
 export abstract class BasePromptBackedReranker extends BaseReranker {
     /**
+     * Prompt-backed rerankers (`DecisionReranker`, `LLMReranker`) delegate to internal MJ prompts
+     * whose own candidates resolve vendor credentials; they require no vendor API key of their own.
+     */
+    public static readonly RequiresAPIKey: boolean = false;
+
+    /**
+     * Signals that prompt-backed rerankers roll up billed cost from their child prompt runs rather
+     * than pricing on a dedicated `MJ: AI Model Costs` row.
+     */
+    public static readonly RollsUpCostFromChildRuns: boolean = true;
+
+    /**
      * The `MJ: AI Prompt Runs` row this rerank is recorded under. When set, every prompt run the
      * reranker makes is created as its child (`ParentID`), so its cost rolls up to the rerank's run.
      * `AIRerankerRunner` sets it to its own run before it calls the driver.
