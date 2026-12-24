@@ -99,7 +99,7 @@ describe('ClusterScatterComponent (DOM)', () => {
   it('emits ClusterSelected when a legend item is clicked', () => {
     const fixture = renderScatter({ Points: POINTS, Clusters: CLUSTERS, ShowLegend: true });
     const selected = capture<ClusterSelectedEvent>(fixture.componentInstance.ClusterSelected);
-    (queryAll(fixture, '.legend .legend-select-btn')[1] as HTMLElement).click();
+    (queryAll(fixture, '[data-mj-cluster-legend] [data-mj-select-cluster]')[1] as HTMLElement).click();
     expect(selected.length).toBe(1);
     expect(selected[0].ClusterId).toBe(1);
     expect(selected[0].Label).toBe('Beta');
