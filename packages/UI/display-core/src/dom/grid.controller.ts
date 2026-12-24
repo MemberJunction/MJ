@@ -182,7 +182,7 @@ const DEFAULT_ROW_HEIGHT_BY_DENSITY: Readonly<Record<GridDensity, number>> = {
 const DEFAULT_HEADER_HEIGHT_PX = 40; // Standard Quartz grid header row height
 const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default master-detail panel height when unspecified
 const MIN_DETAIL_ROW_HEIGHT_PX = 72; // Minimum auto-measured detail row height preventing collapsed panels
-const DETAIL_HEIGHT_BUFFER_PX = 4; // Subpixel/border safety buffer; .mj-detail-content already provides vertical padding
+const DETAIL_HEIGHT_BUFFER_PX = 24; // .mj-detail-content vertical padding (10px top + 10px bottom) + 4px border safety margin around inner
 const MAX_NESTED_GRID_HEIGHT_PX = 340; // Caps collapsed nested child grids (~7 rows) before scrolling cleanly inside a detail card
 const MAX_NESTED_EXPANDED_GRID_HEIGHT_PX = 560; // Caps nested child grids with open Depth 2+ detail rows while shrinking short trees snugly
 const NESTED_GRID_TOOLBAR_HEIGHT_PX = 46; // Matches .mj-grid-toolbar min-height when toolbar is visible inside a nested grid
@@ -426,7 +426,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     const inner = CreateHtmlElement(doc, 'div', { class: 'mj-grid-detail-inner' });
     contentWrap.appendChild(inner);
     this.gui.appendChild(contentWrap);
-    this.innerEl = contentWrap;
+    this.innerEl = inner;
 
     if (ctx.Slots.RenderDetailRow) {
       ctx.Slots.RenderDetailRow(inner, record, rowKey);
@@ -442,7 +442,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
         }
       });
     }
-    this.attachObserver(contentWrap);
+    this.attachObserver(inner);
     this.scheduleHeightMeasure();
   }
 

@@ -1,6 +1,6 @@
 import {
   EntityPermissionType,
-  QueryInfo,
+  QueryInfo, QueryFieldInfo,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
@@ -216,19 +216,25 @@ export function ResolveQueryInfo(
   if (!queryEntity) {
     return null;
   }
-  const fromProvider = provider?.Queries?.find((q) => UUIDsEqual(q.ID, queryEntity.ID));
-  if (fromProvider) {
-    return fromProvider;
-  }
   try {
     const raw = typeof queryEntity.GetAll === 'function' ? queryEntity.GetAll() : null;
     if (raw) {
-      return new QueryInfo(raw, provider ?? undefined);
+      const info = new QueryInfo(raw, provider ?? undefined);
+      // Hydrate Fields / Parameters from MJQueryEntityExtended (QueryEngine) so Row Grain & recommendations work without deprecated Metadata.Queries
+      const extFields = queryEntity.QueryFields;
+      if (Array.isArray(extFields) && extFields.length > 0 && (!info.Fields || info.Fields.length === 0)) {
+        for (const f of extFields) {
+          const fieldInit = typeof f.GetAll === 'function' ? f.GetAll() : f;
+          info.Fields.push(new QueryFieldInfo(fieldInit));
+        }
+      }
+      return info;
     }
   } catch {
-    // Minimal test doubles may omit full QueryInfo constructor data.
+    // Minimal test doubles may omit full QueryInfo constructor data; fall through to provider.Queries.
   }
-  return null;
+  const fromProvider = provider?.Queries?.find((q) => UUIDsEqual(q.ID, queryEntity.ID));
+  return fromProvider ?? null;
 }
 
 /**

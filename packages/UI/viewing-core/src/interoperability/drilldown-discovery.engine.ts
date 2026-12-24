@@ -270,10 +270,8 @@ async function collectQueryCandidates(
   user?: UserInfo | null,
 ): Promise<QueryCandidateLike[]> {
   const effectiveUser = user ?? provider.CurrentUser;
-  const providerQueries = provider.Queries ?? [];
-  const providerQueryById = IndexByUUID(providerQueries);
 
-  // Prefer QueryEngine when scoped to the same provider
+  // Prefer QueryEngine when scoped to the same provider (avoids deprecated Metadata.Queries warnings)
   try {
     const qe = QueryEngine.Instance;
     if (qe && isEngineScopedToProvider(qe, provider)) {
@@ -283,7 +281,6 @@ async function collectQueryCandidates(
       if (qe.Loaded && qe.Queries.length > 0) {
         return qe.Queries.map((q) => {
           const canRun = effectiveUser ? q.UserCanRun(effectiveUser).canRun : false;
-          const matchingInfo = providerQueryById.Get(q.ID) ?? null;
           return {
             ID: q.ID,
             Name: q.Name,
@@ -294,7 +291,7 @@ async function collectQueryCandidates(
             DisplayState: q.DisplayState ?? null,
             Parameters: toParameterSummariesFromExtended(q),
             EntityIDs: (q.QueryEntities ?? []).map((qeRow) => qeRow.EntityID).filter(Boolean),
-            QueryInfo: matchingInfo,
+            QueryInfo: null,
             CanRun: canRun,
           };
         });
@@ -304,6 +301,7 @@ async function collectQueryCandidates(
     // Fall back to provider.Queries metadata when QueryEngine is unavailable in tests or alternate providers
   }
 
+  const providerQueries = provider.Queries ?? [];
   return providerQueries.map((q) => ({
     ID: q.ID,
     Name: q.Name,
@@ -802,7 +800,6 @@ export async function ResolveAccessibleQueryDetailConfig(
   }
   const includeNonApproved =
     options?.IncludeNonApprovedQueries ?? GetIncludeNonApprovedDrilldownQueries();
-  const providerQueryInfo = (provider.Queries ?? []).find((q) => UUIDsEqual(q.ID, trimmedId)) ?? null;
 
   // 1. Try already-scoped QueryEngine first (never reconfigure process-wide singleton for another provider)
   try {
@@ -831,7 +828,7 @@ export async function ResolveAccessibleQueryDetailConfig(
           ViewTypeID: match.ViewTypeID ?? null,
           ViewTypeName: resolveViewTypeName(match.ViewTypeID, provider),
           DisplayConfiguration: parseDisplayStateJson(match.DisplayState),
-          QueryInfo: providerQueryInfo,
+          QueryInfo: null,
           Parameters: toParameterSummariesFromExtended(match),
         };
       }
@@ -841,6 +838,7 @@ export async function ResolveAccessibleQueryDetailConfig(
   }
 
   // 2. Fallback to provider.Queries + optional RunView metadata hydration
+  const providerQueryInfo = (provider.Queries ?? []).find((q) => UUIDsEqual(q.ID, trimmedId)) ?? null;
   if (providerQueryInfo) {
     if (!providerQueryInfo.UserCanRun(effectiveUser)) {
       options?.OnBlocked?.('unauthorized', `You do not have permission to run query "${providerQueryInfo.Name}".`);

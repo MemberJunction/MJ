@@ -741,7 +741,7 @@
   --mj-detail-accent: var(--mj-brand-primary);
   --mj-detail-on-accent: var(--mj-brand-on-primary);
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -770,6 +770,7 @@
 /* Interactive left tree-branch gutter aligned to exact first data column left edge */
 .mj-detail-gutter {
   position: relative;
+  align-self: stretch;
   flex: 0 0 var(--mj-detail-gutter-width, 88px);
   width: var(--mj-detail-gutter-width, 88px);
   min-width: var(--mj-detail-gutter-width, 88px);
