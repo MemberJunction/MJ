@@ -170,18 +170,99 @@ function resolveExistingAssetPath(baseDir: string, candidatePath?: string): stri
     return fs.existsSync(resolved) ? resolved : undefined;
 }
 
+const MAX_HOSTNAME_LENGTH = 253; // RFC 1035 maximum DNS domain name length
+const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const PLACEHOLDER_EXACT_HOSTS = new Set([
+    'localhost',
+    'example.com',
+    'example.org',
+    'example.net',
+]);
+const PLACEHOLDER_SUFFIXES = [
+    '.example',
+    '.example.com',
+    '.example.org',
+    '.example.net',
+    '.invalid',
+    '.test',
+    '.localhost',
+];
+
+function isPlaceholderHost(host: string): boolean {
+    if (PLACEHOLDER_EXACT_HOSTS.has(host)) {
+        return true;
+    }
+    return PLACEHOLDER_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+/**
+ * Sanitizes a single Universal Link / App Link host value into a bare lowercase DNS hostname.
+ * Strips `applinks:`, `http(s)://` schemes, paths, queries, and fragments; rejects wildcards,
+ * ports, credentials, single-label hosts, malformed labels, and RFC 2606 placeholder domains
+ * (e.g. `.example`, `example.com`, `localhost`).
+ */
+export function SanitizeUniversalLinkHost(raw: string): string | null {
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed.length === 0) {
+        return null;
+    }
+    const withoutPrefix = trimmed
+        .replace(/^applinks:/, '')
+        .replace(/^https?:\/\//, '');
+    // Cut at path, query, or fragment delimiter
+    const hostPort = withoutPrefix.split(/[/?#]/, 1)[0] ?? '';
+    if (hostPort.length === 0 || hostPort.includes('@') || hostPort.includes(':') || hostPort.includes('*')) {
+        return null;
+    }
+    const host = hostPort.replace(/\.$/, '');
+    if (host.length === 0 || host.length > MAX_HOSTNAME_LENGTH || !host.includes('.')) {
+        return null;
+    }
+    const labels = host.split('.');
+    if (!labels.every((label) => DNS_LABEL_PATTERN.test(label))) {
+        return null;
+    }
+    if (isPlaceholderHost(host)) {
+        return null;
+    }
+    return host;
+}
+
 function normalizeAssociatedDomainHosts(domains: readonly string[] | undefined): string[] {
     if (!domains || domains.length === 0) {
         return [];
     }
     const normalized = new Set<string>();
     for (const raw of domains) {
-        const host = raw.trim().toLowerCase().replace(/^applinks:/, '');
-        if (host.length > 0) {
+        const host = SanitizeUniversalLinkHost(raw);
+        if (host) {
             normalized.add(host);
         }
     }
     return Array.from(normalized);
+}
+
+/**
+ * Resolves sanitized Universal Link / App Link hosts with precedence:
+ *   1. `EXPO_PUBLIC_UNIVERSAL_LINK_HOST` (single host or comma-separated list)
+ *   2. Brand config `identity.associatedDomains`
+ *   3. Base `app.json` `ios.associatedDomains`
+ *
+ * Returns an empty array when unconfigured or when only placeholder domains were provided.
+ */
+export function ResolveUniversalLinkHosts(
+    env: Readonly<Record<string, string | undefined>>,
+    brandDomains?: readonly string[],
+    baseDomains?: readonly string[]
+): string[] {
+    const envRaw = env.EXPO_PUBLIC_UNIVERSAL_LINK_HOST;
+    if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
+        return normalizeAssociatedDomainHosts(envRaw.split(','));
+    }
+    if (brandDomains !== undefined) {
+        return normalizeAssociatedDomainHosts(brandDomains);
+    }
+    return normalizeAssociatedDomainHosts(baseDomains);
 }
 
 function buildBrandedPlugins(
@@ -217,6 +298,16 @@ function buildBrandedPlugins(
                     ...(accentHex ? { color: accentHex } : {}),
                 },
             ];
+        }
+        if (Array.isArray(entry) && entry[0] === 'expo-notifications') {
+            const baseOptions =
+                entry[1] && typeof entry[1] === 'object' ? (entry[1] as Record<string, string>) : {};
+            const mergedOptions: Record<string, string> = {
+                ...baseOptions,
+                ...(notificationIconPath ? { icon: notificationIconPath } : {}),
+                ...(accentHex ? { color: accentHex } : {}),
+            };
+            return ['expo-notifications', mergedOptions];
         }
         return entry;
     });
@@ -286,9 +377,11 @@ export function ResolveMobileExpoConfig(
         baseConfig.android?.package ||
         DEFAULT_MOBILE_BUNDLE_ID;
 
-    const domainHosts = brand
-        ? normalizeAssociatedDomainHosts(brand.identity?.associatedDomains)
-        : normalizeAssociatedDomainHosts(baseConfig.ios?.associatedDomains);
+    const domainHosts = ResolveUniversalLinkHosts(
+        env,
+        brand?.identity?.associatedDomains,
+        baseConfig.ios?.associatedDomains
+    );
     const iosAssociatedDomains = domainHosts.map((host) => `applinks:${host}`);
     const androidIntentFilters =
         domainHosts.length > 0
@@ -304,20 +397,25 @@ export function ResolveMobileExpoConfig(
                       category: ['BROWSABLE', 'DEFAULT'],
                   },
               ]
-            : brand
-              ? undefined
-              : baseConfig.android?.intentFilters;
+            : undefined;
 
     const mobileAssets = brand?.assets?.mobile;
     const baseDir = loadedBrand?.BaseDir ?? process.cwd();
-    const iconPath = resolveExistingAssetPath(baseDir, mobileAssets?.iconPath);
-    const adaptiveIconPath = resolveExistingAssetPath(baseDir, mobileAssets?.adaptiveIconPath);
-    const splashIconPath = resolveExistingAssetPath(baseDir, mobileAssets?.splashIconPath);
+    const iconPath = resolveExistingAssetPath(baseDir, mobileAssets?.iconPath) ?? baseConfig.icon;
+    const adaptiveIconPath =
+        resolveExistingAssetPath(baseDir, mobileAssets?.adaptiveIconPath) ??
+        baseConfig.android?.adaptiveIcon?.foregroundImage;
+    const splashIconPath =
+        resolveExistingAssetPath(baseDir, mobileAssets?.splashIconPath) ?? baseConfig.splash?.image;
     const notificationIconPath = resolveExistingAssetPath(baseDir, mobileAssets?.notificationIconPath);
+    const faviconPath =
+        resolveExistingAssetPath(baseDir, mobileAssets?.faviconPath) ?? baseConfig.web?.favicon;
     const splashBackgroundColor =
         mobileAssets?.splashBackgroundColor ||
         brand?.assets?.splashBackgroundColor ||
-        DEFAULT_MOBILE_SPLASH_BG;
+        (typeof baseConfig.splash?.backgroundColor === 'string'
+            ? baseConfig.splash.backgroundColor
+            : DEFAULT_MOBILE_SPLASH_BG);
 
     const updatesInfo = resolveExpoUpdatesConfig(brand, slug, env);
     const brandedPlugins = buildBrandedPlugins(
@@ -330,7 +428,8 @@ export function ResolveMobileExpoConfig(
     const existingExtra =
         baseConfig.extra && typeof baseConfig.extra === 'object' ? { ...baseConfig.extra } : {};
     const { associatedDomains: _baseIosAssociatedDomains, ...restBaseIos } = baseConfig.ios ?? {};
-    const { intentFilters: _baseAndroidIntentFilters, ...restBaseAndroid } = baseConfig.android ?? {};
+    const { intentFilters: _baseAndroidIntentFilters, adaptiveIcon: _baseAdaptiveIcon, ...restBaseAndroid } =
+        baseConfig.android ?? {};
 
     return {
         ...baseConfig,
@@ -347,6 +446,14 @@ export function ResolveMobileExpoConfig(
             resizeMode: 'contain',
             backgroundColor: splashBackgroundColor,
         },
+        ...(faviconPath
+            ? {
+                  web: {
+                      ...(baseConfig.web ?? {}),
+                      favicon: faviconPath,
+                  },
+              }
+            : {}),
         runtimeVersion: {
             policy: 'fingerprint',
         },
