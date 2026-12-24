@@ -1,35 +1,53 @@
-# `@memberjunction/react-display-showcase` (`L5R`)
+# @memberjunction/react-display-showcase
 
-Lightweight Vite + React showcase host app for MemberJunction's 13 pure `L1R` display modalities in `@memberjunction/display-react`, powered directly by live `MJAPI` (`http://localhost:4085` by default) via `@memberjunction/graphql-dataprovider` and `@memberjunction/viewing-core` (`EntitySchemaAdapter` / `QuerySchemaAdapter`).
+> **Layer `L5R` (Live React Reference Host Application)** — **Connects live to any `MJAPI` server (GraphQL) and proves all 13+ display modalities, Master-Detail expansion, Zero-CodeGen React `<EntityFormDrawer />`, and 10px Nested Layer X-Ray (`Ctrl+Shift+L`) in a pure React + Vite app with zero Angular.**
 
-## Features
+![Zero-CodeGen Live React EntityFormDrawer on More Cheese Order Headers](../../../guides/assets/viewing-and-queries/react-entity-form-morecheese-orders.png)
 
-- **Zero hardcoded mock fallbacks** — connects directly to live `MJAPI` with clear empty, auth, loading, and error states.
-- **Live MJ Entities & Queries** — browse `provider.Entities` and `provider.Queries`, search/filter by category, pass live Query Parameters, adjust row limits, and refresh on demand.
-- **All 13 `@memberjunction/display-react` modalities (+ `TreeView`)**:
-  `DataGrid` (with master-detail row-expansion slot), `CardGallery`, `KanbanBoard`, `ChartDisplay`, `PivotTable`, `TimelineFeed`, `GanttChart` (100% pure MJ `L0`/`L1`, zero `dhtmlx-gantt`), `CalendarDisplay`, `MapDisplay`, `ClusterScatter`, `WordCloud`, `GraphDisplay`, and `HierarchyTree` / `TreeView`.
-- **Live Display Property Sheet** — edits canonical camelCase `IDisplayConfiguration` (`universalSettings`, `viewTypeConfigs[]`, `enabledViewTypeIds`), offers **Apply Smart Defaults** via `ResolveSmartDisplayDefaults`, exposes raw JSON export/import, and includes a live synchronous `MJCancellableEventArgs` event log with interactive cancel toggles.
-- **Light / Dark `--mj-*` Token Theming** — toggles `[data-theme="light" | "dark"]` using `@memberjunction/ui-primitives-core/styles/tokens.css`, `@memberjunction/display-core/display-tokens.css`, and `@memberjunction/display-react/display-react.css`.
-- **WCAG 2.1 AA** — skip link, semantic landmarks, roving-tabindex keyboard tab switching, ARIA roles, `prefers-reduced-motion`, and automated `axe-core` checks.
+---
 
-## Configuration
+## What It Demonstrates Live
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `VITE_MJAPI_URL` | `http://localhost:4085` | Base MJAPI URL (GraphQL endpoint derived at `/graphql` if not already specified). |
-| `VITE_MJAPI_TOKEN` | _(unset)_ | Optional Bearer JWT sent via `GraphQLProviderConfigData.Token`. |
-| `VITE_MJAPI_API_KEY` | _(unset)_ | Optional user API key (`mj_sk_*`) sent via `GraphQLProviderConfigData.UserAPIKey`. |
+1. **All 13+ `@memberjunction/display-react` (`L1R`) Modalities on Live MJAPI Data:** Browse any Entity (`RunView`) or Saved Query (`RunQuery`) in Grid, Cards, Kanban, Chart, Pivot (with conditional formatting!), Timeline, Gantt (Pure MJ CPM), Calendar, Map, Cluster, Tag Cloud, Graph, and Hierarchy.
+2. **Exact `0px`-Aligned Tree-Branch Master-Detail Rail:** Automatically inherits the L1 `@memberjunction/display-core/dom` collapsible tree-branch rail and mounts nested detail rows via `GridRowDetailComposer`:
+   ![React Display Showcase — Live MJAPI DataGrid inheriting exact L1 0px-aligned Master-Detail rail](../../../guides/assets/viewing-and-queries/react-showcase-master-detail-gutter.png)
+3. **Zero-CodeGen Live React `<EntityFormDrawer />` (`@memberjunction/forms-react`):** Click any record in any entity (e.g., More Cheese `Order Headers`, `People`, `MJ: Entities`) to open a full metadata-driven form with Left-Nav rail, clickable FK pills, live related-entity counts, validation, and Edit/Save/Delete!
+4. **DEV-Only 10px Nested `L0 → L5` Layer X-Ray (`Ctrl+Shift+L`):** Inspect live `L5 → L2R → L1R → L1` architectural boundaries across both the DataGrid and the EntityFormDrawer simultaneously:
+   ![10px Nested Layer X-Ray over React EntityFormDrawer and DataGrid](../../../guides/assets/viewing-and-queries/react-entity-form-layer-xray.png)
 
-You can also override connection details directly in the **Connection** bar in the UI or via `?mjapi=...` in the URL.
+---
 
-## Commands
+## Architecture
 
-```bash
-pnpm run dev         # Start Vite dev server on http://localhost:4385
-pnpm run build       # Strict TypeScript check + production Vite build
-pnpm run test        # Vitest unit & component tests
-pnpm run test:types  # TypeScript check (noEmit)
-pnpm run test:e2e    # Playwright + axe-core E2E (saves light/dark screenshots to logs/proof-s11b/)
+```mermaid
+flowchart LR
+    API["MJAPI Server (:4000 / :4085)\nGraphQL RunView · RunQuery · Metadata · Save"]
+    L5["@memberjunction/react-display-showcase (L5R)\nConnectionBar · DataSourceSidebar · DisplayStage\nGridRowDetailComposer · PropertySheet · EntityFormDrawer"]
+    DR["@memberjunction/display-react (L1R)\nAll 13+ Display Modalities"]
+    FR["@memberjunction/forms-react (L2R)\nZero-CodeGen <EntityForm/>"]
+
+    API --> L5
+    L5 --> DR
+    L5 --> FR
 ```
 
-When `MJAPI` is running on `http://localhost:4085`, `pnpm run test:e2e` connects to live `MJAPI`, loads live Entity and Query datasets, switches through all 13 React modalities (+ `TreeView`), asserts zero console/HTTP errors and zero critical/serious `axe-core` violations, and writes light/dark screenshots to `logs/proof-s11b/`.
+---
+
+## Running Locally
+
+```bash
+# From repo root, ensure MJAPI is running (default http://localhost:4000), then:
+cd packages/React/display-showcase
+pnpm dev
+# Opens Vite dev server (configure MJAPI URL + optional API Key in ConnectionBar)
+```
+
+---
+
+## Related Guides & Packages
+
+- **[User Views & Data Explorer Architecture Guide](../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** — Full `L0 → L5` Viewing System showcase
+- **[Forms Architecture Guide](../../../guides/FORMS_ARCHITECTURE_GUIDE.md)** — Cross-framework `L0 → L5` Forms architecture
+- [`@memberjunction/display-react`](../../UI/display-react/README.md) — L1R React display widgets
+- [`@memberjunction/forms-react`](../../UI/forms-react/README.md) — L2R React entity forms
+- [`@memberjunction/display-core`](../../UI/display-core/README.md) — L0/L1 underlying display core & Layer X-Ray
