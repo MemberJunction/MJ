@@ -153,7 +153,10 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     return this._boundaryField;
   }
   public set BoundaryField(value: string) {
-    this._boundaryField = value;
+    if (this._boundaryField !== value) {
+      this._boundaryField = value;
+      this.syncController();
+    }
   }
 
   private _hasBoundaryField: boolean = false;
@@ -162,7 +165,11 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     return this._hasBoundaryField;
   }
   public set HasBoundaryField(value: boolean) {
-    this._hasBoundaryField = Boolean(value);
+    const next = Boolean(value);
+    if (this._hasBoundaryField !== next) {
+      this._hasBoundaryField = next;
+      this.syncController();
+    }
   }
 
   private _totalRecordCount: number = 0;
@@ -171,7 +178,11 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     return this._totalRecordCount;
   }
   public set TotalRecordCount(value: number) {
-    this._totalRecordCount = value ?? 0;
+    const next = value ?? 0;
+    if (this._totalRecordCount !== next) {
+      this._totalRecordCount = next;
+      this.syncController();
+    }
   }
 
   private _maxPopupRecords: number = MAX_POPUP_RECORDS_DEFAULT;
@@ -394,24 +405,28 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   @Output() AfterBoundsChange = new EventEmitter<AfterMapBoundsChangeEventArgs>();
 
   // ---- Public State ----
-  private _isLoading: boolean = false;
+  private _isLoading: boolean = true;
   public get IsLoading(): boolean {
     return this._isLoading;
   }
   public set IsLoading(value: boolean) {
     if (this._isLoading !== value) {
       this._isLoading = value;
+      this.syncController();
       this.cdr.markForCheck();
     }
   }
 
   private _markerCount: number = 0;
+  private _hasExplicitMarkerCount: boolean = false;
   public get MarkerCount(): number {
     return this._markerCount;
   }
   public set MarkerCount(value: number) {
+    this._hasExplicitMarkerCount = true;
     if (this._markerCount !== value) {
       this._markerCount = value;
+      this.syncController();
       this.cdr.markForCheck();
     }
   }
@@ -698,6 +713,10 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       MaxPopupRecords: this._maxPopupRecords,
       GetRecordId: this._getRecordId,
       GetRecordName: this._getRecordName,
+      TotalRecordCount: this._totalRecordCount,
+      MarkerCount: this._hasExplicitMarkerCount ? this._markerCount : null,
+      IsLoading: this._isLoading,
+      RenderLoading: this.buildLoadingRenderer(),
       Slots: this.buildSlotHooks(),
     });
     this.controller = ctrl;
@@ -779,8 +798,10 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     ctrl.On('AfterMapModeChange', (l1Args: AfterMapModeChangeEventArgs) => {
       const prevMode = this._renderMode;
       const nextMode = l1Args.Mode as StandaloneMapRenderMode;
-      this._renderMode = nextMode;
-      this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prevMode, nextMode));
+      if (nextMode !== prevMode) {
+        this._renderMode = nextMode;
+        this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prevMode, nextMode));
+      }
       this.cdr.markForCheck();
     });
 
@@ -795,12 +816,6 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     });
 
     ctrl.On('AfterRefresh', () => {
-      const l1Mode = this.fromL1RenderMode(ctrl.RenderMode);
-      if (l1Mode !== this._renderMode && !(this._renderMode === 'boundary' && l1Mode === 'point')) {
-        const prev = this._renderMode;
-        this._renderMode = l1Mode;
-        this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prev, l1Mode));
-      }
       this.applyAccessibleTableVisibility();
       this.cdr.markForCheck();
     });
@@ -826,8 +841,20 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       MaxPopupRecords: this._maxPopupRecords,
       GetRecordId: this._getRecordId,
       GetRecordName: this._getRecordName,
+      TotalRecordCount: this._totalRecordCount,
+      MarkerCount: this._hasExplicitMarkerCount ? this._markerCount : null,
+      IsLoading: this._isLoading,
+      RenderLoading: this.buildLoadingRenderer(),
       Slots: this.buildSlotHooks(),
     });
+  }
+
+  private buildLoadingRenderer(): ((container: HTMLElement) => void) | undefined {
+    const loadingTpl = this.LoadingTemplate ?? this.ContentLoadingTemplate;
+    if (!loadingTpl) return undefined;
+    return (container: HTMLElement) => {
+      this.projectTemplateInto('loading', container, loadingTpl, undefined);
+    };
   }
 
   private buildL1Config(): MapViewConfigSpec {

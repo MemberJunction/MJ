@@ -212,7 +212,19 @@ const SPARKLINE_HEIGHT_PX = 18; // Inline SVG sparkline viewport height fitting 
 const SPARKLINE_PAD_PX = 2; // Vertical padding preventing sparkline stroke clipping
 const HEATMAP_MIN_ALPHA_PCT = 10; // Subtle tint floor so low values stay visually distinct
 const HEATMAP_ALPHA_RANGE_PCT = 30; // Upper tint span keeping text readable in light and dark modes
-const EMAIL_PATTERN = /^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/;
+function isLikelyEmail(value: string): boolean {
+  if (value.length === 0 || value.length > 254) return false;
+  if (/[\s?&#]/.test(value)) return false;
+  const at = value.indexOf('@');
+  if (at <= 0 || at !== value.lastIndexOf('@')) return false;
+  const domain = value.slice(at + 1);
+  const dot = domain.lastIndexOf('.');
+  return dot > 0 && dot < domain.length - 1;
+}
+
+function escapeCssAttrValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
 const URL_PATTERN = /^https?:\/\/\S+$/i;
 
 const VALID_TONES: ReadonlySet<GridConditionalFormatTone> = new Set([
@@ -676,7 +688,7 @@ function renderFormattedCellContent(
 
   if (typeof val === 'string') {
     const trimmed = val.trim();
-    if (EMAIL_PATTERN.test(trimmed)) {
+    if (isLikelyEmail(trimmed)) {
       const link = CreateHtmlElement(
         doc,
         'a',
@@ -942,7 +954,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           return;
         }
         if (focusField && this.rootElement) {
-          const btn = this.rootElement.querySelector<HTMLElement>(`[data-mj-col-menu="${focusField.replace(/"/g, '\\"')}"]`);
+          const btn = this.rootElement.querySelector<HTMLElement>(`[data-mj-col-menu="${escapeCssAttrValue(focusField)}"]`);
           if (btn) { FocusElementWithClearance(btn); return; }
         }
         this.FocusItemOrContainer();
@@ -1024,7 +1036,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           body.appendChild(footer);
 
           if (focusField) {
-            const target = body.querySelector<HTMLElement>(`[data-mj-col-menu-item="${focusField.replace(/"/g, '\\"')}"] button:not([disabled])`);
+            const target = body.querySelector<HTMLElement>(`[data-mj-col-menu-item="${escapeCssAttrValue(focusField)}"] button:not([disabled])`);
             if (target) FocusElementWithClearance(target);
           }
         };
@@ -1880,7 +1892,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       if (firstDataColId) {
         const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
           ? CSS.escape(firstDataColId)
-          : firstDataColId.replace(/"/g, '\\"');
+          : escapeCssAttrValue(firstDataColId);
         const firstHeader = findOwn(`.ag-header-cell[col-id="${escapedId}"]`);
         if (firstHeader) {
           const rect = firstHeader.getBoundingClientRect();

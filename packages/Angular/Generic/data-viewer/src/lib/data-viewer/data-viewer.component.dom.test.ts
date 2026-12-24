@@ -99,9 +99,9 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     expect(component.ActiveRendererInstance).toBeInstanceOf(GridDataRendererComponent);
     component.SwitchViewType('Cards');
     fixture.detectChanges();
-    FlushLiveAnnouncements(document);
+    FlushLiveAnnouncements();
     expect(document.getElementById('mj-live-announcer-polite')).toBeTruthy();
-    expect(GetLastLiveAnnouncement('polite', document)).toContain('Cards');
+    expect(GetLastLiveAnnouncement('polite')).toContain('Cards');
   });
 
   it('persists universal search, clientFilter, and sort across view switches', () => {
@@ -639,6 +639,7 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     component.DrilldownRequested.subscribe(drillSpy);
 
     const orderSchema: IMJDatasetSchema = {
+      SourceKind: "entity",
       Name: "Order Headers",
       DisplayName: "Order Headers",
       KeyFields: ["ID"],

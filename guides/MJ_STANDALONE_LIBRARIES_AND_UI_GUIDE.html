@@ -2171,7 +2171,7 @@ try {
   function highlightCode(src) {
     return escHtml(src)
       .replace(/(\/\/[^\n]*|&lt;!--[\s\S]*?--&gt;)/g, '<span class="cm">$1</span>')
-      .replace(/('(?:\\.|[^'])*')/g, '<span class="st">$1</span>')
+      .replace(/('(?:[^'\\]|\\[\s\S])*')/g, '<span class="st">$1</span>')
       .replace(/\b(import|export|from|const|let|return|new|if|true|false|public|void|function|default)\b/g, '<span class="kw">$1</span>');
   }
 

@@ -1216,6 +1216,7 @@ export class MJGanttController extends BaseDisplayController<
       'aria-rowcount': String(totalRows),
       'aria-colcount': String(WBS_COLUMN_COUNT),
       'data-mj-gantt-wbs': 'true',
+      'data-testid': 'mj-gantt-treegrid',
     });
 
     const colgroup = doc.createElement('colgroup');
@@ -1573,6 +1574,7 @@ export class MJGanttController extends BaseDisplayController<
       role: 'img',
       'aria-label': `${this.ariaLabel} Gantt schedule bars`,
       'data-mj-gantt-svg': 'true',
+      'data-testid': 'mj-gantt-svg',
       'data-virtual-start': String(startIdx),
       'data-virtual-count': String(windowed.length),
     });

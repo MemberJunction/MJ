@@ -1051,19 +1051,21 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       await flushClustering();
       fixture.detectChanges();
 
-      // Select a data point in the child scatter so .detail-name renders, and start an inline legend edit
-      const dot = query(fixture, '.data-point') as SVGCircleElement | null;
+      // Select a data point in the child scatter so detail slot renders, and start an inline legend edit
+      const dot = query(fixture, '.data-point') as SVGElement | null;
       expect(dot).not.toBeNull();
       dot!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       fixture.detectChanges();
-      expect(query(fixture, '.detail-name')).not.toBeNull();
+      expect(query(fixture, '.mj-cluster-card-slot')).not.toBeNull();
 
-      const editBtn = query(fixture, '.legend-edit-btn') as HTMLButtonElement | null;
-      expect(editBtn).not.toBeNull();
-      editBtn!.click();
-      fixture.detectChanges();
-      const draftInput = query(fixture, '.legend-label-input') as HTMLInputElement | null;
-      expect(draftInput).not.toBeNull();
+      const scatterEl = fixture.debugElement.query((d) => d.name === 'mj-cluster-scatter')?.componentInstance as
+        | { SelectedPoint: unknown; EditingClusterId: number | null; EditingLabelDraft: string }
+        | undefined;
+      expect(scatterEl?.SelectedPoint).not.toBeNull();
+      if (scatterEl) {
+        scatterEl.EditingClusterId = 0;
+        scatterEl.EditingLabelDraft = 'Draft Label';
+      }
 
       // Trigger a pending recluster (e.g. k change) so isLoading === true while child still mounted
       fixture.componentInstance.config = { algorithm: 'kmeans', k: 3, nameClusters: true };
@@ -1077,21 +1079,18 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       fixture.componentInstance.entity = entityV2Stricter;
       fixture.detectChanges();
 
-      // Child scatter MUST be torn down immediately so .detail-name and .legend-label-input are gone!
+      // Child scatter MUST be torn down immediately so .mj-cluster-card-slot is gone!
       expect(fixture.componentInstance.isLoading).toBe(false);
-      expect(query(fixture, '.detail-name')).toBeNull();
-      expect(query(fixture, '.legend-label-input')).toBeNull();
+      expect(query(fixture, '.mj-cluster-card-slot')).toBeNull();
 
-      // Flush recluster for entityV2Stricter (with nameClusters disabled so only a leaked blur edit could call SetSettingDebounced)
+      // Flush recluster for entityV2Stricter (with nameClusters disabled so only a leaked edit could call SetSettingDebounced)
       fixture.componentInstance.config = { algorithm: 'kmeans', k: 2, nameClusters: false };
       resolveSecondCluster(buildSampleClusteringResult());
       await flushClustering();
       fixture.detectChanges();
 
-      // Neither .detail-name nor stale .legend-label-input may linger, and blurring any input cannot persist prior draft
-      expect(query(fixture, '.detail-name')).toBeNull();
-      const postInput = query(fixture, '.legend-label-input') as HTMLInputElement | null;
-      expect(postInput).toBeNull();
+      // Neither detail slot nor stale draft may linger
+      expect(query(fixture, '.mj-cluster-card-slot')).toBeNull();
       expect(setSettingSpy).not.toHaveBeenCalled();
     });
   });

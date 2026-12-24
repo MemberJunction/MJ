@@ -59,6 +59,9 @@ export interface MJClusterScatterControllerOptions extends BaseDisplayController
   XField?: string;
   YField?: string;
   ClusterIdField?: string;
+  IsLoading?: boolean;
+  ShowLegend?: boolean;
+  NeighborHighlightCount?: number;
   Slots?: Partial<ClusterScatterSlotHooks>;
 }
 
@@ -105,6 +108,9 @@ export class MJClusterScatterController extends BaseDisplayController<
   private readonly yField: string;
   private readonly clusterIdField: string;
   private readonly clusterSlots: Partial<ClusterScatterSlotHooks>;
+  private isLoading = false;
+  private showLegend = true;
+  private neighborHighlightCount = KNN_COUNT;
   private selectedClusterId: number | null = null;
   private hiddenClusters: Set<number> = new Set();
   private lastHulls: ClusterHullSummary[] = [];
@@ -122,7 +128,21 @@ export class MJClusterScatterController extends BaseDisplayController<
     this.yField = options.YField ?? 'Y';
     this.clusterIdField = options.ClusterIdField ?? 'ClusterID';
     this.clusterSlots = { ...(options.Slots ?? {}) };
+    this.isLoading = Boolean(options.IsLoading);
+    this.showLegend = options.ShowLegend !== false;
+    this.neighborHighlightCount = options.NeighborHighlightCount ?? KNN_COUNT;
     this.MountIfProvided(options.Container);
+  }
+
+  public override Update(options: Partial<Omit<MJClusterScatterControllerOptions, 'Container'>>): void {
+    if (options.IsLoading !== undefined) this.isLoading = Boolean(options.IsLoading);
+    if (options.ShowLegend !== undefined) this.showLegend = options.ShowLegend !== false;
+    if (options.NeighborHighlightCount !== undefined) this.neighborHighlightCount = options.NeighborHighlightCount;
+    super.Update(options);
+  }
+
+  protected override HasExternalData(): boolean {
+    return this.isLoading;
   }
 
   public get Hulls(): readonly ClusterHullSummary[] {
@@ -228,6 +248,15 @@ export class MJClusterScatterController extends BaseDisplayController<
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
+    if (this.isLoading) {
+      const overlay = CreateHtmlElement(doc, 'div', {
+        class: 'mj-cluster-loading-overlay loading-overlay',
+        role: 'status',
+        'aria-live': 'polite',
+      }, 'Loading cluster visualization…');
+      content.appendChild(overlay);
+      return;
+    }
     const allPts = this.extractPoints(records);
     const allHulls = ClusterGeometryEngine.ComputeClusterHulls(allPts);
     const visiblePts = allPts.filter((p) => !this.hiddenClusters.has(p.ClusterId));
@@ -244,7 +273,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     wrap.appendChild(this.renderZoomToolbar(doc));
 
     const svg = CreateSvgElement(doc, 'svg', {
-      class: 'mj-cluster-svg',
+      class: 'mj-cluster-svg scatter-svg',
       viewBox: `0 0 ${SCATTER_W} ${SCATTER_H}`,
       preserveAspectRatio: 'xMidYMid meet',
       role: 'group',
@@ -338,7 +367,8 @@ export class MJClusterScatterController extends BaseDisplayController<
             .attr('points', expanded.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' '))
             .attr('fill', 'var(--mj-display-cluster-hull-fill)')
             .attr('stroke', color)
-            .attr('data-cluster-hull', String(hull.ClusterId));
+            .attr('data-cluster-hull', String(hull.ClusterId))
+            .attr('data-testid', 'cluster-hull-polygon');
 
           const polyNode = polySel.node();
           if (polyNode) {
@@ -365,12 +395,19 @@ export class MJClusterScatterController extends BaseDisplayController<
           .attr('data-cluster-centroid', String(hull.ClusterId));
 
         if (this.config.showSemanticLabels !== false) {
-          const badgeLabel = `${this.clusterLabel(hull.ClusterId)} (${hull.PointCount})`;
-          const badgeW = Math.max(76, Math.min(180, badgeLabel.length * 6.8 + 16));
+          const rawLabel = this.clusterLabel(hull.ClusterId);
+          const fullBadgeLabel = `${rawLabel} (${hull.PointCount})`;
+          const maxLabelChars = 36;
+          const displayLabel = rawLabel.length > maxLabelChars
+            ? `${rawLabel.slice(0, maxLabelChars - 1).trimEnd()}… (${hull.PointCount})`
+            : fullBadgeLabel;
+          const badgeW = Math.max(80, Math.min(260, displayLabel.length * 6.8 + 16));
           const badgeG = centroidsGroup
             .append('g')
             .attr('class', 'cluster-semantic-badge')
+            .attr('data-testid', 'cluster-semantic-badge')
             .attr('transform', `translate(${cx.toFixed(1)}, ${Math.max(14, cy - 22).toFixed(1)})`);
+          badgeG.append('title').text(fullBadgeLabel);
           badgeG
             .append('rect')
             .attr('class', 'cluster-semantic-badge-bg')
@@ -385,7 +422,7 @@ export class MJClusterScatterController extends BaseDisplayController<
             .attr('class', 'cluster-semantic-badge-text')
             .attr('text-anchor', 'middle')
             .attr('dy', '0.35em')
-            .text(badgeLabel);
+            .text(displayLabel);
         }
       }
 
@@ -414,9 +451,20 @@ export class MJClusterScatterController extends BaseDisplayController<
           pointsGroup
             .append('circle')
             .attr('class', 'outlier-callout-ring')
+            .attr('data-testid', 'cluster-outlier-ring')
             .attr('cx', sx.toFixed(2))
             .attr('cy', sy.toFixed(2))
             .attr('r', String(r + 4))
+            .attr('aria-hidden', 'true');
+        }
+
+        if (this.IsKeySelected(p.Id)) {
+          pointsGroup
+            .append('circle')
+            .attr('class', 'selection-ring')
+            .attr('cx', sx.toFixed(2))
+            .attr('cy', sy.toFixed(2))
+            .attr('r', String(r + 5))
             .attr('aria-hidden', 'true');
         }
 
@@ -522,8 +570,8 @@ export class MJClusterScatterController extends BaseDisplayController<
 
     wrap.appendChild(svg);
 
-    if (allHulls.length > 0) {
-      wrap.appendChild(this.renderLegend(doc, allHulls));
+    if (this.showLegend && (allHulls.length > 0 || (this.config.colorBy === 'entity' && allPts.length > 0))) {
+      wrap.appendChild(this.renderLegend(doc, allHulls, allPts));
     }
 
     const tooltip = CreateHtmlElement(doc, 'div', {
@@ -605,30 +653,58 @@ export class MJClusterScatterController extends BaseDisplayController<
     return bar;
   }
 
-  private renderLegend(doc: Document, hulls: readonly ClusterHullSummary[]): HTMLElement {
+  private renderLegend(
+    doc: Document,
+    hulls: readonly ClusterHullSummary[],
+    allPts: readonly EnrichedScatterPoint[],
+  ): HTMLElement {
     const legend = CreateHtmlElement(doc, 'div', {
-      class: 'mj-cluster-legend',
+      class: 'mj-cluster-legend legend',
       role: 'group',
       'aria-label': 'Cluster legend',
       'data-mj-cluster-legend': 'true',
     });
-    legend.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-title' }, 'Clusters'));
+    const isEntityMode = this.config.colorBy === 'entity';
+    const legendTitle = isEntityMode ? 'Entities' : 'Clusters';
+    legend.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-title legend-title' }, legendTitle));
+
+    if (isEntityMode) {
+      const entityCounts = new Map<string, number>();
+      for (const pt of allPts) {
+        const entityName = String(pt.Record['EntityName'] ?? pt.Record['__mj_entity'] ?? 'Unknown');
+        entityCounts.set(entityName, (entityCounts.get(entityName) ?? 0) + 1);
+      }
+      let idx = 0;
+      for (const [entityName, count] of entityCounts.entries()) {
+        const item = CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-btn' });
+        const dot = CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-dot', 'aria-hidden': 'true' });
+        dot.style.backgroundColor = this.clusterColor(idx++);
+        item.appendChild(dot);
+        item.appendChild(CreateHtmlElement(doc, 'span', { class: 'legend-label' }, entityName));
+        item.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(count)));
+        legend.appendChild(item);
+      }
+      return legend;
+    }
 
     for (const hull of hulls) {
       const visible = !this.hiddenClusters.has(hull.ClusterId);
       const label = this.clusterLabel(hull.ClusterId);
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
-        class: 'mj-cluster-legend-btn',
+        class: 'mj-cluster-legend-btn legend-select-btn',
         'aria-pressed': String(visible),
         'data-category-toggle': String(hull.ClusterId),
       });
       const dot = CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-dot', 'aria-hidden': 'true' });
       dot.style.backgroundColor = this.clusterColor(hull.ClusterId);
       btn.appendChild(dot);
-      btn.appendChild(CreateHtmlElement(doc, 'span', undefined, label));
+      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'legend-label' }, label));
       btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(hull.PointCount)));
-      this.Listen(btn, 'click', () => this.ToggleCluster(hull.ClusterId));
+      this.Listen(btn, 'click', () => {
+        this.SelectClusterPoint(hull.ClusterId, null);
+        this.ToggleCluster(hull.ClusterId);
+      });
       legend.appendChild(btn);
     }
     return legend;
@@ -643,7 +719,7 @@ export class MJClusterScatterController extends BaseDisplayController<
     yScale: d3.ScaleLinear<number, number>,
   ): void {
     knnGroup.selectAll('*').remove();
-    const neighbors = ClusterGeometryEngine.FindNearestNeighbors(visiblePts, point.Id, KNN_COUNT);
+    const neighbors = ClusterGeometryEngine.FindNearestNeighbors(visiblePts, point.Id, this.neighborHighlightCount);
     const x1 = xScale(point.X);
     const y1 = yScale(point.Y);
     for (const n of neighbors) {
@@ -654,6 +730,7 @@ export class MJClusterScatterController extends BaseDisplayController<
       knnGroup
         .append('line')
         .attr('class', 'knn-connector-line')
+        .attr('data-testid', 'cluster-knn-line')
         .attr('x1', x1.toFixed(1))
         .attr('y1', y1.toFixed(1))
         .attr('x2', x2.toFixed(1))

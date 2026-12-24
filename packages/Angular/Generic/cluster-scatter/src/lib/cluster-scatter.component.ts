@@ -166,13 +166,31 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
     return this._isLoading;
   }
   public set IsLoading(value: boolean) {
-    this._isLoading = Boolean(value);
+    const next = Boolean(value);
+    if (this._isLoading !== next) {
+      this._isLoading = next;
+      this.syncController();
+      this.cdr.markForCheck();
+    }
   }
 
   @Input() DotRadius: number = 5;
   @Input() DotOpacity: number = 0.75;
   @Input() HighlightRadius: number = 8;
-  @Input() ShowLegend: boolean = true;
+
+  private _showLegend: boolean = true;
+  @Input()
+  public get ShowLegend(): boolean {
+    return this._showLegend;
+  }
+  public set ShowLegend(value: boolean) {
+    const next = value !== false;
+    if (this._showLegend !== next) {
+      this._showLegend = next;
+      this.syncController();
+      this.cdr.markForCheck();
+    }
+  }
   @Input() ShowTooltip: boolean = true;
   @Input() TooltipFields: string[] = [];
   @Input() FieldPriority: string[] = [];
@@ -195,6 +213,7 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       } else {
         this.controller.ClearSelection();
       }
+      this.controller.Refresh();
     }
   }
 
@@ -350,7 +369,8 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
   }
 
   public get RenderPoints(): ClusterScatterPoint[] {
-    return this._points;
+    if (!this.Is3D) return this._points;
+    return [...this._points].sort((a, b) => (a.Z ?? 0) - (b.Z ?? 0));
   }
 
   public get ClusterMembers(): ClusterScatterPoint[] {
@@ -727,6 +747,9 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       XField: INTERNAL_X_FIELD,
       YField: INTERNAL_Y_FIELD,
       ClusterIdField: INTERNAL_CLUSTER_FIELD,
+      IsLoading: this._isLoading,
+      ShowLegend: this._showLegend,
+      NeighborHighlightCount: this.NeighborHighlightCount,
       AriaLabel: this._ariaLabel,
       AriaLabelledBy: this._ariaLabelledBy,
       Summary: this._summary,
@@ -749,7 +772,14 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
     });
 
     ctrl.On('AfterClusterSelect', (l1Args: AfterClusterSelectEventArgs) => {
-      if (!l1Args.PointId) return;
+      if (!l1Args.PointId) {
+        const cluster = this._clusters.find((c) => c.Id === l1Args.ClusterId);
+        if (cluster) {
+          this.ClusterSelected.emit(new ClusterSelectedEventArgs(this, cluster.Id, cluster.Label, cluster.Color, cluster.MemberCount));
+          this.cdr.markForCheck();
+        }
+        return;
+      }
       const point = this.pointByKey.get(l1Args.PointId);
       if (!point) return;
       this._selectedPointIds = new Set(ctrl.SelectedKeys.length > 0 ? ctrl.SelectedKeys : [point.VectorKey]);
@@ -767,6 +797,10 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       this.cdr.markForCheck();
     });
 
+    if (this._selectedPointIds.size > 0) {
+      ctrl.SelectItems(Array.from(this._selectedPointIds));
+      ctrl.Refresh();
+    }
     this.applyAccessibleTableVisibility();
   }
 
@@ -776,6 +810,9 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
       Records: this.projectPointsForL1(),
       Config: this.buildL1Config(),
       KeyField: INTERNAL_KEY_FIELD,
+      IsLoading: this._isLoading,
+      ShowLegend: this._showLegend,
+      NeighborHighlightCount: this.NeighborHighlightCount,
       AriaLabel: this._ariaLabel,
       AriaLabelledBy: this._ariaLabelledBy,
       Summary: this._summary,

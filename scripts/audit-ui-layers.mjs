@@ -718,7 +718,7 @@ const LAYER_DESCRIPTIONS = {
 };
 
 function escapeCell(str) {
-    return String(str).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+    return String(str).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 }
 
 function summarizeSignals(a) {

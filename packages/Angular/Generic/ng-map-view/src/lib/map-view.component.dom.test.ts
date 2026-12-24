@@ -126,71 +126,40 @@ describe('MapViewComponent (L2A wrapper over L1A ng-map)', () => {
       ).toBeNull();
     });
 
-    it('delegates PixelRectToGeoBounds through InnerMap Leaflet map', () => {
+    it('delegates PixelRectToGeoBounds through InnerMap projection', () => {
       const fixture = render({ Entity: makeEntity([]) });
-      const inner = fixture.componentInstance.InnerMap as unknown as {
-        engine: {
-          destroy: () => void;
-          getMap: () => {
-            containerPointToLatLng: (pt: [number, number] | { x: number; y: number }) => { lat: number; lng: number };
-          };
-        };
-      };
-      inner.engine = {
-        destroy: () => undefined,
-        getMap: () => ({
-          containerPointToLatLng: (pt) => {
-            const x = Array.isArray(pt) ? pt[0] : pt.x;
-            const y = Array.isArray(pt) ? pt[1] : pt.y;
-            return { lat: 55 - y * 0.05, lng: -5 + x * 0.1 };
-          },
-        }),
-      };
-
-      expect(
-        fixture.componentInstance.PixelRectToGeoBounds({ MinX: 50, MinY: 100, MaxX: 150, MaxY: 200 }),
-      ).toEqual({ North: 50, South: 45, West: 0, East: 10 });
+      const inner = fixture.componentInstance.InnerMap!;
+      const spy = vi.spyOn(inner, 'ContainerPointToLatLng').mockImplementation((x, y) => ({
+        Lat: 55 - y * 0.05,
+        Lng: -5 + x * 0.1,
+      }));
+      try {
+        expect(
+          fixture.componentInstance.PixelRectToGeoBounds({ MinX: 50, MinY: 100, MaxX: 150, MaxY: 200 }),
+        ).toEqual({ North: 50, South: 45, West: 0, East: 10 });
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('forwards DisplayState.ClusterMarkers to InnerMap and preserves it in DisplayStateChange', () => {
-      let capturedConfig: MapCore.MapConfig | null = null;
-      const createSpy = vi.spyOn(MapCore, 'createEngine').mockImplementation((cfg) => {
-        capturedConfig = cfg;
-        return {
-          render: vi.fn(),
-          setRenderMode: vi.fn(),
-          setClusterMarkers: vi.fn(),
-          invalidateSize: vi.fn(),
-          destroy: vi.fn(),
-          getStats: () => ({ markerCount: 0 }),
-          getMap: () => null,
-        };
+      const fixture = render({
+        Entity: makeEntity([]),
+        RenderMode: 'point' as MapRenderMode,
+        DisplayState: { ClusterMarkers: false, ZoomLevel: 5, CenterLat: 39, CenterLng: -98 },
       });
+      const inner = fixture.componentInstance.InnerMap!;
+      expect(inner.ClusterMarkers).toBe(false);
 
-      try {
-        const fixture = render({
-          Entity: makeEntity([]),
-          RenderMode: 'point' as MapRenderMode,
-          DisplayState: { ClusterMarkers: false, ZoomLevel: 5, CenterLat: 39, CenterLng: -98 },
-        });
-        const emittedStates = capture(fixture.componentInstance.DisplayStateChange);
-        (fixture.componentInstance.InnerMap as unknown as { initializeMap: () => void }).initializeMap();
+      const emittedStates = capture(fixture.componentInstance.DisplayStateChange);
+      inner.ViewportChange.emit({
+        Source: inner,
+        State: { ZoomLevel: 6, CenterLat: 40, CenterLng: -97, ClusterMarkers: false },
+      } as Parameters<MapViewComponent['OnViewportChange']>[0]);
 
-        expect(capturedConfig).not.toBeNull();
-        expect(capturedConfig!.clusterMarkers).toBe(false);
-
-        capturedConfig!.onMoveEnd?.({ zoom: 6, centerLat: 40, centerLng: -97 });
-        expect(emittedStates).toHaveLength(1);
-        expect(emittedStates[0].ClusterMarkers).toBe(false);
-
-        fixture.componentInstance.DisplayState = { ClusterMarkers: true };
-        fixture.detectChanges();
-        capturedConfig!.onMoveEnd?.({ zoom: 7, centerLat: 41, centerLng: -96 });
-        expect(emittedStates).toHaveLength(2);
-        expect(emittedStates[1].ClusterMarkers).toBe(true);
-      } finally {
-        createSpy.mockRestore();
-      }
+      expect(emittedStates).toHaveLength(1);
+      expect(emittedStates[0].ClusterMarkers).toBe(false);
+      expect(emittedStates[0].ZoomLevel).toBe(6);
     });
   });
 });

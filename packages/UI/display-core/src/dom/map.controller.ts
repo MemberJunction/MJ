@@ -7,7 +7,7 @@
  * and a graceful jsdom/headless SVG fallback for Node unit tests.
  */
 
-import * as L from 'leaflet';
+import type * as LeafletNS from 'leaflet';
 import * as MapCoreImport from '@memberjunction/geo-maps';
 import type {
   GeoResolver,
@@ -88,6 +88,10 @@ export interface MJMapControllerOptions extends BaseDisplayControllerOptions<Map
   GetRecordId?: (record: Record<string, unknown>) => string;
   GetRecordName?: (record: Record<string, unknown>) => string;
   OnMoveEnd?: (state: MoveEndEvent) => void;
+  TotalRecordCount?: number;
+  MarkerCount?: number | null;
+  IsLoading?: boolean;
+  RenderLoading?: (container: HTMLElement) => void;
 }
 
 interface MappedPin {
@@ -187,10 +191,17 @@ export class MJMapController extends BaseDisplayController<
   private customGetRecordId?: (record: Record<string, unknown>) => string;
   private customGetRecordName?: (record: Record<string, unknown>) => string;
   private onMoveEndCallback?: (state: MoveEndEvent) => void;
+  private totalRecordCount = 0;
+  private explicitMarkerCount: number | null = null;
+  private isLoading = false;
+  private renderLoadingSlot?: (container: HTMLElement) => void;
 
   private shellEl: HTMLElement | null = null;
   private mapHostEl: HTMLElement | null = null;
   private healthEl: HTMLElement | null = null;
+  private truncatedEl: HTMLElement | null = null;
+  private loadingEl: HTMLElement | null = null;
+  private modeGroupEl: HTMLElement | null = null;
   private clearBoundsBtn: HTMLButtonElement | null = null;
   private legendEl: HTMLElement | null = null;
   private legendTextEl: HTMLElement | null = null;
@@ -211,9 +222,10 @@ export class MJMapController extends BaseDisplayController<
 
   private geoEngine: MapEngine | null = null;
   private geoEngineConfigSig = '';
-  private leafletMap: L.Map | null = null;
+  private leafletMap: LeafletNS.Map | null = null;
+  private leafletLoading = false;
   private heatCanvas: HTMLCanvasElement | null = null;
-  private heatHotspotLayer: L.LayerGroup | null = null;
+  private heatHotspotLayer: LeafletNS.LayerGroup | null = null;
   private heatRedrawBound: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private invalidateTimerA: ReturnType<typeof setTimeout> | null = null;
@@ -235,6 +247,10 @@ export class MJMapController extends BaseDisplayController<
     this.customGetRecordId = options.GetRecordId;
     this.customGetRecordName = options.GetRecordName;
     this.onMoveEndCallback = options.OnMoveEnd;
+    this.totalRecordCount = options.TotalRecordCount ?? 0;
+    this.explicitMarkerCount = options.MarkerCount ?? null;
+    this.isLoading = Boolean(options.IsLoading);
+    this.renderLoadingSlot = options.RenderLoading;
     this.MountIfProvided(options.Container);
   }
 
@@ -262,6 +278,10 @@ export class MJMapController extends BaseDisplayController<
     if (options.GetRecordId !== undefined) this.customGetRecordId = options.GetRecordId;
     if (options.GetRecordName !== undefined) this.customGetRecordName = options.GetRecordName;
     if (options.OnMoveEnd !== undefined) this.onMoveEndCallback = options.OnMoveEnd;
+    if (options.TotalRecordCount !== undefined) this.totalRecordCount = options.TotalRecordCount ?? 0;
+    if (options.MarkerCount !== undefined) this.explicitMarkerCount = options.MarkerCount ?? null;
+    if (options.IsLoading !== undefined) this.isLoading = Boolean(options.IsLoading);
+    if (options.RenderLoading !== undefined) this.renderLoadingSlot = options.RenderLoading;
     if (options.SpatialBoundsFilter !== undefined) this.boundsFilter = options.SpatialBoundsFilter ?? null;
     super.Update(options);
   }
@@ -335,6 +355,10 @@ export class MJMapController extends BaseDisplayController<
       ...super.GetState(),
       spatialBoundsFilter: this.boundsFilter,
     };
+  }
+
+  protected override HasExternalData(): boolean {
+    return !this.slots.RenderEmpty;
   }
 
   protected override PreserveDomOnRefresh(): boolean {
@@ -703,20 +727,65 @@ export class MJMapController extends BaseDisplayController<
       this.shellEl.setAttribute('data-render-mode', this.renderMode);
     }
 
+    // Ensure boundary button exists iff hasBoundaryField is true
+    if (this.modeGroupEl) {
+      const existingBoundaryBtn = this.modeButtons.get('boundary');
+      if (this.hasBoundaryField && !existingBoundaryBtn) {
+        const btn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: `mj-map-mode-btn${this.renderMode === 'boundary' ? ' active' : ''}`,
+          'aria-pressed': String(this.renderMode === 'boundary'),
+          'data-map-mode': 'boundary',
+        });
+        btn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-draw-polygon', 'aria-hidden': 'true' }));
+        btn.appendChild(doc.createTextNode(' Boundary'));
+        this.Listen(btn, 'click', () => this.SetRenderMode('boundary'));
+        this.modeButtons.set('boundary', btn);
+        this.modeGroupEl.appendChild(btn);
+      } else if (!this.hasBoundaryField && existingBoundaryBtn) {
+        existingBoundaryBtn.remove();
+        this.modeButtons.delete('boundary');
+      }
+    }
+
     // Update toolbar mode active states
     const effectiveButtonMode: ExtendedMapRenderMode = this.renderMode === 'cluster' ? 'point' : this.renderMode;
     for (const [mode, btn] of this.modeButtons.entries()) {
       const active = mode === effectiveButtonMode;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
-      if (mode === 'boundary') {
-        btn.style.display = this.hasBoundaryField ? '' : 'none';
+    }
+
+
+
+    if (this.truncatedEl) {
+      const isTruncated = this.totalRecordCount > 0 && records.length < this.totalRecordCount;
+      this.truncatedEl.style.display = isTruncated ? '' : 'none';
+      this.truncatedEl.textContent = isTruncated ? `Showing ${records.length} of ${this.totalRecordCount}` : '';
+    }
+
+    if (this.loadingEl) {
+      this.loadingEl.style.display = this.isLoading ? '' : 'none';
+      if (this.isLoading) {
+        if (this.renderLoadingSlot) {
+          this.renderLoadingSlot(this.loadingEl);
+        } else if (!this.loadingEl.textContent) {
+          this.loadingEl.textContent = 'Loading map...';
+        }
+      } else {
+        this.loadingEl.textContent = '';
       }
     }
 
     if (this.healthEl) {
       this.healthEl.style.display = this.config.showUnmappedIndicator === false ? 'none' : '';
-      this.healthEl.textContent = `Mapped ${health.MappedCount} of ${health.TotalRecords} (${health.MappedPercent}%)`;
+      if (this.explicitMarkerCount !== null) {
+        this.healthEl.textContent = this.explicitMarkerCount === 1
+          ? '1 location mapped'
+          : `${this.explicitMarkerCount} locations mapped`;
+      } else {
+        this.healthEl.textContent = `Mapped ${health.MappedCount} of ${health.TotalRecords} (${health.MappedPercent}%)`;
+      }
     }
 
     if (this.clearBoundsBtn) {
@@ -799,6 +868,7 @@ export class MJMapController extends BaseDisplayController<
       role: 'group',
       'aria-label': 'Map render modes',
     });
+    this.modeGroupEl = modeGroup;
     this.modeButtons.clear();
     const modes: Array<{ Mode: ExtendedMapRenderMode; Label: string; Icon: string }> = [
       { Mode: 'point', Label: 'Points', Icon: 'fa-solid fa-location-dot' },
@@ -806,7 +876,7 @@ export class MJMapController extends BaseDisplayController<
       { Mode: 'heatmap', Label: 'Heat Map', Icon: 'fa-solid fa-fire' },
     ];
     if (this.hasBoundaryField) {
-      modes.push({ Mode: 'boundary', Label: 'Boundaries', Icon: 'fa-solid fa-draw-polygon' });
+      modes.push({ Mode: 'boundary', Label: 'Boundary', Icon: 'fa-solid fa-draw-polygon' });
     }
     for (const m of modes) {
       const btn = CreateHtmlElement(doc, 'button', {
@@ -833,6 +903,11 @@ export class MJMapController extends BaseDisplayController<
     });
     this.healthEl = health;
     rightGroup.appendChild(health);
+
+    const truncated = CreateHtmlElement(doc, 'span', { class: 'mj-map-truncated' });
+    truncated.style.display = 'none';
+    this.truncatedEl = truncated;
+    rightGroup.appendChild(truncated);
 
     const fitBtn = CreateHtmlElement(doc, 'button', {
       type: 'button',
@@ -986,7 +1061,11 @@ export class MJMapController extends BaseDisplayController<
       }
     });
     this.mapHostEl = mapHost;
+    const loadingEl = CreateHtmlElement(doc, 'div', { class: 'mj-map-loading' });
+    loadingEl.style.display = 'none';
+    this.loadingEl = loadingEl;
     stage.appendChild(mapHost);
+    stage.appendChild(loadingEl);
     wrap.appendChild(stage);
 
     const legend = CreateHtmlElement(doc, 'div', {
@@ -1053,10 +1132,10 @@ export class MJMapController extends BaseDisplayController<
     if (this.isHeadlessJsdom(doc)) return false;
 
     try {
-      // Ensure global `L` exists for @memberjunction/geo-maps without overwriting an existing global Leaflet+MarkerCluster
-      const globalWithL = globalThis as { L?: typeof L };
-      if (!globalWithL.L) {
-        globalWithL.L = L;
+      const L = this.getLeaflet();
+      if (!L) {
+        this.ensureLeafletAsync();
+        return false;
       }
 
       const latField = this.config.latitudeField ?? '__mj_Latitude';
@@ -1104,7 +1183,7 @@ export class MJMapController extends BaseDisplayController<
 
         this.geoEngine = engine;
         this.geoEngineConfigSig = engineSig;
-        this.leafletMap = (engine.getMap() as L.Map | null) ?? null;
+        this.leafletMap = (engine.getMap() as LeafletNS.Map | null) ?? null;
         this.observeContainerResize(host);
         this.scheduleInvalidateSize();
       } else {
@@ -1156,6 +1235,9 @@ export class MJMapController extends BaseDisplayController<
     canvas.setAttribute('data-mj-heatmap-canvas', 'true');
     overlayPane.appendChild(canvas);
     this.heatCanvas = canvas;
+
+    const L = this.getLeaflet();
+    if (!L) return;
 
     const redraw = (): void => {
       if (this.destroyed || !this.leafletMap || !this.heatCanvas) return;
@@ -1421,8 +1503,34 @@ export class MJMapController extends BaseDisplayController<
     }
   }
 
+  private getLeaflet(): typeof LeafletNS | null {
+    const globalWithL = globalThis as { L?: typeof LeafletNS };
+    return globalWithL.L ?? null;
+  }
+
+  private ensureLeafletAsync(): void {
+    if (this.leafletLoading || this.destroyed || typeof window === 'undefined') return;
+    this.leafletLoading = true;
+    void import(/* dynamic-import: browser-only library touches window at import time */ 'leaflet')
+      .then((mod) => {
+        const resolved = (mod as { default?: typeof LeafletNS }).default ?? (mod as unknown as typeof LeafletNS);
+        const globalWithL = globalThis as { L?: typeof LeafletNS };
+        if (!globalWithL.L) {
+          globalWithL.L = resolved;
+        }
+        this.leafletLoading = false;
+        if (!this.destroyed) {
+          this.Refresh();
+        }
+      })
+      .catch(() => {
+        this.leafletLoading = false;
+      });
+  }
+
   private fitLeafletToPins(pins: readonly MappedPin[]): void {
-    if (!this.leafletMap || pins.length === 0) return;
+    const L = this.getLeaflet();
+    if (!L || !this.leafletMap || pins.length === 0) return;
     if (pins.length === 1) {
       this.leafletMap.setView([pins[0]!.Lat, pins[0]!.Lng], Math.min(10, FIT_BOUNDS_MAX_ZOOM), {
         animate: !this.reducedMotion,

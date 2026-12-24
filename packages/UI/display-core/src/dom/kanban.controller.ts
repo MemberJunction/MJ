@@ -590,7 +590,8 @@ export class MJKanbanController extends BaseDisplayController<
         this.Listen(addBtn, 'click', () => {
           this.activeQuickAddCellKey = cellKey;
           this.Refresh();
-          const input = this.contentElement?.querySelector<HTMLInputElement>(`[data-mj-quick-add-input="${col.Key.replace(/"/g, '\\"')}"]`);
+          const escapedColKey = col.Key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          const input = this.contentElement?.querySelector<HTMLInputElement>(`[data-mj-quick-add-input="${escapedColKey}"]`);
           input?.focus();
         });
         footer.appendChild(addBtn);

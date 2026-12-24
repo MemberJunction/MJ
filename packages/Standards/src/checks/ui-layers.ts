@@ -382,7 +382,7 @@ export function ParseImports(source: string): ImportRecord[] {
             }
         }
         const defaultOrNamespace = clause
-            .replace(/\{[\s\S]*?\}/, '')
+            .replace(/\{[^}]*\}/, '')
             .replace(/^type\s+/, '')
             .trim()
             .replace(/,$/, '')

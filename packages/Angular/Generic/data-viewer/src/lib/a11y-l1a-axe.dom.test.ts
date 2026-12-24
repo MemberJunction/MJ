@@ -10,10 +10,10 @@ const SCHEMA: IDatasetSchema = {
   KeyFields: ['ID'],
   TitleField: 'Name',
   Fields: [
-    { Name: 'ID', DisplayName: 'ID', DataType: 'string', IsPrimaryKey: true },
+    { Name: 'ID', DisplayName: 'ID', DataType: 'string', IsKey: true },
     { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title' },
     { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'category' },
-    { Name: 'Amount', DisplayName: 'Amount', DataType: 'number', SemanticRole: 'metric' },
+    { Name: 'Amount', DisplayName: 'Amount', DataType: 'number' },
     { Name: 'StartDate', DisplayName: 'Start', DataType: 'date', IsDateOnly: true },
     { Name: 'EndDate', DisplayName: 'End', DataType: 'date', IsDateOnly: true },
   ],
@@ -27,7 +27,7 @@ const ROWS = [
 describe('L2A/L1A Angular <mj-data-viewer> — ExpectNoAxeViolations (Light & Dark) + D1 HideTableToggle', () => {
   afterEach(() => {
     document.documentElement.removeAttribute('data-theme');
-    DisposeLiveAnnouncer(document);
+    DisposeLiveAnnouncer();
   });
 
   it('passes ExpectNoAxeViolations in Light and Dark themes, suppresses View-as-table when Grid is available (D1), and announces switches via singleton announcer', async () => {
@@ -54,8 +54,8 @@ describe('L2A/L1A Angular <mj-data-viewer> — ExpectNoAxeViolations (Light & Da
       // Switch to Chart -> announces via shared singleton announcer & hides redundant View as table toggle (D1)
       fixture.componentInstance.SwitchViewType('Chart');
       fixture.detectChanges();
-      FlushLiveAnnouncements(document);
-      expect(GetLastLiveAnnouncement('polite', document)).toContain('Switched to Chart view');
+      FlushLiveAnnouncements();
+      expect(GetLastLiveAnnouncement('polite')).toContain('Switched to Chart view');
       expect(el.querySelector('[data-mj-table-toggle="true"]')).toBeNull();
       await ExpectNoAxeViolations(fixture);
 

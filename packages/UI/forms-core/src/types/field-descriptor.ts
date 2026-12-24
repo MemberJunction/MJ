@@ -33,7 +33,16 @@ export interface FieldRenderDescriptor {
 const DEFAULT_CURRENCY_SYMBOL = '$'; // Standard fallback symbol when schema does not declare CurrencySymbol
 const DEFAULT_CURRENCY_DECIMALS = 2; // Standard ISO minor-unit display precision for currency values
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.000)?(?:Z|[+-]00:00)?$)/;
-const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function isSimpleEmail(value: string): boolean {
+  if (value.length === 0 || value.length > 254 || /\s/.test(value)) return false;
+  const at = value.indexOf('@');
+  if (at <= 0 || at !== value.lastIndexOf('@')) return false;
+  const domain = value.slice(at + 1);
+  const dot = domain.lastIndexOf('.');
+  return dot > 0 && dot < domain.length - 1;
+}
 const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/+-]+\)|[a-zA-Z]{3,24})$/;
 
 /** Returns true when a value is a safe CSS color literal (rejects url(), expression(), etc.). */
@@ -257,7 +266,7 @@ export function ComputeFieldLinkHref(field: FormFieldSchema, value: unknown): st
     if (str.includes('?') || str.includes('&') || /\s/.test(str)) {
       return null;
     }
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str) ? `mailto:${str}` : null;
+    return isSimpleEmail(str) ? `mailto:${str}` : null;
   }
   if (field.LinkType === 'phone') {
     const cleaned = str.replace(/[^0-9+().\s-]/g, '').trim();

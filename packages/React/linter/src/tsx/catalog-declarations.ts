@@ -398,6 +398,7 @@ interface MJDisplayWidgetProps {
 
 interface MJDisplayDataGridProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJGridDisplayKeys>;
+  Depth?: number;
   RowExpandable?: boolean | ((record: MJDisplayRecord, rowKey: string) => boolean);
   RenderDetailRow?: (context: { RowKey: string; Record: MJDisplayRecord; RowIndex: number; Collapse: () => void }) => MJReactNode;
   RenderCell?: (context: { RowKey: string; Record: MJDisplayRecord; Field: MJDatasetFieldSummary; Value: MJRunViewCellValue; FormattedValue: string; FormatEvaluation?: { Matched: boolean; Style?: string; Tone?: string; Ratio?: number; SparklinePoints?: number[] } }) => MJReactNode;
@@ -505,6 +506,10 @@ interface MJDisplayCalendarDisplayProps extends MJDisplayWidgetProps {
 
 interface MJDisplayMapDisplayProps extends MJDisplayWidgetProps {
   Config?: MJDisplayConfigOf<MJMapDisplayKeys>;
+  GeoResolver?: unknown;
+  BoundaryField?: string;
+  HasBoundaryField?: boolean;
+  ClusterMarkers?: boolean;
   OnBeforeMapPointSelect?: (args: MJCancellableDisplayEvent & { PointKey: string; Lat: number; Lng: number; Record: MJDisplayRecord }) => void;
   OnAfterMapPointSelect?: (args: { PointKey: string; Record: MJDisplayRecord }) => void;
   OnBeforeBoundsChange?: (args: MJCancellableDisplayEvent & { Bounds: Record<string, number> | null }) => void;
