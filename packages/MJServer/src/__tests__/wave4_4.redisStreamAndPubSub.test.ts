@@ -327,15 +327,16 @@ describe('Wave 4.4: AttachRedisClusterPubSub Cross-Replica GraphQL Subscription 
 
         // Publish from Replica A
         (MJGlobal.Instance as unknown as { _processUUID?: string })._processUUID = 'replica-process-a';
-        await engineA.publish('PIPELINE_PROGRESS', { runId: 'run-123', progress: 50, message: 'Step 2' });
+        const samplePayload = { runId: 'run-123', progress: 50, message: 'Step 2', OwnerUserID: '11111111-0000-4000-8000-000000000001' };
+        await engineA.publish('PIPELINE_PROGRESS', samplePayload);
 
         // Local subscriber on Replica A received it
         expect(receivedOnA).toHaveLength(1);
-        expect(receivedOnA[0]).toEqual({ runId: 'run-123', progress: 50, message: 'Step 2' });
+        expect(receivedOnA[0]).toEqual(samplePayload);
 
-        // Remote subscriber on Replica B received it via Redis
+        // Remote subscriber on Replica B received it via Redis with internal OwnerUserID intact
         expect(receivedOnB).toHaveLength(1);
-        expect(receivedOnB[0]).toEqual({ runId: 'run-123', progress: 50, message: 'Step 2' });
+        expect(receivedOnB[0]).toEqual(samplePayload);
 
         bridgeA.Dispose();
         bridgeB.Dispose();
