@@ -126,6 +126,59 @@ describe('OpenAILLM — models that accept only their default temperature', () =
         expect(sentChat(0).temperature).toBe(1);
     });
 
+    describe('a model that accepts a temperature only at reasoning effort none (gpt-5.2, gpt-5.4)', () => {
+        /** A Chat Completions stand-in that follows that rule, and refuses tools unless effort is none. */
+        const followEffortRule = (body: Record<string, unknown>): Promise<typeof CHAT_OK> => {
+            const effort = body.reasoning_effort as string | undefined;
+            const reasoningOn = effort != null && effort !== 'none';
+            if (reasoningOn && Array.isArray(body.tools) && body.tools.length > 0) {
+                return Promise.reject(make400(
+                    `400 Function tools with reasoning_effort are not supported for ${String(body.model)} in /v1/chat/completions. ` +
+                    `To use function tools, use /v1/responses or set reasoning_effort to 'none'.`
+                ));
+            }
+            if (reasoningOn && body.temperature != null && body.temperature !== 1) {
+                return Promise.reject(makeDefaultTemperatureOnlyError());
+            }
+            return Promise.resolve(CHAT_OK);
+        };
+        const withEffort = (model: string, effortLevel: string): ChatParams => {
+            const params = makeParams(model, 0);
+            params.effortLevel = effortLevel;
+            return params;
+        };
+
+        it('keeps temperature 0 on effort-none calls after a high-effort call was refused, and skips the refusal on later high calls', async () => {
+            chatCreate.mockImplementation(followEffortRule);
+            const model = 'effort-rule-a';
+
+            await llm.ChatCompletion(withEffort(model, 'none'));
+            await llm.ChatCompletion(withEffort(model, 'high'));
+            await llm.ChatCompletion(withEffort(model, 'none'));
+            await llm.ChatCompletion(withEffort(model, 'high'));
+
+            expect(chatCreate).toHaveBeenCalledTimes(5);
+            expect(sentChat(0)).toMatchObject({ reasoning_effort: 'none', temperature: 0 });
+            expect(sentChat(1)).toMatchObject({ reasoning_effort: 'high', temperature: 0 });
+            expect(sentChat(2).reasoning_effort).toBe('high');
+            expect('temperature' in sentChat(2)).toBe(false);
+            expect(sentChat(3)).toMatchObject({ reasoning_effort: 'none', temperature: 0 });
+            expect(sentChat(4).reasoning_effort).toBe('high');
+            expect('temperature' in sentChat(4)).toBe(false);
+        });
+
+        it("keys on the effort actually sent: a tools call resent at 'none' keeps its temperature", async () => {
+            chatCreate.mockImplementation(followEffortRule);
+            const params = withEffort('effort-rule-b', 'high');
+            params.tools = [{ name: 'get_weather', description: 'Weather', inputSchema: { type: 'object', properties: {} } }];
+
+            await llm.ChatCompletion(params);
+
+            expect(chatCreate).toHaveBeenCalledTimes(2);
+            expect(sentChat(1)).toMatchObject({ reasoning_effort: 'none', temperature: 0 });
+        });
+    });
+
     it('resends a refused streaming request without temperature', async () => {
         const stream = { [Symbol.asyncIterator]: async function* () { /* no chunks */ } };
         chatCreate.mockRejectedValueOnce(makeDefaultTemperatureOnlyError()).mockResolvedValueOnce(stream);

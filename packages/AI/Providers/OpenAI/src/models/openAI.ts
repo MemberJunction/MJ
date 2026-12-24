@@ -24,6 +24,10 @@ interface TemperatureCarryingRequest {
     /** Optional only because the Responses API's request type declares it so; every request this driver builds sets it. */
     model?: string;
     temperature?: number | null;
+    /** Chat Completions' reasoning effort. Some models accept a temperature only at effort `none`. */
+    reasoning_effort?: string | null;
+    /** The Responses API's form of the same setting. */
+    reasoning?: { effort?: string | null } | null;
 }
 
 interface OpenAIUsageTokenDetails {
@@ -600,26 +604,36 @@ export class OpenAILLM extends BaseLLM {
     private static readonly responsesOnlyModels = new Set<string>();
 
     /**
-     * The models (per endpoint) that accept only their default temperature and reject any other
-     * value, e.g. `400 Unsupported value: 'temperature' does not support 0 with this model. Only the
-     * default (1) value is supported.` (the gpt-5 family and other reasoning models). Learned from the
-     * provider's own rejection, like the sets above, so no model name is listed in code and a model
-     * that later accepts a temperature is never touched.
+     * The model + reasoning-effort pairs (per endpoint) that accept only the default temperature and
+     * reject any other value, e.g. `400 Unsupported value: 'temperature' does not support 0 with this
+     * model. Only the default (1) value is supported.` Keyed by effort as well as model because some
+     * models (gpt-5.2, gpt-5.4) accept a temperature at effort `none` and refuse it at any other
+     * effort, so one high-effort refusal must not drop the temperature from that model's `none`
+     * calls. Learned from the provider's own rejection, like the sets above, so no model name is
+     * listed in code. Keys come from {@link defaultTemperatureKey}.
      */
     private static readonly defaultTemperatureOnlyModels = new Set<string>();
 
+    /** The memo key for {@link defaultTemperatureOnlyModels}: endpoint, model and the reasoning effort the request sends. */
+    private defaultTemperatureKey(request: TemperatureCarryingRequest): string {
+        const effort = request.reasoning_effort ?? request.reasoning?.effort ?? '';
+        return `${this.toolsWithoutReasoningKey(request.model ?? '')}|${effort}`;
+    }
+
     /**
-     * Sends one request, leaving `temperature` out for a model known to accept only its default.
-     * When the provider refuses the caller's temperature for that reason, the request is resent once
-     * without it, and the model is remembered in {@link defaultTemperatureOnlyModels} only if that
-     * retry succeeds. Used by the non-streaming, streaming and `/v1/responses` paths alike.
+     * Sends one request, leaving `temperature` out when its model, at the effort it sends, is known to
+     * accept only the default. When the provider refuses the caller's temperature for that reason,
+     * the request is resent once without it, and the pair is remembered in
+     * {@link defaultTemperatureOnlyModels} only if that retry succeeds. Wraps each request actually
+     * sent — including the tools fallback's `none` resend — on the non-streaming, streaming and
+     * `/v1/responses` paths, so the effort remembered is the one that went out.
      */
     private async sendWithDefaultTemperatureFallback<TRequest extends TemperatureCarryingRequest, TResult>(
         request: TRequest,
         send: (body: TRequest) => Promise<TResult>
     ): Promise<TResult> {
-        const modelKey = this.toolsWithoutReasoningKey(request.model ?? '');
-        const first = OpenAILLM.defaultTemperatureOnlyModels.has(modelKey) ? this.withoutTemperature(request) : request;
+        const memoKey = this.defaultTemperatureKey(request);
+        const first = OpenAILLM.defaultTemperatureOnlyModels.has(memoKey) ? this.withoutTemperature(request) : request;
         try {
             return await send(first);
         } catch (error) {
@@ -631,7 +645,7 @@ export class OpenAILLM extends BaseLLM {
                 `resending without the requested temperature ${first.temperature}.`
             );
             const retried = await send(this.withoutTemperature(first));
-            OpenAILLM.defaultTemperatureOnlyModels.add(modelKey);
+            OpenAILLM.defaultTemperatureOnlyModels.add(memoKey);
             return retried;
         }
     }
@@ -680,29 +694,29 @@ export class OpenAILLM extends BaseLLM {
         request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
         params: ChatParams
     ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
-        return this.sendWithDefaultTemperatureFallback(request, body => this.createChatCompletionWithToolsFallback(body, params));
-    }
-
-    /** The tools-with-reasoning half of {@link createChatCompletion}: one request, resent once with reasoning off if refused. */
-    private async createChatCompletionWithToolsFallback(
-        request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
-        params: ChatParams
-    ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
         const modelKey = this.toolsWithoutReasoningKey(request.model);
         const first = request.tools?.length
             && (params.toolsRequireNoReasoning === true || OpenAILLM.toolsWithoutReasoningModels.has(modelKey))
             ? this.withReasoningOffForTools(request)
             : request;
         try {
-            return await this.OpenAI.chat.completions.create(first, this.buildRequestOptions(params));
+            return await this.sendChatCompletion(first, params);
         } catch (error) {
             if (!this.isToolsWithReasoningRejection(error, first)) {
                 throw error;
             }
-            const retried = await this.OpenAI.chat.completions.create(this.withReasoningOffForTools(first), this.buildRequestOptions(params));
+            const retried = await this.sendChatCompletion(this.withReasoningOffForTools(first), params);
             OpenAILLM.toolsWithoutReasoningModels.add(modelKey);
             return retried;
         }
+    }
+
+    /** One non-streaming Chat Completions request, through {@link sendWithDefaultTemperatureFallback}. */
+    private sendChatCompletion(
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+        params: ChatParams
+    ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+        return this.sendWithDefaultTemperatureFallback(request, body => this.OpenAI.chat.completions.create(body, this.buildRequestOptions(params)));
     }
 
     /** The memo key for a model: the same model name can mean different models on different endpoints. */
