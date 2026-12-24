@@ -251,6 +251,11 @@ describe('Canonical CSV/TSV export & master-detail SQL hardening', () => {
     expect(IsNonGroupedIntegerFieldName('YearToDateSales')).toBe(false);
     expect(IsNonGroupedIntegerFieldName('YearToDateGifts')).toBe(false);
     expect(IsNonGroupedIntegerFieldName('YearToDateDonations')).toBe(false);
+    expect(IsNonGroupedIntegerFieldName('YearToDateClosed')).toBe(false);
+    expect(IsNonGroupedIntegerFieldName('YearToDateOpened')).toBe(false);
+    expect(IsNonGroupedIntegerFieldName('YearOfIncorporation')).toBe(true);
+    expect(IsNonGroupedIntegerFieldName('YearOfGraduation')).toBe(true);
+    expect(IsNonGroupedIntegerFieldName('YearOfEstablishment')).toBe(true);
 
     // DiscountRate / RefundRate / MemberRetentionRate / EarlyRenewalRate / GroupDiscountRate are percentages; EarlyBirdRate is NOT
     expect(IsPercentFieldName('DiscountRate')).toBe(true);

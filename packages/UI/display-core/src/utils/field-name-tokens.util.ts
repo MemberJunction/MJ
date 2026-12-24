@@ -59,6 +59,13 @@ const NON_GROUPED_INTEGER_HEAD_TOKENS: ReadonlySet<string> = new Set([
   'port', 'code', 'id', 'number', 'num', 'version', 'sequence', 'seq', 'extension', 'ext',
 ]);
 
+/** Trailing metadata tokens that make a leading `Year*` column a calendar year (e.g. `YearFounded`, `YearOfIncorporation`). */
+const YEAR_METADATA_HEAD_TOKENS: ReadonlySet<string> = new Set([
+  'founded', 'established', 'establishment', 'birth', 'born', 'built', 'construction',
+  'incorporated', 'incorporation', 'created', 'graduated', 'graduation', 'manufacture',
+  'joined', 'started', 'ended', 'opened', 'closed', 'published', 'released', 'issued', 'awarded', 'acquired',
+]);
+
 /** Whole tokens indicating a start-date semantic role. */
 export const START_DATE_TOKENS: ReadonlySet<string> = new Set([
   'start', 'started', 'starts', 'begin', 'began', 'begins', 'created', 'opened', 'effective', 'from',
@@ -195,14 +202,13 @@ export function IsNonGroupedIntegerFieldName(fieldName: string): boolean {
   if (tokens.length === 0) return false;
   const head = tokens[tokens.length - 1]!;
   if (NON_GROUPED_INTEGER_HEAD_TOKENS.has(head)) return true;
-  // Leading `Year*` calendar-year metadata columns (e.g. `YearFounded`, `YearOfBirth`, `YearEstablished`)
-  // Explicit allowlist ensures `YearToDateGifts` / `YearToDateDonations` remain grouped counts
-  const yearMetadataHeadTokens = new Set([
-    'founded', 'established', 'birth', 'born', 'built', 'incorporated', 'created', 'graduated',
-    'joined', 'started', 'ended', 'opened', 'closed', 'published', 'released', 'issued', 'awarded', 'acquired',
-  ]);
-  if (tokens[0] === 'year' && tokens.length >= 2 && yearMetadataHeadTokens.has(head)) {
-    return true;
+  // Leading `Year*` calendar-year metadata columns (e.g. `YearFounded`, `YearOfIncorporation`, `YearOfGraduation`).
+  // Explicitly reject `YearToDate*` cumulative metrics (`YearToDateClosed`, `YearToDateGifts`).
+  if (tokens[0] === 'year' && tokens.length >= 2) {
+    const isYearToDate = tokens[1] === 'to' && tokens[2] === 'date';
+    if (!isYearToDate && (tokens[1] === 'of' || YEAR_METADATA_HEAD_TOKENS.has(head))) {
+      return true;
+    }
   }
   return false;
 }
