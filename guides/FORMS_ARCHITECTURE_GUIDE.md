@@ -927,6 +927,47 @@ To let data grids and entity viewers inspect, quick-edit, discuss, audit, and ta
   3. **History**: `<mj-record-changes [Embedded]="true">` from `@memberjunction/ng-record-changes`.
   4. **Tags**: `<mj-record-tags [Embedded]="true">` from `@memberjunction/ng-record-tags`.
 
+### 7j. Cross-Framework `L0 → L5` Forms Stack (Angular, React & Svelte) & Grid Master-Detail Form Contributions
+
+MemberJunction now shares **one framework-agnostic Forms Kernel** across Angular, React, Svelte, and Grid Master-Detail row expandos — with **zero breaking changes** for all **562+ generated Angular forms**, **174 custom `*Extended` forms**, and **~100 compiled `BaseFormPanel` Form Contributions**:
+
+```mermaid
+flowchart TD
+    L0["L0: @memberjunction/forms-core (Pure MJ-Free TS)\nIFormLayoutSchema · Form Events · Chrome Placement · Declarative Contributions"]
+    L2["L2: @memberjunction/entity-forms-core (MJ-Aware Headless TS)\nMJFormController · MJFieldController · MJFormChromeController\nZero-CodeGen MJFormSchemaAdapter · MJFormContributionEngine"]
+
+    L0 --> L2
+    L2 --> L3A["L3A: @memberjunction/ng-base-forms\n(562+ Gen Forms · 174 Custom Forms · ~100 BaseFormPanels · BaseFormDetailContributionDriver)"]
+    L2 --> L2R["L2R: @memberjunction/forms-react\n(<EntityForm/> · <FormSection/> · <FormField/> · React Showcase Live Forms)"]
+    L2 --> L2S["L2S: @memberjunction/forms-svelte\n(Svelte 5 EntityForm.svelte · CreateMJFormState · CreateMJFieldState)"]
+    L2 --> MD["Grid Master-Detail Composer (L2A / L2R)\nLive Form Contributions Inside Expanded Grid Rows (Views & Queries!)"]
+```
+
+#### Zero-CodeGen Forms in React & Svelte on Day 1 (`MJFormSchemaAdapter`)
+
+`MJFormSchemaAdapter` (`@memberjunction/entity-forms-core`) synthesizes a full `IFormLayoutSchema` directly from live `EntityInfo` metadata — categorized field sections, foreign-key link pills, value-list selects, read-only system metadata, and related-entity counts — so React (`@memberjunction/forms-react`) and Svelte (`@memberjunction/forms-svelte`) render **every entity in your database immediately with zero generated files**:
+
+![Zero-CodeGen Live React EntityForm on More Cheese Order Headers — Left-Nav rail, clickable FK pill, live related-entity counts, and Edit/Delete toolbar](assets/viewing-and-queries/react-entity-form-morecheese-orders.png)
+
+Toggle **DEV-only 10px Nested Layer X-Ray (`Ctrl+Shift+L`)** to inspect the exact `L5 EntityFormDrawer → L2R EntityForm → L1R FormSection → L1R FormField` boundaries live:
+
+![10px Nested Layer X-Ray over React EntityFormDrawer and DataGrid — L5 to L2R to L1R to L1 with Legend HUD](assets/viewing-and-queries/react-entity-form-layer-xray.png)
+
+#### Hybrid `L1` Strategy & Four Cross-Framework Contribution Runtimes
+
+- **Hybrid `L1` Controls:** Standard inputs (text, number, currency, date, select, checkbox, sections, Left-Nav rail) stay thin native `L1A`/`L1R`/`L1S` components backed 100% by `MJFieldController` and `@memberjunction/ui-primitives-core` CSS (preserving native focus, IME, tab order, and SSR), while heavy specialized editors share vanilla `L1` DOM controllers.
+- **Four Contribution Runtimes Under One Registry:**
+  1. **`declarative`** (`KpiStripContribution`, `FieldGroupContribution`, `RelatedViewContribution`, `EmbeddedDisplayContribution` in `@memberjunction/forms-core`) — works natively in **Angular, React, Svelte, and Grid Detail**.
+  2. **`metadata-react`** (`MJ: Entity Form Contributions` + `FormPanelHostProps`) — renders natively in React and via `<mj-react-component>` in Angular.
+  3. **`dom-controller`** (vanilla `L1` `{ mount, update, validate, destroy }`) — works everywhere.
+  4. **`framework-native`** (`angular` / `react` / `svelte`) — all ~100 existing Angular `BaseFormPanel`s keep working 100% unchanged in Angular forms and Grid Master-Detail.
+
+#### Mounting Form Contributions Inside Grid Master-Detail Rows (Views & Queries!)
+
+Through the decoupled **`BaseFormDetailContributionDriver`** (`@memberjunction/viewing-core` ← registered by `@memberjunction/ng-base-forms`), **any Form Contribution can mount directly inside an expanded Grid row** on a User View *or* an `entityAnchor`-keyed Query — forwarding `OnFormNavigate` to open full records and `SetSectionRowCount` straight into detail tab badges:
+
+![Live BizApps Form Contribution Inside a Grid Row — Franek Abreu expanded to MoreCheese Membership Form Panel](assets/viewing-and-queries/master-detail-form-contribution.png)
+
 ---
 
 ## 8. Navigation from inside a dialog / slide-in
@@ -1007,6 +1048,12 @@ That keeps the Generic stack routing-free and lets each consumer pick the UX.
 - [UI Layering Guide](UI_LAYERING_GUIDE.md) — L1–L3 component hierarchy behind entity forms
 - [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — Interactive agent response forms inside chat
 - [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Opening entity records and deep-linking tabs
-- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — `BaseFormComponent` and panel infrastructure
+- **[User Views & Data Explorer Architecture Guide](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** — `L0 → L5` Viewing System, Grid Master-Detail Form Contributions, and Layer X-Ray
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](QUERIES_AND_DISPLAY_GUIDE.md)** — Mounting Form Contributions inside Query rows via `entityAnchor`
+- [`packages/UI/forms-core/README.md`](../packages/UI/forms-core/README.md) — L0 Pure MJ-free Forms schema, layout & declarative contributions
+- [`packages/UI/entity-forms-core/README.md`](../packages/UI/entity-forms-core/README.md) — L2 Headless `MJFormController`, `MJFieldController` & zero-CodeGen `MJFormSchemaAdapter`
+- [`packages/UI/forms-react/README.md`](../packages/UI/forms-react/README.md) — L2R React `<EntityForm />` & hooks
+- [`packages/UI/forms-svelte/README.md`](../packages/UI/forms-svelte/README.md) — L2S Svelte 5 `EntityForm.svelte`
+- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — L3A `BaseFormComponent`, `BaseFormDetailContributionDriver`, and panel infrastructure
 - [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — `MjSlidePanelComponent` and shared form primitives
 - [`packages/Angular/Generic/record-changes/README.md`](../packages/Angular/Generic/record-changes/README.md) — Built-in version history panel for records

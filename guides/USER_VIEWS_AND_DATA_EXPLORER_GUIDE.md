@@ -1,56 +1,73 @@
 # User Views & Data Explorer Architecture Guide
 
-> **Looking for the Data Explorer Command Studio app guide (`Data`, `Views`, `Queries`, `Lists`, persistent left rail, Views Library, SQL composition browser, and Lists hub)?** Start with **[`DATA_EXPLORER_GUIDE.md`](DATA_EXPLORER_GUIDE.md)**, then return here for the deep-dive viewing stack internals.
+> **One metadata-driven viewing engine. 13+ interactive display modalities. Angular, React, Svelte, Vanilla DOM, and AI-authored `ComponentSpec`s — all wired bidirectionally to every Entity Form and Stored Query.**
+>
+> **Looking for the Data Explorer Command Studio app walkthrough (`Data`, `Views`, `Queries`, `Lists`)?** Start with **[`DATA_EXPLORER_GUIDE.md`](DATA_EXPLORER_GUIDE.md)**. **Looking for SQL Queries, Query Builder, Saved Query Display States, and Bidirectional View ↔ Query Drill-Downs?** Jump straight to **[`QUERIES_AND_DISPLAY_GUIDE.md`](QUERIES_AND_DISPLAY_GUIDE.md)**.
 
-**Read this when building on MemberJunction User Views, Data Explorer, `@memberjunction/viewing-core`, pluggable view types, FLS-safe Just Ask / Smart Filters, universal Docs/Sheets/Slides embeds, or first-class `ComponentSpec` TSX/JSX viewing widgets.** This guide covers the full viewing stack end to end — from database persistence and field-level security up through the framework-agnostic L0 runtime, Angular Explorer workspace, universal live/frozen embeds, first-class `ComponentSpec` TSX/JSX components authored by developers, app teams, integrations, or any AI agent (such as Skip), and strongly-typed AI agent actions.
+**Read this when building on MemberJunction User Views, Data Explorer, `@memberjunction/display-core`, `@memberjunction/viewing-core`, `@memberjunction/ng-data-viewer`, `@memberjunction/display-react`, declarative Grid Master-Detail, Pivot conditional formatting, FLS-safe "Just Ask" Smart Filters, universal Docs/Sheets/Slides embeds, or first-class `ComponentSpec` TSX/JSX viewing widgets.**
 
-> **Companion guides:** **[`VIEWING_COMPONENTS_API_GUIDE.md`](VIEWING_COMPONENTS_API_GUIDE.md)** (complete L0/L1/L2 props, methods, events & `ComponentSpec` TSX/JSX authoring recipes), [`DATA_EXPLORER_GUIDE.md`](DATA_EXPLORER_GUIDE.md) (4-tab Data Explorer Command Studio & Unified Lists Hub), [`HOME_APP_AND_DASHBOARDS_GUIDE.md`](HOME_APP_AND_DASHBOARDS_GUIDE.md) (embedding saved `MJ: User Views` and `MJ: Queries` on Home, Card Grid, and Golden Layout metadata dashboards with cross-filtering wires), [`DOCS_SLIDES_SHEETS_ARCHITECTURE.md`](DOCS_SLIDES_SHEETS_ARCHITECTURE.md) (universal live & frozen embeds in Docs, Sheets, and Slides), [`ALTERNATE_BASE_VIEWS_GUIDE.md`](ALTERNATE_BASE_VIEWS_GUIDE.md) (entity alternate SQL views), [`FIELD_LEVEL_SECURITY_GUIDE.md`](FIELD_LEVEL_SECURITY_GUIDE.md) (role-based field permissions), [`FILTER_BUILDER_AND_EVALUATION.md`](FILTER_BUILDER_AND_EVALUATION.md) (`CompositeFilterDescriptor`), [`KEYSET_PAGINATION_GUIDE.md`](KEYSET_PAGINATION_GUIDE.md) (`AfterKey` pagination), [`UNIFIED_PERMISSIONS_GUIDE.md`](UNIFIED_PERMISSIONS_GUIDE.md) (`PermissionEngine` & `MJ: Resource Permissions`), and [`packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md`](../packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md).
+> **Companion guides:** **[`QUERIES_AND_DISPLAY_GUIDE.md`](QUERIES_AND_DISPLAY_GUIDE.md)** (Saved Query display modalities, Query Builder, Four-Grain Row Analyzer, and Bidirectional View ↔ Query Interoperability) · **[`VIEWING_COMPONENTS_API_GUIDE.md`](VIEWING_COMPONENTS_API_GUIDE.md)** (complete L0/L1/L2 props, methods, events & `ComponentSpec` TSX/JSX recipes) · **[`FORMS_ARCHITECTURE_GUIDE.md`](FORMS_ARCHITECTURE_GUIDE.md)** (Form Contributions & cross-framework `L0 → L5` Forms for Angular, React & Svelte) · **[`UI_LAYERING_GUIDE.md`](UI_LAYERING_GUIDE.md)** (`L0 → L5` strict layer boundaries) · **[`DATA_EXPLORER_GUIDE.md`](DATA_EXPLORER_GUIDE.md)** · **[`HOME_APP_AND_DASHBOARDS_GUIDE.md`](HOME_APP_AND_DASHBOARDS_GUIDE.md)** · **[`DOCS_SLIDES_SHEETS_ARCHITECTURE.md`](DOCS_SLIDES_SHEETS_ARCHITECTURE.md)** · **[`ALTERNATE_BASE_VIEWS_GUIDE.md`](ALTERNATE_BASE_VIEWS_GUIDE.md)** · **[`FIELD_LEVEL_SECURITY_GUIDE.md`](FIELD_LEVEL_SECURITY_GUIDE.md)** · **[`FILTER_BUILDER_AND_EVALUATION.md`](FILTER_BUILDER_AND_EVALUATION.md)** · **[`KEYSET_PAGINATION_GUIDE.md`](KEYSET_PAGINATION_GUIDE.md)** · **[`UNIFIED_PERMISSIONS_GUIDE.md`](UNIFIED_PERMISSIONS_GUIDE.md)** · [`packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md`](../packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md).
 
 ---
 
-## Architecture Overview
+## Built for Every Persona
 
-MemberJunction separates pure viewing state, typed view-config schemas, query planning, filtering, editing, and projection math from UI framework bindings so Angular Explorer surfaces, BizApps (`bizapps-tasks`, etc.), MJ Docs/Sheets/Slides embeds, first-class `ComponentSpec` TSX/JSX components (authored by developers, app teams, integrations, or AI agents like Skip), and server-side AI agent actions all share one consistent, security-enforced substrate:
+| Persona | What You Unlock Out of the Box |
+|---|---|
+| **End Users & Operators** | Switch any dataset across **13+ visual modalities** in one click, ask plain-English questions via **"Just Ask"**, expand any row in place to inspect **3-tier related orders, charts, queries, and Form Contributions**, and edit inline with spreadsheet speed. |
+| **Admins & App Builders** | Configure rich **Pivot conditional formatting** (data bars, color scales, medal icons), **Choropleth & Heatmap Maps**, and **declarative Master-Detail** (1:N, Multi-FK, M:N, Polymorphic, Saved Views, Queries, and BizApps Form Panels) with **zero code and zero migrations**. |
+| **Developers & AI Agents** | Consume pure MJ-free **L0/L1** engines (`@memberjunction/display-core`, `@memberjunction/display-react`), MJ-aware **L2/L3** runtimes (`@memberjunction/viewing-core`, `@memberjunction/ng-data-viewer`), zero-CodeGen **React & Svelte Forms**, full **WCAG 2.1 AA** accessibility, and DEV-only **`L0 → L5` Layer X-Ray (`Ctrl+Shift+L`)**. |
+
+---
+
+## Architecture Overview (`L0 → L5` Unified Display & Viewing Stack)
+
+MemberJunction cleanly separates pure, MJ-free projection math and vanilla DOM controllers (**L0 / L1**) from MJ metadata/security/interoperability adapters (**L2 / L3**) and host applications (**L4 / L5**). Every framework — Angular Explorer, React/Next.js apps, Svelte apps, Vanilla DOM hosts, MJ Docs/Sheets/Slides embeds, and AI-authored `ComponentSpec`s — runs on **one shared kernel** with zero split-brain duplication:
 
 ```mermaid
 flowchart TB
     subgraph Server["Server & Metadata Layer"]
-        DB[("MJ: User Views · MJ: View Types\nMJ: User View Categories\nMJ: Resource Permissions · MJ: User Notifications")]
-        UVS["MJUserViewEntityServer\n(AIPromptRunner + SmartFilterPreviewRegistry)"]
-        SFP["SmartFilterPreviewResolver\n(PreviewSmartFilter GraphQL query)"]
-        ACT["@memberjunction/core-actions\nCreate / Update / List User Views"]
+        DB[("MJ: User Views · MJ: Queries · MJ: View Types\nMJ: User View Categories · MJ: Resource Permissions")]
+        UVS["MJUserViewEntityServer & SmartFilterPreviewResolver\n(FLS-Safe 'Just Ask' AI View Modification)"]
+        ACT["@memberjunction/core-actions\nCreate / Update / List User Views & Query Builder"]
     end
 
-    subgraph L0["L0 Runtime (@memberjunction/viewing-core)"]
-        QP["ViewerQueryPlanner\n(Columnar, Fields, AfterKey, CountFingerprint)"]
-        FPA["FilterPillAdapter\n& WorkspaceDraftState"]
-        GES["GridEditSessionCore\n(FLS/RLS Eligibility & Concurrency)"]
-        VTR["ViewTypeRegistryCore\nResolveSmartViewDefaults & Projections"]
+    subgraph L0L1["L0 / L1 — Pure MJ-Free Display & Primitives"]
+        PC["@memberjunction/ui-primitives-core (L0)\nMJEventArgs · MJCancellableEventArgs · LiveAnnouncer · Tokens"]
+        DC["@memberjunction/display-core (L0 + ./dom L1)\n13+ Projection Engines · 14 Vanilla DOM Controllers · WCAG 2.1 AA · Layer X-Ray"]
+        DR["@memberjunction/display-react (L1R)\n15 Pure React Containment Widgets over display-core/dom"]
+        FC["@memberjunction/forms-core (L0)\nIFormLayoutSchema · Form Events · Declarative Contributions"]
     end
 
-    subgraph Angular["Angular UI Layer"]
-        EV["@memberjunction/ng-entity-viewer\nEntityViewer · EntityDataGrid · ViewWorkspace\nAiFilterBar · FilterPillBar · ViewSharingPanel"]
-        DRW["@memberjunction/ng-base-forms\nRichRecordInspectorDrawerComponent\n(BaseRecordDrawerDriver)"]
-        QV["@memberjunction/ng-query-viewer\nQuerySqlViewerComponent ({{query:...}} links)"]
-        EXP["DataExplorerDashboardComponent\nUserViewResource · DataArtifactViewerComponent"]
+    subgraph L2L3["L2 / L3 — MJ-Aware Viewing & Forms Runtimes"]
+        VC["@memberjunction/viewing-core (L2 + ./datasources L3)\nIMJDatasetSchema · 4-Channel Inbound FKs · Grain Analyzer · Interop Compiler"]
+        EFC["@memberjunction/entity-forms-core (L2)\nMJFormController · MJFieldController · Zero-CodeGen MJFormSchemaAdapter"]
+        DV["@memberjunction/ng-data-viewer (L2A)\n<mj-data-viewer> · GridRowDetailComposer · <mj-master-detail-prop-sheet>"]
+        EV["@memberjunction/ng-entity-viewer & ng-query-viewer (L3A)\n<mj-view-workspace> · <mj-query-viewer> · <mj-ai-filter-bar>"]
+        BF["@memberjunction/ng-base-forms (L3A) · forms-react (L2R) · forms-svelte (L2S)\n562+ Entity Forms · BaseFormDetailContributionDriver · React/Svelte Forms"]
     end
 
-    subgraph AgentUI["First-Class ComponentSpec TSX/JSX Runtime (Devs · Apps · Any AI Agent)"]
-        RT["@memberjunction/react-runtime\nutilities.views + Pure-TS Utilities"]
-        BR["@memberjunction/ng-react\nBridgeDataProvider & ComponentAccessPolicy"]
-        CS["MJ: Components (ComponentSpecs)\nUserViewViewer · EntityDataGrid · FilterPillBar\nRecordCardGrid · KanbanBoard · PivotMatrix"]
+    subgraph L4L5["L4 / L5 — Explorer, React Showcase & ComponentSpec Hosts"]
+        EXP["MJExplorer (L4A/L5A)\nData Explorer · UserViewResource · QueryBrowser · Docs/Sheets/Slides Embeds"]
+        SHW["React Display Showcase (L5R)\nLive MJAPI 13-Modality Stage + Zero-CodeGen <EntityFormDrawer/>"]
+        CS["ComponentSpec TSX/JSX Runtime\n@memberjunction/react-runtime + ng-react FLS Sandbox Bridge"]
     end
 
     DB --> UVS
     DB --> ACT
-    UVS --> SFP
-    L0 --> EV
-    L0 --> RT
+    PC --> DC
+    DC --> DR
+    DC --> VC
+    FC --> EFC
+    VC --> DV
+    VC --> CS
+    DV --> EV
+    EFC --> BF
+    BF --> DV
     EV --> EXP
-    DRW --> EV
-    QV --> EXP
-    RT --> BR
-    BR --> CS
+    DR --> SHW
+    EFC --> SHW
+    EXP --> CS
 ```
 
 ---
@@ -59,298 +76,291 @@ flowchart TB
 
 ### Choosing Between `MJ: User Views` and `MJ: Queries`
 
-MemberJunction intentionally separates **single-entity interactive views** from **analytical multi-entity SQL queries**:
+MemberJunction treats **User Views** and **Stored Queries** as first-class siblings sharing the same 13+ display modalities and **bidirectional drill-down engine** (see **[`QUERIES_AND_DISPLAY_GUIDE.md`](QUERIES_AND_DISPLAY_GUIDE.md)** for the full deep dive):
 
-| Dimension | `MJ: User Views` | `MJ: Queries` |
+| Concern | `MJ: User Views` | `MJ: Queries` |
 |---|---|---|
-| **Scope** | Single entity (`EntityID` + optional `AlternateBaseView`) | Multi-entity `JOIN`s, CTEs, subqueries, and cross-table analytics |
-| **Computation** | Filtering (`FilterState` / `WhereClause` / `SmartFilterPrompt`), sorting, column layout, and pluggable view modes | `COUNT`, `SUM`, `AVG`, `GROUP BY`, `HAVING`, window functions, and `{{query:"..."}}` composition |
-| **Interactivity** | Inline spreadsheet editing, bulk edits, record inspector drawer, Kanban/Chart/Pivot/Timeline/Map/Calendar switching, multi-tab drill-down | Read-only analytical grids, dashboard cards, and parameterized report feeds |
-| **Sharing & Governance** | Owner RLS (`UI: Own Rows by UserID`), `IsShared`, granular `MJ: Resource Permissions`, and `MJ: User Notifications` | Query role permissions (`MJ: Query Roles`) |
-| **Deep Links** | `/app/data-explorer?entity=...&viewId=...` and `/resource/view/:viewId` | `/resource/query/:queryId` |
+| **Scope** | Single entity (plus joined base-view / Alternate Base View columns) | Arbitrary multi-entity joins, CTEs, aggregations, window functions, `{{query:"..."}}` composition |
+| **Editing** | Full FLS/RLS inline editing & `TransactionGroup` bulk updates | Read-only result set — expand any row into a live Entity Form Contribution or Saved View to edit! |
+| **Display Modalities** | All **13+ modalities** (`ViewTypeID` + `DisplayState`) | All **13+ modalities** (`ViewTypeID` + `DisplayState`) |
+| **Master-Detail & Drill-Downs** | Record Overview, Form Contributions, Inbound-FK Saved Views, **and Parameterized Queries** | **Saved Views**, **Parameterized Child Queries** (`parent-param` pass-through), **Form Contributions** (`entityAnchor`), Record Overview |
+| **AI Authoring** | **"Just Ask"** natural-language filtering, sorting & view-type switching | **Query Builder** AI agent writes, composes, validates & saves parameterized SQL |
 
 ### `ViewWorkspaceComponent` Parity (`Data Explorer` ↔ `UserViewResource`)
 
-Both the **Data Explorer** application (`DataExplorerDashboardComponent` in `@memberjunction/ng-dashboards`) and standalone **User View tabs** (`UserViewResource` / `mj-userview-resource` in `@memberjunction/ng-explorer-core`) host the exact same `<mj-view-workspace>` composite component from `@memberjunction/ng-entity-viewer`:
+Both **Data Explorer** (`DataExplorerDashboardComponent`) and standalone opened-view tabs (`UserViewResource`) wrap `<mj-view-workspace>` (`@memberjunction/ng-entity-viewer`) so every capability — view selector, "Just Ask" bar, filter pills, Alternate Base View picker, View Type switcher, Master-Detail expansion, Unified View Studio, sharing, and the tabbed Record Inspector Drawer — behaves identically everywhere:
 
-- **Decluttered Workspace Toolbar**: The single-row toolbar pairs `<mj-view-selector>`, optional grid density toggles (`Compact` / `Comfortable` / `Spacious`), the searchable Alternate Base View selector (`<mj-dropdown [Filterable]="true">`), the Personal Saved-View Auto-Save switch, and `<mj-view-type-switcher>`. Deprecated clutter controls were removed from the view toolbar — pinning a page to Home lives globally under the user avatar menu, adding a view to a dashboard lives inside Dashboard editing, and structured filter editing opens from the View Studio **Filters** tab or grid context-menu quick filters.
-- **Personal Saved-View Auto-Save Toggle**: When viewing an owned, unshared saved `MJ: User Views` record (`IsPersonalUnsharedSavedView`), `<mj-view-workspace>` displays an **Auto-save** `<mj-switch>` persisted in `UserInfoEngine` under `mj.view.autoSavePersonalViews` (defaults to **on** for personal views). Changes debounce cleanly (`1200 ms`) and report live inline status (`Saving…`, `Saved`, or `Save failed`). Shared views always require explicit confirmation via `<mj-shared-view-warning-dialog>` before mutating shared state.
-- **Accessible Two-Pane Resizing (`<mj-split-pane>`)**: Data Explorer navigation, the workspace record inspector drawer, and Chart/Pivot multi-tab drill-downs all use `<mj-split-pane>` from `@memberjunction/ng-ui-components`, enforcing WAI-ARIA `role="separator"` semantics (`aria-orientation`, `aria-valuenow`, `aria-valuemin`, `aria-valuemax`, `aria-label`) with keyboard resizing (`Arrow` ±16px, `Shift+Arrow` ±48px, `Home`/`End`, `Enter`/`Space` collapse toggle, double-click reset to `DefaultSize`).
-- **Zero-Browser-Storage Preference Persistence**: Workspace widths, collapse flags, grid density (`compact` / `comfortable` / `spacious`), personal Auto-save preference, Just Ask prompt history, and default-view drill-down state persist exclusively via `UserInfoEngine.Instance` (`MJ: User Settings`) — never `localStorage` or `sessionStorage`. Layout preferences live under `mj.dataExplorer.layout.v1` using `ReadDataExplorerLayoutPrefs` and `WriteDataExplorerLayoutPrefsDebounced`.
-- **Deep-Link Query-Param Round-Tripping**: Data Explorer synchronizes `entity`, `viewId`, `filter`, `abv` (alternate base view), and `record` / `recordId` query parameters in the URL via `BuildDeepLinkFromQueryParams` and `BuildQueryParamsFromExplorerState`, restoring both cold-loaded views and open inspector drawers on browser reload and enabling browser back/forward navigation. Consolidated Explorer application routes forward transparently through `MOVED_NAV_ITEMS` while preserving query parameters and fragments.
-- **Agent Awareness**: Both `DataExplorerDashboardComponent` and `UserViewResource` publish live state via `NavigationService.SetAgentContext` and expose interactive tools via `SetAgentClientTools`.
-
-![Unified single-row Grid toolbar with density switcher, top Quick-Add bar featuring typed FK autocomplete, dropdown, and boolean controls, plus Totals, Rules, Pin, and Copy controls](assets/user-views-v2/grid-unified-toolbar.png)
-
-![Direct UserViewResource tab rendering a saved MJ: User Views record inside ViewWorkspace](images/user-views/user-view-resource.png)
+- Persistent split layout via `<mj-split-pane>` saved in `UserInfoEngine` (`mj.dataExplorer.layout.v1`, never `localStorage`).
+- Full URL query-param round-trip (`viewId`, `viewType`, `filter`, `recordId`) via `NavigationService`.
 
 ---
 
-## 2. Spreadsheet-Grade Grid & FLS/RLS Inline Editing
+## 2. Spreadsheet-Grade Grid, Clean Headers & FLS/RLS Inline Editing
 
-`<mj-entity-data-grid>` wraps AG Grid with full MemberJunction metadata integration, cancelable `Before*`/`After*` events, and server-verified inline and bulk editing.
+### Clean Default Grid Chrome & Navigation
 
-### Navigation, Menus & Aggregation
+By default, grids open with **clean, uncluttered column headers** (per-column client filter rows are OFF by default so data breathes; power users can toggle column filtering on demand in the Grid Property Sheet) and a subtle **pulsing discovery dot** on **Configure View** when a dataset has unconfigured Master-Detail relationships ready to unlock:
 
-- **Keyboard Navigation**: Arrow keys move cell focus, `Enter` or `F2` enters edit mode on eligible cells, `Tab` advances across editable columns, and `Escape` cancels an active cell edit cleanly.
-- **Context Menu (`<mj-grid-context-menu>`)**: Right-clicking a cell or column header opens a WAI-ARIA `menu` (`ArrowDown` / `ArrowUp` / `Escape`) offering cell quick-filter, exclude value, copy, FLS-gated inline edit, open record, column sort, pin left/right/unpin, auto-size, and hide column.
-- **Foreign Key Cell Editor (`<mj-grid-fk-cell-editor>`)**: Provider-scoped `RunView` lookup dropdown (`MaxRows: 20`) supporting live filtering, keyboard selection (`ArrowDown` / `ArrowUp` / `Enter` / `Escape`), and nullable field clearing.
-- **Aggregate Footers (`<mj-aggregate-panel>`)**: Computes summary cards and column totals via `ViewerQueryPlanner.BuildAggregateParams`, honoring active filter pills and ephemeral Just Ask AI previews.
+![Clean Grid Headers — Per-column client filters OFF by default with clean typography and pulsing discovery indicator on Configure View](assets/viewing-and-queries/grid-clean-headers.png)
+
+- **Spreadsheet Navigation & Menus**: Full keyboard arrow/Tab/Enter navigation, multi-cell range selection, TSV copy/paste, column pinning/auto-sizing, sticky column-totals footer, `+ Quick-add` row, and rich context menus (`GridContextMenuComponent`).
+- **Inline FK Picker**: Foreign-key cells open `<mj-grid-fk-cell-editor>` / `<mj-grid-fk-picker>` with live search and instant entity linking.
 
 ### `GridEditSessionCore` & Bulk Editing (`TransactionGroup`)
 
-Cell editability is evaluated once per `(EntityInfo, UserInfo)` session by `GridEditSessionCore` (`@memberjunction/viewing-core`):
-
-1. **Eligibility Precomputation (`BuildEntityFieldEditEligibilityCache`)**: Combines `EntityInfo` flags (`AllowUpdateAPI`, `ReadOnly`, primary key, encrypted, virtual, and auto-increment columns), entity-level `UserCanUpdate`, and role-based `entityInfo.GetDeniedReadFields(user)` / `entityInfo.GetDeniedUpdateFields(user)`.
-2. **Inline Cell Saves (`SaveInlineCellEdit`)**: Hydrates a fresh `BaseEntity` via `LoadFromData` / `InnerLoad`, validates field eligibility, sets the value via `GetFieldByName`, and persists via `Save()`, surfacing optimistic concurrency conflicts (`ConcurrencyConflict`) with one-click row reload recovery.
-3. **Bulk Action Bar & Atomic Bulk Edits (`<mj-grid-bulk-action-bar>`, `<mj-grid-bulk-edit-dialog>`)**: Selecting multiple rows displays a floating bulk action bar. `ExecuteBulkFieldEdit` commits updates atomically through `CreateTransactionGroup()` in chunks of at most `MAX_BULK_EDIT_RECORDS` (`100`) records per transaction group.
+`GridEditSessionCore` (`@memberjunction/viewing-core`) validates edit eligibility per field against `EntityInfo.CanUpdate` and `GetDeniedUpdateFields(user)` (FLS), tracks dirty cells with optimistic UI and concurrency checks, and commits multi-row bulk edits (`<mj-grid-bulk-action-bar>` + `<mj-grid-bulk-edit-dialog>`) atomically inside a server `TransactionGroup`.
 
 ---
 
-## 3. Just Ask AI View Modification, Filter Pills & Alternate Base Views
+## 3. Declarative Grid Master-Detail Superpowers (Zero Code, Zero Migrations)
+
+Any Grid — on a **User View** *or* a **Stored Query** — can expand rows inline into rich, multi-tab or stacked detail panels with **zero custom components and zero database migrations**.
+
+### Pixel-Aligned Tree-Branch Rail & Snug Auto-Height Nesting
+
+The L1 `MJDataGridController` (`@memberjunction/display-core/dom`) renders a **`0px`-aligned collapsible tree-branch gutter rail** directly under the parent row's expand chevron (`▼`) with a clean resting dot (no noisy `L1`/`L2` text pills), click-anywhere-on-rail collapse, and dressed-up entity/contribution/query tab icons. Every nested detail panel observes its unconstrained inner height so sibling rows stay visible immediately underneath:
+
+![People 360 — Tabbed Master-Detail with 0px-aligned dot tree-branch rail, 7 dressed-up tab icons, live Membership Status Query tab, and 6 sibling people right underneath](assets/viewing-and-queries/master-detail-people360-query-tab.png)
+
+### Live 3-Tier Relational Nesting & Stacked Order Cards
+
+Nest grids inside grids to arbitrary depth (guarded by the L0 generalized cycle & depth guard, default `maxDepth: 5`, hard cap `10`). Watch **`People → Order History → Order Line Items`** step cleanly across two nested tree rails while keeping 3 sibling orders visible right underneath:
+
+![3-Tier Relational Nesting — People to Order History to Order Line Items with stepped tree-branch rails and snug auto-measured heights](assets/viewing-and-queries/master-detail-3tier-snug-nesting.png)
+
+Or switch the detail layout from **`tabs`** to **`stacked`** for instant card-plus-grid overviews like **Orders & Line Items**:
+
+![Orders and Line Items — Stacked Order Summary Card plus Inline Order Line Items Grid](assets/viewing-and-queries/master-detail-orders-line-items.png)
+
+### 3-Level Recursive `ParentID` Self-Hierarchy
+
+Self-referencing entities (such as `MJ: Query Categories`, organizational trees, or WBS tasks) expand recursively down `ParentID` with stepped tree-branch rails at every level:
+
+![Recursive ParentID Self-Hierarchy — 3-level nested expansion with stepped tree-branch rails and folder icons](assets/viewing-and-queries/master-detail-recursive-hierarchy.png)
+
+### Live Form Contributions Inside Grid Rows (`BaseFormDetailContributionDriver`)
+
+MemberJunction already ships **~100 compiled `BaseFormPanel` Form Contributions** across MJ Core, BizApps, and domain apps (such as More Cheese's `PersonMembershipPanel`) plus DB-driven metadata widgets. Via the decoupled **`BaseFormDetailContributionDriver`** contract (eliminating any circular dependency between `@memberjunction/ng-data-viewer` and `@memberjunction/ng-base-forms`), **any Form Contribution can now mount directly inside an expanded Grid row**:
+
+![Live BizApps Form Contribution Inside a Grid Row — Franek Abreu expanded to MoreCheese Membership Form Panel with AI Renewal Probability](assets/viewing-and-queries/master-detail-form-contribution.png)
+
+### 4-Channel Inbound-FK Discovery & Any Saved View Across All 13 Modalities
+
+`DiscoverInboundRelationships(entity, provider)` (`@memberjunction/viewing-core`) automatically discovers **every** inbound relationship across four channels:
+
+1. **1:N & M:N Related Entities** (`EntityInfo.RelatedEntities`, regardless of `DisplayInForm`)
+2. **Physical Inbound FKs** across `provider.Entities` (`field.RelatedEntityID === entity.ID`)
+3. **Multi-FK OR Groups** (e.g., `Order Headers` exposing `BillToPersonID`, `ShipToPersonID`, AND combined **`Any (BillTo OR ShipTo)`**)
+4. **Polymorphic Inbound FKs** (`field.EntityIDFieldName` — e.g., `MJ: Tagged Items`, `MJ: File Entity Record Links`, `MJ: Record Changes`)
+
+Pair any discovered relationship with **any accessible Saved `MJ: User View`** (`savedViewId`) and inherit its saved display modality — or override it to **any of the 13 modalities**! Below, *Franek Abreu*'s expanded row renders a **Multi-FK Saved Combo Chart** (`Order Revenue (Saved Chart)`) inline:
+
+![Multi-FK Saved Combo Chart Inside a Grid Row — Order Revenue Saved Chart rendering Franek Abreu's 5-month TotalGross and Avg Order Value Combo Chart inline](assets/viewing-and-queries/master-detail-saved-combo-chart.png)
+
+### Zero-Code Configuration in the Property Sheet + Discovery Spotlight
+
+In the Grid Property Sheet (**Row Expansion**), click **`+ Form Contribution`**, **`+ Related Entity View`** (badged `1:N`, `M:N`, `Multi-FK`, `Polymorphic`), **`+ Related Query`**, or **`+ Record Overview`**, pick an optional Saved View and Display Modality, and save. First-time users are guided by a one-time `UserInfoEngine`-persisted **Discovery Spotlight**:
+
+![Grid Property Sheet Row Expansion — Form Contribution picker, Related Entity View badges, Saved View dropdown, and Display As across all 13 modalities](assets/viewing-and-queries/master-detail-propsheet-config.png)
+
+![One-Time UserInfoEngine Master-Detail Discovery Spotlight inside the Grid Property Sheet](assets/viewing-and-queries/master-detail-discovery-banner.png)
+
+---
+
+## 4. "Just Ask" AI View Modification, Filter Pills & Alternate Base Views
 
 ### FLS-Safe "Just Ask" View Modification Bar (`<mj-ai-filter-bar>`)
 
-`<mj-ai-filter-bar>` (*"Just Ask — filter, sort, columns, or view type..."*) sits directly beneath the workspace toolbar and lets any authorized reader reshape an entity view in natural language without mutating a saved `MJ: User Views` record:
+Type plain English in the **"Just Ask"** bar on any entity view — MJ's `SmartFilterPreviewResolver` (`PreviewSmartFilter`) runs server-side with **caller FLS stripping** (fields in `GetDeniedReadFields(user)` are removed before the prompt ever reaches the LLM) and updates filters, sorting, and view-type configuration live with zero SQL required:
 
-- **Pure `AIPromptRunner` Execution on Fast LLMs**: Instead of fragile regex parsing, `MJUserViewEntityServer` executes the `Smart Filter Generation` prompt ([`metadata/prompts/.smart-filter-prompt.json`](../metadata/prompts/.smart-filter-prompt.json)) through `AIPromptRunner` with `AllowViewMutations: true`, prioritizing low-latency models (**Gemini 3.5 Flash-Lite**, **GPT-OSS-120B** via Cerebras/Groq, **Gemini 4 Hydrogen**, and **Claude Haiku 5.5**).
-- **Full View-Mutation Capabilities Across All 10 ViewTypes & Typed `ViewTypeConfigJson`**: Every request passes live contextual view state (`CurrentColumns`, `CurrentOrderBy`, `CurrentViewType`, `CurrentWhereClause`, and `CurrentSmartFilterPrompt`) to `PreviewSmartFilter`. Users can iteratively refine **filters** (`WhereClause`, `ClearFilter`, `SmartFilterPrompt`), **sorting** (`OrderBy`), **columns** (`Columns`, `AddColumns`, `RemoveColumns`), and **all 10 built-in ViewTypes** (`ViewTypeName`, `GroupByField`, and strongly-typed **`ViewTypeConfigJson`**) — including complex requests such as *"show as a combo chart of revenue and avg order value by month"*, *"switch to kanban grouped by status with swimlanes by tier and WIP limit 3"*, *"pivot region and tier by quarter with heatmap and % of row"*, *"show on a map colored by tier"*, *"tag cloud of tags weighted by revenue"*, *"show gantt timeline by delivery date grouped by region"*, or *"calendar agenda view colored by status"*. All returned columns, sort fields, view types, group-by fields, and `ViewTypeConfigJson` properties are validated deterministically on the server (`ValidateJustAskViewMutationResult` + `ValidateTypedViewConfig`) against `VIEW_TYPE_CONFIG_SCHEMAS` and the caller's FLS-readable fields before returning.
-- **Per-Entity Prompt History Popover (`UserInfoEngine`)**: The last **20** submitted prompts per entity persist in `UserInfoEngine` under `mj.view.justAsk.history.<entityId>` (never `localStorage`) and appear in a floating **Prompt History Popover** with type-to-filter, keyboard navigation (`ArrowDown` / `ArrowUp` / `Enter` / `Escape`), individual delete (`×`), and entity-aware starter suggestions generated from `ResolveSmartViewDefaults`.
-- **Applied Pills Underneath Just Ask**: Active AI and structured filter pills render in `<mj-filter-pill-bar>` **directly underneath** `<mj-ai-filter-bar>`, collapsing to `0px` when empty so the grid or chart maximizes vertical space.
-- **Semi-Opaque Updating Overlay**: While a Just Ask request runs and re-renders the active view canvas, `<mj-view-workspace>` covers `.workspace-body` with a translucent blurred `.workspace-updating-overlay` displaying a centered `"Updating view..."` pill indicator.
+![Just Ask on People — "people in CA" returning 331 records](assets/viewing-and-queries/just-ask-people-ca.png)
 
-```mermaid
-sequenceDiagram
-    participant UI as "AiFilterBarComponent"
-    participant DP as "GraphQLDataProvider"
-    participant RES as "SmartFilterPreviewResolver"
-    participant UVS as "MJUserViewEntityServer (AIPromptRunner)"
-    participant GATE as "FieldSecuritySQLGate & SmartFilterPreviewRegistry"
+![Just Ask on Order Headers — "orders over 500 sorted by total descending" returning 393 records](assets/viewing-and-queries/just-ask-orders-over-500.png)
 
-    UI->>DP: PreviewSmartFilter({ EntityName, Prompt, AlternateBaseView, CurrentViewState })
-    DP->>RES: Query PreviewSmartFilter
-    RES->>RES: Verify @RefuseScopeLimitedPrincipals, viewingSystem.enableSmartFilters, API scopes (view:run + prompt:execute), Entity CanRead
-    RES->>UVS: GenerateJustAskViewMutation (unsaved view + ContextCurrentUser + AllowViewMutations)
-    UVS-->>RES: FLS-scrubbed prompt output (WhereClause, OrderBy, Columns, ViewTypeName, GroupByField, ViewTypeConfigJson)
-    RES->>GATE: ValidateJustAskViewMutationResult (incl. ValidateTypedViewConfig) + assertClientClauseUsesEntityBaseViews + ScanSQLForScreening + FieldSecuritySQLGate
-    GATE-->>RES: Validated & registered in SmartFilterPreviewRegistry (15-min TTL)
-    RES-->>UI: { Success, WhereClause, SmartFilterPrompt, ClearFilter, OrderBy, Columns, AddColumns, RemoveColumns, ViewTypeName, GroupByField, ViewTypeConfigJson, UserExplanation }
-```
+![Just Ask on Tasks — "open tasks" returning 65 records](assets/viewing-and-queries/just-ask-tasks-open.png)
 
-- **Server Gate & Verified Preview Registry**: Enabled when `configInfo.viewingSystem.enableSmartFilters === true` and enforces `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` (`4096` characters), `@RefuseScopeLimitedPrincipals()`, API key scopes (`view:run` on the target entity and `prompt:execute`), entity `CanRead`, and `IsUsable` verification for any requested `AlternateBaseView`. Every approved SQL preview is recorded in `SmartFilterPreviewRegistry` (15-minute TTL) keyed by `(UserID, EntityID, AlternateBaseView, Prompt, WhereClause)` so saving a freshly previewed Just Ask view skips redundant LLM calls while preventing non-Owner callers from smuggling arbitrary SQL into `SmartFilterWhereClause`.
-- **Fail-Closed SQL Screening**: Any generated `WhereClause` must pass `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` (blocking comments, DML/DDL keywords, semicolons, and `xp_` procedures), and `FieldSecuritySQLGate.FindViolation` before returning to the client.
+![Just Ask on Organizations — "organizations in the United States" returning 301 records](assets/viewing-and-queries/just-ask-orgs-us.png)
 
 ### Visual Filter Pill Bar & Structured Filter Builder (`FilterPillAdapter`, `<mj-filter-pill-bar>`, `<mj-filter-builder-dialog>`)
 
-Structured `CompositeFilterDescriptor` trees (`FilterState`) — including nested `AND`/`OR` groups, relative date operators, related-entity quantifiers (`any`/`none`), and `MJ: Lists` membership filters — are converted by `FilterPillAdapter.ToPills` (`@memberjunction/viewing-core`) into interactive chips inside `<mj-filter-pill-bar>` beneath the Just Ask bar:
-
-- **FLS Pill Suppression**: Fields present in `entityInfo.GetDeniedReadFields(user)` are omitted from pill labels and descriptions so restricted metadata never leaks into the toolbar.
-- **Draft State Lifecycle (`WorkspaceDraftState`)**: Removing a pill (`FilterPillAdapter.RemovePill`) or editing rules in `<mj-filter-builder-dialog>` (opened from View Studio **Filters** or by clicking a structured pill) updates the workspace's draft filter. For owned personal views with Auto-save enabled, edits persist automatically; otherwise an authorized user (`UserCanEdit`) clicks **Save**, **Save as New**, or **Discard**.
-
-![Just Ask AI natural-language view switch rendering a Donut chart with center KPI total](assets/user-views-v2/just-ask-donut-kpi.png)
-
-![Structured Filter Builder Dialog editing AND/OR conditions and live filter expressions](images/user-views/filter-builder-dialog.png)
+Every active filter — whether authored via "Just Ask", the visual `<mj-filter-builder-dialog>`, or a saved view — renders as interactive, removable pills via `FilterPillAdapter` (`@memberjunction/viewing-core`). Click any pill to edit its operator/value or click **Clear all** to reset cleanly.
 
 ### Inline Alternate Base View Selector
 
-When an entity declares usable `MJ: Entity Alternate Base Views` (`Entity.AlternateBaseViews.filter(v => v.IsUsable)`), `<mj-view-workspace>` displays a searchable `<mj-dropdown [Filterable]="true">` base-view selector pill in its toolbar and inside the Unified View Studio (`<mj-view-config-panel>`). Switching the base view routes `AlternateBaseView` into `ViewerQueryPlanner`, clears any active `AfterKey` cursor, and persists `DisplayState.alternateBaseView` on save. See [`ALTERNATE_BASE_VIEWS_GUIDE.md`](ALTERNATE_BASE_VIEWS_GUIDE.md) for SQL view authoring and column-parity validation.
+Entities declaring `MJ: Entity Alternate Base Views` (see [`ALTERNATE_BASE_VIEWS_GUIDE.md`](ALTERNATE_BASE_VIEWS_GUIDE.md)) expose an inline Alternate Base View selector directly in the workspace toolbar, letting views switch cleanly between optimized read projections while preserving FLS and keyset pagination.
 
 ---
 
-## 4. Form-Section Record Inspector Drawer & Zero-Cycle Driver Architecture
+## 5. Form-Section Record Inspector Drawer & Zero-Cycle Driver Architecture
 
-Clicking a row opens a slide-in inspector drawer inside `<mj-view-workspace>` without forcing a full-page navigation or creating a circular dependency between `@memberjunction/ng-entity-viewer` and `@memberjunction/ng-base-forms`:
+Clicking any record in Data Explorer (or any embedded modality) opens the slide-in **`RichRecordInspectorDrawerComponent`** — a tabbed inspector showing live entity form sections, related counts, comments, and quick-edit controls without leaving your view.
 
-- **Zero-Cycle `BaseRecordDrawerDriver` Seam**: `@memberjunction/ng-entity-viewer` defines `BaseRecordDrawerDriver` (`RECORD_DRAWER_DRIVER_KEY`) and resolves it via `MJGlobal.Instance.ClassFactory` (falling back to `<mj-entity-record-detail-panel>` if no rich driver is loaded).
-- **`RichRecordInspectorDrawerComponent` (`@memberjunction/ng-base-forms`)**: Registers `@RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)` (retained from tree-shaking via `LoadRichRecordInspectorDrawer()`), hydrates the selected row via `BaseEntity.InnerLoad(BuildCompositeKey(...))`, supports `j`/`k` and **Prev**/**Next** row stepping, and emits `RecordMutated` when Quick Edit saves or accepted field suggestions occur.
-- **URL `record` / `recordId` Reload Restore**: Opening a record synchronizes the selected record ID into URL query parameters so refreshing the browser or sharing the link restores the open inspector drawer on that exact record.
-- **Four Zero-Nested-Overlay Tabs (`role="tablist"`)**:
-  1. **Summary & Quick Edit**: Collapsible form-section groups aligned directly with MJ's entity form metadata (`EntityFieldInfo.Category` and `Sequence`, Name-field section first, top two sections expanded by default). Supports both **Quick Preview** (read-only) and FLS-/permission-gated **Quick Edit** via `<mj-form-field>`, with `<mj-record-comments Mode="popover">` permanently mounted at the drawer root so inline field-level comments work in both preview and Quick Edit modes.
-  2. **Comments & Field Suggestions**: `<mj-record-comments Mode="inline">` wired to `FormRecordCommentsCoordinatorService`.
-  3. **History**: `<mj-record-changes [Embedded]="true">` from `@memberjunction/ng-record-changes`.
-  4. **Tags**: `<mj-record-tags [Embedded]="true">` from `@memberjunction/ng-record-tags`.
-
-![Form-section Record Inspector Drawer showing Summary and Quick Edit sections, field-level comments support, and Comments, History, and Tags tabs alongside the live data grid](images/user-views/record-inspector-drawer.png)
+To keep `@memberjunction/ng-entity-viewer` and `@memberjunction/ng-data-viewer` completely free of circular dependencies on `@memberjunction/ng-base-forms`, both the **Record Inspector Drawer** (`BaseRecordDrawerDriver`) and **Grid Master-Detail Form Contributions** (`BaseFormDetailContributionDriver`) register via MJ's `@RegisterClass` runtime driver seam.
 
 ---
 
-## 5. Pluggable ViewTypes, Smart Defaults & Multi-Tab Drill-Down
+## 6. Pluggable ViewTypes (13+ Modalities), Pivot Formatting, Geo-Maps & Multi-Tab Drill-Down
 
-### Built-In Pluggable View Types (`MJ: View Types`)
+### All 13+ Built-In Display Modalities (`@memberjunction/display-core` + `MJ: View Types`)
 
-Every view mode is declared in [`metadata/view-types/.view-types.json`](../metadata/view-types/.view-types.json), discovered dynamically via `ViewTypeRegistryCore` (`@memberjunction/viewing-core`) and `ViewTypeEngine` / `AngularViewTypeHostRegistry` (`@memberjunction/ng-entity-viewer`), and mounted dynamically through `ViewContainerRef.createComponent`:
+Every display modality shares **one L0 projection engine** and **one L1 vanilla DOM controller** (`@memberjunction/display-core/dom`) wrapped identically by Angular (`L1A` / `L2A`) and React (`L1R`), persisted in `UserView.ViewTypeID` / `Query.ViewTypeID` + `DisplayState`:
 
-| View Type | `DriverClass` | Backing Projection / Package | Highlights & Availability Gate |
-|---|---|---|---|
-| **Grid** | `GridViewType` | `GridConditionalFormatEngine` + `<mj-entity-data-grid>` (AG Grid) | Always available; FLS inline/bulk editing, sticky column-totals footer, declarative conditional formatting (`badge`/`heatmap`/`progress_bar`/`sparkline`), column pinning, `+ Quick-add` row, multi-cell TSV copy |
-| **Cards** | `CardsViewType` | `CardTemplateEngine` + `<mj-entity-cards>` | Always available (`SupportsConfiguration: 1`); **Magazine / Masonry / Compact** layouts, explicit field-role mapping (`coverField`, `metricField`, `badgeField`, `footerFields`), section grouping, multi-select batch bar |
-| **Timeline** | `TimelineViewType` | `TimelineGanttEngine` + `@memberjunction/ng-timeline` | Entity has at least one date/datetime field; **Chronological Feed** & zoomable **Gantt Swimlane** modes, duration bars, Today marker, FLS-guarded drag-to-reschedule/resize |
-| **Map** | `MapViewType` | `SpatialFilterUtil` + `<mj-map-view>` + `@memberjunction/geo-maps` | Entity has `SupportsGeoCoding` or coordinate fields; Point, Cluster, Choropleth & Heatmap modes, color-by categorical legend, interactive spatial lasso drill-down, geocoded/unmapped health pill |
-| **Calendar** | `CalendarViewType` | `CalendarPlacement` | Entity has a date/datetime field; Month/Week/Day/**Agenda** modes, continuous multi-day spanning bars, color-by pills, anchored `+N more` popover, mini-month jump sidebar, drag-to-reschedule & quick-create |
-| **Cluster** | `ClusterViewType` | `ClusterGeometryUtil` + `@memberjunction/ng-clustering` | Entity has active vectorized `MJ: Entity Documents`; K-Means/DBSCAN semantic scatter, translucent 2D convex hull overlays, LLM cluster naming, outlier callouts, drill-down tabs, Save Cluster as MJ List |
-| **Tag Cloud** | `TagCloudViewType` | `TagCloudAggregatorEngine` + `@memberjunction/ng-word-cloud` | Active 10th built-in plugin; aggregates `MJ: Tagged Items` or any categorical/delimited field weighted by `count`/`sum`/`avg` with click-to-drill-down tabs |
-| **Kanban** | `KanbanViewType` | `KanbanGroupingEngine` + `KanbanBoardStateMachine` + `@memberjunction/ng-kanban` | **Unified L0/L1 Kanban** shared with `bizapps-tasks` (`TaskKanbanComponent`) via `ng-template` slots; horizontal swimlanes, WIP warning bands, `$`/numeric column KPI summaries, 44px collapsed rails, inline `+ Add` quick-add, multi-select + Shift+click range select, optimistic FLS `SaveInlineCellEdit` + rollback |
-| **Chart** | `ChartViewType` | `ChartSeriesEngine` + `@memberjunction/ng-charts` | **Next-Gen Chart Studio**: floating popover with 9-tile visual gallery (Bar, Stacked, H-Bar, Line, Area, Donut, Pie, dual-axis **Combo Bar+Line**, **Scatter** w/ OLS trendline), date bucketing pills, Top-N + `"Other"` rollup, clickable legend series toggle, `CompactCardMode` for dashboards, color-matched multi-tab drill-down |
-| **Pivot** | `PivotViewType` | `PivotAggregatorEngine` | **Next-Gen Pivot Studio**: collapsible Field Wells drawer, multi-level collapsible row/column hierarchies with subtotals, `% of Row / Col / Grand Total` (`showAs`), Heatmap / Data Bars toggle, sticky left headers & sticky Grand Total footer, 1-click **Export Pivoted Matrix (`.xlsx`/`.csv`)**, `CompactCardMode`, and color-matched multi-tab drill-down |
+| # | Modality | L0 Projection Engine | L1 Vanilla Controller | Highlights & Availability Gate |
+|---|---|---|---|---|
+| 1 | **Grid** | `GridConditionalFormatEngine`, `MasterDetailEngine` | `MJDataGridController` | Always available; clean headers (per-col filters OFF by default), FLS inline/bulk editing, sticky totals, **0px-aligned Master-Detail** (Form Contributions, Saved Views, Queries, 3-tier & recursive nesting) |
+| 2 | **Cards** | `CardTemplateEngine` | `MJCardGalleryController` | Always available; Magazine / Masonry / Compact layouts, cover/metric/badge field roles, grouping, batch bar |
+| 3 | **Kanban** | `KanbanGroupingEngine`, `KanbanBoardStateMachine` | `MJKanbanController` | Shared with `bizapps-tasks`; horizontal swimlanes, WIP bands, numeric column KPIs, collapsed rails, inline `+ Add`, optimistic FLS drag-and-drop |
+| 4 | **Chart** | `ChartSeriesEngine`, `DrilldownTabsEngine` | `MJChartController` | 9 chart types (Bar, Stacked, H-Bar, Line, Area, Donut, Pie, **Dual-Axis Combo**, **Scatter w/ OLS trendline**), date bucketing, Top-N + `"Other"`, **full-height layout + color-matched multi-tab drill-down below** |
+| 5 | **Pivot** | `PivotAggregatorEngine`, **`PivotConditionalFormatEngine`** | `MJPivotController` | Collapsible Field Wells, multi-level subtotals, `% of Row/Col/Grand Total`, **L0–L5 Declarative Conditional Formatting** (color scales, per-column data bars, value ranges, medal/status icon sets), `.xlsx`/`.csv` matrix export |
+| 6 | **Timeline** | `TimelineProjectionEngine` | `MJTimelineController` | Date field present; **Centered Alternating Split Timeline** default (with connector ticks) + compact vertical feed, honoring `titleField` / `subtitleField` / `descriptionField` |
+| 7 | **Gantt** | `GanttCalendarEngine`, `GanttCpmEngine`, `GanttWbsEngine` | `MJGanttController` | **100% Pure MJ Gantt** (zero third-party `dhtmlx-gantt`!): deterministic Critical Path Method (CPM), WBS rollups, dependency links, drag-to-reschedule/resize, fit-all ticks |
+| 8 | **Calendar** | `CalendarPlacementEngine` | `MJCalendarController` | Date field present; Month / Week / Day / **Agenda**, continuous multi-day spanning bars, anchored `+N more` popover, mini-month sidebar, drag-to-reschedule |
+| 9 | **Map** | `SpatialFilterEngine` + **`@memberjunction/geo-maps`** | `MJMapController` | Geo/country/state/coordinate fields; **Real GeoJSON Regions Choropleth**, **Canvas Heatmap**, **Points & Zoom-Aware Clusters**, spatial lasso drill-down |
+| 10 | **Cluster** | `ClusterGeometryEngine` | `MJClusterScatterController` | Vectorized `MJ: Entity Documents`; K-Means/DBSCAN semantic scatter, 2D convex hulls, LLM cluster labels, Save Cluster as MJ List |
+| 11 | **Tag Cloud** | `TagCloudEngine` | `MJWordCloudController` | Weights `MJ: Tagged Items` or any categorical/delimited column by `count`/`sum`/`avg` with click-to-drill-down tabs |
+| 12 | **Graph** | `GraphLayoutEngine` | `MJGraphController` | Interactive force/radial node-link relationship exploration with zoom/pan, node focus, and edge filtering |
+| 13 | **Hierarchy** | `HierarchyLayoutEngine` | `MJHierarchyController` | Self-referencing org-charts & WBS tree layouts with orthogonal connectors, zoom, and collapse/expand |
+| + | **TreeView** | `MasterDetailEngine` | `MJTreeController` | Accessible keyboard-navigable hierarchical tree primitive (`@memberjunction/ng-trees` / `<TreeView />`) |
+
+### Visual Showcase Across More Cheese Modalities
+
+#### Next-Gen Pivot Studio — Declarative L0–L5 Conditional Formatting (Light & Dark!)
+
+Pivot tables support full declarative formatting persisted in `DisplayState`: **continuous color scales**, **column-specific data bars**, **explicit value-range buckets**, and **semantic icon sets** (medals, arrows, traffic lights, ratings) — all rendered via semantic `--mj-*` design tokens in both Light and Dark themes:
+
+![Pivot Conditional Formatting — Dark Mode Column-Specific Data Bars and Medal Icons](assets/viewing-and-queries/pivot-dark-databars-icons.png)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/viewing-and-queries/pivot-dark-heatmap-icons.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/viewing-and-queries/pivot-light-heatmap-icons.png">
+  <img alt="Pivot Conditional Formatting — Value-Range Heatmap and Medal Icons (adapts automatically to Light and Dark themes)" src="assets/viewing-and-queries/pivot-light-heatmap-icons.png">
+</picture>
+
+![Pivot Conditional Formatting Property Sheet — Configuring color scales, data bars, ranges, and icon sets](assets/viewing-and-queries/pivot-formatting-propsheet.png)
+
+#### Spatial Map Studio — `@memberjunction/geo-maps` Choropleth, Canvas Heatmap & Points
+
+Powered by `@memberjunction/geo-maps` with real GeoJSON country & US state boundaries, zero unmatched sea-dot artifacts, and smooth canvas heatmap rendering:
+
+![Map Regions Choropleth — 28 Real GeoJSON Country Polygons on More Cheese Members](assets/viewing-and-queries/map-regions-choropleth.png)
+
+![Map Canvas Heatmap — Member and Organization Spatial Density](assets/viewing-and-queries/map-canvas-heatmap.png)
+
+#### Combo Chart + Full-Height Layout & Color-Matched Multi-Tab Drill-Down
+
+Clicking any bar, pie slice, or pivot cell opens a **color-matched drill-down tab** right below the visualization inside `MJDrilldownTabsPaneController` (supporting multiple pinned comparison tabs, SQL date-bucket drill-down, and clean full-height restoration on **Clear All**):
+
+![Combo Chart — Full Height plus Multi-Tab Color-Matched Drilldown Pane Below Chart](assets/viewing-and-queries/chart-combo-multitab-drilldown.png)
+
+#### Split Timeline, Unified Kanban, Cards, Calendar, Gantt, Cluster & Tag Cloud
+
+![Centered Alternating Split Timeline — Saved Query Version History with Connector Ticks](assets/viewing-and-queries/timeline-split-centered.png)
+
+![Unified Kanban Board — Shared L0/L1 Kanban with Swimlanes, KPIs, and Optimistic Drag-and-Drop](assets/user-views-v2/kanban-unified-board.png)
+
+![Cards Magazine View — Cover, Metric, Badge, and Footer Field Roles](assets/user-views-v2/cards-magazine-view.png)
+
+![Unified Pure MJ Gantt — CPM Critical Path, WBS Swimlanes, and Drag-to-Reschedule](assets/user-views-v2/timeline-gantt-swimlanes.png)
+
+![Calendar Month and Agenda View — Multi-Day Spanning Bars and Mini-Month Sidebar](assets/user-views-v2/calendar-month-agenda.png)
+
+![Semantic K-Means Cluster Scatter — 2D Convex Hulls and Cached Semantic Labels](assets/user-views-v2/cluster-semantic-hulls.png)
+
+![Weighted Tag Cloud — Interactive Click-to-Drill-Down](assets/user-views-v2/tag-cloud-drilldown.png)
 
 ### Universal Live & Frozen Embeds in MJ Docs, MJ Sheets & MJ Slides
 
-Saved `MJ: User Views` (across **all 10 ViewTypes**), Saved Queries, `ComponentSpec`s, Spreadsheets, Docs, Slides, and Whiteboards share one universal embedding contract (`EmbedContractSpec` in `@memberjunction/viewing-core`) and one L2 frame component (`<mj-artifact-embed-frame>` in `@memberjunction/ng-artifacts`):
+Saved `MJ: User Views` (across **all 13+ modalities**), Saved Queries, `ComponentSpec`s, Spreadsheets, Docs, Slides, and Whiteboards share one universal embedding contract (`EmbedContractSpec` in `@memberjunction/viewing-core`) and one L2 frame component (`<mj-artifact-embed-frame>` in `@memberjunction/ng-artifacts`):
 
-- **Live All-10-ViewType Rendering**: Embedding a saved User View inside MJ Docs, MJ Sheets, or MJ Slides mounts `<mj-entity-viewer [CompactEmbedMode]="true">` directly with the view's `ViewTypeID` and `DisplayState` (plus optional per-embed `ViewTypeOverride`) instead of degrading charts, pivots, or kanban boards to flat HTML tables.
-- **HMAC-Verified Frozen Snapshots**: Clicking **Freeze Snapshot** (or entering Slides Presentation Mode) captures both the HMAC-signed data snapshot and the frozen `ViewTypeID`/`DisplayState` configuration so frozen Charts, Pivots, and Kanban boards preserve visual fidelity in Presentation Mode and document exports.
-- **Security & Cycle Protection**: Every embed enforces caller entity/view/artifact permissions, FLS scrubbing, `MJ_EMBEDDED_ARTIFACT_ANCESTORS` cycle blocking, and `MJ_MAX_EMBED_DEPTH = 3`. See [`VIEWING_COMPONENTS_API_GUIDE.md`](VIEWING_COMPONENTS_API_GUIDE.md#34-mj-artifact-embed-frame--universal-embeds-memberjunctionng-artifacts) for the complete component contract.
-
-### Searchable Pickers & Smart Entity Defaults (`ResolveSmartViewDefaults`)
-
-All Chart, Pivot, Kanban, and workspace Alternate Base View configuration selectors use searchable `<mj-dropdown [Filterable]="true">` pickers sorted with recommended fields first via `ResolveSmartViewDefaults` (`@memberjunction/viewing-core`):
-
-1. **Optional Entity `Configuration` JSON Hints** (zero schema changes): Entities may optionally declare a `viewing` block in `EntityInfo.Configuration` JSON (`defaultChartGroupBy`, `defaultChartSeries`, `defaultChartMeasure`, `defaultPivotRowField`, `defaultPivotColumnField`, `defaultPivotMeasure`, `defaultKanbanGroupBy`, `recommendedGroupByFields`).
-2. **Smart Heuristic Fallback**: When no hint is configured, categorical candidates rank strictly in order — `ValueListType !== 'None'` enums → FK display fields → booleans → date fields — while explicitly penalizing primary keys, unique identifiers, `IsNameField`, GUIDs, `Description`, and max-length text columns. Numeric measures rank non-ID/non-sequence numeric columns (defaulting to `Count` when none exist). All candidates are filtered against `GetDeniedReadFields(user)`.
-
-### Pie/Donut Top-N + `"Other"` Rollup & Right-Aligned Legend
-
-`ChartViewRendererComponent` (`ChartViewConfig`) adds high-cardinality ergonomics for pie and donut charts:
-
-- **Top-N + `"Other"` Rollup**: Pie and donut charts default to `DEFAULT_PIE_CHART_TOP_N = 8` (configurable to `Top 5`, `Top 8`, `Top 10`, `Top 15`, or `All`). Tail categories roll up into a single `"Other"` bucket (`groupOther: true`, `groupOverflowLabel: 'Other'`) rendered with a neutral semantic swatch (`var(--mj-text-muted)`) and surfaced via a toolbar truncation badge (`+N grouped in Other`).
-- **Right-Side Legend & Full-Height Fill**: Pie and donut charts default to a compact, clickable right-side legend (`legendPosition: 'right'`, also configurable to `'bottom'` or `'hidden'`) showing color swatches, labels, counts, and percentages while the chart stage expands cleanly via `[Height]="'fill'"`.
-
-### Multi-Tab Color-Matched Chart & Pivot Drill-Down
-
-Clicking any Chart slice, bar, scatter point, or legend entry (including `"Other"`), or any Pivot data cell, row header, row total, column header, or column total opens (or focuses) a tab in a multi-tab drill-down workspace (`drilldown-tabs.helper.ts`) backed by `<mj-entity-data-grid>`:
-
-- **Color-Matched Closable Tabs**: Each drill-down tab is deduplicated by its canonical predicate key (`BuildDrilldownTabId`), shows a per-tab close button (`×`) plus **Close All**, and carries an `accentColor` matched to the clicked chart slice or series token (`--mj-viz-1` through `--mj-viz-8`, or `var(--mj-text-muted)` for `"Other"`).
-- **Draggable Vertical `<mj-split-pane>` & Metadata Persistence**: The chart/pivot canvas sits in the top pane and the drill-down grid in the bottom pane (`20%`–`75%`, default `42%`). Open tab predicates (`drilldownTabs`, never raw row payloads), `activeDrilldownTabId`, and `drilldownSplitSize` persist cleanly in `DisplayState.viewTypeConfigs` for saved views and per-entity `UserInfoEngine` settings for unsaved/default views.
-- **Open as Grid Filter, Automatic Filter Reset & No Unintended Drawer Pop**: Each tab includes an **"Open as Grid Filter"** action that pushes the tab's predicates into the workspace filter pill bar and switches to Grid mode. Changing the workspace filter automatically resets stale drill-down tabs so drill-down rows never diverge from the parent filter, and clicking a drill-down grid row does **not** unexpectedly auto-open the workspace Record Inspector Drawer.
-
-### Visual Showcase Across Data Explorer & Built-In View Types
-
-#### Data Explorer Command Studio Overview (Metadata-Driven Subtype Previews)
-Data Explorer's **Jump Back In — Saved Views** shelf renders expandable, inline-searchable saved view cards powered 100% by `MJ: View Types.Configuration` (`DefaultPreviewSvg` + `PreviewMotifs`), displaying crisp subtype badges (`Chart · Combo`, `Chart · Donut`, `Timeline · Gantt`, `Timeline · Feed`, `Map · Cluster`, `Map · Choropleth`, `Pivot · Heatmap`, `Pivot · Data Bars`) with zero hardcoded view-type HTML/CSS in Data Explorer and strict allowlist SVG sanitization (`SanitizePreviewSvg`).
-
-![Data Explorer Overview showing searchable expandable Jump Back In Saved Views with metadata-driven subtype SVG previews](assets/user-views-v2/data-explorer-overview.png)
-
-#### Unified Kanban (`<mj-kanban-board>` + `KanbanViewRenderer`)
-Shared across both User Views and vertical BizApps such as `bizapps-tasks` via `@memberjunction/ng-kanban`.
-![Unified Kanban board with calm-surface stage dots, Sum(Total Gross) column and board totals, and smart default card metrics](assets/user-views-v2/kanban-unified-board.png)
-
-#### Next-Gen Chart Studio (Floating 9-Type Gallery, Dual-Axis Combo + Date-Bucketed Drill-Down & Scatter Trendline)
-![Next-Gen Chart Studio floating 9-type visual gallery popover](assets/user-views-v2/chart-studio-popover.png)
-
-![Next-Gen Chart Studio dual-axis Combo Bar and Line chart with live month-bucketed drill-down grid](assets/user-views-v2/chart-combo-bar-line.png)
-
-![Next-Gen Chart Studio Scatter plot segmented by tier with OLS linear trendline and R-squared indicator](assets/user-views-v2/chart-scatter-trendline.png)
-
-![Next-Gen Chart Studio Area chart visualizing quarterly Member Join Growth Trend](assets/user-views-v2/chart-area-growth.png)
-
-#### Next-Gen Pivot Studio (Collapsible Field Wells Drawer & Heatmap)
-![Next-Gen Pivot Studio with collapsible Field Wells drawer, Heatmap shading, and sticky Grand Totals](assets/user-views-v2/pivot-field-wells-heatmap.png)
-
-#### Unified Gantt (`@memberjunction/ng-gantt`), Spatial Map, Calendar, Tag Cloud & Cards Gallery
-Timeline Gantt mode mounts the exact same `@memberjunction/ng-gantt` (`<mj-gantt-chart>`) widget used by `bizapps-tasks`, fed by the pure L0 `TimelineGanttEngine.ProjectToChartItems(...)` adapter with collapsible swimlane tree rows, progress fills, DST-safe drag rescheduling, and `cursor: pointer` bar ergonomics.
-
-![Timeline Gantt ViewType powered by unified ng-gantt with collapsible Priority swimlanes, horizontal progress bars, and pointer cursor](assets/user-views-v2/timeline-gantt-swimlanes.png)
-
-![Spatial Map ViewType with built-in zoom-aware marker clustering, floating glass mode bar, and spatial health pill](assets/user-views-v2/map-spatial-studio.png)
-
-![Calendar ViewType with Month, Week, Day, and Agenda modes plus mini-month sidebar](assets/user-views-v2/calendar-month-agenda.png)
-
-![Cluster ViewType with K-Means convex hulls, synced semantic LLM labels on both legend and floating canvas badges, and 2-tier cached labeling with Relabel control](assets/user-views-v2/cluster-semantic-hulls.png)
-
-![Tag Cloud ViewType with click-to-drill-down color-matched tab and Open as Grid Filter action](assets/user-views-v2/tag-cloud-drilldown.png)
-
-![Cards Gallery ViewType in Magazine layout with hero currency metric and clean field roles](assets/user-views-v2/cards-magazine-view.png)
-
-#### Metadata-Driven View Properties Studio (`MJ: View Types.Configuration`)
-Opening **View Properties** (`<mj-view-config-panel>`) reads `MJ: View Types.Configuration` (`ViewTypeConfiguration`) to drive the exact left-rail tab list, default active tab, type-settings label/icon, and validation rules — supporting **Unified Tabs**, **Per-Tab Pluggable `DriverClass` Components**, and **Full Custom Takeover (`PropertySheetMode: 'custom'`)** while switching ViewTypes non-destructively and never blocking non-Grid views with `"At least one column must be visible"`.
-
-![Metadata-driven View Properties Studio on a Scatter Chart showing View Type and Chart Studio tabs with zero Grid-column validation error](assets/user-views-v2/view-properties-chart-studio.png)
-
-### Real-World Showcase: Curated 35 Zero-Overlap MoreCheese Example Views
-
-For a complete production-grade reference library exercising every built-in ViewType and subtype against realistic association/commerce data, see the downstream reference application repository **[`MemberJunction/more-cheese`](https://github.com/MemberJunction/more-cheese)**, which ships **35 curated zero-overlap Saved Views across all 10 ViewTypes** (**22 flagship showcase & role-dashboard views** + **13 config filter & map views**):
-
-#### 16 Flagship Showcase Views (`metadata/user-views/.view-types-showcase.json`)
-
-| # | Showcase View | Entity | ViewType & Subtype Highlights |
-|---:|---|---|---|
-| 1 | *MoreCheese — ICF Product & Membership Catalog (Masonry Cards)* | `MJ_BizApps_Orders: Products` | **Cards** (Masonry) |
-| 2 | *MoreCheese — Sponsorship & Exhibitor Deals Pipeline (Kanban)* | `MJ_BizApps_Sales: Deals` | **Kanban** (Swimlanes `DealType` + `Sum(Amount)` + WIP) |
-| 3 | *MoreCheese — Operations & Renewal Tasks Board (Kanban)* | `MJ_BizApps_Tasks: Tasks` | **Kanban** (Swimlanes `Priority` + Hours + Progress + WIP) |
-| 4 | *MoreCheese — Monthly Order Revenue & Avg Ticket (Combo Chart)* | `MJ_BizApps_Orders: Order Headers` | **Chart** (Combo Bar `Sum` + Line `Avg` + Month drill-down) |
-| 5 | *MoreCheese — Member Join Growth Trend (Area Chart)* | `MoreCheese: Member Profiles` | **Chart** (Area quarterly trend) |
-| 6 | *MoreCheese — Member Tenure vs. Lifetime Spend (Scatter Chart)* | `MoreCheese: Member Renewal Signals` | **Chart** (Scatter + OLS trendline) |
-| 7 | *MoreCheese — Order Revenue by Type, Status & Quarter (Pivot Heatmap)* | `MJ_BizApps_Orders: Order Headers` | **Pivot** (Multi-level Heatmap + Subtotals) |
-| 8 | *MoreCheese — Competition Medals by Style & Outcome (Pivot Data Bars)* | `MoreCheese: Competition Entries` | **Pivot** (Data Bars + `% of Row`) |
-| 9 | *MoreCheese — Global ICF Members Directory (Cluster Map)* | `MJ_BizApps_Common: People` | **Map** (Zoom-aware Cluster bubbles) |
-| 10 | *MoreCheese — Creameries & Partner Density (Heat Map)* | `MJ_BizApps_Common: Organizations` | **Map** (Heatmap) |
-| 11 | *MoreCheese — 2026 Operations Tasks Schedule (Gantt Timeline)* | `MJ_BizApps_Tasks: Tasks` | **Timeline** (Gantt Swimlanes via unified `@memberjunction/ng-gantt`) |
-| 12 | *MoreCheese — ICF Advocacy & Policy Activity Feed (Timeline)* | `MoreCheese: Advocacy Actions` | **Timeline** (Chronological Activity Feed) |
-| 13 | *MoreCheese — 2026 Governance Elections Calendar (Month)* | `MJ_BizApps_Voting: Elections` | **Calendar** (Month multi-day spanning bars) |
-| 14 | *MoreCheese — Committee Governance Meetings (Agenda Calendar)* | `MJ_BizApps_Tasks: Meetings` | **Calendar** (Agenda + Mini-Month) |
-| 15 | *MoreCheese — Analytics Queries Semantic Clusters (K-Means)* | `MJ: Queries` | **Cluster** (K-Means `k=5`, convex hulls & 2-tier cached semantic labels) |
-| 16 | *MoreCheese — Competition Artisan Cheeses Cloud (Tag Cloud)* | `MoreCheese: Competition Entries` | **Tag Cloud** (Weighted word cloud + click drill-down) |
-
-#### 6 Role Dashboard Views (`metadata/user-views/.role-dashboard-views.json`)
-- *Members by Segment (Pie Chart)*, *Order Pipeline (Kanban)*, *Orders by Status & Type (Pivot Standard)*, *Competition Entries by Style (Stacked Bar Chart)*, *Member Organizations Directory (Standard Cards)*, and *Course Enrollments Roster (Grid)*.
-
-#### 13 Config Filter & Map Views (`config/user-views/`)
-- **3 Maps**: *ICF Members — World Map* (Points), *ICF Members — United States by State* (Choropleth), and *Organizations — Dissolved or Acquired since 2023* (Points).
-- **10 Filter & Smart-Filter Grids**: Pre-built operational filter and AI Smart Filter grid views across orders, members, events, and organizations.
-
-*(Note: `MemberJunction/more-cheese` is a downstream reference app repo built on top of MemberJunction — its showcase views are not part of MJ core metadata and serve as live end-to-end authoring examples.)*
+- **Live Rendering**: Mounts `<mj-entity-viewer [CompactEmbedMode]="true">` directly with the view's `ViewTypeID` and `DisplayState` (plus optional per-embed `ViewTypeOverride`).
+- **HMAC-Verified Frozen Snapshots**: Clicking **Freeze Snapshot** (or entering Slides Presentation Mode) captures both the HMAC-signed data snapshot and frozen visual configuration.
 
 ### Per-View-Type Persistence & Authoring Custom ViewTypes
 
-- **Persistence**: `UserView.ViewTypeID` stores the active view type, while `UserView.DisplayState.viewTypeConfigs` (`Array<{ viewTypeId: string; config: Record<string, unknown> }>`) preserves each view type's configuration independently when users switch modes.
-- **Metadata-Driven Studio & Preview Config (`MJ: View Types.Configuration`)**: Each `MJ: View Types` record carries an optional strongly-typed JSON `Configuration` (`MJViewTypeEntity_ViewTypeConfiguration` / `ViewTypeConfiguration`) declaring:
-  - `PropertySheetMode`: `'unified'` (default left-rail studio) or `'custom'` (full custom prop-sheet takeover via `BaseViewCustomPropSheet`).
-  - `PropSheetTabs`: Ordered mix of standard tab keys (`'view-type'`, `'type-settings'`, `'columns'`, `'filters'`, `'sorting'`, `'aggregates'`, `'sharing'`, `'properties'`) and pluggable `{ Key, Label, Icon, DriverClass }` tab plugins (`BaseViewConfigTabPlugin`).
-  - `DefaultPropSheetTab`, `TypeSettingsTabLabel`, `TypeSettingsTabIcon`, `RequiresVisibleColumns`, `SupportsSorting`, `SupportsAggregates`, `SupportsDrillDown`.
-  - `DefaultPreviewSvg` + `PreviewMotifs`: Token-only schematic SVG previews and subtype badge rules for Data Explorer Overview cards (sanitized strictly via `SanitizePreviewSvg`).
-- **Creating a Custom Angular ViewType**:
-  1. Implement `IViewRenderer<TConfig>` on your renderer component (optionally returning `GetRequiredFields(entity, config)` so `ViewerQueryPlanner` narrows the wire `Fields` list, and reading `SavedViewID` if you offer saved-view actions).
-  2. Optionally implement `IViewPropSheet<TConfig>` (unified `'type-settings'` tab), `BaseViewConfigTabPlugin<TConfig>` (per-tab plugin), or `BaseViewCustomPropSheet<TConfig>` (full custom takeover).
-  3. Extend `BaseViewTypeDescriptor` with `@RegisterClass(BaseViewTypeDescriptor, '<DriverClass>')` (and call its tree-shaking loader during module startup, matching `LoadViewTypeDescriptors()`).
-  4. Add the matching `MJ: View Types` record (including its `Configuration` JSON) in `metadata/view-types/.view-types.json` and sync with `mj sync push`.
-
-See [`VIEW_TYPE_PLUGINS.md`](../packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md) for the complete worked example.
+- **Persistence**: `UserView.ViewTypeID` stores the active modality, while `UserView.DisplayState.viewTypeConfigs` preserves each modality's configuration independently when switching views.
+- **Metadata-Driven Studio (`MJ: View Types.Configuration`)**: Each `MJ: View Types` record declares `PropertySheetMode` (`'unified'` | `'custom'`), `PropSheetTabs`, `DefaultPreviewSvg`, and `PreviewMotifs`.
+- **Creating a Custom ViewType**: Implement `IDataRenderer` / `IViewRenderer<TConfig>`, optionally provide `IViewPropSheet<TConfig>`, register via `@RegisterClass(BaseViewTypeDescriptor, '<DriverClass>')`, and sync `metadata/view-types/.view-types.json`. See [`VIEW_TYPE_PLUGINS.md`](../packages/Angular/Generic/entity-viewer/VIEW_TYPE_PLUGINS.md).
 
 ---
 
-## 6. Granular Sharing, Categories & Share Notifications
+## 7. Bidirectional View ↔ Query Interoperability
+
+User Views and Stored Queries now connect seamlessly in **every direction** — backed by `@memberjunction/viewing-core`'s Four-Grain Row Analyzer (`G1a` / `G1b` / `G2` / `G3`), `DiscoverDrilldownTargets`, and dual-dialect `PlatformSQL` / `RunQuery` Binding Compilers:
+
+- **View → Query:** Expand any `People` row into a live parameterized Query (`Membership Status (Query)`, inheriting its saved Chart/Pivot/Grid display).
+- **Query → Saved View:** Expand any row in `Canonical Member Directory` into `Order History (6)` with live `PlatformSQL` filter binding (`=`, `IS NULL`, half-open `[Start, End)` date buckets).
+- **Query → Form Contribution:** Mount any BizApps/Core `BaseFormPanel` inside a Query row via `entityAnchor`.
+- **Query → Child Query:** Pass row fields, date ranges, AND active **`parent-param`** runtime filters down multi-level analytical chains.
+- **All-Modality `drilldownTarget`:** Click any Chart bar or Pivot cell on an aggregated Query to jump directly into a connected View or child Query (or click **`Connect a Detail View or Query →`** to wire one in seconds).
+
+> **Read the complete visual guide, Query Builder walkthrough, and Binding Algebra reference in [`QUERIES_AND_DISPLAY_GUIDE.md`](QUERIES_AND_DISPLAY_GUIDE.md).**
+
+---
+
+## 8. WCAG 2.1 AA Accessibility & Canonical Keyboard Map
+
+Every one of the **14 L1 vanilla DOM display controllers** in `@memberjunction/display-core/dom` ships with built-in **WCAG 2.1 AA** compliance verified by automated `axe-core` audits:
+
+- **Shared Singleton `LiveAnnouncer`** (`@memberjunction/ui-primitives-core`): Announces sort changes, filter counts, row expansions, Kanban card moves, Gantt reschedules, and drill-down activations cleanly to screen readers (`aria-live="polite"` / `"assertive"`).
+- **Canonical `KeyboardMap`** (`@memberjunction/display-core`): Uniform keyboard navigation across Grid, Kanban, Cards, Calendar, Gantt, Timeline, Pivot, Tree, Graph, and Hierarchy (Arrow keys, `Enter`/`Space` activate/expand, `Escape` dismiss, `Home`/`End`, `Shift+Arrow` range selection).
+- **Roving Tabindex & High-Contrast Focus Rings**: Shared `mj-a11y.css` guarantees ≥4.5:1 text contrast, visible focus indicators in both Light and Dark themes, and accessible hidden data tables (`sr-table`) backing canvas/SVG charts, maps, clusters, and graphs.
+
+---
+
+## 9. Cross-Framework `L0 → L5` Forms & DEV-Only Layer X-Ray (`Ctrl+Shift+L`)
+
+### Zero-CodeGen Cross-Framework Forms (Angular, React & Svelte)
+
+The exact same `L0 → L5` layering philosophy powers MemberJunction's next-generation Forms stack (`@memberjunction/forms-core` [L0] → `@memberjunction/entity-forms-core` [L2] → `@memberjunction/ng-base-forms` [L3A] / `@memberjunction/forms-react` [L2R] / `@memberjunction/forms-svelte` [L2S]):
+
+- All **562+ generated Angular forms**, **174 custom `*Extended` forms**, and **~100 `BaseFormPanel` Form Contributions** continue running with zero breaking changes.
+- **React and Svelte apps get all 562+ entity forms on Day 1** with zero per-entity generated files via metadata-driven `MJFormSchemaAdapter` — complete with Left-Nav chrome, live related-entity counts, clickable FK pills, validation, and save/delete orchestration:
+
+![Zero-CodeGen Live React EntityForm on More Cheese Order Headers — Left-Nav rail, live related-entity counts, clickable FK pill, and Edit/Delete toolbar](assets/viewing-and-queries/react-entity-form-morecheese-orders.png)
+
+> **See [`FORMS_ARCHITECTURE_GUIDE.md`](FORMS_ARCHITECTURE_GUIDE.md) for the complete Forms architecture, React & Svelte usage, and Form Contributions guide.**
+
+### DEV-Only 10px Nested `L0 → L5` Layer X-Ray (`Ctrl+Shift+L`)
+
+Press **`Ctrl+Shift+L`** (in DEV mode) on **either** Angular MJExplorer *or* any React host using `@memberjunction/display-core/dom` to toggle live **10px nested architectural X-Ray frames** with color-coded inside top-strip labels (`L5` → `L3A`/`L2R` → `L2A` → `L1A`/`L1R` → `L1`) and an interactive Legend HUD — then press `Ctrl+Shift+L` again for pixel-identical zero-padding snap-back!
+
+![Angular MJExplorer 10px Nested Layer X-Ray — L3A to L2A to L1A to L1 frames with Legend HUD](assets/viewing-and-queries/xray-angular-explorer.png)
+
+![React Display Showcase 10px Nested Layer X-Ray over EntityFormDrawer and DataGrid — L5 to L2R to L1R to L1 frames](assets/viewing-and-queries/react-entity-form-layer-xray.png)
+
+![React Display Showcase — Live MJAPI DataGrid automatically inheriting the exact same L1 0px-aligned tree-branch Master-Detail rail](assets/viewing-and-queries/react-showcase-master-detail-gutter.png)
+
+---
+
+## 10. Granular Sharing, Categories & Share Notifications
 
 ### Three-Layer Access Gate & `<mj-view-sharing-panel>`
 
 A shared view enforces three independent security layers:
 
-1. **View Visibility & Transactional Sharing (`MJ: User Views` + `MJ: Resource Permissions`)**: `<mj-view-sharing-panel>` sits inside the Unified View Studio (`<mj-view-config-panel>`) and hosts `<mj-resource-permissions>` for resource type `'User Views'`:
-   - **Pre-Save Staging**: Before a brand-new view has a persisted ID (`!ViewEntity?.ID`), the panel prevents `<mj-resource-permissions>` from mounting with an empty ID and stages grants in memory (`StagedViewPermissionGrant` → `ApplyStagedGrants()`).
-   - **Post-Save Transactional Persistence**: Pending edits inside `<mj-resource-permissions>` execute via `ViewSaveEvent.PersistSharingChanges()` strictly **after** cancelable `BeforeViewSave` passes and `view.Save()` succeeds — preventing orphan permission grants when a save is vetoed or fails.
-   - **Automatic `IsShared` Sync & UI Role Shortcut**: Whenever at least one `Approved` permission grant exists, the panel automatically synchronizes `IsShared = true` so database RLS permits recipient reads, and provides a one-click **Share with UI Role** shortcut.
-2. **Entity & Row-Level Security**: The recipient must hold `CanRead` on the view's target entity, and `RunView` applies the target entity's RLS `WhereClause`.
-3. **Field-Level Security**: `ViewerQueryPlanner`, `FilterPillAdapter`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, and `ChartSeriesEngine` enforce `GetDeniedReadFields(user)` for the viewer, never the view author.
+1. **View-Level Sharing (`MJ: Resource Permissions`)**: `<mj-view-sharing-panel>` embeds `<mj-resource-permissions>` (`@memberjunction/ng-shared-generic`) with post-save transactional persistence (`ViewSaveEvent.PersistSharingChanges()` runs strictly after cancelable `BeforeViewSave` passes and `view.Save()` succeeds), automatic `IsShared = true` sync, and a one-click **Share with UI Role** shortcut.
+2. **Entity & Row-Level Security**: The recipient must hold `CanRead` on the target entity, and `RunView` applies the entity's RLS `WhereClause`.
+3. **Field-Level Security**: `ViewerQueryPlanner`, `FilterPillAdapter`, and all 13 projection engines enforce `GetDeniedReadFields(user)` for the viewer, never the author.
 
 ### Share Notifications & User View Categories
 
-- **In-App Share Notifications (`MJ: User Notifications`)**: Granting a `'User Views'` share via `MJ: Resource Permissions` dispatches automatically through the unified `CreateShareNotification` pipeline (`MJResourcePermissionEntityExtended` + `@memberjunction/notifications` `shareNotificationHandler`), creating an in-app `MJ: User Notifications` record (`type: 'user-view'`, `viewId`) that links recipients directly to `/resource/view/:viewId`.
-- **User View Categories**: `<mj-view-selector>` groups saved views under `MJ: User View Categories`, and the Unified View Studio (`<mj-view-config-panel>`) lets authors assign or clear `CategoryID`.
-- **Home Pinning & Dashboards**: Pinning any Explorer page or view to Home is handled globally from the user avatar menu (`PinUserViewToHome` / `HomeAppPinService`), while embedding a saved User View as a `'View'` dashboard part lives inside Dashboard editing (`AddUserViewToDashboard`).
+- **In-App Share Notifications (`MJ: User Notifications`)**: Granting a `'User Views'` share dispatches through `CreateShareNotification` (`@memberjunction/notifications`), linking recipients directly to `/resource/view/:viewId`.
+- **User View Categories**: `<mj-view-selector>` groups saved views under `MJ: User View Categories`, editable inside Unified View Studio (`<mj-view-config-panel>`).
 
 ![Unified View Studio with Sharing tab, granular Resource Permissions, Share with UI Role, and User View Category selector](images/user-views/sharing-and-categories.png)
 
 ---
 
-## 7. First-Class Cross-Stack `ComponentSpec` (TSX / JSX) Platform
+## 11. First-Class Cross-Stack `ComponentSpec` (TSX / JSX) Platform
 
 ```mermaid
 flowchart LR
-    VC["@memberjunction/viewing-core\n(Pure TS · L0 Runtime)"]
-    IC["@memberjunction/interactive-component-types\n(SimpleViewingUtilities · ComponentViewDataRequirement)"]
-    RL["@memberjunction/react-linter\n(.d.ts Synthesis · TS Utility & TSX Checks)"]
-    RR["@memberjunction/react-runtime\n(Babel TSX/TS Compiler · CreateViewingUtilities)"]
-    NR["@memberjunction/ng-react\n(BridgeDataProvider · ComponentAccessPolicy · ComponentFrameHost)"]
-    MC["MJ: Components (ComponentSpecs)\nAuthored by Developers · App Teams · Integrations · Any AI Agent\nUserViewViewer · EntityDataGrid · FilterPillBar · RecordCardGrid · KanbanBoard · PivotMatrix"]
+    VC["@memberjunction/viewing-core\n(L2 Runtime)"]
+    IC["@memberjunction/interactive-component-types\n(SimpleViewingUtilities & DataRequirements)"]
+    RL["@memberjunction/react-linter\n(.d.ts Synthesis & Strict TSX Checks)"]
+    RR["@memberjunction/react-runtime\n(Babel TSX/TS Compiler & CreateViewingUtilities)"]
+    NR["@memberjunction/ng-react\n(BridgeDataProvider & ComponentAccessPolicy)"]
+    MC["MJ: Components (ComponentSpecs)\nUserViewViewer · EntityDataGrid · FilterPillBar\nRecordCardGrid · KanbanBoard · PivotMatrix"]
 
     VC --> RR
     IC --> RL
@@ -360,113 +370,57 @@ flowchart LR
     NR --> MC
 ```
 
-### L0 Core (`@memberjunction/viewing-core`) & Reusable `MJ: Components` (`ComponentSpec` TSX / JSX)
-
-`ComponentSpec` TSX/JSX components are a **general-purpose MJ platform capability** available to human developers, BizApp teams, custom integrations, and any AI agent (with Skip as one example consumer). All of them share the exact same L0 runtime (`@memberjunction/viewing-core`) and shipped `MJ: Components` catalog:
-
-- **Pure-TS Utility Parts (`language: 'ts'`, `type: 'utility'`)**: `@memberjunction/interactive-component-types`, `@memberjunction/react-runtime` (`ComponentCompiler`), and `@memberjunction/react-linter` (`TypeCheckTsxComponentSpec`, `GenerateComponentSpecDeclarations`) compile and type-check non-UI TypeScript utility modules under `strict: true` and `erasableSyntaxOnly: true`. Utilities export typed `MJUtil_<Name>` ambient namespaces directly to dependent TSX components without React wrapper overhead.
-- **Shipped Viewing `MJ: Components` (`metadata/components/.components.json`)**:
-  - **UI Components (`tsx`)**: `UserViewViewer`, `EntityDataGrid` (strict TSX), `FilterPillBar`, `RecordCardGrid`, `KanbanBoard`, and `PivotMatrix` — ready for any developer, app team, or AI agent to compose inside dashboards, Docs/Sheets/Slides embeds, and interactive artifacts.
-  - **Pure-TS Utilities (`ts`)**: `ViewingQueryHelpers` and `ViewingFilterHelpers`.
-- **Full Props, Methods, Events & TSX Composition Recipes**: See **[`VIEWING_COMPONENTS_API_GUIDE.md`](VIEWING_COMPONENTS_API_GUIDE.md#4-authoring-first-class-componentspec-tsx--jsx-components)** for working multi-view TSX examples, cross-filtering, synchronized record selection, and drill-down wiring.
-
-### Default-Deny `dataRequirements.views` Allowlist & Host-Side FLS Enforcement
-
-Inside `<mj-react-component>` (`[SandboxMode]="'in-realm'"` or `'iframe-opaque'` via `ComponentFrameHost`), `utilities.views` enforces fail-closed security on every call:
-
-- **Default-Deny Allowlist (`ComponentAccessPolicy`)**: A `ComponentSpec` can only invoke `utilities.views.GetView`, `ListViewsForEntity`, or `ExecuteView` for entities or view IDs/names explicitly declared in `spec.dataRequirements.views` (`ComponentViewDataRequirement`). Undeclared entity or view requests are rejected on the host.
-- **Host-Side FLS Scrubbing (`BridgeDataProvider`)**: Before any entity metadata, view DTO, or `RunView` row crosses into the React runtime (or across `MessagePort` in `iframe-opaque` mode), the host strips `entityInfo.GetDeniedReadFields(user)` from `EntityMetadata`, `Columns`, `FilterState`, `WhereClause`, and row payloads, and deserializes simple-mode date strings consistently into `Date` instances.
-- **Navigation Callback**: `callbacks.OpenUserView(options: OpenUserViewOptions)` emits `MJReactComponent.OpenUserView` on the Angular host so any `ComponentSpec` component can open full `UserViewResource` tabs cleanly in Explorer.
+- **Pure-TS Utility Parts (`language: 'ts'`, `type: 'utility'`)**: Compiled and type-checked under `strict: true` and `erasableSyntaxOnly: true` (`ViewingQueryHelpers`, `ViewingFilterHelpers`).
+- **Default-Deny `dataRequirements.views` Allowlist & Host-Side FLS**: Inside `<mj-react-component>`, `utilities.views` enforces fail-closed allowlists and strips caller-denied FLS columns on every fetch.
+- **Full TSX/JSX Authoring Recipes**: See **[`VIEWING_COMPONENTS_API_GUIDE.md`](VIEWING_COMPONENTS_API_GUIDE.md#4-authoring-first-class-componentspec-tsx--jsx-components)**.
 
 ---
 
-## 8. AI Agent Integration (`Query Builder`, Shared SQL Viewer & Live Explorer Tools)
+## 12. AI Agent Integration (`Query Builder`, Shared SQL Viewer & Live Explorer Tools)
 
-### Query Builder User View Actions & Inline `Data` Artifacts
-
-`@memberjunction/core-actions` provides four strongly-typed server-side actions under `src/custom/views/` (registered in [`metadata/actions/.user-views-actions.json`](../metadata/actions/.user-views-actions.json) and wired to the **Query Builder** agent and **Query Strategist** sub-agent in [`metadata/agents/.query-builder-agent.json`](../metadata/agents/.query-builder-agent.json)):
-
-| Action | Purpose | Key Outputs |
-|---|---|---|
-| `Create User View` | Create a validated `MJ: User Views` record for a single entity across all 10 ViewTypes with optional strongly-typed `ViewTypeConfigJson` | `ViewID`, `ViewName`, `EntityName`, `ViewTypeName`, `SampleTotalRowCount`, `DeepLinkUrl`, `DirectViewUrl`, `OpenResourceCommand` (or `DraftViewSpec`) |
-| `Update User View` | Update an owned `MJ: User Views` record (partial updates & shallow-merged `ViewTypeConfigJson` supported) | Same outputs as `Create User View` |
-| `List User Views` | Discover existing personal and shared views for an entity | FLS-scrubbed `Views` array with deep links, `TotalCount` |
-| `Get View Type Schema` | Inspect exact `VIEW_TYPE_CONFIG_SCHEMAS` property schemas for 1 or all 10 ViewTypes plus FLS-safe entity `RecommendedDefaults` | `ViewTypeNames`, `Schemas`, `RecommendedDefaults` |
-
-**Mandatory Security & Validation Pipeline (`BaseUserViewAction`)**:
-1. Requires an authenticated `ContextUser` and threads `params.Provider` when present.
-2. Enforces `MJ: User Views` `CanCreate`/`CanUpdate`/`CanRead`, target entity `CanRead`, and `UI: Own Rows by UserID` ownership (`UUIDsEqual(view.UserID, ContextUser.ID)`).
-3. Restricts raw `CustomWhereClause` and SQL `WhereClause` overrides to `Owner`-type users (`Query Builder` defaults to structured `FilterStateJson` or `SmartFilterPrompt`).
-4. Validates `ViewTypeConfigJson` and `DisplayStateJson.viewTypeConfigs` strictly against `VIEW_TYPE_CONFIG_SCHEMAS` via `ValidateTypedViewConfig()` (enforcing enums, numeric bounds, and entity field existence across all 10 ViewTypes) AND blocks/scrubs `GetDeniedReadFields(ContextUser)` + active agent policy `deniedFieldPatterns` across `Columns`, `SortBy`, `FilterStateJson`, `ViewTypeConfigJson`, `DisplayStateJson`, and `WhereClause`.
-5. Executes a mandatory dry-run `RunView` (`MaxRows: 1`) against the compiled filter, sort, and alternate base view before persisting (`ResultCode: 'INVALID_FILTER'` on failure).
-6. Under read-only agent policies (`ToolPolicy: 'read-only'`), refuses `.Save()` with `ResultCode: 'POLICY_DENIED'` and emits a sanitized `DraftViewSpec` so the user or UI can preview or save manually.
-
-Query Builder pairs these actions with standard **`Data`** artifacts carrying:
-
-```json
-{
-  "source": "view",
-  "userViewId": "<ViewID>",
-  "userViewEntityName": "<EntityName>",
-  "userViewExtraFilter": "<optional additive SQL filter>"
-}
-```
-
-`DataArtifactViewerComponent` renders live views inline via `<mj-entity-viewer [ExtraFilter]="InlineViewExtraFilter">` — applying `userViewExtraFilter` additively without mutating the saved `MJ: User Views` record — alongside a **Refresh** control and an **"Open in Data Explorer"** button (no new artifact type required).
-
-![Query Builder creating a saved MJ: User View and rendering the live view inline inside DataArtifactViewerComponent in Chat](images/user-views/query-builder-view-artifact.png)
-
-### Shared SQL Viewer (`<mj-query-sql-viewer>`) with `{{query:"..."}}` Composition Links
-
-For composite SQL queries containing `{{query:"..."}}` references (including category paths and parameterized calls such as `Name(Term=a)`), the shared `<mj-query-sql-viewer>` (`@memberjunction/ng-query-viewer`) highlights and hyperlinks every composition token uniformly across **Query Browser**, **Query Form**, **Query Info Panels**, and **Data / Query Artifacts**:
-
-- Clicking any `{{query:"..."}}` token resolves the referenced `MJ: Queries` record via `QueryEngine` (`ResolveQueryByCompositionPath`), opens an inline nested breadcrumb inspection drawer so users can drill through multi-level query chains in place, and offers a one-click action to open the full `MJ: Queries` record.
-
-### Live Data Explorer Agent Context & Client Tools
-
-`DataExplorerDashboardComponent` and `UserViewResource` publish live selection, entity, active view, and pagination state through `NavigationService.SetAgentContext` and register client tools (`BuildDataExplorerAgentTools`) covering entity navigation, view switching, filter updates, record selection, opening records, sorting, pagination (`NextPage`, `PreviousPage`, `GoToPage`, `SetPageSize`), export, and live spreadsheet extraction.
+- **Query Builder Actions (`@memberjunction/core-actions`)**: `Create User View`, `Update User View`, `List User Views`, and `Get View Type Schema` let AI agents create and refine saved views across all 13+ modalities and render live inline `Data` artifacts in Chat.
+- **Shared SQL Viewer (`<mj-query-sql-viewer>`)**: Highlights and hyperlinks every `{{query:"..."}}` composition token with clickable inline breadcrumb inspection across Query Browser, Query Form, Info Panels, and Artifacts.
+- **Live Data Explorer Agent Context & Client Tools**: `DataExplorerDashboardComponent` and `UserViewResource` publish live selection/view/pagination context via `NavigationService.SetAgentContext` and register client tools (`BuildDataExplorerAgentTools`).
 
 ---
 
-## 9. Performance Architecture (`WireFormat: 'columnar'` & `AfterKey`)
+## 13. Performance Architecture (`WireFormat: 'columnar'` & `AfterKey`)
 
-`ViewerQueryPlanner` (`@memberjunction/viewing-core`, wrapped by `PlanEntityViewerQuery` in `@memberjunction/ng-entity-viewer`) optimizes every viewer fetch across four axes:
+`ViewerQueryPlanner` (`@memberjunction/viewing-core`) optimizes every viewer fetch across four axes:
 
 ```mermaid
 flowchart LR
-    IN["Viewer State\nEntityInfo + ViewEntity + ActiveRenderer\nSortState + Page + EndKey + LastCountFingerprint"] --> PLAN["ViewerQueryPlanner.Plan"]
-    PLAN --> F["1. Field Narrowing\nIViewRenderer.GetRequiredFields\n+ ComputeFieldsList - DeniedReadFields"]
+    IN["Viewer State\nEntityInfo + ViewEntity + ActiveRenderer\nSortState + Page + EndKey + CountFingerprint"] --> PLAN["ViewerQueryPlanner.Plan"]
+    PLAN --> F["1. Field Narrowing\nGetRequiredFields + ComputeFieldsList\nminus DeniedReadFields"]
     PLAN --> W["2. Columnar Wire\nWireFormat: 'columnar'\n(schema once + tuple rows)"]
     PLAN --> K{"3. Pagination Strategy\nSingle PK & PK-only OrderBy & AfterKey?"}
     K -->|Yes| SEEK["AfterKey Keyset Seek\nO(log N) stable paging"]
-    K -->|No| OFF["StartRow OFFSET Fallback\n(composite PK / non-PK sort / page jump)"]
+    K -->|No| OFF["StartRow OFFSET Fallback\n(composite PK / non-PK sort)"]
     PLAN --> C{"4. Count Memoization\nCountFingerprint unchanged?"}
     C -->|Yes| SKIP["SkipTotalRowCount: true"]
-    C -->|No| COUNT["Count data on page load"]
+    C -->|No| COUNT["Count rows on page load"]
 ```
 
-1. **Columnar Wire Format (`WireFormat: 'columnar'`)**: Eliminates repeated field-name keys per row over GraphQL for large result pages.
-2. **Renderer-Scoped Field Narrowing (`IViewRenderer.GetRequiredFields`)**: Requests only the fields needed by the active view renderer (for example, Grid visible columns, Kanban group/title/subtitle fields, or Chart dimension/metric fields) plus primary-key fields (`ComputeFieldsList`), excluding FLS-denied fields.
-3. **Keyset Pagination Promotion (`AfterKey`)**: Sequential forward paging promotes automatically to `AfterKey` when `EntityInfo` has a single-column primary key (`IsKeysetPaginationOrderableType`), `OrderBy` is empty or sorts solely by that PK column, and the previous page's tail `CompositeKey` is known; otherwise it falls back cleanly to `StartRow`.
-4. **Count-Fingerprint Memoization**: Computes a deterministic `CountFingerprint` over `(EntityName, AlternateBaseView, ViewID, Filter, UserSearchString)`. Sequential page turns with an unchanged fingerprint set `SkipTotalRowCount: true`, avoiding redundant `count_only` database round trips.
-
----
-
-## Visual Verification & Screenshot Capture
-
-Target screenshot assets and capture instructions live in [`guides/images/user-views/README.md`](images/user-views/README.md), driven by the Playwright high-DPI (`deviceScaleFactor: 2`) capture script [`scripts/capture-user-views-screenshots.mjs`](../scripts/capture-user-views-screenshots.mjs):
-
-```bash
-node scripts/capture-user-views-screenshots.mjs --url http://localhost:4201 --storage-state /path/to/auth-state.json
-```
+1. **Columnar Wire Format (`WireFormat: 'columnar'`)**: Sends column names once plus compact tuple rows over GraphQL.
+2. **Renderer-Scoped Field Narrowing**: Fetches only the fields needed by the active modality plus primary keys, excluding FLS-denied fields.
+3. **Keyset Pagination (`AfterKey`)**: Promotes forward paging automatically to `O(log N)` keyset seek when single-PK ordered.
+4. **Count-Fingerprint Memoization**: Sets `SkipTotalRowCount: true` on sequential page turns when filter/view fingerprint is unchanged.
 
 ---
 
 ## Related Guides & Package References
 
-- [Data Explorer Guide](DATA_EXPLORER_GUIDE.md) — Operational UX and visual tour of Data Explorer
-- [Viewing Components API Guide](VIEWING_COMPONENTS_API_GUIDE.md) — `ViewTypeConfigJson` and `EntityViewerComponent.SelectViewTypeByName`
-- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Persisting active view IDs and filters in Explorer URLs
-- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — How column projections and filters respect caller FLS
-- [`packages/Angular/Generic/entity-viewer/README.md`](../packages/Angular/Generic/entity-viewer/README.md) — Generic entity viewer and view-workspace components
-- [`packages/Angular/Explorer/explorer-core/README.md`](../packages/Angular/Explorer/explorer-core/README.md) — Explorer resource wrappers for views
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](QUERIES_AND_DISPLAY_GUIDE.md)** — Saved Query display modalities, Query Builder, Four-Grain Row Analyzer & Bidirectional Drill-Downs
+- **[Data Explorer Command Studio Guide](DATA_EXPLORER_GUIDE.md)** — Operational UX and visual tour of Data Explorer
+- **[Viewing Components & `ComponentSpec` API Guide](VIEWING_COMPONENTS_API_GUIDE.md)** — Complete L0–L3 API reference & TSX/JSX authoring recipes
+- **[Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md)** — Form Contributions, `BaseFormPanel`, and cross-framework `L0 → L5` Forms
+- **[UI Layering Guide](UI_LAYERING_GUIDE.md)** — `L0 → L5` architecture rules & `mj standards check`
+- **[Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md)** — Persisting active view IDs and filters in Explorer URLs
+- **[Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md)** — How column projections and filters respect caller FLS
+- [`packages/UI/display-core/README.md`](../packages/UI/display-core/README.md) — L0/L1 Display Core & 14 Vanilla DOM Controllers
+- [`packages/UI/viewing-core/README.md`](../packages/UI/viewing-core/README.md) — L2/L3 Viewing Runtime, Inbound FK Discovery & Interop Kernel
+- [`packages/UI/display-react/README.md`](../packages/UI/display-react/README.md) — L1R React Display Widget Library
+- [`packages/Angular/Generic/data-viewer/README.md`](../packages/Angular/Generic/data-viewer/README.md) — L2A `<mj-data-viewer>` & `<mj-master-detail-prop-sheet>`
+- [`packages/Angular/Generic/entity-viewer/README.md`](../packages/Angular/Generic/entity-viewer/README.md) — L3A `<mj-entity-viewer>` & `<mj-view-workspace>`
+- [`packages/Angular/Generic/query-viewer/README.md`](../packages/Angular/Generic/query-viewer/README.md) — L3A `<mj-query-viewer>` & `<mj-query-sql-viewer>`
+- [`packages/React/display-showcase/README.md`](../packages/React/display-showcase/README.md) — L5R Live MJAPI React Display + Forms Showcase
