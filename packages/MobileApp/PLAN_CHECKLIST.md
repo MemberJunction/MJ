@@ -103,8 +103,10 @@ cannot prove hardware behavior.
 - [x] **9 Maestro E2E flows** in `.maestro/` (`01-boot-smoke.yaml` through
       `09-dashboard-composer.yaml`); opt-in in CI via `workflow_dispatch` `run_maestro: true`
 - [x] **CI gates (`.github/workflows/mobile-ci.yml`)**: `mobile-pr-gate` runs typecheck, unit
-      tests, iOS/Android Expo export, and `verify-mobile-preview.mjs --require-bundle`;
-      `ios-simulator-smoke` runs nightly and on `mobile-ios-sim` PR label
+      tests, iOS/Android Expo export (`--source-maps`), `check-bundle-budget.mjs --require-bundle`
+      (top-module diagnostics + 12/15 MB budget enforcement in log and `$GITHUB_STEP_SUMMARY`), and
+      `verify-mobile-preview.mjs --require-bundle`; `ios-simulator-smoke` runs nightly and on
+      `mobile-ios-sim` PR label
 - [~] **Android native CI build**: Expo Android Hermes bundle export is verified in PR CI; full
       Android emulator runtime smoke is not currently wired into `mobile-ci.yml`
 

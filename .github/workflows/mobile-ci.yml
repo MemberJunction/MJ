@@ -79,10 +79,30 @@ jobs:
         run: pnpm test
 
       - name: Export iOS and Android Hermes bundles
+        id: export
         working-directory: packages/MobileApp
-        run: npx expo export --platform ios --platform android --clear
+        run: npx expo export --platform ios --platform android --clear --source-maps
+
+      - name: Check Hermes bundle budget and top contributing modules
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
+        working-directory: packages/MobileApp
+        run: |
+          set -o pipefail
+          status=0
+          node scripts/check-bundle-budget.mjs --require-bundle 2>&1 | tee /tmp/mobile-bundle-budget.txt || status=$?
+          if [ -f /tmp/mobile-bundle-budget.txt ]; then
+            {
+              echo "### Hermes Bundle Budget & Top Contributors"
+              echo ""
+              echo '```text'
+              cat /tmp/mobile-bundle-budget.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Verify mobile preview and enforce <15 MB Hermes bundle budget
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
         working-directory: packages/MobileApp
         run: |
           set -o pipefail
