@@ -3,15 +3,32 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "bb1e9d78",
-  "RecordedAt": "2026-12-21T18:12:21.336Z",
+  "RecordedAt": "2026-12-24T09:27:48.118Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "We are already in the Admin app. The 'Identity & Access' section is likely under the 'More' navigation items button in the top bar.",
+      "Instruction": "There is a Welcome tour modal blocking the Admin Overview page. I will click 'Not now' to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I am in the Admin app, and 'Identity & Access' is likely under the 'More 2' navigation menu. I will click 'More navigation items' (index 6).",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -36,16 +53,22 @@
       }
     },
     {
-      "Instruction": "The 'More navigation items' menu opened and shows 'Identity & Access' at index 6. I will click it.",
+      "Instruction": "The 'More' dropdown is open and shows 'Identity & Access' at index 7. I will click it.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "link",
-          "Name": "Identity & Access",
-          "Selector": "[data-testid=\"nav-more-item-Identity & Access\"]"
+          "Role": "textbox",
+          "Name": "Search everything...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 11,
+            "XMax": 1002,
+            "YMax": 49
+          }
         }
       },
       "Precondition": {
@@ -58,7 +81,7 @@
       }
     },
     {
-      "Instruction": "We are in Identity & Access. I will click 'App Roles' (index 15) in the left navigation rail to open the Application Roles view.",
+      "Instruction": "I am in Identity & Access. I will click 'App Roles' (index 16) in the left navigation rail to open the Application Roles view.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -86,7 +109,7 @@
       }
     },
     {
-      "Instruction": "The Application Roles view has finished loading, displaying 59 apps as expandable accordion panels with role-assignment badges and open-access indicators. I will record the 'app-roles-list' checkpoint",
+      "Instruction": "The Application Roles view has loaded, showing 60 apps as expandable accordion panels with role counts and Open to All badges. This satisfies the 'app-roles-list' checkpoint. Next, I will expand '__mj",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
       "Action": {
         "Method": "click",
@@ -117,26 +140,7 @@
       ]
     },
     {
-      "Instruction": "__mj_BizAppsAccounting is expanded. I will toggle the 'Can Admin for Integration' checkbox (index 35) to trigger the unsaved changes state for the toggle-discard checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "checkbox",
-          "Name": "Can Admin for Integration",
-          "Selector": "input[aria-label=\"Can Admin for Integration\"]"
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
-      }
-    },
-    {
-      "Instruction": "The 'Unsaved changes' badge, 'Discard', and 'Save Changes' buttons appeared after toggling the checkbox. I will click 'Discard' (index 25) to clear the unsaved-changes state and record the 'toggle-dis",
+      "Instruction": "__mj_BizAppsAccounting is now expanded, showing the role assignment rows (Developer, Integration, UI) with Can Access and Can Admin checkboxes. I will toggle the 'Can Admin for Integration' checkbox (",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
@@ -144,8 +148,15 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Discard",
-          "Selector": "button:has-text(\"Discard\")"
+          "Name": "Remove Developer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/div[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/table[1]/tbody[1]/tr[1]/td[4]/button[1]",
+          "Scope": "region:__mj_BizAppsAccounting 3 Roles DeveloperAdminIntegrationAdminUI",
+          "BoundingBox": {
+            "XMin": 1140,
+            "YMin": 428,
+            "XMax": 1168,
+            "YMax": 451
+          }
         }
       },
       "Precondition": {
@@ -155,7 +166,33 @@
       }
     },
     {
-      "Instruction": "The 'Unsaved changes' badge and 'Discard'/'Save Changes' buttons have cleared after clicking Discard. Now I will expand '__mj_BizAppsAccounting' (index 29) to access the 'Select a role to add...' drop",
+      "Instruction": "The 'Unsaved changes' badge, 'Discard' button, and 'Save Changes' button are now visible after toggling 'Can Admin for Integration'. I will click 'Discard' (index 26) to clear the unsaved changes and ",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter applications or roles",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/div[1]/input[1]",
+          "Scope": "search:Filter application roles",
+          "BoundingBox": {
+            "XMin": 628,
+            "YMin": 245,
+            "XMax": 868,
+            "YMax": 277
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
+      }
+    },
+    {
+      "Instruction": "The 'Unsaved changes' badge and Discard/Save Changes buttons have disappeared after clicking Discard, completing the 'toggle-discard' checkpoint. Now I will expand '__mj_BizAppsAccounting' (index 30) ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
@@ -177,10 +214,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
-      }
+      },
+      "CheckpointsSeen": [
+        "toggle-discard"
+      ]
     },
     {
-      "Instruction": "__mj_BizAppsAccounting is expanded, showing the 'Select a role to add...' dropdown at index 40. I will select 'Account Director' from this dropdown.",
+      "Instruction": "__mj_BizAppsAccounting is expanded, showing the 'Select a role to add...' dropdown (index 41). I will select 'Account Director' from the dropdown.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "select",
@@ -193,7 +233,7 @@
           "BoundingBox": {
             "XMin": 277,
             "YMin": 553,
-            "XMax": 517,
+            "XMax": 541,
             "YMax": 585
           }
         }
@@ -202,13 +242,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
-      },
-      "CheckpointsSeen": [
-        "toggle-discard"
-      ]
+      }
     },
     {
-      "Instruction": "'Account Director' is selected in the dropdown, and the '+ Add Role' button (index 41) is enabled. I will click it to add the role.",
+      "Instruction": "'Account Director' is selected in the dropdown and the '+ Add Role' button (index 42) is enabled. I will click '+ Add Role' to add the role assignment.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
@@ -216,8 +253,15 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Add Role",
-          "Selector": "button:has-text(\"Add Role\")"
+          "Name": "Remove Integration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/div[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/table[1]/tbody[1]/tr[3]/td[4]/button[1]",
+          "Scope": "region:__mj_BizAppsAccounting 4 Roles Account DirectorDeveloperAdminIntegrationUI",
+          "BoundingBox": {
+            "XMin": 1140,
+            "YMin": 508,
+            "XMax": 1168,
+            "YMax": 531
+          }
         }
       },
       "Precondition": {

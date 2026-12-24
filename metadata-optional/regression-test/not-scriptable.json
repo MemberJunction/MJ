@@ -1,11 +1,23 @@
 {
+  "T011 - Entity Form Create Employee": {
+    "reason": "step 8 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x21 at 1082,442; elements under the point: none]",
+    "since": "2026-12-24"
+  },
   "T013 - Entity Form Delete Record": {
     "reason": "step 10 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x25 at 1082,326; elements under the point: none]",
     "since": "2026-12-21"
   },
+  "T026 - Required Field Validation Error": {
+    "reason": "step 3 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 115x21 at 781,478; elements under the point: none]",
+    "since": "2026-12-24"
+  },
   "T027 - Employee Edit Workflow": {
     "reason": "step 15 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 36x16 at 1564,166; elements under the point: none]",
     "since": "2026-12-21"
+  },
+  "T029 - View Record Tags": {
+    "reason": "step 4 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 108x21 at 786,478; elements under the point: none]",
+    "since": "2026-12-24"
   },
   "T037 - AI Prompt Record Loads": {
     "reason": "step 4 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 180x25 at 704,254; elements under the point: none]",
@@ -19,9 +31,33 @@
     "reason": "step 33 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 100x76 at 447,362; elements under the point: none]",
     "since": "2026-12-21"
   },
+  "T080 - Admin System Diagnostics": {
+    "reason": "step 14 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 51x23 at 1585,25; elements under the point: none]",
+    "since": "2026-12-24"
+  },
   "T081 - Admin Developer Tools": {
     "reason": "step 19 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 38x18 at 1587,261; elements under the point: none]",
     "since": "2026-12-21"
+  },
+  "T088 - Credential Categories Hierarchical Tree": {
+    "reason": "step 3 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 102x21 at 787,478; elements under the point: none]",
+    "since": "2026-12-24"
+  },
+  "T089 - Credentials Audit Log": {
+    "reason": "step 3 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 83x26 at 791,477; elements under the point: none]",
+    "since": "2026-12-24"
+  },
+  "T111 - Lists Browse View Mode Toggle": {
+    "reason": "step 5 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 36x22 at 1535,155; elements under the point: none]",
+    "since": "2026-12-24"
+  },
+  "T120 - Integrations Connection Detail View": {
+    "reason": "step 2 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 244x40 at 160,243; elements under the point: none]",
+    "since": "2026-12-24"
+  },
+  "T123 - Communication New Message": {
+    "reason": "step 6 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 191x24 at 1513,72; elements under the point: none]",
+    "since": "2026-12-24"
   },
   "T181 - MJ Pages Draft Page And Domain Records": {
     "reason": "step 9 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x29 at 1082,195; elements under the point: none]",
@@ -30,5 +66,9 @@
   "T182 - Split Tests Experiment And Variants": {
     "reason": "step 2 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 807x21 at 1082,251; elements under the point: none]",
     "since": "2026-12-21"
+  },
+  "T192 - Testing Workbench Matrix Canaries Calibration and Harbor": {
+    "reason": "step 3 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 120x28 at 781,478; elements under the point: none]",
+    "since": "2026-12-24"
   }
 }

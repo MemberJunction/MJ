@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "3f450218",
-  "RecordedAt": "2026-12-21T09:46:58.134Z",
+  "RecordedAt": "2026-12-24T09:50:40.309Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. First, I need to open the command palette using Ctrl+/ (ControlOrMeta+/).",
+      "Instruction": "The MJ Explorer home page is loaded with a welcome tour modal overlay. I should dismiss it with 'Not now' to access the command palette underneath.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome tour is dismissed and we are on the Home page. I will press Ctrl+/ (ControlOrMeta+/) to open the command palette.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "keypress",
@@ -27,7 +41,7 @@
       }
     },
     {
-      "Instruction": "The command palette is open with the 'Search applications' input at index 35. I will type 'Admin' into it to filter the application list.",
+      "Instruction": "The command palette is open with the 'Search applications...' textbox [36]. I will type 'Admin' into it to verify that the results list narrows to matching applications.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "type",
@@ -53,7 +67,7 @@
       }
     },
     {
-      "Instruction": "Typing 'Admin' narrowed the command palette results to Admin, Committee Management, and AI. I will now click the 'Admin' option (index 36) to open the Admin application.",
+      "Instruction": "The command palette has narrowed the results to Admin, Committee Management, and AI. I will click the 'Admin' option [37] to navigate to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -67,13 +81,10 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Overview"
-      },
-      "CheckpointsSeen": [
-        "palette-jump-to-app"
-      ]
+      }
     },
     {
-      "Instruction": "The Admin application has opened, completing the palette-jump-to-app checkpoint. Now I will reopen the command palette using Ctrl+/ to test the no-match state.",
+      "Instruction": "The Admin application has loaded and its Overview section is rendered, completing the palette-jump-to-app checkpoint. Next, I will press Ctrl+/ (ControlOrMeta+/) to reopen the command palette for the ",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "keypress",
@@ -83,10 +94,13 @@
         "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Overview"
-      }
+      },
+      "CheckpointsSeen": [
+        "palette-jump-to-app"
+      ]
     },
     {
-      "Instruction": "The command palette is open with 'Search applications' at index 12. I will type 'zzzqqqxyz' to verify the no-results state.",
+      "Instruction": "The command palette is open with the 'Search applications' textbox [33] focused. I will type 'zzzqqqxyz' into it to verify the no-results state.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "type",
@@ -109,7 +123,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Overview"
-      }
+      },
+      "CheckpointsSeen": [
+        "palette-no-match"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -118,8 +135,5 @@
       "UrlPattern": "http://localhost:4200/app/admin/Overview",
       "Description": "final URL of the passing run"
     }
-  ],
-  "EndCheckpoints": [
-    "palette-no-match"
   ]
 }

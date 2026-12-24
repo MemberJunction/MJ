@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "28f4df68",
-  "RecordedAt": "2026-12-21T09:52:55.648Z",
+  "RecordedAt": "2026-12-24T09:57:34.870Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "The Visitors grid has loaded and displays 0 records ('No Visitors to display'). Now navigating to the Engagement Events grid as instructed.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can inspect the Visitors grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
+      }
+    },
+    {
+      "Instruction": "The tour modal is dismissed and the Visitors grid is loaded (showing 0 records / 'No Visitors to display'). Now I will navigate to the MJ: Engagement Events entity grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors",
       "Action": {
         "Method": "navigate",
@@ -26,6 +40,31 @@
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Visitors"
       },
       "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
+      }
+    },
+    {
+      "Instruction": "Engagement Events grid loaded with 0 records. Dismissing the Guided Tour modal ('Not now') so the empty grid state is clearly visible.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "2\nEvent Type\nCanonical behavioral event type (Page View, Form Submit, Checkout Complete, Split Test Expose, Split Test G",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[1]/div[2]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 1545,
+            "YMin": 382,
+            "XMax": 2515,
+            "YMax": 432
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Engagement Events"
       }
     }

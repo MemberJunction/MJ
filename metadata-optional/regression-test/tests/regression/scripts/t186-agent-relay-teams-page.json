@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f9428a0c",
-  "RecordedAt": "2026-12-21T09:46:40.735Z",
+  "RecordedAt": "2026-12-24T09:59:25.918Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher button to open the list of applications and find Agent Relay.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the application switcher button to find and open the Agent Relay app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open, and 'Agent Relay' is present in the interactive elements list at index 40. I will click it to open the Agent Relay app.",
+      "Instruction": "The application switcher modal is open and 'Agent Relay' is listed as element [41]. I will click it to open the Agent Relay app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",

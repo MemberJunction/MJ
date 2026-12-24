@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "ff7bcfc7",
-  "RecordedAt": "2026-12-13T23:44:04.077Z",
+  "RecordedAt": "2026-12-24T09:22:21.420Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,21 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Employees grid. For checkpoint 1 (grid-row-selection), let's click the first data row [64] to select it.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the page. I will dismiss it by clicking 'Not now' [132].",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "row",
-          "Name": "D421C315-8249-508A-B7C6-066D9494490B\nSamir\nFofana\nCoordinator\nsamir.fofana@cobalt-manufacturing.example\n—\nSamir Fofana",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Role": "presentation",
+          "Name": "First Last",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[9]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 288,
-            "YMin": 320,
-            "XMax": 1688,
-            "YMax": 360
+            "XMin": 1400,
+            "YMin": 271,
+            "XMax": 1526,
+            "YMax": 319
           }
         }
       },
@@ -39,21 +39,101 @@
       }
     },
     {
-      "Instruction": "Row 1 (Samir Fofana) is selected with the checkbox checked and toolbar actions available, completing checkpoint 1 (grid-row-selection). Next, for checkpoint 2 (grid-multi-column-sort), let's click the",
+      "Instruction": "The welcome modal is dismissed and the Employees grid is loaded with 121 records. Next is step 1: select a row by clicking a row's checkbox-free row element. I'll click the first name cell of the firs",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "3DB85E67-A27B-596F-9C58-A66242579B78\nCaleb\nPereira\nSpecialist\ncaleb.pereira@evergreen-health.example\n—\nCaleb Pereira",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[31]",
+          "BoundingBox": {
+            "XMin": 288,
+            "YMin": 920,
+            "XMax": 1688,
+            "YMax": 960
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+      }
+    },
+    {
+      "Instruction": "A 'Make Home Yours' guided tour popup appeared. I will dismiss it by clicking 'Not now' [126], and then click row [68] (Aaron Cruz) to select it for the grid-row-selection checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Quick Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/div[2]/div[1]/div[1]/button[1]",
+          "Scope": "tabpanel:Summary and quick edit",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 314,
+            "XMax": 995,
+            "YMax": 348
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+      },
+      "CheckpointsSeen": [
+        "grid-row-selection"
+      ]
+    },
+    {
+      "Instruction": "A 'Make Home Yours' guided tour popup appeared. I will dismiss it by clicking 'Not now' [126], and then click row [68] (Aaron Cruz) to select it for the grid-row-selection checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add selected records to a list",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[4]",
+          "Scope": "toolbar:Grid actions",
+          "BoundingBox": {
+            "XMin": 785,
+            "YMin": 222,
+            "XMax": 816,
+            "YMax": 252
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Row Aaron Cruz is selected (step 1 complete). A 'Working with a Record' guided tour popup appeared; I will dismiss it by clicking 'Not now' [149] and then click the 'Last Name' column header [152] to ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "presentation",
-          "Name": "First Name",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[3]/div[2]/div[1]/div[1]",
+          "Role": "button",
+          "Name": "Bulk Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/mj-grid-bulk-action-bar[1]/div[1]/div[2]/button[1]",
+          "Scope": "toolbar:Bulk row actions",
           "BoundingBox": {
-            "XMin": 500,
-            "YMin": 271,
-            "XMax": 626,
-            "YMax": 319
+            "XMin": 429,
+            "YMin": 735,
+            "XMax": 540,
+            "YMax": 769
           }
         }
       },
@@ -61,13 +141,35 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
-      },
-      "CheckpointsSeen": [
-        "grid-row-selection"
-      ]
+      }
     },
     {
-      "Instruction": "The grid is now sorted by First Name ascending (up arrow visible on First Name header, rows ordered Aaron, Avery, Bianca), completing checkpoint 2 (grid-multi-column-sort). Next, for checkpoint 3 (gri",
+      "Instruction": "Row Aaron Cruz is selected (step 1 complete). A 'Working with a Record' guided tour popup appeared; I will dismiss it by clicking 'Not now' [149] and then click the 'Last Name' column header [152] to ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/mj-grid-bulk-action-bar[1]/div[1]/div[2]/button[4]",
+          "Scope": "toolbar:Bulk row actions",
+          "BoundingBox": {
+            "XMin": 429,
+            "YMin": 777,
+            "XMax": 520,
+            "YMax": 810
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The grid is now sorted by Last Name ascending (with the sort indicator visible and rows re-ordered to Abbott, Banerjee, etc.), completing grid-multi-column-sort. Next, I will click the 'More actions' ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -96,7 +198,7 @@
       ]
     },
     {
-      "Instruction": "The More actions overflow menu is open showing 'Manage Columns', completing checkpoint 3 (grid-more-actions-menu). Next, for checkpoint 4 (grid-export-excel), let's click the 'Export' toolbar button [",
+      "Instruction": "The More actions overflow menu is open showing 'Manage Columns' [70], completing grid-more-actions-menu. Next, I will click the 'Export' toolbar button [67] to open the Export dialog for grid-export-e",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -119,13 +221,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
-      },
-      "CheckpointsSeen": [
-        "grid-more-actions-menu"
-      ]
+      }
     },
     {
-      "Instruction": "The Export MJ: Employees dialog is open with Excel options and no error, completing checkpoint 4 (grid-export-excel). Next, let's click Cancel [115] to close the dialog and proceed to checkpoint 5 (gr",
+      "Instruction": "The Export MJ: Employees dialog is open cleanly with Excel, CSV, and JSON options and no errors, completing grid-export-excel. I will click Cancel [121] to close the dialog and proceed to grid-bulk-ad",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -133,14 +232,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/mj-export-dialog[1]/div[2]/div[3]/button[2]",
-          "Scope": "dialog:Export MJ: Employees",
+          "Name": "Close inspector",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/header[1]/div[2]/button[2]",
           "BoundingBox": {
-            "XMin": 538,
-            "YMin": 630,
-            "XMax": 624,
-            "YMax": 668
+            "XMin": 1240,
+            "YMin": 219,
+            "XMax": 1266,
+            "YMax": 245
           }
         }
       },
@@ -148,13 +246,35 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
-      },
-      "CheckpointsSeen": [
-        "grid-export-excel"
-      ]
+      }
     },
     {
-      "Instruction": "The Export dialog is closed. Now for checkpoint 5 (grid-bulk-add-to-list), let's click the 'Add selected records to a list' toolbar button [62].",
+      "Instruction": "The Export dialog is closed. Now I will select a row (Quentin Abbott [83]) and click the 'Add selected records to a list' toolbar button [68] to open the Add-to-List dialog for step 5 (grid-bulk-add-t",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "430BBA4A-A6B2-588D-9D02-31B23BB74BEE\nQuentin\nAbbott\nEngineer\nquentin.abbott@bluewater-logistics.example",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[7]",
+          "BoundingBox": {
+            "XMin": 288,
+            "YMin": 320,
+            "XMax": 1688,
+            "YMax": 360
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Export dialog is closed. Now I will select a row (Quentin Abbott [83]) and click the 'Add selected records to a list' toolbar button [68] to open the Add-to-List dialog for step 5 (grid-bulk-add-t",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -175,12 +295,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'Manage Lists for \"Samir Fofana\"' dialog is open with the search box, '+ New' / '+ Create List' options, and a valid 'No lists yet' empty state, completing checkpoint 5 (grid-bulk-add-to-list). Ne",
+      "Instruction": "The 'Add 2 Records to List' dialog is open with the list search box, '+ New' button, and 'No lists yet' / '+ Create List' empty state, completing grid-bulk-add-to-list. I will click Cancel [126] to cl",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -188,13 +307,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-list-management-dialog[1]/div[1]/div[1]/div[5]/div[2]/button[1]",
+          "Name": "Quick Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/div[2]/div[1]/div[1]/button[1]",
+          "Scope": "tabpanel:Summary and quick edit",
           "BoundingBox": {
-            "XMin": 689,
-            "YMin": 591,
-            "XMax": 775,
-            "YMax": 629
+            "XMin": 875,
+            "YMin": 314,
+            "XMax": 995,
+            "YMax": 348
           }
         }
       },
@@ -202,10 +322,7 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
-      },
-      "CheckpointsSeen": [
-        "grid-bulk-add-to-list"
-      ]
+      }
     }
   ],
   "GoalPostconditions": [
@@ -216,6 +333,9 @@
     }
   ],
   "EndCheckpoints": [
-    "grid-recycle-bin"
+    "grid-recycle-bin",
+    "grid-more-actions-menu",
+    "grid-export-excel",
+    "grid-bulk-add-to-list"
   ]
 }

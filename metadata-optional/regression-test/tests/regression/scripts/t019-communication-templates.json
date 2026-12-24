@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "aab481bd",
-  "RecordedAt": "2026-11-22T20:43:27.328Z",
+  "RecordedAt": "2026-12-24T09:09:38.777Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,22 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are currently in the Communication app on the Monitor tab. 'Templates' is likely under the 'More navigation items' menu in the top bar.",
-      "UrlBefore": "http://localhost:4200/app/communication",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the UI. I will click 'Not now' to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "We are already in the Communication app on the Monitor section. I will click 'More navigation items' to find and open the Templates section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -23,65 +37,90 @@
         "Target": {
           "Role": "button",
           "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 671,
+            "XMin": 596,
             "YMin": 13,
-            "XMax": 786,
-            "YMax": 46
+            "XMax": 713,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication"
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
       }
     },
     {
-      "Instruction": "The 'More' menu is open, and 'Templates' is visible in the dropdown menu. I will click on 'Templates' (Index 8).",
-      "UrlBefore": "http://localhost:4200/app/communication",
+      "Instruction": "The More navigation items dropdown is open and Templates is visible at index 9. I will click it to open the Templates section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "link",
-          "Name": "Templates",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "Role": "button",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[1]",
           "BoundingBox": {
-            "XMin": 625,
-            "YMin": 96,
-            "XMax": 823,
-            "YMax": 133
+            "XMin": 1128,
+            "YMin": 10,
+            "XMax": 1168,
+            "YMax": 50
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication"
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/communication/Templates"
       }
     },
     {
-      "Instruction": "The templates list is rendered with multiple template cards. Now I need to open one template (e.g., 'Agent Completion - Email' at index 17) to confirm its detail view shows the 'Contents' section with",
+      "Instruction": "The Templates section is open and the templates list is rendered. I will click 'Preview & Vars' on the first template ('Actions Search') to open its editor/detail view.",
       "UrlBefore": "http://localhost:4200/app/communication/Templates",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Name": "Agent Completion - Email\nUncategorized\nEmail template for AI agent completion notifications\nContent\nUpdated Feb 6, 2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[4]",
+          "Role": "button",
+          "Name": "Edit Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 24,
-            "YMin": 403,
-            "XMax": 424,
-            "YMax": 545
+            "XMin": 645,
+            "YMin": 246,
+            "XMax": 773,
+            "YMax": 280
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Templates"
+      }
+    },
+    {
+      "Instruction": "The Preview & Vars panel for 'Actions Search' is open, showing merge tokens and template params. I will click 'Edit Record' (index 15) to open the template's full editor/detail view and confirm the 'C",
+      "UrlBefore": "http://localhost:4200/app/communication/Templates",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Library",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 1172,
+            "YMin": 10,
+            "XMax": 1212,
+            "YMax": 50
           }
         }
       },

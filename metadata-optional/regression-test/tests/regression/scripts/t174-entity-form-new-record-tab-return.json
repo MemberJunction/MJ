@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4425609f",
-  "RecordedAt": "2026-12-21T09:42:21.195Z",
+  "RecordedAt": "2026-12-24T09:56:26.937Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I will click 'Open Data Explorer' (index 16) to open the Data Explorer app.",
+      "Instruction": "A welcome tour modal is covering the home page. I'll dismiss it with 'Not now' to reach the Data Explorer app tile.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome tour is dismissed and the Home page is visible. I will click 'Open Data Explorer' (index 17) to open the Data Explorer app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -26,9 +40,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[3]",
           "Scope": "group:Entity list grouping",
           "BoundingBox": {
-            "XMin": -91,
+            "XMin": -23,
             "YMin": 158,
-            "XMax": -24,
+            "XMax": 44,
             "YMax": 178
           }
         }
@@ -43,7 +57,21 @@
       }
     },
     {
-      "Instruction": "Data Explorer is loaded. I will type 'Companies' into the sidebar filter box (index 13) and press Enter to find the Companies entity.",
+      "Instruction": "Data Explorer is open. I will dismiss the Guided Tour popup by clicking 'Not now' (index 59), then type 'Companies' into the sidebar entity filter (index 14) and press Enter.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Data Explorer is open. I will dismiss the Guided Tour popup by clicking 'Not now' (index 59), then type 'Companies' into the sidebar entity filter (index 14) and press Enter.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
@@ -51,7 +79,7 @@
         "PressEnter": true,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter 816 entities or views...",
+          "Name": "Filter 832 entities or views...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 10,
@@ -63,12 +91,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The sidebar filter shows 'Companies' under Admin (Deprecated) (index 23). I will click it to open the Companies grid.",
+      "Instruction": "The 'Companies' entity is visible in the left sidebar under 'Admin (Deprecated)' (index 24). I will click it to open the Companies grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -96,7 +123,7 @@
       }
     },
     {
-      "Instruction": "The Companies grid has finished loading. I will click the '+ New' button (index 42) to open a new Companies form.",
+      "Instruction": "The Companies grid is loaded. I will click the '+ New' button (index 42) to open a new Companies record form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
       "Action": {
         "Method": "click",
@@ -113,12 +140,12 @@
       }
     },
     {
-      "Instruction": "The new Companies record form is open, showing header cards and a 'Details' section on the left. I need to scroll down to see the Name and Description fields.",
+      "Instruction": "The New Companies Record form is open, but the Name and Description fields are below the fold. I will scroll down to locate them.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
-        "DeltaY": 288
+        "DeltaY": 360
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -127,14 +154,14 @@
       }
     },
     {
-      "Instruction": "The previous Scroll did not move the form content because the scrollable container is the right-side details pane. I will scroll at X=600, Y=600 to bring the Name and Description fields into view.",
+      "Instruction": "The previous page-level scroll did not move the form content. I will scroll inside the form's right-hand pane (X=500, Y=700) to bring the Name and Description fields into view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
         "DeltaY": 360,
-        "PointX": 768,
-        "PointY": 432
+        "PointX": 640,
+        "PointY": 504
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -143,14 +170,30 @@
       }
     },
     {
-      "Instruction": "The previous scroll moved the right-side pane down, showing 'Recent ERP Batches' and 'Tax Nexus & Structure'. I need to scroll down further to reach the Name and Description form fields.",
+      "Instruction": "The form is a New Companies Record with a Companies entity; the page scrolled inside the right pane showing dashboard sections, not the Name/Description fields. The Name and Description fields are lik",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -432,
+        "PointX": 640,
+        "PointY": 396
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new"
+      }
+    },
+    {
+      "Instruction": "The top of the Details pane shows summary cards (Operating Company, 6-Month ERP Batch Volume, Core GL Account Mappings). The actual editable form fields (textboxes at indices 33-37) are further down. ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
         "DeltaY": 432,
-        "PointX": 768,
-        "PointY": 432
+        "PointX": 640,
+        "PointY": 504
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -159,7 +202,23 @@
       }
     },
     {
-      "Instruction": "The Name and Description fields are now visible. They are the 2 required fields (marked with red underlines and '2' on Details). I will fill Name (index 32) with 'Regression Tab Return' and Descriptio",
+      "Instruction": "The form is scrolled to dashboard cards. The Name and Description fields are not visible yet. Interactive list shows textboxes 33-37 which are likely the Name/Description fields in the Details area. I",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 396
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new"
+      }
+    },
+    {
+      "Instruction": "The Name and Description fields are now visible. They correspond to textboxes at index 33 and index 34. I will fill Name with 'Regression Tab Return' and Description with 'REG-TAB-RETURN', then save i",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "type",
@@ -183,7 +242,7 @@
       }
     },
     {
-      "Instruction": "The Name and Description fields are now visible. They are the 2 required fields (marked with red underlines and '2' on Details). I will fill Name (index 32) with 'Regression Tab Return' and Descriptio",
+      "Instruction": "The Name and Description fields are now visible. They correspond to textboxes at index 33 and index 34. I will fill Name with 'Regression Tab Return' and Description with 'REG-TAB-RETURN', then save i",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "type",
@@ -206,7 +265,7 @@
       }
     },
     {
-      "Instruction": "Both Name ('Regression Tab Return') and Description ('REG-TAB-RETURN') are filled and valid (no red badge on Details). Now I will click 'Save Changes' (index 16) as the only action of this step.",
+      "Instruction": "The Name and Description fields are filled with 'Regression Tab Return' and 'REG-TAB-RETURN', and the required field indicators are cleared. I will now click 'Save Changes' as the only action of this ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "click",
@@ -214,13 +273,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Edit this Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 16,
-            "YMin": 156,
-            "XMax": 65,
-            "YMax": 189
+            "XMin": 999,
+            "YMin": 150,
+            "XMax": 1148,
+            "YMax": 183
           }
         }
       },
@@ -231,7 +290,7 @@
       }
     },
     {
-      "Instruction": "The record 'Regression Tab Return' is now saved. Next, I need to click the 'Data' tab in the top bar (index 3) to return to the Data Explorer Companies grid.",
+      "Instruction": "The record 'Regression Tab Return' is now saved and displayed in its own tab. Next, I need to click the Data tab in the top bar (index 4) to return to the Data Explorer Companies grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -259,7 +318,7 @@
       }
     },
     {
-      "Instruction": "The Companies grid is now loaded and shows 'Regression Tab Return'. I need to switch back to the 'Regression Tab Return' record tab. In the top bar, there is 'Records 1' (index 6). I will click it to ",
+      "Instruction": "The Companies grid is now visible with the newly created 'Regression Tab Return' record. To return to the record tab, I will click the 'Records 1' button (index 7) in the top bar.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
       "Action": {
         "Method": "click",

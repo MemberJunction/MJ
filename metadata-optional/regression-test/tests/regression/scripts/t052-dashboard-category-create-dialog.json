@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "85ae7a0c",
-  "RecordedAt": "2026-11-13T08:48:54.531Z",
+  "RecordedAt": "2026-12-24T09:25:08.168Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,22 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the application switcher dropdown next to the logo (top left, element index 1).",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A welcome tour modal is currently blocking the screen. I will click 'Not now' to dismiss it so I can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the application switcher dropdown ('Switch application — current: Home') to open it and select 'Dashboards'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -27,7 +41,7 @@
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,29 +49,25 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is now open. I need to click on 'Dashboards'. Looking at the interactive elements list, [4] is a link 'Dashboards' under RECENT and [11] is a link 'Dashboards' under AL",
+      "Instruction": "The application switcher is open and 'Dashboards' is visible at index 13. I will click it to open the Dashboards application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "link",
-          "Name": "Dashboards",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Role": "button",
+          "Name": "My dashboards\n0",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[3]",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 264
+            "XMin": 8,
+            "YMin": 292,
+            "XMax": 231,
+            "YMax": 330
           }
         }
       },
@@ -71,7 +81,7 @@
       }
     },
     {
-      "Instruction": "I am on the Dashboards Library page. Now I need to click the '+ New' button (index 20) to open its dropdown, which will offer 'Dashboard' and 'Category'.",
+      "Instruction": "The Dashboards Library page has finished loading. I will click the '+ New' button (index 21) to open its dropdown and select 'Category'.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -96,7 +106,7 @@
       }
     },
     {
-      "Instruction": "The '+ New' dropdown is open and shows 'Category' (index 22). I will click 'Category'.",
+      "Instruction": "The '+ New' dropdown is open and 'Category' is visible at index 23. I will click it to open the 'Create Category' dialog.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -104,13 +114,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Category",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[2]",
+          "Name": "Create Your First Dashboard",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/mj-empty-state[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 1096,
-            "YMin": 273,
-            "XMax": 1256,
-            "YMax": 313
+            "XMin": 624,
+            "YMin": 580,
+            "XMax": 897,
+            "YMax": 624
           }
         }
       },
@@ -121,7 +131,7 @@
       }
     },
     {
-      "Instruction": "The 'Create Category' dialog is now open. I will enter 'CU Test Folder' into the Name field (index 27) and then click the Create button (index 29).",
+      "Instruction": "The 'Create Category' dialog is open. I will type 'CU Test Folder' into the Name field (index 25) and click the 'Create' button (index 27).",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "type",
@@ -130,7 +140,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Name *",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[4]/div[1]/div[2]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 460,
             "YMin": 289,
@@ -146,26 +156,29 @@
       }
     },
     {
-      "Instruction": "The 'Create Category' dialog is now open. I will enter 'CU Test Folder' into the Name field (index 27) and then click the Create button (index 29).",
+      "Instruction": "The 'Guided Tour' popup is covering the 'Create' button in the 'Create Category' dialog. I will click 'Not now' (index 31) to dismiss the popup, and then click 'Create' (index 27) to create the 'CU Te",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Create",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[4]/div[1]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 460,
-            "YMin": 486,
-            "XMax": 555,
-            "YMax": 522
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The 'Guided Tour' popup is covering the 'Create' button in the 'Create Category' dialog. I will click 'Not now' (index 31) to dismiss the popup, and then click 'Create' (index 27) to create the 'CU Te",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
         "ReadyBeacon": false
       }
     }

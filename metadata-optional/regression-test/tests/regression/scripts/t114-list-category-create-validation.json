@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f60dfb1f",
-  "RecordedAt": "2026-12-21T09:45:55.771Z",
+  "RecordedAt": "2026-12-24T09:49:21.144Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I need to open the application switcher dropdown next to the logo to select the Data Explorer application.",
+      "Instruction": "Dismiss the welcome tour modal by clicking 'Not now' so we can interact with the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the application switcher dropdown next to the logo to select Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 11. I will click it to switch to the Data Explorer application.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 12. I will click it to switch to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,7 +62,7 @@
         "Target": {
           "Role": "button",
           "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 1228,
             "YMin": 12,
@@ -67,7 +81,7 @@
       }
     },
     {
-      "Instruction": "I am in Data Explorer. To open the 'Lists' tab, I need to click '... More 2' (index 6) in the top navigation bar.",
+      "Instruction": "We are in Data Explorer. To find the 'Lists' tab, I will click the 'More' button in the top navigation bar (index 7).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -92,7 +106,7 @@
       }
     },
     {
-      "Instruction": "The More menu is open and 'Lists' is visible at index 7. I will click it to open the Lists tab.",
+      "Instruction": "The 'More' dropdown is open and 'Lists' is visible at index 8. I will click it to open the Lists tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -101,7 +115,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 847,
             "YMin": 11,
@@ -120,7 +134,7 @@
       }
     },
     {
-      "Instruction": "I am on the Lists Hub page. I need to select 'Categories' in the left navigation rail, which corresponds to interactive element [17].",
+      "Instruction": "We are in Data Explorer -> Lists. I will click 'Categories' in the left navigation rail (index 18) to open the Categories view.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -149,7 +163,32 @@
       }
     },
     {
-      "Instruction": "The Categories page has finished loading and shows '+ New Category' at index 18. I will click it to open the create dialog.",
+      "Instruction": "The Categories page has loaded. I will dismiss the guided tour modal by clicking 'Not now' (index 25) and then click '+ New Category' (index 19) to open the create dialog.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Parent Category",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-categories-resource[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[1]/div[3]/mj-dropdown[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 435,
+            "YMin": 433,
+            "XMax": 845,
+            "YMax": 471
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=categories"
+      }
+    },
+    {
+      "Instruction": "The Categories page has loaded. I will dismiss the guided tour modal by clicking 'Not now' (index 25) and then click '+ New Category' (index 19) to open the create dialog.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
       "Action": {
         "Method": "click",
@@ -169,37 +208,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=categories"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The Create Category dialog is open, showing Name, Description, Parent Category (currently '(Top Level)'), and a disabled Create button. I will click the Parent Category dropdown (index 24) to verify i",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "combobox",
-          "Name": "Parent Category",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-categories-resource[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[1]/div[3]/mj-dropdown[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 435,
-            "YMin": 446,
-            "XMax": 845,
-            "YMax": 484
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=categories"
-      }
-    },
-    {
-      "Instruction": "The Parent Category dropdown is open and clearly shows '(Top Level)', 'Companies', and 'My Employees'. Now I will type a name into the Name field (index 22) to verify that the 'Create' button becomes ",
+      "Instruction": "The Create Category dialog is open, showing the Name field, Description field, Parent Category dropdown (currently '(Top Level)'), and a disabled Create button. I will type 'Test Category' into the Na",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
       "Action": {
         "Method": "type",
@@ -221,33 +234,6 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=categories"
-      }
-    },
-    {
-      "Instruction": "The name 'Test Category' is typed and the Parent Category dropdown is still open, covering the Create/Cancel buttons. Per feedback, I should close the dropdown by selecting '(Top Level)' so the button",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=categories"
-      }
-    },
-    {
-      "Instruction": "The name 'Test Category' is typed and the Parent Category dropdown is still open, covering the Create/Cancel buttons. Per feedback, I should close the dropdown by selecting '(Top Level)' so the button",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
       }
     }
   ],

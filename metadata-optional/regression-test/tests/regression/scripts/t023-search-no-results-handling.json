@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "ae5c8144",
-  "RecordedAt": "2026-12-21T08:59:40.758Z",
+  "RecordedAt": "2026-12-24T09:10:36.804Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. I will click 'Open Data Explorer' (index 16) to navigate to Data Explorer.",
+      "Instruction": "Dismissing the Welcome tour modal by clicking 'Not now' so we can access Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are on the Home page. I will click 'Open Data Explorer' (index 17) to navigate to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -42,7 +56,21 @@
       }
     },
     {
-      "Instruction": "Data Explorer is loaded. I will type 'Employees' into the left sidebar filter box (index 13) to find the exact 'Employees' entity.",
+      "Instruction": "Data Explorer has loaded. I will dismiss the Guided Tour popup by clicking 'Not now' (index 59), then type 'Employees' into the left sidebar filter box (index 14).",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Data Explorer has loaded. I will dismiss the Guided Tour popup by clicking 'Not now' (index 59), then type 'Employees' into the left sidebar filter box (index 14).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
@@ -50,7 +78,7 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter 816 entities or views...",
+          "Name": "Filter 832 entities or views...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 10,
@@ -62,12 +90,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The sidebar filter shows 'Employees' under Admin (Deprecated). I will click the 'Employees' node (index 23) to open its grid.",
+      "Instruction": "The left sidebar filter worked and shows the 'Employees' node under 'Admin (Deprecated)'. I will click the 'Employees' node (index 24) to open the Employees grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -95,7 +122,7 @@
       }
     },
     {
-      "Instruction": "The Employees grid has finished loading (121 records). I will now type 'zzqxnomatch' into the 'Quick filter rows...' box (index 26) to test the empty/no results state.",
+      "Instruction": "The Employees grid has loaded with 121 records. I will now type 'zzqxnomatch' into the grid's quick-filter box (index 27) and press Enter to filter the rows.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",

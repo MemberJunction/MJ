@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "21659a36",
-  "RecordedAt": "2026-12-21T09:36:39.392Z",
+  "RecordedAt": "2026-12-24T09:43:16.622Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to the Library application.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher dropdown next to the logo to switch to the Library application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Library' is visible at index 7. Clicking it will switch to the Library application.",
+      "Instruction": "The application switcher is open and 'Library' is visible at index 8. I will click it to switch to the Library application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,7 +62,7 @@
         "Target": {
           "Role": "button",
           "Name": "Chat",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[3]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[1]",
           "BoundingBox": {
             "XMin": 1172,
             "YMin": 10,
@@ -67,7 +81,7 @@
       }
     },
     {
-      "Instruction": "We are in the Library application. Next, I will click the 'File Browser' tab (index 4) in the top bar to open the File Browser.",
+      "Instruction": "We are now in the Library application. I will click the 'File Browser' tab in the top navigation bar (index 5) to open the File Browser.",
       "UrlBefore": "http://localhost:4200/app/library/Library",
       "Action": {
         "Method": "click",
@@ -95,7 +109,7 @@
       }
     },
     {
-      "Instruction": "The File Browser tab is open and the three-panel Finder-style layout is clearly rendered (storage accounts sidebar showing 'No storage accounts configured', folders panel, and file listing area). I am",
+      "Instruction": "The File Browser tab is open and the three-panel Finder-style shell is clearly visible (Storage Accounts sidebar showing 'No storage accounts configured', Folders panel, and file listing area). This s",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "type",
@@ -123,7 +137,7 @@
       ]
     },
     {
-      "Instruction": "The 'Search files...' box now contains 'test', the listing shows '0 items (filtered)', and the 'Clear search' (x) button at index 16 is visible. I will mark the 'name-filter' checkpoint, click the 'Cl",
+      "Instruction": "The 'Search files...' box shows 'test', the listing shows '0 items (filtered)', and the 'Clear search' (x) button appeared at index 17. This satisfies 'name-filter'. I will click 'Clear search' (index",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
@@ -151,7 +165,7 @@
       ]
     },
     {
-      "Instruction": "The 'Search files...' box now contains 'test', the listing shows '0 items (filtered)', and the 'Clear search' (x) button at index 16 is visible. I will mark the 'name-filter' checkpoint, click the 'Cl",
+      "Instruction": "The search filter is cleared. Next, I will click the 'Create New Folder' button (index 21) to open the New Folder dialog.",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
@@ -159,36 +173,39 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Upload Files",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/button[3]",
+          "Name": "Create New Folder",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-file-browser-resource[1]/div[1]/mj-file-browser[1]/div[1]/div[2]/div[2]/mj-file-grid[1]/div[1]/div[1]/div[2]/button[2]",
           "BoundingBox": {
-            "XMin": 1174,
+            "XMin": 1054,
             "YMin": 72,
-            "XMax": 1264,
+            "XMax": 1166,
             "YMax": 101
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     },
     {
-      "Instruction": "The 'Create New Folder' dialog is open with the name input and Create/Cancel buttons. I will mark checkpoint 'new-folder-dialog', click 'Cancel' (index 25) to close it, and then click 'Search across a",
+      "Instruction": "The 'Create New Folder' dialog is open with the 'Enter folder name' input and Create/Cancel buttons, satisfying the 'new-folder-dialog' checkpoint. I will click 'Cancel' (index 26) to close it.",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 1200,
-            "YMin": 640,
-            "XMax": 1256,
-            "YMax": 696
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -202,7 +219,7 @@
       ]
     },
     {
-      "Instruction": "The 'Create New Folder' dialog is open with the name input and Create/Cancel buttons. I will mark checkpoint 'new-folder-dialog', click 'Cancel' (index 25) to close it, and then click 'Search across a",
+      "Instruction": "The Create New Folder dialog is closed. Next, I will click the 'All Accounts' button (tooltip 'Search across all storage accounts' at index 18) to open the cross-account search panel.",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
@@ -222,11 +239,12 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     },
     {
-      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' section. I will mark checkpoint 'multi-provider-search', close the panel using",
+      "Instruction": "The 'Search Across Storage Accounts' panel is open with the 'Type query to search across connected accounts...' input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' list. This satisfies the 'multi-",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
@@ -248,10 +266,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
-      }
+      },
+      "CheckpointsSeen": [
+        "multi-provider-search"
+      ]
     },
     {
-      "Instruction": "The 'Search Across Storage Accounts' panel is open with the query input, 'Search Accounts' button, and 'TARGET ACCOUNTS:' section. I will mark checkpoint 'multi-provider-search', close the panel using",
+      "Instruction": "The 'Search Across Storage Accounts' panel is closed. Next is the 'view-toggle' checkpoint. Currently 'List View' (index 19) is highlighted, so I will click 'Grid View' (index 20) to toggle the view.",
       "UrlBefore": "http://localhost:4200/app/library/File%20Browser",
       "Action": {
         "Method": "click",
@@ -271,7 +292,8 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/File%20Browser"
       }
     }
   ],
@@ -283,7 +305,6 @@
     }
   ],
   "EndCheckpoints": [
-    "view-toggle",
-    "multi-provider-search"
+    "view-toggle"
   ]
 }
