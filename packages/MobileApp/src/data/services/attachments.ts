@@ -38,6 +38,10 @@ import * as ImagePicker from 'expo-image-picker';
 import { File } from 'expo-file-system';
 import type { UserInfo } from '@memberjunction/core';
 import { AttachCapturedFileToMessage, type AttachResult } from './attachment-storage';
+import {
+    type AttachmentUploadProgressCallback,
+    type AttachmentUploadService,
+} from './attachment-upload-service';
 import { DescribeAttachment, type AttachmentKind, type CapturedAttachment } from './attachment-meta';
 
 // Re-exported so existing call sites keep one import for the whole attachment surface.
@@ -50,10 +54,41 @@ export {
 } from './attachment-meta';
 export {
     AttachCapturedFileToMessage,
+    AttachFileIdToMessage,
     LinkFileToRecord,
     Base64SizeBytes,
     type AttachResult,
 } from './attachment-storage';
+export {
+    AttachmentUploadService,
+    MjApiAttachmentUploadTransport,
+    ValidateAttachmentForUpload,
+    NormalizeMimeType,
+    IsMimeTypeAllowed,
+    ClassifyUploadHttpFailure,
+    JoinAttachmentApiUrl,
+    DEFAULT_ALLOWED_MIME_TYPES,
+    DEFAULT_MAX_ATTACHMENT_BYTES,
+    DEFAULT_PROXY_UPLOAD_STAGE_PATH,
+    DEFAULT_UPLOAD_TIMEOUT_MS,
+    type AttachmentUploadMode,
+    type AttachmentUploadPhase,
+    type AttachmentUploadProgress,
+    type AttachmentUploadProgressCallback,
+    type AttachmentUploadRequest,
+    type AttachmentUploadResult,
+    type AttachmentUploadSuccess,
+    type AttachmentUploadFailure,
+    type AttachmentUploadFailureReason,
+    type AttachmentUploadServiceOptions,
+    type AttachmentRecordTarget,
+    type AttachmentValidationResult,
+    type IAttachmentUploadTransport,
+    type UploadSlotRequest,
+    type UploadSlotResponse,
+    type FinalizeUploadRequest,
+    type FinalizeUploadResponse,
+} from './attachment-upload-service';
 
 
 
@@ -202,21 +237,73 @@ export async function ReadAttachmentBase64(att: CapturedAttachment): Promise<str
 }
 
 /**
+ * Read a captured attachment's raw bytes as a `Uint8Array`, used by signed-URL and
+ * MJAPI proxy uploads to avoid base64-encoding large payloads in memory.
+ */
+export async function ReadAttachmentBytes(att: CapturedAttachment): Promise<Uint8Array | null> {
+    try {
+        return await new File(att.uri).bytes();
+    } catch {
+        return null;
+    }
+}
+
+/** Optional configuration for {@link AttachCapturedFile} enabling non-inline uploads. */
+export interface AttachCapturedFileOptions {
+    readonly UploadService?: AttachmentUploadService;
+    readonly AgentInlineThresholdBytes?: number | null;
+    readonly OnProgress?: AttachmentUploadProgressCallback;
+    readonly Signal?: AbortSignal;
+}
+
+/**
  * Reads a captured file's bytes and attaches it to a chat message.
  *
- * The only part of the attachment path that needs a device: `expo-file-system` reads the bytes,
- * then `attachment-storage` — which has no Expo dependency and therefore can be tested against a
- * live server — decides how to store them and writes the row.
+ * When `options.UploadService` is supplied, routes both inline and non-inline (signed-URL /
+ * MJAPI proxy) uploads with validation, progress callbacks, and cancellation. Otherwise
+ * preserves the inline-only storage path.
  *
  * @param att The captured attachment.
  * @param conversationDetailId The message to attach it to.
  * @param contextUser Optional context user; defaults to the signed-in user.
+ * @param options Optional upload service, progress listener, and abort signal.
  */
 export async function AttachCapturedFile(
     att: CapturedAttachment,
     conversationDetailId: string,
     contextUser?: UserInfo,
+    options?: AttachCapturedFileOptions,
 ): Promise<AttachResult> {
+    if (options?.UploadService) {
+        const sizeBytes = att.size ?? 0;
+        const outcome = await options.UploadService.Upload({
+            Attachment: att,
+            SizeBytes: sizeBytes,
+            GetBase64: () => ReadAttachmentBase64(att),
+            GetBytes: () => ReadAttachmentBytes(att),
+            AgentInlineThresholdBytes: options.AgentInlineThresholdBytes,
+            ConversationDetailId: conversationDetailId,
+            ContextUser: contextUser,
+            OnProgress: options.OnProgress,
+            Signal: options.Signal,
+        });
+        if (!outcome.Ok) {
+            const mappedReason: 'too-large' | 'invalid' | 'save-failed' =
+                outcome.Reason === 'too-large'
+                    ? 'too-large'
+                    : outcome.Reason === 'invalid' || outcome.Reason === 'invalid-mime'
+                      ? 'invalid'
+                      : 'save-failed';
+            return { ok: false, reason: mappedReason, message: outcome.Message };
+        }
+        return {
+            ok: true,
+            attachmentId: outcome.AttachmentId ?? outcome.FileId ?? '',
+            storedInline: outcome.Mode === 'inline',
+            ...(outcome.FileId ? { fileId: outcome.FileId } : {}),
+        };
+    }
+
     const base64 = await ReadAttachmentBase64(att);
     if (!base64) {
         return { ok: false, reason: 'invalid', message: 'The file could not be read from this device.' };

@@ -10,6 +10,8 @@
  */
 
 import { BaseSingleton } from '@memberjunction/global';
+import { CreateHttpTelemetrySinkFromEnv } from './http-telemetry-sink';
+import { CreateMjApiTelemetrySinkFromEnv } from './mjapi-telemetry-sink';
 
 /** Severity level for captured telemetry messages. */
 export type CrashSeverity = 'fatal' | 'error' | 'warning' | 'info';
@@ -61,6 +63,84 @@ export interface ICrashTelemetryAdapter {
     SetUser(user: CrashTelemetryUser | null): void;
     /** Record a diagnostic breadcrumb leading up to a potential crash. */
     AddBreadcrumb(breadcrumb: CrashBreadcrumb): void;
+    /** Optional non-throwing flush hook for buffered network sinks. */
+    Flush?(): Promise<unknown>;
+    /** Optional teardown hook for releasing pending timers/resources. */
+    Dispose?(): void;
+}
+
+/**
+ * Fans out telemetry calls across multiple sinks with per-sink fault isolation so
+ * one failing backend never blocks or breaks the remaining sinks or the app.
+ */
+export class CompositeCrashTelemetryAdapter implements ICrashTelemetryAdapter {
+    public readonly Name: string;
+    private readonly adapters: readonly ICrashTelemetryAdapter[];
+
+    public constructor(adapters: readonly ICrashTelemetryAdapter[], name?: string) {
+        this.adapters = adapters.slice();
+        this.Name = name ?? `composite(${this.adapters.map((a) => a.Name).join(',')})`;
+    }
+
+    public CaptureException(error: Error, context?: CrashContext): void {
+        for (const adapter of this.adapters) {
+            try {
+                adapter.CaptureException(error, context);
+            } catch {
+                // Isolate each sink failure.
+            }
+        }
+    }
+
+    public CaptureMessage(message: string, severity?: CrashSeverity, context?: CrashContext): void {
+        for (const adapter of this.adapters) {
+            try {
+                adapter.CaptureMessage(message, severity, context);
+            } catch {
+                // Isolate each sink failure.
+            }
+        }
+    }
+
+    public SetUser(user: CrashTelemetryUser | null): void {
+        for (const adapter of this.adapters) {
+            try {
+                adapter.SetUser(user);
+            } catch {
+                // Isolate each sink failure.
+            }
+        }
+    }
+
+    public AddBreadcrumb(breadcrumb: CrashBreadcrumb): void {
+        for (const adapter of this.adapters) {
+            try {
+                adapter.AddBreadcrumb(breadcrumb);
+            } catch {
+                // Isolate each sink failure.
+            }
+        }
+    }
+
+    public async Flush(): Promise<void> {
+        await Promise.allSettled(
+            this.adapters.map(async (adapter) => {
+                if (typeof adapter.Flush === 'function') {
+                    await adapter.Flush();
+                }
+            }),
+        );
+    }
+
+    public Dispose(): void {
+        for (const adapter of this.adapters) {
+            try {
+                adapter.Dispose?.();
+            } catch {
+                // Isolate each sink failure.
+            }
+        }
+    }
 }
 
 /** Default no-op adapter — zero network calls, zero vendor dependencies, zero DSNs. */
@@ -170,5 +250,59 @@ export class CrashTelemetry extends BaseSingleton<CrashTelemetry> {
         } catch {
             // Telemetry failures must never cascade into the application.
         }
+    }
+
+    /** Flushes any buffered events on the active adapter without ever throwing. */
+    public async Flush(): Promise<void> {
+        try {
+            if (typeof this.adapter.Flush === 'function') {
+                await this.adapter.Flush();
+            }
+        } catch {
+            // Telemetry failures must never cascade into the application.
+        }
+    }
+
+    /**
+     * Configures the active telemetry adapter from `EXPO_PUBLIC_*` environment variables:
+     * wires {@link HttpTelemetrySink} when `EXPO_PUBLIC_TELEMETRY_ENDPOINT` is set, and/or
+     * {@link MjApiTelemetrySink} when `EXPO_PUBLIC_MJ_API_BASE_URL` is explicitly configured
+     * (never strips `/graphql`). Keeps {@link NoopCrashTelemetryAdapter} when neither is set.
+     */
+    public ConfigureFromEnv(
+        env?: Readonly<Record<string, string | undefined>>,
+        options?: {
+            readonly AppVersion?: string;
+            readonly Platform?: string;
+            readonly Environment?: string;
+            readonly GetAuthToken?: () => Promise<string | null> | string | null;
+        },
+    ): ICrashTelemetryAdapter {
+        const sinks: ICrashTelemetryAdapter[] = [];
+        const httpSink = CreateHttpTelemetrySinkFromEnv(env, {
+            AppVersion: options?.AppVersion,
+            Platform: options?.Platform,
+            Environment: options?.Environment,
+        });
+        if (httpSink) {
+            sinks.push(httpSink);
+        }
+        const mjApiSink = CreateMjApiTelemetrySinkFromEnv(env, {
+            AppVersion: options?.AppVersion,
+            Platform: options?.Platform,
+            Environment: options?.Environment,
+            GetAuthToken: options?.GetAuthToken,
+        });
+        if (mjApiSink) {
+            sinks.push(mjApiSink);
+        }
+        const next: ICrashTelemetryAdapter =
+            sinks.length === 0
+                ? this.defaultAdapter
+                : sinks.length === 1
+                  ? sinks[0]
+                  : new CompositeCrashTelemetryAdapter(sinks);
+        this.SetAdapter(next);
+        return next;
     }
 }

@@ -65,6 +65,12 @@ export interface MobileEnvConfig {
     readonly devAuth0AccessToken: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
     /** Optional dev-only Auth0 expiry epoch-ms sourced from `EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS`. */
     readonly devAuth0ExpiresAtMs: number; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Optional explicit HTTP telemetry sink endpoint (`EXPO_PUBLIC_TELEMETRY_ENDPOINT`). */
+    readonly TelemetryEndpoint: string;
+    /** Optional telemetry wire format (`EXPO_PUBLIC_TELEMETRY_FORMAT`: `'json'` or `'otlp'`). */
+    readonly TelemetryFormat: 'json' | 'otlp';
+    /** Optional explicit MJAPI base URL (`EXPO_PUBLIC_MJ_API_BASE_URL`, never derived by stripping `/graphql`). */
+    readonly MjApiBaseUrl: string;
 }
 
 function readTrimmed(env: MobileEnvInput, key: string): string {
@@ -154,6 +160,9 @@ export function ResolveMobileEnv(
         devAuth0RefreshToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN'),
         devAuth0AccessToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN'),
         devAuth0ExpiresAtMs: parseOptionalEpochMs(readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS')),
+        TelemetryEndpoint: readTrimmed(env, 'EXPO_PUBLIC_TELEMETRY_ENDPOINT'),
+        TelemetryFormat: readTrimmed(env, 'EXPO_PUBLIC_TELEMETRY_FORMAT').toLowerCase() === 'otlp' ? 'otlp' : 'json',
+        MjApiBaseUrl: readTrimmed(env, 'EXPO_PUBLIC_MJ_API_BASE_URL'),
     };
 }
 
@@ -218,4 +227,7 @@ export const Env: MobileEnvConfig = ResolveMobileEnv({
     EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN,
     EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN,
     EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS,
+    EXPO_PUBLIC_TELEMETRY_ENDPOINT: process.env.EXPO_PUBLIC_TELEMETRY_ENDPOINT,
+    EXPO_PUBLIC_TELEMETRY_FORMAT: process.env.EXPO_PUBLIC_TELEMETRY_FORMAT,
+    EXPO_PUBLIC_MJ_API_BASE_URL: process.env.EXPO_PUBLIC_MJ_API_BASE_URL,
 });
