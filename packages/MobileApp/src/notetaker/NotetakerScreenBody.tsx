@@ -216,7 +216,7 @@ function DisclosureSetupCard({
                     {DisclosureConfirmed ? <Icons.Check size={13} color={Colors.inverse} strokeWidth={2.6} /> : null}
                 </View>
                 <Text style={styles.confirmText}>
-                    I confirm participants have been informed of this capture.
+                    I confirm participants have been informed that meeting notes are being taken.
                 </Text>
             </Pressable>
         </View>

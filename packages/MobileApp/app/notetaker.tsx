@@ -6,16 +6,17 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
-import { KeyboardAvoidingView, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
-import { CreateConversation, SendMessage } from '@/data/services/agents';
+import { CreateConversation, SaveConversationNote } from '@/data/services/agents';
 import { CreateMobileNotetakerController } from '@/notetaker/mobile-notetaker-runtime';
 import type { MobileNotetakerDisclosureMethod } from '@/notetaker/MobileNotetakerController';
 import { NotetakerScreenBody } from '@/notetaker/NotetakerScreenBody';
 import {
+    CreateBeforeRemoveGuard,
     CreateIdleControlsState,
     DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
     GetNotetakerStatusLabel,
@@ -60,7 +61,11 @@ export default function NotetakerScreen() {
     const [draftNote, setDraftNote] = useState('');
     const [draftActionItem, setDraftActionItem] = useState('');
 
+    const navigation = useNavigation();
     const presenterRef = useRef<NotetakerSessionPresenter | null>(null);
+    const snapshotRef = useRef<NotetakerUISnapshot>(snapshot);
+    snapshotRef.current = snapshot;
+    const allowLeaveRef = useRef(false);
     const activeConversationIdRef = useRef<string | undefined>(conversationId);
     activeConversationIdRef.current = conversationId;
 
@@ -72,6 +77,24 @@ export default function NotetakerScreen() {
             CopyText: async (text) => {
                 await Clipboard.setStringAsync(text);
             },
+            ConfirmOverwrite: () =>
+                new Promise<boolean>((resolve) => {
+                    let settled = false;
+                    const settle = (value: boolean) => {
+                        if (settled) return;
+                        settled = true;
+                        resolve(value);
+                    };
+                    Alert.alert(
+                        'Start a new note session?',
+                        'Starting a new session will clear your previous unsaved notes and summary.',
+                        [
+                            { text: 'Cancel', style: 'cancel', onPress: () => settle(false) },
+                            { text: 'Start new', style: 'destructive', onPress: () => settle(true) },
+                        ],
+                        { cancelable: true, onDismiss: () => settle(false) },
+                    );
+                }),
             SaveToConversation: async (markdown: string, summary: NotetakerSessionSummary) => {
                 let targetId = activeConversationIdRef.current;
                 if (!targetId) {
@@ -82,12 +105,12 @@ export default function NotetakerScreen() {
                     targetId = created.id;
                     activeConversationIdRef.current = targetId;
                 }
-                const result = await SendMessage({
-                    conversationId: targetId,
-                    text: markdown,
+                const result = await SaveConversationNote({
+                    ConversationId: targetId,
+                    Text: markdown,
                 });
-                if (!result.success) {
-                    throw new Error(result.errorMessage ?? 'Could not save notes to conversation.');
+                if (!result.Success) {
+                    throw new Error(result.ErrorMessage ?? 'Could not save notes to conversation.');
                 }
             },
         });
@@ -99,6 +122,31 @@ export default function NotetakerScreen() {
             void presenter.Dispose();
         };
     }, []);
+
+    useEffect(() => {
+        const guard = CreateBeforeRemoveGuard({
+            GetSnapshot: () => snapshotRef.current,
+            IsLeaveAllowed: () => allowLeaveRef.current,
+            AllowLeave: () => {
+                allowLeaveRef.current = true;
+            },
+            Dispatch: (action: Parameters<typeof navigation.dispatch>[0]) => {
+                navigation.dispatch(action);
+            },
+            ConfirmDiscard: (copy, onConfirm) => {
+                Alert.alert(
+                    copy.Title,
+                    copy.Message,
+                    [
+                        { text: 'Keep editing', style: 'cancel' },
+                        { text: 'Discard', style: 'destructive', onPress: onConfirm },
+                    ],
+                    { cancelable: true },
+                );
+            },
+        });
+        return navigation.addListener('beforeRemove', guard);
+    }, [navigation]);
 
     const handleAddNote = () => {
         const trimmed = draftNote.trim();
@@ -142,7 +190,9 @@ export default function NotetakerScreen() {
                     <View style={styles.headerCenter}>
                         <Text style={styles.headerTitle} numberOfLines={1}>Notetaker</Text>
                         <Text style={styles.headerSub} numberOfLines={1}>
-                            {conversationId ? 'Linked to conversation' : 'Private session notes'}
+                            {conversationId
+                                ? 'Linked to conversation · audio not recorded'
+                                : 'Typed notes only · audio not recorded'}
                         </Text>
                     </View>
                     <View style={styles.iconBtn} />

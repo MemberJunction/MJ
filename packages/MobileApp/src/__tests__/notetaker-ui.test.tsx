@@ -32,11 +32,14 @@ import {
 } from '@/notetaker/mobile-notetaker-runtime';
 import {
     BuildSessionSummary,
+    CreateBeforeRemoveGuard,
     DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
     ExtractActionItems,
     FormatElapsedDuration,
     FormatNotetakerMarkdown,
+    HasUnsavedNotetakerSession,
     NotetakerSessionPresenter,
+    ShouldConfirmOverwriteSession,
     ValidateDisclosureInput,
     type NotetakerUISnapshot,
 } from '@/notetaker/notetaker-session-state';
@@ -364,6 +367,135 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
         expect(bgHost.EndBackgroundSession).toHaveBeenCalledWith('session-err');
     });
 
+    it('guards unsaved sessions on Start overwrite and navigation beforeRemove (F-3)', async () => {
+        const bgHost = CreateInAppBackgroundCaptureHost('ios');
+        const queue = new EncryptedOfflineShardQueue(createMemoryShardStore(), async () => ({ Acknowledged: true }));
+        const controller = new MobileNotetakerController({ BackgroundHost: bgHost, Queue: queue });
+        const confirmOverwrite = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const presenter = new NotetakerSessionPresenter({
+            Controller: controller,
+            OnListener: () => {},
+            ConfirmOverwrite: confirmOverwrite,
+            SaveToConversation: vi.fn(async () => {}),
+            CreateSessionId: () => 'session-guard',
+        });
+
+        // Invalid disclosure never prompts overwrite
+        expect(
+            await presenter.Start({
+                Title: 'Sync',
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: 'Disclosed.',
+                Confirmed: false,
+            }),
+        ).toBe(false);
+        expect(confirmOverwrite).not.toHaveBeenCalled();
+
+        // First clean start does not prompt overwrite
+        expect(
+            await presenter.Start({
+                Title: 'First Session',
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: 'Disclosed.',
+                Confirmed: true,
+            }),
+        ).toBe(true);
+        expect(confirmOverwrite).not.toHaveBeenCalled();
+        presenter.AppendEntry({ Speaker: 'You', Text: 'Keep this note', Kind: 'note' });
+        await presenter.Stop();
+
+        const beforeDecline = presenter.GetSnapshot();
+        expect(HasUnsavedNotetakerSession(beforeDecline)).toBe(true);
+        expect(ShouldConfirmOverwriteSession(beforeDecline)).toBe(true);
+
+        // Declining overwrite keeps prior unsaved notes and summary intact
+        expect(
+            await presenter.Start({
+                Title: 'Second Session',
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: 'Disclosed.',
+                Confirmed: true,
+            }),
+        ).toBe(false);
+        expect(confirmOverwrite).toHaveBeenCalledTimes(1);
+        expect(presenter.GetSnapshot().Entries).toHaveLength(1);
+        expect(presenter.GetSnapshot().Summary?.Title).toBe('First Session');
+
+        // Confirming overwrite replaces the old session
+        expect(
+            await presenter.Start({
+                Title: 'Second Session',
+                DisclosureMethod: 'In-Person Written Notice',
+                DisclosureNoticeText: 'Disclosed.',
+                Confirmed: true,
+            }),
+        ).toBe(true);
+        expect(confirmOverwrite).toHaveBeenCalledTimes(2);
+        expect(presenter.GetSnapshot().Entries).toHaveLength(0);
+        expect(presenter.GetSnapshot().ControlState.Title).toBe('Second Session');
+
+        // Stop -> save marks clean; editing an action item marks unsaved again
+        await presenter.Stop();
+        await presenter.SaveSummaryToConversation();
+        expect(HasUnsavedNotetakerSession(presenter.GetSnapshot())).toBe(false);
+        expect(ShouldConfirmOverwriteSession(presenter.GetSnapshot())).toBe(false);
+        presenter.AddActionItem('Follow up Tuesday');
+        expect(HasUnsavedNotetakerSession(presenter.GetSnapshot())).toBe(true);
+
+        // beforeRemove guard intercepts unsaved/active sessions and dispatches only on confirm
+        let leaveAllowed = false;
+        const dispatch = vi.fn();
+        const confirmDiscard = vi.fn((_copy: { Title: string; Message: string }, onConfirm: () => void) => {
+            onConfirm();
+        });
+        const guard = CreateBeforeRemoveGuard<{ type: string }>({
+            GetSnapshot: () => presenter.GetSnapshot(),
+            IsLeaveAllowed: () => leaveAllowed,
+            AllowLeave: () => {
+                leaveAllowed = true;
+            },
+            Dispatch: dispatch,
+            ConfirmDiscard: confirmDiscard,
+        });
+
+        const preventDefault = vi.fn();
+        guard({ data: { action: { type: 'GO_BACK' } }, preventDefault });
+        expect(preventDefault).toHaveBeenCalledTimes(1);
+        expect(confirmDiscard).toHaveBeenCalledWith(
+            expect.objectContaining({ Title: 'Discard unsaved notes?' }),
+            expect.any(Function),
+        );
+        expect(leaveAllowed).toBe(true);
+        expect(dispatch).toHaveBeenCalledWith({ type: 'GO_BACK' });
+
+        // Once leave is allowed, guard lets the dispatched action proceed
+        const preventAfterAllow = vi.fn();
+        guard({ data: { action: { type: 'GO_BACK' } }, preventDefault: preventAfterAllow });
+        expect(preventAfterAllow).not.toHaveBeenCalled();
+
+        // Declining confirmation leaves leaveAllowed=false and does not dispatch
+        leaveAllowed = false;
+        dispatch.mockClear();
+        const confirmCancel = vi.fn();
+        const cancelGuard = CreateBeforeRemoveGuard<{ type: string }>({
+            GetSnapshot: () => presenter.GetSnapshot(),
+            IsLeaveAllowed: () => leaveAllowed,
+            AllowLeave: () => {
+                leaveAllowed = true;
+            },
+            Dispatch: dispatch,
+            ConfirmDiscard: confirmCancel,
+        });
+        const preventCancel = vi.fn();
+        cancelGuard({ data: { action: { type: 'GO_BACK' } }, preventDefault: preventCancel });
+        expect(preventCancel).toHaveBeenCalledTimes(1);
+        expect(confirmCancel).toHaveBeenCalledTimes(1);
+        expect(leaveAllowed).toBe(false);
+        expect(dispatch).not.toHaveBeenCalled();
+
+        await presenter.Dispose();
+    });
+
     it('fail-closed encrypted shard store refuses plaintext persistence', async () => {
         const store = CreateFailClosedEncryptedShardStore();
         await expect(
@@ -427,9 +559,11 @@ describe('Notetaker UI component rendering & accessibility', () => {
         );
         const startBtn = collectHosts(idleTree).find((n) => n.props.testID === 'notetaker-start-button');
         expect(startBtn?.props.disabled).toBe(true);
-        expect(startBtn?.props.accessibilityLabel).toBe('Start recording');
+        expect(startBtn?.props.accessibilityLabel).toBe('Start note session');
+        expect(collectText(idleTree)).toContain('audio is not recorded or transcribed');
+        expect(collectHosts(idleTree).some((n) => n.type === 'Icon' && n.props.name === 'Mic')).toBe(false);
 
-        // Recording with queued offline shards
+        // Active typed-note session with queued offline shards
         const recTree = renderTree(
             createElement(NotetakerCaptureBar, {
                 ControlState: { ...baseSnapshot().ControlState, Status: 'recording', QueuedOfflineShards: 3, BookmarkCount: 2 },
@@ -445,7 +579,8 @@ describe('Notetaker UI component rendering & accessibility', () => {
             }),
         );
         const recText = collectText(recTree);
-        expect(recText).toContain('RECORDING');
+        expect(recText).toContain('TAKING NOTES');
+        expect(recText).not.toContain('RECORDING');
         expect(recText).toContain('01:23');
         expect(recText).toContain('2 bookmarks');
         expect(recText).toContain('3 queued');
@@ -486,6 +621,8 @@ describe('Notetaker UI component rendering & accessibility', () => {
             }),
         );
         const text = collectText(tree);
+        expect(text).toContain('SESSION NOTES');
+        expect(text).not.toContain('TRANSCRIPT');
         expect(text).toContain('Alice');
         expect(text).toContain('00:09');
         expect(text).toContain('Bookmark');
@@ -493,6 +630,21 @@ describe('Notetaker UI component rendering & accessibility', () => {
         expect(text).toContain('Launch decision');
         const addBtn = collectHosts(tree).find((n) => n.props.testID === 'notetaker-add-note-button');
         expect(addBtn?.props.disabled).toBe(false);
+
+        const emptyActiveTree = renderTree(
+            createElement(NotetakerTranscriptStream, {
+                Entries: [],
+                IsActive: true,
+                DraftNote: '',
+                OnChangeDraftNote: vi.fn(),
+                OnAddNote: vi.fn(),
+                OnAddBookmark: vi.fn(),
+            }),
+        );
+        const emptyActiveText = collectText(emptyActiveTree);
+        expect(emptyActiveText).toContain('Ready for notes & bookmarks');
+        expect(emptyActiveText).toContain('Audio is not recorded');
+        expect(emptyActiveText).not.toMatch(/listening/i);
     });
 
     it('NotetakerSummarySheet renders summary stats, checkboxes, copy & save controls', () => {

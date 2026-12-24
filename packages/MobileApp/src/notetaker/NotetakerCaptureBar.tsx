@@ -1,7 +1,10 @@
 /**
- * @fileoverview Accessible capture control bar for the Mobile Notetaker screen.
- * Shows live capture status indicator, elapsed timer, queued offline shard badge,
- * and start / pause / resume / bookmark / stop controls bound to `MobileNotetakerController`.
+ * @fileoverview Accessible session control bar for the Mobile Notetaker screen (typed notes).
+ * Shows session status indicator, elapsed timer, optional queued shard badge (only surfaced
+ * when a native encrypted shard store is linked), and start / pause / resume / bookmark / end controls.
+ *
+ * Audio microphone capture and live transcription are NOT wired in this Expo build; this UI is
+ * intentionally labeled for typed note-taking with an explicit on-screen notice.
  */
 
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -45,8 +48,8 @@ export function NotetakerCaptureBar({
     const isRecording = Status === 'recording';
     const isPaused = Status === 'paused';
     const statusLabel = GetNotetakerStatusLabel(Status);
-    const dotColor = isRecording ? Colors.danger : isPaused ? Colors.warn : Colors.positive;
-    const pillBg = isRecording ? Colors.dangerSoft : isPaused ? Colors.warnSoft : Colors.positiveSoft;
+    const dotColor = isRecording ? Colors.brand : isPaused ? Colors.warn : Colors.positive;
+    const pillBg = isRecording ? Colors.brandSoft : isPaused ? Colors.warnSoft : Colors.positiveSoft;
 
     return (
         <View style={styles.card}>
@@ -54,7 +57,7 @@ export function NotetakerCaptureBar({
                 <View
                     style={[styles.statusPill, { backgroundColor: pillBg }]}
                     accessibilityRole="text"
-                    accessibilityLabel={`Capture status: ${statusLabel}`}
+                    accessibilityLabel={`Session status: ${statusLabel}`}
                 >
                     <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
                     <Text style={[styles.statusText, { color: dotColor }]}>{statusLabel.toUpperCase()}</Text>
@@ -97,15 +100,15 @@ export function NotetakerCaptureBar({
                         onPress={OnStart}
                         disabled={!CanStart || IsBusy}
                         accessibilityRole="button"
-                        accessibilityLabel="Start recording"
+                        accessibilityLabel="Start note session"
                         accessibilityState={{ disabled: !CanStart || IsBusy, busy: IsBusy }}
                     >
                         {IsBusy ? (
                             <ActivityIndicator size="small" color={Colors.inverse} />
                         ) : (
                             <>
-                                <Icons.Mic size={18} color={Colors.inverse} strokeWidth={2.2} />
-                                <Text style={styles.primaryBtnText}>Start capture</Text>
+                                <Icons.FileText size={18} color={Colors.inverse} strokeWidth={2.2} />
+                                <Text style={styles.primaryBtnText}>Start note session</Text>
                             </>
                         )}
                     </Pressable>
@@ -118,7 +121,7 @@ export function NotetakerCaptureBar({
                                 onPress={OnPause}
                                 disabled={IsBusy}
                                 accessibilityRole="button"
-                                accessibilityLabel="Pause recording"
+                                accessibilityLabel="Pause note session"
                                 accessibilityState={{ disabled: IsBusy, busy: IsBusy }}
                             >
                                 <Icons.Pause size={18} color={Colors.ink} strokeWidth={2.2} />
@@ -131,7 +134,7 @@ export function NotetakerCaptureBar({
                                 onPress={OnResume}
                                 disabled={IsBusy}
                                 accessibilityRole="button"
-                                accessibilityLabel="Resume recording"
+                                accessibilityLabel="Resume note session"
                                 accessibilityState={{ disabled: IsBusy, busy: IsBusy }}
                             >
                                 <Icons.Play size={18} color={Colors.brand} strokeWidth={2.2} />
@@ -157,7 +160,7 @@ export function NotetakerCaptureBar({
                             onPress={OnStop}
                             disabled={IsBusy}
                             accessibilityRole="button"
-                            accessibilityLabel="Stop recording"
+                            accessibilityLabel="End note session"
                             accessibilityState={{ disabled: IsBusy, busy: IsBusy }}
                         >
                             {IsBusy ? (
@@ -165,13 +168,21 @@ export function NotetakerCaptureBar({
                             ) : (
                                 <>
                                     <Icons.Square size={15} color={Colors.inverse} strokeWidth={2.4} />
-                                    <Text style={styles.stopBtnText}>Stop</Text>
+                                    <Text style={styles.stopBtnText}>End</Text>
                                 </>
                             )}
                         </Pressable>
                     </>
                 )}
             </View>
+
+            <Text
+                testID="notetaker-audio-notice"
+                style={styles.audioNotice}
+                accessibilityRole="text"
+            >
+                Typed notes only — audio is not recorded or transcribed in this build.
+            </Text>
         </View>
     );
 }
@@ -301,5 +312,10 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     },
     btnDisabled: {
         opacity: 0.55,
+    },
+    audioNotice: {
+        fontSize: Type.caption,
+        color: Colors.ink3,
+        lineHeight: 16,
     },
 });

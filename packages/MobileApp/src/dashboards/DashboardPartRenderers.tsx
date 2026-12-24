@@ -5,7 +5,7 @@
  * strictly for genuinely desktop-only Angular code widgets, WebURL panels, and custom unknown parts.
  */
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { router } from 'expo-router';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { DeriveWidgetSizeClass } from '@memberjunction/dashboards-core';
@@ -503,28 +503,24 @@ function ComponentPart({
     DashboardId: string;
     IsTablet: boolean;
 }) {
-    const embeddedSpec = ResolveEmbeddedComponentSpec(Part.config);
+    const specProp = Part.config['specification'];
+    const legacySpecProp = Part.config['spec'];
+    const embeddedSpec = useMemo(
+        () => ResolveEmbeddedComponentSpec({ specification: specProp, spec: legacySpecProp }),
+        [specProp, legacySpecProp],
+    );
     const componentName = typeof Part.config['componentName'] === 'string' ? Part.config['componentName'].trim() : '';
     const componentNamespace =
         typeof Part.config['componentNamespace'] === 'string' ? Part.config['componentNamespace'].trim() : undefined;
     const componentVersion =
         typeof Part.config['componentVersion'] === 'string' ? Part.config['componentVersion'].trim() : undefined;
 
-    const [loadedSpec, setLoadedSpec] = useState<ComponentSpec | null>(embeddedSpec);
+    const [fetchedSpec, setFetchedSpec] = useState<ComponentSpec | null>(null);
     const [loading, setLoading] = useState(!embeddedSpec && Boolean(componentName));
     const [loadError, setLoadError] = useState<string | null>(null);
 
     useEffect(() => {
-        if (embeddedSpec) {
-            setLoadedSpec(embeddedSpec);
-            setLoading(false);
-            setLoadError(null);
-            return;
-        }
-        if (!componentName) {
-            setLoadedSpec(null);
-            setLoading(false);
-            setLoadError(null);
+        if (embeddedSpec || !componentName) {
             return;
         }
         let active = true;
@@ -537,12 +533,15 @@ function ComponentPart({
             .then((spec) => {
                 if (!active) return;
                 if (!spec) {
+                    setFetchedSpec(null);
                     setLoadError(`Component "${componentName}" could not be loaded.`);
+                } else {
+                    setFetchedSpec(spec);
                 }
-                setLoadedSpec(spec);
             })
             .catch((err: Error | string) => {
                 if (!active) return;
+                setFetchedSpec(null);
                 setLoadError(err instanceof Error ? err.message : String(err));
             })
             .finally(() => {
@@ -553,6 +552,10 @@ function ComponentPart({
         };
     }, [embeddedSpec, componentName, componentNamespace, componentVersion]);
 
+    const effectiveSpec = embeddedSpec ?? (componentName ? fetchedSpec : null);
+    const effectiveLoading = embeddedSpec || !componentName ? false : loading;
+    const effectiveError = embeddedSpec || !componentName ? null : loadError;
+
     const handleRecordOpen = (request: WidgetOpenRecordRequest): void => {
         void DefaultMobileOpenRecordHandler(request);
     };
@@ -562,9 +565,9 @@ function ComponentPart({
             Part={Part}
             DashboardId={DashboardId}
             IsTablet={IsTablet}
-            Loading={loading}
-            LoadError={loadError}
-            Spec={loadedSpec}
+            Loading={effectiveLoading}
+            LoadError={effectiveError}
+            Spec={effectiveSpec}
             OnOpenRecord={handleRecordOpen}
         />
     );

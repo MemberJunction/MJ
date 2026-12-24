@@ -68,9 +68,9 @@ export const NOTETAKER_DISCLOSURE_METHODS: readonly MobileNotetakerDisclosureMet
     'Automated Call Announcement',
 ];
 
-/** Default pre-capture disclosure text shown to the owner before starting a session. */
+/** Default pre-capture disclosure text shown to the owner before starting a typed note session. */
 export const DEFAULT_NOTETAKER_DISCLOSURE_TEXT =
-    'Participants have been informed that this meeting is being captured as private notes.';
+    'Participants have been informed that typed meeting notes are being taken during this session.';
 
 /** Default timer tick interval (ms) for updating the live capture clock. */
 export const NOTETAKER_TIMER_TICK_MS = 1000; // 1s cadence matches the MM:SS live capture display
@@ -110,11 +110,11 @@ export function FormatElapsedDuration(ms: number): string {
     return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
 }
 
-/** Returns human-readable status copy for the capture status pill. */
+/** Returns human-readable status copy for the session status pill. */
 export function GetNotetakerStatusLabel(status: MobileNotetakerStatus): string {
     switch (status) {
         case 'recording':
-            return 'Recording';
+            return 'Taking notes';
         case 'paused':
             return 'Paused';
         case 'stopping':
@@ -125,12 +125,85 @@ export function GetNotetakerStatusLabel(status: MobileNotetakerStatus): string {
     }
 }
 
-/** Returns true when a capture session is currently active (recording or paused). */
+/** Returns true when a note session is currently active (running or paused). */
 export function IsNotetakerCaptureActive(status: MobileNotetakerStatus): boolean {
     return status === 'recording' || status === 'paused';
 }
 
-/** Validates pre-capture disclosure inputs before calling `StartCapture`. */
+/** Returns true when leaving the screen would lose an active session or unsaved notes/summary. */
+export function HasUnsavedNotetakerSession(
+    snapshot: Pick<NotetakerUISnapshot, 'ControlState' | 'Entries' | 'Summary' | 'SaveFeedback'>,
+): boolean {
+    if (IsNotetakerCaptureActive(snapshot.ControlState.Status)) {
+        return true;
+    }
+    if (snapshot.SaveFeedback === 'saved') {
+        return false;
+    }
+    return snapshot.Entries.length > 0 || snapshot.Summary !== null;
+}
+
+/** Returns true when starting a new session would overwrite unsaved entries or an unsaved summary. */
+export function ShouldConfirmOverwriteSession(
+    snapshot: Pick<NotetakerUISnapshot, 'ControlState' | 'Entries' | 'Summary' | 'SaveFeedback'>,
+): boolean {
+    if (IsNotetakerCaptureActive(snapshot.ControlState.Status)) {
+        return false;
+    }
+    if (snapshot.SaveFeedback === 'saved') {
+        return false;
+    }
+    return snapshot.Entries.length > 0 || snapshot.Summary !== null;
+}
+
+/** Returns confirmation alert copy tailored to active vs stopped unsaved note sessions. */
+export function GetLeaveConfirmationCopy(
+    snapshot: Pick<NotetakerUISnapshot, 'ControlState'>,
+): { Title: string; Message: string } {
+    if (IsNotetakerCaptureActive(snapshot.ControlState.Status)) {
+        return {
+            Title: 'Discard active note session?',
+            Message: 'Your active note session and any unsaved notes or bookmarks will be discarded.',
+        };
+    }
+    return {
+        Title: 'Discard unsaved notes?',
+        Message: 'You have unsaved notes or a summary. Leaving now will discard them.',
+    };
+}
+
+/** Minimal event shape compatible with React Navigation's `beforeRemove` event. */
+export interface BeforeRemoveLikeEvent<TAction> {
+    readonly data: { readonly action: TAction }; // case-violation-ok-legacy-back-compat: matches React Navigation beforeRemove event contract
+    preventDefault(): void; // case-violation-ok-legacy-back-compat: matches React Navigation beforeRemove event contract
+}
+
+/** Creates a `beforeRemove` listener that confirms before discarding active or unsaved notes. */
+export function CreateBeforeRemoveGuard<TAction>(options: {
+    GetSnapshot: () => Pick<NotetakerUISnapshot, 'ControlState' | 'Entries' | 'Summary' | 'SaveFeedback'>;
+    IsLeaveAllowed: () => boolean;
+    AllowLeave: () => void;
+    Dispatch: (action: TAction) => void;
+    ConfirmDiscard: (copy: { Title: string; Message: string }, onConfirm: () => void) => void;
+}): (event: BeforeRemoveLikeEvent<TAction>) => void {
+    return (event) => {
+        if (options.IsLeaveAllowed()) {
+            return;
+        }
+        const snapshot = options.GetSnapshot();
+        if (!HasUnsavedNotetakerSession(snapshot)) {
+            return;
+        }
+        event.preventDefault();
+        const copy = GetLeaveConfirmationCopy(snapshot);
+        options.ConfirmDiscard(copy, () => {
+            options.AllowLeave();
+            options.Dispatch(event.data.action);
+        });
+    };
+}
+
+/** Validates pre-session disclosure inputs before calling `StartCapture`. */
 export function ValidateDisclosureInput(input: {
     Title: string;
     DisclosureMethod: MobileNotetakerDisclosureMethod;
@@ -138,13 +211,13 @@ export function ValidateDisclosureInput(input: {
     Confirmed: boolean;
 }): string | null {
     if (!input.Confirmed) {
-        return 'Confirm participant disclosure before starting note capture.';
+        return 'Confirm participant disclosure before starting a note session.';
     }
     if (!input.DisclosureMethod) {
-        return 'Choose a disclosure method before starting note capture.';
+        return 'Choose a disclosure method before starting a note session.';
     }
     if (!input.DisclosureNoticeText.trim()) {
-        return 'Disclosure notice text is required before starting note capture.';
+        return 'Disclosure notice text is required before starting a note session.';
     }
     return null;
 }
@@ -236,7 +309,7 @@ export function FormatNotetakerMarkdown(
     }
 
     if (entries.length > 0) {
-        lines.push('', '## Transcript & Notes');
+        lines.push('', '## Notes');
         for (const entry of entries) {
             lines.push(`- **[${FormatElapsedDuration(entry.OffsetMs)}] ${entry.Speaker}:** ${entry.Text}`);
         }
@@ -272,6 +345,7 @@ export interface NotetakerSessionPresenterOptions {
     OnListener: (snapshot: NotetakerUISnapshot) => void;
     CopyText?: (text: string) => Promise<void>;
     SaveToConversation?: (markdown: string, summary: NotetakerSessionSummary) => Promise<void>;
+    ConfirmOverwrite?: (snapshot: NotetakerUISnapshot) => Promise<boolean>;
     CreateSessionId?: () => string;
     Now?: () => Date;
     TimerIntervalMs?: number;
@@ -287,6 +361,7 @@ export class NotetakerSessionPresenter {
     private readonly onListener: (snapshot: NotetakerUISnapshot) => void;
     private readonly copyText?: (text: string) => Promise<void>;
     private readonly saveToConversation?: (markdown: string, summary: NotetakerSessionSummary) => Promise<void>;
+    private readonly confirmOverwrite?: (snapshot: NotetakerUISnapshot) => Promise<boolean>;
     private readonly createSessionId: () => string;
     private readonly nowFn: () => Date;
     private readonly timerIntervalMs: number;
@@ -296,6 +371,7 @@ export class NotetakerSessionPresenter {
     private summary: NotetakerSessionSummary | null = null;
     private summaryVisible = false;
     private isBusy = false;
+    private awaitingOverwriteConfirm = false;
     private errorMessage: string | null = null;
     private copyFeedback: NotetakerUISnapshot['CopyFeedback'] = 'idle';
     private saveFeedback: NotetakerUISnapshot['SaveFeedback'] = 'idle';
@@ -310,6 +386,7 @@ export class NotetakerSessionPresenter {
         this.onListener = options.OnListener;
         this.copyText = options.CopyText;
         this.saveToConversation = options.SaveToConversation;
+        this.confirmOverwrite = options.ConfirmOverwrite;
         this.nowFn = options.Now ?? (() => new Date());
         this.timerIntervalMs = options.TimerIntervalMs ?? NOTETAKER_TIMER_TICK_MS;
         this.createSessionId = options.CreateSessionId ?? (() => `nt-${this.nowFn().getTime()}`);
@@ -333,19 +410,32 @@ export class NotetakerSessionPresenter {
         };
     }
 
-    /** Starts a new capture session after validating mandatory disclosure. */
+    /** Starts a new note session after validating disclosure and confirming any unsaved overwrite. */
     public async Start(input: {
         Title: string;
         DisclosureMethod: MobileNotetakerDisclosureMethod;
         DisclosureNoticeText: string;
         Confirmed: boolean;
     }): Promise<boolean> {
-        if (this.disposed || this.isBusy) return false;
+        if (this.disposed || this.isBusy || this.awaitingOverwriteConfirm) return false;
         const validationError = ValidateDisclosureInput(input);
         if (validationError) {
             this.errorMessage = validationError;
             this.emit();
             return false;
+        }
+        const currentSnapshot = this.GetSnapshot();
+        if (ShouldConfirmOverwriteSession(currentSnapshot) && this.confirmOverwrite) {
+            this.awaitingOverwriteConfirm = true;
+            let approved = false;
+            try {
+                approved = await this.confirmOverwrite(currentSnapshot);
+            } finally {
+                this.awaitingOverwriteConfirm = false;
+            }
+            if (!approved || this.disposed || this.isBusy) {
+                return false;
+            }
         }
         this.isBusy = true;
         this.errorMessage = null;
@@ -509,6 +599,8 @@ export class NotetakerSessionPresenter {
             item.Id === actionId ? { ...item, Completed: !item.Completed } : item,
         );
         this.summary = { ...this.summary, ActionItems: nextItems };
+        this.saveFeedback = 'idle';
+        this.saveError = null;
         this.emit();
     }
 
@@ -524,6 +616,8 @@ export class NotetakerSessionPresenter {
             Completed: false,
         };
         this.summary = { ...this.summary, ActionItems: [...this.summary.ActionItems, nextItem] };
+        this.saveFeedback = 'idle';
+        this.saveError = null;
         this.emit();
     }
 

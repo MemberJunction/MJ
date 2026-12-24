@@ -14,7 +14,7 @@ import {
     type EntityInfo,
     type UserInfo,
 } from '@memberjunction/core';
-import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import type { MJUserViewEntityExtended, ViewGridState } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     FieldFormatterCore,
@@ -91,8 +91,71 @@ function canReadEntity(entity: EntityInfo | undefined, user: UserInfo | undefine
     return entity.GetUserPermisions(user).CanRead !== false;
 }
 
-function resolveDisplayFields(entity: EntityInfo, omittedFields: readonly string[]): EntityFieldInfo[] {
+function parseViewGridState(viewEntity: MJUserViewEntityExtended | null): ViewGridState | null {
+    if (!viewEntity) {
+        return null;
+    }
+    const maybeObj = viewEntity.GridStateObject as ViewGridState | null | undefined;
+    if (maybeObj && typeof maybeObj === 'object' && !Array.isArray(maybeObj)) {
+        return maybeObj;
+    }
+    const raw = typeof viewEntity.GridState === 'string' ? viewEntity.GridState.trim() : '';
+    if (!raw) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(raw) as ViewGridState | null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+        }
+    } catch {
+        // Ignore malformed GridState JSON and fall back to default entity columns.
+    }
+    return null;
+}
+
+function hasViewSort(viewEntity: MJUserViewEntityExtended | null, gridState: ViewGridState | null): boolean {
+    if (typeof viewEntity?.OrderByClause === 'string' && viewEntity.OrderByClause.trim().length > 0) {
+        return true;
+    }
+    if (viewEntity?.OrderByClause && typeof viewEntity.OrderByClause !== 'string') {
+        return true;
+    }
+    return Boolean(gridState?.sortSettings?.some((s) => typeof s.field === 'string' && s.field.trim().length > 0));
+}
+
+function resolveDisplayFields(
+    entity: EntityInfo,
+    gridState: ViewGridState | null,
+    omittedFields: readonly string[],
+): EntityFieldInfo[] {
     const omitted = new Set(omittedFields.map((name) => name.toLowerCase()));
+    const fieldsByLower = new Map(entity.Fields.map((f) => [f.Name.toLowerCase(), f]));
+
+    if (gridState?.columnSettings?.length) {
+        const configured: EntityFieldInfo[] = [];
+        const seen = new Set<string>();
+        const ordered = [...gridState.columnSettings].sort((a, b) => {
+            const ao = typeof a.orderIndex === 'number' ? a.orderIndex : Number.MAX_SAFE_INTEGER;
+            const bo = typeof b.orderIndex === 'number' ? b.orderIndex : Number.MAX_SAFE_INTEGER;
+            return ao - bo;
+        });
+        for (const col of ordered) {
+            if (col.hidden) continue;
+            const colName = typeof col.Name === 'string' ? col.Name.trim() : '';
+            if (!colName) continue;
+            const key = colName.toLowerCase();
+            if (seen.has(key) || omitted.has(key)) continue;
+            const field = fieldsByLower.get(key);
+            if (!field) continue;
+            seen.add(key);
+            configured.push(field);
+        }
+        if (configured.length > 0) {
+            return configured.slice(0, MAX_PANEL_ROW_COLUMNS);
+        }
+    }
+
     const visible = entity.Fields.filter((f) => !f.IsPrimaryKey && !omitted.has(f.Name.toLowerCase()));
     const preferred = visible.filter((f) => f.DefaultInView || f.IsNameField);
     const chosen = preferred.length > 0 ? preferred : visible;
@@ -213,15 +276,27 @@ export async function LoadDashboardViewPart(
             };
         }
 
+        const gridState = parseViewGridState(viewEntity);
         const titleField = primaryFieldForEntity(entity);
-        const rawDisplayFields = resolveDisplayFields(entity, []);
-        const hostFields = Array.from(
-            new Set([
-                ...entity.PrimaryKeys.map((pk) => pk.Name),
-                ...(titleField ? [titleField.Name] : []),
-                ...rawDisplayFields.map((f) => f.Name),
-            ]),
-        );
+        const deniedReadFields =
+            currentUser && typeof entity.GetDeniedReadFields === 'function'
+                ? new Set(
+                      Array.from(entity.GetDeniedReadFields(currentUser)).map((name) => name.trim().toLowerCase()),
+                  )
+                : new Set<string>();
+        const isTitleFieldReadable = Boolean(titleField && !deniedReadFields.has(titleField.Name.toLowerCase()));
+
+        const hasGridColumns = Boolean(gridState?.columnSettings?.some((col) => !col.hidden && col.Name));
+        const rawDisplayFields = resolveDisplayFields(entity, gridState, []);
+        const hostFields = hasGridColumns
+            ? undefined
+            : Array.from(
+                  new Set([
+                      ...entity.PrimaryKeys.map((pk) => pk.Name),
+                      ...(titleField ? [titleField.Name] : []),
+                      ...rawDisplayFields.map((f) => f.Name),
+                  ]),
+              );
 
         const maxRowsRaw = config['maxRows'];
         const maxRows =
@@ -229,16 +304,22 @@ export async function LoadDashboardViewPart(
                 ? Math.min(Math.floor(maxRowsRaw), DEFAULT_VIEW_PART_MAX_ROWS)
                 : DEFAULT_VIEW_PART_MAX_ROWS;
         const extraFilter = typeof config['extraFilter'] === 'string' ? config['extraFilter'].trim() || null : null;
-        const orderBy = typeof config['orderBy'] === 'string' ? config['orderBy'].trim() || null : null;
+        const configOrderBy = typeof config['orderBy'] === 'string' ? config['orderBy'].trim() || null : null;
+        const effectiveOrderBy =
+            configOrderBy ??
+            (!hasViewSort(viewEntity, gridState) && isTitleFieldReadable && titleField
+                ? `${titleField.Name} ASC`
+                : undefined);
 
         const flsUser = typeof entity.GetDeniedReadFields === 'function' ? currentUser : undefined;
         const plan = ViewerQueryPlanner.Plan({
             EntityInfo: entity,
             User: flsUser,
             ViewEntity: viewEntity,
+            GridState: gridState,
             HostColumnFields: hostFields,
             ExtraFilter: extraFilter,
-            OrderBy: orderBy ?? (titleField ? `${titleField.Name} ASC` : undefined),
+            OrderBy: effectiveOrderBy,
             MaxRows: maxRows,
             StartRow: 0,
         });
@@ -268,7 +349,7 @@ export async function LoadDashboardViewPart(
             return { Status: 'error', Message: msg };
         }
 
-        const displayFields = resolveDisplayFields(entity, plan.OmittedFields);
+        const displayFields = resolveDisplayFields(entity, gridState, plan.OmittedFields);
         const rawRows = dataResult.Results ?? [];
         const columns = displayFields.map((f) => f.DisplayName || f.Name);
 

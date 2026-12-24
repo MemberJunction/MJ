@@ -5,6 +5,7 @@ const mockState = vi.hoisted(() => ({
     entities: [] as Array<Record<string, unknown>>,
     userViewsMeta: undefined as Record<string, unknown> | undefined,
     viewEntity: null as Record<string, unknown> | null,
+    runViewCalls: [] as Array<Record<string, unknown>>,
     runViewImpl: (_p: Record<string, unknown>) => ({
         Success: true,
         Results: [] as Record<string, unknown>[],
@@ -86,10 +87,14 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     }
     class RunView {
         async RunView(params: Record<string, unknown>) {
+            mockState.runViewCalls.push(params);
             return mockState.runViewImpl(params);
         }
         async RunViews(paramsList: Array<Record<string, unknown>>) {
-            return paramsList.map((p) => mockState.runViewImpl(p));
+            return paramsList.map((p) => {
+                mockState.runViewCalls.push(p);
+                return mockState.runViewImpl(p);
+            });
         }
     }
     class CompositeKey {
@@ -166,6 +171,7 @@ const dealsEntity = {
         { Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, DefaultInView: false, Type: 'uniqueidentifier' },
         { Name: 'Name', DisplayName: 'Deal Name', IsPrimaryKey: false, DefaultInView: true, IsNameField: true, Type: 'nvarchar' },
         { Name: 'Amount', DisplayName: 'Amount', IsPrimaryKey: false, DefaultInView: true, Type: 'money' },
+        { Name: 'Stage', DisplayName: 'Stage', IsPrimaryKey: false, DefaultInView: false, Type: 'nvarchar' },
         { Name: 'SecretMargin', DisplayName: 'Secret Margin', IsPrimaryKey: false, DefaultInView: true, Type: 'money' },
     ],
     PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier' }],
@@ -287,6 +293,7 @@ describe('LoadDashboardViewPart (viewing-core + permission boundaries)', () => {
             WhereClause: null,
             InnerLoad: async () => true,
         };
+        mockState.runViewCalls = [];
         mockState.runViewImpl = () => ({
             Success: true,
             Results: [{ ID: 'd-1', Name: 'Acme Renewal', Amount: 45000, SecretMargin: 999 }],
@@ -308,7 +315,97 @@ describe('LoadDashboardViewPart (viewing-core + permission boundaries)', () => {
         expect(res.Rows[0].Fields.find((f) => f.Key === 'Amount')?.Value).toContain('$45,000');
     });
 
+    it('preserves saved view OrderByClause and applies title fallback only when view has no sort and title is readable (F-5)', async () => {
+        mockState.viewEntity = {
+            ID: 'view-top',
+            Name: 'Top Deals by Amount',
+            Entity: 'Deals',
+            EntityID: 'ent-deals',
+            OrderByClause: 'Amount DESC',
+            FilterState: null,
+            GridState: null,
+            WhereClause: null,
+            InnerLoad: async () => true,
+        };
+        const res = await LoadDashboardViewPart({ viewId: 'view-top' });
+        expect(res.Status).toBe('ok');
+        const dataParams = mockState.runViewCalls.find((p) => p.ResultType === 'simple');
+        expect(dataParams?.OrderBy).toBe('Amount DESC');
+
+        // Explicit config.orderBy overrides the saved view sort
+        mockState.runViewCalls = [];
+        await LoadDashboardViewPart({ viewId: 'view-top', orderBy: 'Stage ASC' });
+        const overridden = mockState.runViewCalls.find((p) => p.ResultType === 'simple');
+        expect(overridden?.OrderBy).toBe('Stage ASC');
+
+        // When no view sort is set and titleField is FLS-denied, OrderBy is omitted
+        mockState.runViewCalls = [];
+        mockState.entities = [{ ...dealsEntity, GetDeniedReadFields: () => new Set(['Name', 'SecretMargin']) }];
+        mockState.viewEntity = {
+            ID: 'view-nosort',
+            Name: 'Unsorted Deals',
+            Entity: 'Deals',
+            EntityID: 'ent-deals',
+            OrderByClause: null,
+            FilterState: null,
+            GridState: null,
+            WhereClause: null,
+            InnerLoad: async () => true,
+        };
+        await LoadDashboardViewPart({ viewId: 'view-nosort' });
+        const deniedTitleParams = mockState.runViewCalls.find((p) => p.ResultType === 'simple');
+        expect(deniedTitleParams?.OrderBy).toBeUndefined();
+
+        // When no view sort is set and titleField is readable, falls back to title ASC
+        mockState.runViewCalls = [];
+        mockState.entities = [dealsEntity];
+        await LoadDashboardViewPart({ viewId: 'view-nosort' });
+        const fallbackParams = mockState.runViewCalls.find((p) => p.ResultType === 'simple');
+        expect(fallbackParams?.OrderBy).toBe('Name ASC');
+    });
+
+    it('passes parsed GridState to ViewerQueryPlanner for grid sort and display columns (F-5)', async () => {
+        mockState.viewEntity = {
+            ID: 'view-grid',
+            Name: 'Pipeline Board',
+            Entity: 'Deals',
+            EntityID: 'ent-deals',
+            OrderByClause: null,
+            FilterState: null,
+            GridState: JSON.stringify({
+                sortSettings: [{ field: 'Amount', dir: 'desc' }],
+                columnSettings: [
+                    { Name: 'Stage', hidden: false, orderIndex: 0 },
+                    { Name: 'Amount', hidden: false, orderIndex: 1 },
+                    { Name: 'Name', hidden: true, orderIndex: 2 },
+                ],
+            }),
+            WhereClause: null,
+            InnerLoad: async () => true,
+        };
+        mockState.runViewImpl = () => ({
+            Success: true,
+            Results: [{ ID: 'd-2', Stage: 'Negotiation', Amount: 95000 }],
+            TotalRowCount: 1,
+            ErrorMessage: undefined,
+        });
+
+        const res = await LoadDashboardViewPart({ viewId: 'view-grid' });
+        expect(res.Status).toBe('ok');
+        if (res.Status !== 'ok') return;
+
+        const dataParams = mockState.runViewCalls.find((p) => p.ResultType === 'simple');
+        expect(dataParams?.OrderBy).toBe('Amount DESC');
+        expect(dataParams?.Fields).toContain('Stage');
+        expect(dataParams?.Fields).toContain('Amount');
+
+        expect(res.Columns).toEqual(['Stage', 'Amount']);
+        expect(res.Rows[0].Fields.map((f) => f.Key)).toEqual(['Stage', 'Amount']);
+        expect(res.Rows[0].Fields.find((f) => f.Key === 'Stage')?.Value).toBe('Negotiation');
+    });
+
     it('supports direct entityName config and returns empty status cleanly when no rows match', async () => {
+        mockState.runViewCalls = [];
         mockState.runViewImpl = () => ({ Success: true, Results: [], TotalRowCount: 0, ErrorMessage: undefined });
         const res = await LoadDashboardViewPart({ entityName: 'Deals' });
         expect(res.Status).toBe('empty');
@@ -348,6 +445,7 @@ describe('LoadDashboardViewPart (viewing-core + permission boundaries)', () => {
             EntityID: 'ent-deals',
             InnerLoad: async () => true,
         };
+        mockState.runViewCalls = [];
         mockState.runViewImpl = () => ({
             Success: false,
             Results: [],
@@ -356,6 +454,7 @@ describe('LoadDashboardViewPart (viewing-core + permission boundaries)', () => {
         });
         expect((await LoadDashboardViewPart({ viewId: 'view-1' })).Status).toBe('permission-denied');
 
+        mockState.runViewCalls = [];
         mockState.runViewImpl = () => ({
             Success: false,
             Results: [],

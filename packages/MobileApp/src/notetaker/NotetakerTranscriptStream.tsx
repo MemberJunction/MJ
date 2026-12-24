@@ -1,5 +1,5 @@
 /**
- * @fileoverview Live transcript and notes stream with speaker/timestamp pills
+ * @fileoverview Timestamped session notes and bookmarks stream with author/timestamp pills
  * and an inline quick-note / bookmark entry composer.
  */
 
@@ -19,7 +19,7 @@ export interface NotetakerTranscriptStreamProps {
     OnAddBookmark: () => void;
 }
 
-/** Renders live transcript/note entries with speaker and timestamp pills plus quick note input. */
+/** Renders timestamped session notes and bookmarks with author/timestamp pills plus quick note input. */
 export function NotetakerTranscriptStream({
     Entries,
     IsActive,
@@ -35,7 +35,7 @@ export function NotetakerTranscriptStream({
     return (
         <View style={styles.container}>
             <View style={styles.headerRow}>
-                <Text style={styles.sectionLabel}>LIVE TRANSCRIPT &amp; NOTES</Text>
+                <Text style={styles.sectionLabel}>SESSION NOTES</Text>
                 <Text style={styles.countText}>
                     {Entries.length} item{Entries.length === 1 ? '' : 's'}
                 </Text>
@@ -46,12 +46,12 @@ export function NotetakerTranscriptStream({
                     <View style={styles.emptyState}>
                         <Icons.FileText size={22} color={Colors.ink3} strokeWidth={1.8} />
                         <Text style={styles.emptyTitle}>
-                            {IsActive ? 'Listening for notes & bookmarks' : 'No notes captured yet'}
+                            {IsActive ? 'Ready for notes & bookmarks' : 'No notes added yet'}
                         </Text>
                         <Text style={styles.emptyBody}>
                             {IsActive
-                                ? 'Add a quick note below or tap Bookmark to anchor a key moment to the clock.'
-                                : 'Confirm disclosure and start capture to record timestamped meeting notes.'}
+                                ? 'Type a note below or tap Bookmark to anchor a key moment to the session timer. Audio is not recorded.'
+                                : 'Confirm disclosure and start a note session to add timestamped meeting notes. Audio is not recorded.'}
                         </Text>
                     </View>
                 ) : (
