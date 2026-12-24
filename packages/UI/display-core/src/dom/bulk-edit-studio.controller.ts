@@ -11,9 +11,12 @@
 import {
   CreateDefaultBulkEditDraftRule,
   DraftRequiresDryRunPreview,
+  FilterBulkEditFieldOptions,
   FilterBulkEditPreviewGroups,
+  FilterBulkEditTemplates,
   FormatBulkEditDisplayValue,
   FormatRecordKeyDisplay,
+  GetBulkEditFieldTypeLabel,
   GetBulkEditFormulaChips,
   GetBulkEditStarterChips,
   GroupBulkEditPreviewByRecord,
@@ -45,7 +48,8 @@ export interface MJBulkEditStudioOptions {
   OnApplyRequested?: () => void;
   OnCancelRequested?: () => void;
   OnTemplateSelected?: (templateId: string) => void;
-  OnSaveTemplateRequested?: (name: string) => void;
+  OnSaveTemplateRequested?: (name: string, description?: string) => void;
+  OnTemplatesRefreshRequested?: () => void;
   OnRetryFailedRequested?: () => void;
 }
 
@@ -68,24 +72,71 @@ export class MJBulkEditStudioController {
   private onApplyRequested?: () => void;
   private onCancelRequested?: () => void;
   private onTemplateSelected?: (templateId: string) => void;
-  private onSaveTemplateRequested?: (name: string) => void;
+  private onSaveTemplateRequested?: (name: string, description?: string) => void;
+  private onTemplatesRefreshRequested?: () => void;
   private onRetryFailedRequested?: () => void;
 
   private rootEl: HTMLElement | null = null;
   private templatePopoverOpen = false;
+  private templateSearchQuery = '';
   private saveTemplateOpen = false;
   private saveTemplateName = '';
+  private saveTemplateDescription = '';
+  private dismissedTemplateStatus: string | null = null;
+  private openFieldPickerRuleId: string | null = null;
+  private fieldPickerQuery = '';
+  private fieldPickerHighlightIndex = 0;
+  private pendingFocusId: string | null = null;
   private nextRuleCounter = 1;
   private destroyed = false;
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape' && this.state.IsOpen && !this.state.Progress.IsRunning) {
+      if (this.openFieldPickerRuleId) {
+        const triggerId = `mj-bes-rule-target-${this.openFieldPickerRuleId}`;
+        this.closeFieldPicker();
+        this.pendingFocusId = triggerId;
+        this.render();
+        return;
+      }
       if (this.templatePopoverOpen) {
         this.templatePopoverOpen = false;
+        this.templateSearchQuery = '';
+        this.render();
+        return;
+      }
+      if (this.saveTemplateOpen) {
+        this.saveTemplateOpen = false;
         this.render();
         return;
       }
       this.onCancelRequested?.();
+    }
+  };
+
+  private readonly handleDocumentMouseDown = (e: MouseEvent): void => {
+    if (!this.state.IsOpen) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+
+    let changed = false;
+    if (this.openFieldPickerRuleId) {
+      const pickerEl = this.rootEl?.querySelector(`[data-rule-picker-id="${this.openFieldPickerRuleId}"]`);
+      if (pickerEl && !pickerEl.contains(target)) {
+        this.closeFieldPicker();
+        changed = true;
+      }
+    }
+    if (this.templatePopoverOpen) {
+      const actionsEl = this.rootEl?.querySelector('.mj-bes-header-actions');
+      if (actionsEl && !actionsEl.contains(target)) {
+        this.templatePopoverOpen = false;
+        this.templateSearchQuery = '';
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.render();
     }
   };
 
@@ -95,13 +146,25 @@ export class MJBulkEditStudioController {
     this.bindCallbacks(options);
     const doc = this.container.ownerDocument;
     doc.addEventListener('keydown', this.handleKeyDown);
+    doc.addEventListener('mousedown', this.handleDocumentMouseDown);
     this.render();
   }
 
   /** Updates the controller state and callbacks, re-rendering cleanly while preserving focus when possible. */
   public Update(patch: Partial<Omit<MJBulkEditStudioOptions, 'Container'>>): void {
     if (this.destroyed) return;
+    const wasSaving = Boolean(this.state.TemplateFeedback?.IsSaving);
+    const prevStatus = this.state.TemplateFeedback?.StatusMessage;
     if (patch.State !== undefined) this.state = patch.State;
+    const nextFeedback = this.state.TemplateFeedback;
+    if (wasSaving && nextFeedback && !nextFeedback.IsSaving && !nextFeedback.ErrorMessage) {
+      this.saveTemplateOpen = false;
+      this.saveTemplateName = '';
+      this.saveTemplateDescription = '';
+      this.dismissedTemplateStatus = null;
+    } else if (nextFeedback?.StatusMessage && nextFeedback.StatusMessage !== prevStatus) {
+      this.dismissedTemplateStatus = null;
+    }
     this.bindCallbacks(patch);
     this.render();
   }
@@ -115,9 +178,17 @@ export class MJBulkEditStudioController {
   public Destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.container.ownerDocument.removeEventListener('keydown', this.handleKeyDown);
+    const doc = this.container.ownerDocument;
+    doc.removeEventListener('keydown', this.handleKeyDown);
+    doc.removeEventListener('mousedown', this.handleDocumentMouseDown);
     this.container.innerHTML = '';
     this.rootEl = null;
+  }
+
+  private closeFieldPicker(): void {
+    this.openFieldPickerRuleId = null;
+    this.fieldPickerQuery = '';
+    this.fieldPickerHighlightIndex = 0;
   }
 
   private bindCallbacks(opts: Partial<MJBulkEditStudioOptions>): void {
@@ -131,6 +202,9 @@ export class MJBulkEditStudioController {
     if (opts.OnCancelRequested !== undefined) this.onCancelRequested = opts.OnCancelRequested;
     if (opts.OnTemplateSelected !== undefined) this.onTemplateSelected = opts.OnTemplateSelected;
     if (opts.OnSaveTemplateRequested !== undefined) this.onSaveTemplateRequested = opts.OnSaveTemplateRequested;
+    if (opts.OnTemplatesRefreshRequested !== undefined) {
+      this.onTemplatesRefreshRequested = opts.OnTemplatesRefreshRequested;
+    }
     if (opts.OnRetryFailedRequested !== undefined) this.onRetryFailedRequested = opts.OnRetryFailedRequested;
   }
 
@@ -174,11 +248,14 @@ export class MJBulkEditStudioController {
     this.container.appendChild(backdrop);
     this.rootEl = backdrop;
 
-    if (activeId) {
-      const restored = doc.getElementById(activeId);
+    const focusTargetId = this.pendingFocusId || activeId;
+    const isExplicitFocus = Boolean(this.pendingFocusId);
+    this.pendingFocusId = null;
+    if (focusTargetId) {
+      const restored = doc.getElementById(focusTargetId);
       if (restored instanceof HTMLElement) {
         restored.focus();
-        if (restored instanceof HTMLInputElement && selStart !== null && selEnd !== null) {
+        if (!isExplicitFocus && restored instanceof HTMLInputElement && selStart !== null && selEnd !== null) {
           try {
             restored.setSelectionRange(selStart, selEnd);
           } catch {
@@ -241,12 +318,20 @@ export class MJBulkEditStudioController {
   private renderHeaderActions(doc: Document): HTMLElement {
     const actions = makeEl(doc, 'div', 'mj-bes-header-actions');
 
-    const loadBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm', 'Load Template ▾');
+    const tplCountSuffix = this.state.Templates.length > 0 ? ` (${this.state.Templates.length})` : '';
+    const loadBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm', `Load Template${tplCountSuffix} ▾`);
     loadBtn.type = 'button';
     loadBtn.setAttribute('aria-expanded', String(this.templatePopoverOpen));
     loadBtn.setAttribute('aria-haspopup', 'menu');
     loadBtn.addEventListener('click', () => {
       this.templatePopoverOpen = !this.templatePopoverOpen;
+      if (this.templatePopoverOpen) {
+        this.closeFieldPicker();
+        this.saveTemplateOpen = false;
+        this.templateSearchQuery = '';
+        this.pendingFocusId = 'mj-bes-tpl-search';
+        this.onTemplatesRefreshRequested?.();
+      }
       this.render();
     });
     actions.appendChild(loadBtn);
@@ -254,9 +339,15 @@ export class MJBulkEditStudioController {
     if (this.state.CanSaveTemplate && this.onSaveTemplateRequested) {
       const saveBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm', 'Save Template');
       saveBtn.type = 'button';
+      saveBtn.setAttribute('aria-expanded', String(this.saveTemplateOpen));
       saveBtn.disabled = this.state.Rules.length === 0 || this.state.Progress.IsRunning;
       saveBtn.addEventListener('click', () => {
         this.saveTemplateOpen = !this.saveTemplateOpen;
+        if (this.saveTemplateOpen) {
+          this.templatePopoverOpen = false;
+          this.closeFieldPicker();
+          this.pendingFocusId = 'mj-bes-save-tpl-name';
+        }
         this.render();
       });
       actions.appendChild(saveBtn);
@@ -277,52 +368,94 @@ export class MJBulkEditStudioController {
 
   private renderTemplatePopover(doc: Document): HTMLElement {
     const pop = makeEl(doc, 'div', 'mj-bes-template-popover');
-    pop.setAttribute('role', 'menu');
-    pop.setAttribute('aria-label', 'Bulk Edit Templates');
+    pop.dataset['testid'] = 'bulk-edit-template-popover';
 
+    const header = makeEl(doc, 'div', 'mj-bes-popover-search-wrap');
+    const search = makeEl(doc, 'input', 'mj-bes-field-search');
+    search.id = 'mj-bes-tpl-search';
+    search.type = 'text';
+    search.placeholder = `Search ${this.state.EntityDisplayName} templates…`;
+    search.value = this.templateSearchQuery;
+    search.setAttribute('aria-label', 'Search saved templates');
+    search.addEventListener('input', () => {
+      this.templateSearchQuery = search.value;
+      const menuHost = pop.querySelector('.mj-bes-tpl-list-host');
+      if (menuHost instanceof HTMLElement) {
+        menuHost.innerHTML = '';
+        menuHost.appendChild(this.renderTemplateList(doc));
+      }
+    });
+    header.appendChild(search);
+    pop.appendChild(header);
+
+    const listHost = makeEl(doc, 'div', 'mj-bes-tpl-list-host');
+    listHost.appendChild(this.renderTemplateList(doc));
+    pop.appendChild(listHost);
+    return pop;
+  }
+
+  private renderTemplateList(doc: Document): HTMLElement {
+    const filtered = FilterBulkEditTemplates(this.state.Templates, this.templateSearchQuery);
     if (this.state.Templates.length === 0) {
-      pop.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'mj-bes-popover-empty',
-          `No FieldRules templates found for ${this.state.EntityDisplayName}.`,
-        ),
-      );
-      return pop;
+      const msg = this.state.TemplateFeedback?.IsLoadingTemplates
+        ? 'Loading saved templates…'
+        : `No FieldRules templates found for ${this.state.EntityDisplayName}.`;
+      return makeEl(doc, 'div', 'mj-bes-popover-empty', msg);
+    }
+    if (filtered.length === 0) {
+      return makeEl(doc, 'div', 'mj-bes-popover-empty', 'No templates match your search.');
     }
 
-    pop.appendChild(makeEl(doc, 'div', 'mj-bes-popover-label', 'Available Templates (Record Processes)'));
-    for (const tpl of this.state.Templates) {
-      const item = makeEl(doc, 'button', 'mj-bes-popover-item');
+    const menu = makeEl(doc, 'div', 'mj-bes-popover-menu');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Bulk Edit Templates');
+
+    for (const tpl of filtered) {
+      const isActive = Boolean(this.state.ActiveTemplateId && idsEqual(tpl.ID, this.state.ActiveTemplateId));
+      const item = makeEl(
+        doc,
+        'button',
+        isActive ? 'mj-bes-popover-item mj-bes-popover-item--active' : 'mj-bes-popover-item',
+      );
       item.type = 'button';
       item.setAttribute('role', 'menuitem');
 
       const titleLine = makeEl(doc, 'div', 'mj-bes-popover-item-title');
-      titleLine.appendChild(makeEl(doc, 'span', '', tpl.Name));
-      titleLine.appendChild(makeEl(doc, 'span', 'mj-bes-scope-tag', tpl.ScopeLabel));
+      const leftTitle = makeEl(doc, 'span', 'mj-bes-popover-item-name');
+      if (isActive) {
+        leftTitle.appendChild(makeEl(doc, 'span', 'mj-bes-check-mark', '✓ '));
+      }
+      leftTitle.appendChild(doc.createTextNode(tpl.Name));
+      titleLine.appendChild(leftTitle);
+
+      const ruleWord = tpl.RulesCount === 1 ? 'rule' : 'rules';
+      titleLine.appendChild(makeEl(doc, 'span', 'mj-bes-scope-tag', `${tpl.RulesCount} ${ruleWord}`));
       item.appendChild(titleLine);
 
-      item.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'mj-bes-popover-item-sub',
-          tpl.RuleSummary || `${tpl.RulesCount} rule(s)`,
-        ),
-      );
+      const subText = tpl.RuleSummary || tpl.Description || `${tpl.RulesCount} ${ruleWord}`;
+      item.appendChild(makeEl(doc, 'div', 'mj-bes-popover-item-sub', subText));
       item.addEventListener('click', () => {
         this.templatePopoverOpen = false;
+        this.templateSearchQuery = '';
         this.onTemplateSelected?.(tpl.ID);
         this.render();
       });
-      pop.appendChild(item);
+      menu.appendChild(item);
     }
-    return pop;
+    return menu;
   }
 
   private renderBody(doc: Document): HTMLElement {
     const body = makeEl(doc, 'div', 'mj-bes-body');
+
+    const tplFeedback = this.state.TemplateFeedback;
+    if (
+      tplFeedback?.StatusMessage &&
+      tplFeedback.StatusMessage !== this.dismissedTemplateStatus &&
+      !this.saveTemplateOpen
+    ) {
+      body.appendChild(this.renderTemplateStatusBanner(doc, tplFeedback.StatusMessage));
+    }
 
     if (this.saveTemplateOpen && this.state.CanSaveTemplate) {
       body.appendChild(this.renderSaveTemplateBar(doc));
@@ -368,43 +501,110 @@ export class MJBulkEditStudioController {
     return body;
   }
 
-  private renderSaveTemplateBar(doc: Document): HTMLElement {
-    const bar = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--info');
-    const row = makeEl(doc, 'div', 'mj-bes-ai-row');
-    const input = makeEl(doc, 'input', 'mj-bes-ctrl');
-    input.id = 'mj-bes-save-tpl-name';
-    input.type = 'text';
-    input.placeholder = 'Template name (e.g., Q1 Renewal Follow-Up)';
-    input.value = this.saveTemplateName;
-    input.setAttribute('aria-label', 'Template name');
-    input.style.flex = '1';
-    input.addEventListener('input', () => {
-      this.saveTemplateName = input.value;
-    });
-    row.appendChild(input);
-
-    const confirmBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm mj-bes-action--primary', 'Save');
-    confirmBtn.type = 'button';
-    confirmBtn.addEventListener('click', () => {
-      const trimmed = this.saveTemplateName.trim();
-      if (!trimmed) return;
-      this.saveTemplateOpen = false;
-      this.saveTemplateName = '';
-      this.onSaveTemplateRequested?.(trimmed);
+  private renderTemplateStatusBanner(doc: Document, message: string): HTMLElement {
+    const banner = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--success mj-bes-tpl-status');
+    banner.setAttribute('role', 'status');
+    banner.dataset['testid'] = 'bulk-edit-template-status';
+    banner.appendChild(makeEl(doc, 'span', '', `✓ ${message}`));
+    const dismissBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm mj-bes-action--ghost', '✕');
+    dismissBtn.type = 'button';
+    dismissBtn.setAttribute('aria-label', 'Dismiss template notice');
+    dismissBtn.addEventListener('click', () => {
+      this.dismissedTemplateStatus = message;
       this.render();
     });
-    row.appendChild(confirmBtn);
+    banner.appendChild(dismissBtn);
+    return banner;
+  }
+
+  private renderSaveTemplateBar(doc: Document): HTMLElement {
+    const feedback = this.state.TemplateFeedback;
+    const isSaving = Boolean(feedback?.IsSaving);
+    const card = makeEl(doc, 'section', 'mj-bes-save-tpl-card');
+    card.setAttribute('aria-label', 'Save Bulk Edit Template');
+    card.dataset['testid'] = 'bulk-edit-save-template-card';
+
+    const head = makeEl(doc, 'div', 'mj-bes-save-tpl-head');
+    head.appendChild(makeEl(doc, 'strong', 'mj-bes-save-tpl-title', 'Save Rules as Reusable Template'));
+    const ruleWord = this.state.Rules.length === 1 ? 'rule' : 'rules';
+    head.appendChild(makeEl(doc, 'span', 'mj-bes-scope-tag', `${this.state.Rules.length} ${ruleWord}`));
+    card.appendChild(head);
+
+    const submitSave = (): void => {
+      const trimmed = this.saveTemplateName.trim();
+      if (!trimmed || isSaving) return;
+      const desc = this.saveTemplateDescription.trim() || undefined;
+      this.onSaveTemplateRequested?.(trimmed, desc);
+    };
+
+    const fields = makeEl(doc, 'div', 'mj-bes-save-tpl-fields');
+    const nameInput = makeEl(doc, 'input', 'mj-bes-ctrl');
+    nameInput.id = 'mj-bes-save-tpl-name';
+    nameInput.type = 'text';
+    nameInput.placeholder = 'Template name (e.g., Standardize People Names)';
+    nameInput.value = this.saveTemplateName;
+    nameInput.disabled = isSaving;
+    nameInput.setAttribute('aria-label', 'Template name');
+    nameInput.addEventListener('input', () => {
+      this.saveTemplateName = nameInput.value;
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitSave();
+      }
+    });
+    fields.appendChild(nameInput);
+
+    const descInput = makeEl(doc, 'input', 'mj-bes-ctrl');
+    descInput.id = 'mj-bes-save-tpl-desc';
+    descInput.type = 'text';
+    descInput.placeholder = 'Optional description (what these rules do)…';
+    descInput.value = this.saveTemplateDescription;
+    descInput.disabled = isSaving;
+    descInput.setAttribute('aria-label', 'Template description');
+    descInput.addEventListener('input', () => {
+      this.saveTemplateDescription = descInput.value;
+    });
+    descInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitSave();
+      }
+    });
+    fields.appendChild(descInput);
+    card.appendChild(fields);
+
+    if (feedback?.ErrorMessage) {
+      const err = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--error', feedback.ErrorMessage);
+      err.setAttribute('role', 'alert');
+      err.dataset['testid'] = 'bulk-edit-template-error';
+      card.appendChild(err);
+    }
+
+    const actions = makeEl(doc, 'div', 'mj-bes-save-tpl-actions');
+    const confirmBtn = makeEl(
+      doc,
+      'button',
+      'mj-bes-action mj-bes-action--sm mj-bes-action--primary',
+      isSaving ? 'Saving…' : 'Save Template',
+    );
+    confirmBtn.type = 'button';
+    confirmBtn.disabled = isSaving;
+    confirmBtn.addEventListener('click', submitSave);
+    actions.appendChild(confirmBtn);
 
     const cancelBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm mj-bes-action--ghost', 'Cancel');
     cancelBtn.type = 'button';
+    cancelBtn.disabled = isSaving;
     cancelBtn.addEventListener('click', () => {
       this.saveTemplateOpen = false;
       this.render();
     });
-    row.appendChild(cancelBtn);
+    actions.appendChild(cancelBtn);
+    card.appendChild(actions);
 
-    bar.appendChild(row);
-    return bar;
+    return card;
   }
 
   private renderAiBar(doc: Document): HTMLElement {
@@ -577,30 +777,7 @@ export class MJBulkEditStudioController {
     const top = makeEl(doc, 'div', 'mj-bes-rule-top');
     top.appendChild(makeEl(doc, 'span', 'mj-bes-rule-num', String(index + 1)));
 
-    const fieldSelect = makeEl(doc, 'select', 'mj-bes-ctrl');
-    fieldSelect.id = `mj-bes-rule-target-${rule.Id}`;
-    fieldSelect.setAttribute('aria-label', `Rule ${index + 1} target field`);
-    fieldSelect.disabled = this.state.Progress.IsRunning;
-    for (const field of this.state.WritableFields) {
-      const opt = makeEl(doc, 'option', '', field.DisplayName);
-      opt.value = field.Name;
-      opt.selected = field.Name === rule.TargetField;
-      fieldSelect.appendChild(opt);
-    }
-    fieldSelect.addEventListener('change', () => {
-      const nextMeta = this.state.WritableFields.find((f) => f.Name === fieldSelect.value);
-      const nextStatic =
-        nextMeta?.DataType === 'valuelist' && nextMeta.ValueListOptions.length > 0
-          ? nextMeta.ValueListOptions[0]
-          : nextMeta?.DataType === 'boolean'
-            ? true
-            : '';
-      this.patchRule(index, {
-        TargetField: fieldSelect.value,
-        StaticValue: rule.SourceKind === 'static' ? nextStatic : rule.StaticValue,
-      });
-    });
-    top.appendChild(fieldSelect);
+    top.appendChild(this.renderFieldCombobox(doc, rule, index));
 
     if (isPower) {
       top.appendChild(this.renderSourceKindSelect(doc, rule, index));
@@ -631,6 +808,188 @@ export class MJBulkEditStudioController {
     top.appendChild(delBtn);
 
     return top;
+  }
+
+  private renderFieldCombobox(
+    doc: Document,
+    rule: BulkEditStudioDraftRule,
+    index: number,
+  ): HTMLElement {
+    const isOpen = this.openFieldPickerRuleId === rule.Id;
+    const currentField = this.state.WritableFields.find((f) => f.Name === rule.TargetField);
+    const wrap = makeEl(doc, 'div', 'mj-bes-field-picker');
+    wrap.dataset['rulePickerId'] = rule.Id;
+
+    const trigger = makeEl(
+      doc,
+      'button',
+      isOpen ? 'mj-bes-field-trigger mj-bes-field-trigger--open' : 'mj-bes-field-trigger',
+    );
+    trigger.id = `mj-bes-rule-target-${rule.Id}`;
+    trigger.type = 'button';
+    trigger.disabled = this.state.Progress.IsRunning;
+    trigger.setAttribute('aria-label', `Rule ${index + 1} target field`);
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', String(isOpen));
+    trigger.dataset['testid'] = `bulk-edit-field-trigger-${index + 1}`;
+
+    trigger.appendChild(
+      makeEl(doc, 'span', 'mj-bes-field-trigger-name', currentField?.DisplayName ?? (rule.TargetField || 'Select field…')),
+    );
+    const metaRight = makeEl(doc, 'span', 'mj-bes-field-trigger-meta');
+    metaRight.appendChild(makeEl(doc, 'span', 'mj-bes-type-chip', GetBulkEditFieldTypeLabel(currentField)));
+    const caret = makeEl(doc, 'span', 'mj-bes-caret', '▾');
+    caret.setAttribute('aria-hidden', 'true');
+    metaRight.appendChild(caret);
+    trigger.appendChild(metaRight);
+
+    trigger.addEventListener('click', () => {
+      if (isOpen) {
+        this.closeFieldPicker();
+      } else {
+        this.templatePopoverOpen = false;
+        this.openFieldPickerRuleId = rule.Id;
+        this.fieldPickerQuery = '';
+        this.fieldPickerHighlightIndex = Math.max(
+          0,
+          this.state.WritableFields.findIndex((f) => f.Name === rule.TargetField),
+        );
+        this.pendingFocusId = `mj-bes-field-search-${rule.Id}`;
+      }
+      this.render();
+    });
+    wrap.appendChild(trigger);
+
+    if (isOpen) {
+      wrap.appendChild(this.renderFieldComboboxPopover(doc, rule, index));
+    }
+    return wrap;
+  }
+
+  private renderFieldComboboxPopover(
+    doc: Document,
+    rule: BulkEditStudioDraftRule,
+    index: number,
+  ): HTMLElement {
+    const pop = makeEl(doc, 'div', 'mj-bes-field-popover');
+    pop.dataset['testid'] = 'bulk-edit-field-popover';
+
+    const searchWrap = makeEl(doc, 'div', 'mj-bes-popover-search-wrap');
+    const search = makeEl(doc, 'input', 'mj-bes-field-search');
+    search.id = `mj-bes-field-search-${rule.Id}`;
+    search.type = 'text';
+    search.placeholder = `Search ${this.state.WritableFields.length} writable fields…`;
+    search.value = this.fieldPickerQuery;
+    search.setAttribute('aria-label', `Search writable fields for rule ${index + 1}`);
+    searchWrap.appendChild(search);
+    pop.appendChild(searchWrap);
+
+    const listHost = makeEl(doc, 'div', 'mj-bes-field-list-host');
+    const refreshList = (): void => {
+      listHost.innerHTML = '';
+      listHost.appendChild(this.renderFieldOptionsList(doc, rule, index));
+    };
+    refreshList();
+    pop.appendChild(listHost);
+
+    search.addEventListener('input', () => {
+      this.fieldPickerQuery = search.value;
+      this.fieldPickerHighlightIndex = 0;
+      refreshList();
+    });
+    search.addEventListener('keydown', (e) => {
+      const filtered = FilterBulkEditFieldOptions(this.state.WritableFields, this.fieldPickerQuery);
+      if (e.key === 'ArrowDown' && filtered.length > 0) {
+        e.preventDefault();
+        this.fieldPickerHighlightIndex = (this.fieldPickerHighlightIndex + 1) % filtered.length;
+        refreshList();
+      } else if (e.key === 'ArrowUp' && filtered.length > 0) {
+        e.preventDefault();
+        this.fieldPickerHighlightIndex = (this.fieldPickerHighlightIndex - 1 + filtered.length) % filtered.length;
+        refreshList();
+      } else if (e.key === 'Enter' && filtered.length > 0) {
+        e.preventDefault();
+        const chosen = filtered[this.fieldPickerHighlightIndex] ?? filtered[0];
+        if (chosen) {
+          this.selectFieldForRule(index, rule, chosen);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeFieldPicker();
+        this.pendingFocusId = `mj-bes-rule-target-${rule.Id}`;
+        this.render();
+      }
+    });
+
+    return pop;
+  }
+
+  private renderFieldOptionsList(
+    doc: Document,
+    rule: BulkEditStudioDraftRule,
+    index: number,
+  ): HTMLElement {
+    const filtered = FilterBulkEditFieldOptions(this.state.WritableFields, this.fieldPickerQuery);
+    if (filtered.length === 0) {
+      return makeEl(doc, 'div', 'mj-bes-popover-empty', 'No matching writable fields.');
+    }
+
+    const listbox = makeEl(doc, 'div', 'mj-bes-field-list');
+    listbox.setAttribute('role', 'listbox');
+    listbox.setAttribute('aria-label', `Writable fields for rule ${index + 1}`);
+
+    filtered.forEach((field, optIdx) => {
+      const isSelected = field.Name === rule.TargetField;
+      const isHighlighted = optIdx === this.fieldPickerHighlightIndex;
+      const cls = [
+        'mj-bes-field-option',
+        isSelected ? 'mj-bes-field-option--selected' : '',
+        isHighlighted ? 'mj-bes-field-option--active' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const optBtn = makeEl(doc, 'button', cls);
+      optBtn.type = 'button';
+      optBtn.setAttribute('role', 'option');
+      optBtn.setAttribute('aria-selected', String(isSelected));
+      optBtn.dataset['fieldName'] = field.Name;
+
+      const left = makeEl(doc, 'span', 'mj-bes-field-opt-left');
+      left.appendChild(makeEl(doc, 'span', 'mj-bes-field-opt-check', isSelected ? '✓' : ''));
+      const nameStack = makeEl(doc, 'span', 'mj-bes-field-opt-names');
+      nameStack.appendChild(makeEl(doc, 'span', 'mj-bes-field-opt-label', field.DisplayName));
+      if (field.Name.toLowerCase() !== field.DisplayName.toLowerCase()) {
+        nameStack.appendChild(makeEl(doc, 'span', 'mj-bes-field-opt-tech', field.Name));
+      }
+      left.appendChild(nameStack);
+      optBtn.appendChild(left);
+      optBtn.appendChild(makeEl(doc, 'span', 'mj-bes-type-chip', GetBulkEditFieldTypeLabel(field)));
+
+      optBtn.addEventListener('click', () => this.selectFieldForRule(index, rule, field));
+      listbox.appendChild(optBtn);
+    });
+
+    return listbox;
+  }
+
+  private selectFieldForRule(
+    index: number,
+    rule: BulkEditStudioDraftRule,
+    nextMeta: BulkEditStudioFieldOption,
+  ): void {
+    const nextStatic =
+      nextMeta.DataType === 'valuelist' && nextMeta.ValueListOptions.length > 0
+        ? (nextMeta.ValueListOptions[0] ?? '')
+        : nextMeta.DataType === 'boolean'
+          ? true
+          : '';
+    this.closeFieldPicker();
+    this.pendingFocusId = `mj-bes-rule-target-${rule.Id}`;
+    this.patchRule(index, {
+      TargetField: nextMeta.Name,
+      StaticValue: rule.SourceKind === 'static' ? nextStatic : rule.StaticValue,
+    });
   }
 
   private renderSourceKindSelect(doc: Document, rule: BulkEditStudioDraftRule, index: number): HTMLSelectElement {

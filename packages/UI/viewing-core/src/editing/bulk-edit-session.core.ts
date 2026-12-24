@@ -629,10 +629,16 @@ export class BulkEditSessionCore {
       const needsPower = hydrated.some((r) => r.SourceKind !== 'static' || r.Condition.trim().length > 0);
       this.activeTemplateId = tpl.ID;
       this.previewToken = undefined;
-    this.previewTokenKeys = [];
+      this.previewTokenKeys = [];
       this.updateState({
         Mode: needsPower && this.state.Capabilities.CanUseRules ? 'rules' : this.state.Mode,
         Rules: hydrated,
+        ActiveTemplateId: tpl.ID,
+        TemplateFeedback: {
+          IsSaving: false,
+          IsLoadingTemplates: false,
+          StatusMessage: `Loaded template "${tpl.Name}".`,
+        },
         Preview: { ...this.state.Preview, IsStale: true },
       });
       void this.RecomputeLiveRowPreviewsAsync();
@@ -642,10 +648,54 @@ export class BulkEditSessionCore {
     }
   }
 
+  /** Refreshes the entity's saved `MJ: Record Processes` FieldRules templates non-blockingly. */
+  public async RefreshTemplatesAsync(): Promise<void> {
+    this.updateState({
+      TemplateFeedback: {
+        ...(this.state.TemplateFeedback ?? { IsSaving: false, IsLoadingTemplates: false }),
+        IsLoadingTemplates: true,
+      },
+    });
+    await this.loadTemplatesAsync();
+    this.updateState({
+      TemplateFeedback: {
+        ...(this.state.TemplateFeedback ?? { IsSaving: false, IsLoadingTemplates: false }),
+        IsLoadingTemplates: false,
+      },
+    });
+  }
+
   /** Persists the current draft rules as a reusable `MJ: Record Processes` (`WorkType = 'FieldRules'`) template. */
-  public async SaveAsTemplateAsync(name: string): Promise<boolean> {
+  public async SaveAsTemplateAsync(name: string, description?: string): Promise<boolean> {
     const trimmed = name.trim();
-    if (!trimmed || !this.state.CanSaveTemplate) return false;
+    if (!trimmed) {
+      this.updateState({
+        TemplateFeedback: {
+          IsSaving: false,
+          IsLoadingTemplates: false,
+          ErrorMessage: 'Enter a template name before saving.',
+        },
+      });
+      return false;
+    }
+    if (!this.state.CanSaveTemplate) {
+      this.updateState({
+        TemplateFeedback: {
+          IsSaving: false,
+          IsLoadingTemplates: false,
+          ErrorMessage: 'You do not have permission to save shared templates.',
+        },
+      });
+      return false;
+    }
+
+    this.updateState({
+      TemplateFeedback: {
+        IsSaving: true,
+        IsLoadingTemplates: false,
+      },
+    });
+
     try {
       const rp = await this.provider.GetEntityObject<MJRecordProcessEntity>(
         'MJ: Record Processes',
@@ -653,7 +703,10 @@ export class BulkEditSessionCore {
       );
       rp.NewRecord();
       rp.Name = trimmed;
+      rp.Description = description?.trim() ? description.trim() : null;
       rp.EntityID = this.entity.ID;
+      const defaultScopeType: MJRecordProcessEntity['ScopeType'] = 'Filter';
+      rp.ScopeType = defaultScopeType;
       rp.WorkType = 'FieldRules';
       rp.Status = 'Active';
       rp.OnDemandEnabled = true;
@@ -662,12 +715,38 @@ export class BulkEditSessionCore {
       // Canonical top-level FieldRuleSet shape required by RecordProcessExecutor.BuildProcessor
       rp.Configuration = JSON.stringify(this.ToFieldRuleSet());
       const saved = await rp.Save();
-      if (saved) {
-        this.activeTemplateId = rp.ID;
-        await this.loadTemplatesAsync();
+      if (!saved) {
+        const errMsg = rp.LatestResult?.CompleteMessage?.trim() || 'Failed to save template.';
+        this.updateState({
+          TemplateFeedback: {
+            IsSaving: false,
+            IsLoadingTemplates: false,
+            ErrorMessage: errMsg,
+          },
+        });
+        return false;
       }
-      return saved;
-    } catch {
+
+      this.activeTemplateId = rp.ID;
+      await this.loadTemplatesAsync();
+      this.updateState({
+        ActiveTemplateId: this.activeTemplateId,
+        TemplateFeedback: {
+          IsSaving: false,
+          IsLoadingTemplates: false,
+          StatusMessage: `Saved template "${trimmed}".`,
+        },
+      });
+      return true;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.updateState({
+        TemplateFeedback: {
+          IsSaving: false,
+          IsLoadingTemplates: false,
+          ErrorMessage: errMsg || 'Failed to save template.',
+        },
+      });
       return false;
     }
   }
@@ -702,6 +781,8 @@ export class BulkEditSessionCore {
       LookupEntities: lookupEntities,
       PromptOptions: promptOptions,
       Templates: [],
+      ActiveTemplateId: undefined,
+      TemplateFeedback: { IsSaving: false, IsLoadingTemplates: false },
       CanSaveTemplate: canSaveTemplate,
       Rules: initialRules,
       LiveRowPreviews: {},

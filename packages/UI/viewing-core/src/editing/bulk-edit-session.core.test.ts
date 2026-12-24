@@ -647,4 +647,73 @@ describe('BulkEditAuthPolicy & BulkEditSessionCore (L2 pure TS)', () => {
     expect(snap.Preview.TotalRecordCount).toBe(120);
     expect(snap.Preview.Items.every((i) => i.RecordDisplayName === 'Jarek Ledoux')).toBe(true);
   });
+
+  it('SaveAsTemplateAsync sets ScopeType=Filter + Description, surfaces LatestResult.CompleteMessage on failure, and refreshes Templates on success', async () => {
+    const entity = makeEntity();
+    const rpEntity = makeEntity();
+    Object.defineProperty(rpEntity, 'Name', { value: 'MJ: Record Processes', configurable: true });
+
+    let savedRecord: Record<string, unknown> | null = null;
+    let shouldSucceed = false;
+
+    const provider = makeProvider(entity, { allowRoot: true, allowQuick: true, allowRules: true });
+    provider.EntityByName = (name: string) => {
+      if (name.toLowerCase() === 'mj: record processes') return rpEntity;
+      if (name.toLowerCase() === entity.Name.toLowerCase()) return entity;
+      return undefined;
+    };
+    (provider.GetEntityObject as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      const rec: Record<string, unknown> = {
+        ID: 'rp-new-1',
+        LatestResult: { CompleteMessage: 'DB constraint failure: ScopeType invalid' },
+        NewRecord: vi.fn(),
+        Save: vi.fn(async () => {
+          savedRecord = { ...rec };
+          return shouldSucceed;
+        }),
+      };
+      return rec;
+    });
+
+    const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({
+        Success: true,
+        Results: [
+          {
+            ID: 'rp-new-1',
+            Name: 'People Cleanup',
+            Description: 'Standardizes middle and last name',
+            Configuration: JSON.stringify({ Rules: [{ TargetField: 'LastName', Source: { Kind: 'static', Value: 'Chen' } }] }),
+          },
+        ],
+      }),
+    } as unknown as RunView);
+
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: makeUser(),
+      Provider: provider,
+      SelectedRows: [{ ID: '1', LastName: 'Chen', Status: 'Lead' }],
+    });
+
+    // Failure case: surfaces exact LatestResult.CompleteMessage instead of failing silently
+    const failed = await session.SaveAsTemplateAsync('People Cleanup', 'Standardizes middle and last name');
+    expect(failed).toBe(false);
+    expect(savedRecord?.['ScopeType']).toBe('Filter');
+    expect(savedRecord?.['Description']).toBe('Standardizes middle and last name');
+    expect(session.GetSnapshot().TemplateFeedback?.ErrorMessage).toContain('DB constraint failure');
+
+    // Success case: sets ActiveTemplateId, refreshes Templates immediately, sets green StatusMessage
+    shouldSucceed = true;
+    const ok = await session.SaveAsTemplateAsync('People Cleanup', 'Standardizes middle and last name');
+    expect(ok).toBe(true);
+    const snap = session.GetSnapshot();
+    expect(snap.ActiveTemplateId).toBe('rp-new-1');
+    expect(snap.Templates).toHaveLength(1);
+    expect(snap.Templates[0]?.Name).toBe('People Cleanup');
+    expect(snap.TemplateFeedback?.ErrorMessage).toBeUndefined();
+    expect(snap.TemplateFeedback?.StatusMessage).toContain('Saved template "People Cleanup".');
+
+    rvSpy.mockRestore();
+  });
 });

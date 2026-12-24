@@ -179,6 +179,14 @@ export interface BulkEditStudioProgressState {
   ErrorMessage?: string;
 }
 
+/** Status and error feedback for saving or loading Bulk Edit templates. */
+export interface BulkEditStudioTemplateFeedback {
+  IsSaving: boolean;
+  IsLoadingTemplates: boolean;
+  StatusMessage?: string;
+  ErrorMessage?: string;
+}
+
 /** State of the "Just Ask for Bulk Edit" AI assistant bar. */
 export interface BulkEditStudioAiState {
   PromptText: string;
@@ -201,6 +209,8 @@ export interface BulkEditStudioViewState {
   LookupEntities: readonly BulkEditStudioLookupEntityOption[];
   PromptOptions: readonly BulkEditStudioPromptOption[];
   Templates: readonly BulkEditStudioTemplateOption[];
+  ActiveTemplateId?: string;
+  TemplateFeedback?: BulkEditStudioTemplateFeedback;
   CanSaveTemplate: boolean;
   Rules: readonly BulkEditStudioDraftRule[];
   LiveRowPreviews: Readonly<Record<string, BulkEditStudioLiveRowPreview>>;
@@ -566,6 +576,52 @@ export function DraftRequiresDryRunPreview(
     (rule) =>
       rule.SourceKind !== 'static' ||
       rule.Condition.trim().length > 0,
+  );
+}
+
+/** Returns a concise human-readable type chip label for a writable field option. */
+export function GetBulkEditFieldTypeLabel(field: BulkEditStudioFieldOption | undefined): string {
+  if (!field) return 'Text';
+  if (field.RelatedEntityName) return 'Link';
+  switch (field.DataType) {
+    case 'valuelist':
+      return 'Choice';
+    case 'date':
+      return 'Date';
+    case 'number':
+      return 'Number';
+    case 'boolean':
+      return 'Boolean';
+    case 'string':
+    default:
+      return 'Text';
+  }
+}
+
+/** Filters writable fields by case-insensitive substring match on DisplayName or technical Name. */
+export function FilterBulkEditFieldOptions(
+  fields: readonly BulkEditStudioFieldOption[],
+  query: string,
+): BulkEditStudioFieldOption[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...fields];
+  return fields.filter(
+    (f) => f.DisplayName.toLowerCase().includes(q) || f.Name.toLowerCase().includes(q),
+  );
+}
+
+/** Filters saved templates by case-insensitive substring match on Name, Description, or RuleSummary. */
+export function FilterBulkEditTemplates(
+  templates: readonly BulkEditStudioTemplateOption[],
+  query: string,
+): BulkEditStudioTemplateOption[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...templates];
+  return templates.filter(
+    (t) =>
+      t.Name.toLowerCase().includes(q) ||
+      (t.Description ?? '').toLowerCase().includes(q) ||
+      t.RuleSummary.toLowerCase().includes(q),
   );
 }
 

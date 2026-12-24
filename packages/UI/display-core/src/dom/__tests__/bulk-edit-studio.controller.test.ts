@@ -4,7 +4,10 @@ import axe from 'axe-core';
 import {
   CreateDefaultBulkEditDraftRule,
   DraftRequiresDryRunPreview,
+  FilterBulkEditFieldOptions,
   FilterBulkEditPreviewGroups,
+  FilterBulkEditTemplates,
+  GetBulkEditFieldTypeLabel,
   FormatRecordKeyDisplay,
   GroupBulkEditPreviewByRecord,
   type BulkEditStudioDiffItem,
@@ -395,5 +398,135 @@ describe('MJBulkEditStudioController (L1 Pure DOM + WCAG 2.1 AA Light/Dark)', ()
       IsAbbreviatedKey: true,
       FullKeyTooltip: 'OrgID: EF2AC8EB-D54D-5225-B884-0004DE978652 · PersonID: 4FF5A9B0-1234-5678-90AB-CDEF12345678',
     });
+  });
+
+  it('renders searchable type-ahead field combobox with type chips, live filtering, keyboard selection, and Row 1 human vs key label polish', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onRulesChange = vi.fn();
+    const state = makeState({
+      Mode: 'rules',
+      LiveRowPreviews: {
+        r1: { RuleId: 'r1', RecordLabel: 'Jarek Ledoux-Y', OldValue: 'Lead', NewValue: 'Active', Skipped: false },
+      },
+    });
+
+    // Pure L0 field/template helpers
+    expect(GetBulkEditFieldTypeLabel(state.WritableFields[0])).toBe('Choice');
+    expect(GetBulkEditFieldTypeLabel(state.WritableFields[1])).toBe('Text');
+    expect(GetBulkEditFieldTypeLabel(state.WritableFields[2])).toBe('Date');
+    expect(FilterBulkEditFieldOptions(state.WritableFields, 'last').map((f) => f.Name)).toEqual(['LastName']);
+    expect(FilterBulkEditTemplates(state.Templates, 'renewal')).toHaveLength(1);
+
+    const ctrl = new MJBulkEditStudioController({
+      Container: host,
+      State: state,
+      OnRulesChange: onRulesChange,
+    });
+
+    // Row 1 live preview shows human name WITHOUT stray # prefix
+    expect(host.querySelector('.mj-bes-live-eval')?.textContent).toContain('Row 1 (Jarek Ledoux-Y):');
+    expect(host.querySelector('.mj-bes-live-eval')?.textContent).not.toContain('Row 1 (#Jarek');
+
+    // Open searchable combobox trigger
+    const trigger = host.querySelector('[data-testid="bulk-edit-field-trigger-1"]') as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+    expect(trigger.textContent).toContain('Status');
+    expect(trigger.textContent).toContain('Choice');
+    trigger.click();
+
+    const search = host.querySelector('.mj-bes-field-search') as HTMLInputElement;
+    expect(search).not.toBeNull();
+    search.value = 'last';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const options = Array.from(host.querySelectorAll('[role="option"]'));
+    expect(options).toHaveLength(1);
+    expect(options[0]?.textContent).toContain('Last Name');
+    expect(options[0]?.textContent).toContain('LastName');
+
+    // Verify open combobox passes axe-core in Light & Dark
+    document.documentElement.setAttribute('data-theme', 'light');
+    expect((await axe.run(host, { rules: JSDOM_DISABLED_AXE_RULES })).violations).toEqual([]);
+    document.documentElement.setAttribute('data-theme', 'dark');
+    expect((await axe.run(host, { rules: JSDOM_DISABLED_AXE_RULES })).violations).toEqual([]);
+
+    // Keyboard Enter selects filtered option
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(onRulesChange).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ TargetField: 'LastName' })]),
+    );
+
+    // Unnamed UUID Row 1 label keeps # short-SHA prefix
+    ctrl.Update({
+      State: {
+        ...state,
+        LiveRowPreviews: {
+          r1: {
+            RuleId: 'r1',
+            RecordLabel: 'ID|EF2AC8EB-D54D-5225-B884-0004DE978652',
+            OldValue: 'Lead',
+            NewValue: 'Active',
+            Skipped: false,
+          },
+        },
+      },
+    });
+    expect(host.querySelector('.mj-bes-live-eval')?.textContent).toContain('Row 1 (#ef2ac8eb):');
+
+    ctrl.Destroy();
+  });
+
+  it('opens inline Save Template card, submits name & description, displays error on failure, and auto-closes with green confirmation on success', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onSave = vi.fn();
+    const onRefresh = vi.fn();
+    const state = makeState();
+
+    const ctrl = new MJBulkEditStudioController({
+      Container: host,
+      State: state,
+      OnSaveTemplateRequested: onSave,
+      OnTemplatesRefreshRequested: onRefresh,
+    });
+
+    // Opening Load Template triggers non-blocking refresh
+    const loadBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Load Template'));
+    loadBtn?.click();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // Open Save Template card
+    const saveBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Save Template');
+    saveBtn?.click();
+    const nameInput = host.querySelector('#mj-bes-save-tpl-name') as HTMLInputElement;
+    const descInput = host.querySelector('#mj-bes-save-tpl-desc') as HTMLInputElement;
+    nameInput.value = 'Normalize Contacts';
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    descInput.value = 'Sets status and trims last name';
+    descInput.dispatchEvent(new Event('input', { bubbles: true }));
+    nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(onSave).toHaveBeenCalledWith('Normalize Contacts', 'Sets status and trims last name');
+
+    // Simulate saving -> error: card stays open and surfaces exact error message
+    ctrl.Update({ State: { ...state, TemplateFeedback: { IsSaving: true, IsLoadingTemplates: false } } });
+    ctrl.Update({
+      State: { ...state, TemplateFeedback: { IsSaving: false, IsLoadingTemplates: false, ErrorMessage: 'ScopeType required' } },
+    });
+    expect(host.querySelector('[data-testid="bulk-edit-save-template-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="bulk-edit-template-error"]')?.textContent).toContain('ScopeType required');
+
+    // Simulate saving -> success: card auto-closes and shows green confirmation banner
+    ctrl.Update({ State: { ...state, TemplateFeedback: { IsSaving: true, IsLoadingTemplates: false } } });
+    ctrl.Update({
+      State: {
+        ...state,
+        TemplateFeedback: { IsSaving: false, IsLoadingTemplates: false, StatusMessage: 'Saved template "Normalize Contacts".' },
+      },
+    });
+    expect(host.querySelector('[data-testid="bulk-edit-save-template-card"]')).toBeNull();
+    expect(host.querySelector('[data-testid="bulk-edit-template-status"]')?.textContent).toContain('Saved template "Normalize Contacts".');
+
+    ctrl.Destroy();
   });
 });

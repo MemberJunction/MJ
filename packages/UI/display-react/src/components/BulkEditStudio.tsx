@@ -24,7 +24,8 @@ export interface BulkEditStudioProps {
   OnApplyRequested?: () => void;
   OnCancelRequested?: () => void;
   OnTemplateSelected?: (templateId: string) => void;
-  OnSaveTemplateRequested?: (name: string) => void;
+  OnSaveTemplateRequested?: (name: string, description?: string) => void;
+  OnTemplatesRefreshRequested?: () => void;
   OnRetryFailedRequested?: () => void;
 }
 
@@ -50,7 +51,8 @@ export function BulkEditStudio(props: BulkEditStudioProps) {
       OnApplyRequested: () => propsRef.current.OnApplyRequested?.(),
       OnCancelRequested: () => propsRef.current.OnCancelRequested?.(),
       OnTemplateSelected: (id) => propsRef.current.OnTemplateSelected?.(id),
-      OnSaveTemplateRequested: (name) => propsRef.current.OnSaveTemplateRequested?.(name),
+      OnSaveTemplateRequested: (name, description) => propsRef.current.OnSaveTemplateRequested?.(name, description),
+      OnTemplatesRefreshRequested: () => propsRef.current.OnTemplatesRefreshRequested?.(),
       OnRetryFailedRequested: () => propsRef.current.OnRetryFailedRequested?.(),
     });
     ctrlRef.current = ctrl;
@@ -64,13 +66,16 @@ export function BulkEditStudio(props: BulkEditStudioProps) {
     ctrlRef.current?.Update({
       State: props.State,
       OnSaveTemplateRequested: props.OnSaveTemplateRequested
-        ? (name) => propsRef.current.OnSaveTemplateRequested?.(name)
+        ? (name, description) => propsRef.current.OnSaveTemplateRequested?.(name, description)
+        : undefined,
+      OnTemplatesRefreshRequested: props.OnTemplatesRefreshRequested
+        ? () => propsRef.current.OnTemplatesRefreshRequested?.()
         : undefined,
       OnRetryFailedRequested: props.OnRetryFailedRequested
         ? () => propsRef.current.OnRetryFailedRequested?.()
         : undefined,
     });
-  }, [props.State, props.OnSaveTemplateRequested, props.OnRetryFailedRequested]);
+  }, [props.State, props.OnSaveTemplateRequested, props.OnTemplatesRefreshRequested, props.OnRetryFailedRequested]);
 
   return <div ref={hostRef} className="mj-bulk-edit-studio-react-host" />;
 }
