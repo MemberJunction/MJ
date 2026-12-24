@@ -912,6 +912,15 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       UiRegressionEnabled: Boolean(layer.RegressionSuiteName),
       WorldManifestPath: layer.WorldManifestPath,
       ...(layer.RepoDir ? { RepoDir: layer.RepoDir } : {}),
+      ...(layer.HostBacked ? { HostBacked: true } : {}),
+      ...(layer.Repo ? { Repo: layer.Repo } : {}),
+      ...(layer.PackageVersion ? { PackageVersion: layer.PackageVersion } : {}),
+      ...(validSuiteNames.length > 0 ? { SuiteNames: validSuiteNames } : {}),
+      ...(input.BenchEnabled && layer.BenchmarkSuiteName ? { BenchmarkSuiteName: layer.BenchmarkSuiteName } : {}),
+      ...(layer.RegressionSuiteName ? { RegressionSuiteName: layer.RegressionSuiteName } : {}),
+      ...(layer.AiConfigurations && layer.AiConfigurations.length > 0
+        ? { AiConfigurations: [...new Set(layer.AiConfigurations.map((c) => c.trim()).filter(Boolean))].sort() }
+        : {}),
       ...(appliedSuiteWaiverReason ? { SuiteWaiverReason: appliedSuiteWaiverReason } : {}),
       Steps: steps,
     };
@@ -940,14 +949,15 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
   };
 }
 
-function canonicalize(value: unknown): unknown {
+/** Recursively sorts object keys so JSON serialization is deterministic for SHA-256 hashing. */
+export function CanonicalizeJson(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return value.map(canonicalize);
+    return value.map(CanonicalizeJson);
   }
   if (value !== null && typeof value === 'object') {
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = canonicalize((value as Record<string, unknown>)[key]);
+      sorted[key] = CanonicalizeJson((value as Record<string, unknown>)[key]);
     }
     return sorted;
   }
@@ -956,7 +966,7 @@ function canonicalize(value: unknown): unknown {
 
 /** Computes a deterministic SHA-256 hex digest over a receipt payload excluding `ReceiptHash`. */
 export function ComputeReceiptHash(receiptWithoutHash: Omit<EstateCertReceipt, 'ReceiptHash'>): string {
-  const payload = JSON.stringify(canonicalize(receiptWithoutHash));
+  const payload = JSON.stringify(CanonicalizeJson(receiptWithoutHash));
   return createHash('sha256').update(payload).digest('hex');
 }
 
@@ -969,11 +979,15 @@ export function BuildEstateCertReceipt(
   manifestError?: string,
   verificationError?: string,
   dryRun?: boolean,
+  releaseManifestHash?: string,
 ): EstateCertReceipt {
   const receiptBySlug = new Map(layerReceipts.map((r) => [r.AppSlug, r]));
   const levelReceipts: EstateLayerReceipt[][] = (plan.Levels ?? [])
     .map((wave) => wave.map((layer) => receiptBySlug.get(layer.AppSlug)).filter((r): r is EstateLayerReceipt => r !== undefined))
     .filter((wave) => wave.length > 0);
+  const aiConfigs = [
+    ...new Set(layerReceipts.flatMap((r) => r.AiConfigurations ?? [])),
+  ].sort();
 
   const withoutHash: Omit<EstateCertReceipt, 'ReceiptHash'> = {
     SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
@@ -992,6 +1006,8 @@ export function BuildEstateCertReceipt(
     BenchEnabled: plan.BenchEnabled,
     BenchRunsPerTier: plan.BenchRunsPerTier,
     UiRegressionStatus: uiRegressionStatus,
+    ...(aiConfigs.length > 0 ? { AiConfigurations: aiConfigs } : {}),
+    ...(releaseManifestHash ? { ReleaseManifestHash: releaseManifestHash } : {}),
     ...(manifestError ? { ManifestError: manifestError } : {}),
     ...(verificationError ? { VerificationError: verificationError } : {}),
     GeneratedAt: plan.GeneratedAt,
