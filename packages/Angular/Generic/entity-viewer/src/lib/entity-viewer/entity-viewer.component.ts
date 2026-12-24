@@ -5,12 +5,14 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
 import { AggregateValue, EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GeoDataEngine, MJUserViewEntityExtended, MJUserViewEntity_IGridAggregate as ViewGridAggregate, UserInfoEngine } from '@memberjunction/core-entities';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
 import type { MapGeoResolver } from '@memberjunction/display-core/dom';
 import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type BulkFieldEditResult, type GridDensityMode, type GridMutationProvider, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
+import { BulkEditAuthPolicy, type BulkExecuteFieldRulesOutput } from '@memberjunction/viewing-core';
 import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
 import {
   MJDataViewerComponent,
@@ -3881,6 +3883,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return Boolean(entity && user && entity.GetUserPermisions(user).CanUpdate);
   }
 
+  public get CanBulkEditEntity(): boolean {
+    const entity = this.EffectiveEntity;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) return false;
+    const auths = this.ProviderToUse?.Authorizations;
+    if (
+      Array.isArray(auths) &&
+      auths.some(
+        (a) =>
+          a.Name.toLowerCase() === BULK_EDIT_AUTH_NAMES.Quick.toLowerCase() ||
+          a.Name.toLowerCase() === BULK_EDIT_AUTH_NAMES.Root.toLowerCase(),
+      )
+    ) {
+      return BulkEditAuthPolicy.ResolveCapabilities(entity, user, this.ProviderToUse).CanQuickEdit;
+    }
+    return this.CanUpdateEntity;
+  }
+
   public get CanDeleteEntity(): boolean {
     const entity = this.EffectiveEntity;
     const user = this.ProviderToUse?.CurrentUser;
@@ -3968,16 +3988,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   public OnBulkEditRequested(): void {
-    if (!this.CanUpdateEntity || this.SelectedDisplayRecords.length === 0) return;
+    if (!this.CanBulkEditEntity || this.SelectedDisplayRecords.length === 0) return;
     this.ShowBulkEditDialog = true;
     this.cdr.markForCheck();
   }
 
-  public OnBulkEditCompleted(result: BulkFieldEditResult): void {
+  public OnBulkEditCompleted(result: BulkExecuteFieldRulesOutput | BulkFieldEditResult): void {
     this.ShowBulkEditDialog = false;
-    if (result.updatedCount > 0) {
+    const updatedCount = 'UpdatedCount' in result ? result.UpdatedCount : result.updatedCount;
+    if (updatedCount > 0) {
       MJNotificationService.Instance.CreateSimpleNotification(
-        `Updated ${result.updatedCount} record${result.updatedCount === 1 ? '' : 's'}.`,
+        `Updated ${updatedCount} record${updatedCount === 1 ? '' : 's'}.`,
         'success',
         3000,
       );

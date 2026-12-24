@@ -175,6 +175,8 @@
     "@memberjunction/queue": "6.3.0-edge.7",
     "@memberjunction/record-cloning": "6.3.0-edge.7",
     "@memberjunction/record-comparison": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/redis-provider": "6.3.0-edge.7",
     "@memberjunction/remote-browser-base": "6.3.0-edge.7",
     "@memberjunction/remote-browser-cdp": "6.3.0-edge.7",
