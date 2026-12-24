@@ -180,13 +180,21 @@ describe('Canonical CSV/TSV export & master-detail SQL hardening', () => {
       expect(InferFieldSemanticRole(e, 'datetime'), e).toBe('end-date');
     }
 
-    // Currency expansion + digit splitting
-    for (const c of ['OrderTotal', 'GrandTotal', 'LineTotal', 'Total', 'PricePerHour', 'CostPerUnit', 'RevenuePerStudent', 'AnnualDues', 'Revenue2024']) {
+    // Currency expansion + digit splitting (bare `Total` is excluded here so int counters don't turn into currency)
+    for (const c of ['OrderTotal', 'GrandTotal', 'LineTotal', 'PricePerHour', 'CostPerUnit', 'RevenuePerStudent', 'AnnualDues', 'Revenue2024']) {
       expect(IsCurrencyFieldName(c), c).toBe(true);
     }
+    expect(IsCurrencyFieldName('Total')).toBe(false);
     expect(IsNonGroupedIntegerFieldName('Zip5')).toBe(true);
+    expect(IsNonGroupedIntegerFieldName('PriorYearEnrollments')).toBe(false);
+    expect(IsNonGroupedIntegerFieldName('FiscalYearBudget')).toBe(false);
     expect(IsPercentFieldName('CompletionRate')).toBe(true);
     expect(IsPercentFieldName('HourlyRate')).toBe(false);
+    expect(IsPercentFieldName('MemberRate')).toBe(false);
+    expect(IsPercentFieldName('EarlyBirdRate', { SampleMaxAbs: 150 })).toBe(false);
+    expect(InferFieldSemanticRole('EffectiveTo', 'datetime')).toBe('end-date');
+    expect(InferFieldSemanticRole('EffectiveEndDate', 'datetime')).toBe('end-date');
+    expect(InferFieldSemanticRole('PromotedToCoHostAt', 'datetime')).toBeUndefined();
 
     // ZipCode / PostalCode / PortNumber penalized out of recommended measures
     const ranked = ResolveSmartDisplayDefaults({

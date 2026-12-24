@@ -68,6 +68,14 @@ describe('InferSQLFieldFormat whole-token hardening (Course Enrollment Summary r
     const unsampledRate = InferSQLFieldFormat('decimal', 'number', 'CompletionRate', false);
     expect(unsampledRate?.Kind).toBe('percent');
 
+    // Int bare `Total` (e.g. MJ: ML Scoring Runs.Total) stays integer; decimal bare `Total` is currency
+    expect(InferSQLFieldFormat('int', 'number', 'Total', false)?.Kind).toBe('integer');
+    expect(InferSQLFieldFormat('decimal', 'number', 'Total', false)?.Kind).toBe('currency');
+
+    // Association pricing `*Rate` columns must NOT format as percent
+    expect(InferSQLFieldFormat('decimal', 'number', 'MemberRate', false)?.Kind).toBe('decimal');
+    expect(InferSQLFieldFormat('decimal', 'number', 'EarlyBirdRate', false, undefined, { SampleValues: [95, 150] })?.Kind).toBe('decimal');
+
     const cyclicSchema: IMJDatasetSchema = {
       Name: 'Calendar Stats',
       DisplayName: 'Calendar Stats',
@@ -95,7 +103,7 @@ describe('InferSQLFieldFormat whole-token hardening (Course Enrollment Summary r
         keyBindings: [{ parentField: 'SecretTenantID', childField: 'TenantID' }],
       },
       { ID: '1', SecretTenantID: 't-1' },
-      { DeniedFieldNames: ['SecretTenantID'] },
+      { DeniedFieldNames: new Set(['SecretTenantID']) },
     );
     expect(flsBlocked.Ok).toBe(false);
     if (!flsBlocked.Ok) {

@@ -34,6 +34,20 @@ const NON_PERCENT_RATE_MODIFIERS: ReadonlySet<string> = new Set([
   'hourly', 'daily', 'weekly', 'monthly', 'annual', 'yearly',
   'billing', 'bill', 'pay', 'wage', 'labor', 'labour', 'exchange', 'fx',
   'shipping', 'freight', 'flat', 'base', 'standard', 'overtime', 'unit', 'room', 'night', 'nightly',
+  'member', 'nonmember', 'earlybird', 'group', 'student', 'guest', 'vip', 'corporate',
+]);
+
+/** Explicit allowlist of prefixes whose `*Rate` field is semantically a ratio/percentage (not a unit price). */
+const PERCENT_RATE_PREFIX_TOKENS: ReadonlySet<string> = new Set([
+  'completion', 'conversion', 'win', 'tax', 'interest', 'churn', 'retention', 'growth',
+  'approval', 'error', 'pass', 'fail', 'failure', 'click', 'bounce', 'open', 'response',
+  'attendance', 'enrollment', 'utilization', 'occupancy', 'savings', 'discount', 'commission',
+  'default', 'attrition', 'adoption', 'engagement', 'renewal', 'cancel', 'cancellation',
+  'return', 'refund', 'defect', 'success', 'hit', 'miss', 'drop', 'fill', 'yield',
+  'effective', 'marginal', 'participation', 'graduation', 'acceptance', 'rejection',
+  'delivery', 'read', 'reply', 'unsubscribe', 'complaint', 'resolution', 'escalation',
+  'sla', 'turnover', 'vacancy', 'inflation', 'unemployment', 'mortality', 'survival',
+  'recovery', 'cure', 'accuracy', 'precision', 'recall', 'progress',
 ]);
 
 const PERCENT_HEAD_TOKENS: ReadonlySet<string> = new Set([
@@ -52,8 +66,10 @@ export const START_DATE_TOKENS: ReadonlySet<string> = new Set([
 
 /** Whole tokens indicating an end-date semantic role. */
 export const END_DATE_TOKENS: ReadonlySet<string> = new Set([
-  'end', 'ended', 'ends', 'due', 'finish', 'finished', 'completed', 'closed', 'expires', 'expiry', 'expiration', 'until', 'to',
+  'end', 'ended', 'ends', 'due', 'finish', 'finished', 'completed', 'closed', 'expires', 'expiry', 'expiration', 'until',
 ]);
+
+const DATE_SUFFIX_TOKENS: ReadonlySet<string> = new Set(['date', 'at', 'time', 'on', 'utc', 'dt']);
 
 /** Splits camelCase, PascalCase, snake_case, kebab-case, digit boundaries, or spaces into lowercase whole tokens. */
 export function TokenizeFieldName(fieldName: string): string[] {
@@ -84,10 +100,33 @@ export interface PercentFieldNameOptions {
 }
 
 /**
+ * Resolves a date column's start/end semantic role from the LAST role-bearing whole token
+ * so names like `EffectiveTo` and `EffectiveEndDate` resolve to `'end-date'`, while
+ * `PromotedToCoHostAt` does NOT misclassify `'to'` in the middle of a phrase as an end date.
+ */
+export function InferDateBoundRole(fieldName: string): 'start-date' | 'end-date' | undefined {
+  const tokens = stripTrailingDigits(TokenizeFieldName(fieldName));
+  if (tokens.length === 0) return undefined;
+  // Scan from right to left so trailing qualifier wins (e.g. EffectiveEndDate -> end-date, EffectiveTo -> end-date)
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    if (END_DATE_TOKENS.has(token)) return 'end-date';
+    if (token === 'to') {
+      // Only treat `to` as an end-date marker when it is the final meaningful token (e.g. ValidTo, EffectiveTo, ValidToDate)
+      const tailIsDateSuffix = tokens.slice(i + 1).every((t) => DATE_SUFFIX_TOKENS.has(t));
+      if (tailIsDateSuffix) return 'end-date';
+      continue;
+    }
+    if (START_DATE_TOKENS.has(token)) return 'start-date';
+  }
+  return undefined;
+}
+
+/**
  * Returns `true` when `fieldName` represents a monetary column based on whole-token head-noun rules.
- * Handles `OrderTotal`, `GrandTotal`, `LineTotal`, bare `Total`, `AnnualDues`, `Revenue2024`,
+ * Handles `OrderTotal`, `GrandTotal`, `LineTotal`, `AnnualDues`, `Revenue2024`,
  * and `PricePerHour`/`CostPerUnit`/`RevenuePerStudent`, while rejecting counts, durations, years,
- * grades, tiers, and generic `Total*` counters (e.g. `TotalEnrollments`, `TotalCount`, `TotalHours`).
+ * grades, tiers, bare integer `Total` counters, and generic `Total*` counters (e.g. `TotalEnrollments`).
  */
 export function IsCurrencyFieldName(fieldName: string): boolean {
   const rawTokens = TokenizeFieldName(fieldName);
@@ -102,8 +141,7 @@ export function IsCurrencyFieldName(fieldName: string): boolean {
   if (NON_MONEY_HEAD_TOKENS.has(head)) return false;
   if (PERCENT_HEAD_TOKENS.has(head) || head === 'rate') return false;
   if (MONEY_HEAD_TOKENS.has(head)) return true;
-  if (head === 'total') {
-    if (tokens.length === 1) return true;
+  if (head === 'total' && tokens.length >= 2) {
     const prefix = tokens.slice(0, -1);
     return prefix.some((t) => MONEY_HEAD_TOKENS.has(t) || MONEY_TOTAL_PREFIX_TOKENS.has(t));
   }
@@ -112,8 +150,8 @@ export function IsCurrencyFieldName(fieldName: string): boolean {
 
 /**
  * Returns `true` when `fieldName` represents a percentage or ratio column based on whole tokens.
- * Prevents substring false positives like `DurationWeeks` (`ratio` inside `duration`),
- * `RegistrationCount`, `StrategyCount`, or unit billing rates like `HourlyRate`.
+ * Prevents substring false positives (`DurationWeeks`, `RegistrationCount`, `StrategyCount`)
+ * and unit-pricing `*Rate` columns (`MemberRate`, `EarlyBirdRate`, `HourlyRate`, `GroupRate`).
  */
 export function IsPercentFieldName(fieldName: string, options?: PercentFieldNameOptions): boolean {
   const tokens = stripTrailingDigits(TokenizeFieldName(fieldName));
@@ -130,25 +168,25 @@ export function IsPercentFieldName(fieldName: string, options?: PercentFieldName
     if (prefix.some((t) => NON_PERCENT_RATE_MODIFIERS.has(t) || MONEY_HEAD_TOKENS.has(t))) {
       return false;
     }
-    if (options?.SampleMaxAbs !== undefined) {
-      return options.SampleMaxAbs <= 100;
+    if (prefix.some((t) => PERCENT_RATE_PREFIX_TOKENS.has(t))) {
+      return options?.SampleMaxAbs !== undefined ? options.SampleMaxAbs <= 100 : true;
     }
-    // Without samples, treat non-billing `*Rate` fields (e.g. `CompletionRate`, `TaxRate`, `WinRate`) as percentages
-    return tokens.length >= 2;
+    // Non-allowlisted `*Rate` (e.g. `MemberRate`, bare `Rate`): only treat as percent if observed samples are 0..1 ratios
+    return options?.SampleMaxAbs !== undefined && options.SampleMaxAbs <= 1;
   }
   return false;
 }
 
 /**
- * Returns `true` when an integer column represents an identifier, year, postal code, port,
- * or sequence number that should render without thousands separators (e.g. `2025`, not `2,025`).
+ * Returns `true` when an integer column's HEAD noun represents an identifier, year, postal code,
+ * port, or sequence number that should render without thousands separators (e.g. `CourseYear` -> `2025`).
+ * Does NOT penalize measures that merely contain a time modifier (e.g. `PriorYearEnrollments`, `FiscalYearBudget`).
  */
 export function IsNonGroupedIntegerFieldName(fieldName: string): boolean {
   const tokens = stripTrailingDigits(TokenizeFieldName(fieldName));
   if (tokens.length === 0) return false;
   const head = tokens[tokens.length - 1]!;
-  if (NON_GROUPED_INTEGER_HEAD_TOKENS.has(head)) return true;
-  return tokens.includes('zip') || tokens.includes('postal') || tokens.includes('year') || tokens.includes('port');
+  return NON_GROUPED_INTEGER_HEAD_TOKENS.has(head);
 }
 
 /**

@@ -174,4 +174,60 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     expect(outcome.Success).toBe(false);
     expect(outcome.ErrorMessage).toContain('permission');
   });
+
+  it('R3-L1-LD & L3-L3: QuickCreate rejects FLS-denied create field cleanly without BaseEntity.Set()', async () => {
+    const { PersistEntityViewerQuickCreate } = await import('./entity-viewer-mutation.bridge');
+    const mockField = {
+      Name: 'SecretNote',
+      DisplayNameOrName: 'Secret Note',
+      ReadOnly: false,
+      IsVirtual: false,
+      IsPrimaryKey: false,
+      HasFieldPermissions: true,
+      GetUserFieldPermissions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false }),
+    };
+    const mockEntity = {
+      Name: 'Tasks',
+      EnableFieldLevelSecurity: true,
+      Fields: [mockField],
+      GetUserPermisions: () => ({ CanCreate: true }),
+    } as unknown as EntityInfo;
+    const setSpy = vi.fn();
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    const mockProvider = {
+      CurrentUser: { ID: 'u-1' },
+      GetEntityObject: vi.fn().mockResolvedValue({
+        NewRecord: vi.fn(),
+        Set: setSpy,
+        GetFieldByName: vi.fn().mockReturnValue({ Value: null }),
+        Save: saveSpy,
+        GetAll: () => ({}),
+      }),
+    } as unknown as import('@memberjunction/core').IMetadataProvider;
+
+    const outcome = await PersistEntityViewerQuickCreate({
+      Entity: mockEntity,
+      Values: { SecretNote: 'classified' },
+      Provider: mockProvider,
+    });
+    expect(outcome.Success).toBe(false);
+    expect(outcome.ErrorMessage).toContain('Field-level security');
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  it('R3-L1-HA: grid column reorder index maps against cleaned data columns (excluding selection/expander columns)', () => {
+    const rawDisplayed = ['ag-Grid-SelectionColumn', '__mjExpand', 'Name', 'Amount', 'Status', 'Owner'];
+    const dataCols = rawDisplayed.filter((id) => id !== '__mjExpand' && !id.startsWith('ag-Grid-'));
+    // Moving Owner right after Name produces dataCols = ['Name', 'Owner', 'Amount', 'Status']
+    const reordered = ['Name', 'Owner', 'Amount', 'Status'];
+    const toIndex = Math.max(0, reordered.indexOf('Owner'));
+    expect(toIndex).toBe(1);
+    const overrides = MergeFieldOverridesIntoGridState(
+      { columnSettings: dataCols.map((Name, i) => ({ ID: Name, Name, hidden: false, orderIndex: i })) },
+      reordered.map((fieldName, sequence) => ({ fieldName, sequence })),
+    );
+    expect(overrides.columnSettings?.find((c) => c.Name === 'Owner')?.orderIndex).toBe(1);
+    expect(overrides.columnSettings?.find((c) => c.Name === 'Name')?.orderIndex).toBe(0);
+  });
 });

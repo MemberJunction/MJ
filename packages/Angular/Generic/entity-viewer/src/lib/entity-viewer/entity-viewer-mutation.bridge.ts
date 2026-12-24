@@ -16,7 +16,6 @@ import {
 import {
   BuildCompositeKey,
   SaveInlineRecordPatch,
-  type GridMutationProvider,
   type IMJDatasetSchema,
   type SaveInlineRecordPatchResult,
   type ViewingRecord,

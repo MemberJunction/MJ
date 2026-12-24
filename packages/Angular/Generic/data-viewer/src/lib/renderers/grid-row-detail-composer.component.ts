@@ -672,11 +672,12 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
 
   @ViewChildren('detailTabBtn') private detailTabBtns?: QueryList<ElementRef<HTMLButtonElement>>;
 
-  private sanitizeDomIdPart(raw: string): string {
-    const cleaned = (raw ?? '').replace(/[^A-Za-z0-9_-]/g, '_');
+  private sanitizeDomIdPart(raw: string | null | undefined): string {
+    const safe = raw ?? '';
+    const cleaned = safe.replace(/[^A-Za-z0-9_-]/g, '_');
     let hash = 0;
-    for (let i = 0; i < raw.length; i++) {
-      hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
+    for (let i = 0; i < safe.length; i++) {
+      hash = ((hash << 5) - hash + safe.charCodeAt(i)) | 0;
     }
     return `${cleaned.slice(0, 32)}_${(hash >>> 0).toString(36)}`;
   }

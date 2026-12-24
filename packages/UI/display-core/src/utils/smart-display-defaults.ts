@@ -15,12 +15,11 @@ import type { BuiltInViewTypeName } from '../types/display-config.js';
 import { BARE_DATE_PATTERN } from './date-utils.js';
 import {
   ComputeSampleMaxAbs,
-  END_DATE_TOKENS,
+  InferDateBoundRole,
   InferPercentScaleFromSamples,
   IsCurrencyFieldName,
   IsNonGroupedIntegerFieldName,
   IsPercentFieldName,
-  START_DATE_TOKENS,
   TokenizeFieldName,
 } from './field-name-tokens.util.js';
 
@@ -113,8 +112,8 @@ export function InferFieldSemanticRole(fieldName: string, dataType: DataFieldTyp
   if (dataType === 'date' || dataType === 'datetime') {
     if (lower.includes('baselinestart') || lower.includes('baseline_start')) return 'baseline-start';
     if (lower.includes('baselineend') || lower.includes('baseline_end')) return 'baseline-end';
-    if (tokens.some((t) => START_DATE_TOKENS.has(t))) return 'start-date';
-    if (tokens.some((t) => END_DATE_TOKENS.has(t))) return 'end-date';
+    const boundRole = InferDateBoundRole(fieldName);
+    if (boundRole) return boundRole;
   }
   if (lower === 'parentid' || lower === 'parent_id' || lower === 'parentkey' || lower === 'parent_key' || /^parent.*id$/.test(lower)) return 'parent-key';
   if (lower.includes('dependenc') || lower === 'predecessors' || lower === 'predecessorids') return 'dependency-key';

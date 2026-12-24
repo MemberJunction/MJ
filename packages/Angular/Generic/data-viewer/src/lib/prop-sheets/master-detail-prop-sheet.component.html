@@ -143,6 +143,9 @@
         @if (DrilldownTargetMode || ShowExistingPanels) {
           <button
             type="button"
+            mjButton
+            variant="outline"
+            size="sm"
             class="mj-md-action-btn"
             data-testid="md-open-view-picker-btn"
             (click)="TogglePicker('related-view')">
@@ -152,6 +155,9 @@
         }
         <button
           type="button"
+          mjButton
+          variant="outline"
+          size="sm"
           class="mj-md-action-btn"
           data-testid="md-open-query-picker-btn"
           (click)="TogglePicker('related-query')">
@@ -161,6 +167,9 @@
         @if (!DrilldownTargetMode && ShowExistingPanels) {
           <button
             type="button"
+            mjButton
+            variant="outline"
+            size="sm"
             class="mj-md-action-btn"
             data-testid="md-add-overview-btn"
             (click)="OnAddRecordOverview()">
@@ -170,6 +179,9 @@
           @if (AllFormContributions.length > 0) {
             <button
               type="button"
+              mjButton
+              variant="outline"
+              size="sm"
               class="mj-md-action-btn"
               data-testid="md-open-contrib-picker-btn"
               (click)="TogglePicker('form-contribution')">
@@ -180,6 +192,9 @@
           @if (SelfReferencingFields.length > 0) {
             <button
               type="button"
+              mjButton
+              variant="outline"
+              size="sm"
               class="mj-md-action-btn"
               data-testid="md-add-self-hierarchy-btn"
               (click)="OnAddSelfHierarchy()">
@@ -291,6 +306,9 @@
             @if (panel.type === 'related-query' || panel.type === 'related-view') {
               <button
                 type="button"
+                mjButton
+                variant="outline"
+                size="sm"
                 class="mj-md-action-btn"
                 data-testid="md-test-row1-btn"
                 (click)="OnTestPanelOnRow1(panel)">
@@ -300,7 +318,12 @@
             }
             <button
               type="button"
-              class="mj-md-action-btn mj-md-action-btn--danger"
+              mjButton
+              variant="danger"
+              size="sm"
+              class="mj-md-action-btn"
+              aria-label="Remove panel"
+              title="Remove panel"
               [attr.data-testid]="'md-remove-panel-' + panel.id"
               (click)="OnRemovePanel(idx)">
               <i class="fa-solid fa-trash" aria-hidden="true"></i>
@@ -391,7 +414,7 @@
           <div class="mj-md-binding-list" data-testid="md-query-binding-mapper">
             <div class="mj-md-section-header">
               <span class="mj-md-section-title">Parameter Bindings</span>
-              <button type="button" class="mj-md-action-btn" (click)="OnAddQueryParamBinding(idx)">+ Add Binding</button>
+              <button type="button" mjButton variant="outline" size="sm" class="mj-md-action-btn" (click)="OnAddQueryParamBinding(idx)">+ Add Binding</button>
             </div>
             @for (b of panel.parameterBindings; track $index; let bIdx = $index) {
               <div class="mj-md-binding-row">
@@ -451,7 +474,10 @@
 
                 <button
                   type="button"
-                  class="mj-md-action-btn mj-md-action-btn--danger"
+                  mjButton
+                  variant="danger"
+                  size="sm"
+                  class="mj-md-action-btn"
                   aria-label="Remove binding"
                   (click)="OnRemoveQueryBinding(idx, bIdx)">
                   ×
@@ -466,7 +492,7 @@
           <div class="mj-md-binding-list" data-testid="md-view-binding-mapper">
             <div class="mj-md-section-header">
               <span class="mj-md-section-title">Filter Bindings</span>
-              <button type="button" class="mj-md-action-btn" (click)="OnAddViewFilterBinding(idx)">+ Add Filter</button>
+              <button type="button" mjButton variant="outline" size="sm" class="mj-md-action-btn" (click)="OnAddViewFilterBinding(idx)">+ Add Filter</button>
             </div>
             @for (fb of panel.filterBindings ?? []; track $index; let fIdx = $index) {
               <div class="mj-md-binding-row">
@@ -526,7 +552,10 @@
 
                 <button
                   type="button"
-                  class="mj-md-action-btn mj-md-action-btn--danger"
+                  mjButton
+                  variant="danger"
+                  size="sm"
+                  class="mj-md-action-btn"
                   aria-label="Remove filter binding"
                   (click)="OnRemoveViewFilterBinding(idx, fIdx)">
                   ×

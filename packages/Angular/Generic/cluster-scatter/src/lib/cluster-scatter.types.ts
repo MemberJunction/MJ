@@ -1,6 +1,6 @@
 /**
  * @fileoverview Pure L1A types for `@memberjunction/ng-cluster-scatter`.
- * Zero MemberJunction runtime dependencies.
+ * Depends only on L0 `@memberjunction/display-core` design-token constants (zero MJ core/entities dependencies).
  */
 
 import { CLUSTER_PALETTE_TOKENS } from '@memberjunction/display-core';
@@ -55,7 +55,6 @@ export interface ClusterPointSlotContext {
   ClusterColor: string;
   Entries: Array<{ Key: string; Label: string; Value: unknown }>;
 }
-
 
 /** Default accessible categorical token palette for clusters (delegates to L0 `display-core` design tokens). */
 export const DEFAULT_CLUSTER_SCATTER_COLORS: readonly string[] = CLUSTER_PALETTE_TOKENS;

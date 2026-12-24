@@ -18,6 +18,7 @@
 "@memberjunction/ng-gantt": minor
 "@memberjunction/ng-map": minor
 "@memberjunction/ng-trees": minor
+"@memberjunction/ng-react": minor
 "@memberjunction/ng-file-storage": minor
 "@memberjunction/ng-clustering": minor
 "@memberjunction/ng-hierarchy-tree": minor

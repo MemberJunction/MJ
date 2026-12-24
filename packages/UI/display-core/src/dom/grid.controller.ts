@@ -1254,8 +1254,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
+    this.flushFallbackDetailCleanups();
     if (this.useSemanticMode()) {
-      this.flushFallbackDetailCleanups();
       this.renderSemanticGrid(doc, content, records);
       return;
     }
@@ -1429,7 +1429,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
                 Source: this,
                 Timestamp: new Date(),
                 Field: field,
-                ToIndex: ev.toIndex ?? Math.max(0, allCols.indexOf(field)),
+                ToIndex: Math.max(0, allCols.indexOf(field)),
                 ColumnOrder: allCols,
               });
             }

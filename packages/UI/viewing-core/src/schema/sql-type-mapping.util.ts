@@ -146,11 +146,13 @@ export function InferSQLFieldFormat(
     return isIntSql ? { Kind: 'integer', UseGrouping: false } : undefined;
   }
 
-  // Integer summary expressions (e.g. COUNT(*) AS TotalEnrollments) must never be classified as currency
+  // Integer summary expressions (e.g. COUNT(*) AS TotalEnrollments) and bare integer `Total` (e.g. ML Scoring Runs.Total)
+  // must never be classified as currency; decimal/numeric bare `Total` is monetary.
+  const isBareTotal = fieldName.trim().toLowerCase() === 'total';
   const allowCurrencyByName = !(options?.IsSummary && isIntSql);
   if (
     CURRENCY_SQL_TYPES.has(base) ||
-    (allowCurrencyByName && (semanticRole === 'currency' || IsCurrencyFieldName(fieldName)))
+    (allowCurrencyByName && (semanticRole === 'currency' || IsCurrencyFieldName(fieldName) || (isBareTotal && !isIntSql)))
   ) {
     return { Kind: 'currency', CurrencyCode: 'USD', Decimals: 2 };
   }

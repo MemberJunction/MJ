@@ -458,10 +458,7 @@ export class MJMapController extends BaseDisplayController<
   }
 
   private applyViewportBoundsFilterFromKeyboard(): void {
-    const mapWithBounds = this.leafletMap as unknown as {
-      getBounds?: () => { getNorth: () => number; getSouth: () => number; getEast: () => number; getWest: () => number };
-    } | null;
-    const b = mapWithBounds?.getBounds?.();
+    const b = this.leafletMap?.getBounds();
     this.cancelAreaDraw();
     if (b) {
       this.SetBoundsFilter({ North: b.getNorth(), South: b.getSouth(), East: b.getEast(), West: b.getWest() });
@@ -955,7 +952,6 @@ export class MJMapController extends BaseDisplayController<
       'data-mj-map-viewport': 'true',
     });
     this.Listen(mapHost, 'keydown', (ev) => {
-      if (!this.keyboardNavigation) return;
       const ke = ev as KeyboardEvent;
       if (ke.key === 'Escape' && this.isDrawAreaMode) {
         ke.preventDefault();
@@ -964,6 +960,7 @@ export class MJMapController extends BaseDisplayController<
         this.Announce('Area selection cancelled.');
         return;
       }
+      if (!this.keyboardNavigation) return;
       if (ke.target !== mapHost) return;
       if (ke.key === 'ArrowUp' || ke.key === 'ArrowDown' || ke.key === 'ArrowLeft' || ke.key === 'ArrowRight') {
         ke.preventDefault();

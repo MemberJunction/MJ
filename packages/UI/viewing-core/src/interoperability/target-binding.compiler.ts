@@ -554,9 +554,17 @@ export function CompileViewFilterBindings(
       }
     }
   }
+  const existingDenied = options?.ChildFilterOptions?.DeniedParentFields;
+  const combinedDenied =
+    deniedLower.size > 0 || existingDenied
+      ? new Set<string>([
+          ...Array.from(deniedLower),
+          ...(existingDenied ? Array.from(existingDenied, (f) => f.trim().toLowerCase()) : []),
+        ])
+      : undefined;
   const mergedChildOpts =
-    deniedLower.size > 0
-      ? { ...options?.ChildFilterOptions, DeniedParentFields: deniedLower }
+    combinedDenied && combinedDenied.size > 0
+      ? { ...options?.ChildFilterOptions, DeniedParentFields: combinedDenied }
       : options?.ChildFilterOptions;
 
   const ansi = TryBuildChildFilterClause(panel, parentRow, 'ansi', defaultParentKey, mergedChildOpts);

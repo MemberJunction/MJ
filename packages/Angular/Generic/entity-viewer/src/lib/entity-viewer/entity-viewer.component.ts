@@ -1143,6 +1143,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private isDestroyed = false;
   private rowMutationSeq = new Map<string, number>();
   private cachedSelectedRowsKey = '';
+  private cachedSelectedRowsSource: readonly DisplayRecord[] | null = null;
   private cachedSelectedRows: DisplayRecord[] = [];
   private cachedAggSig = '';
   private cachedCardAggregates: ViewGridAggregate[] = [];
@@ -1953,7 +1954,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         State: this.queryCursorState,
       });
 
-      const isGridActive = !this.UseDataViewerHost || this.DataViewerActiveViewType === 'Grid';
+      const isGridActive = this.UseDataViewerHost && this.DataViewerActiveViewType === 'Grid';
       const activeAggExpressions = isGridActive
         ? (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false && Boolean(a.expression?.trim()))
         : [];
@@ -2669,8 +2670,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // On a real type switch, reload when load-all mode changed (e.g. Grid <-> Chart/Pivot)
     // OR when the newly selected renderer requires a different set of fields than already loaded.
     // Use deferReload() so view-entity switches collapse with the ViewEntity setter's own deferReload().
-    if (typeChanged && previousViewTypeId !== null && !this._records && (loadAllChanged || fieldsChanged)) {
-      this.resetPaginationState(false);
+    const switchedToGridMissingAggregates =
+      typeChanged &&
+      this.UseDataViewerHost &&
+      this.DataViewerActiveViewType === 'Grid' &&
+      this.AggregateValues.size === 0 &&
+      (this.ActiveCardAggregates.length > 0 || this.ActiveColumnAggregates.length > 0);
+    if (typeChanged && previousViewTypeId !== null && !this._records && (loadAllChanged || fieldsChanged || switchedToGridMissingAggregates)) {
+      if (loadAllChanged || fieldsChanged) {
+        this.resetPaginationState(false);
+      }
       this.deferReload();
     }
 
@@ -3534,6 +3543,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     if (mergedGridState) {
       this._gridState = mergedGridState;
+      this._gridStateFromRenderer = true;
     }
     this.CanonicalDisplayConfig = sanitized;
     this.lastCanonicalDisplayConfigSignature = nextSig;
@@ -3608,7 +3618,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const exprs = (gridState?.aggregates?.expressions ?? []).filter(
       (a) => a.enabled !== false && Boolean(a.expression?.trim()),
     );
-    const sig = exprs.map((a) => `${a.id ?? ''}:${a.expression}:${a.displayType ?? 'card'}:${a.label ?? ''}`).join('|');
+    const sig = exprs
+      .map(
+        (a) =>
+          `${a.id ?? ''}:${a.expression}:${a.displayType ?? 'card'}:${a.label ?? ''}:${JSON.stringify(a.format ?? null)}:${JSON.stringify(a.conditionalStyles ?? null)}`,
+      )
+      .join('|');
     if (sig !== this.cachedAggSig) {
       this.cachedAggSig = sig;
       this.cachedCardAggregates = exprs.filter((a) => a.displayType !== 'column');
@@ -3628,15 +3643,24 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return this.cachedColumnAggregates;
   }
 
-  /** Formats a column-type footer aggregate value for display in the grid footer strip. */
+  /** Formats a column-type footer aggregate value safely (never throws on invalid currencyCode; handles booleans & ISO dates). */
   public FormatColumnAggregateValue(agg: ViewGridAggregate): string {
     const key = agg.id || agg.expression;
     const val = this.AggregateValues.get(key);
     if (val === null || val === undefined) return '—';
-    if (val instanceof Date) return val.toLocaleDateString();
+    if (typeof val === 'boolean') return val ? 'Yes' : 'No';
     const fmt = agg.format;
     const prefix = fmt?.prefix ?? '';
     const suffix = fmt?.suffix ?? '';
+    if (val instanceof Date) {
+      return Number.isNaN(val.getTime()) ? String(val) : val.toLocaleDateString();
+    }
+    if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(val)) {
+      const parsed = new Date(val);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toLocaleDateString();
+      }
+    }
     if (typeof val === 'number') {
       const options: Intl.NumberFormatOptions = {
         minimumFractionDigits: fmt?.decimals ?? 0,
@@ -3647,7 +3671,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         options.style = 'currency';
         options.currency = fmt.currencyCode;
       }
-      return `${prefix}${new Intl.NumberFormat('en-US', options).format(val)}${suffix}`;
+      try {
+        return `${prefix}${new Intl.NumberFormat(undefined, options).format(val)}${suffix}`;
+      } catch {
+        return `${prefix}${val.toLocaleString()}${suffix}`;
+      }
     }
     return `${prefix}${String(val)}${suffix}`;
   }
@@ -3658,54 +3686,74 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return gridState?.aggregates?.display?.cardPosition === 'right' ? 'right' : 'bottom';
   }
 
-  /** Matches a row against a data-viewer key (bare PK via `BuildRowKey`, `CompositeKey` `Field|Val`, or single-PK raw value). */
-  private doesRowMatchKey(row: DisplayRecord, targetLower: string, entity: EntityInfo): boolean {
+  /** Collects every canonical key form for a row once (single-PK, composite `BuildRowKey`, `BuildPkString`, and grid first-key fallback). */
+  private collectRowMatchKeysLower(row: DisplayRecord, entity: EntityInfo): string[] {
+    const keys: string[] = [];
     if (this.EntitySchema) {
       const dvKey = BuildRowKey(row, this.EntitySchema);
-      if (dvKey && dvKey.toLowerCase() === targetLower) return true;
+      if (dvKey) keys.push(dvKey.toLowerCase());
+      const firstSchemaKeyField = this.EntitySchema.KeyFields?.[0];
+      if (firstSchemaKeyField) {
+        const rawFirst = row[firstSchemaKeyField];
+        if (rawFirst !== undefined && rawFirst !== null && String(rawFirst).length > 0) {
+          keys.push(String(rawFirst).toLowerCase());
+        }
+      }
     }
     const pk = BuildPkString(row as ViewingRecord, entity);
-    if (pk && pk.toLowerCase() === targetLower) return true;
+    if (pk) keys.push(pk.toLowerCase());
     if (entity.PrimaryKeys.length === 1) {
       const pkName = entity.FirstPrimaryKey?.Name; // first-pk-ok: guarded by entity.PrimaryKeys.length === 1 above
       if (pkName) {
         const raw = row[pkName];
-        if (raw !== undefined && raw !== null && String(raw).toLowerCase() === targetLower) {
-          return true;
+        if (raw !== undefined && raw !== null && String(raw).length > 0) {
+          keys.push(String(raw).toLowerCase());
+        }
+      }
+    } else if (entity.PrimaryKeys.length > 1) {
+      // Composite-PK grids key rows by the first PK value when master-detail engine falls back to ResolvePrimaryKeyField
+      const firstPkName = entity.FirstPrimaryKey?.Name; // first-pk-ok: composite fallback alongside full BuildPkString/BuildRowKey above
+      if (firstPkName) {
+        const rawFirst = row[firstPkName];
+        if (rawFirst !== undefined && rawFirst !== null && String(rawFirst).length > 0) {
+          keys.push(String(rawFirst).toLowerCase());
         }
       }
     }
-    return false;
+    return keys;
   }
 
-  /** Referentially stable selected record objects matching `DataViewerSelectedKeys`. */
+  /** Matches a row against a data-viewer key (single-PK or composite-PK). */
+  private doesRowMatchKey(row: DisplayRecord, targetLower: string, entity: EntityInfo): boolean {
+    return this.collectRowMatchKeysLower(row, entity).includes(targetLower);
+  }
+
+  /** Referentially stable selected record objects matching `DataViewerSelectedKeys` (O(rows), invalidated on row-array change). */
   public get SelectedDisplayRecords(): DisplayRecord[] {
     const entity = this.EffectiveEntity;
     const rows = this.DisplayRows;
     if (!entity || this.DataViewerSelectedKeys.length === 0 || rows.length === 0) {
-      if (this.cachedSelectedRows.length > 0) {
+      if (this.cachedSelectedRows.length > 0 || this.cachedSelectedRowsSource !== null) {
         this.cachedSelectedRows = [];
         this.cachedSelectedRowsKey = '';
+        this.cachedSelectedRowsSource = null;
       }
       return this.cachedSelectedRows;
     }
-    const cacheKey = `${entity.ID}::${rows.length}::${this.DataViewerSelectedKeys.join(' ')}`;
-    if (cacheKey === this.cachedSelectedRowsKey && this.cachedSelectedRows.length <= rows.length) {
+    const cacheKey = `${entity.ID}::${this.DataViewerSelectedKeys.join(' ')}`;
+    if (rows === this.cachedSelectedRowsSource && cacheKey === this.cachedSelectedRowsKey) {
       return this.cachedSelectedRows;
     }
     const selectedSet = new Set(this.DataViewerSelectedKeys.map((k) => k.toLowerCase()));
     const matched: DisplayRecord[] = [];
     for (const row of rows) {
-      let hit = false;
-      for (const keyLower of selectedSet) {
-        if (this.doesRowMatchKey(row, keyLower, entity)) {
-          hit = true;
-          break;
-        }
+      const rowKeys = this.collectRowMatchKeysLower(row, entity);
+      if (rowKeys.some((k) => selectedSet.has(k))) {
+        matched.push(row);
       }
-      if (hit) matched.push(row);
     }
     this.cachedSelectedRowsKey = cacheKey;
+    this.cachedSelectedRowsSource = rows;
     this.cachedSelectedRows = matched;
     return this.cachedSelectedRows;
   }
