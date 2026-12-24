@@ -26,6 +26,7 @@ class ViewWorkspaceStubComponent {
   @Input() Entity: unknown;
   @Input() SelectedView: unknown;
   @Input() AlternateBaseView: unknown;
+  @Input() ExtraFilter: unknown;
   @Input() AutoSaveView = false;
   @Input() ShowSaveAsListButton = false;
   @Input() ShowNewInStandardFormButton = false;

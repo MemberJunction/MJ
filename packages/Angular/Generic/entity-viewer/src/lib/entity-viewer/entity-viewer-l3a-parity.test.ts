@@ -141,7 +141,7 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     const existing = [
       {
         fieldName: 'Revenue',
-        format: { Kind: 'currency' as const, CurrencyCode: 'USD' },
+        format: { kind: 'currency' as const, currencyCode: 'USD' },
         semanticRole: 'currency' as const,
       },
       {
@@ -159,7 +159,7 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     );
     const rev = projected.FieldOverrides.find((f) => f.fieldName === 'Revenue');
     expect(rev?.width).toBe(180);
-    expect(rev?.format).toEqual({ Kind: 'currency', CurrencyCode: 'USD' });
+    expect(rev?.format).toEqual({ kind: 'currency', currencyCode: 'USD' });
     expect(rev?.semanticRole).toBe('currency');
     expect(projected.FieldOverrides.find((f) => f.fieldName === 'Status')?.colorMap).toEqual({ Open: 'success' });
 
@@ -226,6 +226,7 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     const overrides = MergeFieldOverridesIntoGridState(
       { columnSettings: dataCols.map((Name, i) => ({ ID: Name, Name, hidden: false, orderIndex: i })) },
       reordered.map((fieldName, sequence) => ({ fieldName, sequence })),
+      null,
     );
     expect(overrides.columnSettings?.find((c) => c.Name === 'Owner')?.orderIndex).toBe(1);
     expect(overrides.columnSettings?.find((c) => c.Name === 'Name')?.orderIndex).toBe(0);
@@ -245,11 +246,11 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     const fmt = EntityViewerComponent.prototype.FormatColumnAggregateValue.bind(hostStub);
 
     // Must not throw RangeError on invalid currencyCode
-    expect(() => fmt({ id: 'bad-cur', expression: 'SUM(X)', label: 'Bad', format: { currencyCode: 'NOT_A_CODE' } })).not.toThrow();
-    expect(fmt({ id: 'bool-true', expression: 'MAX(Active)', label: 'Active' })).toBe('Yes');
+    expect(() => fmt({ id: 'bad-cur', expression: 'SUM(X)', label: 'Bad', displayType: 'column', format: { currencyCode: 'NOT_A_CODE' } })).not.toThrow();
+    expect(fmt({ id: 'bool-true', expression: 'MAX(Active)', label: 'Active', displayType: 'column' })).toBe('Yes');
     // Both bare date and UTC-midnight date must preserve calendar day 15 regardless of US/UTC negative timezone offset
-    expect(fmt({ id: 'bare-date', expression: 'MIN(D)', label: 'Min D' })).toContain('15');
-    expect(fmt({ id: 'utc-midnight', expression: 'MAX(D)', label: 'Max D' })).toContain('15');
+    expect(fmt({ id: 'bare-date', expression: 'MIN(D)', label: 'Min D', displayType: 'column' })).toContain('15');
+    expect(fmt({ id: 'utc-midnight', expression: 'MAX(D)', label: 'Max D', displayType: 'column' })).toContain('15');
 
     // 2. Real SelectedDisplayRecords getter on composite-PK entity must NOT widen from LineNo=1 to LineNo=2
     const compositeEntity = new EntityInfo({

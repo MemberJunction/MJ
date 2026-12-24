@@ -179,6 +179,7 @@ interface State {
   SelectionMode?: QueryGridSelectionMode;
   PersistState?: boolean;
   PersistQueryRecord?: boolean;
+  LastRunParameters?: Record<string, unknown>;
 }
 const render = (state: State = {}) =>
   renderComponentFixture(QueryViewerComponent, {

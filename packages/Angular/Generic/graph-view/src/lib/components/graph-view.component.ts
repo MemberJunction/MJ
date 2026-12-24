@@ -615,6 +615,7 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         action: GraphNodeActionKind,
         payload?: Record<string, unknown>,
     ): void {
+        if (action === 'approve' && !this.CanApproveNodes) return;
         const before = new BeforeNodeActionEventArgs(node, action, payload, this);
         this.BeforeNodeAction.emit(before);
         if (before.Cancel) return;

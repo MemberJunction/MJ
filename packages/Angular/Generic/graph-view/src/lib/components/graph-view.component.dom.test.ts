@@ -156,6 +156,7 @@ describe('GraphViewComponent (L1A pure containment over MJGraphController)', () 
         comp.OnEdgeClick(edges[0]);
         expect(edgeSelected).toEqual(['e1']);
 
+        comp.CanApproveNodes = true;
         const actions: string[] = [];
         comp.NodeAction.subscribe((e) => actions.push(e.Action));
         const actionVeto = comp.BeforeNodeAction.subscribe((e: BeforeNodeActionEventArgs) => {
