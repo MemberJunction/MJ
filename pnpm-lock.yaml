@@ -19655,6 +19655,9 @@ importers:
 
   packages/UI/display-core:
     dependencies:
+      '@memberjunction/geo-maps':
+        specifier: 6.3.0-edge.6
+        version: link:../../geo/geo-maps
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.6
         version: link:../primitives-core
