@@ -374,15 +374,19 @@ export function ParseImports(source: string): ImportRecord[] {
         const specifier = match[3];
         const line = source.slice(0, match.index + full.indexOf(specifier)).split('\n').length;
         const names: string[] = [];
-        const braced = /\{([\s\S]*?)\}/.exec(clause);
-        if (braced) {
-            for (const raw of braced[1].split(',')) {
+        const openBrace = clause.indexOf('{');
+        const closeBrace = openBrace >= 0 ? clause.indexOf('}', openBrace + 1) : -1;
+        if (openBrace >= 0 && closeBrace > openBrace) {
+            for (const raw of clause.slice(openBrace + 1, closeBrace).split(',')) {
                 const name = raw.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0].trim();
                 if (name) names.push(name);
             }
         }
-        const defaultOrNamespace = clause
-            .replace(/\{[^}]*\}/, '')
+        const withoutBraced =
+            openBrace >= 0 && closeBrace > openBrace
+                ? clause.slice(0, openBrace) + clause.slice(closeBrace + 1)
+                : clause;
+        const defaultOrNamespace = withoutBraced
             .replace(/^type\s+/, '')
             .trim()
             .replace(/,$/, '')
