@@ -548,17 +548,19 @@ describe('Opus security & lifecycle regression tests (C1, H2, H3, H4, M1, M2)', 
         expect(viewerDebug).not.toBeNull();
         const mountedViewer = viewerDebug.componentInstance as DashboardViewerComponent;
 
+        const sourcePanel = { id: 'p1', title: 'Test Panel', partTypeId: 'test', config: { type: 'test' } };
+
         // Cross-entity target MUST NOT receive outer BoundRecordKey
         mountedViewer.NavigationRequested.emit({
-            panelId: 'p1',
-            request: { type: 'OpenDashboard', dashboardId: otherDashboardId },
+            panel: sourcePanel,
+            request: { type: 'OpenDashboard', sourcePanelId: 'p1', dashboardId: otherDashboardId },
         });
         expect(openCalls).toEqual([{ id: otherDashboardId, entity: 'MJ: Users', key: '' }]);
 
         // Same-entity target DOES forward outer BoundRecordKey
         mountedViewer.NavigationRequested.emit({
-            panelId: 'p1',
-            request: { type: 'OpenDashboard', dashboardId: sameEntityDashboardId },
+            panel: sourcePanel,
+            request: { type: 'OpenDashboard', sourcePanelId: 'p1', dashboardId: sameEntityDashboardId },
         });
         expect(openCalls).toEqual([
             { id: otherDashboardId, entity: 'MJ: Users', key: '' },

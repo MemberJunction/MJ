@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
 import { createFakeProvider, renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { ApplyUniversalRefinements } from '@memberjunction/ng-data-viewer';
@@ -313,16 +313,20 @@ describe('EntityViewerComponent (DOM)', () => {
       ],
     });
     const fakeProvider = createFakeProvider({ runViewResults: [] });
+    const runViewProvider = fakeProvider as IMetadataProvider & {
+      RunView: (params: RunViewParams) => Promise<RunViewResult<Record<string, string>>>;
+      RunViews: (params: RunViewParams[]) => Promise<RunViewResult<Record<string, string>>[]>;
+    };
     let callNum = 0;
-    const nextResult = () => {
+    const nextResult = (): RunViewResult<Record<string, string>> => {
       callNum++;
       if (callNum === 1) {
-        return { Success: true, Results: [], TotalRowCount: 40, RowCount: 0 };
+        return { Success: true, Results: [], TotalRowCount: 40, RowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
       }
-      return { Success: true, Results: [{ ID: 'row-1', Name: 'Remaining' }], TotalRowCount: 40, RowCount: 1 };
+      return { Success: true, Results: [{ ID: 'row-1', Name: 'Remaining' }], TotalRowCount: 40, RowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
     };
-    fakeProvider.RunView = vi.fn().mockImplementation(async () => nextResult());
-    fakeProvider.RunViews = vi.fn().mockImplementation(async (params: unknown[]) => {
+    runViewProvider.RunView = vi.fn(async () => nextResult());
+    runViewProvider.RunViews = vi.fn(async (params: RunViewParams[]) => {
       const res = nextResult();
       return params.map(() => res);
     });
