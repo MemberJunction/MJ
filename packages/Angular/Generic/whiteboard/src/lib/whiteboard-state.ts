@@ -2010,11 +2010,11 @@ export class WhiteboardState {
       summary: ''
     };
 
-    const tokenTooOld = sinceToken < this.journalTrimmedBeforeSeq;
+    const tokenOutOfRange = sinceToken < this.journalTrimmedBeforeSeq || sinceToken > this.seq;
     const inRange = this.journal.filter((e) => e.Seq > sinceToken);
     const hasReplace = inRange.some((e) => e.Op === 'replace');
 
-    if (tokenTooOld || hasReplace) {
+    if (tokenOutOfRange || hasReplace) {
       delta.reset = true;
       delta.items = this.Items.map((i) => this.compact(i));
       delta.summary = this.composeSummaryText({ reset: true });
@@ -2276,7 +2276,7 @@ export class WhiteboardState {
       return false;
     }
     this.restore(normalized);
-    this.seq = normalized.seq;
+    this.seq = Math.max(this.seq, normalized.seq);
     this.journal = [];
     this.journalTrimmedBeforeSeq = this.seq; // older tokens force reset deltas
     this.undoStack = [];

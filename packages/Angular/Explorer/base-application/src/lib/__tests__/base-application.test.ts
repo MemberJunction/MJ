@@ -71,7 +71,8 @@ vi.mock('@memberjunction/core-entities', () => ({
   },
 }));
 
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async () => ({
+  UUIDSet: (await vi.importActual<typeof import('@memberjunction/global')>('@memberjunction/global')).UUIDSet,
   MJGlobal: {
     Instance: {
       GetEventListener: vi.fn(() => ({ subscribe: vi.fn() })),

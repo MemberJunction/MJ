@@ -548,6 +548,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private urlBasedNavigation = false; // Track if we're loading from a URL
   /** Newest workspace configuration emission — see the staleness guard in the Configuration subscription */
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
+  private urlSyncGeneration = 0;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
   /** Emitted synchronously when the header logo button is clicked; set `Cancel = true` to suppress default home navigation. */
@@ -2432,6 +2433,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    if (this.latestSyncedConfig != null && this.latestSyncedConfig !== config) {
+      return;
+    }
+
     if (!config.activeTabId) {
       return;
     }
@@ -2442,8 +2447,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    const syncedConfigAtStart = this.latestSyncedConfig;
+    const syncGeneration = (this.urlSyncGeneration ?? 0) + 1;
+    this.urlSyncGeneration = syncGeneration;
+
     // Build resource URL from tab configuration
     const resourceUrl = await this.buildResourceUrl(activeTab);
+    if (
+      this.urlBasedNavigation ||
+      syncGeneration !== this.urlSyncGeneration ||
+      this.latestSyncedConfig !== syncedConfigAtStart ||
+      (this.latestSyncedConfig != null && this.latestSyncedConfig !== config)
+    ) {
+      return;
+    }
     if (resourceUrl) {
       // Compare full URLs including query params to detect changes
       const currentUrl = this.router.url;

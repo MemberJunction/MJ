@@ -298,6 +298,8 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
         this._provider = provider;
 
         if (prevEntityId !== nextEntityId || prevRecordId !== nextRecordId) {
+            this._loadGeneration++;
+            this._isLoading = false;
             this._conversations = [];
             this._detailsByConversationId.clear();
             this._commentsByConversationId.clear();
@@ -329,7 +331,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
         forceRefresh = false
     ): Promise<AnchoredCommentRollup> {
         if (record !== undefined || provider !== undefined) {
-            this.BindRecord(record ?? this._record, provider ?? this._provider);
+            this.BindRecord(
+                record !== undefined ? record : this._record,
+                provider !== undefined ? provider : this._provider
+            );
         }
 
         const activeRecord = this._record;
@@ -339,6 +344,8 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
         const linkedRecordId = this.getSerializedRecordId(activeRecord);
 
         if (!activeRecord?.IsSaved || !activeProvider || !currentUser || !linkedEntityId || !linkedRecordId) {
+            this._loadGeneration++;
+            this._isLoading = false;
             this._conversations = [];
             this._detailsByConversationId.clear();
             this._commentsByConversationId.clear();
@@ -356,6 +363,7 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return this._rollup;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const generation = ++this._loadGeneration;
         this._isLoading = true;
         this.notifyChanged();
@@ -371,7 +379,7 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                     bypassCache: forceRefresh
                 }
             );
-            if (generation !== this._loadGeneration) {
+            if (generation !== this._loadGeneration || !this.matchesBoundRecordIdentity(boundRecord)) {
                 return this._rollup;
             }
 
@@ -410,7 +418,7 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                 ),
                 loadCommentsPromise
             ]);
-            if (generation !== this._loadGeneration) {
+            if (generation !== this._loadGeneration || !this.matchesBoundRecordIdentity(boundRecord)) {
                 return this._rollup;
             }
 
@@ -663,6 +671,7 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return null;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const { Conversation, InitialDetail } = await ConversationEngine.Instance.CreateAnchoredConversation(
             {
                 name: params.Name,
@@ -676,6 +685,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             },
             currentUser
         );
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return Conversation;
+        }
 
         this._conversations = [Conversation, ...this._conversations];
         this._detailsByConversationId.set(
@@ -704,6 +717,7 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return null;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
             'MJ: Conversation Details',
             currentUser
@@ -721,6 +735,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                     detail.LatestResult?.Message ||
                     'Failed to post reply'
             );
+        }
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return detail;
         }
 
         const normId = NormalizeUUID(conversationId);
@@ -743,12 +761,17 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return null;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const updated = await ConversationEngine.Instance.SetConversationResolved(
             conversationId,
             isResolved,
             currentUser,
             provider
         );
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return updated;
+        }
 
         const idx = this._conversations.findIndex((c) => UUIDsEqual(c.ID, conversationId));
         if (idx >= 0) {
@@ -776,11 +799,16 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return null;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const updated = await ConversationEngine.Instance.AcceptFieldSuggestion(
             suggestionId,
             currentUser,
             provider
         );
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return updated;
+        }
 
         this.applyDisposedSuggestionOptimistically(updated, suggestionId, 'Accepted', currentUser.ID);
 
@@ -804,6 +832,9 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                     );
                 }
             }
+            if (!this.matchesBoundRecordIdentity(boundRecord)) {
+                return updated;
+            }
             if (reloaded && this._refreshCoordinator) {
                 if (changedSet.size > 0) {
                     this._refreshCoordinator.NotifyRemoteUpdate(activeRecord, changedSet);
@@ -811,6 +842,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                     this._refreshCoordinator.Notify(activeRecord);
                 }
             }
+        }
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return updated;
         }
 
         try {
@@ -836,11 +871,16 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return null;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const updated = await ConversationEngine.Instance.RejectFieldSuggestion(
             suggestionId,
             currentUser,
             provider
         );
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return updated;
+        }
 
         this.applyDisposedSuggestionOptimistically(updated, suggestionId, 'Rejected', currentUser.ID);
 
@@ -920,11 +960,16 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
             return null;
         }
 
+        const boundRecord = this.captureBoundRecordIdentity();
         const updated = await ConversationEngine.Instance.UndoFieldSuggestion(
             suggestionId,
             currentUser,
             provider
         );
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return updated;
+        }
 
         this.applyDisposedSuggestionOptimistically(updated, suggestionId, 'Undone', currentUser.ID);
 
@@ -948,6 +993,9 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                     );
                 }
             }
+            if (!this.matchesBoundRecordIdentity(boundRecord)) {
+                return updated;
+            }
             if (reloaded && this._refreshCoordinator) {
                 if (changedSet.size > 0) {
                     this._refreshCoordinator.NotifyRemoteUpdate(activeRecord, changedSet);
@@ -955,6 +1003,10 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
                     this._refreshCoordinator.Notify(activeRecord);
                 }
             }
+        }
+
+        if (!this.matchesBoundRecordIdentity(boundRecord)) {
+            return updated;
         }
 
         try {
@@ -1264,8 +1316,41 @@ export class FormRecordCommentsCoordinatorService implements OnDestroy {
     }
 
     public ngOnDestroy(): void {
+        this._loadGeneration++;
+        this._isLoading = false;
         this._changed$.complete();
         this._navigateToAnchor$.complete();
+    }
+
+    private captureBoundRecordIdentity(): {
+        record: BaseEntity | null;
+        entityId: string | null;
+        recordId: string | null;
+    } {
+        return {
+            record: this._record,
+            entityId: this._record?.EntityInfo?.ID ?? null,
+            recordId: this.getSerializedRecordId(this._record)
+        };
+    }
+
+    private matchesBoundRecordIdentity(snapshot: {
+        record: BaseEntity | null;
+        entityId: string | null;
+        recordId: string | null;
+    }): boolean {
+        const currentEntityId = this._record?.EntityInfo?.ID ?? null;
+        const currentRecordId = this.getSerializedRecordId(this._record);
+        if (snapshot.entityId !== null || snapshot.recordId !== null) {
+            if (!currentEntityId || !currentRecordId || !snapshot.entityId || !snapshot.recordId) {
+                return false;
+            }
+            return (
+                UUIDsEqual(snapshot.entityId, currentEntityId) &&
+                snapshot.recordId.toLowerCase() === currentRecordId.toLowerCase()
+            );
+        }
+        return this._record === snapshot.record;
     }
 
     private recomputeRollup(): void {

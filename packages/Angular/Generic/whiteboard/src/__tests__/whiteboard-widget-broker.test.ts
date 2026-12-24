@@ -316,4 +316,55 @@ describe('WhiteboardWidgetBroker', () => {
     expect(broker.OnState('html-1', frame, '{"q":4}', 'doc-a')).toBe(false);
     expect(Log.States.map((s) => s.Json)).toEqual(['{"q":2}', '{"q":3}']);
   });
+
+  it('ignores stale pre-reload ready messages and suppresses hello while awaiting a reload commit', async () => {
+    const { broker, Log } = makeBroker(() => '{"q":2}');
+    const frame = new FakeFrame();
+    broker.OnReady('html-1', frame, 'doc-a', [], false);
+    frame.Sent.length = 0;
+
+    broker.OnContentReloading('html-1');
+    const postReload = broker.Send({ ItemID: 'html-1', Op: 'inspect', Args: null });
+    await flush();
+
+    // Must not ping the still-mounted pre-reload document with hello while reloading.
+    expect(frame.Sent.map((m) => m.op)).toEqual([]);
+
+    // Even if a stale ready from doc-a arrives, the broker must ignore it and stay unready.
+    broker.OnReady('html-1', frame, 'doc-a', [{ Name: 'stale' }], false);
+    await flush();
+    expect(broker.IsReady('html-1')).toBe(false);
+    expect(frame.Sent.map((m) => m.op)).toEqual([]);
+    expect(broker.OnState('html-1', frame, '{"q":99}', 'doc-a')).toBe(false);
+    expect(Log.States).toEqual([]);
+
+    // Once the new document reports ready, restore is delivered and the waiting command runs.
+    broker.OnReady('html-1', frame, 'doc-b', [{ Name: 'fresh' }], false);
+    await flush();
+    expect(broker.IsReady('html-1')).toBe(true);
+    expect(frame.Sent.map((m) => m.op)).toEqual(['restoreState', 'inspect']);
+    broker.OnReply('html-1', frame, { ID: frame.Last('inspect')!.id, Ok: true, Result: { outline: 'new' } });
+    await expect(postReload).resolves.toEqual({ Ok: true, Result: { outline: 'new' } });
+  });
+
+  it('keeps pre-reload tokens invalidated across repeated reload signals and after the new document commits', async () => {
+    const { broker } = makeBroker();
+    const frame = new FakeFrame();
+    broker.OnReady('html-1', frame, 'doc-a', [], false);
+    broker.OnContentReloading('html-1');
+    broker.OnContentReloading('html-1');
+
+    broker.OnReady('html-1', frame, 'doc-a', [], false);
+    expect(broker.IsReady('html-1')).toBe(false);
+
+    broker.OnReady('html-1', frame, 'doc-b', [], false);
+    const cmd = broker.Send({ ItemID: 'html-1', Op: 'inspect', Args: null });
+    await flush();
+
+    // A very late stale ready from doc-a on the same window must not disrupt doc-b's in-flight command.
+    broker.OnReady('html-1', frame, 'doc-a', [], false);
+    const cmdId = frame.Last('inspect')!.id;
+    expect(broker.OnReply('html-1', frame, { ID: cmdId, Ok: true, Result: { outline: 'b' } })).toBe(true);
+    await expect(cmd).resolves.toEqual({ Ok: true, Result: { outline: 'b' } });
+  });
 });
