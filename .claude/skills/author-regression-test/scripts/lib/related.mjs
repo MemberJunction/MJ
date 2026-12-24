@@ -3,6 +3,7 @@
  * No file or git access here; the CLI in ../related-tests.mjs does that.
  */
 import { posix } from 'node:path';
+import { isStrictRegressionTestFile } from '../../../../../docker/regression/scripts/lib/test-names.cjs';
 
 const TEST_FILE = /(\.test|\.spec|\.dom\.test)\.[cm]?[jt]s$/;
 const DOC_FILE = /\.(md|txt)$/i;
@@ -123,7 +124,7 @@ export function ScoreTests(tests, keywords) {
     return ranked.sort((a, b) => b.score - a.score || a.test.name.localeCompare(b.test.name));
 }
 
-/** True for a test file name in the regression folder (`.T###-*.json`). */
+/** True for a test file name in the regression folder (`.T###-*.json` or `.REG-MJ-####-*.json`). */
 export function IsRegressionTestFile(name) {
-    return /^\.T\d{3,}-.*\.json$/.test(posix.basename(name));
+    return isStrictRegressionTestFile(posix.basename(name));
 }

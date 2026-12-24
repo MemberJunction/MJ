@@ -56,7 +56,7 @@
       </div>
       <div class="header-actions">
         @if (CanCreateQuery) {
-          <button type="button" class="icon-btn" (click)="OpenCreateDrawer()" title="New Query">
+          <button type="button" class="icon-btn" (click)="OpenCreateDrawer()" title="New Query" aria-label="New Query" data-testid="query-tree-new-btn">
             <i class="fa-solid fa-plus" aria-hidden="true"></i>
           </button>
         }
@@ -232,7 +232,7 @@
     <div class="category-item"
       [class.expanded]="node.expanded"
       [style.padding-left.px]="node.level * 16 + 8">
-      <div class="category-header" (click)="toggleExpand(node)">
+      <div class="category-header" [attr.data-testid]="'query-category-' + node.category.Name" (click)="toggleExpand(node)">
         <i class="fa-solid expand-icon"
           [class.fa-chevron-down]="node.expanded"
         [class.fa-chevron-right]="!node.expanded"></i>
@@ -250,8 +250,11 @@
         }
         @if (CanCreateQuery && node.category.ID !== '__uncategorized__') {
           <button class="category-add-btn"
+            type="button"
             (click)="OpenCreateDrawer(node.category.ID); $event.stopPropagation()"
-            title="New query in {{ node.category.Name }}">
+            title="New query in {{ node.category.Name }}"
+            [attr.aria-label]="'New query in ' + node.category.Name"
+            [attr.data-testid]="'query-category-add-' + node.category.Name">
             <i class="fa-solid fa-plus"></i>
           </button>
         }
@@ -261,6 +264,7 @@
         <div class="category-queries">
           @for (query of node.queries; track trackByQuery($index, query)) {
             <div class="query-item"
+              [attr.data-testid]="'query-item-' + query.Name"
               [class.selected]="IsQuerySelected(query)"
               [class.hidden]="!isQueryVisible(query)"
               (click)="selectQuery(query, $event)">
@@ -285,7 +289,7 @@
                 </span>
               }
               @if (CanEditQuery(query)) {
-                <button class="query-details-btn" (click)="OpenEditDrawer(query, $event)" title="Edit query">
+                <button class="query-details-btn" type="button" (click)="OpenEditDrawer(query, $event)" title="Edit query" [attr.aria-label]="'Edit ' + query.Name" [attr.data-testid]="'query-edit-btn-' + query.Name">
                   <i class="fa-solid fa-pen-to-square"></i>
                 </button>
               }
@@ -336,6 +340,8 @@
         <label class="drawer-label">Name <span class="drawer-required">*</span></label>
         <input class="drawer-input"
           type="text"
+          aria-label="Query Name"
+          data-testid="query-drawer-name"
           [(ngModel)]="DrawerName"
           (ngModelChange)="DrawerNameError = false"
           placeholder="Enter query name"
@@ -395,9 +401,10 @@
       </div>
 
       <!-- SQL -->
-      <div class="drawer-field drawer-field-sql">
+      <div class="drawer-field drawer-field-sql" data-testid="query-drawer-sql-field">
         <label class="drawer-label">SQL</label>
         <mj-code-editor #drawerSqlEditor
+          data-testid="query-drawer-sql-editor"
           [language]="'sql'"
           [indentWithTab]="true"
           [readonly]="IsSavingDrawer"
@@ -434,6 +441,7 @@
       <!-- Action buttons (Confirm LEFT, Cancel RIGHT per MJ convention) -->
       <div class="drawer-footer-actions">
         <button mjButton type="button" variant="primary" size="sm"
+          data-testid="query-drawer-save-btn"
           (click)="SaveDrawer()"
           [disabled]="IsSavingDrawer || !DrawerName.trim()">
           @if (IsSavingDrawer) {
@@ -443,6 +451,7 @@
           }
         </button>
         <button mjButton type="button" variant="outline" size="sm"
+          data-testid="query-drawer-cancel-btn"
           (click)="CloseDrawer()"
           [disabled]="IsSavingDrawer">
           Cancel
