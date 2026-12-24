@@ -26,6 +26,7 @@ import {
   CanExpandFurther,
   CanExpandTargetFurther,
   ClampMasterDetailMaxDepth,
+  CollectDisplayConfigRequiredFields,
   DEFAULT_DETAIL_PANEL_MAX_ROWS,
   MAX_DETAIL_PANEL_ROWS,
   FieldFormatterEngine,
@@ -2055,12 +2056,26 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       }
 
       const rv = RunView.FromMetadataProvider(provider);
-      const needsAllFieldsForSavedNonGrid = Boolean(savedViewIdToRun && effectiveViewType !== 'Grid' && entityInfo);
+      const nestedDetailRefFields = CollectDisplayConfigRequiredFields([panel.type === 'related-view' ? panel.masterDetail : null, savedDisplayConfig]);
+      const needsAllFieldsForSavedView = Boolean(
+        savedViewIdToRun && entityInfo && (effectiveViewType !== 'Grid' || nestedDetailRefFields.length > 0),
+      );
+      const deniedNestedFields = new Set(
+        Array.from(
+          entityInfo && provider.CurrentUser && typeof entityInfo.GetDeniedReadFields === 'function'
+            ? entityInfo.GetDeniedReadFields(provider.CurrentUser)
+            : [],
+        ).map((f) => f.trim().toLowerCase()),
+      );
       const result = await rv.RunView<DisplayRecord>({
         EntityName: entityName,
         ...(savedViewIdToRun ? { ViewID: savedViewIdToRun } : {}),
-        ...(needsAllFieldsForSavedNonGrid && entityInfo
-          ? { Fields: entityInfo.Fields.filter((f) => !f.IsBinaryFieldType).map((f) => f.Name) }
+        ...(needsAllFieldsForSavedView && entityInfo
+          ? {
+              Fields: entityInfo.Fields
+                .filter((f) => !f.IsBinaryFieldType && !deniedNestedFields.has(f.Name.trim().toLowerCase()))
+                .map((f) => f.Name),
+            }
           : {}),
         ExtraFilter: filterBuild.Filter,
         MaxRows: Math.min(Math.max(1, Math.floor(panel.maxRows ?? DEFAULT_DETAIL_PANEL_MAX_ROWS)), MAX_DETAIL_PANEL_ROWS),

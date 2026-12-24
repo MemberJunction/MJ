@@ -4,7 +4,7 @@ import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
 import { EntityInfo, IMetadataProvider, PropertyValue } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
-import { RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
+import { EntityViewerConfig, RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
 import { type DashboardProperty, PartInputProblemMessage, PartInputResolution, RECORD_SELECTED_EVENT } from '../models/dashboard-properties';
 import { ViewPartInterface } from '../models/dashboard-part-interfaces';
 
@@ -61,6 +61,7 @@ import { ViewPartInterface } from '../models/dashboard-part-interfaces';
               [Entity]="entityInfo"
               [ViewEntity]="viewEntity"
               [ViewTypeID]="ViewTypeID"
+              [Config]="ViewerConfig"
               [ExtraFilter]="ResolvedExtraFilter"
               [Properties]="ViewPropertyValues"
               (RecordSelected)="onRecordSelected($event)"
@@ -168,6 +169,20 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
      * `Properties`. Null when the part has no mappings: the view runs exactly as before.
      */
     public ViewPropertyValues: Record<string, PropertyValue> | null = null;
+
+    /** Compact embedded chrome so dashboard cards maximize visualization space without redundant search/GUID-chip bars. */
+    public readonly ViewerConfig: EntityViewerConfig = {
+        chrome: 'embedded',
+        showFilter: false,
+        showViewModeToggle: false,
+        showRecordCount: false,
+        showPropertyChips: false,
+        showPagination: false,
+        gridShowDensitySelector: false,
+        gridShowBulkActionBar: false,
+        enableMultiSelect: false,
+        pageSize: 50,
+    };
 
     /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
     public ViewTypeID: string | null = null;

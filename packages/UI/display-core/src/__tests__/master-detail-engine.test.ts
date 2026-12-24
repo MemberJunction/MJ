@@ -4,6 +4,8 @@ import {
   BuildNextAncestorKeys,
   CanExpandFurther,
   ClampMasterDetailMaxDepth,
+  CollectDisplayConfigRequiredFields,
+  CollectMasterDetailRequiredParentFields,
   DEFAULT_MASTER_DETAIL_MAX_DEPTH,
   DetectSelfReferencingFields,
   EscapeSqlFilterLiteral,
@@ -446,5 +448,99 @@ describe('Dashboard detail panel UUID and null safety', () => {
       boundEntityName: 'MJ: AI Agents',
       sourceForeignKeyField: null as unknown as undefined,
     }).Valid).toBe(true);
+  });
+});
+
+describe('CollectMasterDetailRequiredParentFields & CollectDisplayConfigRequiredFields', () => {
+  it('collects referenced parent fields across dashboard, related-query, related-view, self-hierarchy, record-overview, and form-contribution panels', () => {
+    const fields = CollectMasterDetailRequiredParentFields({
+      enabled: true,
+      panels: [
+        {
+          id: 'p-dash',
+          type: 'dashboard',
+          dashboardId: '11111111-1111-4111-8111-111111111111',
+          boundEntityName: 'MJ_BizApps_Common: People',
+          sourceForeignKeyField: 'PersonID',
+          propertyBindings: { RegionFilter: 'Region', OrgRef: 'OrganizationID' },
+          entityAnchor: { entityName: 'MoreCheese: Member Profiles', keyField: 'ID' },
+        },
+        {
+          id: 'p-query',
+          type: 'related-query',
+          queryId: '22222222-2222-4222-8222-222222222222',
+          parameterBindings: [
+            { parameterName: 'MemberID', source: 'row-field', parentField: 'PersonID' },
+            { parameterName: 'Country', source: 'row-field', parentField: 'CountryCode' },
+            { parameterName: 'Limit', source: 'static', staticValue: 50 },
+          ],
+        },
+        {
+          id: 'p-rel',
+          type: 'related-view',
+          relatedEntityName: 'Orders',
+          foreignKeyField: 'CustomerID',
+          parentKeyField: 'AccountID',
+          keyBindings: [{ childField: 'TenantID', parentField: 'TenantID' }],
+          filterBindings: [{ targetField: 'Region', op: 'eq', source: 'row-field', parentField: 'Territory' }],
+        },
+        {
+          id: 'p-self',
+          type: 'self-hierarchy',
+          parentKeyField: 'ParentMemberID',
+          keyField: 'ID',
+        },
+        {
+          id: 'p-overview',
+          type: 'record-overview',
+          fields: ['MemberNumber', 'Email'],
+        },
+      ],
+    });
+
+    expect(fields).toEqual([
+      'PersonID',
+      'ID',
+      'Region',
+      'OrganizationID',
+      'CountryCode',
+      'AccountID',
+      'TenantID',
+      'Territory',
+      'ParentMemberID',
+      'MemberNumber',
+      'Email',
+    ]);
+  });
+
+  it('extracts fields from serialized DisplayState JSON and legacy rowDetail configs', () => {
+    const displayStateJson = JSON.stringify({
+      viewTypeConfigs: [
+        {
+          viewTypeId: 'Grid',
+          config: {
+            masterDetail: {
+              enabled: true,
+              panels: [
+                {
+                  id: 'd1',
+                  type: 'dashboard',
+                  dashboardId: '11111111-1111-4111-8111-111111111111',
+                  boundEntityName: 'People',
+                  sourceForeignKeyField: 'PersonID',
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    expect(
+      CollectDisplayConfigRequiredFields([
+        displayStateJson,
+        { rowDetail: { enabled: true, panels: [{ id: 'd2', type: 'dashboard', dashboardId: '11111111-1111-4111-8111-111111111111', boundEntityName: 'Orgs', sourceForeignKeyField: 'OrganizationID' }] } },
+      ]),
+    ).toEqual(['PersonID', 'OrganizationID']);
   });
 });

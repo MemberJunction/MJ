@@ -1693,3 +1693,40 @@ mj-dashboard-viewer .dashboard-viewer:not(.editing) .lm_title {
     padding: var(--mj-space-6);
     background: var(--mj-bg-surface-card);
 }
+
+/* Embedded ViewPart visualization ergonomics: keep WCAG aria-describedby summary sr-only
+   inside compact dashboard cards so Charts, Pivots, and Grids get full card body height. */
+.view-part .mj-a11y-visual-bar {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+
+.view-part mj-entity-viewer,
+.view-part .entity-viewer-container,
+.view-part .viewer-content,
+.view-part .data-viewer-host,
+.view-part .data-viewer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.card-grid-item .view-part {
+    min-height: 260px;
+}
+
+.card-grid-item .view-part .mj-chart-wrap,
+.card-grid-item .view-part .mj-pivot-shell,
+.card-grid-item .view-part .mj-grid-shell {
+    min-height: 240px;
+}

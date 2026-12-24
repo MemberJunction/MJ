@@ -1981,6 +1981,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         GridState: resolvedGridState,
         ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
         ActiveViewTypeConfig: activeRendererConfig,
+        DisplayConfig: this.CanonicalDisplayConfig ?? null,
         ActiveViewTypeKey: this.ActiveViewTypeKey || null,
         DraftFilter: routing.draftFiltersEmpty ? null : this._overrideFilterState,
         ExtraFilter: routing.effectiveExtraFilter,
@@ -2721,6 +2722,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
             ViewEntity: this._viewEntity,
             ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
             ActiveViewTypeConfig: this.effectiveRendererConfig(option),
+            DisplayConfig: this.CanonicalDisplayConfig ?? null,
             ActiveViewTypeKey: option.key,
           })
         )
@@ -3621,6 +3623,27 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         viewTypeId: entry.viewTypeId,
         config: entry.config,
       });
+    }
+    // If live Display & Drill-Downs edits introduced newly referenced hidden parent fields
+    // (e.g. a Dashboard detail panel with sourceForeignKeyField 'PersonID'), refresh in place
+    // so the current page immediately projects those fields.
+    const activeEntity = this.EffectiveEntity;
+    if (activeEntity && !this._records && this.queryCursorState.LastFieldsSignature) {
+      const nextRequired = ResolveRendererRequiredFields({
+        EntityInfo: activeEntity,
+        GridState: this.resolveCanonicalGridState(
+          this.ActiveDynamicOption ? this.effectiveRendererConfig(this.ActiveDynamicOption) : {}
+        ),
+        ViewEntity: this._viewEntity,
+        ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+        ActiveViewTypeConfig: this.ActiveDynamicOption ? this.effectiveRendererConfig(this.ActiveDynamicOption) : undefined,
+        DisplayConfig: sanitized,
+        ActiveViewTypeKey: this.ActiveViewTypeKey || null,
+      });
+      const nextFieldsSig = ComputeFieldsSignature(nextRequired);
+      if (nextFieldsSig !== this.queryCursorState.LastFieldsSignature) {
+        this.RefreshInPlace();
+      }
     }
     if (this.AutoSaveView) {
       void this.persistCanonicalDisplayConfig(sanitized);
