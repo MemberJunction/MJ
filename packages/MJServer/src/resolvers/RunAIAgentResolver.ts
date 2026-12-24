@@ -8,12 +8,15 @@ import {
     AgentRunner,
     ArtifactToolManager,
     CanAgentOwnSubAgentConsults,
+    ClientToolOwnersMatch,
+    ClientToolRequestManager,
     DecisionDiscoveryCatalog,
     DecisionDiscoveryRunnableAgents,
     FormatUserFacingPauseMessage,
     HostAllowedAgentIDs,
     KeepHostAllowedAgents,
     LoadOpenSubAgentConsults,
+    ResolveClientToolOwnerKey,
 } from '@memberjunction/ai-agents';
 import {
     AttachmentData,
@@ -465,6 +468,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 conversationMessages: [...parsedMessages],
                 payload: payload ? SafeJSONParse(payload) : undefined,
                 contextUser: currentUser,
+                // A widget guest runs as the system user, but its client-tool session stays owned by the guest.
+                // Server-only — never populated from client input (matches PushStatusResolver's StatusUpdateOwnerID).
+                clientToolOwnerUser: userPayload.ElevatedFrom ?? userPayload.userRecord,
                 sessionID: sessionId,
                 onProgress: (progress: Parameters<AgentRunStatusPublisher['OnProgress']>[0]) => {
                     const fromEvent = progress.metadata?.agentRun;
@@ -922,6 +928,18 @@ export class RunAIAgentResolver extends ResolverBase {
         /** User-requested skill IDs — symmetric with the other run mutations. */
         @Arg('requestedSkillIDs', () => [String], { nullable: true }) requestedSkillIDs?: string[]
     ): Promise<AIAgentRunResult> {
+        const existingSessionOwner = ClientToolRequestManager.Instance.GetSessionOwner(sessionId);
+        const callerOwnerKey = ResolveClientToolOwnerKey(userPayload?.ElevatedFrom ?? userPayload?.userRecord);
+        if (existingSessionOwner && (!callerOwnerKey || !ClientToolOwnersMatch(existingSessionOwner, callerOwnerKey))) {
+            LogError(`RunAIAgentSystemUser: rejected sessionId "${sessionId}" — owned by another user`);
+            const errorMessage = 'Not authorized: session is owned by another user';
+            return {
+                success: false,
+                errorMessage,
+                executionTimeMs: 0,
+                result: JSON.stringify({ success: false, errorMessage }),
+            };
+        }
         const p = GetReadWriteProvider(providers);
         // @RequireSystemUser admits only the system user, whom the rule trusts; it is still asked, so every
         // resolver entry that takes a client's data decides the same way.

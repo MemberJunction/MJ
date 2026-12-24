@@ -3617,6 +3617,32 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         expect(executeRelayedToolMock.mock.calls[0][1]).toBe(SYSTEM_USER);
         // …but the run row and its context-memory scope stay the visitor's.
         expect(executeRelayedToolMock.mock.calls[0][0].AttributionUserID).toBe('anon-1');
+        // …and client-tool session/request ownership stays on the pre-elevation principal, NEVER SYSTEM_USER.
+        expect(executeRelayedToolMock.mock.calls[0][0].ClientToolOwnerUser).toBe(ANON_USER);
+        expect(executeRelayedToolMock.mock.calls[0][0].ClientToolOwnerUser).not.toBe(SYSTEM_USER);
+    });
+
+    it('uses userPayload.ElevatedFrom as ClientToolOwnerUser when already elevated', async () => {
+        const ORIGINAL_GUEST = {
+            ID: 'anon-1',
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'scope-origin-1',
+            MagicLinkScope: { ResourceID: 'scope-origin-1' },
+        } as unknown as UserInfo;
+        currentProvider = makeProvider(() => makeSessionEntity({ UserID: 'anon-1' }));
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
+        const resolver = makeAnonResolver();
+        const elevatedCtx = {
+            userPayload: { sessionId: 'pubsub-session-1', ElevatedFrom: ORIGINAL_GUEST },
+            providers: [],
+        } as unknown as AppContext;
+
+        await resolver.ExecuteRealtimeSessionTool('session-1', 'call-1', 'invoke-target-agent', '{}', elevatedCtx, makePubSub());
+
+        expect(executeRelayedToolMock.mock.calls[0][1]).toBe(SYSTEM_USER);
+        expect(executeRelayedToolMock.mock.calls[0][0].ClientToolOwnerUser).toBe(ORIGINAL_GUEST);
+        expect(executeRelayedToolMock.mock.calls[0][0].ClientToolOwnerUser).not.toBe(SYSTEM_USER);
     });
 
     it('still rejects a non-owned session for a scoped anonymous caller before any elevated work', async () => {
