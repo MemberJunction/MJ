@@ -128,7 +128,10 @@
     "communication-compliance-rule-types",
     "communication-compliance-regimes",
     "communication-suppression-policies",
-    "work-queue-subscriptions"
+    "work-queue-subscriptions",
+    "view-types",
+    "user-views",
+    "resource-permissions"
   ],
   "sqlLogging": {
     "enabled": true,
