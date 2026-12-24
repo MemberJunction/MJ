@@ -260,7 +260,17 @@ The published version is **pinned when the suite run starts**, preventing mid-su
 | **Provider Fast/Balanced** | `claude-balanced` | `MJ Bench: Claude Balanced` |
 | **Fixed Judge** | *(judge only)* | **`MJ Bench Judge`** (`VendorPreferenceMode: "Prefer"`, Primary: `Claude Sonnet 5.5`, Fallback: `Gemini 4 Neon`) |
 
-The opt-in benchmark pack (configs, rubrics, tests, and suites) lives in `metadata-optional/mj-bench/` — sync it into a workspace DB via `mj sync push --dir=metadata-optional/mj-bench`. Configuration records for `MJ Bench: *` and `MJ Bench Judge` live in `metadata-optional/mj-bench/ai-configurations/.bench-configurations.json`. `VerifyBenchmarkConfigMatch` checks `MJBench.PrimaryModels` / `PreferredModelNames`, `MJBench.FallbackModels`, and separately `MJBench.DecisionModels` so silent model substitutions are flagged in the leaderboard (`configMatchVerified`).
+The opt-in benchmark pack (configs, rubrics, tests, and suites) lives in `metadata-optional/mj-bench/` — sync it into a workspace DB via `mj sync push --dir=metadata-optional/mj-bench`. Configuration records for `MJ Bench: *` and `MJ Bench Judge` live in `metadata-optional/mj-bench/ai-configurations/.bench-configurations.json`, and opt-in **Model Family** presets (`Family: Google Gemini`, `Family: Anthropic Claude`, `Family: OpenAI`) live in `metadata-optional/mj-bench/ai-configurations/.bench-model-families.json`. `VerifyBenchmarkConfigMatch` checks `MJBench.PrimaryModels` / `PreferredModelNames`, `MJBench.FallbackModels`, and separately `MJBench.DecisionModels` so silent model substitutions are flagged in the leaderboard (`configMatchVerified`) and classified as `inconclusive` (`model-substitution`).
+
+### Model, Model-Family & Blended Benchmarking (`ConfigKind`)
+
+Every MJ Bench run artifact and leaderboard entry records strongly typed provenance metadata:
+
+- **`configKind`**: `single-model` (zero-boilerplate runtime pin via `--model` / `--models`), `model-family` (vendor-family preset via `--family` or `Family: *` configs), or `blended-config` (multi-vendor MJ tier configs such as `Fast`, `Standard`, `High Power`; legacy entries default cleanly to `blended-config`).
+- **`vendor`** & **`modelFamily`**: normalized vendor (`Google`, `Anthropic`, `OpenAI`, `Open-Weight`, `Multi-Vendor`) and family (`Gemini`, `Claude`, `GPT`, `Llama`, `Qwen`) inferred automatically or read from `MJ: AI Configuration Params`.
+- **`modelsUsed`**: exact model names observed during execution (displayed in the `Benchmarks` UI leaderboard rows and heatmap headers).
+
+Single-model runs (`--model "Gemini 2.5 Pro"`) dynamically resolve the `MJ: AI Models` record and pin `override.modelId` at runtime across both `AgentEvalDriver` and `PromptEvalDriver` — no hand-authored prompt-model metadata rows required.
 
 ### Pillar Structure (`mj-bench/definitions/mj-bench-v1.0.json` — `4` Pillars, `39` Targets)
 
@@ -322,12 +332,39 @@ mj test bench export --mj-version 6.2.0 --force
 mj test bench leaderboard --format table
 mj test bench leaderboard --format json --include-partial
 
-# Gate a candidate run against a baseline (exits non-zero on threshold breach)
+# Single-model runtime pinning and side-by-side sweeps (zero metadata boilerplate)
+mj test bench run --model "Gemini 2.5 Pro" --model "GPT 5.4" --k 3
+mj test bench run --models "Gemini 2.5 Pro,GPT 5.4" --family "Anthropic Claude" --configs "Standard" --k 3
+
+# Empirical variance calibration (N identical-commit runs, or offline over run artifacts)
+mj test bench calibrate --config Standard --runs 8 --k 1
+mj test bench calibrate --from-dir mj-bench/runs/6.3.0 --config-slug standard --format json
+
+# Gate a candidate run against a baseline
+# Exit codes: 0 = pass (or --advisory regression), 1 = confirmed regression, 2 = inconclusive
 mj test bench compare \
   --baseline mj-bench/leaderboard/latest.json \
-  --candidate mj-bench/runs/6.2.0/2026-12-22_standard_abc1234_a1b2c3d4.json \
+  --candidate mj-bench/runs/6.3.0/2026-12-23_standard_abc1234_a1b2c3d4.json \
   --format text
+
+# Shadow / advisory mode (logs ADVISORY REGRESSION with exit 0; inconclusive still exits 2)
+mj test bench compare \
+  --baseline mj-bench/leaderboard/latest.json \
+  --candidate mj-bench/runs/6.3.0/2026-12-23_standard_abc1234_a1b2c3d4.json \
+  --advisory
 ```
+
+### `Inconclusive` Verdict (Exit Code `2`), Empirical Calibration, & `--advisory` Shadow Mode
+
+`MJBenchEngine` classifies runtime provider and judge diagnostics (`401` auth, `429` rate limit, `5xx`/`529` server errors, network timeouts, missing API keys, unexpected model substitutions, judge execution failures, and malformed judge output) separately from code regressions:
+
+| Exit Code | Verdict | Meaning & Action |
+|---|---|---|
+| `0` | `pass` (or `regression` with `--advisory`) | Candidate passed thresholds, or a shadow-mode advisory regression was logged without blocking. |
+| `1` | `regression` | Confirmed headline or Tier-1 critical drop exceeding thresholds (mixed runs with any unexcused failure also exit `1`). |
+| `2` | `inconclusive` | Infrastructure, credential, rate-limit, model-substitution, or judge error prevented a trustworthy comparison (`recommendedAction: "retry-or-alert-ops"`). Surfaced as an amber **Inconclusive** badge in the `Benchmarks` UI. |
+
+Run `mj test bench calibrate --runs 8` to measure empirical run-to-run variance (`Mean`, `StdDev`, `MaxObservedDrop`, `HeadlineFalsePositiveRate`, `CriticalFalsePositiveRate`, `RecommendedHeadlineFloor`, `RecommendedCriticalFloor`, `ThresholdValidated`) and save reports under `mj-bench/calibration/`. The release workflow (`.github/workflows/mj-bench-release-gate.yml`) defaults to `--advisory` shadow mode until a calibration report marks `ThresholdValidated: true`.
 
 ---
 

@@ -3,6 +3,7 @@
  * These types are UI-safe and do not depend on execution logic
  */
 
+import type { BenchmarkConfigKind } from './mj-bench.types';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { TrialSummaryStats } from './trial-metrics.types';
 
@@ -108,6 +109,34 @@ export interface TestRunOptions {
    * Optional AI Configuration display name stamped into run context metadata JSON.
    */
   aiConfigurationName?: string;
+
+  /**
+   * Optional single-model runtime pin (`MJ: AI Models.ID`) applied to agent and prompt
+   * executions during `mj test bench run --model <ModelName>` without requiring per-prompt
+   * metadata rows.
+   */
+  modelOverrideId?: string;
+
+  /**
+   * Optional single-model display name stamped into run context metadata JSON and used for
+   * model-substitution verification.
+   */
+  modelOverrideName?: string;
+
+  /**
+   * Optional MJ Bench configuration kind (`single-model | model-family | blended-config`).
+   */
+  configKind?: BenchmarkConfigKind;
+
+  /**
+   * Optional vendor classification (e.g. `Google`, `Anthropic`, `OpenAI`, `Multi-Vendor`).
+   */
+  vendor?: string;
+
+  /**
+   * Optional model family classification (e.g. `Gemini`, `Claude`, `GPT`).
+   */
+  modelFamily?: string;
 
   /**
    * Optional cross-vendor judge AI Configuration ID (`MJ: AI Configurations.ID`) passed to
@@ -316,6 +345,29 @@ export interface SuiteRunOptions extends TestRunOptions {
 }
 
 /**
+ * Shared typed diagnostic metadata emitted by test drivers and judge oracles so
+ * downstream classifiers (such as `mj test benchmark`) can distinguish provider,
+ * credential, network, model-substitution, and judge failures from real regressions
+ * without free-text probing or untyped record casts.
+ */
+export interface BenchmarkDiagnosticInfo {
+  /** Provider HTTP status code (e.g. 401, 429, 500, 503) from structured `AIErrorInfo`. */
+  HttpStatusCode?: number;
+  /** Structured AI error type from `AIErrorInfo['errorType']` (e.g. `'RateLimit'`, `'Authentication'`, `'NoCredentials'`, `'NetworkError'`, `'ServiceUnavailable'`, `'InternalServerError'`). */
+  AIErrorType?: string;
+  /** Model ID or name explicitly requested by the test/driver/judge configuration. */
+  ExpectedModel?: string;
+  /** Model ID or name that actually executed the request (after failover or substitution). */
+  ActualModel?: string;
+  /** Structured error message when a judge oracle failed due to execution error. */
+  JudgeError?: string;
+  /** True when a judge oracle returned unparseable or structurally malformed output. */
+  MalformedJudgeOutput?: boolean;
+  /** True when the failure came from runtime execution (provider/driver/timeout error) rather than an assertion mismatch or judge rationale. */
+  IsExecutionError?: boolean;
+}
+
+/**
  * Oracle evaluation result
  */
 export interface OracleResult {
@@ -343,6 +395,12 @@ export interface OracleResult {
    * Additional details (oracle-specific)
    */
   details?: unknown;
+
+  /**
+   * Structured diagnostic metadata emitted by judge oracles for benchmark
+   * inconclusive classification (provider errors, model substitution, malformed output).
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 
   /**
    * When true, this oracle is *advisory*: its result is reported and scored for
@@ -529,6 +587,12 @@ export interface TestRunResult {
    * or a `mj-bench:<targetId>` entry in `Test.Tags`.
    */
   mjBenchTargetId?: string;
+
+  /**
+   * Structured diagnostic metadata emitted by the driver (provider errors,
+   * model substitution, execution-error flag) for downstream classifiers.
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 }
 
 /**
@@ -845,6 +909,36 @@ export interface RunContextDetails {
    * AI Configuration display name used for matrix benchmark runs.
    */
   aiConfigurationName?: string;
+
+  /**
+   * Single-model runtime pin (`MJ: AI Models.ID`) when running `--model`.
+   */
+  modelOverrideId?: string;
+
+  /**
+   * Single-model display name when running `--model`.
+   */
+  modelOverrideName?: string;
+
+  /**
+   * MJ Bench configuration kind (`single-model | model-family | blended-config`).
+   */
+  configKind?: BenchmarkConfigKind;
+
+  /**
+   * Vendor classification stamped into benchmark run context metadata.
+   */
+  vendor?: string;
+
+  /**
+   * Model family classification stamped into benchmark run context metadata.
+   */
+  modelFamily?: string;
+
+  /**
+   * Observed model names executed during the benchmark run.
+   */
+  modelsUsed?: string[];
 
   /**
    * Cross-vendor judge AI Configuration ID used to score benchmark runs.
