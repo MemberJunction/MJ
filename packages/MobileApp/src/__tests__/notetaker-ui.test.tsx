@@ -717,17 +717,10 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
             const save1 = presenter.SaveSummaryToConversation();
             expect(presenter.GetSnapshot().SaveFeedback).toBe('saving');
 
-            // Mid-save: user toggles action item (resets saveFeedback to 'idle' & bumps revision)
+            // Mid-save (Case 2): user toggles action item without tapping Save again -> save #1 settling leaves summary unsaved
             const actionId = presenter.GetSnapshot().Summary!.ActionItems[0].Id;
             presenter.ToggleActionItem(actionId);
             expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
-
-            // Mid-save: user taps Save again while save #1 is still in flight -> MUST be ignored (no duplicate CreateConversation!)
-            const save2WhileInFlight = presenter.SaveSummaryToConversation();
-            await save2WhileInFlight;
-            expect(createConversation).toHaveBeenCalledTimes(1);
-
-            // Resolve save #1 -> must NOT mark the edited summary as 'saved'
             firstCreate.resolve({ id: 'conv-edit-1' });
             await save1;
             expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
@@ -741,14 +734,27 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
                 }),
             );
 
-            // Now that save #1 has settled, user saves the edited version -> reuses conv-edit-1 and persists checked item
+            // Mid-save (Case 3): user starts another save, edits mid-save, and taps Save while still in flight ->
+            // feedback shows 'saving', no concurrent CreateConversation, and one follow-up save persists the latest edit
+            const deferredNoteSave = createDeferred<{ Success: boolean }>();
+            saveConversationNote
+                .mockImplementationOnce(() => deferredNoteSave.promise)
+                .mockResolvedValue({ Success: true });
+            const save2 = presenter.SaveSummaryToConversation();
+            presenter.AddActionItem('Verify final build');
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('idle');
             await presenter.SaveSummaryToConversation();
+            expect(presenter.GetSnapshot().SaveFeedback).toBe('saving');
             expect(createConversation).toHaveBeenCalledTimes(1);
-            expect(saveConversationNote).toHaveBeenCalledTimes(2);
+
+            deferredNoteSave.resolve({ Success: true });
+            await save2;
+            expect(createConversation).toHaveBeenCalledTimes(1);
+            expect(saveConversationNote).toHaveBeenCalledTimes(3);
             expect(saveConversationNote).toHaveBeenLastCalledWith(
                 expect.objectContaining({
                     ConversationId: 'conv-edit-1',
-                    Text: expect.stringContaining('- [x] Ship dark mode polish'),
+                    Text: expect.stringContaining('- [ ] Verify final build'),
                 }),
             );
             expect(presenter.GetSnapshot().SaveFeedback).toBe('saved');
@@ -799,6 +805,50 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
             await pending;
             expect(saver2.GetActiveConversationId()).toBe('conv-route-new');
         }
+    });
+
+    it('cleans up without leaking timer or calling OnSessionStarted when Dispose runs while StartCapture is awaiting (F-3)', async () => {
+        vi.useFakeTimers();
+        let resolveStart!: () => void;
+        const startPromise = new Promise<void>((resolve) => {
+            resolveStart = resolve;
+        });
+        const endBackgroundSession = vi.fn(async () => {});
+        const bgHost: MobileBackgroundCaptureHost = {
+            Platform: 'ios',
+            StartBackgroundSession: vi.fn(() => startPromise),
+            UpdateBackgroundSession: vi.fn(async () => {}),
+            EndBackgroundSession: endBackgroundSession,
+            OnControlAction: () => () => {},
+        };
+        const controller = CreateMobileNotetakerController({ BackgroundHost: bgHost });
+        const onSessionStarted = vi.fn();
+        const onListener = vi.fn();
+        const presenter = new NotetakerSessionPresenter({
+            Controller: controller,
+            OnListener: onListener,
+            OnSessionStarted: onSessionStarted,
+            CreateSessionId: () => 'dispose-race-session',
+            TimerIntervalMs: 1000,
+        });
+
+        const startCall = presenter.Start({
+            Title: 'Deferred Start',
+            DisclosureMethod: 'In-Person Written Notice',
+            DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+            Confirmed: true,
+        });
+        await presenter.Dispose();
+        resolveStart();
+        expect(await startCall).toBe(false);
+
+        expect(onSessionStarted).not.toHaveBeenCalled();
+        expect(controller.GetState().Status).toBe('idle');
+        expect(endBackgroundSession).toHaveBeenCalledWith('dispose-race-session');
+
+        const listenerCallsAtDispose = onListener.mock.calls.length;
+        vi.advanceTimersByTime(5000);
+        expect(onListener.mock.calls.length).toBe(listenerCallsAtDispose);
     });
 });
 

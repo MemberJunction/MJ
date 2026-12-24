@@ -469,6 +469,8 @@ export class NotetakerSessionPresenter {
     private saveFeedback: NotetakerUISnapshot['SaveFeedback'] = 'idle';
     private saveError: string | null = null;
     private saveInFlight = false;
+    private inFlightSaveRevision = -1;
+    private pendingResave = false;
     private saveRevision = 0;
     private activeDisclosureMethod: MobileNotetakerDisclosureMethod = 'In-Person Written Notice';
     private entrySeq = 0;
@@ -537,6 +539,7 @@ export class NotetakerSessionPresenter {
         this.summary = null;
         this.summaryVisible = false;
         this.saveRevision += 1;
+        this.pendingResave = false;
         this.copyFeedback = 'idle';
         this.saveFeedback = 'idle';
         this.saveError = null;
@@ -554,6 +557,14 @@ export class NotetakerSessionPresenter {
                     DisclosurePostedAt: this.nowFn(),
                 },
             });
+            if (this.disposed) {
+                try {
+                    await this.controller.StopCapture();
+                } catch {
+                    // Best-effort cleanup when Dispose ran while StartCapture was awaiting.
+                }
+                return false;
+            }
             this.controlState = nextState;
             this.onSessionStarted?.(nextState.SessionId);
             this.startTimer();
@@ -594,6 +605,14 @@ export class NotetakerSessionPresenter {
         this.emit();
         try {
             this.controlState = await this.controller.ResumeCapture();
+            if (this.disposed) {
+                try {
+                    await this.controller.StopCapture();
+                } catch {
+                    // Best-effort cleanup when Dispose ran while ResumeCapture was awaiting.
+                }
+                return;
+            }
             this.startTimer();
         } catch (err) {
             this.controlState = this.controller.GetState();
@@ -627,7 +646,7 @@ export class NotetakerSessionPresenter {
         } catch (err) {
             this.controlState = this.controller.GetState();
             this.errorMessage = err instanceof Error ? err.message : String(err);
-            if (this.controlState.Status === 'recording') {
+            if (!this.disposed && this.controlState.Status === 'recording') {
                 this.startTimer();
             }
         } finally {
@@ -718,11 +737,24 @@ export class NotetakerSessionPresenter {
 
     /** Saves the formatted Markdown summary to a conversation via the injected callback. */
     public async SaveSummaryToConversation(): Promise<void> {
-        if (this.disposed || !this.summary || !this.saveToConversation || this.saveInFlight) return;
+        if (this.disposed || !this.summary || !this.saveToConversation) return;
+        if (this.saveInFlight) {
+            // Queue one follow-up save if the user edited the summary (or stopped a new session)
+            // while an earlier save was still in flight, without launching concurrent CreateConversation calls.
+            if (this.saveRevision !== this.inFlightSaveRevision) {
+                this.pendingResave = true;
+                this.saveFeedback = 'saving';
+                this.saveError = null;
+                this.emit();
+            }
+            return;
+        }
         const startedRevision = this.saveRevision;
         const summarySnapshot = this.summary;
         const markdown = FormatNotetakerMarkdown(summarySnapshot, this.entries);
         this.saveInFlight = true;
+        this.inFlightSaveRevision = startedRevision;
+        this.pendingResave = false;
         this.saveFeedback = 'saving';
         this.saveError = null;
         this.emit();
@@ -739,7 +771,13 @@ export class NotetakerSessionPresenter {
                 this.emit();
             }
         } finally {
+            const shouldResave = this.pendingResave && !this.disposed && this.summary !== null;
+            this.pendingResave = false;
             this.saveInFlight = false;
+            this.inFlightSaveRevision = -1;
+            if (shouldResave) {
+                await this.SaveSummaryToConversation();
+            }
         }
     }
 

@@ -488,6 +488,26 @@ describe('AppLockGate preserves mounted session state and hides all native Modal
     });
 
     it('static guard: no runtime source file under src/ or app/ uses raw react-native Modal outside LockAwareModal', () => {
+        const detectRawModalUsage = (content: string): boolean => {
+            const importsRawModal = /import\s*\{[^}]*\bModal\b[^}]*\}\s*from\s*['"]react-native['"]/.test(content);
+            const rendersRawModal = /<Modal[\s>/]/.test(content);
+            return importsRawModal || rendersRawModal;
+        };
+
+        // Positive controls: single-line & multi-line Modal imports and inline/multi-line/self-closing JSX
+        expect(detectRawModalUsage("import { Modal, View } from 'react-native';")).toBe(true);
+        expect(detectRawModalUsage("import {\n    ActivityIndicator,\n    Modal,\n    View,\n} from 'react-native';")).toBe(true);
+        expect(detectRawModalUsage('<Modal visible={open} transparent>')).toBe(true);
+        expect(detectRawModalUsage('<Modal\n    visible={Visible}\n>')).toBe(true);
+        expect(detectRawModalUsage('<Modal/>')).toBe(true);
+
+        // Negative controls: LockAwareModal and ModalProps type imports must not trigger false positives
+        expect(
+            detectRawModalUsage("import { LockAwareModal } from '@/auth/LockAwareModal';\n<LockAwareModal visible={open} />"),
+        ).toBe(false);
+        expect(detectRawModalUsage("import { type ModalProps, View } from 'react-native';")).toBe(false);
+        expect(detectRawModalUsage("import { ModalProps, View } from 'react-native';")).toBe(false);
+
         const mobileAppRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
         const files = [
             ...listRuntimeTsFiles(join(mobileAppRoot, 'src')),
@@ -499,9 +519,7 @@ describe('AppLockGate preserves mounted session state and hides all native Modal
         for (const file of files) {
             if (file === allowedPath) continue;
             const content = readFileSync(file, 'utf8');
-            const importsRawModal = /imports*{[^}]*Modal[^}]*}s*froms*['"]react-native['"]/.test(content);
-            const rendersRawModal = /<Modal[s>]/.test(content);
-            if (importsRawModal || rendersRawModal) {
+            if (detectRawModalUsage(content)) {
                 violations.push(relative(mobileAppRoot, file));
             }
         }
