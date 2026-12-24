@@ -19,6 +19,13 @@ export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number];
 
 const ESTIMATED_CHARS_PER_TOKEN = 4; // Standard ~4 chars/token approximation when a provider omits usage
 
+/** The fields {@link OpenAILLM} reads to decide whether to leave `temperature` out of a request body. */
+interface TemperatureCarryingRequest {
+    /** Optional only because the Responses API's request type declares it so; every request this driver builds sets it. */
+    model?: string;
+    temperature?: number | null;
+}
+
 interface OpenAIUsageTokenDetails {
     cached_tokens?: number;
     reasoning_tokens?: number;
@@ -416,8 +423,9 @@ export class OpenAILLM extends BaseLLM {
 
         this.applyResponseFormat(openAIParams, params);
 
-        // GPT 5 doesn't support a temperature value other than 1.
-        if ((openAIParams.model.toLowerCase() === 'gpt-5') && (openAIParams.temperature)) {
+        // GPT 5 doesn't support a temperature value other than 1. `!= null`, not truthiness: 0 is a value.
+        // Other models with the same restriction are learned from their rejection (see sendWithDefaultTemperatureFallback).
+        if ((openAIParams.model.toLowerCase() === 'gpt-5') && (openAIParams.temperature != null)) {
             if (openAIParams.temperature !== 1) {
                 openAIParams.temperature = 1;
             }
@@ -592,6 +600,66 @@ export class OpenAILLM extends BaseLLM {
     private static readonly responsesOnlyModels = new Set<string>();
 
     /**
+     * The models (per endpoint) that accept only their default temperature and reject any other
+     * value, e.g. `400 Unsupported value: 'temperature' does not support 0 with this model. Only the
+     * default (1) value is supported.` (the gpt-5 family and other reasoning models). Learned from the
+     * provider's own rejection, like the sets above, so no model name is listed in code and a model
+     * that later accepts a temperature is never touched.
+     */
+    private static readonly defaultTemperatureOnlyModels = new Set<string>();
+
+    /**
+     * Sends one request, leaving `temperature` out for a model known to accept only its default.
+     * When the provider refuses the caller's temperature for that reason, the request is resent once
+     * without it, and the model is remembered in {@link defaultTemperatureOnlyModels} only if that
+     * retry succeeds. Used by the non-streaming, streaming and `/v1/responses` paths alike.
+     */
+    private async sendWithDefaultTemperatureFallback<TRequest extends TemperatureCarryingRequest, TResult>(
+        request: TRequest,
+        send: (body: TRequest) => Promise<TResult>
+    ): Promise<TResult> {
+        const modelKey = this.toolsWithoutReasoningKey(request.model ?? '');
+        const first = OpenAILLM.defaultTemperatureOnlyModels.has(modelKey) ? this.withoutTemperature(request) : request;
+        try {
+            return await send(first);
+        } catch (error) {
+            if (!this.isDefaultTemperatureOnlyRejection(error, first)) {
+                throw error;
+            }
+            console.warn(
+                `OpenAI provider: ${request.model} accepts only its default temperature; ` +
+                `resending without the requested temperature ${first.temperature}.`
+            );
+            const retried = await send(this.withoutTemperature(first));
+            OpenAILLM.defaultTemperatureOnlyModels.add(modelKey);
+            return retried;
+        }
+    }
+
+    /** A copy of a request without `temperature`, so the model uses its default. */
+    private withoutTemperature<TRequest extends TemperatureCarryingRequest>(request: TRequest): TRequest {
+        const copy = { ...request };
+        delete copy.temperature;
+        return copy;
+    }
+
+    /**
+     * Whether an error is the provider refusing a non-default temperature — a 400 naming
+     * `temperature` as the unsupported value or parameter — for a request that sent one.
+     */
+    private isDefaultTemperatureOnlyRejection(error: unknown, request: TemperatureCarryingRequest): boolean {
+        if (request.temperature == null || !(error instanceof Error)) {
+            return false;
+        }
+        const status = (error as Error & { status?: number }).status;
+        if (status !== 400) {
+            return false;
+        }
+        return /only the default \(1\) value is supported/i.test(error.message)
+            || /unsupported (?:value|parameter):?\s*['"]?temperature\b/i.test(error.message);
+    }
+
+    /**
      * Sends a non-streaming Chat Completions request, turning reasoning off when the model accepts
      * function tools only without it.
      *
@@ -609,6 +677,14 @@ export class OpenAILLM extends BaseLLM {
      * `ChatParams.toolsRequireNoReasoning`) goes out with reasoning off on its first request.
      */
     protected async createChatCompletion(
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+        params: ChatParams
+    ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+        return this.sendWithDefaultTemperatureFallback(request, body => this.createChatCompletionWithToolsFallback(body, params));
+    }
+
+    /** The tools-with-reasoning half of {@link createChatCompletion}: one request, resent once with reasoning off if refused. */
+    private async createChatCompletionWithToolsFallback(
         request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
         params: ChatParams
     ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
@@ -764,7 +840,7 @@ export class OpenAILLM extends BaseLLM {
 
         let resp: OpenAI.Responses.Response;
         try {
-            resp = await this.OpenAI.responses.create(reqBody, this.buildRequestOptions(params));
+            resp = await this.sendWithDefaultTemperatureFallback(reqBody, body => this.OpenAI.responses.create(body, this.buildRequestOptions(params)));
         } catch (error) {
             if (this.IsCancellationError(error, params.cancellationToken)) {
                 return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
@@ -1262,7 +1338,7 @@ export class OpenAILLM extends BaseLLM {
 
         // Same request-option channel as the non-streaming path: aborting the signal cancels the
         // in-flight HTTP request AND the SSE stream, so we stop pulling chunks off a dead socket.
-        return this.OpenAI.chat.completions.create(openAIParams, this.buildRequestOptions(params));
+        return this.sendWithDefaultTemperatureFallback(openAIParams, body => this.OpenAI.chat.completions.create(body, this.buildRequestOptions(params)));
     }
 
     /**
