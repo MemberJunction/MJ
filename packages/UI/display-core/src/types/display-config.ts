@@ -192,6 +192,7 @@ export interface GridDetailRecordOverviewPanelConfig {
   id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   type: 'record-overview'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   fields?: readonly string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   columns?: 2 | 3 | 4; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showOpenRecordButton?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -203,6 +204,7 @@ export interface GridDetailRelatedViewPanelConfig {
   id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   type: 'related-view'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   relatedEntityName: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   foreignKeyField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   foreignKeyFields?: readonly string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -226,6 +228,7 @@ export interface GridDetailSelfHierarchyPanelConfig {
   id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   type: 'self-hierarchy'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   parentKeyField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   keyField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showEmptyChildrenState?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
@@ -237,6 +240,7 @@ export interface GridDetailCustomSlotPanelConfig {
   id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   type: 'custom-slot'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
 /** Declarative panel mounting a registered form contribution (`BaseFormPanel` or metadata contribution) inside a Grid detail row. */
@@ -244,6 +248,7 @@ export interface GridDetailFormContributionPanelConfig {
   id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   type: 'form-contribution'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   contributionKey?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   registrationKey?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   rowId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

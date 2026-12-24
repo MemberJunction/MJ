@@ -734,27 +734,158 @@
 /* ── Master-Detail Nested Depth Rails & Declarative Composer Chrome ───────── */
 
 .mj-grid-detail-panel {
+  --mj-detail-accent: var(--mj-brand-primary);
+  --mj-detail-on-accent: var(--mj-brand-on-primary);
+  display: flex;
+  align-items: stretch;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 12px 16px 14px 18px;
+  padding: 0;
   background: var(--mj-display-grid-detail-bg, var(--mj-bg-surface-sunken));
-  border-left: 3px solid var(--mj-brand-primary);
   overflow: visible;
 }
 
 .mj-grid-detail-panel[data-mj-depth="1"] {
-  border-left-color: var(--mj-brand-primary);
+  --mj-detail-accent: var(--mj-brand-primary);
+  --mj-detail-on-accent: var(--mj-brand-on-primary);
 }
 
 .mj-grid-detail-panel[data-mj-depth="2"] {
-  border-left-color: var(--mj-status-info);
+  --mj-detail-accent: var(--mj-status-info);
+  --mj-detail-on-accent: var(--mj-status-on-info);
   background: color-mix(in srgb, var(--mj-status-info) 4%, var(--mj-bg-surface-sunken));
 }
 
 .mj-grid-detail-panel[data-mj-depth="3"] {
-  border-left-color: var(--mj-border-strong);
-  background: color-mix(in srgb, var(--mj-border-strong) 8%, var(--mj-bg-surface-sunken));
+  --mj-detail-accent: var(--mj-status-success);
+  --mj-detail-on-accent: var(--mj-status-on-success);
+  background: color-mix(in srgb, var(--mj-status-success) 4%, var(--mj-bg-surface-sunken));
+}
+
+/* Interactive left tree-branch gutter aligned to exact first data column left edge */
+.mj-detail-gutter {
+  position: relative;
+  flex: 0 0 var(--mj-detail-gutter-width, 88px);
+  width: var(--mj-detail-gutter-width, 88px);
+  min-width: var(--mj-detail-gutter-width, 88px);
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  transition: background-color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-detail-gutter:hover {
+  background: color-mix(in srgb, var(--mj-detail-accent) 6%, transparent);
+}
+
+.mj-detail-gutter:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+/* Full-height subtle vertical thread rail dropping from the parent ▼ expander */
+.mj-detail-rail-line {
+  position: absolute;
+  top: 0;
+  bottom: 10px;
+  left: calc(var(--mj-detail-expander-center, 22px) - 1px);
+  width: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--mj-detail-accent) 30%, transparent);
+  transition: background-color var(--mj-display-transition-ms, 160ms) ease,
+              width var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-detail-gutter:hover .mj-detail-rail-line,
+.mj-detail-gutter:focus-visible .mj-detail-rail-line {
+  background: var(--mj-detail-accent);
+}
+
+/* Crisp rounded L-shaped tree-branch elbow connecting the expander rail into the detail card */
+.mj-detail-branch-elbow {
+  position: absolute;
+  top: 0;
+  left: calc(var(--mj-detail-expander-center, 22px) - 1px);
+  width: calc(100% - var(--mj-detail-expander-center, 22px) + 1px);
+  height: 28px;
+  box-sizing: border-box;
+  border-left: 2px solid color-mix(in srgb, var(--mj-detail-accent) 55%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--mj-detail-accent) 55%, transparent);
+  border-bottom-left-radius: 10px;
+  pointer-events: none;
+  transition: border-color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-detail-gutter:hover .mj-detail-branch-elbow,
+.mj-detail-gutter:focus-visible .mj-detail-branch-elbow {
+  border-left-color: var(--mj-detail-accent);
+  border-bottom-color: var(--mj-detail-accent);
+}
+
+/* Restrained depth pill nestled on the vertical rail; reveals collapse chevron on hover */
+.mj-detail-rail-node {
+  position: absolute;
+  top: 44px;
+  left: var(--mj-detail-expander-center, 22px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--mj-detail-accent) 36%, var(--mj-border-default));
+  background: var(--mj-bg-surface);
+  color: var(--mj-detail-accent);
+  font-family: var(--mj-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  box-shadow: var(--mj-shadow-xs);
+  transition: background-color var(--mj-display-transition-ms, 160ms) ease,
+              color var(--mj-display-transition-ms, 160ms) ease,
+              border-color var(--mj-display-transition-ms, 160ms) ease,
+              transform var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-detail-rail-chevron {
+  display: none;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.mj-detail-gutter:hover .mj-detail-rail-node,
+.mj-detail-gutter:focus-visible .mj-detail-rail-node {
+  background: var(--mj-detail-accent);
+  border-color: var(--mj-detail-accent);
+  color: var(--mj-detail-on-accent);
+  transform: translateX(-50%) scale(1.06);
+}
+
+.mj-detail-gutter:hover .mj-detail-rail-depth,
+.mj-detail-gutter:focus-visible .mj-detail-rail-depth {
+  display: none;
+}
+
+.mj-detail-gutter:hover .mj-detail-rail-chevron,
+.mj-detail-gutter:focus-visible .mj-detail-rail-chevron {
+  display: inline;
+}
+
+/* Detail content container: left edge aligns to the exact pixel of the first real data column */
+.mj-detail-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px 16px 14px 0;
+  height: auto;
 }
 
 .mj-grid-detail-inner {
@@ -835,6 +966,27 @@
   border-color: var(--mj-border-default);
   font-weight: 600;
   box-shadow: var(--mj-shadow-xs);
+}
+
+.mj-detail-tab-icon {
+  font-size: 0.88em;
+  color: var(--mj-text-muted);
+  flex-shrink: 0;
+  transition: color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-detail-tab:hover .mj-detail-tab-icon {
+  color: var(--mj-text-secondary);
+}
+
+.mj-detail-tab.active .mj-detail-tab-icon {
+  color: var(--mj-brand-primary);
+}
+
+.mj-detail-panel-title-icon {
+  font-size: 0.92em;
+  color: var(--mj-text-muted);
+  flex-shrink: 0;
 }
 
 .mj-detail-tab-count {

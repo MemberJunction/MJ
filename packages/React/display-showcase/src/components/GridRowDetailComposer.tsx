@@ -50,6 +50,46 @@ function readRecordField(record: DisplayRecord, fieldName: string): DisplayField
   return undefined;
 }
 
+function normalizeFaIcon(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return '';
+  if (trimmed.includes('fa-')) {
+    return /\bfa-(solid|regular|brands|light|thin|duotone)\b/.test(trimmed)
+      ? trimmed
+      : `fa-solid ${trimmed}`;
+  }
+  return trimmed;
+}
+
+function getPanelIcon(
+  panel: GridDetailPanelConfig,
+  schema: IDatasetSchema,
+  provider?: GraphQLDataProvider | null,
+): string {
+  const explicit = panel.icon?.trim();
+  if (explicit) return explicit;
+  const parentEntity = provider?.Entities?.find((e) => e.Name.toLowerCase() === schema.Name.toLowerCase());
+  const parentIcon = normalizeFaIcon(parentEntity?.Icon);
+  switch (panel.type) {
+    case 'record-overview':
+      return parentIcon || 'fa-solid fa-id-card';
+    case 'related-view': {
+      const relEntity = provider?.Entities?.find(
+        (e) => e.Name.toLowerCase() === panel.relatedEntityName.toLowerCase(),
+      );
+      const relIcon = normalizeFaIcon(relEntity?.Icon);
+      if (relIcon) return relIcon;
+      return panel.viewType === 'Chart' ? 'fa-solid fa-chart-column' : 'fa-solid fa-table-list';
+    }
+    case 'self-hierarchy':
+      return parentIcon || 'fa-solid fa-sitemap';
+    case 'form-contribution':
+      return parentIcon || 'fa-solid fa-puzzle-piece';
+    case 'custom-slot':
+      return 'fa-solid fa-sliders';
+  }
+}
+
 function getPanelTitle(panel: GridDetailPanelConfig, schema: IDatasetSchema): string {
   if (panel.title && panel.title.trim().length > 0) return panel.title;
   switch (panel.type) {
@@ -371,7 +411,8 @@ export function GridRowDetailComposer(props: GridRowDetailComposerProps) {
               aria-selected={activeTabId === panel.id}
               onClick={() => setActiveTabId(panel.id)}
             >
-              {getPanelTitle(panel, Schema)}
+              <i className={`${getPanelIcon(panel, Schema, Provider)} mj-detail-tab-icon`} aria-hidden="true" />
+              <span>{getPanelTitle(panel, Schema)}</span>
             </button>
           ))}
         </div>

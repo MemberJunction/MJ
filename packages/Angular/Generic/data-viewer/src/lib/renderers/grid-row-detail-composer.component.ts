@@ -40,7 +40,7 @@ import {
   type IDatasetSchema,
   type IDisplayConfiguration,
 } from '@memberjunction/display-core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   BuildInstanceCodePlatformSQL,
@@ -48,6 +48,8 @@ import {
   ComposePlatformSQLAnd,
   EntitySchemaAdapter,
   IsEntityRestrictedForClientSubquery,
+  BaseFormDetailContributionDriver,
+  FORM_DETAIL_CONTRIBUTION_DRIVER_KEY,
   ResolveSavedViewDetailConfig,
   type FormDetailNavigationEvent,
   type IMJDatasetSchema,
@@ -303,6 +305,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
               [attr.aria-selected]="ActiveTabId === panel.id"
               [attr.data-panel-tab]="panel.id"
               (click)="SelectTab(panel.id)">
+              <i [class]="GetPanelIcon(panel) + ' mj-detail-tab-icon'" aria-hidden="true"></i>
               <span>{{ GetPanelTitle(panel) }}</span>
               @if (GetPanelCount(panel.id) !== null) {
                 <span class="mj-detail-tab-count">{{ GetPanelCount(panel.id) }}</span>
@@ -316,6 +319,7 @@ export class NestedDataViewerHostComponent implements AfterViewInit, OnDestroy {
         <section class="mj-detail-panel-card" [attr.data-panel-type]="panel.type" [attr.data-panel-id]="panel.id">
           <div class="mj-detail-panel-header">
             <div class="mj-detail-panel-title-wrap">
+              <i [class]="GetPanelIcon(panel) + ' mj-detail-panel-title-icon'" aria-hidden="true"></i>
               <h4 class="mj-detail-panel-title">{{ GetPanelTitle(panel) }}</h4>
               @if (panel.type === 'related-view') {
                 <span class="mj-detail-panel-meta">{{ GetRelatedPanelMeta(panel) }}</span>
@@ -467,6 +471,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
   public NextAncestorKeys: string[] = [];
 
   private readonly panelStates = new Map<string, DetailPanelRuntimeState>();
+  private readonly contributionIconsByKey = new Map<string, string>();
+  private contributionIconsEntityKey = '';
   private readonly overviewItemsByPanelId = new Map<string, OverviewFieldDisplayItem[]>();
   private readonly contributionRowCounts = new Map<string, number>();
 
@@ -566,7 +572,114 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     this.cdr.markForCheck();
   }
 
-  public GetPanelTitle(panel: GridDetailPanelConfig): string {
+  public GetPanelIcon(panel: GridDetailPanelConfig): string {
+    const explicit = panel.icon?.trim();
+    if (explicit) {
+      return explicit;
+    }
+    const provider = this.ProviderToUse;
+    const parentEntityName = this.schema?.Name ?? '';
+    const parentEntityIcon = parentEntityName && provider
+      ? this.normalizeIconClass(provider.EntityByName(parentEntityName)?.Icon)
+      : '';
+
+    switch (panel.type) {
+      case 'form-contribution': {
+        this.ensureContributionIconsLoaded(parentEntityName);
+        const contribKey = (panel.contributionKey ?? '').trim().toLowerCase();
+        const regKey = (panel.registrationKey ?? '').trim().toLowerCase();
+        const contribIcon =
+          (contribKey ? this.contributionIconsByKey.get(contribKey) : undefined) ??
+          (regKey ? this.contributionIconsByKey.get(regKey) : undefined);
+        if (contribIcon) {
+          return contribIcon;
+        }
+        return parentEntityIcon || 'fa-solid fa-puzzle-piece';
+      }
+      case 'related-view': {
+        const relIcon = panel.relatedEntityName && provider
+          ? this.normalizeIconClass(provider.EntityByName(panel.relatedEntityName)?.Icon)
+          : '';
+        if (relIcon) {
+          return relIcon;
+        }
+        const state = this.panelStates.get(panel.id);
+        const vt = state?.EffectiveViewType ?? (panel.viewType && panel.viewType !== 'inherit' ? panel.viewType : 'Grid');
+        return this.defaultViewTypeIcon(vt);
+      }
+      case 'record-overview':
+        return parentEntityIcon || 'fa-solid fa-id-card';
+      case 'self-hierarchy':
+        return parentEntityIcon || 'fa-solid fa-sitemap';
+      case 'custom-slot':
+        return 'fa-solid fa-sliders';
+    }
+  }
+
+  private normalizeIconClass(raw: string | null | undefined): string {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return '';
+    if (trimmed.includes('fa-')) {
+      return /fa-(solid|regular|brands|light|thin|duotone)/.test(trimmed)
+        ? trimmed
+        : `fa-solid ${trimmed}`;
+    }
+    return trimmed;
+  }
+
+  private defaultViewTypeIcon(viewType: BuiltInViewTypeName): string {
+    switch (viewType) {
+      case 'Chart': return 'fa-solid fa-chart-column';
+      case 'Pivot': return 'fa-solid fa-table-cells';
+      case 'Kanban': return 'fa-solid fa-columns';
+      case 'Cards': return 'fa-solid fa-grip';
+      case 'Timeline': return 'fa-solid fa-timeline';
+      case 'Gantt': return 'fa-solid fa-bars-staggered';
+      case 'Calendar': return 'fa-solid fa-calendar-days';
+      case 'Map': return 'fa-solid fa-map-location-dot';
+      case 'Cluster': return 'fa-solid fa-circle-nodes';
+      case 'TagCloud': return 'fa-solid fa-cloud';
+      case 'Graph': return 'fa-solid fa-diagram-project';
+      case 'Hierarchy': return 'fa-solid fa-sitemap';
+      default: return 'fa-solid fa-table-list';
+    }
+  }
+
+  private ensureContributionIconsLoaded(entityName: string): void {
+    const provider = this.ProviderToUse;
+    if (!entityName || !provider) return;
+    const cacheKey = `${entityName.toLowerCase()}::${provider.CurrentUser?.ID ?? ''}`;
+    if (this.contributionIconsEntityKey === cacheKey) return;
+    this.contributionIconsEntityKey = cacheKey;
+    const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseFormDetailContributionDriver>(
+      BaseFormDetailContributionDriver,
+      FORM_DETAIL_CONTRIBUTION_DRIVER_KEY,
+    );
+    if (!driver) return;
+    void driver.ListContributionsForEntity(entityName, provider, provider.CurrentUser ?? undefined).then((list) => {
+      if (this.destroyed || this.contributionIconsEntityKey !== cacheKey) return;
+      let updated = false;
+      for (const desc of list) {
+        const icon = this.normalizeIconClass(desc.Icon);
+        if (!icon) continue;
+        if (desc.ContributionKey) {
+          this.contributionIconsByKey.set(desc.ContributionKey.trim().toLowerCase(), icon);
+          updated = true;
+        }
+        if (desc.RegistrationKey) {
+          this.contributionIconsByKey.set(desc.RegistrationKey.trim().toLowerCase(), icon);
+          updated = true;
+        }
+      }
+      if (updated) {
+        this.cdr.markForCheck();
+      }
+    }).catch(() => {
+      // Non-fatal: fallback icons remain active if driver listing fails
+    });
+  }
+
+    public GetPanelTitle(panel: GridDetailPanelConfig): string {
     if (panel.title && panel.title.trim().length > 0) {
       return panel.title;
     }

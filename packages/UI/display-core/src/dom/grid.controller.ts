@@ -189,6 +189,8 @@ const MAX_AUTO_EXPANDED_ROWS = 10; // Caps defaultExpandedDepth auto-expansion t
 const MAX_AUTO_EXPAND_DEPTH = 1; // Limits defaultExpandedDepth to 1 level to avoid multiplicative query fan-out
 const EXPANDER_COLUMN_WIDTH_PX = 44; // Compact pinned-left chevron expander column width
 const EXPANDER_COLUMN_ID = '__mjExpand';
+const DEFAULT_DETAIL_GUTTER_WIDTH_PX = 88; // Fallback gutter offset (expander + checkbox columns) before AG Grid column widths settle
+const DEFAULT_DETAIL_EXPANDER_CENTER_PX = 22; // Half of EXPANDER_COLUMN_WIDTH_PX (44px) centering the vertical tree-branch stem under ▼
 const MIN_COLUMN_WIDTH_PX = 80; // Floor column width so header labels and sort icons remain legible during resize/auto-fit
 const COLUMN_WIDTH_STEP_PX = 24; // Accessible column width stepper increment (K4/K5)
 
@@ -249,6 +251,7 @@ interface GridRendererContext {
   DetailRecords: ReadonlyMap<string, DisplayRecord>;
   Depth: number;
   OnDetailHeightMeasured: (rowKey: string, heightPx: number) => void;
+  SyncDetailGutterMetrics: () => void;
 }
 
 interface ExpanderRendererParams extends ICellRendererParams<GridRowEnvelope> {
@@ -325,6 +328,8 @@ class MjExpanderCellRenderer implements ICellRendererComp<GridRowEnvelope> {
 class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
   private gui!: HTMLElement;
   private innerEl: HTMLElement | null = null;
+  private gutterBtn: HTMLButtonElement | null = null;
+  private gutterClickHandler: ((ev: Event) => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private currentParams: DetailFullWidthParams | null = null;
@@ -346,6 +351,7 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
   public refresh(params: DetailFullWidthParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     const doc = this.gui.ownerDocument;
     this.detachObserver();
+    this.detachGutterListener();
     this.gui.textContent = '';
     this.render(doc, params);
     return true;
@@ -354,8 +360,17 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
   public destroy(): void { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     this.isDestroyed = true;
     this.detachObserver();
+    this.detachGutterListener();
     this.currentParams = null;
     this.innerEl = null;
+  }
+
+  private detachGutterListener(): void {
+    if (this.gutterBtn && this.gutterClickHandler) {
+      this.gutterBtn.removeEventListener('click', this.gutterClickHandler);
+    }
+    this.gutterBtn = null;
+    this.gutterClickHandler = null;
   }
 
   private render(doc: Document, params: DetailFullWidthParams): void {
@@ -375,10 +390,39 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.gui.setAttribute('data-mj-depth', String(panelDepth));
     this.gui.setAttribute('data-mj-slot', 'detail-row');
 
-    // Invariant: .mj-grid-detail-inner uses height: auto so AG Grid's outer row height never feeds back into ResizeObserver.
+    // Interactive tree-branch gutter aligned to exact first-data-column left edge; clicking collapses the expanded row.
+    const gutterBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-detail-gutter',
+      'aria-label': `Collapse details for row ${rowKey}`,
+      title: 'Click to collapse row details',
+      'data-mj-detail-gutter': 'true',
+      'data-mj-depth': String(panelDepth),
+    });
+    gutterBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-line', 'aria-hidden': 'true' }));
+    gutterBtn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-branch-elbow', 'aria-hidden': 'true' }));
+    const railNode = CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-node', 'aria-hidden': 'true' });
+    railNode.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-depth' }, `L${panelDepth}`));
+    railNode.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-detail-rail-chevron' }, '⌃'));
+    gutterBtn.appendChild(railNode);
+    this.gutterClickHandler = (ev: Event) => {
+      ev.stopPropagation();
+      ctx.Controller.CollapseRow(rowKey);
+    };
+    gutterBtn.addEventListener('click', this.gutterClickHandler);
+    this.gutterBtn = gutterBtn;
+    this.gui.appendChild(gutterBtn);
+
+    // Content container aligns its leftmost pixel to the first real data column's left edge.
+    // Invariant: .mj-detail-content & .mj-grid-detail-inner use height: auto so AG Grid's outer row height never feeds back into ResizeObserver.
+    const contentWrap = CreateHtmlElement(doc, 'div', {
+      class: 'mj-detail-content',
+      'data-mj-detail-content': 'true',
+    });
     const inner = CreateHtmlElement(doc, 'div', { class: 'mj-grid-detail-inner' });
-    this.gui.appendChild(inner);
-    this.innerEl = inner;
+    contentWrap.appendChild(inner);
+    this.gui.appendChild(contentWrap);
+    this.innerEl = contentWrap;
 
     if (ctx.Slots.RenderDetailRow) {
       ctx.Slots.RenderDetailRow(inner, record, rowKey);
@@ -386,7 +430,15 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
       renderDefaultDetailCard(doc, inner, record, rowKey, ctx.VisibleFields);
     }
 
-    this.attachObserver(inner);
+    ctx.SyncDetailGutterMetrics();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (!this.isDestroyed) {
+          ctx.SyncDetailGutterMetrics();
+        }
+      });
+    }
+    this.attachObserver(contentWrap);
     this.scheduleHeightMeasure();
   }
 
@@ -730,6 +782,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       DetailRecords: new Map(),
       Depth: this.depth,
       OnDetailHeightMeasured: (rowKey: string, heightPx: number) => this.recordMeasuredDetailHeight(rowKey, heightPx),
+      SyncDetailGutterMetrics: () => this.syncDetailGutterMetrics(),
     };
     if (options.Config?.masterDetail?.defaultExpandedKeys && options.Config.masterDetail.defaultExpandedKeys.length > 0) {
       this.expandedKeys = new Set(options.Config.masterDetail.defaultExpandedKeys);
@@ -1151,6 +1204,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       DetailRecords: detailRecords,
       Depth: this.depth,
       OnDetailHeightMeasured: (rowKey: string, heightPx: number) => this.recordMeasuredDetailHeight(rowKey, heightPx),
+      SyncDetailGutterMetrics: () => this.syncDetailGutterMetrics(),
     };
     const pinnedBottomRowData = this.buildPinnedFooterRows(sorted, fields);
     const colSignature = this.buildColumnSignature(fields);
@@ -1257,6 +1311,12 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         onCellValueChanged: (ev: CellValueChangedEvent<GridRowEnvelope>) => this.handleAgCellValueChanged(ev),
         onRowDoubleClicked: (ev: RowDoubleClickedEvent<GridRowEnvelope>) => this.handleAgRowDoubleClicked(ev),
         onCellContextMenu: (ev: CellContextMenuEvent<GridRowEnvelope>) => this.handleAgCellContextMenu(ev),
+        onGridReady: () => this.syncDetailGutterMetrics(),
+        onFirstDataRendered: () => this.syncDetailGutterMetrics(),
+        onDisplayedColumnsChanged: () => this.syncDetailGutterMetrics(),
+        onColumnResized: () => this.syncDetailGutterMetrics(),
+        onColumnVisible: () => this.syncDetailGutterMetrics(),
+        onColumnMoved: () => this.syncDetailGutterMetrics(),
       };
 
       this.syncingAgSort = true;
@@ -1266,6 +1326,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         this.lastColumnSignature = colSignature;
         this.lastShowColumnFilters = this.config.showColumnFilters === true;
         this.syncAgSelectionFromController();
+        this.syncDetailGutterMetrics();
       } finally {
         this.syncingAgSort = false;
         this.syncingAgSelection = false;
@@ -1297,6 +1358,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       this.gridApi.setGridOption('quickFilterText', this.quickFilterText);
       this.gridApi.resetRowHeights();
       this.syncAgSelectionFromController();
+      this.syncDetailGutterMetrics();
     } finally {
       this.syncingAgSort = false;
       this.syncingAgSelection = false;
@@ -1623,7 +1685,89 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     return this.config.masterDetail?.detailHeightPx ?? this.config.masterDetail?.detailHeight ?? DEFAULT_DETAIL_ROW_HEIGHT_PX;
   }
 
-  private recordMeasuredDetailHeight(rowKey: string, heightPx: number): void {
+  /**
+   * Computes the exact left pixel offset of the first real data column (skipping the expander
+   * and AG Grid checkbox columns) and the horizontal center of the expander chevron column,
+   * publishing `--mj-detail-gutter-width` and `--mj-detail-expander-center` onto this grid's host.
+   */
+  private syncDetailGutterMetrics(): void {
+    const hostEl = this.agHostEl;
+    if (!hostEl || !this.gridApi || this.destroyed) {
+      return;
+    }
+
+    const displayedCols = this.gridApi.getAllDisplayedColumns?.() ?? [];
+    let runningLeft = 0;
+    let fallbackGutterWidth = DEFAULT_DETAIL_GUTTER_WIDTH_PX;
+    let fallbackExpanderCenter = DEFAULT_DETAIL_EXPANDER_CENTER_PX;
+    let firstDataColId: string | null = null;
+    let foundFirstData = false;
+
+    for (const col of displayedCols) {
+      const colId = col.getColId();
+      const width = col.getActualWidth();
+      if (colId === EXPANDER_COLUMN_ID) {
+        fallbackExpanderCenter = Math.round(runningLeft + width / 2);
+      }
+      const isSystemCol =
+        colId === EXPANDER_COLUMN_ID ||
+        colId.startsWith('ag-Grid-') ||
+        colId.startsWith('__mj');
+      if (!foundFirstData && !isSystemCol) {
+        firstDataColId = colId;
+        fallbackGutterWidth = Math.round(runningLeft);
+        foundFirstData = true;
+      }
+      runningLeft += width;
+    }
+
+    let gutterWidth = fallbackGutterWidth;
+    let expanderCenter = fallbackExpanderCenter;
+
+    // Prefer exact DOM bounding rects strictly scoped to THIS grid host (never a nested child grid)
+    if (typeof hostEl.getBoundingClientRect === 'function') {
+      const findOwn = (selector: string): HTMLElement | null => {
+        const candidates = hostEl.querySelectorAll<HTMLElement>(selector);
+        for (const el of Array.from(candidates)) {
+          if (el.closest('.mj-grid-ag-host') === hostEl) {
+            return el;
+          }
+        }
+        return null;
+      };
+
+      const fullWidthRef = findOwn('.ag-full-width-container') ?? findOwn('.ag-body-viewport') ?? hostEl;
+      const baseLeft = fullWidthRef.getBoundingClientRect().left;
+
+      if (firstDataColId) {
+        const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(firstDataColId)
+          : firstDataColId.replace(/"/g, '\\"');
+        const firstHeader = findOwn(`.ag-header-cell[col-id="${escapedId}"]`);
+        if (firstHeader) {
+          const rect = firstHeader.getBoundingClientRect();
+          const measuredLeft = Math.round(rect.left - baseLeft);
+          if (rect.width > 0 && measuredLeft > 0) {
+            gutterWidth = measuredLeft;
+          }
+        }
+      }
+
+      const expHeader = findOwn(`.ag-header-cell[col-id="${EXPANDER_COLUMN_ID}"]`);
+      if (expHeader) {
+        const rect = expHeader.getBoundingClientRect();
+        const measuredCenter = Math.round((rect.left - baseLeft) + rect.width / 2);
+        if (rect.width > 0 && measuredCenter > 0) {
+          expanderCenter = measuredCenter;
+        }
+      }
+    }
+
+    hostEl.style.setProperty('--mj-detail-gutter-width', `${gutterWidth}px`);
+    hostEl.style.setProperty('--mj-detail-expander-center', `${expanderCenter}px`);
+  }
+
+    private recordMeasuredDetailHeight(rowKey: string, heightPx: number): void {
     if (!rowKey || !Number.isFinite(heightPx) || heightPx <= 0) return;
     this.measuredDetailHeights.set(rowKey, heightPx);
   }
