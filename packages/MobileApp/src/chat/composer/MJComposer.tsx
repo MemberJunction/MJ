@@ -55,6 +55,8 @@ export type MJComposerProps = {
     EnableAttachments?: boolean;
     /** Show the voice-call launcher. */
     EnableRealtime?: boolean;
+    /** Show the Notetaker capture launcher. */
+    EnableNotetaker?: boolean;
     /**
      * When Return sends instead of inserting a newline. Defaults to `hardware-keyboard`, which
      * matches the desktop composer wherever a real keyboard is attached without stranding a
@@ -86,6 +88,7 @@ export function MJComposer({
     EnableSkillCommands = true,
     EnableAttachments = true,
     EnableRealtime = true,
+    EnableNotetaker = true,
     SubmitOnEnter = 'hardware-keyboard',
 }: MJComposerProps) {
     const { Colors } = UseTheme();
@@ -329,6 +332,17 @@ export function MJComposer({
                     accessibilityLabel="Start a voice call"
                 >
                     <Icons.Mic size={18} color={Colors.ink2} strokeWidth={2} />
+                </Pressable>
+                ) : null}
+                {EnableNotetaker ? (
+                <Pressable
+                    style={styles.actionBtn}
+                    onPress={() => router.push({ pathname: '/notetaker', params: ConversationID ? { conversationId: ConversationID } : {} })}
+                    disabled={Disabled}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open Notetaker"
+                >
+                    <Icons.FileText size={18} color={Colors.ink2} strokeWidth={2} />
                 </Pressable>
                 ) : null}
                 <View style={{ flex: 1 }} />

@@ -247,9 +247,21 @@ export default function VoiceModeScreen() {
                     <Text style={styles.agentChipText} numberOfLines={1}>{agentName ?? 'Agent'}</Text>
                     <Icons.ChevronDown size={14} color="#b9b9c4" strokeWidth={2.4} />
                 </Pressable>
-                <Pressable hitSlop={8} style={styles.closeBtn} onPress={close}>
-                    <Icons.ChevronLeft size={18} color="#f6f6f8" strokeWidth={2.2} />
-                </Pressable>
+                <View style={styles.topActions}>
+                    <Pressable
+                        testID="voice-notetaker-button"
+                        hitSlop={8}
+                        style={styles.closeBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel="Open Notetaker"
+                        onPress={() => router.push({ pathname: '/notetaker', params: conversationId ? { conversationId } : {} })}
+                    >
+                        <Icons.FileText size={16} color="#f6f6f8" strokeWidth={2.2} />
+                    </Pressable>
+                    <Pressable hitSlop={8} style={styles.closeBtn} onPress={close}>
+                        <Icons.ChevronLeft size={18} color="#f6f6f8" strokeWidth={2.2} />
+                    </Pressable>
+                </View>
             </View>
 
             <AvatarNotice Message={noticeText} OnDismiss={() => noticeRef.current?.Dismiss()} />
@@ -376,6 +388,7 @@ const styles = StyleSheet.create({
     listeningText: { fontSize: 12.5, fontWeight: Type.semibold },
     agentChip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 150, marginLeft: 10, paddingLeft: 12, paddingRight: 9, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)' },
     agentChipText: { flexShrink: 1, fontSize: 12.5, fontWeight: Type.semibold, color: '#f6f6f8' },
+    topActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' },
 
     // Fallback (unavailable / error)
