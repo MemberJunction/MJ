@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f37414a3",
-  "RecordedAt": "2026-12-21T09:15:36.518Z",
+  "RecordedAt": "2026-12-24T09:23:43.784Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. I will click 'Open Data Explorer' to access the entity browser.",
+      "Instruction": "A welcome tour modal is covering the Home page. I'll dismiss it with 'Not now' and then open Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome tour modal is dismissed. I'll click 'Open Data Explorer' to go to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -22,14 +36,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "A–Z",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[3]",
-          "Scope": "group:Entity list grouping",
+          "Name": "Browse Queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/div[1]/div[1]/div[1]/section[1]/div[1]/mj-card[3]/button[1]",
           "BoundingBox": {
-            "XMin": 63,
-            "YMin": 158,
-            "XMax": 130,
-            "YMax": 178
+            "XMin": 967,
+            "YMin": 436,
+            "XMax": 1099,
+            "YMax": 469
           }
         }
       },
@@ -43,7 +56,21 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer. I will type 'MJ: Queries' into the left sidebar filter box [13] to find the Queries entity.",
+      "Instruction": "Data Explorer loaded with the entity sidebar. A new guided tour popup appeared; I'll dismiss it with 'Not now', then use the sidebar filter to find Templates or MJ: Queries.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Data Explorer loaded with the entity sidebar. A new guided tour popup appeared; I'll dismiss it with 'Not now', then use the sidebar filter to find Templates or MJ: Queries.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
@@ -51,7 +78,7 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter 816 entities or views...",
+          "Name": "Filter 832 entities or views...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 10,
@@ -63,12 +90,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The filter 'MJ: Queries' surfaced the 'Queries' entity [23] in the left sidebar. I will click it to open its grid.",
+      "Instruction": "The sidebar filter for 'MJ: Queries' shows 'Queries' under 'Admin (Deprecated)'. I will click on 'Queries' (index 24) to open its entity grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -96,7 +122,7 @@
       }
     },
     {
-      "Instruction": "The MJ: Queries grid has loaded with 74 records. I will click the first row 'Sonar: Band Trend' [47] to open its preview.",
+      "Instruction": "The Queries grid has loaded with 73 records. I will click the first row ('Sonar: Band Trend', index 48) to open its record preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
       "Action": {
         "Method": "click",
@@ -104,13 +130,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Name\nCategory\nUser Question\nDescription\nSQL\nStatus",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "Sonar: Band Trend\n—\n—\nPer-recompute band mix for a model: one row per (snapshot day, band) with the member count. Dedupe",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 288,
-            "YMin": 277,
+            "YMin": 326,
             "XMax": 1778,
-            "YMax": 325
+            "YMax": 366
           }
         }
       },
@@ -121,7 +147,7 @@
       }
     },
     {
-      "Instruction": "The preview pane for 'Sonar: Band Trend' is open on the right. I will click 'Open full record' [90] to open the full record form.",
+      "Instruction": "The record preview panel for 'Sonar: Band Trend' is open on the right. I will click 'Open full record' (index 92) to open the full record form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries&record=ID|{uuid}",
       "Action": {
         "Method": "click",
@@ -138,7 +164,7 @@
       }
     },
     {
-      "Instruction": "The full record for 'Sonar: Band Trend' is open in read mode, showing the SQL field rendered as a syntax-highlighted, line-numbered code block. Next, I will click 'Edit this Record' [17] to verify tha",
+      "Instruction": "The full record for 'Sonar: Band Trend' is loaded, and in read mode the SQL field is clearly rendered as a syntax-highlighted code block with line numbers. Now I will click 'Edit this Record' (index 1",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
       "Action": {
         "Method": "click",

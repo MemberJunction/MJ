@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "419416b7",
-  "RecordedAt": "2026-12-21T09:45:53.510Z",
+  "RecordedAt": "2026-12-24T09:58:49.370Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are in Video Studio on the Productions page. First step is to click 'Brand Kits' in the top navigation.",
+      "Instruction": "A welcome tour modal is covering the screen. I will dismiss it by clicking 'Not now' and then click 'Brand Kits' in the top navigation.",
+      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+      }
+    },
+    {
+      "Instruction": "A welcome tour modal is covering the screen. I will dismiss it by clicking 'Not now' and then click 'Brand Kits' in the top navigation.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
       "Action": {
         "Method": "click",
@@ -34,15 +48,14 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
       }
     },
     {
-      "Instruction": "The Brand Kits page is loaded. Clicking the 'New brand kit' button as the only action of this step.",
+      "Instruction": "We are on the Brand Kits page with the 'Brand Kits' header visible. The next step is to click the 'New brand kit' button (Index 13) as the only action of this step.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
@@ -67,7 +80,7 @@
       }
     },
     {
-      "Instruction": "The 'New brand kit' dialog is open. I will enter 'Northstar Labs' into the Name field, then click the Primary hex color field, select all text, and delete it.",
+      "Instruction": "The 'New brand kit' dialog is open. I will type 'Northstar Labs' into the Name field (Index 19).",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "type",
@@ -93,7 +106,7 @@
       }
     },
     {
-      "Instruction": "The 'New brand kit' dialog is open. I will enter 'Northstar Labs' into the Name field, then click the Primary hex color field, select all text, and delete it.",
+      "Instruction": "The Name field now shows 'Northstar Labs'. Next, I need to click the hex text field of the 'Primary' swatch row (Index 24), select all its text, and delete it.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
@@ -114,11 +127,12 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/Brand%20Kits"
       }
     },
     {
-      "Instruction": "The 'New brand kit' dialog is open. I will enter 'Northstar Labs' into the Name field, then click the Primary hex color field, select all text, and delete it.",
+      "Instruction": "The Name field now shows 'Northstar Labs'. Next, I need to click the hex text field of the 'Primary' swatch row (Index 24), select all its text, and delete it.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "keypress",
@@ -130,7 +144,7 @@
       }
     },
     {
-      "Instruction": "The 'New brand kit' dialog is open. I will enter 'Northstar Labs' into the Name field, then click the Primary hex color field, select all text, and delete it.",
+      "Instruction": "The Name field now shows 'Northstar Labs'. Next, I need to click the hex text field of the 'Primary' swatch row (Index 24), select all its text, and delete it.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "keypress",
@@ -142,7 +156,7 @@
       }
     },
     {
-      "Instruction": "The Name field is filled with 'Northstar Labs' and the Primary hex field is cleared and focused. Now I will type '#0f4c81' into the Primary hex field and click 'Add color' once.",
+      "Instruction": "The Primary hex field (Index 24) is now empty and focused. I will type '#0f4c81' into it and then click '+ Add color' (Index 22).",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "type",
@@ -168,7 +182,7 @@
       }
     },
     {
-      "Instruction": "The Name field is filled with 'Northstar Labs' and the Primary hex field is cleared and focused. Now I will type '#0f4c81' into the Primary hex field and click 'Add color' once.",
+      "Instruction": "The Primary hex field (Index 24) is now empty and focused. I will type '#0f4c81' into it and then click '+ Add color' (Index 22).",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
@@ -193,7 +207,7 @@
       }
     },
     {
-      "Instruction": "Name is 'Northstar Labs', Primary hex is '#0f4c81', and a new color swatch was added. Now clicking 'Save' at the bottom of the dialog as the only action of this step.",
+      "Instruction": "Primary hex is now #0f4c81 and the new color row is added. Now I will click 'Save' (Index 46) as the only action of this step.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
@@ -219,7 +233,7 @@
       }
     },
     {
-      "Instruction": "The brand kit has been saved (the 'Done' button is now visible and 'Northstar Labs' appears in the background grid). Now I will click 'Done' to close the dialog.",
+      "Instruction": "The brand kit was saved: the dialog now shows Save/More settings/Done buttons, and the Brand Kits count is 2 of 2 with a Northstar Labs card in the background. Per the instructions, the next step is t",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
@@ -233,7 +247,7 @@
       }
     },
     {
-      "Instruction": "The dialog is closed and the 'Northstar Labs' card is visible in the Brand Kits grid. Clicking the 'Northstar Labs' card (element 15) as the only action of this step to open its record.",
+      "Instruction": "The dialog is closed and the 'Northstar Labs' card is visible in the Brand Kits grid. I will click the 'Northstar Labs' card (Index 16) as the only action of this step to open its record.",
       "UrlBefore": "http://localhost:4200/app/video-studio/Brand%20Kits",
       "Action": {
         "Method": "click",
@@ -241,13 +255,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Back to where you opened this record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-record-origin-crumb[1]/button[2]",
+          "Name": "Dismiss custom view notice",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 142,
-            "YMin": 105,
-            "XMax": 220,
-            "YMax": 127
+            "XMin": 1240,
+            "YMin": 140,
+            "XMax": 1264,
+            "YMax": 164
           }
         }
       },
@@ -261,7 +275,44 @@
       }
     },
     {
-      "Instruction": "The Brand Kits record form for 'Northstar Labs' is open, currently showing the 'Brand Kit Preview' section. To find the 'Brand kit assets' and 'AI generation policy' panels, I will click on 'Details' ",
+      "Instruction": "The Northstar Labs Brand Kit record form is open, showing Palette and Typography scale, with a Guided Tour modal in the foreground. I will dismiss the tour modal ('Not now', Index 34) and scroll down ",
+      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 640,
+            "XMax": 1256,
+            "YMax": 696
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Northstar Labs Brand Kit record form is open, showing Palette and Typography scale, with a Guided Tour modal in the foreground. I will dismiss the tour modal ('Not now', Index 34) and scroll down ",
+      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The tour modal is dismissed and we are on the Northstar Labs record form. Following the feedback, I will click 'Details' in the left section list (Index 27) to bring the 'Brand kit assets' and 'AI gen",
       "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -287,7 +338,7 @@
       }
     },
     {
-      "Instruction": "We are on the Details tab of the Northstar Labs Brand Kit record, and the top of the AI generation policy checkboxes is visible at the bottom. I will scroll down to bring the full AI generation policy",
+      "Instruction": "We are on the Details section of the Northstar Labs Brand Kit record form, and the AI generation policy panel is partially visible at the bottom. I will scroll down to bring the Brand kit assets and A",
       "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
       "Action": {
         "Method": "scroll",
@@ -298,58 +349,6 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "We are on the Details tab showing the AI generation policy fields, but 'Brand kit assets' is not visible yet—likely because empty sections are hidden. I will click 'Show 5 empty sections' (element 22)",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Hide 5 empty sections",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-brand-kit-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[2]/button[1]",
-          "Scope": "navigation:Form sections",
-          "BoundingBox": {
-            "XMin": 189,
-            "YMin": 273,
-            "XMax": 215,
-            "YMax": 299
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "Clicking 'Show 5 empty sections' revealed 'Brand Kit Assets' in the left section navigation (element 29). I will click 'Brand Kit Assets' to view the Brand kit assets panel.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Brand Kit Assets",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-brand-kit-form-extended[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[5]",
-          "Scope": "navigation:Form sections",
-          "BoundingBox": {
-            "XMin": 85,
-            "YMin": 477,
-            "XMax": 275,
-            "YMax": 515
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/video-studio/record/MJ:%20Brand%20Kits/ID%7C{uuid}"
       }

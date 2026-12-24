@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "67c1ad07",
-  "RecordedAt": "2026-12-21T09:26:10.666Z",
+  "RecordedAt": "2026-12-24T09:38:41.708Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are already in the Admin application. 'Identity & Access' is likely under the 'More 2' navigation items button in the top bar. Let's click it.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "We are on Admin Overview. 'Identity & Access' is likely under the 'More' navigation items button [6]. Let's click it to reveal the remaining Admin sections.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The More navigation menu opened and shows 'Identity & Access' at index 6. I will click it.",
+      "Instruction": "The 'More' dropdown is open and shows 'Identity & Access' [7]. Let's click it to open Identity & Access.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -48,7 +62,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 847,
             "YMin": 11,
@@ -67,7 +81,7 @@
       }
     },
     {
-      "Instruction": "Identity & Access is loaded. I will click 'User Access' in the left navigation rail (index 18).",
+      "Instruction": "We are on Identity & Access. Under ACCESS CONTROL in the left nav, 'User Access' is element [19]. Let's click it.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -95,7 +109,7 @@
       }
     },
     {
-      "Instruction": "The User Access Report has loaded for cu-t082@regression.test showing '892 permissions across 5 domains' and collapsible domain accordion panels. Checkpoint 'access-report-loads' is reached. Now I wil",
+      "Instruction": "The User Access Report has loaded for the auto-selected user (cu-t082@regression.test) showing '909 permissions across 5 domains' and collapsible domain accordion panels. This satisfies 'access-report",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access",
       "Action": {
         "Method": "select",
@@ -123,26 +137,15 @@
       }
     },
     {
-      "Instruction": "The report has finished loading for the newly selected user (%authUsername%), showing 892 permissions across 5 domains. Checkpoint 'access-switch-user' is reached. Now I will click the 'Application Ro",
+      "Instruction": "The User Access Report has finished loading for the newly selected user (%authUsername%), showing '909 permissions across 5 domains'. This satisfies 'access-switch-user'. I will dismiss the Guided Tou",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Application Roles\n58",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-user-access-resource[1]/div[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 261,
-            "YMin": 506,
-            "XMax": 1223,
-            "YMax": 543
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}"
       },
@@ -151,7 +154,7 @@
       ]
     },
     {
-      "Instruction": "The 'Application Roles' domain accordion panel expanded, revealing the permissions table with Resource, Type, Actions, and Effect columns. Checkpoint 'access-domain-expand' is reached. Now I will clic",
+      "Instruction": "The Guided Tour popup is dismissed. The 'AI Agent Permissions' domain accordion panel is currently expanded, revealing the permissions table with Resource, Type, Actions, and Effect columns. I will cl",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}",
       "Action": {
         "Method": "click",
@@ -159,13 +162,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Application Roles\n58",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-user-access-resource[1]/div[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
+          "Name": "AI Agent Permissions\n1",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-user-access-resource[1]/div[1]/div[3]/mj-accordion-panel[3]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 261,
-            "YMin": 506,
+            "YMin": 561,
             "XMax": 1223,
-            "YMax": 543
+            "YMax": 598
           }
         }
       },
@@ -173,10 +176,7 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=user-access&userId={uuid}"
-      },
-      "CheckpointsSeen": [
-        "access-domain-expand"
-      ]
+      }
     }
   ],
   "GoalPostconditions": [
@@ -187,6 +187,7 @@
     }
   ],
   "EndCheckpoints": [
+    "access-domain-expand",
     "access-report-loads"
   ]
 }

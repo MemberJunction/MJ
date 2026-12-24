@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "0370c464",
-  "RecordedAt": "2026-12-02T08:21:35.518Z",
+  "RecordedAt": "2026-12-24T09:48:28.120Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications.",
+      "Instruction": "Dismissing the Welcome to MemberJunction tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher dropdown next to the logo to find and open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,27 +53,15 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Integrations' is listed as interactive element [35]. I will click it to open the Integrations application.",
+      "Instruction": "The application switcher is open and 'Integrations' is listed as element [38]. I will click it to open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[31]",
-          "Scope": "group:All applications",
-          "BoundingBox": {
-            "XMin": 217,
-            "YMin": 1078,
-            "XMax": 492,
-            "YMax": 1157
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
@@ -68,7 +70,7 @@
       }
     },
     {
-      "Instruction": "We are in the Integrations app on the Overview tab. The 'Activity' tab is likely under the 'More' navigation items button ([5]). I will click it to reveal 'Activity'.",
+      "Instruction": "Integrations Overview is loaded. I will click '... More 2' ([6]) in the top navigation bar to find and open the 'Activity' section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -93,21 +95,21 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'Activity' is visible as element [6]. I will click it to open the Activity section.",
+      "Instruction": "The More navigation menu is open and 'Activity' ([7]) is visible. I will click 'Activity' to navigate to the Activity section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "link",
-          "Name": "Activity",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "Role": "textbox",
+          "Name": "Search everything...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 563,
-            "YMin": 60,
-            "XMax": 761,
-            "YMax": 98
+            "XMin": 847,
+            "YMin": 11,
+            "XMax": 1002,
+            "YMax": 49
           }
         }
       },
@@ -121,26 +123,15 @@
       }
     },
     {
-      "Instruction": "We are on the Integration Activity page, which shows 'No runs found for the selected filters.' This is an acceptable empty state for the run-detail-tabs checkpoint. I will signal 'run-detail-tabs' and",
+      "Instruction": "The Activity & Telemetry page is loaded. The run list shows 'No runs found for the selected filters' with 0 of 0 runs, so there are no run rows to open a detail panel for. The run-detail-tabs checkpoi",
       "UrlBefore": "http://localhost:4200/app/integrations/Activity",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Filters",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 1154,
-            "YMin": 154,
-            "XMax": 1256,
-            "YMax": 187
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/integrations/Activity"
       },
@@ -149,22 +140,20 @@
       ]
     },
     {
-      "Instruction": "The filter popover is open showing Date Range, Status, and Integration fields. I will click the 'Success' status filter ([19]) to select and apply it.",
+      "Instruction": "The guided tour modal is dismissed. Currently the time range is set to '7 Days' and shows 0 runs. I will change the 'Filter by time range' dropdown ([22]) to 'All' to see if any historical runs exist.",
       "UrlBefore": "http://localhost:4200/app/integrations/Activity",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "select",
+        "Text": "All",
         "Target": {
-          "Role": "button",
-          "Name": "Success",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[2]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
-          "Scope": "dialog:Filters",
+          "Role": "combobox",
+          "Name": "Filter by time range",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/select[2]",
           "BoundingBox": {
-            "XMin": 840,
-            "YMin": 317,
-            "XMax": 914,
-            "YMax": 346
+            "XMin": 910,
+            "YMin": 177,
+            "XMax": 998,
+            "YMax": 209
           }
         }
       },
@@ -172,13 +161,70 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/integrations/Activity"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all"
+      }
+    },
+    {
+      "Instruction": "The time range is now 'All' but the list still shows 0 of 0 runs with 'No runs found for the selected filters.' There are no run rows, so the run-detail-tabs checkpoint cannot be reached via a run row",
+      "UrlBefore": "http://localhost:4200/app/integrations/Activity?dateRange=all",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Refresh",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-refresh-button[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1156,
+            "YMin": 84,
+            "XMax": 1256,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all"
+      }
+    },
+    {
+      "Instruction": "Refresh completed and the page shows 'No runs found for the selected filters.' (0 of 0 runs), which is an acceptable empty state for run-detail-tabs when no runs exist. I am marking the 'run-detail-ta",
+      "UrlBefore": "http://localhost:4200/app/integrations/Activity?dateRange=all",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Success",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[2]",
+          "Scope": "group:Filter by status",
+          "BoundingBox": {
+            "XMin": 302,
+            "YMin": 182,
+            "XMax": 369,
+            "YMax": 204
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all&status=Success"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/integrations/Activity",
+      "UrlPattern": "http://localhost:4200/app/integrations/Activity?dateRange=all&status=Success",
       "Description": "final URL of the passing run"
     }
   ],

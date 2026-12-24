@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "6c73bf44",
-  "RecordedAt": "2026-12-13T22:10:35.716Z",
+  "RecordedAt": "2026-12-24T09:46:43.277Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -12,7 +12,22 @@
     "authUsername",
     "authPassword"
   ],
-  "Steps": [],
+  "Steps": [
+    {
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can inspect the Home page and look for the Quick Access toggle.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    }
+  ],
   "GoalPostconditions": [
     {
       "Kind": "url",

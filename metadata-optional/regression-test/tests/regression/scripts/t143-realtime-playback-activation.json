@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "d9228a6d",
-  "RecordedAt": "2026-12-21T09:46:57.366Z",
+  "RecordedAt": "2026-12-24T09:55:16.055Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to find and open 'Realtime Recordings'.",
+      "Instruction": "A welcome tour modal is open on the Home page. I'll dismiss it with 'Not now' so I can reach the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome tour modal is dismissed. I'll click the application switcher dropdown next to the logo to find and open 'Realtime Recordings'.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open with a 'Find an app...' search box at index 2. I will type 'Realtime Recordings' into it to find the application.",
+      "Instruction": "The application switcher is open with a 'Find an app' search box. I will type 'Realtime Recordings' into it to filter the applications.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "type",
@@ -65,7 +79,7 @@
       }
     },
     {
-      "Instruction": "Typing 'Realtime Recordings' returned no matching apps. I will close the application launcher modal (index 3) and then open 'Notetaker' (index 16) from My applications, as Notetaker is the recording a",
+      "Instruction": "Typing 'Realtime Recordings' into the application switcher search box yielded no matches. I will clear the search box so I can browse the full list of applications (such as Notetaker).",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -73,13 +87,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "textbox",
-          "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
           "BoundingBox": {
-            "XMin": 847,
-            "YMin": 11,
-            "XMax": 1002,
-            "YMax": 49
+            "XMin": 256,
+            "YMin": 114,
+            "XMax": 1000,
+            "YMax": 135
           }
         }
       },
@@ -90,15 +105,50 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is closed. I will click 'Open Notetaker' (index 13) to open the Notetaker application.",
+      "Instruction": "Typing 'Realtime Recordings' into the application switcher search box yielded no matches. I will clear the search box so I can browse the full list of applications (such as Notetaker).",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Typing 'Realtime Recordings' into the application switcher search box yielded no matches. I will clear the search box so I can browse the full list of applications (such as Notetaker).",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The search box is cleared and all apps are visible. There is no app named 'Realtime Recordings', but 'Notetaker' ('Record meetings from your browser, pin live timestamped...') is present. I will click",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Library",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 1172,
+            "YMin": 10,
+            "XMax": 1212,
+            "YMax": 50
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
@@ -107,7 +157,7 @@
       }
     },
     {
-      "Instruction": "We are in Notetaker Studio. There is a 'Recordings' tab at index 4 in the top bar. I will click it to view the recordings list.",
+      "Instruction": "We are in Notetaker Studio. There is a 'Recordings' tab in the top bar ([5]). I will click it to open the Recordings list.",
       "UrlBefore": "http://localhost:4200/app/notetaker/Studio",
       "Action": {
         "Method": "click",
@@ -133,6 +183,23 @@
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/notetaker/Recordings"
       }
+    },
+    {
+      "Instruction": "The Realtime Recordings page has loaded and displays the 'No recorded sessions yet.' empty state. Per the instructions, when the list is empty, the empty state is a pass for 'click-select-playback'. I",
+      "UrlBefore": "http://localhost:4200/app/notetaker/Recordings",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/notetaker/Recordings"
+      },
+      "CheckpointsSeen": [
+        "click-select-playback"
+      ]
     }
   ],
   "GoalPostconditions": [
@@ -143,7 +210,6 @@
     }
   ],
   "EndCheckpoints": [
-    "click-select-playback",
     "keyboard-select-row"
   ]
 }

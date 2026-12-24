@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f8074cbf",
-  "RecordedAt": "2026-12-21T08:55:50.479Z",
+  "RecordedAt": "2026-12-24T09:11:06.709Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Data Explorer app using the application switcher dropdown next to the logo. Element [1] is the application switcher button.",
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I will click 'Not now' [44] to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will open the application switcher dropdown next to the logo to select Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Data Explorer' is visible at index [11]. I will click it to open Data Explorer.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 12. I will click it to open Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,7 +62,7 @@
         "Target": {
           "Role": "button",
           "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 1228,
             "YMin": 12,
@@ -67,7 +81,7 @@
       }
     },
     {
-      "Instruction": "Data Explorer is open. The 'Lists' tab is not directly visible in the top bar, so it is likely under the 'More navigation items' button [6]. I will click it.",
+      "Instruction": "We are in Data Explorer. To open the 'Lists' tab, I will click '... More 2' ('More navigation items') at index 7 in the top navigation bar.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -92,7 +106,7 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'Lists' is visible at index [7]. I will click it to open the Lists section.",
+      "Instruction": "The '... More' dropdown is open and 'Lists' is visible at index 8. I will click 'Lists' to navigate to the Lists tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -101,7 +115,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 847,
             "YMin": 11,
@@ -120,7 +134,7 @@
       }
     },
     {
-      "Instruction": "We are in the Lists Hub section of Data Explorer. I will click the '+ New List' button [19] to start creating 'Regression Test List 2'.",
+      "Instruction": "We are now in the Lists tab of Data Explorer. I will click the '+ New List' button [20] to create the new list 'Regression Test List 2'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -145,7 +159,31 @@
       }
     },
     {
-      "Instruction": "The Create New List modal is open. I will enter 'Regression Test List 2' into the Name field [27] and type 'Employees' into the Entity search field [29] to reveal the matching entity options.",
+      "Instruction": "The 'Create New List' modal is open, partially covered by the 'Working with a Record' guided tour popup. I will dismiss the tour popup by clicking 'Not now' [36], then enter 'Regression Test List 2' i",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 640,
+            "XMax": 1256,
+            "YMax": 696
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Create New List' modal is open, partially covered by the 'Working with a Record' guided tour popup. I will dismiss the tour popup by clicking 'Not now' [36], then enter 'Regression Test List 2' i",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "type",
@@ -165,12 +203,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The Create New List modal is open. I will enter 'Regression Test List 2' into the Name field [27] and type 'Employees' into the Entity search field [29] to reveal the matching entity options.",
+      "Instruction": "The 'Create New List' modal is open, partially covered by the 'Working with a Record' guided tour popup. I will dismiss the tour popup by clicking 'Not now' [36], then enter 'Regression Test List 2' i",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "type",
@@ -194,7 +231,31 @@
       }
     },
     {
-      "Instruction": "The 'Employees' option [33] is visible in the Entity dropdown. I will click it to select the entity and enable the 'Create' button.",
+      "Instruction": "The 'Employees' option is now visible in the entity dropdown at index 35. I will click it to select the entity, which should enable the Create button.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 640,
+            "XMax": 1256,
+            "YMax": 696
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Employees' entity is selected and the 'Create' button [32] is now enabled. I will click 'Create' to create the list.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -219,32 +280,7 @@
       }
     },
     {
-      "Instruction": "The 'Employees' entity is now selected and the 'Create' button [31] is enabled. I will click 'Create' to create the list.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "separator",
-          "Name": "Resize lists navigation rail",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 248,
-            "YMin": 60,
-            "XMax": 254,
-            "YMax": 720
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
-      }
-    },
-    {
-      "Instruction": "The list 'Regression Test List 2' (MJ: Employees) is created and visible at index [26]. I will click it to open the list and add an Employees record.",
+      "Instruction": "The list 'Regression Test List 2' for 'MJ: Employees' is now created and visible. I will click on it [27] to open the list and add an Employees record.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -258,7 +294,7 @@
       }
     },
     {
-      "Instruction": "The 'Regression Test List 2' page is open. I will click the '+ Add to List' button [13] to add an Employees record.",
+      "Instruction": "The list 'Regression Test List 2' is open and empty ('0 rows', 'No Employees to display'). I need to add an Employees record. The 'Add to List' button is at the top right. I'll use it to add an Employ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -283,7 +319,7 @@
       }
     },
     {
-      "Instruction": "The '+ Add to List' dropdown is open. I will click 'Add Records' [16] to search for and add an Employees record to 'Regression Test List 2'.",
+      "Instruction": "The 'Add to List' dropdown is open with 'Add Records' at index 17. I will click 'Add Records' to open the record search/add dialog.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -295,10 +331,10 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[1]/button[1]",
           "Scope": "dialog:Add MJ: Employees to List",
           "BoundingBox": {
-            "XMin": 926,
-            "YMin": 64,
-            "XMax": 957,
-            "YMax": 95
+            "XMin": 934,
+            "YMin": 57,
+            "XMax": 965,
+            "YMax": 88
           }
         }
       },
@@ -309,12 +345,12 @@
       }
     },
     {
-      "Instruction": "The 'Add MJ: Employees to List' dialog is open with an empty search box. I'll type 'Avery' to search for the Employees record Avery Castillo.",
+      "Instruction": "The 'Add MJ: Employees to List' dialog is open with the search input [18] focused. I will type 'Avery' into it to search for an Employees record.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "type",
         "Text": "Avery",
-        "PressEnter": true,
+        "PressEnter": false,
         "Target": {
           "Role": "textbox",
           "Name": "Search MJ: Employees...",
@@ -335,7 +371,7 @@
       }
     },
     {
-      "Instruction": "The search returned 'Avery Castillo' with a checkbox at index [20]. I will click the checkbox to select Avery Castillo so I can add the record to the list.",
+      "Instruction": "Avery Castillo appeared in the search results. I will check the checkbox [21] to select Avery Castillo and then click 'Add Records' to add the employee to the list.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -360,7 +396,7 @@
       }
     },
     {
-      "Instruction": "Avery Castillo is selected and the 'Add 1 Record' button [21] is enabled. I will click it to add the record to the list.",
+      "Instruction": "Avery Castillo is selected and the 'Add 1 Record' button [22] is now enabled. I will click it to add Avery Castillo to 'Regression Test List 2'.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",

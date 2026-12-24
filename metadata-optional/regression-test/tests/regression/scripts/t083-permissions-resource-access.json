@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "c856b236",
-  "RecordedAt": "2026-12-21T09:32:53.288Z",
+  "RecordedAt": "2026-12-24T09:32:19.066Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are already in the Admin app. 'Identity & Access' is not directly visible in the top bar, so it is likely under the 'More navigation items' button [5]. Let's click it.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "We are in the Admin app. 'Identity & Access' is likely under the 'More 2' navigation menu in the top bar. Let's click 'More navigation items' (index 6).",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The More navigation items menu opened, showing 'Identity & Access' at index 6. I will click it.",
+      "Instruction": "Click 'Identity & Access' (index 7) in the open More navigation dropdown.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -48,7 +62,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 847,
             "YMin": 11,
@@ -67,7 +81,7 @@
       }
     },
     {
-      "Instruction": "Identity & Access has loaded. Now I will click 'Resource Access' in the left navigation rail (index 19).",
+      "Instruction": "We are on the Identity & Access page. 'Resource Access' is visible in the left navigation under ACCESS CONTROL (index 20). Let's click it.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -95,7 +109,7 @@
       }
     },
     {
-      "Instruction": "We are on the Resource Access page. To test (1) domain-switch-populates-types, I will select a different permission domain ('Entity Permissions') in the Permission domain dropdown [25].",
+      "Instruction": "We are on the Resource Access page. For checkpoint 1 (domain-switch-populates-types), let's select a different permission domain ('Entity Permissions') in the Permission domain dropdown (index 26) and",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "select",
@@ -120,7 +134,7 @@
       }
     },
     {
-      "Instruction": "Domain changed to 'Entity Permissions' and Resource Type cleared from 'AI Skills' to empty. I will click 'Show options' [27] on Resource Type to confirm the options updated, and signal the first check",
+      "Instruction": "Changing Domain to 'Entity Permissions' cleared the previous 'AI Skills' value in Resource Type. Let's click 'Show options' (index 28) on the Resource Type combobox to confirm its selectable options u",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "click",
@@ -149,7 +163,7 @@
       ]
     },
     {
-      "Instruction": "Resource Type is blank and Resource ID is blank. I will click the 'Lookup' button [24] to test the required-field guard (behavior 2).",
+      "Instruction": "Both Resource Type and Resource ID are currently blank. Let's click the 'Lookup' button (index 25) to test the required-field validation guard for checkpoint 2 (lookup-requires-type-and-id).",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "click",
@@ -172,17 +186,14 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access"
-      },
-      "CheckpointsSeen": [
-        "lookup-requires-type-and-id"
-      ]
+      }
     },
     {
-      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible, confirming checkpoint 'lookup-requires-type-and-id'. Now I will fill Resource Type [26] with 'Committees: Artifact T",
+      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible and no grantee table appeared, confirming checkpoint 2 (lookup-requires-type-and-id). Now let's fill Resource Type ('",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "type",
-        "Text": "Committees: Artifact Types",
+        "Text": "Committees: Committees",
         "PressEnter": false,
         "Target": {
           "Role": "combobox",
@@ -204,7 +215,7 @@
       }
     },
     {
-      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible, confirming checkpoint 'lookup-requires-type-and-id'. Now I will fill Resource Type [26] with 'Committees: Artifact T",
+      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible and no grantee table appeared, confirming checkpoint 2 (lookup-requires-type-and-id). Now let's fill Resource Type ('",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "type",
@@ -229,7 +240,7 @@
       }
     },
     {
-      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible, confirming checkpoint 'lookup-requires-type-and-id'. Now I will fill Resource Type [26] with 'Committees: Artifact T",
+      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible and no grantee table appeared, confirming checkpoint 2 (lookup-requires-type-and-id). Now let's fill Resource Type ('",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "click",
@@ -253,18 +264,19 @@
         "ReadyBeacon": false
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&resourceId={uuid}&resourceType=Committees: Artifact Types&section=resource-access"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&resourceId={uuid}&resourceType=Committees: Committees&section=resource-access"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&resourceId={uuid}&resourceType=Committees: Artifact Types&section=resource-access",
+      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&resourceId={uuid}&resourceType=Committees: Committees&section=resource-access",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
-    "lookup-shows-grantees"
+    "lookup-shows-grantees",
+    "lookup-requires-type-and-id"
   ]
 }

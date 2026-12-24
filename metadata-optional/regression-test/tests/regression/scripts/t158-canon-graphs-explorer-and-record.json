@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "8537e115",
-  "RecordedAt": "2026-12-05T15:27:59.251Z",
+  "RecordedAt": "2026-12-24T09:56:31.928Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,55 +14,145 @@
   ],
   "Steps": [
     {
-      "Instruction": "The 'MJ: Graphs' grid is loaded with 4 rows, including 'MJ Schema', 'CWRS Wildlife Rescue Canon', and 'MJ Canon'. I will click the 'MJ Canon' row to open its preview.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs",
+      "Instruction": "The MJ: Graphs grid is loaded behind a 'Welcome to MemberJunction' tour modal. I will click 'Not now' ([93]) to dismiss the modal so I can interact with the grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "row",
-          "Name": "MJ Canon\nCurated graph over MemberJunction's canon: entities, fields, alternate base views, queries and the governed con",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[7]",
+          "Role": "div",
+          "Name": "4\nStale Member Policy\nDefault handling and ceiling for stale fingerprinted Canon members on this graph: Hide (default) o",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[2]/div[1]/div[1]/div[1]/div[2]/div[1]/div[4]",
           "BoundingBox": {
-            "XMin": 282,
-            "YMin": 486,
-            "XMax": 932,
-            "YMax": 526
+            "XMin": 1545,
+            "YMin": 494,
+            "XMax": 2515,
+            "YMax": 544
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs"
       }
     },
     {
-      "Instruction": "The 'MJ Canon' row is selected and the preview panel is open on the right. I will click 'Open Full Record' (index 89) to open the full Graph detail form.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs",
+      "Instruction": "The MJ: Graphs grid is loaded with 3 rows: MJ Schema, MJ Canon, and Library Knowledge. The welcome modal is dismissed. Next I'll click the MJ Canon row to select it and open its preview.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "presentation",
+          "Name": "Description",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[3]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 500,
+            "YMin": 271,
+            "XMax": 626,
+            "YMax": 319
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs"
+      }
+    },
+    {
+      "Instruction": "A 'Make Home Yours' guided tour modal appeared again over the grid, and the Description column got accidentally sorted by an earlier click on the header area. The grid shows MJ Schema, MJ Canon, and L",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "presentation",
+          "Name": "Description",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[3]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 500,
+            "YMin": 271,
+            "XMax": 626,
+            "YMax": 319
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs"
+      }
+    },
+    {
+      "Instruction": "The tour modal is dismissed and the MJ: Graphs grid is clearly visible. I will click the 'MJ Canon' row ([67]) to open its preview panel.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Export",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[3]",
+          "Scope": "toolbar:Grid actions",
           "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
+            "XMin": 752,
+            "YMin": 222,
+            "XMax": 780,
+            "YMax": 252
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Graphs"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs"
+      }
+    },
+    {
+      "Instruction": "The MJ Canon preview panel is now open on the right. I will click 'Open full record' ([81]) to load the Graph detail form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Graphs&record=ID|{uuid}"
       },
       "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The MJ Canon Graph detail form has loaded, showing Name ('MJ Canon'), Description, Graph Type ('Canon'), Status ('Active'), and Load Mode (partially covered by the 'Working with a Record' guided tour ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Open MJ: Graph Types record: Canon",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjgraph-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[3]/div[1]/div[2]/span[1]/a[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 381,
+            "XMax": 574,
+            "YMax": 399
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Graphs/ID%7C{uuid}"
       }
     }

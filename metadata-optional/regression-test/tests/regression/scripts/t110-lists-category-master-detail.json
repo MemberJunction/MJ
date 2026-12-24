@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e735bb3a",
-  "RecordedAt": "2026-12-21T09:44:01.695Z",
+  "RecordedAt": "2026-12-24T09:39:48.945Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,21 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. First, I will open the application switcher dropdown next to the logo to select Data Explorer.",
+      "Instruction": "A welcome tour modal is covering the Home page. I should dismiss it with 'Not now' and then open the application switcher next to the logo.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome tour modal is dismissed. Now I will open the application switcher dropdown next to the logo.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +53,7 @@
       }
     },
     {
-      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 11. I will click it to open Data Explorer.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible as link [12]. I will click it to open Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,7 +62,7 @@
         "Target": {
           "Role": "button",
           "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 1228,
             "YMin": 12,
@@ -67,7 +81,7 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer. The top navigation shows Data, Views, Queries, and 'More 2'. I will click 'More navigation items' (index 6) to find the 'Lists' tab.",
+      "Instruction": "We are in Data Explorer. To open the 'Lists' tab, I need to click the 'More' dropdown in the top navigation bar (element [7]).",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -92,7 +106,7 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown menu is open and 'Lists' is visible at index 7. I will click it to open the Lists tab.",
+      "Instruction": "The 'More' dropdown is open and 'Lists' is visible as element [8]. I will click it to open the Lists tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -101,7 +115,7 @@
         "Target": {
           "Role": "textbox",
           "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 847,
             "YMin": 11,
@@ -120,7 +134,21 @@
       }
     },
     {
-      "Instruction": "We are now in the Lists Hub of Data Explorer. I will click 'Categories' in the left navigation rail (index 17) to open the Categories view.",
+      "Instruction": "Dismiss the Guided Tour modal by clicking 'Not now' [30], then click 'Categories' [18] in the left navigation rail under ORGANIZATION.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "Dismiss the Guided Tour modal by clicking 'Not now' [30], then click 'Categories' [18] in the left navigation rail under ORGANIZATION.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -141,15 +169,14 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Lists?section=categories"
       }
     },
     {
-      "Instruction": "The Categories tree has loaded with 'Companies' (index 19) and 'My Employees' (index 20). I will click 'Companies' to view its details in the right-hand panel.",
+      "Instruction": "The Categories page has loaded, showing 'Companies' and 'My Employees' in the left Categories tree panel. I will click the 'Companies' category node [20] to populate the right-hand 'Category Details' ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists?section=categories",
       "Action": {
         "Method": "click",

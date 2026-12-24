@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "889d2b7f",
-  "RecordedAt": "2026-12-21T09:24:40.427Z",
+  "RecordedAt": "2026-12-24T09:30:05.055Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,33 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to the Admin application.",
+      "Instruction": "Dismiss the welcome tour modal by clicking 'Not now', then open the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Tour Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[39]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 788,
+            "YMin": 1269,
+            "XMax": 1063,
+            "YMax": 1348
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Dismiss the welcome tour modal by clicking 'Not now', then open the application switcher dropdown.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -34,12 +60,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The application launcher is open and 'Admin' is listed at index 32. Click it to switch to the Admin application.",
+      "Instruction": "The application launcher is open and 'Admin' is element [33]. Clicking it to switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -56,7 +81,32 @@
       }
     },
     {
-      "Instruction": "We are in the Admin application. 'System & Dev' is likely under the 'More' navigation dropdown (index 5). Let's click it.",
+      "Instruction": "We are on Admin Overview. Dismiss the 'Working with a Record' guided tour by clicking 'Not now' [35], then click 'More 2' [6] in the top navigation to find 'System & Dev'.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1216,
+            "YMin": 92,
+            "XMax": 1238,
+            "YMax": 113
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "We are on Admin Overview. Dismiss the 'Working with a Record' guided tour by clicking 'Not now' [35], then click 'More 2' [6] in the top navigation to find 'System & Dev'.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -76,12 +126,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'System & Dev' is visible at index 7. Click it to open System & Dev.",
+      "Instruction": "The 'More 2' dropdown is open and shows 'System & Dev' at index [8]. Clicking it to navigate to System & Dev.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -90,7 +139,7 @@
         "Target": {
           "Role": "button",
           "Name": "Notifications",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[2]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[2]/button[1]",
           "BoundingBox": {
             "XMin": 1080,
             "YMin": 10,
@@ -105,11 +154,11 @@
         "UrlPattern": "http://localhost:4200/app/admin/Overview"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev"
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
       }
     },
     {
-      "Instruction": "We are in System & Dev. 'Database Designer' is visible in the left navigation at index 18. Click it to open Database Designer.",
+      "Instruction": "We are in System & Dev. Database Designer is element [20] in the left navigation. Clicking it to open Database Designer.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "click",
@@ -118,12 +167,12 @@
         "Target": {
           "Role": "button",
           "Name": "Database Designer\nCreate and evolve database entities and fields",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[8]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[9]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 623,
+            "YMin": 397,
             "XMax": 231,
-            "YMax": 690
+            "YMax": 464
           }
         }
       },
@@ -137,11 +186,11 @@
       }
     },
     {
-      "Instruction": "Database Designer is loaded showing '0 of 0 entities' and the 'No entities yet' zero-state. For checkpoint 1 (designer-entity-search), type a partial term into the 'Search by name, table, or schema...",
+      "Instruction": "Database Designer is loaded and shows 0 of 0 entities ('No entities yet'). For the first checkpoint (designer-entity-search), I will type a partial term into the 'Search by name, table, or schema...' ",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "type",
-        "Text": "Widget",
+        "Text": "test",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -166,7 +215,7 @@
       ]
     },
     {
-      "Instruction": "The search box shows 'Widget' and the 'No entities match \"Widget\"' zero-state with a 'Clear search' button (index 27) is displayed. Click 'Clear search' to return to the entity table / zero-state and ",
+      "Instruction": "The search box has 'test' and the 'No entities match \"test\"' zero-state with 'Clear search' button is visible, satisfying designer-entity-search. Now clicking 'Clear search' [29] to return to the enti",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
@@ -191,7 +240,7 @@
       }
     },
     {
-      "Instruction": "The search is cleared and the documented 'No entities yet' zero-state is rendered (0 of 0 entities), which satisfies designer-column-sort when there are no entity rows. Setting checkpointReached to 'd",
+      "Instruction": "The 'No entities yet' zero-state is rendered, which satisfies designer-column-sort when there are no entity rows. Setting checkpointReached to 'designer-column-sort' and clicking '+ New Entity' [27] t",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
@@ -220,7 +269,7 @@
       ]
     },
     {
-      "Instruction": "The 'New Entity' slide-over panel is open with the 4-step indicator (Basics, Fields, Relationships, Review & Create), the Basics form, and the Diagram/SQL preview pane on the right. This satisfies 'ne",
+      "Instruction": "The New Entity wizard slide-over panel is open with the step indicator (Basics, Fields, Relationships, Review & Create), the Basics form, and the preview pane on the right. This satisfies new-entity-w",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "type",
@@ -248,7 +297,7 @@
       ]
     },
     {
-      "Instruction": "Typing 'Regression Test Widget' auto-populated Table Name with 'RegressionTestWidget' (with the AUTO badge) and updated the preview pane on the right. This satisfies 'wizard-live-sql-preview'. Now cli",
+      "Instruction": "The Entity Name 'Regression Test Widget' auto-populated Table Name 'RegressionTestWidget' with an 'AUTO' badge, and the preview pane on the right updated to show 'Regression Test Widget'. This satisfi",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=database-designer",
       "Action": {
         "Method": "click",
