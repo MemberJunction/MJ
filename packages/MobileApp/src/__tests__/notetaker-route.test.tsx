@@ -140,6 +140,7 @@ const servicesMock = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
     Alert: { alert: alertMock.alert },
+    Keyboard: { addListener: vi.fn(() => ({ remove: vi.fn() })) },
     KeyboardAvoidingView: 'KeyboardAvoidingView',
     Pressable: 'Pressable',
     StyleSheet: { create: <T,>(styles: T): T => styles, hairlineWidth: 0.5, absoluteFillObject: {} },

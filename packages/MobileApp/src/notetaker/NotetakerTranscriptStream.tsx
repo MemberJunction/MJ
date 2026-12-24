@@ -41,9 +41,14 @@ export function NotetakerTranscriptStream({
                 </Text>
             </View>
 
-            <View style={styles.streamCard}>
+            <View testID="notetaker-stream-card" style={styles.streamCard}>
                 {Entries.length === 0 ? (
-                    <View style={styles.emptyState}>
+                    <ScrollView
+                        testID="notetaker-empty-scroll"
+                        style={styles.scroll}
+                        contentContainerStyle={styles.emptyState}
+                        keyboardShouldPersistTaps="handled"
+                    >
                         <Icons.FileText size={22} color={Colors.ink3} strokeWidth={1.8} />
                         <Text style={styles.emptyTitle}>
                             {IsActive ? 'Ready for notes & bookmarks' : 'No notes added yet'}
@@ -53,7 +58,7 @@ export function NotetakerTranscriptStream({
                                 ? 'Type a note below or tap Bookmark to anchor a key moment to the session timer. Audio is not recorded.'
                                 : 'Confirm disclosure and start a note session to add timestamped meeting notes. Audio is not recorded.'}
                         </Text>
-                    </View>
+                    </ScrollView>
                 ) : (
                     <ScrollView
                         style={styles.scroll}
@@ -133,6 +138,7 @@ export function NotetakerTranscriptStream({
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     container: {
         flex: 1,
+        minHeight: 0,
         gap: Spacing.sm,
     },
     headerRow: {
@@ -154,12 +160,13 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     },
     streamCard: {
         flex: 1,
+        flexShrink: 1,
+        minHeight: 0,
         backgroundColor: Colors.surface,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
         borderRadius: Radius.lg,
         overflow: 'hidden',
-        minHeight: 160,
         ...Shadow.card,
     },
     scroll: {
@@ -170,10 +177,10 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         gap: Spacing.sm,
     },
     emptyState: {
-        flex: 1,
+        flexGrow: 1,
         alignItems: 'center',
         justifyContent: 'center',
-        padding: Spacing.xl,
+        padding: Spacing.lg,
         gap: Spacing.sm,
     },
     emptyTitle: {

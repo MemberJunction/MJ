@@ -8,6 +8,7 @@ vi.mock('react-native', () => ({
     Pressable: 'Pressable',
     ScrollView: 'ScrollView',
     TextInput: 'TextInput',
+    KeyboardAvoidingView: 'KeyboardAvoidingView',
     Modal: 'Modal',
     ActivityIndicator: 'ActivityIndicator',
     StyleSheet: { create: <T,>(styles: T): T => styles, hairlineWidth: 0.5 },
@@ -813,12 +814,20 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
         const startPromise = new Promise<void>((resolve) => {
             resolveStart = resolve;
         });
-        const endBackgroundSession = vi.fn(async () => {});
+        const events: string[] = [];
+        const endBackgroundSession = vi.fn(async (_sid: string) => {});
         const bgHost: MobileBackgroundCaptureHost = {
             Platform: 'ios',
-            StartBackgroundSession: vi.fn(() => startPromise),
+            StartBackgroundSession: vi.fn(async () => {
+                events.push('start:begin');
+                await startPromise;
+                events.push('start:resolved');
+            }),
             UpdateBackgroundSession: vi.fn(async () => {}),
-            EndBackgroundSession: endBackgroundSession,
+            EndBackgroundSession: vi.fn(async (sid: string) => {
+                events.push(`end:${sid}`);
+                await endBackgroundSession(sid);
+            }),
             OnControlAction: () => () => {},
         };
         const controller = CreateMobileNotetakerController({ BackgroundHost: bgHost });
@@ -844,11 +853,64 @@ describe('NotetakerSessionPresenter lifecycle & MobileNotetakerController wiring
 
         expect(onSessionStarted).not.toHaveBeenCalled();
         expect(controller.GetState().Status).toBe('idle');
-        expect(endBackgroundSession).toHaveBeenCalledWith('dispose-race-session');
+        const resolvedIdx = events.indexOf('start:resolved');
+        expect(resolvedIdx).toBeGreaterThanOrEqual(0);
+        // EndBackgroundSession must be called AFTER StartBackgroundSession resolves so an async native host is never orphaned
+        expect(events.slice(resolvedIdx + 1)).toContain('end:dispose-race-session');
 
         const listenerCallsAtDispose = onListener.mock.calls.length;
         vi.advanceTimersByTime(5000);
         expect(onListener.mock.calls.length).toBe(listenerCallsAtDispose);
+    });
+
+    it('restarts the elapsed timer when ResumeCapture rejects after status transitioned to recording (F-4)', async () => {
+        vi.useFakeTimers();
+        let nowMs = Date.parse('2026-12-24T15:00:00.000Z');
+        let updateCalls = 0;
+        const host: MobileBackgroundCaptureHost = {
+            Platform: 'ios',
+            StartBackgroundSession: vi.fn(async () => {}),
+            UpdateBackgroundSession: vi.fn(async () => {
+                updateCalls += 1;
+                if (updateCalls === 2) {
+                    throw new Error('Live Activity update timed out');
+                }
+            }),
+            EndBackgroundSession: vi.fn(async () => {}),
+            OnControlAction: () => () => {},
+        };
+        const controller = CreateMobileNotetakerController({
+            BackgroundHost: host,
+            Now: () => new Date(nowMs),
+        });
+        const presenter = new NotetakerSessionPresenter({
+            Controller: controller,
+            OnListener: () => {},
+            CreateSessionId: () => 'resume-err-session',
+            Now: () => new Date(nowMs),
+            TimerIntervalMs: 1000,
+        });
+
+        await presenter.Start({
+            Title: 'Resume Timer Test',
+            DisclosureMethod: 'In-Person Written Notice',
+            DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+            Confirmed: true,
+        });
+        nowMs += 2000;
+        await presenter.Pause();
+        nowMs += 5000;
+        await presenter.Resume();
+
+        expect(presenter.GetSnapshot().ControlState.Status).toBe('recording');
+        expect(presenter.GetSnapshot().ErrorMessage).toContain('Live Activity update timed out');
+        expect(presenter.GetSnapshot().ElapsedLabel).toBe('00:02');
+
+        nowMs += 3000;
+        vi.advanceTimersByTime(1000);
+        expect(presenter.GetSnapshot().ElapsedLabel).toBe('00:05');
+
+        await presenter.Dispose();
     });
 });
 
@@ -1083,5 +1145,121 @@ describe('Notetaker UI component rendering & accessibility', () => {
         const reopenBtn = collectHosts(tree).find((n) => n.props.testID === 'notetaker-view-summary-button');
         (reopenBtn?.props.onPress as () => void)();
         expect(onReopen).toHaveBeenCalledTimes(1);
+
+        // Idle body wraps setup/disclosure content in a ScrollView with keyboardShouldPersistTaps='handled' (F-2)
+        const idleScroll = collectHosts(tree).find((n) => n.props.testID === 'notetaker-idle-scroll');
+        expect(idleScroll?.type).toBe('ScrollView');
+        expect(idleScroll?.props.keyboardShouldPersistTaps).toBe('handled');
+    });
+
+    it('NotetakerSummarySheet wraps modal content in KeyboardAvoidingView around add-action input and keeps ScrollView taps handled (F-1)', () => {
+        const tree = renderTree(
+            createElement(NotetakerSummarySheet, {
+                Visible: true,
+                Summary: {
+                    SessionId: 's-kbd',
+                    Title: 'Keyboard Review',
+                    DisclosureMethod: 'In-Person Written Notice',
+                    DurationMs: 60_000,
+                    EntryCount: 1,
+                    BookmarkCount: 0,
+                    KeyPoints: [],
+                    ActionItems: [],
+                    EndedAtIso: '2026-12-24T12:00:00.000Z',
+                },
+                CopyFeedback: 'idle',
+                SaveFeedback: 'idle',
+                SaveError: null,
+                DraftActionItem: '',
+                OnChangeDraftActionItem: vi.fn(),
+                OnAddActionItem: vi.fn(),
+                OnToggleActionItem: vi.fn(),
+                OnCopySummary: vi.fn(),
+                OnSaveToConversation: vi.fn(),
+                OnDismiss: vi.fn(),
+            }),
+        );
+
+        const modalNode = collectHosts(tree).find((n) => n.type === 'Modal');
+        expect(modalNode).toBeDefined();
+        const modalDescendants = collectHosts(modalNode!.children);
+        const kavNode = modalDescendants.find((n) => n.type === 'KeyboardAvoidingView');
+        expect(kavNode).toBeDefined();
+        expect(kavNode?.props.behavior).toBe('padding');
+
+        const kavDescendants = collectHosts(kavNode!.children);
+        const actionInput = kavDescendants.find((n) => n.props.testID === 'notetaker-add-action-input');
+        expect(actionInput).toBeDefined();
+        const scrollView = kavDescendants.find((n) => n.type === 'ScrollView');
+        expect(scrollView?.props.keyboardShouldPersistTaps).toBe('handled');
+    });
+
+    it('NotetakerTranscriptStream shrinks cleanly without a 160pt minHeight and active NotetakerCaptureBar collapses secondary rows when keyboard is open (F-2)', () => {
+        const streamTree = renderTree(
+            createElement(NotetakerTranscriptStream, {
+                Entries: [],
+                IsActive: true,
+                DraftNote: '',
+                OnChangeDraftNote: vi.fn(),
+                OnAddNote: vi.fn(),
+                OnAddBookmark: vi.fn(),
+            }),
+        );
+        const streamCard = collectHosts(streamTree).find((n) => n.props.testID === 'notetaker-stream-card');
+        expect(streamCard).toBeDefined();
+        const cardStyle = streamCard?.props.style as { minHeight?: number; flexShrink?: number } | undefined;
+        expect(cardStyle?.minHeight ?? 0).toBe(0);
+        expect(cardStyle?.flexShrink).toBe(1);
+        const emptyScroll = collectHosts(streamTree).find((n) => n.props.testID === 'notetaker-empty-scroll');
+        expect(emptyScroll?.type).toBe('ScrollView');
+        expect(emptyScroll?.props.keyboardShouldPersistTaps).toBe('handled');
+
+        const activeKbdTree = renderTree(
+            createElement(NotetakerScreenBody, {
+                Snapshot: baseSnapshot({
+                    ControlState: {
+                        SessionId: 's-1',
+                        Title: 'Active Call',
+                        Status: 'recording',
+                        ElapsedMs: 12_000,
+                        QueuedOfflineShards: 0,
+                        BookmarkCount: 2,
+                    },
+                    StatusLabel: 'Taking notes',
+                    ElapsedLabel: '00:12',
+                }),
+                Title: 'Active Call',
+                OnChangeTitle: vi.fn(),
+                DisclosureMethod: 'In-Person Written Notice',
+                OnSelectDisclosureMethod: vi.fn(),
+                DisclosureNoticeText: DEFAULT_NOTETAKER_DISCLOSURE_TEXT,
+                OnChangeDisclosureNoticeText: vi.fn(),
+                DisclosureConfirmed: true,
+                OnToggleDisclosureConfirmed: vi.fn(),
+                DraftNote: '',
+                OnChangeDraftNote: vi.fn(),
+                DraftActionItem: '',
+                OnChangeDraftActionItem: vi.fn(),
+                OnStart: vi.fn(),
+                OnPause: vi.fn(),
+                OnResume: vi.fn(),
+                OnStop: vi.fn(),
+                OnBookmark: vi.fn(),
+                OnAddNote: vi.fn(),
+                OnDismissError: vi.fn(),
+                OnToggleActionItem: vi.fn(),
+                OnAddActionItem: vi.fn(),
+                OnCopySummary: vi.fn(),
+                OnSaveToConversation: vi.fn(),
+                OnDismissSummary: vi.fn(),
+                OnReopenSummary: vi.fn(),
+                KeyboardVisible: true,
+            }),
+        );
+        const activeHosts = collectHosts(activeKbdTree);
+        expect(activeHosts.find((n) => n.props.testID === 'notetaker-audio-notice')).toBeUndefined();
+        expect(activeHosts.find((n) => n.props.testID === 'notetaker-pause-button')).toBeDefined();
+        expect(activeHosts.find((n) => n.props.testID === 'notetaker-stop-button')).toBeDefined();
+        expect(activeHosts.find((n) => n.props.testID === 'notetaker-note-input')).toBeDefined();
     });
 });

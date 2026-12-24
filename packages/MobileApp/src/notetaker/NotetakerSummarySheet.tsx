@@ -4,7 +4,7 @@
  * and Save to conversation actions.
  */
 
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -66,7 +66,8 @@ export function NotetakerSummarySheet({
 
     return (
         <LockAwareModal visible={Visible} transparent animationType="slide" onRequestClose={OnDismiss}>
-            <View style={styles.backdrop}>
+            <KeyboardAvoidingView style={styles.keyboardAvoid} behavior="padding">
+                <View style={styles.backdrop}>
                 <View style={styles.sheet}>
                     <View style={styles.header}>
                         <View style={styles.headerBody}>
@@ -89,7 +90,7 @@ export function NotetakerSummarySheet({
                         <StatPill Label="Bookmarks" Value={String(Summary.BookmarkCount)} />
                     </View>
 
-                    <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+                    <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
                         <View style={styles.disclosureBadge}>
                             <Icons.Check size={14} color={Colors.positive} strokeWidth={2.4} />
                             <Text style={styles.disclosureText}>{Summary.DisclosureMethod}</Text>
@@ -203,7 +204,8 @@ export function NotetakerSummarySheet({
                         </Pressable>
                     </View>
                 </View>
-            </View>
+                </View>
+            </KeyboardAvoidingView>
         </LockAwareModal>
     );
 }
@@ -219,6 +221,9 @@ function StatPill({ Label, Value }: { Label: string; Value: string }) {
 }
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
+    keyboardAvoid: {
+        flex: 1,
+    },
     backdrop: {
         flex: 1,
         backgroundColor: 'rgba(0,0,0,0.45)',

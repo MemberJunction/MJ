@@ -16,6 +16,8 @@ export const ScrollView = 'ScrollView';
 export const Pressable = 'Pressable';
 export const Image = 'Image';
 export const ActivityIndicator = 'ActivityIndicator';
+export const KeyboardAvoidingView = 'KeyboardAvoidingView';
+export const Keyboard = { addListener: vi.fn(() => ({ remove: vi.fn() })) };
 export const StyleSheet = { create: <T>(styles: T): T => styles, hairlineWidth: 0.5, absoluteFillObject: {} };
 export const Linking = { openURL: vi.fn(() => Promise.resolve(true)) };
 export const Platform = {

@@ -617,6 +617,9 @@ export class NotetakerSessionPresenter {
         } catch (err) {
             this.controlState = this.controller.GetState();
             this.errorMessage = err instanceof Error ? err.message : String(err);
+            if (!this.disposed && this.controlState.Status === 'recording') {
+                this.startTimer();
+            }
         } finally {
             this.isBusy = false;
             this.emit();

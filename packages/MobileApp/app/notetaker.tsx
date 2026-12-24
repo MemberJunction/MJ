@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { router, Stack, useLocalSearchParams, useNavigation } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
-import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { CreateConversation, SaveConversationNote } from '@/data/services/agents';
@@ -62,6 +62,7 @@ export default function NotetakerScreen() {
     const [disclosureConfirmed, setDisclosureConfirmed] = useState(false);
     const [draftNote, setDraftNote] = useState('');
     const [draftActionItem, setDraftActionItem] = useState('');
+    const [keyboardVisible, setKeyboardVisible] = useState(false);
 
     const navigation = useNavigation();
     const presenterRef = useRef<NotetakerSessionPresenter | null>(null);
@@ -80,6 +81,20 @@ export default function NotetakerScreen() {
     useEffect(() => {
         conversationSaverRef.current?.SyncRouteConversationId(conversationId);
     }, [conversationId]);
+
+    useEffect(() => {
+        if (typeof Keyboard?.addListener !== 'function') {
+            return undefined;
+        }
+        const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+        const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+        const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+        const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+        return () => {
+            showSub.remove();
+            hideSub.remove();
+        };
+    }, []);
 
     useEffect(() => {
         const controller = CreateMobileNotetakerController();
@@ -240,6 +255,7 @@ export default function NotetakerScreen() {
                     OnSaveToConversation={() => void presenterRef.current?.SaveSummaryToConversation()}
                     OnDismissSummary={() => presenterRef.current?.DismissSummary()}
                     OnReopenSummary={() => presenterRef.current?.ReopenSummary()}
+                    KeyboardVisible={keyboardVisible}
                 />
             </KeyboardAvoidingView>
             </SafeAreaView>

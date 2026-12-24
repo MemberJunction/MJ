@@ -19,6 +19,8 @@ export interface NotetakerCaptureBarProps {
     ElapsedLabel: string;
     IsBusy: boolean;
     CanStart: boolean;
+    /** Collapses secondary metadata and notice rows while the software keyboard is open. */
+    Compact?: boolean;
     OnStart: () => void;
     OnPause: () => void;
     OnResume: () => void;
@@ -32,6 +34,7 @@ export function NotetakerCaptureBar({
     ElapsedLabel,
     IsBusy,
     CanStart,
+    Compact = false,
     OnStart,
     OnPause,
     OnResume,
@@ -49,7 +52,7 @@ export function NotetakerCaptureBar({
     const pillBg = isRecording ? Colors.brandSoft : isPaused ? Colors.warnSoft : Colors.positiveSoft;
 
     return (
-        <View style={styles.card}>
+        <View style={[styles.card, Compact && styles.cardCompact]}>
             <View style={styles.topRow}>
                 <View
                     style={[styles.statusPill, { backgroundColor: pillBg }]}
@@ -69,11 +72,13 @@ export function NotetakerCaptureBar({
                 </Text>
             </View>
 
-            <View style={styles.metaRow}>
-                <Text style={styles.metaText}>
-                    {BookmarkCount} bookmark{BookmarkCount === 1 ? '' : 's'}
-                </Text>
-            </View>
+            {!Compact ? (
+                <View style={styles.metaRow}>
+                    <Text style={styles.metaText}>
+                        {BookmarkCount} bookmark{BookmarkCount === 1 ? '' : 's'}
+                    </Text>
+                </View>
+            ) : null}
 
             <View style={styles.controlsRow}>
                 {!isActive ? (
@@ -159,13 +164,15 @@ export function NotetakerCaptureBar({
                 )}
             </View>
 
-            <Text
-                testID="notetaker-audio-notice"
-                style={styles.audioNotice}
-                accessibilityRole="text"
-            >
-                Typed notes only — audio is not recorded or transcribed in this build.
-            </Text>
+            {!Compact ? (
+                <Text
+                    testID="notetaker-audio-notice"
+                    style={styles.audioNotice}
+                    accessibilityRole="text"
+                >
+                    Typed notes only — audio is not recorded or transcribed in this build.
+                </Text>
+            ) : null}
         </View>
     );
 }
@@ -179,6 +186,10 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         padding: Spacing.lg,
         gap: Spacing.md,
         ...Shadow.card,
+    },
+    cardCompact: {
+        padding: Spacing.sm,
+        gap: Spacing.xs,
     },
     topRow: {
         flexDirection: 'row',

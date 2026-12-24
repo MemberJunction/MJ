@@ -142,6 +142,7 @@ const backHandlerMock = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
     ActivityIndicator: 'ActivityIndicator',
     BackHandler: { addEventListener: backHandlerMock.addEventListener },
+    KeyboardAvoidingView: 'KeyboardAvoidingView',
     Modal: 'Modal',
     Pressable: 'Pressable',
     ScrollView: 'ScrollView',

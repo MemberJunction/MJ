@@ -279,6 +279,11 @@ export class MobileNotetakerController {
             this.bookmarks.length = 0;
             throw err;
         }
+        // If StopCapture() ran while StartBackgroundSession was still awaiting, clean up the
+        // newly-started native background session so it is never orphaned.
+        if (this.sessionId !== trimmedSessionId || (this.status !== 'recording' && this.status !== 'paused')) {
+            await this.backgroundHost.EndBackgroundSession(trimmedSessionId);
+        }
         return this.GetState();
     }
 
