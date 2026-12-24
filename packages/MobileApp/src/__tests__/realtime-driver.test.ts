@@ -682,10 +682,131 @@ describe('app.json background audio, OS permissions, and LiveKit Expo plugins', 
         emitControl({ Action: 'StopCamera' }, 'agent-sage-bot');
         await vi.waitFor(() => expect(h.fakeRoom.localParticipant.isCameraEnabled).toBe(false));
 
-        // Authorized server-originated (empty FromIdentity) EndVoiceCall tears down bridge, audio, and fires callback.
-        emitControl({ Action: 'EndVoiceCall', Reason: 'User said goodbye' }, '');
-        await vi.waitFor(() => expect(onCallEnded).toHaveBeenCalledWith('User said goodbye'));
-        expect(h.liveKitClient.StopAgentRoomSession).toHaveBeenCalledWith('bridge-001');
-        expect(h.audioCalls).toContain('resetAudioSession');
+        // StartAgentSession opts into mj.callControl via EnableCallControl: true (F-5).
+        expect(h.liveKitClient.StartAgentRoomSession).toHaveBeenCalledWith(
+            expect.objectContaining({
+                EnableCallControl: true,
+            }),
+        );
+
+        await h.session.EndSession();
+    });
+
+    it('defers EndVoiceCall teardown until the agent finishes speaking goodbye + drain grace, with bounded fallback and cancellation (F-7)', async () => {
+        vi.useFakeTimers();
+        try {
+            const encoder = new TextEncoder();
+            const emitControl = (fakeRoom: ReturnType<typeof createHarness>['fakeRoom'], payload: Record<string, unknown>, fromIdentity: string) => {
+                const participant = fromIdentity
+                    ? ({ identity: fromIdentity, name: fromIdentity } as RemoteParticipant)
+                    : undefined;
+                fakeRoom.Emit(
+                    RoomEvent.DataReceived,
+                    encoder.encode(JSON.stringify(payload)),
+                    participant,
+                    undefined,
+                    'mj.callControl',
+                );
+            };
+
+            // Case 1: Agent speaks goodbye -> finishes -> 350ms grace -> EndSession + callback
+            {
+                const onCallEnded = vi.fn();
+                const h = createHarness({ OnCallEndedByAgent: onCallEnded });
+                await h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+
+                const agent = h.fakeRoom.AddRemoteParticipant('agent-sage-bot', {
+                    name: 'Contoso Assist',
+                    metadata: JSON.stringify({ mjRole: 'agent' }),
+                    attributes: { 'lk.agent.state': 'listening' },
+                });
+                emitControl(h.fakeRoom, { Action: 'EndVoiceCall', Reason: 'User said goodbye' }, '');
+
+                // Does NOT disconnect immediately upon packet arrival.
+                await vi.advanceTimersByTimeAsync(50);
+                expect(onCallEnded).not.toHaveBeenCalled();
+                expect(h.liveKitClient.StopAgentRoomSession).not.toHaveBeenCalled();
+
+                // Agent begins saying goodbye.
+                Object.defineProperty(agent, 'attributes', {
+                    configurable: true,
+                    value: { 'lk.agent.state': 'speaking' },
+                });
+                agent.isSpeaking = true;
+                agent.audioLevel = 0.4;
+                h.fakeRoom.Emit(RoomEvent.ParticipantAttributesChanged, { 'lk.agent.state': 'speaking' }, agent);
+                await vi.advanceTimersByTimeAsync(1_200);
+                expect(onCallEnded).not.toHaveBeenCalled();
+
+                // Agent finishes speaking; audio level drops to 0.
+                Object.defineProperty(agent, 'attributes', {
+                    configurable: true,
+                    value: { 'lk.agent.state': 'listening' },
+                });
+                agent.isSpeaking = false;
+                agent.audioLevel = 0;
+                h.fakeRoom.Emit(RoomEvent.ParticipantAttributesChanged, { 'lk.agent.state': 'listening' }, agent);
+
+                // Still waiting during the 350ms drain grace window.
+                await vi.advanceTimersByTimeAsync(250);
+                expect(onCallEnded).not.toHaveBeenCalled();
+
+                // After 350ms grace elapses, call ends cleanly and callback fires.
+                await vi.advanceTimersByTimeAsync(150);
+                expect(onCallEnded).toHaveBeenCalledWith('User said goodbye');
+                expect(h.liveKitClient.StopAgentRoomSession).toHaveBeenCalledWith('bridge-001');
+                expect(h.audioCalls).toContain('resetAudioSession');
+            }
+
+            // Case 2: Bounded max-wait fallback when agent never transitions to speaking (4500ms)
+            {
+                const onCallEnded = vi.fn();
+                const h = createHarness({ OnCallEndedByAgent: onCallEnded });
+                await h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+
+                emitControl(h.fakeRoom, { Action: 'EndVoiceCall', Reason: 'Silent hangup' }, '');
+                await vi.advanceTimersByTimeAsync(4_400);
+                expect(onCallEnded).not.toHaveBeenCalled();
+
+                await vi.advanceTimersByTimeAsync(200);
+                expect(onCallEnded).toHaveBeenCalledWith('Silent hangup');
+                expect(h.liveKitClient.StopAgentRoomSession).toHaveBeenCalledWith('bridge-001');
+            }
+
+            // Case 3: Manual EndSession cancels pending EndVoiceCall so OnCallEndedByAgent does not fire
+            {
+                const onCallEnded = vi.fn();
+                const h = createHarness({ OnCallEndedByAgent: onCallEnded });
+                await h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+
+                emitControl(h.fakeRoom, { Action: 'EndVoiceCall', Reason: 'Agent hangup' }, '');
+                await vi.advanceTimersByTimeAsync(200);
+                await h.session.EndSession();
+
+                await vi.advanceTimersByTimeAsync(5_000);
+                expect(onCallEnded).not.toHaveBeenCalled();
+            }
+
+            // Case 4: Starting a new session cancels pending EndVoiceCall so the new session is not terminated
+            {
+                const onCallEnded = vi.fn();
+                const h = createHarness({ OnCallEndedByAgent: onCallEnded });
+                const latestStates: string[] = [];
+                const sub = h.session.ConnectionState$.subscribe((s) => latestStates.push(s));
+                await h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+
+                emitControl(h.fakeRoom, { Action: 'EndVoiceCall', Reason: 'Old hangup' }, '');
+                await vi.advanceTimersByTimeAsync(200);
+                await h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+
+                await vi.advanceTimersByTimeAsync(5_000);
+                expect(onCallEnded).not.toHaveBeenCalled();
+                expect(latestStates.at(-1)).not.toBe('closed');
+                sub.unsubscribe();
+                await h.session.EndSession();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

@@ -78,6 +78,12 @@ export interface StartLiveKitAgentRoomSessionInput {
    * transcripts into that conversation instead of creating a separate Meet room conversation.
    */
   ConversationID?: string;
+  /**
+   * Opt-in client capability flag indicating this client handles server-originated `mj.callControl`
+   * data packets (`EndVoiceCall`, `StopScreenShare`, `StopCamera`). Omit or set `false` for clients
+   * that do not subscribe to `mj.callControl` so call-control tools are not exposed to the model.
+   */
+  EnableCallControl?: boolean;
 }
 
 /**

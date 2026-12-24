@@ -138,6 +138,8 @@ export interface MJLiveKitStartSessionRequest {
   ConnectTimeoutMs?: number;
   /** Optional existing `MJ: Conversations` ID to bind context and persist finalized bridge transcripts into. */
   ConversationID?: string | null;
+  /** Opt-in flag indicating this client handles server-originated `mj.callControl` data packets. */
+  EnableCallControl?: boolean;
 }
 
 /** Outcome of {@link MJLiveKitSessionBinding.ResolveConnection}. */
@@ -560,6 +562,7 @@ export class MJLiveKitSessionBinding {
       TurnAddressing: request.TurnAddressing ?? undefined,
       EnableHandoff: request.EnableHandoff || undefined,
       ConversationID: request.ConversationID?.trim() || undefined,
+      EnableCallControl: request.EnableCallControl || undefined,
     });
 
     if (!result.Success) {

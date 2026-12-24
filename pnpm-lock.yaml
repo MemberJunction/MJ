@@ -14069,6 +14069,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
+      '@memberjunction/livekit-room-core':
+        specifier: 6.3.0-edge.7
+        version: link:../LiveKitRoomCore
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.7
         version: link:../NetworkUtils
@@ -15444,6 +15447,9 @@ importers:
       '@memberjunction/lists-base':
         specifier: 6.3.0-edge.7
         version: link:../Lists/base
+      '@memberjunction/livekit-room-core':
+        specifier: 6.3.0-edge.7
+        version: link:../LiveKitRoomCore
       '@memberjunction/livekit-room-server':
         specifier: 6.3.0-edge.7
         version: link:../LiveKitRoomServer

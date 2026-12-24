@@ -166,6 +166,7 @@
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/lists": "6.3.0-edge.7",
     "@memberjunction/lists-base": "6.3.0-edge.7",
+    "@memberjunction/livekit-room-core": "6.3.0-edge.7",
     "@memberjunction/livekit-room-server": "6.3.0-edge.7",
     "@memberjunction/network-utils": "6.3.0-edge.7",
     "@memberjunction/ng-communications": "6.3.0-edge.7",

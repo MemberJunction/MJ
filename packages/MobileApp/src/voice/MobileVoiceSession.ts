@@ -173,7 +173,16 @@ interface AdjustableRemoteAudioTrack {
 }
 
 /** Maximum caption entries retained in memory for the live scrolling transcript card. */
-const MAX_MOBILE_CAPTIONS = 250; // Matches LiveKitRoomCore UpsertCaptionSegment default cap
+const MAX_MOBILE_CAPTIONS = 250;
+
+/** Brief audio tail (ms) after the agent finishes speaking before agent-initiated hangup disconnects. */
+const END_CALL_DRAIN_GRACE_MS = 350;
+/** Poll interval (ms) while waiting for remote agent audio playout level to drop to silence. */
+const END_CALL_AUDIO_POLL_MS = 100;
+/** Bounded maximum wait (ms) for agent goodbye speech/playout before forcing EndVoiceCall teardown. */
+const END_CALL_MAX_WAIT_MS = 4_500;
+/** Remote audio level threshold above which the agent is considered still playing audio. */
+const END_CALL_AUDIO_ACTIVE_THRESHOLD = 0.01; // Matches LiveKitRoomCore UpsertCaptionSegment default cap
 
 const DEFAULT_AUDIO_ADAPTER: MobileVoiceAudioAdapter = {
     RequestMicrophonePermission,
@@ -250,6 +259,13 @@ export class MobileVoiceSession {
     private endingPromise: Promise<void> | null = null;
     private startEpoch = 0;
     private isSessionClosed = false;
+    private pendingEndCall: {
+        Epoch: number;
+        Reason?: string;
+        DrainTimer: ReturnType<typeof setTimeout> | null;
+        MaxTimer: ReturnType<typeof setTimeout> | null;
+        StateSub: Subscription | null;
+    } | null = null;
 
     private lastStartError: Error | null = null;
     private lastSessionError: string | null = null;
@@ -369,6 +385,7 @@ export class MobileVoiceSession {
             TargetAgentID: options.TargetAgentID ?? undefined,
             AgentName: options.AgentName ?? undefined,
             ConversationID: options.ConversationID?.trim() || undefined,
+            EnableCallControl: true,
             RoomName: options.RoomName ?? undefined,
             DisplayName: options.DisplayName ?? undefined,
             RealtimeModelID: options.RealtimeModelID ?? undefined,
@@ -626,6 +643,7 @@ export class MobileVoiceSession {
      * audio session, and clears listeners.
      */
     public async EndSession(options: { EndRoomForEveryone?: boolean } = {}): Promise<void> {
+        this.clearPendingEndCall();
         this.startEpoch += 1;
         this.isSessionClosed = true;
         if (this.endingPromise) {
@@ -648,6 +666,7 @@ export class MobileVoiceSession {
         route?: MobileAudioRoute,
         voiceResponses?: boolean,
     ): number {
+        this.clearPendingEndCall();
         this.startEpoch += 1;
         this.isSessionClosed = false;
         this.teardownPriorResourcesBestEffort();
@@ -957,9 +976,7 @@ export class MobileVoiceSession {
         }
         switch (command.Action) {
             case 'EndVoiceCall':
-                void this.EndSession().then(() => {
-                    this.onCallEndedByAgent?.(command.Reason);
-                });
+                this.scheduleDeferredEndCall(command.Reason);
                 break;
             case 'StopCamera':
                 void this.SetCameraEnabled(false);
@@ -991,7 +1008,106 @@ export class MobileVoiceSession {
         }
     }
 
+    /**
+     * Defers agent-initiated hangup until the agent finishes speaking its goodbye and remote audio
+     * playout drains (+ {@link END_CALL_DRAIN_GRACE_MS}), bounded by {@link END_CALL_MAX_WAIT_MS}.
+     * Cancelled immediately on manual {@link EndSession} or starting a new session.
+     */
+    private scheduleDeferredEndCall(reason?: string): void {
+        if (this.pendingEndCall) {
+            return;
+        }
+        const targetEpoch = this.startEpoch;
+        const pending = {
+            Epoch: targetEpoch,
+            Reason: reason,
+            DrainTimer: null as ReturnType<typeof setTimeout> | null,
+            MaxTimer: null as ReturnType<typeof setTimeout> | null,
+            StateSub: null as Subscription | null,
+        };
+        this.pendingEndCall = pending;
+
+        let sawSpeaking = this.isAgentActivelySpeaking();
+
+        const finish = (): void => {
+            if (this.pendingEndCall !== pending || !this.isCurrentEpoch(targetEpoch)) {
+                return;
+            }
+            this.clearPendingEndCall();
+            void this.EndSession().then(() => {
+                this.onCallEndedByAgent?.(reason);
+            });
+        };
+
+        const waitForAudioDrain = (): void => {
+            if (this.pendingEndCall !== pending || !this.isCurrentEpoch(targetEpoch)) {
+                return;
+            }
+            if (this.isAgentActivelySpeaking()) {
+                pending.DrainTimer = setTimeout(waitForAudioDrain, END_CALL_AUDIO_POLL_MS);
+                return;
+            }
+            finish();
+        };
+
+        const evaluateSpeakingState = (): void => {
+            if (this.pendingEndCall !== pending || !this.isCurrentEpoch(targetEpoch)) {
+                return;
+            }
+            if (this.isAgentActivelySpeaking()) {
+                sawSpeaking = true;
+                if (pending.DrainTimer) {
+                    clearTimeout(pending.DrainTimer);
+                    pending.DrainTimer = null;
+                }
+            } else if (sawSpeaking && !pending.DrainTimer) {
+                pending.DrainTimer = setTimeout(waitForAudioDrain, END_CALL_DRAIN_GRACE_MS);
+            }
+        };
+
+        pending.StateSub = this.roomStateSubject.subscribe(() => {
+            evaluateSpeakingState();
+        });
+        pending.MaxTimer = setTimeout(finish, END_CALL_MAX_WAIT_MS);
+    }
+
+    private isAgentActivelySpeaking(): boolean {
+        const agents = this.roomStateSubject.value.Remote.filter((p) => isAgentParticipant(p));
+        return agents.some((agent) => {
+            if (ReadAgentStateAttribute(agent.Attributes) === 'speaking') {
+                return true;
+            }
+            // Prefer the un-debounced livekit-client Raw.isSpeaking flag when present so
+            // LiveKitRoomController's 1.5s visual ring hold does not delay hangup after silence.
+            const liveSpeaking = agent.Raw ? Boolean(agent.Raw.isSpeaking) : agent.IsSpeaking;
+            return liveSpeaking || (agent.AudioLevel ?? 0) > END_CALL_AUDIO_ACTIVE_THRESHOLD;
+        });
+    }
+
+    private clearPendingEndCall(): void {
+        const pending = this.pendingEndCall;
+        if (!pending) {
+            return;
+        }
+        this.pendingEndCall = null;
+        if (pending.DrainTimer) {
+            clearTimeout(pending.DrainTimer);
+        }
+        if (pending.MaxTimer) {
+            clearTimeout(pending.MaxTimer);
+        }
+        pending.StateSub?.unsubscribe();
+    }
+
     private handleRoomDisconnected(reason: LiveKitDisconnectReason): void {
+        if (this.pendingEndCall) {
+            const pendingReason = this.pendingEndCall.Reason;
+            this.clearPendingEndCall();
+            void this.EndSession().then(() => {
+                this.onCallEndedByAgent?.(pendingReason);
+            });
+            return;
+        }
         const explanation = DescribeLiveKitDisconnect(reason);
         if (explanation) {
             this.lastSessionError = explanation;

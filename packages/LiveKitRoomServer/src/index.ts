@@ -37,6 +37,7 @@ export {
   LIVEKIT_BRIDGE_DRIVER_CLASS,
   type BridgeOps,
   type RealtimeSessionFactory,
+  type RoomConversationArtifactSummary,
   type RealtimeSessionStartContext,
   type AgentRoomHostOptions,
   type StartAgentRoomSessionParams,

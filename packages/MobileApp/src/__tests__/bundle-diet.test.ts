@@ -23,6 +23,7 @@ const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
     VIEWING_CORE_UNUSED_STUB: string;
     SQL_SCHEMA_DDL_STUB: string;
     LIVEKIT_EFFECTS_STUB: string;
+    REALTIME_MEDIA_STUB: string;
     CanonicalizeRxjsSpecifier: (moduleName: string) => string | null;
     ResolveRxjsEsm5IndexPath: () => string | null;
     ResolveMobileBundleDietStub: (moduleName: string, resolvedFilePath: string | null) => string | null;
@@ -572,6 +573,41 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 '/repo/packages/AI/CorePlus/dist/human-task-provider.js',
             ),
         ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+    });
+
+    it('keeps edge-pre-discovery unstubbed and provides safe display-capture fallbacks for RealtimeClient/media (F-9)', async () => {
+        // ConversationAgentRunner imports SanitizeEdgePreDiscoveryHint & EDGE_PRE_DISCOVERY_DATA_KEY;
+        // edge-pre-discovery is small and pure-JS so it remains unstubbed.
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './edge-pre-discovery.js',
+                '/repo/packages/AI/CorePlus/dist/edge-pre-discovery.js',
+            ),
+        ).toBeNull();
+
+        // Browser-only RealtimeClient/media directory stays stubbed out of Hermes (~100 KB),
+        // but exports safe fallback functions imported by LiveKitRoomController.
+        const mediaStubPath = bundleDiet.ResolveMobileBundleDietStub(
+            './media/index.js',
+            '/repo/packages/AI/RealtimeClient/dist/media/index.js',
+        );
+        expect(mediaStubPath).toBe(bundleDiet.REALTIME_MEDIA_STUB);
+        const mediaStub = require(mediaStubPath!) as {
+            GetDisplayCaptureSupport: () => { Display: boolean; ElementCapture: boolean; RegionCapture: boolean };
+            RequestDisplayCapture: () => Promise<{ Status: string; Reason?: string; Message?: string }>;
+            CapturedSurfaceOf: (track: unknown) => string;
+        };
+        expect(mediaStub.GetDisplayCaptureSupport()).toEqual({
+            Display: false,
+            ElementCapture: false,
+            RegionCapture: false,
+        });
+        expect(await mediaStub.RequestDisplayCapture()).toEqual({
+            Status: 'failed',
+            Reason: 'unsupported',
+            Message: 'Display capture is not supported in React Native.',
+        });
+        expect(mediaStub.CapturedSurfaceOf({})).toBe('unknown');
     });
 
     it('ensures every named import from a Metro-stubbed module across all kept transitive @memberjunction/* packages exists on the stub (P1-1)', () => {

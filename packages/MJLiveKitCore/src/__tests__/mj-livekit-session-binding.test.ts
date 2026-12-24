@@ -163,6 +163,21 @@ describe('@memberjunction/mj-livekit-core: MJLiveKitSessionBinding', () => {
     expect(lkClient.StartAgentRoomSession).toHaveBeenLastCalledWith(
       expect.objectContaining({
         ConversationID: 'conv-chat-77',
+        EnableCallControl: undefined,
+      }),
+    );
+
+    await binding.ResolveConnection({
+      Mode: 'agent',
+      TargetAgentID: 'target-1',
+      AgentName: 'Contoso Assist',
+      ConversationID: 'conv-chat-77',
+      EnableCallControl: true,
+    });
+    expect(lkClient.StartAgentRoomSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ConversationID: 'conv-chat-77',
+        EnableCallControl: true,
       }),
     );
   });

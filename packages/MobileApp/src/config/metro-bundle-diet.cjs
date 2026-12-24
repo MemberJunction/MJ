@@ -30,6 +30,7 @@ const REALTIME_DRIVERS_NOOP_STUB = path.join(STUBS_DIR, 'realtime-drivers-noop.c
 const VIEWING_CORE_UNUSED_STUB = path.join(STUBS_DIR, 'viewing-core-unused.mjs');
 const SQL_SCHEMA_DDL_STUB = path.join(STUBS_DIR, 'sql-schema-ddl-stub.cjs');
 const LIVEKIT_EFFECTS_STUB = path.join(STUBS_DIR, 'livekit-effects-stub.cjs');
+const REALTIME_MEDIA_STUB = path.join(STUBS_DIR, 'realtime-media-stub.cjs');
 const WEB_STREAMS_STUB = path.join(STUBS_DIR, 'web-streams-stub.cjs');
 const HERMES_BUILTIN_SHIM = path.join(STUBS_DIR, 'hermes-builtin-shim.cjs');
 
@@ -139,9 +140,8 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   // Direct WebRTC clients unused once LiveKit server-bridged voice replaces them.
   /\/packages\/AI\/RealtimeClient\/dist\/drivers\/openAIRealtimeClient\.js$/,
   /\/packages\/AI\/RealtimeClient\/dist\/drivers\/openAILiveClient\.js$/,
-  // Browser-only MSE/WebCodecs/DOM media decoders, capture, sampling & preview controllers unused in React Native.
-  // MobileApp uses native LiveKit tracks via @livekit/react-native + LiveKitRoomController directly.
-  /\/packages\/AI\/RealtimeClient\/dist\/media\//,
+  // Browser-only MSE/WebCodecs/DOM media decoders, capture, sampling & preview controllers are routed to
+  // REALTIME_MEDIA_STUB below so RequestDisplayCapture / CapturedSurfaceOf stay safely callable.
   // Desktop/web-only LiveKitRoomCore preview, ICS scheduling, and gallery helpers (MobileApp uses
   // LiveKitRoomController, captions, topic-registry, and meet-agent-behavior directly).
   /\/packages\/LiveKitRoomCore\/dist\/livekit-preview-room-controller\.js$/,
@@ -210,7 +210,6 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/AI\/CorePlus\/dist\/realtime-channel-exposure\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/realtime-session-policy\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/realtime-recording-shard-format\.js$/,
-  /\/packages\/AI\/CorePlus\/dist\/edge-pre-discovery\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/safe-persist\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/prompt\.system-placeholders\.js$/,
   /\/packages\/AI\/CorePlus\/dist\/AgentUserPolicyEngine\.js$/,
@@ -483,6 +482,9 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
   if (/\/packages\/LiveKitRoomCore\/dist\/livekit-effects\.js$/.test(normalized)) {
     return LIVEKIT_EFFECTS_STUB;
   }
+  if (/\/packages\/AI\/RealtimeClient\/dist\/media\//.test(normalized)) {
+    return REALTIME_MEDIA_STUB;
+  }
   if (/\/node_modules\/expo\/virtual\/streams\.js$/.test(normalized)) {
     const canonical = ResolveCanonicalExpoStreamsPath();
     if (canonical && toPosix(canonical) !== normalized) {
@@ -569,6 +571,7 @@ module.exports = {
   VIEWING_CORE_UNUSED_STUB,
   SQL_SCHEMA_DDL_STUB,
   LIVEKIT_EFFECTS_STUB,
+  REALTIME_MEDIA_STUB,
   WEB_STREAMS_STUB,
   HERMES_BUILTIN_SHIM,
   VIEWING_CORE_MOBILE_KEEP_FILES,

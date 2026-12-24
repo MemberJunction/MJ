@@ -11,6 +11,11 @@
 
 import { DataPacket_Kind, ParticipantInfo, ParticipantPermission, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
+import {
+  LIVEKIT_CALL_CONTROL_TOPIC,
+  SerializeCallControlMessage,
+  type LiveKitCallControlAction,
+} from '@memberjunction/livekit-room-core';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
 import { LIVEKIT_PARTICIPANT_KIND_SIP } from './livekit-sip-service';
@@ -539,7 +544,7 @@ export class LiveKitParticipantService {
    */
   public async BroadcastCallControlEvent(
     roomName: string,
-    payload: { Action: 'EndVoiceCall' | 'StopScreenShare' | 'StopCamera'; Reason?: string; TimestampMs?: number },
+    payload: { Action: LiveKitCallControlAction; Reason?: string; TimestampMs?: number },
     destinationIdentities?: string[],
   ): Promise<ParticipantUpdateResult> {
     if (!this.configured) {
@@ -550,7 +555,7 @@ export class LiveKitParticipantService {
     }
     try {
       const encoded = new TextEncoder().encode(
-        JSON.stringify({
+        SerializeCallControlMessage({
           Action: payload.Action,
           ...(payload.Reason ? { Reason: payload.Reason } : {}),
           TimestampMs: payload.TimestampMs ?? Date.now(),
@@ -558,7 +563,7 @@ export class LiveKitParticipantService {
       );
       await this.client.sendData(roomName, encoded, DataPacket_Kind.RELIABLE, {
         ...(destinationIdentities && destinationIdentities.length > 0 ? { destinationIdentities } : {}),
-        topic: 'mj.callControl',
+        topic: LIVEKIT_CALL_CONTROL_TOPIC,
       });
       return { Success: true };
     } catch (error) {
