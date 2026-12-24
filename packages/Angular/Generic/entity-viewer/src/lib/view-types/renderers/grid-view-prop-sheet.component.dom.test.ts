@@ -11,7 +11,7 @@ import {
 } from '@memberjunction/viewing-core';
 import type { GridViewConfigSpec } from '@memberjunction/display-core';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
-import { MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER, type DashboardDetailCatalogProvider } from '@memberjunction/ng-data-viewer';
+import { MJ_DASHBOARD_DETAIL_CATALOG_PROVIDER, type DashboardDetailCatalogProvider, type GridDashboardDetailCatalogResult } from '@memberjunction/ng-data-viewer';
 import { EntityViewerModule } from '../../../module';
 import {
   GridViewPropSheetComponent,
@@ -358,7 +358,7 @@ describe('GridViewPropSheetComponent', () => {
 describe('GridViewPropSheetComponent — Record Dashboard picker (Direct + FK)', () => {
   it('surfaces Direct and Related FK dashboards and adds a dashboard panel in 1 click', async () => {
     const catalogProvider: DashboardDetailCatalogProvider = {
-      ListDashboardsForEntity: vi.fn(async () => ({
+      ListDashboardsForEntity: vi.fn<DashboardDetailCatalogProvider['ListDashboardsForEntity']>(async (): Promise<GridDashboardDetailCatalogResult> => ({
         DirectMatches: [
           {
             DashboardID: '11111111-1111-4111-8111-111111111111',

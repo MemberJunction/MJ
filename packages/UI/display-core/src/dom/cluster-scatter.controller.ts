@@ -850,7 +850,7 @@ export class MJClusterScatterController extends BaseDisplayController<
       const row = CreateHtmlElement(doc, 'div', { class: 'mj-cluster-legend-row' });
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
-        class: isHidden ? 'mj-cluster-legend-btn is-hidden' : 'mj-cluster-legend-btn',
+        class: isHidden ? 'mj-cluster-legend-btn legend-select-btn is-hidden' : 'mj-cluster-legend-btn legend-select-btn',
         'aria-pressed': String(isSelected),
         'aria-label': `Select ${label} (${hull.PointCount})`,
         'data-mj-select-cluster': String(hull.ClusterId),
