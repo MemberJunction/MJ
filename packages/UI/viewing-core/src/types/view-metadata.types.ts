@@ -1,4 +1,5 @@
-import type { CompositeKey, EntityInfo, FilterDescriptor, IMetadataProvider } from '@memberjunction/core';
+import type { CompositeKey, EntityInfo, FilterDescriptor, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { IDatasetSchema } from '@memberjunction/display-core';
 
 /**
  * Runtime field or JSON value handled by L0 viewing primitives.
@@ -89,9 +90,19 @@ export interface CardTemplate {
 }
 
 /**
+ * Optional runtime context passed when evaluating view-type availability against an {@link IDatasetSchema}.
+ */
+export interface ViewTypeAvailabilityContext {
+  /** Owning metadata provider (multi-provider safe). */
+  Provider?: IMetadataProvider;
+  /** Active user whose permissions/FLS apply during availability evaluation. */
+  User?: UserInfo;
+}
+
+/**
  * Framework-agnostic view-type metadata descriptor contract.
- * Decoupled from Angular `Type<unknown>` and `EventEmitter` so L0/Node/React/Angular hosts
- * can evaluate view-type metadata, capabilities, and entity availability uniformly.
+ * Decoupled from Angular `Type<unknown>` and `EventEmitter` so L0/L2/Node/React/Angular hosts
+ * can evaluate view-type metadata, capabilities, and schema availability uniformly across all 13 modalities.
  */
 export interface IViewTypeMetadataDescriptor {
   /** Stable internal key matching `MJ: View Types.DriverClass` (e.g. `'GridViewType'`). */
@@ -106,6 +117,8 @@ export interface IViewTypeMetadataDescriptor {
   readonly ProvidesOwnExport?: boolean;
   /** Decides whether this view type is available for `entity`. */
   IsAvailableFor(entity: EntityInfo, provider?: IMetadataProvider): boolean;
+  /** Optional schema-driven availability check covering Entity, Query, and Runtime datasets. */
+  IsAvailableForSchema?(schema: IDatasetSchema, context?: ViewTypeAvailabilityContext): boolean;
   /** Optional async preload hook run before evaluating `IsAvailableFor`. */
   EnsureAvailabilityData?(provider?: IMetadataProvider): Promise<void>;
 }

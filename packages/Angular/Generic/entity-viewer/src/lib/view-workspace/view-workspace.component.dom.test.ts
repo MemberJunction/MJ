@@ -2181,4 +2181,87 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(savedConfigs[0].config['chartType']).toBe('donut');
     expect(savedConfigs[0].config['categoryField']).toBe('Status');
   });
+
+  it("restores pre-drilldown view type (Chart) when Clear all dismisses a drilldown filter", () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    const selectedViews: string[] = [];
+    const mockViewer = {
+      ActiveViewTypeKey: "chart",
+      GetExportColumns: () => [],
+      SelectViewTypeByName: vi.fn((name: string) => {
+        selectedViews.push(name);
+        mockViewer.ActiveViewTypeKey = name.toLowerCase();
+        return true;
+      }),
+    };
+    (comp as unknown as { entityViewerRef: unknown }).entityViewerRef = mockViewer;
+
+    comp.OnDrilldownToGridRequested({
+      Filters: [],
+      DateRanges: [{ Field: "OrderDate", StartDate: "2025-12-01", EndExclusiveDate: "2026-01-01" }],
+      Label: "2025-12",
+    });
+    expect(selectedViews).toEqual(["Grid"]);
+
+    comp.OnClearAllFilterPills();
+    expect(selectedViews).toEqual(["Grid", "chart"]);
+  });
+
+  it('clears Just Ask explanation when removing the AI filter pill, clearing all pills, or removing the last filter pill', () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    // 1. Removing the AI Smart Filter pill clears LastJustAskExplanation & DraftSmartFilterPreview
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'Orders over $100',
+      WhereClause: 'Total > 100',
+      UserExplanation: 'Refined the search to specifically require orders over $100.',
+    });
+    f.detectChanges(false);
+    expect(comp.LastJustAskExplanation).toBe('Refined the search to specifically require orders over $100.');
+
+    comp.OnClearCustomOrSmartFilter();
+    f.detectChanges(false);
+    expect(comp.LastJustAskExplanation).toBe('');
+    expect(comp.LastJustAskPrompt).toBe('');
+    expect(comp.DraftSmartFilterPreview).toBeNull();
+
+    // 2. Clicking Clear All clears LastJustAskExplanation
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'Active people',
+      WhereClause: "Status = 'Active'",
+      UserExplanation: 'Filtered to active people.',
+    });
+    expect(comp.LastJustAskExplanation).toBe('Filtered to active people.');
+    comp.OnClearAllFilterPills();
+    expect(comp.LastJustAskExplanation).toBe('');
+    expect(comp.LastJustAskPrompt).toBe('');
+
+    // 3. Removing the last structured filter pill clears LastJustAskExplanation
+    comp.LastJustAskPrompt = 'Active people';
+    comp.LastJustAskExplanation = 'Filtered to active people.';
+    comp.OnFilterPillChanged({ logic: 'and', filters: [] });
+    expect(comp.LastJustAskExplanation).toBe('');
+    expect(comp.LastJustAskPrompt).toBe('');
+  });
 });

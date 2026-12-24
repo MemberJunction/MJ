@@ -309,6 +309,7 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
     const transport: ViewingHostTransport = {
       GetView: vi.fn(async () => mockView),
       ListViewsForEntity: vi.fn(async () => [mockView]),
+      SearchViews: vi.fn(async () => [mockView]),
       ExecuteView: vi.fn(async () => ({
         View: mockView,
         RunViewResult: {

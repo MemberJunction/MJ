@@ -196,14 +196,17 @@
     } @else {
       <mj-graph-view
         [Title]="SelectedGraph?.Name || 'Semantic Graph'"
+        [AriaLabel]="(SelectedGraph?.Name || 'Semantic Graph') + ' concept and governance network'"
         [Nodes]="Nodes"
         [Edges]="Edges"
         [Categories]="Categories"
         [LayoutMode]="LayoutMode"
+        [MaxHopDistance]="2"
         [SelectedNodeId]="SelectedNodeId"
         [ActiveCategoryFilter]="ActiveConceptTypeFilter"
         [AutoOpenInspector]="true"
         [CanApproveNodes]="CanApproveSelectedGraph"
+        [KeyboardNavigation]="true"
         [ShowToolbar]="true"
         [ShowLegend]="true"
         [ShowInspector]="true"
@@ -212,6 +215,10 @@
         (NodeSelected)="OnNodeSelected($event)"
         (NodeNavigated)="OnNodeNavigated($event)"
         (NodeAction)="OnNodeAction($event)"
+        (BeforeLayoutChange)="OnBeforeLayoutChange($event)"
+        (LayoutChanged)="OnLayoutChanged($event)"
+        (BeforeHopExpand)="OnBeforeHopExpand($event)"
+        (HopExpanded)="OnHopExpanded($event)"
         (CategoryFilterChanged)="OnCategoryFilterChangedFromCanvas($event)">
       </mj-graph-view>
     }

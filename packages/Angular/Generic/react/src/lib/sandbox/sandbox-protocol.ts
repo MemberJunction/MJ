@@ -58,8 +58,13 @@ export const SANDBOX_RPC_METHODS = [
   'InvokeAction',
   'GetView',
   'ListViewsForEntity',
+  'SearchViews',
   'ExecuteView',
   'OpenUserView',
+  'GetQuery',
+  'ListQueries',
+  'SearchQueries',
+  'ExecuteQuery',
 ] as const;
 
 /**
@@ -81,6 +86,8 @@ export interface SandboxInitPayload {
   Styles?: JsonObject;
   EntityMetadata?: JsonArray;
   AllowedOperations?: readonly string[];
+  InjectedPrimitives?: readonly string[];
+  InjectedDisplays?: readonly string[];
   HostOrigin?: string;
 }
 
@@ -326,6 +333,14 @@ function validateInitPayload(payload: object): string | null {
   const allowedOps = Reflect.get(payload, 'AllowedOperations');
   if (allowedOps !== undefined && (!Array.isArray(allowedOps) || !allowedOps.every((entry) => typeof entry === 'string'))) {
     return 'init payload AllowedOperations must be a string array when provided.';
+  }
+  const injectedPrimitives = Reflect.get(payload, 'InjectedPrimitives');
+  if (injectedPrimitives !== undefined && (!Array.isArray(injectedPrimitives) || !injectedPrimitives.every((entry) => typeof entry === 'string'))) {
+    return 'init payload InjectedPrimitives must be a string array when provided.';
+  }
+  const injectedDisplays = Reflect.get(payload, 'InjectedDisplays');
+  if (injectedDisplays !== undefined && (!Array.isArray(injectedDisplays) || !injectedDisplays.every((entry) => typeof entry === 'string'))) {
+    return 'init payload InjectedDisplays must be a string array when provided.';
   }
   return null;
 }

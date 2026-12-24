@@ -116,7 +116,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "If true, include the SQL text of each matching query in results. Useful for composition planning. Default: false.",
+            "Description": "If true, include the SQL text of each matching query in results (subject to MJ: Queries FLS). Default: false.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -130,11 +130,25 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ViewTypeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional built-in ViewType filter (e.g. 'Grid', 'Chart', 'Gantt', 'Graph', 'Hierarchy').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E25FDD7A-1A9E-4604-97D0-F9CB03A528A0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Results",
             "Type": "Output",
             "ValueType": "Other",
             "IsArray": true,
-            "Description": "Array of matching queries with QueryID, Name, Description, Category, Similarity score, Status, Reusable flag, and optionally SQL.",
+            "Description": "Array of permission-filtered matching queries with QueryID, Name, Description, Category, Similarity score, Status, Reusable flag, ViewTypeID, ViewType, FLS-scrubbed DisplayState, and optionally SQL.",
             "IsRequired": false
           },
           "primaryKey": {

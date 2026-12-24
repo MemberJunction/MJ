@@ -23,7 +23,7 @@ import {
     PartInputResolutionKey,
     ResolvePartInputs,
 } from '../models/dashboard-properties';
-import { GetLocalTimeZone, PropertyResolutionContext } from '@memberjunction/core';
+import { GetLocalTimeZone, PropertyResolutionContext, PropertyValue } from '@memberjunction/core';
 
 /**
  * Event emitted when a part requests configuration
@@ -329,11 +329,38 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
 
     private resolveInputs(inputs: DashboardPartInput[]): PartInputResolution | null {
         const mappings = this.InputMappings;
-        if (mappings.length === 0) return null;
         const context = this._propertyContext ?? { Properties: [], Values: {} };
-        return ResolvePartInputs(inputs, mappings, context.Properties, context.Values, this.ResolutionContext);
+        if (mappings.length > 0) {
+            return ResolvePartInputs(inputs, mappings, context.Properties, context.Values, this.ResolutionContext);
+        }
+        // Opt-in entity-bound auto-binding only (prevents unintended cross-entity name collisions).
+        const autoBind = this.getConfig<PanelConfig>()?.['autoBind'] === true;
+        if (!autoBind || context.Values['RecordID'] === undefined || inputs.length === 0) {
+            return null;
+        }
+        const lowerValues = new Map<string, PropertyValue>();
+        for (const [k, v] of Object.entries(context.Values)) {
+            if (v !== null && v !== undefined) {
+                lowerValues.set(k.toLowerCase(), v);
+            }
+        }
+        const autoValues: Record<string, PropertyValue> = {};
+        const missing: string[] = [];
+        let matchedAny = false;
+        for (const inp of inputs) {
+            if (inp.ServerSet) continue;
+            const val = context.Values[inp.Name] ?? lowerValues.get(inp.Name.toLowerCase());
+            if (val !== null && val !== undefined) {
+                autoValues[inp.Name] = val;
+                matchedAny = true;
+            } else if (inp.IsRequired) {
+                missing.push(inp.Name);
+            }
+        }
+        return matchedAny || missing.length > 0
+            ? { Values: autoValues, Missing: missing, Broken: [] }
+            : null;
     }
-
     /** Raises one of the part's events. Values null clears the selection it set. */
     protected EmitPartEvent(event: string, values: Record<string, unknown> | null): void {
         if (!this.Panel) return;

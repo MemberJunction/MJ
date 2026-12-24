@@ -142,6 +142,53 @@ describe('EntityDataGridComponent (DOM)', () => {
     expect(read).toHaveBeenCalled();
   });
 
+  it('preserves AG Grid pagination page (clamped to valid range) and viewport scrollTop across OnBulkEditCompleted', async () => {
+    interface FakeBulkEditGridApi {
+      isDestroyed(): boolean;
+      getGridOption(k: string): boolean | undefined;
+      paginationGetCurrentPage(): number;
+      paginationGetTotalPages(): number;
+      paginationGoToPage(p: number): void;
+    }
+    interface GridApiTestAccessor {
+      gridApi: FakeBulkEditGridApi;
+    }
+
+    const f = render();
+    const grid = f.componentInstance;
+    const viewport = document.createElement('div');
+    viewport.className = 'ag-body-viewport';
+    viewport.scrollTop = 320;
+    f.nativeElement.appendChild(viewport);
+
+    const goToPage = vi.fn();
+    let totalPages = 5;
+    (grid as GridApiTestAccessor).gridApi = {
+      isDestroyed: () => false,
+      getGridOption: (k: string) => (k === 'pagination' ? true : undefined),
+      paginationGetCurrentPage: () => 3,
+      paginationGetTotalPages: () => totalPages,
+      paginationGoToPage: goToPage,
+    };
+    const refreshSpy = vi.spyOn(grid, 'Refresh').mockImplementation(async () => {
+      viewport.scrollTop = 0; // Simulate AG Grid resetting viewport scroll on rowData replace
+    });
+
+    await grid.OnBulkEditCompleted({ success: true, updatedCount: 2, failedCount: 0, errors: [] });
+    await Promise.resolve();
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(goToPage).toHaveBeenCalledWith(3);
+    expect(viewport.scrollTop).toBe(320);
+
+    // Clamps to last valid page when total pages shrank after bulk edit
+    goToPage.mockClear();
+    totalPages = 2;
+    await grid.OnBulkEditCompleted({ success: true, updatedCount: 2, failedCount: 0, errors: [] });
+    await Promise.resolve();
+    expect(goToPage).toHaveBeenCalledWith(1);
+    expect(viewport.scrollTop).toBe(320);
+  });
+
   // Pinned because a broken template expression still type-checks and would pass a presence check.
   it('names the entity in the empty-state title once metadata is set', () => {
     const named = { DisplayNamePlural: 'Accounts' } as unknown as EntityInfo;

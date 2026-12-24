@@ -5,6 +5,7 @@ import { ComponentRef } from '@angular/core';
 import type { CompositeKey } from '@memberjunction/core';
 import { renderComponentFixture, query, text, attr, hasClass, click, capture } from '@memberjunction/ng-test-utils';
 import { TreeDropdownComponent } from './tree-dropdown.component';
+import { TreeViewComponent } from '@memberjunction/ng-tree-view';
 import { TreeComponent } from '../tree/tree.component';
 import { CreateDefaultTreeNode, TreeNode, TreeBranchConfig } from '../models/tree-types';
 
@@ -38,7 +39,7 @@ function renderDropdown(
   } = {},
 ) {
   return renderComponentFixture(TreeDropdownComponent, {
-    imports: [CommonModule, FormsModule],
+    imports: [CommonModule, FormsModule, TreeViewComponent],
     declarations: [TreeDropdownComponent, TreeComponent],
     inputs: { AutoLoad: false, BranchConfig: BRANCH_CONFIG, ...(options.inputs ?? {}) },
     setup: options.setup,

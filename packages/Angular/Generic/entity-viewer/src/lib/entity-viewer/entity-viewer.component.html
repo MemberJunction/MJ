@@ -54,17 +54,19 @@
     </div>
   }
 
-  <!-- View properties: read-only, one chip per property; a server-set one never shows its value -->
-  @if (PropertyChips.length > 0) {
+  <!-- View properties: read-only, one chip per property; hidden in embedded dashboard cards while errors remain visible -->
+  @if ((EffectiveConfig.showPropertyChips && PropertyChips.length > 0) || ViewRunError) {
     <div class="view-properties-row" role="list" aria-label="View properties">
-      @for (chip of PropertyChips; track chip.Name) {
-        <span class="view-property-chip" role="listitem" [class.server-set]="chip.ServerSet" [attr.title]="chip.Description">
-          @if (chip.ServerSet) {
-            <i class="fa-solid fa-lock" aria-hidden="true"></i>
-          }
-          <span class="view-property-name">{{ chip.Name }}</span>
-          <span class="view-property-value">{{ chip.Value }}</span>
-        </span>
+      @if (EffectiveConfig.showPropertyChips) {
+        @for (chip of PropertyChips; track chip.Name) {
+          <span class="view-property-chip" role="listitem" [class.server-set]="chip.ServerSet" [attr.title]="chip.Description">
+            @if (chip.ServerSet) {
+              <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            }
+            <span class="view-property-name">{{ chip.Name }}</span>
+            <span class="view-property-value">{{ chip.Value }}</span>
+          </span>
+        }
       }
       @if (ViewRunError) {
         <span class="view-properties-error" role="alert">
@@ -106,11 +108,172 @@
         [Title]="NoRecordsTitle" />
     }
 
-    <!-- Plug-in (dynamic) view renderer host — the ONLY render path. The active descriptor's
-         RendererComponent is created into #dynamicViewHost via ViewContainerRef and fed the generic
-         IViewRenderer contract. Hidden while resolving the initial view type or awaiting initial data so
-         Grid never flashes before Chart/Kanban/Pivot and analytical views never flash empty before load. -->
-    <div class="dynamic-view-host" data-testid="dynamic-view-host" [hidden]="!EffectiveEntity || IsResolvingViewType || ((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)">
+    <!-- Unified L2A <mj-data-viewer> host with L3A mutation persistence, pagination, aggregates, and bulk actions. -->
+    @if (UseDataViewerHost && EffectiveEntity && !IsResolvingViewType && !((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)) {
+      <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
+        @if (ShowL3GridTopBar) {
+          <div class="l3-grid-density-bar" role="toolbar" aria-label="Grid controls">
+            @if (AllowGridMultiSelect) {
+              <button
+                type="button"
+                mjButton
+                [variant]="IsMultiSelectMode ? 'primary' : 'outline'"
+                size="sm"
+                [attr.aria-pressed]="IsMultiSelectMode"
+                [attr.aria-label]="IsMultiSelectMode ? 'Exit row selection mode' : 'Select multiple rows'"
+                data-testid="grid-select-mode-toggle"
+                (click)="ToggleGridMultiSelectMode()">
+                <i [class]="IsMultiSelectMode ? 'fa-solid fa-check' : 'fa-regular fa-square-check'" aria-hidden="true"></i>
+                <span>{{ IsMultiSelectMode ? 'Done' : 'Select' }}</span>
+              </button>
+            }
+            @if (AllowGridMultiSelect && ShowL3GridDensitySelector) {
+              <span class="l3-grid-bar-divider" aria-hidden="true"></span>
+            }
+            @if (ShowL3GridDensitySelector) {
+              <div class="l3-grid-density-group" role="group" aria-label="Grid density">
+                <button type="button" mjButton [variant]="ActiveGridDensity === 'compact' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'compact'" (click)="SetGridDensity('compact')">Compact</button>
+                <button type="button" mjButton [variant]="ActiveGridDensity === 'comfortable' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'comfortable'" (click)="SetGridDensity('comfortable')">Comfortable</button>
+                <button type="button" mjButton [variant]="ActiveGridDensity === 'spacious' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'spacious'" (click)="SetGridDensity('spacious')">Spacious</button>
+              </div>
+            }
+          </div>
+        }
+
+        <div class="data-viewer-body" [class.data-viewer-body--side-aggregates]="ActiveCardAggregates.length > 0 && AggregatePanelPosition === 'right'">
+          <mj-data-viewer
+            [Provider]="Provider"
+            [GeoResolver]="MapGeoResolver"
+            [Schema]="EntitySchema"
+            [Data]="DisplayRows"
+            [DisplayConfiguration]="CanonicalDisplayConfig"
+            [ActiveViewType]="DataViewerActiveViewType"
+            [ViewTypes]="ViewTypeRowsForDataViewer"
+            [SelectedKeys]="DataViewerSelectedKeys"
+            [ReadOnly]="IsDataViewerReadOnly"
+            [Loading]="IsLoading"
+            [TotalRowCount]="TotalRecordCount"
+            [ShowToolbar]="false"
+            [ShowViewSwitcher]="false"
+            [ShowSearchBar]="false"
+            [AriaLabel]="EffectiveEntity.DisplayNameOrName || EffectiveEntity.Name"
+            [DetailRowHeightPx]="PreferredDetailRowHeightPx"
+            (DetailRowHeightChanged)="OnDataViewerDetailRowHeightChanged($event)"
+            [AllowMultiSelect]="AllowGridMultiSelect"
+            [MultiSelectActive]="IsMultiSelectMode"
+            (MultiSelectActiveChanged)="OnDataViewerMultiSelectActiveChanged($event)"
+            (DisplayConfigurationChange)="OnDataViewerDisplayConfigChange($event)"
+            (AfterRowSelect)="OnDataViewerRowSelect($event)"
+            (AfterRowOpen)="OnDataViewerRowOpen($event)"
+            (AfterCellEdit)="OnDataViewerCellEdit($event)"
+            (AfterCardMove)="OnDataViewerCardMove($event)"
+            (AfterQuickCreate)="OnDataViewerQuickCreate($event)"
+            (AfterEventMove)="OnDataViewerEventMove($event)"
+            (AfterEventResize)="OnDataViewerEventResize($event)"
+            (AfterTaskReschedule)="OnDataViewerTaskReschedule($event)"
+            (AfterTaskResize)="OnDataViewerTaskResize($event)"
+            (AfterProgressChange)="OnDataViewerProgressChange($event)"
+            (AfterLinkCreate)="OnDataViewerLinkCreate($event)"
+            (AfterNodeReparent)="OnDataViewerNodeReparent($event)"
+            (BeforeRelatedRecordOpen)="OnDataViewerRelatedRecordOpen($event)"
+            (DrilldownRequested)="OnDataViewerDrilldownRequested($event)"
+            [AllowDrilldownNavigation]="AllowDrilldownNavigation ?? DrilldownNavigateRequested.observed"
+            (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)"
+            (ConfigureDrilldownRequested)="ConfigureRequested.emit()"
+            (DataRequest)="OnDataViewerDataRequest($event)"
+            (SelectionChange)="OnDataViewerSelectionChange($event)"
+            (ConfigureRequested)="ConfigureRequested.emit()"
+            (CreateRecordRequested)="CreateRecordRequested.emit()">
+          </mj-data-viewer>
+
+          @if (ActiveCardAggregates.length > 0) {
+            <mj-aggregate-panel
+              [Aggregates]="ActiveCardAggregates"
+              [Entity]="EffectiveEntity"
+              [Values]="AggregateValues"
+              [Position]="AggregatePanelPosition"
+              [Loading]="IsLoadingAggregates">
+            </mj-aggregate-panel>
+          }
+        </div>
+
+        @if (ActiveColumnAggregates.length > 0) {
+          <div class="l3-grid-column-aggregates" data-testid="entity-viewer-column-aggregates" role="region" aria-label="Column totals">
+            @for (agg of ActiveColumnAggregates; track agg.id || agg.expression) {
+              <span class="l3-grid-column-aggregate-item">
+                <span class="l3-grid-column-aggregate-label">{{ agg.label || agg.column || agg.expression }}:</span>
+                <strong class="l3-grid-column-aggregate-value">{{ FormatColumnAggregateValue(agg) }}</strong>
+              </span>
+            }
+          </div>
+        }
+
+        @if (ShowL3GridBulkActionBar) {
+          <mj-grid-bulk-action-bar
+            [SelectedCount]="DataViewerSelectedKeys.length"
+            [ShowBulkEdit]="CanUpdateEntity"
+            [CanBulkEdit]="CanUpdateEntity"
+            [ShowAddToList]="EffectiveConfig.gridShowAddToListButton !== false"
+            [ShowExport]="false"
+            [ShowDelete]="CanDeleteEntity"
+            [CanDelete]="CanDeleteEntity"
+            (BulkEditRequested)="OnBulkEditRequested()"
+            (AddToListRequested)="OnBulkAddToListRequested()"
+            (DeleteRequested)="OnBulkDeleteRequested()"
+            (ClearSelectionRequested)="OnClearDataViewerSelection()">
+          </mj-grid-bulk-action-bar>
+        }
+
+        @if (ShowDataViewerPager) {
+          <div class="data-viewer-pager" data-testid="entity-viewer-pagination">
+            <mj-pagination
+              [TotalRowCount]="TotalRecordCount"
+              [PageNumber]="CurrentPageNumber"
+              [PageSize]="CurrentPageSize"
+              [IsLoading]="IsLoading"
+              (PageChange)="OnPageChange($event)">
+            </mj-pagination>
+          </div>
+        }
+
+        @if (ShowBulkEditDialog) {
+          <mj-grid-bulk-edit-dialog
+            [IsOpen]="ShowBulkEditDialog"
+            [Entity]="EffectiveEntity"
+            [CurrentUser]="ProviderToUse.CurrentUser"
+            [Provider]="MutationProvider"
+            [SelectedRows]="SelectedDisplayRecords"
+            (Completed)="OnBulkEditCompleted($event)"
+            (Cancelled)="ShowBulkEditDialog = false">
+          </mj-grid-bulk-edit-dialog>
+        }
+
+        @if (AddToListDialogConfig) {
+          <mj-list-management-dialog
+            [config]="AddToListDialogConfig"
+            [Visible]="ShowAddToListDialog"
+            (Complete)="OnAddToListClosed()"
+            (cancel)="OnAddToListClosed()">
+          </mj-list-management-dialog>
+        }
+
+        @if (ShowDeleteConfirmDialog) {
+          <mj-ev-confirm-dialog
+            [IsOpen]="ShowDeleteConfirmDialog"
+            Title="Confirm Delete"
+            [Message]="DeleteConfirmMessage"
+            ConfirmText="Delete"
+            ConfirmStyle="danger"
+            (Confirmed)="OnBulkDeleteConfirmed()"
+            (Cancelled)="ShowDeleteConfirmDialog = false">
+          </mj-ev-confirm-dialog>
+        }
+      </div>
+    }
+
+    <!-- Plug-in (dynamic) view renderer host for custom legacy IViewRenderer descriptors.
+         Hidden while resolving the initial view type, awaiting initial data, or when <mj-data-viewer> is active. -->
+    <div class="dynamic-view-host" data-testid="dynamic-view-host" [hidden]="UseDataViewerHost || !EffectiveEntity || IsResolvingViewType || ((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)">
       <ng-template #dynamicViewHost></ng-template>
     </div>
   </div>

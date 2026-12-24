@@ -16,6 +16,7 @@ import { LoadOfficeTransferOperations } from '../operations/OfficeTransferServer
 import { LoadCanaryOperations } from '../operations/CanaryOperations.js';
 import { LoadGetCanaryReportOperation } from '../operations/GetCanaryReportOperation.js';
 import { LoadGetBenchmarkLeaderboardOperation } from '../operations/GetBenchmarkLeaderboardOperation.js';
+import { LoadEntityBulkUpdateFieldOperation } from '../operations/EntityBulkUpdateFieldOperation.js';
 import { LoadNotetakerRemoteOperations } from '@memberjunction/ai-agents';
 
 LoadSynthesizeArtifactFromSourcesOperation();
@@ -26,6 +27,7 @@ LoadOfficeTransferOperations();
 LoadCanaryOperations();
 LoadGetCanaryReportOperation();
 LoadGetBenchmarkLeaderboardOperation();
+LoadEntityBulkUpdateFieldOperation();
 LoadNotetakerRemoteOperations();
 
 /** PubSub topic carrying RemoteOpProgress envelopes for attached over-the-wire callers (RO-3). */

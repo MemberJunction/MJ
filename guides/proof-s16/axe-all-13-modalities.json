@@ -1,0 +1,211 @@
+{
+  "errors": [],
+  "totalCaptures": 29,
+  "cleanCaptures": 29,
+  "capturesWithSevere": 0,
+  "results": [
+    {
+      "label": "Grid-light",
+      "file": "modality-grid-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Cards-light",
+      "file": "modality-cards-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Kanban-light",
+      "file": "modality-kanban-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Chart-light",
+      "file": "modality-chart-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Pivot-light",
+      "file": "modality-pivot-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Timeline-light",
+      "file": "modality-timeline-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Gantt-light",
+      "file": "modality-gantt-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Calendar-light",
+      "file": "modality-calendar-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Map-light",
+      "file": "modality-map-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Cluster-light",
+      "file": "modality-cluster-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "TagCloud-light",
+      "file": "modality-tagcloud-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Graph-light",
+      "file": "modality-graph-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Hierarchy-light",
+      "file": "modality-hierarchy-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "TreeView-light",
+      "file": "modality-treeview-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Grid-dark",
+      "file": "modality-grid-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Cards-dark",
+      "file": "modality-cards-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Kanban-dark",
+      "file": "modality-kanban-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Chart-dark",
+      "file": "modality-chart-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Pivot-dark",
+      "file": "modality-pivot-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Timeline-dark",
+      "file": "modality-timeline-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Gantt-dark",
+      "file": "modality-gantt-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Calendar-dark",
+      "file": "modality-calendar-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Map-dark",
+      "file": "modality-map-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Cluster-dark",
+      "file": "modality-cluster-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "TagCloud-dark",
+      "file": "modality-tagcloud-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Graph-dark",
+      "file": "modality-graph-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "Hierarchy-dark",
+      "file": "modality-hierarchy-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "PropertySheet-Donut-dark",
+      "file": "property-sheet-live-dark.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    },
+    {
+      "label": "PropertySheet-Donut-light",
+      "file": "property-sheet-live-light.png",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "severeDetails": []
+    }
+  ]
+}

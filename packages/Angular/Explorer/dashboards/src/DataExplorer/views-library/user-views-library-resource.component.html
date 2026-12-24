@@ -9,6 +9,10 @@
     </div>
 
     <div actions>
+      <button mjButton type="button" variant="outline" size="sm" data-testid="views-semantic-finder-btn" (click)="ToggleSemanticFinder()">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <span>{{ ShowSemanticFinder ? 'Hide Semantic Finder' : 'Semantic Finder' }}</span>
+      </button>
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
       <button mjButton type="button" variant="primary" size="sm" data-testid="views-new-btn" (click)="OpenNewViewDialog()">
         <i class="fa-solid fa-plus" aria-hidden="true"></i>
@@ -109,6 +113,20 @@
     <div class="views-body-split">
       <!-- Main Views Canvas -->
       <div class="views-canvas-scroll">
+        @if (ShowSemanticFinder) {
+          <div class="views-semantic-finder" data-testid="views-semantic-finder-panel">
+            <mj-view-query-picker
+              Mode="views"
+              [Provider]="Provider"
+              [SelectedItemId]="PreviewedView?.ID ?? null"
+              [SelectedItemKind]="'view'"
+              [AlwaysOpen]="true"
+              [Placeholder]="'Search accessible views semantically or by keyword...'"
+              [AriaLabel]="'Semantic search for saved views'"
+              (ItemSelected)="OnSemanticViewPicked($event)">
+            </mj-view-query-picker>
+          </div>
+        }
         @if (IsLoading) {
           <div class="views-loading-state">
             <mj-loading text="Loading saved views..." size="medium"></mj-loading>

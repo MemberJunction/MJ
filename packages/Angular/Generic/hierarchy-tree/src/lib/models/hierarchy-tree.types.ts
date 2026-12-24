@@ -6,7 +6,7 @@ import { CompositeKey } from '@memberjunction/core';
  * - `'top-to-bottom'`: Classical vertical tree / organizational chart (root at top, leaves at bottom).
  * - `'left-to-right'`: Horizontal branch hierarchy (root at left, leaves at right), ideal for deep taxonomies.
  */
-export type HierarchyTreeOrientation = 'top-to-bottom' | 'left-to-right';
+export type HierarchyTreeOrientation = 'top-to-bottom' | 'left-to-right' | 'radial';
 
 /**
  * Node card styling variant.

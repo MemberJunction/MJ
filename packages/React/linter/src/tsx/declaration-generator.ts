@@ -22,6 +22,7 @@ import {
   type SimpleQueryFieldInfo,
 } from '@memberjunction/interactive-component-types';
 import { ResolveHostRoleProps } from './host-role-props';
+import { EmitCatalogDeclarations } from './catalog-declarations';
 import type { DeclarationGeneratorOptions, GeneratedDeclarationsResult } from './types';
 
 interface NormalizedFieldDescriptor {
@@ -68,6 +69,7 @@ const RESERVED_HOST_PROP_NAMES = new Set<string>([
   'styles',
   'callbacks',
   'primitives',
+  'displays',
   'components',
   'userState',
   'savedUserSettings',
@@ -974,194 +976,7 @@ interface MJOperationExecuteResult<TOutput extends MJJsonValue = MJJsonValue> {
   ExecutionTimeMs?: number;
 }
 
-type MJOpenAxis<T extends string> = T | (string & Record<never, never>);
-type SurfaceLevel = MJOpenAxis<'sunken' | 'base' | 'elevated' | 'overlay'>;
-type SurfaceElevation = MJOpenAxis<'none' | 'sm' | 'md' | 'lg'>;
-type PrimitiveDensity = MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'>;
-type SurfacePadding = MJOpenAxis<'none' | 'xs' | 'sm' | 'md' | 'lg'>;
-type SurfaceRadius = MJOpenAxis<'none' | 'control' | 'surface' | 'overlay' | 'pill' | 'sm' | 'md' | 'lg' | 'full'>;
-type PrimitiveTone = MJOpenAxis<'neutral' | 'success' | 'warning' | 'error' | 'info'>;
-
-interface PrimitivePartProps {
-  children?: MJReactNode;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  role?: string;
-  'aria-label'?: string;
-}
-
-interface SurfaceProps {
-  Level?: SurfaceLevel | null;
-  Elevation?: SurfaceElevation | null;
-  Interactive?: boolean | null;
-  Selected?: boolean | null;
-  Hovered?: boolean | null;
-  Padding?: SurfacePadding | null;
-  Radius?: SurfaceRadius | null;
-  Tone?: PrimitiveTone | null;
-  VisualRole?: MJOpenAxis<'surface'> | null;
-  children?: MJReactNode;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  role?: string;
-  tabIndex?: number;
-  'aria-label'?: string;
-  'data-testid'?: string;
-  onClick?: () => void;
-}
-
-interface RowProps {
-  Density?: PrimitiveDensity | null;
-  Interactive?: boolean | null;
-  Selected?: boolean | null;
-  Hovered?: boolean | null;
-  Pressed?: boolean | null;
-  Disabled?: boolean | null;
-  Tone?: PrimitiveTone | null;
-  VisualRole?: MJOpenAxis<'row'> | null;
-  ItemRole?: 'button' | 'option' | 'menuitem' | 'menuitemradio' | string | null;
-  RovingTabStop?: boolean | null;
-  children?: MJReactNode;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  'aria-label'?: string;
-  'data-testid'?: string;
-  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
-  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
-}
-
-interface RovingGroupProps {
-  role: 'listbox' | 'menu' | 'menubar';
-  'aria-label'?: string;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  children?: MJReactNode;
-}
-
-interface BadgeProps {
-  Tone?: PrimitiveTone | null;
-  Variant?: MJOpenAxis<'subtle' | 'solid' | 'outline'> | null;
-  Size?: MJOpenAxis<'xs' | 'sm' | 'md'> | null;
-  Dot?: boolean | null;
-  Icon?: string | null;
-  Pill?: boolean | null;
-  Interactive?: boolean | null;
-  VisualRole?: MJOpenAxis<'badge'> | null;
-  AriaLabel?: string | null;
-  children?: MJReactNode;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  'data-testid'?: string;
-  OnActivated?: (event: { Reason?: 'user' }) => void;
-}
-
-interface MetricProps {
-  Label?: string | null;
-  Value?: string | number | null;
-  FormattedDelta?: string | null;
-  Trend?: 'up' | 'down' | 'flat' | string | null;
-  Unit?: string | null;
-  Size?: MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'> | null;
-  Density?: PrimitiveDensity | null;
-  Tone?: PrimitiveTone | null;
-  VisualRole?: MJOpenAxis<'metric'> | null;
-  AriaLabel?: string | null;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  'data-testid'?: string;
-}
-
-interface CardProps {
-  Level?: SurfaceLevel | null;
-  Elevation?: SurfaceElevation | null;
-  Interactive?: boolean | null;
-  Selected?: boolean | null;
-  Hovered?: boolean | null;
-  Disabled?: boolean | null;
-  Padding?: SurfacePadding | null;
-  Gap?: MJOpenAxis<'none' | 'xs' | 'sm' | 'md' | 'lg'> | null;
-  Radius?: SurfaceRadius | null;
-  Tone?: PrimitiveTone | null;
-  VisualRole?: MJOpenAxis<'card'> | null;
-  AriaLabel?: string | null;
-  children?: MJReactNode;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  'data-testid'?: string;
-  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
-  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
-}
-
-interface StatTileProps {
-  Level?: SurfaceLevel | null;
-  Elevation?: SurfaceElevation | null;
-  Interactive?: boolean | null;
-  Selected?: boolean | null;
-  Hovered?: boolean | null;
-  Disabled?: boolean | null;
-  Size?: MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'> | null;
-  Tone?: PrimitiveTone | null;
-  VisualRole?: MJOpenAxis<'stat-tile'> | null;
-  AriaLabel?: string | null;
-  Label?: string | null;
-  Value?: string | number | null;
-  FormattedDelta?: string | null;
-  Trend?: 'up' | 'down' | 'flat' | string | null;
-  Unit?: string | null;
-  BadgeText?: string | null;
-  BadgeTone?: PrimitiveTone | null;
-  BadgeVariant?: MJOpenAxis<'subtle' | 'solid' | 'outline'> | null;
-  IconName?: string | null;
-  IconTone?: PrimitiveTone | null;
-  SparklineSlot?: MJReactNode;
-  FooterSlot?: MJReactNode;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  'data-testid'?: string;
-  OnBeforeActivate?: (event: { Cancel: boolean; Reason?: 'user' }) => void;
-  OnAfterActivate?: (event: { Reason?: 'user' }) => void;
-}
-
-interface IconProps {
-  Name?: string | null;
-  Size?: MJOpenAxis<'xs' | 'sm' | 'md' | 'lg'> | null;
-  Tone?: PrimitiveTone | null;
-  Decorative?: boolean | null;
-  AriaLabel?: string | null;
-  VisualRole?: MJOpenAxis<'icon'> | null;
-  className?: string;
-  style?: Record<string, string | number | undefined>;
-  id?: string;
-  'data-testid'?: string;
-}
-
-interface UIPrimitiveRegistry {
-  readonly Surface: MJComponentType<SurfaceProps>;
-  readonly SurfaceHeader: MJComponentType<PrimitivePartProps>;
-  readonly SurfaceBody: MJComponentType<PrimitivePartProps>;
-  readonly SurfaceFooter: MJComponentType<PrimitivePartProps>;
-  readonly Row: MJComponentType<RowProps>;
-  readonly RowLeading: MJComponentType<PrimitivePartProps>;
-  readonly RowContent: MJComponentType<PrimitivePartProps>;
-  readonly RowTrailing: MJComponentType<PrimitivePartProps>;
-  readonly RovingGroup: MJComponentType<RovingGroupProps>;
-  readonly Badge: MJComponentType<BadgeProps>;
-  readonly Metric: MJComponentType<MetricProps>;
-  readonly Card: MJComponentType<CardProps>;
-  readonly CardHeader: MJComponentType<PrimitivePartProps>;
-  readonly CardBody: MJComponentType<PrimitivePartProps>;
-  readonly CardFooter: MJComponentType<PrimitivePartProps>;
-  readonly StatTile: MJComponentType<StatTileProps>;
-  readonly Icon: MJComponentType<IconProps>;
-}
+${EmitCatalogDeclarations()}
 
 declare const useState: typeof React.useState;
 declare const useEffect: typeof React.useEffect;
@@ -1429,6 +1244,7 @@ function emitUtilitiesDeclarations(
 interface MJComponentViewingUtilities {
   GetView: (selector: { viewId?: string; viewName?: string; entityName?: string } | string) => Promise<Record<string, MJJsonValue> | null>;
   ListViewsForEntity: (entityName: string) => Promise<Array<Record<string, MJJsonValue>>>;
+  SearchViews: (queryOrParams: string | { searchText?: string; entityName?: string; categoryId?: string; viewTypeId?: string; scope?: 'all' | 'mine' | 'shared'; maxResults?: number }) => Promise<Array<Record<string, MJJsonValue>>>;
   ExecuteView: (params: {
     viewId?: string;
     viewName?: string;
@@ -1497,12 +1313,34 @@ interface MJComponentRemoteOperations {
 ${opOverloads.join('\n')}
 }
 
+interface MJComponentQueryingUtilities {
+  GetQuery: (selector: { queryId?: string; queryName?: string; categoryPath?: string } | string) => Promise<Record<string, MJJsonValue> | null>;
+  ListQueries: (params?: { categoryId?: string; viewTypeId?: string; status?: string; maxResults?: number }) => Promise<Array<Record<string, MJJsonValue>>>;
+  SearchQueries: (queryOrParams: string | { searchText?: string; categoryId?: string; viewTypeId?: string; status?: string; maxResults?: number }) => Promise<Array<Record<string, MJJsonValue>>>;
+  ExecuteQuery: (params: {
+    queryId?: string;
+    queryName?: string;
+    categoryPath?: string;
+    parameters?: Record<string, MJJsonValue>;
+    maxRows?: number;
+    startRow?: number;
+    cacheLocal?: boolean;
+  }) => Promise<{
+    Query: Record<string, MJJsonValue> | null;
+    RunQueryResult: MJRunQueryResult<Record<string, MJJsonValue>>;
+    Schema: MJDatasetSchemaSummary | null;
+    DisplayConfiguration: MJDisplayConfiguration | null;
+    TotalRowCount: number;
+  }>;
+}
+
 interface MJComponentUtilities {
   readonly md: MJComponentMetadata;
   readonly rv: MJComponentRunView;
   readonly rq: MJComponentRunQuery;
   readonly ops: MJComponentRemoteOperations;
   readonly views?: MJComponentViewingUtilities;
+  readonly queries?: MJComponentQueryingUtilities;
   readonly ai?: {
     ExecutePrompt: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Result?: MJJsonValue; ErrorMessage?: string }>;
     EmbedText: (params: Record<string, MJJsonValue>) => Promise<{ Result: number[] }>;
@@ -1677,6 +1515,7 @@ function emitDependencyDeclarations(
       ['utilities', 'MJComponentUtilities'],
       ['callbacks', 'MJComponentCallbacks'],
       ['primitives', 'UIPrimitiveRegistry'],
+      ['displays', 'MJDisplayRegistry'],
       ['components', 'Readonly<Record<string, object>>'],
       ['savedUserSettings', 'Record<string, MJJsonValue>'],
       ['onSaveUserSettings', '(settings: Record<string, MJJsonValue>) => void'],
@@ -1725,6 +1564,7 @@ function emitRootPropsInterface(
   propMap.set('styles', { required: true, type: 'MJComponentStyles' });
   propMap.set('callbacks', { required: true, type: 'MJComponentCallbacks' });
   propMap.set('primitives', { required: true, type: 'UIPrimitiveRegistry' });
+  propMap.set('displays', { required: true, type: 'MJDisplayRegistry' });
   propMap.set('components', { required: true, type: componentsMapType });
   const hostRoleProps = ResolveHostRoleProps(spec);
   for (const [name, declaration] of hostRoleProps) {
@@ -1858,7 +1698,31 @@ export function GenerateComponentSpecDeclarations(
     'MJOpenUserViewOptions',
     'MJComponentEntityInfo',
     'MJComponentViewingUtilities',
+    'MJComponentQueryingUtilities',
     'UIPrimitiveRegistry',
+    'MJDisplayRegistry',
+    'MJDisplayConfiguration',
+    'MJDatasetSchemaSummary',
+    'MJDatasetFieldSummary',
+    'MJDisplayWidgetProps',
+    'MJDisplayDataGridProps',
+    'MJDisplayCardGalleryProps',
+    'MJDisplayKanbanBoardProps',
+    'MJDisplayChartDisplayProps',
+    'MJDisplayPivotTableProps',
+    'MJDisplayTimelineFeedProps',
+    'MJDisplayGanttChartProps',
+    'MJDisplayCalendarDisplayProps',
+    'MJDisplayMapDisplayProps',
+    'MJDisplayClusterScatterProps',
+    'MJDisplayWordCloudProps',
+    'MJDisplayGraphDisplayProps',
+    'MJDisplayHierarchyTreeProps',
+    'MJDisplayTreeViewProps',
+    'MJDisplayRecordCardProps',
+    'MJDisplayDataViewerProps',
+    'MJDisplayUserViewViewerProps',
+    'MJDisplayQueryViewerProps',
     'SurfaceProps',
     'RowProps',
     'RovingGroupProps',

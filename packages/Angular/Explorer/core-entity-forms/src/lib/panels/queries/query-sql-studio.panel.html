@@ -1,0 +1,158 @@
+<mj-collapsible-panel
+  [SectionKey]="SectionKeys.SqlStudio"
+  [Order]="DisplayOrder"
+  SectionName="SQL & Composition"
+  Icon="fa-solid fa-code"
+  [Form]="FormComponent"
+  [FormContext]="FormContext"
+  [DefaultExpanded]="true">
+
+  @if (Query) {
+    <div class="qss-studio" data-testid="query-sql-studio-panel">
+      <!-- Composition Dependency Chips + Toolbar -->
+      <div class="qss-toolbar">
+        <div class="qss-composition-strip">
+          @if (CompositionReferences.length > 0) {
+            <span class="qss-strip-label">
+              <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+              Composes ({{ CompositionReferences.length }}):
+            </span>
+            @for (ref of CompositionReferences; track ref.FullPath) {
+              <button
+                type="button"
+                class="qss-comp-chip"
+                data-testid="qss-composition-chip"
+                (click)="NavigateToCompositionPath(ref.FullPath)"
+                [title]="'Open referenced query ' + ref.FullPath">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                <span>{{ ref.FullPath }}</span>
+              </button>
+            }
+          } @else {
+            <span class="qss-strip-muted">
+              <i class="fa-solid fa-code" aria-hidden="true"></i>
+              Standalone SQL query (supports <code>{{ '{{query:"Category/Name"}}' }}</code> composition)
+            </span>
+          }
+        </div>
+
+        <button
+          mjButton
+          type="button"
+          Variant="outline"
+          Size="sm"
+          (click)="ToggleFiltersHelp()"
+          data-testid="qss-filters-help-btn">
+          <i class="fa-solid fa-circle-question" aria-hidden="true"></i>
+          <span>SQL Filters Help</span>
+        </button>
+      </div>
+
+      <!-- Save / Extraction Diagnostics -->
+      @if (HostForm && (HostForm.SaveDiagnostics.length > 0 || HostForm.SaveDiagnosticsHeadline)) {
+        <mj-query-diagnostics
+          [Headline]="HostForm.SaveDiagnosticsHeadline"
+          [Diagnostics]="HostForm.SaveDiagnostics"
+          Severity="error"
+          [LocationsClickable]="true"
+          (LocationClick)="HostForm.OnDiagnosticLocationClick($event)" />
+      } @else if (HostForm && HostForm.ExtractionDiagnostics.length > 0) {
+        <mj-query-diagnostics
+          [Headline]="'Last metadata extraction: ' + HostForm.ExtractionStatusLabel"
+          [Diagnostics]="HostForm.ExtractionDiagnostics"
+          [Severity]="HostForm.ExtractionSeverity"
+          [LocationsClickable]="true"
+          (LocationClick)="HostForm.OnDiagnosticLocationClick($event)" />
+      }
+
+      <!-- Full-width SQL Editor -->
+      <div class="qss-editor-wrap">
+        <mj-code-editor
+          #studioSqlEditor
+          [language]="'sql'"
+          [readonly]="!EditMode"
+          [indentWithTab]="true"
+          (change)="OnSqlChange($event)"
+          (CompositionTokenClick)="OnCompositionTokenClick($event)"
+          class="qss-sql-editor">
+        </mj-code-editor>
+      </div>
+
+      @if (ShowFiltersHelp) {
+        <div class="qss-filters-help" data-testid="qss-filters-help">
+          <h6 class="qss-help-title">
+            <i class="fa-solid fa-filter" aria-hidden="true"></i>
+            Available Nunjucks SQL Filters
+          </h6>
+          <div class="qss-filters-grid">
+            @for (filter of SqlFilters; track filter.name) {
+              <div class="qss-filter-card">
+                <div class="qss-filter-name">{{ filter.name }}</div>
+                <div class="qss-filter-desc">{{ filter.description }}</div>
+                <code class="qss-filter-syntax">{{ filter.exampleSyntax }}</code>
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- Inline Summary: Detected Parameters & Output Field Lineage -->
+      <div class="qss-lineage-grid">
+        <section class="qss-lineage-card" data-testid="qss-parameters-summary">
+          <div class="qss-card-header">
+            <h5>
+              <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+              Parameters
+            </h5>
+            <span class="qss-count-pill">{{ Parameters.length }}</span>
+          </div>
+          @if (Parameters.length === 0) {
+            <p class="qss-empty-copy">No template parameters detected.</p>
+          } @else {
+            <div class="qss-pill-list">
+              @for (p of Parameters; track p.ID || p.Name) {
+                <span class="qss-meta-chip" [title]="p.Description || p.Name">
+                  <span class="qss-chip-primary">{{ p.Name }}</span>
+                  <span class="qss-chip-type">{{ p.Type }}</span>
+                  @if (p.IsRequired) {
+                    <span class="qss-chip-req">Required</span>
+                  }
+                </span>
+              }
+            </div>
+          }
+        </section>
+
+        <section class="qss-lineage-card" data-testid="qss-fields-summary">
+          <div class="qss-card-header">
+            <h5>
+              <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+              Output Fields &amp; Lineage
+            </h5>
+            <span class="qss-count-pill">{{ Fields.length }}</span>
+          </div>
+          @if (Fields.length === 0) {
+            <p class="qss-empty-copy">No output fields extracted yet. Save or refresh metadata to populate.</p>
+          } @else {
+            <div class="qss-pill-list">
+              @for (f of Fields; track f.ID || f.Name) {
+                <span class="qss-meta-chip" [title]="f.Description || f.Name">
+                  <span class="qss-chip-primary">{{ f.Name }}</span>
+                  @if (f.SQLBaseType) {
+                    <span class="qss-chip-type">{{ f.SQLBaseType }}</span>
+                  }
+                  @if (f.SourceEntity) {
+                    <span class="qss-chip-lineage">
+                      <i class="fa-solid fa-database" aria-hidden="true"></i>
+                      {{ f.SourceEntity }}
+                    </span>
+                  }
+                </span>
+              }
+            </div>
+          }
+        </section>
+      </div>
+    </div>
+  }
+</mj-collapsible-panel>
