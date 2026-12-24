@@ -272,6 +272,21 @@ function resolveBatchSize(requested?: number): number {
     return Math.min(MAX_BULK_EDIT_RECORDS, Math.max(1, Math.floor(requested)));
 }
 
+function collectNonDeterministicPreviewWarnings(ruleSet: FieldRuleSet): string[] {
+    const hasNonDeterministic = ruleSet.Rules.some((r) => {
+        if (r.Source.Kind === 'prompt' || r.Source.Kind === 'lookup' || r.Source.Kind === 'entityDocument') {
+            return true;
+        }
+        if (r.Source.Kind === 'formula') {
+            return /(?:TODAY|NOW)\s*\(/i.test(r.Source.Expression);
+        }
+        return false;
+    });
+    return hasNonDeterministic
+        ? ['Values from AI, lookup, or time-based rules are recomputed at apply time and may differ from this preview.']
+        : [];
+}
+
 function estimateAiUsage(ruleSet: FieldRuleSet, recordCount: number): { Tokens?: number; CostUsd?: number } {
     const promptRules = ruleSet.Rules.filter((r) => r.Source.Kind === 'prompt').length;
     if (promptRules === 0) return {};
@@ -462,8 +477,11 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
         const capabilities = BulkEditAuthPolicy.ResolveCapabilities(entityInfo, user, provider);
         const requiresPreview = BulkEditAuthPolicy.RequiresDryRunPreview(dedupedKeys.length, input.RuleSet, capabilities);
 
-        // Compute live record state hash for anti-replay token binding (F-4)
-        const stateHash = await computeLiveRecordsStateHash(entityInfo, dedupedKeys, input.RuleSet, provider, user);
+        // Compute live record state hash only when previewing or verifying a required preview token (F-2 + F-4)
+        const needsStateHash = input.Mode === 'preview' || (input.Mode === 'apply' && requiresPreview);
+        const stateHash = needsStateHash
+            ? await computeLiveRecordsStateHash(entityInfo, dedupedKeys, input.RuleSet, provider, user)
+            : '';
         const tokenBinding: PreviewTokenBinding = {
             UserId: user.ID,
             EntityName: entityInfo.Name,
@@ -597,7 +615,7 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
             FailedRecordKeys: FailedRecordKeys,
             Diffs: Diffs,
             ValidationErrors: [],
-            Warnings: [],
+            Warnings: isPreview ? collectNonDeterministicPreviewWarnings(input.RuleSet) : [],
             ...(aiEst.Tokens !== undefined ? { EstimatedAiTokens: aiEst.Tokens } : {}),
             ...(aiEst.CostUsd !== undefined ? { EstimatedAiCostUsd: aiEst.CostUsd } : {}),
             ...(runResult.ErrorMessage ? { ErrorMessage: runResult.ErrorMessage } : {}),

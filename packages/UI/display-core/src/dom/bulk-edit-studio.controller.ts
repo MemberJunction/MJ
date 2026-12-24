@@ -997,6 +997,14 @@ export class MJBulkEditStudioController {
       panel.appendChild(err);
     }
 
+    if (this.state.Preview.Warnings.length > 0) {
+      const warn = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--warn');
+      for (const w of this.state.Preview.Warnings) {
+        warn.appendChild(makeEl(doc, 'div', '', w));
+      }
+      panel.appendChild(warn);
+    }
+
     const scroll = makeEl(doc, 'div', 'mj-bes-diff-scroll');
     const table = makeEl(doc, 'table', 'mj-bes-diff-table');
     const thead = makeEl(doc, 'thead', '');

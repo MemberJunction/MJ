@@ -24,6 +24,7 @@ import {
     type RemoteOpServerContext,
     UserInfo,
 } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import {
     GetGlobalObjectStore,
     RegisterClass,
@@ -31,7 +32,6 @@ import {
     type FieldRuleSet,
 } from '@memberjunction/global';
 import {
-    BULK_EDIT_AUTH_NAMES,
     BULK_EDIT_SUGGEST_RULES_KEY,
     BuildEntityFieldEditEligibilityCache,
     BulkEditAuthPolicy,

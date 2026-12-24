@@ -29,6 +29,7 @@ import {
 import {
   EscapeSQLString,
   FieldRulesEvaluator,
+  UUIDMap,
   UUIDsEqual,
   type FieldRule,
   type FieldRuleSet,
@@ -99,8 +100,9 @@ export class BulkEditSessionCore {
   private selectedKeys: string[];
   private readonly listeners = new Set<(state: BulkEditStudioViewState) => void>();
   private readonly localEvaluator = new FieldRulesEvaluator();
-  private readonly loadedTemplates = new Map<string, LoadedTemplateRecord>();
+  private readonly loadedTemplates = new UUIDMap<LoadedTemplateRecord>();
   private previewToken: string | undefined;
+  private previewTokenKeys: string[] = [];
   private activeTemplateId: string | undefined;
   private nextRuleSeq = 1;
   private state: BulkEditStudioViewState;
@@ -138,6 +140,7 @@ export class BulkEditSessionCore {
       this.selectedKeys = this.extractSelectedKeys(selectedRows, this.entity);
     }
     this.previewToken = undefined;
+    this.previewTokenKeys = [];
     this.updateState({
       IsOpen: isOpen,
       SelectedCount: this.selectedKeys.length,
@@ -164,6 +167,7 @@ export class BulkEditSessionCore {
   /** Updates the draft rules, invalidates any prior PreviewToken, validates, and recomputes Row #1 live preview. */
   public SetRules(rules: BulkEditStudioDraftRule[]): void {
     this.previewToken = undefined;
+    this.previewTokenKeys = [];
     const ruleSet = this.ToFieldRuleSet(rules);
     const validation = this.validateRuleSet(ruleSet);
     this.updateState({
@@ -189,6 +193,7 @@ export class BulkEditSessionCore {
           : { ...r, SourceKind: 'static' as const, Condition: '' },
       );
       this.previewToken = undefined;
+    this.previewTokenKeys = [];
       this.updateState({
         Mode: 'quick',
         Rules: staticOnly,
@@ -265,8 +270,9 @@ export class BulkEditSessionCore {
     return { Rules: mapped };
   }
 
-  /** Runs a server-side non-mutating Dry-Run Preview via `Entity.BulkExecuteFieldRules` (`Mode: 'preview'`). */
-  public async RunPreviewAsync(): Promise<BulkExecuteFieldRulesOutput | null> {
+  /** Runs a server-side non-mutating Dry-Run Preview via `Entity.BulkExecuteFieldRules` (`Mode: 'preview'`), optionally scoped to a subset of keys (e.g. partial-failure retry). */
+  public async RunPreviewAsync(recordKeysOverride?: readonly string[]): Promise<BulkExecuteFieldRulesOutput | null> {
+    const targetKeys = recordKeysOverride ? [...recordKeysOverride] : [...this.selectedKeys];
     const ruleSet = this.ToFieldRuleSet();
     const validation = this.validateRuleSet(ruleSet);
     if (!validation.Valid) {
@@ -303,7 +309,7 @@ export class BulkEditSessionCore {
 
     const input: BulkExecuteFieldRulesInput = {
       EntityName: this.entity.Name,
-      RecordKeys: [...this.selectedKeys],
+      RecordKeys: targetKeys,
       RuleSet: ruleSet,
       Mode: 'preview',
       TemplateRecordProcessID: this.activeTemplateId,
@@ -316,6 +322,7 @@ export class BulkEditSessionCore {
       );
       if (!result.Success || !result.Output) {
         this.previewToken = undefined;
+    this.previewTokenKeys = [];
         this.updateState({
           Preview: {
             ...this.state.Preview,
@@ -329,6 +336,7 @@ export class BulkEditSessionCore {
 
       const out = result.Output;
       this.previewToken = out.PreviewToken;
+      this.previewTokenKeys = out.PreviewToken ? [...targetKeys].sort() : [];
       const items = this.mapDiffItems(out.Diffs);
       const changedUpdates = items.filter((i) => i.Status === 'ready').length;
       const errorCount = items.filter((i) => i.Status === 'error').length + out.ValidationErrors.length;
@@ -353,6 +361,7 @@ export class BulkEditSessionCore {
       return out;
     } catch (err) {
       this.previewToken = undefined;
+    this.previewTokenKeys = [];
       this.updateState({
         Preview: {
           ...this.state.Preview,
@@ -366,7 +375,10 @@ export class BulkEditSessionCore {
   }
 
   /** Applies the current draft rules via RO-3 `Entity.BulkExecuteFieldRules` (`Mode: 'apply'`). */
-  public async ApplyAsync(recordKeysOverride?: readonly string[]): Promise<BulkExecuteFieldRulesOutput | null> {
+  public async ApplyAsync(
+    recordKeysOverride?: readonly string[],
+    previewTokenOverride?: string,
+  ): Promise<BulkExecuteFieldRulesOutput | null> {
     const targetKeys = recordKeysOverride ? [...recordKeysOverride] : [...this.selectedKeys];
     const ruleSet = this.ToFieldRuleSet();
     const validation = this.validateRuleSet(ruleSet);
@@ -406,7 +418,7 @@ export class BulkEditSessionCore {
       RecordKeys: targetKeys,
       RuleSet: ruleSet,
       Mode: 'apply',
-      PreviewToken: recordKeysOverride ? undefined : this.previewToken,
+      PreviewToken: previewTokenOverride ?? (this.matchesPreviewTokenKeys(targetKeys) ? this.previewToken : undefined),
       TemplateRecordProcessID: this.activeTemplateId,
     };
 
@@ -478,11 +490,30 @@ export class BulkEditSessionCore {
     }
   }
 
-  /** Retries only the record keys that failed in the previous Apply pass. */
+  /** Retries only the record keys that failed in the previous Apply pass, obtaining a fresh scoped PreviewToken when required. */
   public async RetryFailedAsync(): Promise<BulkExecuteFieldRulesOutput | null> {
     const failed = this.state.Progress.FailedRecordKeys;
     if (failed.length === 0) return null;
+    const ruleSet = this.ToFieldRuleSet();
+    const needsPreview = BulkEditAuthPolicy.RequiresDryRunPreview(
+      failed.length,
+      ruleSet,
+      this.state.Capabilities,
+    );
+    if (needsPreview) {
+      const preview = await this.RunPreviewAsync(failed);
+      if (!preview || !preview.Success || !preview.PreviewToken) {
+        return preview;
+      }
+      return this.ApplyAsync(failed, preview.PreviewToken);
+    }
     return this.ApplyAsync(failed);
+  }
+
+  private matchesPreviewTokenKeys(keys: readonly string[]): boolean {
+    if (!this.previewToken || this.previewTokenKeys.length !== keys.length) return false;
+    const sorted = [...keys].sort();
+    return sorted.every((k, i) => k === this.previewTokenKeys[i]);
   }
 
   /** Invokes `BulkEdit.SuggestRules`, hydrates draft rules, persists history, and auto-runs Dry-Run Preview. */
@@ -536,6 +567,7 @@ export class BulkEditSessionCore {
       void this.persistPromptHistoryAsync(nextHistory);
 
       this.previewToken = undefined;
+    this.previewTokenKeys = [];
       this.updateState({
         Mode: needsPower && this.state.Capabilities.CanUseRules ? 'rules' : this.state.Mode,
         Rules: hydrated.length > 0 ? hydrated : this.state.Rules,
@@ -572,7 +604,7 @@ export class BulkEditSessionCore {
 
   /** Loads a saved `MJ: Record Processes` FieldRules template into the draft rules. */
   public LoadTemplateById(templateId: string): boolean {
-    const tpl = this.loadedTemplates.get(templateId);
+    const tpl = this.loadedTemplates.Get(templateId);
     if (!tpl || !tpl.Configuration) return false;
     try {
       const parsed = JSON.parse(tpl.Configuration) as {
@@ -590,6 +622,7 @@ export class BulkEditSessionCore {
       const needsPower = hydrated.some((r) => r.SourceKind !== 'static' || r.Condition.trim().length > 0);
       this.activeTemplateId = tpl.ID;
       this.previewToken = undefined;
+    this.previewTokenKeys = [];
       this.updateState({
         Mode: needsPower && this.state.Capabilities.CanUseRules ? 'rules' : this.state.Mode,
         Rules: hydrated,
@@ -920,10 +953,10 @@ export class BulkEditSessionCore {
       );
       if (!res.Success || !Array.isArray(res.Results)) return;
 
-      this.loadedTemplates.clear();
+      this.loadedTemplates.Clear();
       const options: BulkEditStudioTemplateOption[] = [];
       for (const row of res.Results) {
-        this.loadedTemplates.set(row.ID, row);
+        this.loadedTemplates.Set(row.ID, row);
         const summary = this.summarizeTemplateConfig(row.Configuration);
         options.push({
           ID: row.ID,

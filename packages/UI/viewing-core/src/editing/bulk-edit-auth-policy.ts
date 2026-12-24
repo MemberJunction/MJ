@@ -7,7 +7,10 @@
  */
 
 import {
+  BULK_EDIT_AUTH_NAMES,
   CheckBulkEditRuleSetAuthorization,
+  DEFAULT_BULK_EDIT_HIGH_VOLUME_MAX_ROWS,
+  DEFAULT_BULK_EDIT_STANDARD_MAX_ROWS,
   HasBulkEditAuthorization,
   RequiredBulkEditAuthorizationsForRuleSet,
   type BulkEditAuthorizationCheckResult,
@@ -17,23 +20,6 @@ import {
 } from '@memberjunction/core';
 import type { FieldRuleSet } from '@memberjunction/global';
 import type { BulkEditStudioCapabilities } from '@memberjunction/display-core';
-
-/** Canonical `MJ: Authorizations.Name` entries for the Bulk Edit capability hierarchy. */
-export const BULK_EDIT_AUTH_NAMES = {
-  Root: 'Bulk Edit',
-  Quick: 'Bulk Edit: Quick',
-  RulesAndFormulas: 'Bulk Edit: Rules & Formulas',
-  AiRules: 'Bulk Edit: AI Rules',
-  AiAssistant: 'Bulk Edit: AI Assistant',
-  SaveSharedTemplates: 'Bulk Edit: Save Shared Templates',
-  HighVolume: 'Bulk Edit: High Volume',
-} as const;
-
-/** Default per-run selection cap for standard Bulk Edit users lacking `Bulk Edit: High Volume`. */
-export const DEFAULT_BULK_EDIT_STANDARD_MAX_ROWS = 500; // Standard user bulk selection guardrail before requiring High Volume authorization
-
-/** Per-run selection ceiling for users holding `Bulk Edit: High Volume` (matches remote op ceiling). */
-export const DEFAULT_BULK_EDIT_HIGH_VOLUME_MAX_ROWS = 5000; // Matches MAX_REMOTE_BULK_UPDATE_RECORDS remote operation payload ceiling
 
 /** Selections above this count require a verified server Dry-Run Preview before Apply for standard users. */
 export const DEFAULT_BULK_EDIT_STANDARD_DRY_RUN_THRESHOLD = 25; // Human-in-the-loop safety threshold requiring dry-run diff preview

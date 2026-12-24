@@ -5,13 +5,14 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
 import { AggregateValue, EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type PlatformSQL, IsPlatformSQL } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GeoDataEngine, MJUserViewEntityExtended, MJUserViewEntity_IGridAggregate as ViewGridAggregate, UserInfoEngine } from '@memberjunction/core-entities';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
 import type { MapGeoResolver } from '@memberjunction/display-core/dom';
 import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type BulkFieldEditResult, type GridDensityMode, type GridMutationProvider, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
-import { BULK_EDIT_AUTH_NAMES, BulkEditAuthPolicy, type BulkExecuteFieldRulesOutput } from '@memberjunction/viewing-core';
+import { BulkEditAuthPolicy, type BulkExecuteFieldRulesOutput } from '@memberjunction/viewing-core';
 import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
 import {
   MJDataViewerComponent,

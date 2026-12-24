@@ -8,7 +8,8 @@ import {
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
-import { BulkEditAuthPolicy, BULK_EDIT_AUTH_NAMES } from './bulk-edit-auth-policy.js';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
+import { BulkEditAuthPolicy } from './bulk-edit-auth-policy.js';
 import { BulkEditSessionCore } from './bulk-edit-session.core.js';
 import { ENTITY_BULK_EXECUTE_FIELD_RULES_KEY } from './bulk-execute-field-rules.operation.js';
 import { BULK_EDIT_SUGGEST_RULES_KEY } from './bulk-edit-suggest-rules.operation.js';
@@ -386,5 +387,194 @@ describe('BulkEditAuthPolicy & BulkEditSessionCore (L2 pure TS)', () => {
     expect(session.LoadTemplateById('rp-saved-1')).toBe(true);
     expect(session.GetSnapshot().Rules[0]?.FormulaExpression).toBe("CONCAT(fields.LastName, '-z')");
     rvSpy.mockRestore();
+  });
+
+  it('retries failed formula rows by running a scoped Dry-Run Preview first and passing the fresh token (F-1)', async () => {
+    const entity = makeEntity();
+    const user = makeUser();
+    let previewCall = 0;
+    let applyCall = 0;
+    const routeOp = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === ENTITY_BULK_EXECUTE_FIELD_RULES_KEY && input['Mode'] === 'preview') {
+        previewCall++;
+        return {
+          Success: true,
+          Output: {
+            Success: true,
+            Mode: 'preview',
+            PreviewToken: `tok-preview-${previewCall}`,
+            TotalAttempted: (input['RecordKeys'] as string[]).length,
+            ChangedRecordCount: (input['RecordKeys'] as string[]).length,
+            UpdatedCount: 0,
+            SkippedCount: 0,
+            FailedCount: 0,
+            FailedRecordKeys: [],
+            Diffs: [],
+            ValidationErrors: [],
+            Warnings: [],
+          },
+        };
+      }
+      if (key === ENTITY_BULK_EXECUTE_FIELD_RULES_KEY && input['Mode'] === 'apply') {
+        applyCall++;
+        if (applyCall === 1) {
+          return {
+            Success: true,
+            Output: {
+              Success: false,
+              Mode: 'apply',
+              TotalAttempted: 2,
+              ChangedRecordCount: 2,
+              UpdatedCount: 1,
+              SkippedCount: 0,
+              FailedCount: 1,
+              FailedRecordKeys: ['ID|c-2'],
+              Diffs: [],
+              ValidationErrors: [],
+              Warnings: [],
+              ErrorMessage: 'Row c-2 locked',
+            },
+          };
+        }
+        return {
+          Success: true,
+          Output: {
+            Success: true,
+            Mode: 'apply',
+            TotalAttempted: 1,
+            ChangedRecordCount: 1,
+            UpdatedCount: 1,
+            SkippedCount: 0,
+            FailedCount: 0,
+            FailedRecordKeys: [],
+            Diffs: [],
+            ValidationErrors: [],
+            Warnings: [],
+          },
+        };
+      }
+      throw new Error('Unexpected op');
+    });
+
+    const provider = makeProvider(entity, { routeOp });
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: user,
+      Provider: provider,
+      SelectedRows: [
+        { ID: 'c-1', LastName: 'Chen', Status: 'Lead' },
+        { ID: 'c-2', LastName: 'Kim', Status: 'Lead' },
+      ],
+    });
+    session.SetMode('rules');
+    session.SetRules([{
+      Id: 'r1',
+      TargetField: 'LastName',
+      SourceKind: 'formula',
+      StaticValue: '',
+      SourceField: 'LastName',
+      FormulaExpression: "CONCAT(fields.LastName, '-y')",
+      LookupEntity: '',
+      LookupMatchField: '',
+      LookupMatchValueField: '',
+      LookupReturnField: '',
+      PromptID: '',
+      Condition: '',
+    }]);
+
+    await session.RunPreviewAsync();
+    await session.ApplyAsync();
+    expect(session.GetSnapshot().Progress.FailedRecordKeys).toEqual(['ID|c-2']);
+
+    const retryOut = await session.RetryFailedAsync();
+    expect(retryOut?.Success).toBe(true);
+    // Scoped preview ran for failed key only, then apply ran with the fresh scoped token!
+    expect(routeOp).toHaveBeenCalledWith(
+      ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
+      expect.objectContaining({ Mode: 'preview', RecordKeys: ['ID|c-2'] }),
+    );
+    expect(routeOp).toHaveBeenCalledWith(
+      ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
+      expect.objectContaining({ Mode: 'apply', RecordKeys: ['ID|c-2'], PreviewToken: 'tok-preview-2' }),
+      expect.anything(),
+    );
+  });
+
+  it('retries small static failures directly without requiring a PreviewToken (F-1)', async () => {
+    const entity = makeEntity();
+    const user = makeUser();
+    let applyCount = 0;
+    const routeOp = vi.fn(async (_key: string, input: Record<string, unknown>) => {
+      if (input['Mode'] === 'preview') throw new Error('Preview should not be called for small static retry');
+      applyCount++;
+      if (applyCount === 1) {
+        return {
+          Success: true,
+          Output: {
+            Success: false,
+            Mode: 'apply',
+            TotalAttempted: 2,
+            ChangedRecordCount: 2,
+            UpdatedCount: 1,
+            SkippedCount: 0,
+            FailedCount: 1,
+            FailedRecordKeys: ['ID|c-2'],
+            Diffs: [],
+            ValidationErrors: [],
+            Warnings: [],
+          },
+        };
+      }
+      return {
+        Success: true,
+        Output: {
+          Success: true,
+          Mode: 'apply',
+          TotalAttempted: 1,
+          ChangedRecordCount: 1,
+          UpdatedCount: 1,
+          SkippedCount: 0,
+          FailedCount: 0,
+          FailedRecordKeys: [],
+          Diffs: [],
+          ValidationErrors: [],
+          Warnings: [],
+        },
+      };
+    });
+
+    const provider = makeProvider(entity, { routeOp });
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: user,
+      Provider: provider,
+      SelectedRows: [
+        { ID: 'c-1', LastName: 'Chen', Status: 'Lead' },
+        { ID: 'c-2', LastName: 'Kim', Status: 'Lead' },
+      ],
+    });
+    session.SetRules([{
+      Id: 'r1',
+      TargetField: 'Status',
+      SourceKind: 'static',
+      StaticValue: 'Active',
+      SourceField: 'Status',
+      FormulaExpression: '',
+      LookupEntity: '',
+      LookupMatchField: '',
+      LookupMatchValueField: '',
+      LookupReturnField: '',
+      PromptID: '',
+      Condition: '',
+    }]);
+
+    await session.ApplyAsync();
+    const retryOut = await session.RetryFailedAsync();
+    expect(retryOut?.Success).toBe(true);
+    expect(routeOp).toHaveBeenLastCalledWith(
+      ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
+      expect.objectContaining({ Mode: 'apply', RecordKeys: ['ID|c-2'], PreviewToken: undefined }),
+      expect.anything(),
+    );
   });
 });

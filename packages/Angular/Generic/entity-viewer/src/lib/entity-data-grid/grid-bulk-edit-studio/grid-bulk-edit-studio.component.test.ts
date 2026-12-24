@@ -9,8 +9,8 @@ import {
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import {
-  BULK_EDIT_AUTH_NAMES,
   ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
   type GridMutationProvider,
 } from '@memberjunction/viewing-core';

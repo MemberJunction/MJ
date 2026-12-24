@@ -9,8 +9,8 @@ import {
     type RemoteOpServerContext,
     UserInfo,
 } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import {
-    BULK_EDIT_AUTH_NAMES,
     ENTITY_BULK_UPDATE_FIELD_KEY,
     MAX_REMOTE_BULK_UPDATE_RECORDS,
     type BulkUpdateEntityFieldInput,

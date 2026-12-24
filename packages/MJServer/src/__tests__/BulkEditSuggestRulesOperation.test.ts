@@ -8,8 +8,8 @@ import {
     type RemoteOpServerContext,
     UserInfo,
 } from '@memberjunction/core';
+import { BULK_EDIT_AUTH_NAMES } from '@memberjunction/core';
 import {
-    BULK_EDIT_AUTH_NAMES,
     BULK_EDIT_SUGGEST_RULES_KEY,
 } from '@memberjunction/viewing-core';
 import {
