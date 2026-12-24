@@ -2,8 +2,8 @@
 
 - **Branch:** `feat/ux-l0-l5-s16-qa-and-visual-proof` (off `feat/ux-l0-l5-wave4-base` at `f70f3c1849`)
 - **Date:** 2026-12-22
-- **Scope:** Final Wave 4 QA gate across Waves 1–4 (`S1`–`S15`), surgical wrap-up (`F-1`–`F-8`), visual polish, live `MJAPI :4085` showcase & Explorer captures via [`scripts/capture-s16-proofs.mjs`](../scripts/capture-s16-proofs.mjs), repo-wide CI gates, unit tests, AST-verified code-sharing proof matrix, and `axe-core` WCAG 2.1 AA audits.
-- **Proof Directory:** [`guides/proof-s16/`](proof-s16/) — **47 PNG screenshots** (`1440×900`, `deviceScaleFactor: 2`) + **6 `axe-core` JSON reports**.
+- **Scope:** Final Wave 4 QA gate across Waves 1–4 (`S1`–`S15`), surgical wrap-up (`F-1`–`F-8`), visual polish, live `MJAPI :4085` showcase & Explorer captures via [`scripts/capture-s16-proofs.mjs`](../../scripts/capture-s16-proofs.mjs), repo-wide CI gates, unit tests, AST-verified code-sharing proof matrix, and `axe-core` WCAG 2.1 AA audits.
+- **Proof Directory:** [`guides/proof-s16/`](../../guides/proof-s16/) — **47 PNG screenshots** (`1440×900`, `deviceScaleFactor: 2`) + **6 `axe-core` JSON reports**.
 
 ---
 
@@ -123,23 +123,23 @@ Verified directly via `git grep` across `packages/` (excluding tests, docs, and 
 
 ## 6. Playwright + `axe-core` Audit Summary & Proof Inventory (`guides/proof-s16/`)
 
-Reproducible live capture script committed at [`scripts/capture-s16-proofs.mjs`](../scripts/capture-s16-proofs.mjs).
+Reproducible live capture script committed at [`scripts/capture-s16-proofs.mjs`](../../scripts/capture-s16-proofs.mjs).
 
 ### Live Server Audit Reports (`MJAPI :4085`)
 
 | Audit Report | Source | Captures | Critical / Serious | Console Errors | Page Errors | Failed HTTP (`>=400`) | Honest Scope Note |
 | --- | --- | :---: | :---: | :---: | :---: | :---: | --- |
-| [`axe-showcase-live.json`](proof-s16/axe-showcase-live.json) | `http://127.0.0.1:4385` → `MJAPI :4085` | **29** | **0 / 0** | 1 *(warning: `Metadata.Queries` empty; uses `QueryEngine`)* | **0** | **0** | Connected as **`Connected · QA Owner (577E / 45Q)`**; live `RunQuery` **`Server Installed Version History`** (`100 / 278 rows · 10 fields · 44ms`); covers Grid, Cards, Pivot, Timeline, Gantt, Calendar, Cluster, TagCloud, Map, PropertySheet (bar→donut), Entity Kanban/Graph/Hierarchy/TreeView (light + dark). **Capture-timing caveat:** the committed showcase screenshots (`guides/proof-s16/modality-*.png`) and `axe-showcase-live.json` were captured at `20:48–20:49` **before** the `F-6`/`F-7` `display-react` edits (`20:56` plus the `fit_all` `includeYear = stepDays >= 60` fix), so they do not yet show the newly rendered `GanttChart` header ticks or the updated `role="row"`/`role="gridcell"` structure (both verified by unit tests in `@memberjunction/display-react`). |
-| [`axe-explorer-live.json`](proof-s16/axe-explorer-live.json) | `http://localhost:4285` → `MJAPI :4085` | **6** | **0 / 0** | **0** | **0** | **0** | **IMPORTANT (SHA-256 & timing verified):** `explorer-home-light.png` shows the authenticated **Home screen** (`"Good evening, QA"`), and `explorer-home-dark.png` shows Home dark. However, `explorer-data-explorer-light.png`, `explorer-views-library-light.png`, `explorer-query-browser-light.png`, and `explorer-knowledge-hub-light.png` are **byte-identical** (`sha256: e7b7c232...`) to `explorer-home-light.png` — those 4 deep links did NOT render distinct app views during headless capture. In addition, `axe-explorer-live.json` (6 captures, `20:49`) came from the earlier version of `scripts/capture-s16-proofs.mjs` before the dark deep-link loop was added (`20:50`), and `explorer-home-light.png` was rewritten at `20:51`. |
+| [`axe-showcase-live.json`](../../guides/proof-s16/axe-showcase-live.json) | `http://127.0.0.1:4385` → `MJAPI :4085` | **29** | **0 / 0** | 1 *(warning: `Metadata.Queries` empty; uses `QueryEngine`)* | **0** | **0** | Connected as **`Connected · QA Owner (577E / 45Q)`**; live `RunQuery` **`Server Installed Version History`** (`100 / 278 rows · 10 fields · 44ms`); covers Grid, Cards, Pivot, Timeline, Gantt, Calendar, Cluster, TagCloud, Map, PropertySheet (bar→donut), Entity Kanban/Graph/Hierarchy/TreeView (light + dark). **Capture-timing caveat:** the committed showcase screenshots (`guides/proof-s16/modality-*.png`) and `axe-showcase-live.json` were captured at `20:48–20:49` **before** the `F-6`/`F-7` `display-react` edits (`20:56` plus the `fit_all` `includeYear = stepDays >= 60` fix), so they do not yet show the newly rendered `GanttChart` header ticks or the updated `role="row"`/`role="gridcell"` structure (both verified by unit tests in `@memberjunction/display-react`). |
+| [`axe-explorer-live.json`](../../guides/proof-s16/axe-explorer-live.json) | `http://localhost:4285` → `MJAPI :4085` | **6** | **0 / 0** | **0** | **0** | **0** | **IMPORTANT (SHA-256 & timing verified):** `explorer-home-light.png` shows the authenticated **Home screen** (`"Good evening, QA"`), and `explorer-home-dark.png` shows Home dark. However, `explorer-data-explorer-light.png`, `explorer-views-library-light.png`, `explorer-query-browser-light.png`, and `explorer-knowledge-hub-light.png` are **byte-identical** (`sha256: e7b7c232...`) to `explorer-home-light.png` — those 4 deep links did NOT render distinct app views during headless capture. In addition, `axe-explorer-live.json` (6 captures, `20:49`) came from the earlier version of `scripts/capture-s16-proofs.mjs` before the dark deep-link loop was added (`20:50`), and `explorer-home-light.png` was rewritten at `20:51`. |
 
 ### Prior Static / Fixture Audit Reports
 
 | Audit Report | Captures | Critical / Serious | Total Violations | Errors |
 | --- | :---: | :---: | :---: | :---: |
-| [`axe-gantt-polished.json`](proof-s16/axe-gantt-polished.json) | 2 (light + dark) | **0** | **0** | 0 |
-| [`axe-standalone-guide.json`](proof-s16/axe-standalone-guide.json) | 2 (light + dark) | **0** | **0** | 0 |
-| [`axe-showcase-shell.json`](proof-s16/axe-showcase-shell.json) | 2 (light + dark) | **0** | **0** | 0 |
-| [`axe-all-13-modalities.json`](proof-s16/axe-all-13-modalities.json) | 29 (clean: 29/29) | **0** | 0 severe | 0 |
+| [`axe-gantt-polished.json`](../../guides/proof-s16/axe-gantt-polished.json) | 2 (light + dark) | **0** | **0** | 0 |
+| [`axe-standalone-guide.json`](../../guides/proof-s16/axe-standalone-guide.json) | 2 (light + dark) | **0** | **0** | 0 |
+| [`axe-showcase-shell.json`](../../guides/proof-s16/axe-showcase-shell.json) | 2 (light + dark) | **0** | **0** | 0 |
+| [`axe-all-13-modalities.json`](../../guides/proof-s16/axe-all-13-modalities.json) | 29 (clean: 29/29) | **0** | 0 severe | 0 |
 
 ### Keyboard & Screen-Reader Test References
 - `packages/UI/display-react/src/__tests__/gantt-and-hierarchy.test.tsx` (treegrid `role="row"`/`gridcell`, time-axis ticks, keyboard reschedule/resize/progress/link, SR `table.mj-sr-only`, `HierarchyTree` search/reparent, `TreeView` WAI-ARIA `tree`/`treeitem`).

@@ -1983,6 +1983,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         GridState: resolvedGridState,
         ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
         ActiveViewTypeConfig: activeRendererConfig,
+        DisplayConfig: this.CanonicalDisplayConfig ?? null,
         ActiveViewTypeKey: this.ActiveViewTypeKey || null,
         DraftFilter: routing.draftFiltersEmpty ? null : this._overrideFilterState,
         ExtraFilter: routing.effectiveExtraFilter,
@@ -2062,17 +2063,32 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.Pagination.totalRecords = total;
         this.Pagination.hasMore = false; // No longer used with page-based paging
 
-        this.DataLoaded.emit({
-          totalRowCount: total,
-          loadedRowCount: this.InternalRecords.length,
-          loadTime: Date.now() - startTime,
-          records: this.InternalRecords
-        });
+        // If an in-place refresh landed past the end because rows were filtered/deleted/bulk-edited out,
+        // clamp to the last valid page and reload that page instead of emitting an empty flash.
+        let clampingEmptyPage = false;
+        if (this.Pagination.currentPage > 0 && this.InternalRecords.length === 0 && total > 0) {
+          const maxPage = Math.max(0, Math.ceil(total / Math.max(1, this.Pagination.pageSize)) - 1);
+          if (this.Pagination.currentPage > maxPage) {
+            this.Pagination.currentPage = maxPage;
+            this._pendingReload = true;
+            this._pendingReloadKeepsPage = true;
+            clampingEmptyPage = true;
+          }
+        }
 
-        this.FilteredCountChanged.emit({
-          filteredCount: this.InternalRecords.length,
-          totalCount: total
-        });
+        if (!clampingEmptyPage) {
+          this.DataLoaded.emit({
+            totalRowCount: total,
+            loadedRowCount: this.InternalRecords.length,
+            loadTime: Date.now() - startTime,
+            records: this.InternalRecords
+          });
+
+          this.FilteredCountChanged.emit({
+            filteredCount: this.InternalRecords.length,
+            totalCount: total
+          });
+        }
       } else {
         this.InternalRecords = [];
         this.TotalRecordCount = 0;
@@ -2126,10 +2142,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * Refresh data (re-load from server, starting at page 1)
-   * Keeps existing records visible during refresh for better UX
+   * Refresh data from server. Resets to page 1 by default; pass `{ PreservePage: true }`
+   * (or call {@link RefreshInPlace}) to reload the current page in place (e.g. after Bulk Edit).
    */
-  public Refresh(): void {
+  public Refresh(options?: { PreservePage?: boolean }): void {
+    if (options?.PreservePage) {
+      this.RefreshInPlace();
+      return;
+    }
     if (!this.Records) {
       this.resetPaginationState(false);
       this.LoadData();
@@ -2704,6 +2724,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
             ViewEntity: this._viewEntity,
             ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
             ActiveViewTypeConfig: this.effectiveRendererConfig(option),
+            DisplayConfig: this.CanonicalDisplayConfig ?? null,
             ActiveViewTypeKey: option.key,
           })
         )
@@ -3604,6 +3625,27 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         viewTypeId: entry.viewTypeId,
         config: entry.config,
       });
+    }
+    // If live Display & Drill-Downs edits introduced newly referenced hidden parent fields
+    // (e.g. a Dashboard detail panel with sourceForeignKeyField 'PersonID'), refresh in place
+    // so the current page immediately projects those fields.
+    const activeEntity = this.EffectiveEntity;
+    if (activeEntity && !this._records && this.queryCursorState.LastFieldsSignature) {
+      const nextRequired = ResolveRendererRequiredFields({
+        EntityInfo: activeEntity,
+        GridState: this.resolveCanonicalGridState(
+          this.ActiveDynamicOption ? this.effectiveRendererConfig(this.ActiveDynamicOption) : {}
+        ),
+        ViewEntity: this._viewEntity,
+        ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+        ActiveViewTypeConfig: this.ActiveDynamicOption ? this.effectiveRendererConfig(this.ActiveDynamicOption) : undefined,
+        DisplayConfig: sanitized,
+        ActiveViewTypeKey: this.ActiveViewTypeKey || null,
+      });
+      const nextFieldsSig = ComputeFieldsSignature(nextRequired);
+      if (nextFieldsSig !== this.queryCursorState.LastFieldsSignature) {
+        this.RefreshInPlace();
+      }
     }
     if (this.AutoSaveView) {
       void this.persistCanonicalDisplayConfig(sanitized);

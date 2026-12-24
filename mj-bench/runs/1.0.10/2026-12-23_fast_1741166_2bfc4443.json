@@ -811,5 +811,8 @@
         "F948F7A9-2A6C-444F-B79D-B70983F8FE69"
       ]
     }
-  ]
+  ],
+  "schemaVersion": "1.0.0",
+  "configKind": "blended-config",
+  "vendor": "Multi-Vendor"
 }

@@ -3,8 +3,9 @@
  *
  * Discovers benchmark definitions (shipped `mj-bench/definitions/*.json` or `MJ_BENCH_DIR`,
  * plus live database suites) and returns the active benchmark's Leaderboard + History
- * payloads so the Testing Workbench `Benchmarks` view loads real results automatically
- * without manual JSON pasting.
+ * payloads — including `configKind`, `vendor`, `modelFamily`, `modelsUsed`, and `verdict`
+ * / `inconclusiveReason` metadata — so the Testing Workbench `Benchmarks` view loads real
+ * results automatically without manual JSON pasting.
  */
 
 import * as fs from 'node:fs/promises';
@@ -18,9 +19,13 @@ import {
     type IMetadataProvider,
     type RemoteOpServerContext,
 } from '@memberjunction/core';
-import { GroupByUUID, RegisterClass, SafeJSONParse, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, RegisterClass, SafeJSONParse, UUIDSet } from '@memberjunction/global';
 import {
+    InferModelVendorAndFamily,
+    NormalizeLeaderboardEntryMetadata,
+    ResolveBenchmarkConfigKind,
     TESTING_GET_BENCHMARK_LEADERBOARD_KEY,
+    type BenchmarkConfigKind,
     type BenchmarkDefinition,
     type BenchmarkDefinitionSummary,
     type BenchmarkRunArtifact,
@@ -29,6 +34,7 @@ import {
     type Leaderboard,
     type LeaderboardEntry,
     type LeaderboardHistory,
+    type RunContextDetails,
 } from '@memberjunction/testing-engine-base';
 
 const TESTING_BENCHMARK_READ_SCOPE = 'testing:benchmark:read';
@@ -52,6 +58,30 @@ interface SuiteRunProjection {
     GitCommit: string | null;
     AgentVersion: string | null;
     Tags: string | null;
+    RunContextDetails?: string | null;
+}
+
+interface AIConfigParamProjection {
+    ConfigurationID: string;
+    Name: string;
+    Value: string | null;
+}
+
+interface LiveConfigEnrichment {
+    ConfigKind?: BenchmarkConfigKind;
+    Vendor?: string;
+    ModelFamily?: string;
+    ModelsUsed: string[];
+}
+
+interface ExtractedConfigIdentity {
+    slug: string;
+    name: string;
+    aiConfigurationId?: string;
+    configKind?: BenchmarkConfigKind;
+    vendor?: string;
+    modelFamily?: string;
+    modelsUsed: string[];
 }
 
 interface DiscoveredDefinition {
@@ -83,6 +113,12 @@ function assertCallerCanReadBenchmarks(provider: IMetadataProvider, user: UserIn
             'Caller does not have read permission on MJ: Test Suite Runs.',
         );
     }
+}
+
+function callerCanReadEntity(provider: IMetadataProvider, user: UserInfo, entityName: string): boolean {
+    const entity = provider.Entities.find((e) => e.Name === entityName);
+    if (!entity) return false;
+    return entity.GetUserPermisions(user).CanRead;
 }
 
 async function isDirectory(dirPath: string): Promise<boolean> {
@@ -163,8 +199,6 @@ async function readJsonFile<T>(filePath: string): Promise<T | null> {
 /**
  * Resolves a benchmark artifact path strictly inside `benchDir` using `fs.realpath`
  * so neither `..` traversal nor symlinks can escape the benchmark directory.
- * Accepts paths relative to `benchDir` (e.g. `leaderboard/latest.json`) or prefixed
- * with the bench directory basename (e.g. `mj-bench/runs/foo.json`).
  */
 async function resolveSafeBenchFile(benchDir: string, relativePath: string): Promise<string | null> {
     try {
@@ -254,7 +288,6 @@ async function resolveDefinitionArtifacts(
         historyCandidates.push(def.Definition.historyPath);
     }
 
-    // Per-definition subfolder: <benchDir>/leaderboard/<defId>/latest.json
     latestCandidates.push(path.join('leaderboard', def.Summary.Id, 'latest.json'));
     historyCandidates.push(path.join('leaderboard', def.Summary.Id, 'history.json'));
 
@@ -279,29 +312,59 @@ async function resolveDefinitionArtifacts(
     return { LatestPath: latestPath, HistoryPath: historyPath };
 }
 
-async function hydrateEntryTargetScores(
+async function hydrateEntryMetadataAndTargets(
     benchDir: string,
     entry: LeaderboardEntry,
 ): Promise<LeaderboardEntry> {
-    if (Array.isArray(entry.targetScores) && entry.targetScores.length > 0) {
-        return entry;
+    const needsTargets = !Array.isArray(entry.targetScores) || entry.targetScores.length === 0;
+    const needsRichMeta =
+        !entry.configKind ||
+        !entry.vendor ||
+        !entry.modelsUsed ||
+        entry.modelsUsed.length === 0 ||
+        !entry.verdict;
+
+    let artifact: BenchmarkRunArtifact | null = null;
+    if ((needsTargets || needsRichMeta) && entry.runPath) {
+        const safePath = await resolveSafeBenchFile(benchDir, entry.runPath);
+        if (safePath) {
+            artifact = await readJsonFile<BenchmarkRunArtifact>(safePath);
+        }
     }
-    if (!entry.runPath) {
-        return entry;
-    }
-    const safePath = await resolveSafeBenchFile(benchDir, entry.runPath);
-    if (!safePath) {
-        return entry;
-    }
-    const artifact = await readJsonFile<BenchmarkRunArtifact>(safePath);
-    if (!artifact || !Array.isArray(artifact.targetScores)) {
-        return entry;
-    }
-    return {
+
+    const artifactModels =
+        artifact?.modelsUsed && artifact.modelsUsed.length > 0
+            ? [...artifact.modelsUsed]
+            : artifact?.resolvedModels && artifact.resolvedModels.length > 0
+              ? [...artifact.resolvedModels]
+              : artifact?.modelOverrideName
+                ? [artifact.modelOverrideName]
+                : undefined;
+
+    const merged: LeaderboardEntry = {
         ...entry,
-        targetScores: artifact.targetScores,
-        pillarScores: entry.pillarScores?.length ? entry.pillarScores : artifact.pillarScores,
+        ...(artifact?.configKind && !entry.configKind ? { configKind: artifact.configKind } : {}),
+        ...(artifact?.vendor && !entry.vendor ? { vendor: artifact.vendor } : {}),
+        ...(artifact?.modelFamily && !entry.modelFamily ? { modelFamily: artifact.modelFamily } : {}),
+        ...(artifactModels && (!entry.modelsUsed || entry.modelsUsed.length === 0)
+            ? { modelsUsed: artifactModels }
+            : {}),
+        ...(artifact?.verdict && !entry.verdict ? { verdict: artifact.verdict } : {}),
+        ...(artifact?.inconclusiveReason && !entry.inconclusiveReason
+            ? { inconclusiveReason: artifact.inconclusiveReason }
+            : {}),
+        ...(artifact?.inconclusiveDetail && !entry.inconclusiveDetail
+            ? { inconclusiveDetail: artifact.inconclusiveDetail }
+            : {}),
+        ...(needsTargets && artifact && Array.isArray(artifact.targetScores)
+            ? { targetScores: artifact.targetScores }
+            : {}),
+        ...(artifact && (!entry.pillarScores || entry.pillarScores.length === 0)
+            ? { pillarScores: artifact.pillarScores }
+            : {}),
     };
+
+    return NormalizeLeaderboardEntryMetadata(merged, artifactModels);
 }
 
 function parseTags(raw: string | null): string[] {
@@ -315,19 +378,152 @@ function parseTags(raw: string | null): string[] {
     return raw.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
-function extractConfigSlug(row: SuiteRunProjection): { slug: string; name: string } {
+function toKebabSlug(value: string): string {
+    return (
+        value
+            .trim()
+            .toLowerCase()
+            .replace(/^mj\s+bench:\s*/i, '')
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'default'
+    );
+}
+
+function extractConfigIdentity(row: SuiteRunProjection): ExtractedConfigIdentity {
+    if (row.RunContextDetails?.trim()) {
+        const ctx = SafeJSONParse<RunContextDetails>(row.RunContextDetails, false);
+        if (ctx) {
+            const modelsUsed = [
+                ...new Set(
+                    [
+                        ...(ctx.modelsUsed ?? []),
+                        ...(ctx.resolvedModels ?? []),
+                        ...(ctx.modelOverrideName ? [ctx.modelOverrideName] : []),
+                    ]
+                        .map((m) => m.trim())
+                        .filter(Boolean),
+                ),
+            ];
+            if (ctx.modelOverrideId || ctx.modelOverrideName) {
+                const name = ctx.modelOverrideName?.trim() || ctx.aiConfigurationName?.trim() || 'Model';
+                return {
+                    slug: `model-${toKebabSlug(name)}`,
+                    name,
+                    aiConfigurationId: ctx.aiConfigurationId,
+                    configKind: ctx.configKind ?? 'single-model',
+                    vendor: ctx.vendor,
+                    modelFamily: ctx.modelFamily,
+                    modelsUsed,
+                };
+            }
+            if (ctx.aiConfigurationName?.trim()) {
+                const name = ctx.aiConfigurationName.trim();
+                return {
+                    slug: toKebabSlug(name),
+                    name,
+                    aiConfigurationId: ctx.aiConfigurationId,
+                    configKind: ctx.configKind,
+                    vendor: ctx.vendor,
+                    modelFamily: ctx.modelFamily,
+                    modelsUsed,
+                };
+            }
+        }
+    }
+
     const tags = parseTags(row.Tags);
     const configTag = tags.find((t) => t.toLowerCase().startsWith('config:'));
     if (configTag) {
         const slug = configTag.slice('config:'.length).trim().toLowerCase() || 'default';
         const name = slug.charAt(0).toUpperCase() + slug.slice(1);
-        return { slug, name };
+        return { slug, name, modelsUsed: [] };
     }
     const version = row.AgentVersion?.trim();
     if (version) {
-        return { slug: version.toLowerCase().replace(/[^a-z0-9-]+/g, '-'), name: version };
+        return { slug: version.toLowerCase().replace(/[^a-z0-9-]+/g, '-'), name: version, modelsUsed: [] };
     }
-    return { slug: 'default', name: 'Default' };
+    return { slug: 'default', name: 'Default', modelsUsed: [] };
+}
+
+function parseParamString(raw: string | null): string | undefined {
+    if (!raw?.trim()) return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+        const parsed = SafeJSONParse<unknown>(trimmed, false);
+        if (typeof parsed === 'string' && parsed.trim()) return parsed.trim();
+    }
+    return trimmed;
+}
+
+function parseParamModelArray(raw: string | null): string[] {
+    if (!raw?.trim()) return [];
+    const parsed = SafeJSONParse<unknown>(raw, false);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+}
+
+/**
+ * Best-effort read-only enrichment of live DB configurations from `MJ: AI Configuration Params`
+ * (strictly honoring caller `CanRead` entity permissions; never queries global `MJ: AI Prompt Runs`).
+ */
+async function loadLiveDbConfigEnrichment(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    rows: readonly SuiteRunProjection[],
+): Promise<Map<string, LiveConfigEnrichment>> {
+    const enrichmentByConfigId = new Map<string, LiveConfigEnrichment>();
+    const configIds = new Set<string>();
+    for (const row of rows) {
+        const id = extractConfigIdentity(row).aiConfigurationId?.trim();
+        if (id) configIds.add(id);
+    }
+    if (configIds.size === 0) {
+        return enrichmentByConfigId;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+
+    if (callerCanReadEntity(provider, user, 'MJ: AI Configuration Params')) {
+        try {
+            const quoted = [...configIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            const paramsRes = await rv.RunView<AIConfigParamProjection>(
+                {
+                    EntityName: 'MJ: AI Configuration Params',
+                    Fields: ['ConfigurationID', 'Name', 'Value'],
+                    ExtraFilter: `ConfigurationID IN (${quoted}) AND Name IN ('MJBench.ConfigKind','MJBench.Vendor','MJBench.ModelFamily','MJBench.PrimaryModels','PreferredModelNames')`,
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            if (paramsRes.Success) {
+                for (const p of paramsRes.Results ?? []) {
+                    const key = p.ConfigurationID.toLowerCase();
+                    const entry = enrichmentByConfigId.get(key) ?? { ModelsUsed: [] };
+                    if (p.Name === 'MJBench.ConfigKind') {
+                        const val = parseParamString(p.Value);
+                        if (val === 'single-model' || val === 'model-family' || val === 'blended-config') {
+                            entry.ConfigKind = val;
+                        }
+                    } else if (p.Name === 'MJBench.Vendor') {
+                        entry.Vendor = parseParamString(p.Value);
+                    } else if (p.Name === 'MJBench.ModelFamily') {
+                        entry.ModelFamily = parseParamString(p.Value);
+                    } else {
+                        for (const model of parseParamModelArray(p.Value)) {
+                            if (!entry.ModelsUsed.includes(model)) {
+                                entry.ModelsUsed.push(model);
+                            }
+                        }
+                    }
+                    enrichmentByConfigId.set(key, entry);
+                }
+            }
+        } catch {
+            // Optional metadata enrichment — never fail leaderboard read
+        }
+    }
+
+    return enrichmentByConfigId;
 }
 
 function computePercentile(values: readonly number[], quantile: number): number {
@@ -355,6 +551,7 @@ function buildEntryFromRuns(
     mjVersion: string,
     allRuns: readonly SuiteRunProjection[],
     headlineRuns: readonly SuiteRunProjection[],
+    enrichmentByConfigId: ReadonlyMap<string, LiveConfigEnrichment>,
 ): LeaderboardEntry {
     const totalTests = headlineRuns.reduce((s, r) => s + (r.TotalTests ?? 0), 0);
     const passedTests = headlineRuns.reduce((s, r) => s + (r.PassedTests ?? 0), 0);
@@ -365,6 +562,40 @@ function buildEntryFromRuns(
     const totalCostUsd = headlineRuns.reduce((s, r) => s + (r.TotalCostUSD ?? 0), 0);
     const latest = headlineRuns[0] ?? allRuns[0];
     const runDate = latest?.StartedAt ? new Date(latest.StartedAt).toISOString() : new Date().toISOString();
+
+    const observedModels = new Set<string>();
+    let explicitKind: BenchmarkConfigKind | undefined;
+    let explicitVendor: string | undefined;
+    let explicitFamily: string | undefined;
+    let aiConfigurationId: string | undefined;
+
+    for (const run of allRuns) {
+        const ident = extractConfigIdentity(run);
+        if (!aiConfigurationId && ident.aiConfigurationId) aiConfigurationId = ident.aiConfigurationId;
+        if (!explicitKind && ident.configKind) explicitKind = ident.configKind;
+        if (!explicitVendor && ident.vendor) explicitVendor = ident.vendor;
+        if (!explicitFamily && ident.modelFamily) explicitFamily = ident.modelFamily;
+        for (const m of ident.modelsUsed) observedModels.add(m);
+    }
+
+    const enriched = aiConfigurationId ? enrichmentByConfigId.get(aiConfigurationId.toLowerCase()) : undefined;
+    if (enriched) {
+        if (!explicitKind && enriched.ConfigKind) explicitKind = enriched.ConfigKind;
+        if (!explicitVendor && enriched.Vendor) explicitVendor = enriched.Vendor;
+        if (!explicitFamily && enriched.ModelFamily) explicitFamily = enriched.ModelFamily;
+        for (const m of enriched.ModelsUsed) observedModels.add(m);
+    }
+
+    const modelsUsed = [...observedModels];
+    const inferred = InferModelVendorAndFamily(modelsUsed, name);
+    const vendor = explicitVendor ?? inferred.Vendor;
+    const modelFamily = explicitFamily ?? inferred.ModelFamily;
+    const configKind = ResolveBenchmarkConfigKind(explicitKind, {
+        ConfigName: name,
+        ConfigSlug: slug,
+        ModelsUsed: modelsUsed,
+        Vendor: vendor,
+    });
 
     const runsBySuite = GroupByUUID(allRuns, (r) => r.SuiteID);
     const targetScores = Array.from(runsBySuite.Values()).map((suiteRuns) => {
@@ -402,7 +633,12 @@ function buildEntryFromRuns(
         rank: 0,
         benchmarkRunId: latest?.ID ?? slug,
         configSlug: slug,
+        ...(aiConfigurationId ? { aiConfigurationId } : {}),
         aiConfigurationName: name,
+        configKind,
+        ...(vendor ? { vendor } : {}),
+        ...(modelFamily ? { modelFamily } : {}),
+        ...(modelsUsed.length > 0 ? { modelsUsed } : {}),
         mjVersion,
         gitSha: latest?.GitCommit?.trim() ?? '',
         runDate,
@@ -435,7 +671,10 @@ function buildEntryFromRuns(
     };
 }
 
-function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
+function buildLiveDbLeaderboard(
+    rows: readonly SuiteRunProjection[],
+    enrichmentByConfigId: ReadonlyMap<string, LiveConfigEnrichment>,
+): {
     Leaderboard: Leaderboard;
     History: LeaderboardHistory;
     ComparableSuiteCount: number;
@@ -443,7 +682,7 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
 } {
     const byConfig = new Map<string, { name: string; runs: SuiteRunProjection[] }>();
     for (const row of rows) {
-        const { slug, name } = extractConfigSlug(row);
+        const { slug, name } = extractConfigIdentity(row);
         const bucket = byConfig.get(slug) ?? { name, runs: [] };
         bucket.runs.push(row);
         byConfig.set(slug, bucket);
@@ -478,7 +717,9 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
                 ? group.runs.filter((r) => commonSuiteIds.Has(r.SuiteID))
                 : group.runs;
         const mjVersion = group.runs[0]?.AgentVersion?.trim() || 'live';
-        entries.push(buildEntryFromRuns(slug, group.name, mjVersion, group.runs, scopedRuns));
+        entries.push(
+            buildEntryFromRuns(slug, group.name, mjVersion, group.runs, scopedRuns, enrichmentByConfigId),
+        );
     }
 
     if (isComparable) {
@@ -497,7 +738,6 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
             entries[i].paretoRank = dominated ? 2 : 1;
         }
     } else {
-        // Disjoint suites: sort alphabetically and leave rank = 0 (unranked) & paretoOptimal = false
         entries.sort((a, b) => a.aiConfigurationName.localeCompare(b.aiConfigurationName));
         for (const entry of entries) {
             entry.rank = 0;
@@ -508,7 +748,7 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
 
     const byConfigVersion = new Map<string, { slug: string; name: string; version: string; runs: SuiteRunProjection[] }>();
     for (const row of rows) {
-        const { slug, name } = extractConfigSlug(row);
+        const { slug, name } = extractConfigIdentity(row);
         const version = row.AgentVersion?.trim() || 'live';
         const key = `${slug}::${version}`;
         const bucket = byConfigVersion.get(key) ?? { slug, name, version, runs: [] };
@@ -522,7 +762,9 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
             commonSuiteIds.Size > 0
                 ? group.runs.filter((r) => commonSuiteIds.Has(r.SuiteID))
                 : group.runs;
-        historyEntries.push(buildEntryFromRuns(group.slug, group.name, group.version, group.runs, scopedRuns));
+        historyEntries.push(
+            buildEntryFromRuns(group.slug, group.name, group.version, group.runs, scopedRuns, enrichmentByConfigId),
+        );
     }
     historyEntries.sort((a, b) => a.runDate.localeCompare(b.runDate));
 
@@ -613,6 +855,7 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
                     'GitCommit',
                     'AgentVersion',
                     'Tags',
+                    'RunContextDetails',
                 ],
                 ExtraFilter: `Status IN ('Completed','Failed','Passed')`,
                 OrderBy: 'StartedAt DESC',
@@ -651,17 +894,23 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
 
             if (rawLatest && Array.isArray(rawLatest.entries) && rawLatest.entries.length > 0) {
                 const hydratedEntries = await Promise.all(
-                    rawLatest.entries.map((entry) => hydrateEntryTargetScores(benchDir, entry)),
+                    rawLatest.entries.map((entry) => hydrateEntryMetadataAndTargets(benchDir, entry)),
                 );
                 const hydratedLatest: Leaderboard = {
                     ...rawLatest,
                     entries: hydratedEntries,
                 };
+                const hydratedHistory: LeaderboardHistory = rawHistory
+                    ? {
+                          ...rawHistory,
+                          entries: (rawHistory.entries ?? []).map((entry) => NormalizeLeaderboardEntryMetadata(entry)),
+                      }
+                    : { ...hydratedLatest };
                 return {
                     Definitions: definitions,
                     ActiveBenchmarkId: activeRepoDef.Summary.Id,
                     Leaderboard: hydratedLatest,
-                    History: rawHistory ?? { ...hydratedLatest },
+                    History: hydratedHistory,
                     Source: 'artifact',
                     Warning: dbWarning,
                 };
@@ -682,7 +931,8 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
 
         if (requestedId === LIVE_DB_BENCHMARK_ID || !activeRepoDef) {
             if (liveRows.length > 0) {
-                const aggregated = buildLiveDbLeaderboard(liveRows);
+                const enrichment = await loadLiveDbConfigEnrichment(provider, user, liveRows);
+                const aggregated = buildLiveDbLeaderboard(liveRows, enrichment);
                 return {
                     Definitions: definitions,
                     ActiveBenchmarkId: LIVE_DB_BENCHMARK_ID,

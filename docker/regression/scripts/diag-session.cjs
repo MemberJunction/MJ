@@ -15,7 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const { sql, connect } = require('./lib/db.cjs');
-const { parseTestNames } = require('./lib/test-names.cjs');
+const { isRegressionTestFile, parseTestNames } = require('./lib/test-names.cjs');
 
 const API = process.env.LANE_MJAPI_URL || 'http://mjapi:4000';
 const DEV_LOGIN = process.env.LANE_DEV_LOGIN_URL || 'http://mjapi:4200/api/auth/dev-login';
@@ -31,7 +31,7 @@ function namesOf(variable) {
 /** Returns test name → the dev login email of its user, from the test files. */
 function readTestUsers() {
     const users = new Map();
-    for (const file of fs.readdirSync(TESTS_DIR).filter((f) => /^\.T\d+.*\.json$/.test(f))) {
+    for (const file of fs.readdirSync(TESTS_DIR).filter(isRegressionTestFile)) {
         const fields = JSON.parse(fs.readFileSync(path.join(TESTS_DIR, file), 'utf8')).fields;
         const input = typeof fields.InputDefinition === 'string' ? JSON.parse(fields.InputDefinition) : fields.InputDefinition;
         users.set(fields.Name, input?.auth?.bindings?.[0]?.method?.Key);

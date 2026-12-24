@@ -101,6 +101,8 @@ export interface VisualA11yHostOptions {
   Rows: ReadonlyArray<ReadonlyArray<string>>;
   /** Optional extra accessible action buttons placed in the visual bar (e.g. Pause/Resume, Select cluster). */
   ExtraActions?: readonly HTMLElement[];
+  /** When true, keeps the summary text in DOM for `aria-describedby` (T1) while hiding it visually with `.mj-a11y-sr-only`. */
+  HideSummaryVisually?: boolean;
   /** Renders the primary visual representation into `visualContainer` when table mode is inactive. */
   RenderVisual: (visualContainer: HTMLElement) => void;
 }
@@ -134,6 +136,7 @@ const FOCUS_SUBCONTROL_ATTRS: readonly string[] = [
   'data-date',
   'data-series-toggle',
   'data-category-toggle',
+  'data-mj-select-cluster',
   'data-pin-key',
   'data-point-id',
   'data-tag',
@@ -1010,22 +1013,7 @@ export abstract class BaseDisplayController<
   ): void {
     const summaryId = NextA11yId(`${this.Modality.toLowerCase()}-summary`);
     const summaryText = this.summary ?? options.SummaryText;
-
-    const bar = CreateHtmlElement(doc, 'div', {
-      class: 'mj-a11y-visual-bar',
-      'data-mj-a11y-bar': 'true',
-    });
-    const summaryEl = CreateHtmlElement(
-      doc,
-      'p',
-      { id: summaryId, class: 'mj-a11y-summary-text', 'data-mj-summary': 'true' },
-      summaryText,
-    );
-    bar.appendChild(summaryEl);
-
-    if (this.rootElement) {
-      this.rootElement.setAttribute('aria-describedby', summaryId);
-    }
+    const hideSummaryVisually = Boolean(options.HideSummaryVisually);
 
     const actions = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-bar-actions' });
     if (options.ExtraActions) {
@@ -1052,7 +1040,33 @@ export abstract class BaseDisplayController<
       actions.appendChild(toggleBtn);
     }
 
-    if (actions.childNodes.length > 0) {
+    const hasVisibleActions = actions.childNodes.length > 0;
+    const barClass = hideSummaryVisually
+      ? hasVisibleActions
+        ? 'mj-a11y-visual-bar mj-a11y-visual-bar--compact'
+        : 'mj-a11y-visual-bar mj-a11y-sr-only'
+      : 'mj-a11y-visual-bar';
+    const bar = CreateHtmlElement(doc, 'div', {
+      class: barClass,
+      'data-mj-a11y-bar': 'true',
+    });
+    const summaryEl = CreateHtmlElement(
+      doc,
+      'p',
+      {
+        id: summaryId,
+        class: hideSummaryVisually ? 'mj-a11y-summary-text mj-a11y-sr-only' : 'mj-a11y-summary-text',
+        'data-mj-summary': 'true',
+      },
+      summaryText,
+    );
+    bar.appendChild(summaryEl);
+
+    if (this.rootElement) {
+      this.rootElement.setAttribute('aria-describedby', summaryId);
+    }
+
+    if (hasVisibleActions) {
       bar.appendChild(actions);
     }
     content.appendChild(bar);

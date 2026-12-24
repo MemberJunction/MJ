@@ -93,15 +93,23 @@ Powered by `MJBenchCommand` and [`MJBenchEngine`](../Engine/README.md):
 
 | Command | Key Flags | Purpose |
 |---|---|---|
-| `mj test bench run` | `--configs`, `--k`, `--definition`, `--output-dir`, `--dry-run`, `--timeout-ms`, `--max-cost-usd`, `--suite-prefix`, `--judge-config`, `--skip-export`, `--skip-leaderboard`, `--manifest`, `--mj-version`, `--git-sha` | Execute an MJ Bench matrix run across one or more `MJ: AI Configurations`. |
+| `mj test bench run` | `--configs`, `--config`, `--model`, `--models`, `--family`, `--k`, `--calibrate`, `--advisory`, `--definition`, `--output-dir`, `--dry-run`, `--timeout-ms`, `--max-cost-usd`, `--suite-prefix`, `--judge-config`, `--skip-export`, `--skip-leaderboard`, `--manifest`, `--mj-version`, `--git-sha` | Execute an MJ Bench matrix run across `MJ: AI Configurations`, Model Family presets (`--family`), and/or zero-boilerplate single-model runtime pins (`--model` / `--models`). |
+| `mj test bench calibrate` | `--config`, `--model`, `--family`, `--runs`, `--k`, `--artifact`, `--from-dir`, `--config-slug`, `--definition`, `--output-dir`, `--dry-run`, `--format`, `--skip-export` | Compute empirical variance (`Mean`, `StdDev`, `MaxObservedDrop`, false-positive rates, recommended floors, `ThresholdValidated`) over `N` identical-commit runs or offline artifacts and save under `mj-bench/calibration/`. |
 | `mj test bench export` | `--definition`, `--output-dir`, `--mj-version`, `--suite-run-id`, `--skip-leaderboard`, `--force` | Export completed database `MJ: Test Suite Runs` to `mj-bench/runs/<mj-version>/`. |
-| `mj test bench leaderboard` | `--output-dir`, `--format` (`table` \| `json`), `--include-partial` | Regenerate `mj-bench/leaderboard/{latest,history}.json` and render the ranked leaderboard. |
-| `mj test bench compare` | `--baseline` *(required)*, `--candidate` *(required)*, `--definition`, `--config-slug`, `--format` (`text` \| `json`) | Compare a candidate run against a baseline/leaderboard and exit non-zero on threshold breach. |
+| `mj test bench leaderboard` | `--output-dir`, `--format` (`table` \| `json`), `--include-partial`, `--include-inconclusive` | Regenerate `mj-bench/leaderboard/{latest,history}.json` and render the ranked leaderboard. |
+| `mj test bench compare` | `--baseline` *(required)*, `--candidate` *(required)*, `--definition`, `--config-slug`, `--format` (`text` \| `json`), `--advisory` | Compare a candidate run against a baseline/leaderboard. Exit `0` = pass or `--advisory` shadow regression, `1` = confirmed regression, `2` = `inconclusive` (provider/auth/rate-limit/model-substitution/judge failure). |
 
 ```bash
-mj test bench run --configs "Fast,Standard,High Power" --k 3 --dry-run
+# Side-by-side sweep across blended configs, model families, and single models
+mj test bench run --configs "Fast,Standard" --family "Google Gemini" --models "Gemini 2.5 Pro,GPT 5.4" --k 3 --dry-run
+
+# Empirical variance calibration (live or offline artifacts)
+mj test bench calibrate --config Standard --runs 8 --k 1
+mj test bench calibrate --from-dir mj-bench/runs/6.3.0 --config-slug standard --format json
+
+# Leaderboard and shadow/advisory regression compare
 mj test bench leaderboard --format table
-mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.2.0/run.json
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.3.0/run.json --advisory
 ```
 
 ---

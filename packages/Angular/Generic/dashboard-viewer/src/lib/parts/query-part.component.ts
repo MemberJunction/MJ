@@ -321,7 +321,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
      * before. Returns false, showing why, when a mapping is broken or a mapped input has no value.
      */
     private async applyQueryInputs(config: PanelConfig | null): Promise<boolean> {
-        if (this.InputMappings.length === 0) {
+        const autoBind = config?.['autoBind'] === true && this.PropertyContext?.Values?.['RecordID'] !== undefined;
+        if (this.InputMappings.length === 0 && !autoBind) {
             this.MappedParameters = null;
             return true;
         }
@@ -347,8 +348,14 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
      */
     private mappedValues(resolution: PartInputResolution): QueryParameterValues {
         const values: QueryParameterValues = {};
-        for (const mapping of this.InputMappings) {
-            values[mapping.Input] = resolution.Values[mapping.Input] ?? null;
+        if (this.InputMappings.length > 0) {
+            for (const mapping of this.InputMappings) {
+                values[mapping.Input] = resolution.Values[mapping.Input] ?? null;
+            }
+        } else {
+            for (const [key, val] of Object.entries(resolution.Values)) {
+                values[key] = val ?? null;
+            }
         }
         return values;
     }

@@ -334,3 +334,21 @@
   font-size: 11px;
   color: var(--mj-text-muted);
 }
+
+.mj-md-picker-group-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--mj-text-muted);
+  padding: 6px 2px 2px;
+}
+
+.mj-md-input-grow {
+  flex: 1 1 160px;
+}
+
+.mj-md-toggle-label--compact {
+  font-weight: var(--mj-font-medium);
+  font-size: var(--mj-text-xs);
+}

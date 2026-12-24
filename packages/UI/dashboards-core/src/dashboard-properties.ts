@@ -433,6 +433,7 @@ interface EventValue {
 export class DashboardPropertyResolver {
     private hostValues: Record<string, unknown> = {};
     private readonly eventValues = new Map<string, EventValue>();
+    private allowBoundRecordKeys = false;
 
     constructor(private properties: DashboardProperty[], private readonly ctx: () => PropertyResolutionContext) {}
 
@@ -447,6 +448,11 @@ export class DashboardPropertyResolver {
         for (const name of [...this.eventValues.keys()]) {
             if (!properties.some(p => p.Name === name)) this.eventValues.delete(name);
         }
+    }
+
+    /** Enables passthrough of bound-record host keys (PKs, `RecordID`, `RecordKey`, `@record.*`) for entity-bound dashboards only. */
+    public SetAllowBoundRecordKeys(allow: boolean): void {
+        this.allowBoundRecordKeys = allow;
     }
 
     /** Takes the host's values (the viewer's Properties input). */
@@ -479,6 +485,15 @@ export class DashboardPropertyResolver {
         const values: DashboardPropertyValues = {};
         for (const property of this.properties) {
             values[property.Name] = this.valueOf(property, panel, ctx);
+        }
+        if (this.allowBoundRecordKeys) {
+            for (const [key, raw] of Object.entries(this.hostValues)) {
+                if (values[key] !== undefined) continue;
+                const normalized = NormalizeEventValue(raw);
+                if (hasValue(normalized)) {
+                    values[key] = normalized;
+                }
+            }
         }
         return values;
     }

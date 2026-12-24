@@ -2,18 +2,22 @@
 
 > **Layer `L5R` (Live React Reference Host Application)** — **Connects live to any `MJAPI` server (GraphQL) and proves all 13+ display modalities, Master-Detail expansion, Zero-CodeGen React `<EntityFormDrawer />`, and 10px Nested Layer X-Ray (`Ctrl+Shift+L`) in a pure React + Vite app with zero Angular.**
 
-![Zero-CodeGen Live React EntityFormDrawer on More Cheese Order Headers](../../../guides/assets/viewing-and-queries/react-entity-form-morecheese-orders.png)
+![@memberjunction/react-display-showcase (L5R) — Live MJAPI DataGrid, 13+ Display Modalities, and Zero-CodeGen React EntityFormDrawer](../../../guides/assets/viewing-and-queries/react-display-showcase-live.png)
 
 ---
 
+## Permanent `L0 → L1 → L5` Cross-Framework Test Harness
+
+This package is MemberJunction's permanent **`L5R` reference host and verification harness**. Whenever new UI capabilities are built in MJ core or downstream BizApps/OpenApps following the mandatory **`L0 → L1 → L5` push-down rule**, they automatically light up here with **zero Angular** — proving that headless logic (`L0`) and DOM widgets (`L1`) remain genuinely framework-agnostic.
+
 ## What It Demonstrates Live
 
-1. **All 13+ `@memberjunction/display-react` (`L1R`) Modalities on Live MJAPI Data:** Browse any Entity (`RunView`) or Saved Query (`RunQuery`) in Grid, Cards, Kanban, Chart, Pivot (with conditional formatting!), Timeline, Gantt (Pure MJ CPM), Calendar, Map, Cluster, Tag Cloud, Graph, and Hierarchy.
-2. **Exact `0px`-Aligned Tree-Branch Master-Detail Rail:** Automatically inherits the L1 `@memberjunction/display-core/dom` collapsible tree-branch rail and mounts nested detail rows via `GridRowDetailComposer`:
+1. **All 13+ `@memberjunction/display-react` (`L1R`) Modalities on Live MJAPI Data:** Browse any Entity (`RunView`) or Saved Query (`RunQuery`) in Grid, Cards, Kanban, Chart, Pivot (with conditional formatting!), Timeline, Gantt (Pure MJ CPM), Calendar, Map, Cluster (with deterministic geometric shape legend & top-layered badges), Tag Cloud, Graph, and Hierarchy.
+2. **Exact `0px`-Aligned Tree-Branch Master-Detail Rail & `kind: 'dashboard'` Panel Handling:** Automatically inherits the L1 `@memberjunction/display-core/dom` collapsible tree-branch rail, explicit `Select`/`Done` multi-select mode, and mounts nested detail rows via `GridRowDetailComposer` (including clean handling of `kind: 'dashboard'` panels):
    ![React Display Showcase — Live MJAPI DataGrid inheriting exact L1 0px-aligned Master-Detail rail](../../../guides/assets/viewing-and-queries/react-showcase-master-detail-gutter.png)
 3. **Zero-CodeGen Live React `<EntityFormDrawer />` (`@memberjunction/forms-react`):** Click any record in any entity (e.g., More Cheese `Order Headers`, `People`, `MJ: Entities`) to open a full metadata-driven form with Left-Nav rail, clickable FK pills, live related-entity counts, validation, and Edit/Save/Delete!
 4. **DEV-Only 10px Nested `L0 → L5` Layer X-Ray (`Ctrl+Shift+L`):** Inspect live `L5 → L2R → L1R → L1` architectural boundaries across both the DataGrid and the EntityFormDrawer simultaneously:
-   ![10px Nested Layer X-Ray over React EntityFormDrawer and DataGrid](../../../guides/assets/viewing-and-queries/react-entity-form-layer-xray.png)
+   ![Live Ctrl+Shift+L MJ Layer X-Ray over React Display Showcase (L5 to L2R to L1R to L1)](../../../guides/assets/viewing-and-queries/react-display-showcase-layer-xray.png)
 
 ---
 

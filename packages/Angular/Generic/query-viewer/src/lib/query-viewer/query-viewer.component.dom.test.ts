@@ -36,6 +36,18 @@ import type {
  * - Header view-type switcher lists all 13 built-in modalities.
  */
 
+@Component({ standalone: true, selector: 'mj-display-config-prop-sheet', template: '' })
+class DisplayConfigPropSheetStub {
+  @Input() ViewType: unknown;
+  @Input() Schema: unknown;
+  @Input() DisplayConfiguration: unknown;
+  @Input() ViewTypes: unknown;
+  @Input() AllowViewTypeSwitch: unknown;
+  @Input() Disabled: unknown;
+  @Output() ViewTypeChange = new EventEmitter<unknown>();
+  @Output() DisplayConfigurationChange = new EventEmitter<unknown>();
+}
+
 @Component({ standalone: true, selector: 'mj-master-detail-prop-sheet', template: '' })
 class MasterDetailPropSheetStub {
   @Input() Provider: unknown = null;
@@ -161,7 +173,8 @@ class InfoPanelStub {
 }
 
 const CHILDREN = [DataViewerStub,
-          MasterDetailPropSheetStub, PaginationStub, ParamFormStub, InfoPanelStub, ExportDialogStub, QueryRowDetailStub, MJButtonDirective];
+          DisplayConfigPropSheetStub,
+      MasterDetailPropSheetStub, PaginationStub, ParamFormStub, InfoPanelStub, ExportDialogStub, QueryRowDetailStub, MJButtonDirective];
 const query_ = (params: unknown[] = []) =>
   ({ ID: 'q1', Name: 'Active Members', Category: 'Reports', QueryParameters: params } as unknown as MJQueryEntityExtended);
 const QUERY = query_();
@@ -207,7 +220,7 @@ const render = (state: State = {}) =>
   });
 type Fx = ReturnType<typeof render>;
 const viewerStub = (f: Fx) => f.debugElement.query(By.directive(DataViewerStub))?.componentInstance as DataViewerStub | undefined;
-const actionBtns = (f: Fx) => Array.from(f.nativeElement.querySelectorAll('.query-actions > button:not(.qv-export-snapshot-btn)')) as HTMLElement[];
+const actionBtns = (f: Fx) => Array.from(f.nativeElement.querySelectorAll('.query-actions button:not(.qv-export-snapshot-btn):not(.qv-excel-trigger)')) as HTMLElement[];
 
 describe('QueryViewerComponent (DOM)', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -921,6 +934,9 @@ describe('QueryViewerComponent (DOM)', () => {
     btn.click();
     f.detectChanges();
     expect(query(f, '[data-testid="qv-display-config-drawer"]')).not.toBeNull();
+    expect(comp.DisplayConfigDrawerTab).toBe('display');
+    comp.SelectDisplayConfigDrawerTab('drilldowns');
+    f.detectChanges();
     expect(comp.IsDrilldownTargetModalityActive).toBe(false);
 
     // Update Grid masterDetail config via shared prop sheet callback

@@ -66,7 +66,7 @@ Beyond Router, `L1A`/`L2A`/`L3A` also ban `@memberjunction/ng-shared` (`SharedSe
 `L1A` additionally bans `@memberjunction/core*`, `core-entities`, and `@memberjunction/ng-base-*`.
 
 **Every package in this tree is declared with its audited `L1A`/`L2A`/`L3A` layer and passing**
-(see [UI_LAYER_MIGRATION_TABLE.md](../../../guides/UI_LAYER_MIGRATION_TABLE.md); `@memberjunction/ng-file-storage`
+(see [UI_LAYER_MIGRATION_TABLE.md](../../../plans/archive/UI_LAYER_MIGRATION_TABLE.md); `@memberjunction/ng-file-storage`
 remains `L4A` while it declares an unused `ng-shared` dependency).
 
 **When you add a package here**, declare the strictest matching canonical layer (`"L1A"`, `"L2A"`,
@@ -75,5 +75,5 @@ or `"L3A"`) in its `package.json` from the first commit.
 ## Related Guides
 
 - **[UI Layering Guide](../../../guides/UI_LAYERING_GUIDE.md)** — the `L0–L5` framework-suffix model, `mjUILayerExports`, `MJCancellableEventArgs` (`Before*`/`After*`) event contract, and enforcement gate.
-- **[UI Layer Migration Table](../../../guides/UI_LAYER_MIGRATION_TABLE.md)** — audited mapping of all 128 MJ packages.
+- **[UI Layer Migration Table](../../../plans/archive/UI_LAYER_MIGRATION_TABLE.md)** — audited mapping of all 128 MJ packages.
 - **[Navigation & Routing Guide](../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)** — How navigation, URL sync, and back/forward work in MJ Explorer. Explains why Generic components must not touch Router.

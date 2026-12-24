@@ -2,16 +2,24 @@ import type { DrilldownNavigateRequest } from '@memberjunction/ng-shared';
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, ElementRef, NgZone, HostListener, ViewChild } from '@angular/core';
 import { CodeEditorComponent } from '@memberjunction/ng-code-editor';
 import { Subject } from 'rxjs';
+import { takeUntil } from 'rxjs/operators';
 import { GroupByUUID, IndexByUUID, RegisterClass , UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { Metadata, CompositeKey, EntityPermissionType, RunQuery, RunQueryResult } from '@memberjunction/core';
+import { Metadata, CompositeKey, EntityPermissionType, type IMetadataProvider, RunQuery, RunQueryResult } from '@memberjunction/core';
 import { TreeBranchConfig } from '@memberjunction/ng-trees';
 import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEntity, QueryEngine, ParseQuerySaveMessage, UserCanApproveQueries } from '@memberjunction/core-entities';
 import type { QueryDiagnosticLine } from '@memberjunction/core-entities';
 import {
     QueryEntityLinkClickEvent,
     QueryRowClickEvent,
-    ResolveQueryByCompositionPath
+    ResolveQueryByCompositionPath,
+    CanUserEditQuery,
+    ClampDrawerWidthPx,
+    ComputeDrawerKeyboardWidthPx,
+    DRAWER_RESIZE_FALLBACK_VIEWPORT_PX,
+    DRAWER_RESIZE_MIN_WIDTH_PX,
+    MaxDrawerWidthPx,
+    ParseSavedDrawerWidthPx,
 } from '@memberjunction/ng-query-viewer';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -105,13 +113,20 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     private static readonly SETTINGS_KEY = 'QueryBrowser/panelWidth';
     private static readonly STATUS_FILTERS_KEY = 'QueryBrowser/statusFilters';
     private static readonly EXPANDED_STATE_KEY = 'QueryBrowser/expandedCategories';
-    private static readonly DEFAULT_PANEL_WIDTH = 320;
-    private static readonly MIN_PANEL_WIDTH = 200;
-    private static readonly MAX_PANEL_WIDTH = 600;
+    private static readonly DEFAULT_PANEL_WIDTH = 320; // Default left category rail width in pixels
+    private static readonly MIN_PANEL_WIDTH = 200; // Minimum legible left category rail width
+    private static readonly MAX_PANEL_WIDTH = 600; // Maximum left category rail width before crowding the viewer
+    /** Per-user `UserInfoEngine` setting key storing preferred Edit Query drawer width. */
+    public static readonly EDIT_DRAWER_WIDTH_SETTING_KEY = 'MJ.Queries.EditDrawerWidthPx';
+    /** Default pixel width of the Edit Query slide-in drawer. */
+    public static readonly DEFAULT_EDIT_DRAWER_WIDTH_PX = 640; // Comfortable SQL editor and metadata drawer width
     private static treePanelCount = 0;
 
     public isLoading = true;
     public ShowSemanticFinder = false;
+    public FavoritesSectionExpanded = true;
+    private favoriteQueryIds = new UUIDSet();
+    private subscribedToFavoriteChanges = false;
     public Categories: MJQueryCategoryEntity[] = [];
 
     /** @deprecated Use {@link Categories}. */
@@ -219,6 +234,19 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     private selectedQueryRowCount: number | null = null;
 
     private metadata = this.ProviderToUse;
+
+    /** Resolves the bound `[Provider]` dynamically while preserving test doubles that stub `metadata`. */
+    private get activeProvider(): IMetadataProvider {
+        return this.Provider ?? this.metadata ?? this.ProviderToUse;
+    }
+
+    /** Multi-provider safe UserInfoEngine accessor (falls back to Instance for default provider). */
+    private get userInfoEngine(): UserInfoEngine {
+        if (this.Provider) {
+            return UserInfoEngine.GetProviderInstance<UserInfoEngine>(this.Provider, UserInfoEngine) as UserInfoEngine;
+        }
+        return UserInfoEngine.Instance;
+    }
     protected override destroy$ = new Subject<void>();
     private dataLoaded = false;
 
@@ -233,6 +261,11 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     public ShowQueryDrawer = false;
     public DrawerMode: 'create' | 'edit' = 'create';
     public DrawerQueryId: string | null = null;
+    public EditDrawerWidthPx = QueryBrowserResourceComponent.DEFAULT_EDIT_DRAWER_WIDTH_PX;
+    public IsResizingEditDrawer = false;
+    private drawerEditingQuery: MJQueryEntityExtended | null = null;
+    private readonly boundOnEditDrawerResizeMove = (event: MouseEvent): void => this.onEditDrawerResizeMove(event);
+    private readonly boundOnEditDrawerResizeEnd = (): void => this.onEditDrawerResizeEnd();
     public DrawerName = '';
     public DrawerSQL = '';
     @ViewChild('drawerSqlEditor') private drawerSqlEditor: CodeEditorComponent | null = null;
@@ -266,7 +299,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
     /** Whether the current user may approve queries (the `Queries: Approve` authorization). */
     public get CanApproveQueries(): boolean {
-        return UserCanApproveQueries(this.metadata.CurrentUser, this.metadata);
+        return UserCanApproveQueries(this.activeProvider.CurrentUser, this.activeProvider);
     }
 
     /** True when hosted inside another resource shell (e.g. AdminDataSchema) so we avoid a doubled page header. */
@@ -308,6 +341,9 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     ngOnInit(): void {
         super.ngOnInit();
         this.loadSavedPanelWidth();
+        this.loadSavedEditDrawerWidth();
+        this.loadFavoriteQueries();
+        this.subscribeToFavoriteChanges();
         this.loadSavedStatusFilters();
         this.loadSavedExpandedState();
         this.registerAgentClientTools();
@@ -977,6 +1013,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         // Remove resize listeners if active
         document.removeEventListener('mousemove', this.boundOnResizeMove);
         document.removeEventListener('mouseup', this.boundOnResizeEnd);
+        this.detachEditDrawerResizeListeners();
     }
 
     async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -1519,9 +1556,10 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
     /** True when the current user has permission to create new queries. */
     public get CanCreateQuery(): boolean {
-        const entity = this.metadata.EntityByName('MJ: Queries');
-        if (!entity || !this.metadata.CurrentUser) return false;
-        return entity.GetUserPermisions(this.metadata.CurrentUser).CanCreate;
+        const entity = typeof this.activeProvider?.EntityByName === 'function' ? this.activeProvider.EntityByName('MJ: Queries') : undefined;
+        const user = this.activeProvider.CurrentUser;
+        if (!entity || !user) return false;
+        return entity.GetUserPermisions(user).CanCreate;
     }
 
     // ========================================
@@ -1616,23 +1654,34 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
      * narrows. The bulk refreshes, which write every query they cover, need this.
      */
     public get CanEditAllQueries(): boolean {
-        const entity = this.metadata.EntityByName('MJ: Queries');
-        const user = this.metadata.CurrentUser;
+        const entity = typeof this.activeProvider?.EntityByName === 'function' ? this.activeProvider.EntityByName('MJ: Queries') : undefined;
+        const user = this.activeProvider.CurrentUser;
         if (!entity || !user) return false;
         return entity.GetUserPermisions(user).CanUpdate && entity.UserExemptFromRowLevelSecurity(user, EntityPermissionType.Update);
     }
 
     /**
-     * True when the current user may edit this query: every query, or, when a row filter narrows
-     * their Update (the UI role's "UI: Own Queries"), the ones they own. The server checks the
-     * filter on every save; this only decides which edit buttons to show.
+     * True when the current user may edit this query: requires entity Update permission,
+     * either RLS exemption or ownership (`OwnerUserID`), AND record-level `CheckPermissions(Update)`
+     * when present on the `BaseEntity` instance.
      */
     public CanEditQuery(query: MJQueryEntityExtended): boolean {
-        if (this.CanEditAllQueries) return true;
-        const entity = this.metadata.EntityByName('MJ: Queries');
-        const user = this.metadata.CurrentUser;
-        if (!entity || !user || !entity.GetUserPermisions(user).CanUpdate) return false;
-        return UUIDsEqual(query.OwnerUserID, user.ID);
+        return CanUserEditQuery(query, this.activeProvider?.CurrentUser ?? null, this.activeProvider);
+    }
+
+    /** True when the active drawer mode is permitted to persist changes. */
+    public get CanSaveDrawer(): boolean {
+        if (this.DrawerMode === 'create') {
+            return this.CanCreateQuery;
+        }
+        if (this.drawerEditingQuery) {
+            return this.CanEditQuery(this.drawerEditingQuery);
+        }
+        if (this.DrawerQueryId) {
+            const match = this.Queries.find((q) => UUIDsEqual(q.ID, this.DrawerQueryId));
+            if (match) return this.CanEditQuery(match);
+        }
+        return this.CanEditAllQueries;
     }
 
     /**
@@ -1643,10 +1692,10 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
     /** Whether the current user may write every row a metadata refresh rewrites. */
     private get canWriteRefreshRows(): boolean {
-        const user = this.metadata.CurrentUser;
+        const user = this.activeProvider.CurrentUser;
         if (!user) return false;
         return QueryBrowserResourceComponent.REFRESH_CHILD_ENTITIES.every(name => {
-            const permissions = this.metadata.EntityByName(name)?.GetUserPermisions(user);
+            const permissions = typeof this.activeProvider?.EntityByName === 'function' ? this.activeProvider.EntityByName(name)?.GetUserPermisions(user) : undefined;
             return !!permissions && permissions.CanCreate && permissions.CanUpdate && permissions.CanDelete;
         });
     }
@@ -1675,6 +1724,9 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
     /** Open the drawer in create mode, optionally pre-selecting a category. */
     public OpenCreateDrawer(categoryID?: string): void {
+        if (!this.CanCreateQuery) return;
+        this.loadSavedEditDrawerWidth();
+        this.drawerEditingQuery = null;
         this.DrawerMode = 'create';
         this.DrawerQueryId = null;
         this.DrawerName = '';
@@ -1700,6 +1752,9 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
      */
     public OpenEditDrawer(query: MJQueryEntityExtended, event?: Event): void {
         if (event) event.stopPropagation();
+        if (!this.CanEditQuery(query)) return;
+        this.loadSavedEditDrawerWidth();
+        this.drawerEditingQuery = query;
         this.DrawerMode = 'edit';
         this.DrawerQueryId = query.ID;
         this.DrawerName = query.Name ?? '';
@@ -1784,17 +1839,34 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             this.cdr.markForCheck();
             return;
         }
+        if (!this.CanSaveDrawer) {
+            this.DrawerSaveError = 'You do not have permission to save this query.';
+            this.cdr.markForCheck();
+            return;
+        }
+        if (this.DrawerStatus === 'Approved' && !this.CanApproveQueries && this.drawerLoadedStatus !== 'Approved') {
+            this.DrawerSaveError = 'You do not have permission to approve queries.';
+            this.cdr.markForCheck();
+            return;
+        }
 
         this.IsSavingDrawer = true;
         this.cdr.markForCheck();
 
         try {
-            const entity = await this.metadata.GetEntityObject<MJQueryEntityExtended>('MJ: Queries');
+            const entity = await this.activeProvider.GetEntityObject<MJQueryEntityExtended>(
+                'MJ: Queries',
+                this.activeProvider.CurrentUser,
+            );
 
             if (this.DrawerMode === 'edit' && this.DrawerQueryId) {
                 const loaded = await entity.Load(this.DrawerQueryId);
                 if (!loaded) {
                     this.DrawerSaveError = 'Could not load query record. Please refresh and try again.';
+                    return;
+                }
+                if (typeof entity.CheckPermissions === 'function' && !entity.CheckPermissions(EntityPermissionType.Update, false)) {
+                    this.DrawerSaveError = 'You do not have permission to update this query.';
                     return;
                 }
             }
@@ -1841,6 +1913,194 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             CompositeKey.FromID(this.DrawerQueryId)
         );
         void this.CloseDrawer(true);
+    }
+
+    // ========================================
+    // Query Favorites (`MJ: User Favorites`)
+    // ========================================
+
+    /** Returns true when `query` is starred in the current user's `MJ: User Favorites`. */
+    public IsQueryFavorite(query: MJQueryEntityExtended | null | undefined): boolean {
+        return Boolean(query?.ID && this.favoriteQueryIds.Has(query.ID));
+    }
+
+    /** Currently visible queries that are starred by the signed-in user. */
+    public get FavoriteQueries(): MJQueryEntityExtended[] {
+        return this.FilteredQueries.filter((q) => this.favoriteQueryIds.Has(q.ID));
+    }
+
+    /** Toggles expansion of the pinned Favorites section in the left rail. */
+    public ToggleFavoritesSection(): void {
+        this.FavoritesSectionExpanded = !this.FavoritesSectionExpanded;
+        this.cdr.markForCheck();
+    }
+
+    /** Loads the user's favorited `MJ: Queries` IDs from `UserInfoEngine.Instance.UserFavorites`. */
+    public LoadFavoriteQueries(): void {
+        this.loadFavoriteQueries();
+        this.subscribeToFavoriteChanges();
+    }
+
+    private subscribeToFavoriteChanges(): void {
+        if (this.subscribedToFavoriteChanges || !this.destroy$) return;
+        this.subscribedToFavoriteChanges = true;
+        this.userInfoEngine?.DataChange$
+            ?.pipe(takeUntil(this.destroy$))
+            .subscribe(() => this.loadFavoriteQueries());
+    }
+
+    private loadFavoriteQueries(): void {
+        const queriesEntity = this.activeProvider?.EntityByName?.('MJ: Queries');
+        if (!queriesEntity) return;
+        const favs = this.userInfoEngine?.UserFavorites ?? [];
+        const next = new UUIDSet();
+        for (const fav of favs) {
+            if (!UUIDsEqual(fav.EntityID, queriesEntity.ID) || !fav.RecordID) continue;
+            const parsedKey = CompositeKey.FromURLSegment(queriesEntity, fav.RecordID);
+            const idVal = parsedKey.KeyValuePairs[0]?.Value ?? fav.RecordID;
+            if (idVal) next.Add(idVal);
+        }
+        this.favoriteQueryIds = next;
+        this.cdr.markForCheck();
+    }
+
+    /** Toggles a query's favorite status via MJ's canonical `SetRecordFavoriteStatus` API. */
+    public async ToggleQueryFavorite(query: MJQueryEntityExtended, event?: Event): Promise<void> {
+        event?.stopPropagation();
+        const user = this.activeProvider?.CurrentUser;
+        if (!query?.ID || !user) return;
+
+        const wasFavorite = this.favoriteQueryIds.Has(query.ID);
+        const nextFavorite = !wasFavorite;
+        if (nextFavorite) {
+            this.favoriteQueryIds.Add(query.ID);
+        } else {
+            this.favoriteQueryIds.Delete(query.ID);
+        }
+        this.cdr.markForCheck();
+
+        try {
+            await this.activeProvider.SetRecordFavoriteStatus(
+                user.ID,
+                'MJ: Queries',
+                CompositeKey.FromID(query.ID),
+                nextFavorite,
+                user,
+            );
+        } catch (err) {
+            console.error('Failed to update query favorite status:', err);
+            if (wasFavorite) {
+                this.favoriteQueryIds.Add(query.ID);
+            } else {
+                this.favoriteQueryIds.Delete(query.ID);
+            }
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Opens the currently selected query in the full `MJ: Queries` entity form. */
+    public OpenSelectedQueryFullRecord(): void {
+        if (!this.SelectedQuery?.ID) return;
+        this.navigationService.OpenEntityRecord(
+            'MJ: Queries',
+            CompositeKey.FromID(this.SelectedQuery.ID)
+        );
+    }
+
+    // ========================================
+    // Edit Query Slide-In Drawer Resize
+    // ========================================
+
+    public get MinEditDrawerWidthPx(): number {
+        return DRAWER_RESIZE_MIN_WIDTH_PX;
+    }
+
+    public get MaxEditDrawerWidthPx(): number {
+        return MaxDrawerWidthPx(this.getViewportWidthPx());
+    }
+
+    public OnEditDrawerResizeStart(event: MouseEvent): void {
+        event.preventDefault();
+        this.IsResizingEditDrawer = true;
+        this.cdr.markForCheck();
+        this.zone.runOutsideAngular(() => {
+            document.addEventListener('mousemove', this.boundOnEditDrawerResizeMove);
+            document.addEventListener('mouseup', this.boundOnEditDrawerResizeEnd);
+        });
+    }
+
+    public OnEditDrawerResizeKeydown(event: KeyboardEvent): void {
+        const nextWidth = ComputeDrawerKeyboardWidthPx(
+            event.key,
+            event.shiftKey,
+            this.EditDrawerWidthPx,
+            QueryBrowserResourceComponent.DEFAULT_EDIT_DRAWER_WIDTH_PX,
+            this.getViewportWidthPx(),
+        );
+        if (nextWidth === null) return;
+        event.preventDefault();
+        this.EditDrawerWidthPx = nextWidth;
+        this.persistEditDrawerWidth();
+        this.cdr.markForCheck();
+    }
+
+    public ResetEditDrawerWidth(): void {
+        this.EditDrawerWidthPx = ClampDrawerWidthPx(
+            QueryBrowserResourceComponent.DEFAULT_EDIT_DRAWER_WIDTH_PX,
+            this.getViewportWidthPx(),
+        );
+        this.persistEditDrawerWidth();
+        this.cdr.markForCheck();
+    }
+
+    private loadSavedEditDrawerWidth(): void {
+        const raw = this.userInfoEngine.GetSetting(QueryBrowserResourceComponent.EDIT_DRAWER_WIDTH_SETTING_KEY);
+        this.EditDrawerWidthPx = ParseSavedDrawerWidthPx(
+            raw,
+            QueryBrowserResourceComponent.DEFAULT_EDIT_DRAWER_WIDTH_PX,
+            this.getViewportWidthPx(),
+        );
+    }
+
+    private persistEditDrawerWidth(): void {
+        this.userInfoEngine.SetSettingDebounced(
+            QueryBrowserResourceComponent.EDIT_DRAWER_WIDTH_SETTING_KEY,
+            String(this.EditDrawerWidthPx),
+        );
+    }
+
+    private onEditDrawerResizeMove(event: MouseEvent): void {
+        if (!this.IsResizingEditDrawer) return;
+        const viewport = this.getViewportWidthPx();
+        const nextWidth = ClampDrawerWidthPx(viewport - event.clientX, viewport);
+        if (nextWidth === this.EditDrawerWidthPx) return;
+        this.zone.run(() => {
+            this.EditDrawerWidthPx = nextWidth;
+            this.cdr.markForCheck();
+        });
+    }
+
+    private onEditDrawerResizeEnd(): void {
+        if (!this.IsResizingEditDrawer) return;
+        this.detachEditDrawerResizeListeners();
+        this.persistEditDrawerWidth();
+        this.zone.run(() => {
+            this.IsResizingEditDrawer = false;
+            this.cdr.markForCheck();
+        });
+    }
+
+    private detachEditDrawerResizeListeners(): void {
+        if (typeof document !== 'undefined') {
+            document.removeEventListener('mousemove', this.boundOnEditDrawerResizeMove);
+            document.removeEventListener('mouseup', this.boundOnEditDrawerResizeEnd);
+        }
+    }
+
+    private getViewportWidthPx(): number {
+        return typeof window !== 'undefined' && window.innerWidth > 0
+            ? window.innerWidth
+            : DRAWER_RESIZE_FALLBACK_VIEWPORT_PX;
     }
 
     // ========================================
@@ -2056,6 +2316,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
         document.removeEventListener('mousemove', this.boundOnResizeMove);
         document.removeEventListener('mouseup', this.boundOnResizeEnd);
+        this.detachEditDrawerResizeListeners();
 
         this.persistPanelWidth();
         this.zone.run(() => this.cdr.markForCheck());

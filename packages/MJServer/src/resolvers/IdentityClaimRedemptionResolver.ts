@@ -98,8 +98,8 @@ export class IdentityClaimRedemptionResolver extends ResolverBase {
    */
   @Query(() => [PendingIdentityClaim])
   async GetMyPendingIdentityClaims(@Ctx() ctx: AppContext): Promise<PendingIdentityClaim[]> {
-    const user = ctx.userPayload.userRecord as UserInfo;
-    if (!user) {
+    const user = ctx?.userPayload?.userRecord as UserInfo | undefined;
+    if (!user?.ID) {
       throw new Error('User is not authenticated');
     }
     await this.CheckAPIKeyScopeAuthorization('identity:claims', 'read', ctx.userPayload);
@@ -130,8 +130,8 @@ export class IdentityClaimRedemptionResolver extends ResolverBase {
     @Ctx() ctx: AppContext,
     @Arg('Token', { nullable: true }) token?: string,
   ): Promise<IdentityClaimRedemptionResult> {
-    const user = ctx.userPayload.userRecord as UserInfo;
-    if (!user) {
+    const user = ctx?.userPayload?.userRecord as UserInfo | undefined;
+    if (!user?.ID) {
       throw new Error('User is not authenticated');
     }
     await this.CheckAPIKeyScopeAuthorization('identity:claims', claimID, ctx.userPayload);
@@ -161,8 +161,8 @@ export class IdentityClaimRedemptionResolver extends ResolverBase {
    */
   @Mutation(() => [IdentityClaimRedemptionResult])
   async AutoClaimPendingIdentityClaims(@Ctx() ctx: AppContext): Promise<IdentityClaimRedemptionResult[]> {
-    const user = ctx.userPayload.userRecord as UserInfo;
-    if (!user) {
+    const user = ctx?.userPayload?.userRecord as UserInfo | undefined;
+    if (!user?.ID) {
       throw new Error('User is not authenticated');
     }
     await this.CheckAPIKeyScopeAuthorization('identity:claims', 'auto', ctx.userPayload);

@@ -811,5 +811,8 @@
         "5E87A744-D17F-4F29-8A1B-68D6013A0C89"
       ]
     }
-  ]
+  ],
+  "schemaVersion": "1.0.0",
+  "configKind": "blended-config",
+  "vendor": "Multi-Vendor"
 }

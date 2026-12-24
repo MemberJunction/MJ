@@ -115,9 +115,30 @@ On any entity view inside Data Explorer, type plain English into the **"Just Ask
 
 ---
 
+## Queries Workspace Studio, Favorites & Left-Rail `MJ: Queries` Form
+
+The Queries Workspace (`QueryBrowserResourceComponent` + `<mj-query-viewer>`) and the `MJ: Queries` entity form deliver a cohesive, studio-grade authoring and exploration experience:
+
+- **2-Tab `Display & Drill-Downs` Property Sheet (`<mj-display-config-prop-sheet>`)**: Combines modality-specific **Display** controls (Chart axes/series/grouping, Pivot rows/columns/formatting, Map layers, Grid options) and **Drill-Downs** wiring in one unified slide-in drawer.
+- **Resizable Slide-In Drawers Persisted in `UserInfoEngine`**: Both the Display & Drill-Downs drawer and the SQL Edit drawer support mouse drag and accessible keyboard resizing (`ArrowLeft`/`ArrowRight`, `Shift` for 48px steps, clamped between `380px` and `85vw`), persisting per-user widths in `UserInfoEngine.Instance` (`MJ.Queries.DisplayDrawerWidthPx` and `MJ.Queries.EditDrawerWidthPx`) — never `localStorage`.
+- **`MJ: User Favorites` Star & Collapsible Left-Rail Favorites**: Click the star on any query to persist via `SetRecordFavoriteStatus`. Starred queries sync reactively into the collapsible **Favorites** section at the top of the Queries left rail.
+- **Strict Permission, RLS & Approval Gating**: Save, display-config persistence, and status transitions strictly honor entity `CanUpdate`, row-level security, and `UserCanApproveQueries(user, provider)` (`@memberjunction/core-entities`).
+
+![Queries Workspace — Left-rail Favorites, live Combo Chart display, and 2-tab Display & Drill-Downs resizable property sheet](assets/viewing-and-queries/queries-workspace-prop-sheet-favorites.png)
+
+### Redesigned Left-Rail `MJ: Queries` Entity Form Studio
+
+Opening any `MJ: Queries` record launches the left-rail **Query Form Studio** composed of three dedicated `BaseFormPanel` studio panels (`QUERY_SECTION_KEYS`): **Hero Header** (`queries:hero` with quick run, status, category, and approval cues), **Preview Studio** (`queries:previewStudio` running live visualizations across all 13+ modalities), and **SQL Studio** (`queries:sqlStudio` with syntax highlighting and live parsed `{{query:"..."}}` composition lineage):
+
+![Redesigned Left-Rail MJ: Queries Entity Form Studio (Dark) — Hero header, SQL Studio with composition references, and live Preview Studio](assets/viewing-and-queries/query-entity-form-studio-dark.png)
+
+![Redesigned Left-Rail MJ: Queries Entity Form Studio (Light) — Full semantic design-token parity across left-rail nav and studio panels](assets/viewing-and-queries/query-entity-form-studio-light.png)
+
+---
+
 ## Track 2 — For Admins & Analysts: 30-Second Visual Drill-Down Wiring
 
-Every `<mj-query-viewer>` and `<mj-entity-viewer>` shares the exact same schema-driven **`Configure Display & Drill-Downs`** drawer (`<mj-master-detail-prop-sheet>`). Wiring a cross-entity drill-down requires **zero code and zero migrations**.
+Every `<mj-query-viewer>` and `<mj-entity-viewer>` shares the exact same schema-driven **`Display & Drill-Downs`** drawer (`<mj-display-config-prop-sheet>` + `<mj-master-detail-prop-sheet>`). Wiring a cross-entity drill-down requires **zero code and zero migrations**.
 
 ### Step 1 — Inspect the Detected Row Grain & 1-Click Recommendations
 

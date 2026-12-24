@@ -18,7 +18,11 @@ export { MJAIPromptRunFormComponentExtended } from './lib/custom/AIPromptRuns/ai
 export { MJActionFormComponentExtended } from './lib/custom/Actions/action-form.component';
 export { MJActionExecutionLogFormComponentExtended } from './lib/custom/Actions/action-execution-log-form.component';
 export { MJAIAgentRunFormComponentExtended } from './lib/custom/ai-agent-run/ai-agent-run.component';
-export { MJQueryFormComponentExtended } from './lib/custom/Queries/query-form.component';
+export { MJQueryFormComponentExtended, MJQueryFormPolicy, LoadMJQueryFormComponentExtended } from './lib/custom/Queries/query-form.component';
+export { QUERY_SECTION_KEYS, ExtractQueryCompositionReferences, type ParsedQueryCompositionReference } from './lib/panels/queries/query-form-section-keys';
+export { QueryHeroHeaderPanel, LoadQueryHeroHeaderPanel } from './lib/panels/queries/query-hero-header.panel';
+export { QueryPreviewStudioPanel, LoadQueryPreviewStudioPanel } from './lib/panels/queries/query-preview-studio.panel';
+export { QuerySqlStudioPanel, LoadQuerySqlStudioPanel } from './lib/panels/queries/query-sql-studio.panel';
 export { MJTestRunFormComponentExtended } from './lib/custom/Tests/test-run-form.component';
 export { MJTestFormComponentExtended } from './lib/custom/Tests/test-form.component';
 export { MJTestSuiteRunFormComponentExtended } from './lib/custom/Tests/test-suite-run-form.component';

@@ -390,7 +390,6 @@ export class MJChartController extends BaseDisplayController<
       role: this.hasPointClickAction() ? 'group' : 'img',
       'aria-label': `${this.ariaLabel} (${this.chartVariant} chart)`,
     });
-    svg.appendChild(CreateSvgElement(doc, 'title', undefined, `${this.ariaLabel} (${this.chartVariant})`));
     svg.appendChild(
       CreateSvgElement(
         doc,
@@ -442,36 +441,11 @@ export class MJChartController extends BaseDisplayController<
       }),
     ]);
 
-    const zoomInBtn = CreateHtmlElement(doc, 'button', {
-      type: 'button',
-      class: 'mj-a11y-action-btn',
-      'aria-label': 'Zoom in chart',
-      'data-mj-chart-zoom-in': 'true',
-    }, 'Zoom in');
-    this.Listen(zoomInBtn, 'click', () => this.ZoomIn());
-
-    const zoomOutBtn = CreateHtmlElement(doc, 'button', {
-      type: 'button',
-      class: 'mj-a11y-action-btn',
-      'aria-label': 'Zoom out chart',
-      'data-mj-chart-zoom-out': 'true',
-    }, 'Zoom out');
-    this.Listen(zoomOutBtn, 'click', () => this.ZoomOut());
-
-    const resetBtn = CreateHtmlElement(doc, 'button', {
-      type: 'button',
-      class: 'mj-a11y-action-btn',
-      'aria-label': 'Reset chart zoom',
-      'data-mj-chart-zoom-reset': 'true',
-    }, 'Reset');
-    this.Listen(resetBtn, 'click', () => this.ResetViewport());
-
     this.RenderVisualA11yHost(doc, content, {
       SummaryText: this.buildChartSummary(projection),
       TableCaption: `${this.ariaLabel} data table`,
       Headers: headers,
       Rows: rows,
-      ExtraActions: [zoomInBtn, zoomOutBtn, resetBtn],
       RenderVisual: (visualHost) => {
         visualHost.appendChild(wrap);
       },

@@ -14,6 +14,7 @@ import {
   WouldCreateCycle,
   type DisplayFieldValue,
   type DisplayRecord,
+  type GridDetailDashboardPanelConfig,
   type GridDetailPanelConfig,
   type GridDetailRecordOverviewPanelConfig,
   type GridDetailRelatedViewPanelConfig,
@@ -87,6 +88,8 @@ function getPanelIcon(
       return parentIcon || 'fa-solid fa-sitemap';
     case 'form-contribution':
       return parentIcon || 'fa-solid fa-puzzle-piece';
+    case 'dashboard':
+      return 'fa-solid fa-gauge-high';
     case 'custom-slot':
       return 'fa-solid fa-sliders';
   }
@@ -105,9 +108,52 @@ function getPanelTitle(panel: GridDetailPanelConfig, schema: IDatasetSchema): st
       return `Child ${schema.DisplayName ?? schema.Name}`;
     case 'form-contribution':
       return panel.contributionKey || panel.registrationKey || 'Form Panel';
+    case 'dashboard':
+      return panel.dashboardName || panel.boundEntityName || 'Record Dashboard';
     case 'custom-slot':
       return 'Details';
   }
+}
+
+function DashboardDetailPanelView(props: {
+  Panel: GridDetailDashboardPanelConfig;
+  Record: DisplayRecord;
+  RowKey: string;
+}) {
+  const { Panel, Record: rec, RowKey } = props;
+  const fkField = Panel.sourceForeignKeyField?.trim();
+  const boundKeyValue = fkField ? readRecordField(rec, fkField) : RowKey;
+  const formattedKey =
+    boundKeyValue === null || boundKeyValue === undefined || String(boundKeyValue).trim().length === 0
+      ? '—'
+      : String(boundKeyValue);
+  const bindingEntries = Object.entries(Panel.propertyBindings ?? {});
+
+  return (
+    <div className="mj-detail-overview-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+      <div className="mj-detail-kv">
+        <span className="mj-detail-kv-label">Dashboard</span>
+        <span className="mj-detail-kv-value">{Panel.dashboardName || Panel.title || Panel.dashboardId}</span>
+      </div>
+      <div className="mj-detail-kv">
+        <span className="mj-detail-kv-label">Bound Entity</span>
+        <span className="mj-detail-kv-value">{Panel.boundEntityName}</span>
+      </div>
+      <div className="mj-detail-kv">
+        <span className="mj-detail-kv-label">{fkField ? `Bound Key (${fkField})` : 'Bound Record Key'}</span>
+        <span className="mj-detail-kv-value">{formattedKey}</span>
+      </div>
+      {bindingEntries.map(([propName, sourceField]) => {
+        const val = readRecordField(rec, sourceField);
+        return (
+          <div key={propName} className="mj-detail-kv">
+            <span className="mj-detail-kv-label">{propName}</span>
+            <span className="mj-detail-kv-value">{val === null || val === undefined ? '—' : String(val)}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function RecordOverviewPanelView(props: {
@@ -433,6 +479,8 @@ export function GridRowDetailComposer(props: GridRowDetailComposerProps) {
                 </span>
               ) : panel.type === 'self-hierarchy' ? (
                 <span className="mj-detail-panel-meta">Children via {panel.parentKeyField}</span>
+              ) : panel.type === 'dashboard' ? (
+                <span className="mj-detail-panel-meta">{panel.boundEntityName} · Record Dashboard</span>
               ) : null}
             </div>
             <button
@@ -458,6 +506,8 @@ export function GridRowDetailComposer(props: GridRowDetailComposerProps) {
               Depth={Depth}
               AncestorKeys={AncestorKeys}
             />
+          ) : panel.type === 'dashboard' ? (
+            <DashboardDetailPanelView Panel={panel} Record={Context.Record} RowKey={Context.RowKey} />
           ) : (
             <div className="mj-detail-state-box">Custom detail slot ({panel.title ?? panel.id}).</div>
           )}

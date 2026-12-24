@@ -451,7 +451,8 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
       Config: { xField: 'X', yField: 'Y', labelField: 'Name', clusterField: 'Cluster' },
     });
     expect(cluster.RootElement?.getAttribute('role')).toBe('figure');
-    expect(clHost.querySelectorAll('[data-cluster-shape]').length).toBe(2);
+    expect(clHost.querySelectorAll('.mj-cluster-points [data-cluster-shape]').length).toBe(2);
+    expect(clHost.querySelectorAll('.mj-cluster-legend [data-cluster-shape]').length).toBeGreaterThanOrEqual(1);
     expect(clHost.querySelector('[data-mj-select-cluster]')).not.toBeNull();
     expect(clHost.querySelector('[data-mj-table-toggle="true"]')).not.toBeNull();
     cluster.Destroy();

@@ -70,3 +70,6 @@ export * from './lib/models/part-inputs-editor';
 // Services
 export * from './lib/services/golden-layout-wrapper.service';
 export * from './lib/services/component-spec-cache.service';
+
+// Zero-circular-dependency Grid Row Expansion dashboard bridge
+export * from './lib/detail-bridge/angular-grid-dashboard-detail.driver';

@@ -74,6 +74,21 @@ There is a known multi-provider migration in flight — many existing Angular co
 
 ---
 
+## 🚨 CRITICAL: Build `L0 → L1 → L5` First (No Angular-Only Monoliths) 🚨
+
+**Every new UI capability — and every existing Angular screen refactored going forward, in both MJ core and downstream BizApps / OpenApps — MUST be built bottom-up from `L0` and `L1` and wrapped cleanly up to `L5`:**
+
+1. **`L0` Pure Headless Core (Zero Angular, Zero DOM, Zero MJ):** Place all calculations, state machines, formatting, filtering, grouping, validation, and data-shaping math in pure TypeScript (unit-tested with plain object literals).
+2. **`L1` Framework-Agnostic DOM Widgets (Zero MJ):** Build reusable interactive rendering, keyboard navigation, WCAG 2.1 AA a11y, and CSS-token styling as vanilla DOM controllers/widgets (e.g., `@memberjunction/display-core/dom`) so Angular (`L1A`), React (`L1R`), and future frameworks share one visual implementation with zero duplication.
+3. **`L2` MJ-Aware Generic Wrappers (`L2A` / `L2R`):** Thin framework adapters binding `L0`/`L1` to MJ metadata/entities (source-agnostic, emitting cancelable `MJCancellableEventArgs` `Before*`/`After*` events, zero Router).
+4. **`L3` Source-Bound & Domain Composites (`L3A` / `L3R`):** Bind User Views, Queries, Forms, and domain workflows via `this.ProviderToUse` — strictly Router-free and Explorer-free so they embed anywhere (dashboards, row expansions, modals, standalone apps).
+5. **`L4` Thin Explorer / App Surfaces (`L4A` / `L4R`):** Thin `BaseResourceComponent` / `BaseDashboard` / `BaseFormComponent` wrappers owning ONLY `NavigationService`, `NotifyLoadComplete()`, query-param round-trips, and toasts — zero domain logic or widget rendering.
+6. **`L5` Host Shells (`L5A` / `L5R` / `L5RN`):** MJ Explorer, Desktop/Electron, Mobile, and `@memberjunction/react-display-showcase`.
+
+> **Rule of thumb for Angular agents:** Before writing logic or DOM rendering inside `packages/Angular/**` (or an OpenApp's `*-ng` package), ask *"Does this belong in `L0` or `L1` so React, Explorer, and every downstream app inherit it automatically?"* If yes, build it at `L0`/`L1` first and wrap upward. Full specification: **[UI Layering Guide](../../guides/UI_LAYERING_GUIDE.md)**.
+
+---
+
 ## 🚨 CRITICAL: Routing Rules 🚨
 
 > These rules are one boundary of MJ's `L0–L5` framework-suffix UX architecture (`L0` pure core →
@@ -82,7 +97,7 @@ There is a known multi-provider migration in flight — many existing Angular co
 > shells, plus `"mjUILayerExports"` for multi-entrypoint packages). The full model — including the
 > `MJCancellableEventArgs` (`Before*`/`After*`) contract, per-layer data-access rules, and the
 > `mj standards check` gate — is in **[/guides/UI_LAYERING_GUIDE.md](../../guides/UI_LAYERING_GUIDE.md)**
-> (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../guides/UI_LAYER_MIGRATION_TABLE.md)).
+> (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../plans/archive/UI_LAYER_MIGRATION_TABLE.md)).
 
 ### Generic Components MUST NOT Import Router
 

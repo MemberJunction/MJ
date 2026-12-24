@@ -1,3 +1,4 @@
+// @world-module core-mj/room-handoff-context
 /**
  * Deterministic multi-entity domain seed fixtures for Room HandoffContext propagation,
  * Raw Transcript Array Runtime Guard, HumanHandoffResolver, and GraphQLHandoffClient

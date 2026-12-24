@@ -1064,6 +1064,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private onMultiSelectActiveChanged: ((active: boolean) => void) | null = null;
   private lastColumnSignature = '';
   private lastShowColumnFilters = false;
+  private lastAppliedSortKey = '';
+  private lastAppliedQuickFilter = '';
+  private lastAppliedSchemaName = '';
+  private pendingSemanticScrollTop = 0;
   private lastRowSelectionSig = '';
   private syncingAgSelection = false;
   private syncingAgSort = false;
@@ -1671,6 +1675,11 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     return !this.useSemanticMode();
   }
 
+  protected override CleanupBeforeRender(): void {
+    const scrollEl = this.contentElement?.querySelector<HTMLElement>('.mj-grid-table-scroll');
+    this.pendingSemanticScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+  }
+
   protected override OnDestroyInstance(): void {
     this.closeContextMenu();
     this.flushFallbackDetailCleanups();
@@ -1720,6 +1729,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
   private renderAgGrid(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     ensureAgGridRegistered();
+    this.pendingSemanticScrollTop = 0;
     const fields = this.resolveOrderedFields();
     const sorted = this.buildSortedRecords(records);
     const rules = this.config.conditionalFormatRules ?? [];
@@ -1898,11 +1908,17 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         this.syncAgSelectionFromController();
         this.syncDetailGutterMetrics();
       } finally {
+        this.lastAppliedSortKey = this.currentSortKey();
+        this.lastAppliedQuickFilter = this.quickFilterText;
+        this.lastAppliedSchemaName = this.schema?.Name ?? '';
         this.syncingAgSort = false;
         this.syncingAgSelection = false;
       }
       return;
     }
+
+    const isInPlaceDataRefresh = this.isInPlaceDataRefresh(colSignature);
+    const viewportSnapshot = isInPlaceDataRefresh ? this.captureAgViewportPosition() : null;
 
     this.syncingAgSort = true;
     this.syncingAgSelection = true;
@@ -1935,11 +1951,67 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       this.gridApi.setGridOption('pinnedBottomRowData', pinnedBottomRowData);
       this.gridApi.setGridOption('quickFilterText', this.quickFilterText);
       this.gridApi.resetRowHeights();
+      this.recordAppliedViewSignature(colSignature);
+      if (viewportSnapshot) {
+        this.restoreAgViewportPosition(viewportSnapshot);
+      }
       this.syncAgSelectionFromController();
       this.syncDetailGutterMetrics();
     } finally {
       this.syncingAgSort = false;
       this.syncingAgSelection = false;
+    }
+  }
+
+  private currentSortKey(): string {
+    return `${this.sortField ?? ''}:${this.sortDirection ?? ''}`;
+  }
+
+  private isInPlaceDataRefresh(colSignature: string): boolean {
+    return (
+      this.lastColumnSignature.length > 0 &&
+      colSignature === this.lastColumnSignature &&
+      this.currentSortKey() === this.lastAppliedSortKey &&
+      this.quickFilterText === this.lastAppliedQuickFilter &&
+      (this.schema?.Name ?? '') === this.lastAppliedSchemaName
+    );
+  }
+
+  private recordAppliedViewSignature(colSignature: string): void {
+    this.lastColumnSignature = colSignature;
+    this.lastAppliedSortKey = this.currentSortKey();
+    this.lastAppliedQuickFilter = this.quickFilterText;
+    this.lastAppliedSchemaName = this.schema?.Name ?? '';
+  }
+
+  private captureAgViewportPosition(): { Page: number | null; ScrollTop: number } {
+    const paginationEnabled = Boolean(this.gridApi?.getGridOption('pagination'));
+    const page = paginationEnabled && this.gridApi ? this.gridApi.paginationGetCurrentPage() : null;
+    const bodyViewport = this.agHostEl?.querySelector<HTMLElement>('.ag-body-viewport');
+    return {
+      Page: page,
+      ScrollTop: bodyViewport ? bodyViewport.scrollTop : 0,
+    };
+  }
+
+  private restoreAgViewportPosition(snapshot: { Page: number | null; ScrollTop: number }): void {
+    if (snapshot.Page !== null && snapshot.Page > 0 && this.gridApi && this.gridApi.getGridOption('pagination')) {
+      const totalPages = Math.max(1, this.gridApi.paginationGetTotalPages());
+      const clampedPage = Math.min(snapshot.Page, totalPages - 1);
+      if (clampedPage > 0) {
+        this.gridApi.paginationGoToPage(clampedPage);
+      }
+    }
+    if (snapshot.ScrollTop > 0) {
+      const applyScroll = (): void => {
+        if (this.destroyed || !this.agHostEl) return;
+        const bodyViewport = this.agHostEl.querySelector<HTMLElement>('.ag-body-viewport');
+        if (bodyViewport) {
+          bodyViewport.scrollTop = snapshot.ScrollTop;
+        }
+      };
+      applyScroll();
+      queueMicrotask(applyScroll);
     }
   }
 
@@ -2623,6 +2695,11 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
   private renderSemanticGrid(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     const fields = this.resolveOrderedFields();
+    const colSignature = this.buildColumnSignature(fields);
+    const shouldRestoreScroll = this.isInPlaceDataRefresh(colSignature);
+    const prevScrollTop = shouldRestoreScroll ? this.pendingSemanticScrollTop : 0;
+    this.pendingSemanticScrollTop = 0;
+    this.recordAppliedViewSignature(colSignature);
     const filtered = this.applyQuickFilter(records, fields);
     const sorted = this.buildSortedRecords(filtered);
     const rules = this.config.conditionalFormatRules ?? [];
@@ -2681,6 +2758,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     scrollWrap.appendChild(table);
     shell.appendChild(scrollWrap);
     content.appendChild(shell);
+    if (prevScrollTop > 0) {
+      scrollWrap.scrollTop = prevScrollTop;
+    }
   }
 
   private renderHeaderRow(

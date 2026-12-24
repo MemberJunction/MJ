@@ -773,11 +773,24 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
 
     ctrl.On('AfterClusterSelect', (l1Args: AfterClusterSelectEventArgs) => {
       if (!l1Args.PointId) {
-        const cluster = this._clusters.find((c) => c.Id === l1Args.ClusterId);
-        if (cluster) {
-          this.ClusterSelected.emit(new ClusterSelectedEventArgs(this, cluster.Id, cluster.Label, cluster.Color, cluster.MemberCount));
-          this.cdr.markForCheck();
+        if (this.SelectedPoint && this.SelectedPoint.ClusterId !== l1Args.ClusterId) {
+          this.SelectedPoint = null;
+          this.HighlightedKey = null;
+          this._selectedPointIds = new Set<string>();
         }
+        const members = this._points.filter((p) => p.ClusterId === l1Args.ClusterId);
+        const label = this.GetClusterLabelById(l1Args.ClusterId) || `Cluster ${l1Args.ClusterId + 1}`;
+        this.ClusterSelected.emit(
+          new ClusterSelectedEventArgs(
+            this,
+            l1Args.ClusterId,
+            label,
+            this.GetClusterColor(l1Args.ClusterId),
+            members.length,
+          ),
+        );
+        this.LiveAnnouncement = `Selected ${label}.`;
+        this.cdr.markForCheck();
         return;
       }
       const point = this.pointByKey.get(l1Args.PointId);

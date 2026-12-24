@@ -85,6 +85,11 @@ export function BuildBenchmarkContextExtras(options?: TestRunOptions): Record<st
     const extras: Record<string, unknown> = base ? { ...base } : {};
     if (options?.aiConfigurationId) extras['aiConfigurationId'] = options.aiConfigurationId;
     if (options?.aiConfigurationName) extras['aiConfigurationName'] = options.aiConfigurationName;
+    if (options?.modelOverrideId) extras['modelOverrideId'] = options.modelOverrideId;
+    if (options?.modelOverrideName) extras['modelOverrideName'] = options.modelOverrideName;
+    if (options?.configKind) extras['configKind'] = options.configKind;
+    if (options?.vendor) extras['vendor'] = options.vendor;
+    if (options?.modelFamily) extras['modelFamily'] = options.modelFamily;
     if (options?.judgeConfigurationId) extras['judgeConfigurationId'] = options.judgeConfigurationId;
     if (options?.judgeConfigurationName) extras['judgeConfigurationName'] = options.judgeConfigurationName;
     if (options?.mjVersion) extras['mjVersion'] = options.mjVersion;
@@ -1985,6 +1990,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
             if (driverResult.replay !== undefined) {
                 result.replay = driverResult.replay;
+            }
+            if (driverResult.diagnostics !== undefined) {
+                result.diagnostics = driverResult.diagnostics;
             }
             if (driverResult.resolvedModels && driverResult.resolvedModels.length > 0) {
                 result.resolvedModels = [...driverResult.resolvedModels];

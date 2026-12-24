@@ -884,7 +884,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (93 classes)
+// @memberjunction/ng-core-entity-forms (97 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -934,6 +934,7 @@ import {
     MJListFormComponentExtended,
     MJListFormPolicy,
     MJQueryFormComponentExtended,
+    MJQueryFormPolicy,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
     MJRubricCriterionFormComponentExtended,
@@ -956,6 +957,9 @@ import {
     MLModelFormPolicy,
     ProjectHierarchyPanel,
     QueryCategoryHierarchyPanel,
+    QueryHeroHeaderPanel,
+    QueryPreviewStudioPanel,
+    QuerySqlStudioPanel,
     RLSEnforcementBadgePanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
@@ -981,8 +985,9 @@ import {
     UserViewCategoryHierarchyPanel,
 } from '@memberjunction/ng-core-entity-forms';
 
-// @memberjunction/ng-dashboard-viewer (10 classes)
+// @memberjunction/ng-dashboard-viewer (11 classes)
 import {
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -2095,6 +2100,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJListFormComponentExtended,
     MJListFormPolicy,
     MJQueryFormComponentExtended,
+    MJQueryFormPolicy,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
     MJRubricCriterionFormComponentExtended,
@@ -2117,6 +2123,9 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MLModelFormPolicy,
     ProjectHierarchyPanel,
     QueryCategoryHierarchyPanel,
+    QueryHeroHeaderPanel,
+    QueryPreviewStudioPanel,
+    QuerySqlStudioPanel,
     RLSEnforcementBadgePanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
@@ -2140,6 +2149,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     UserHeaderPanel,
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -2245,15 +2255,15 @@ const CLASS_REGISTRATIONS_4: any[] = [
     DuplicateDetectionResourceComponent,
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     EventMonitorComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
     GridWidthLabComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
@@ -2376,7 +2386,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1106;
+export const CLASS_REGISTRATIONS_COUNT = 1111;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

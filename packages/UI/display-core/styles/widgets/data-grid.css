@@ -440,7 +440,11 @@
   color: var(--mj-text-muted);
 }
 
-.mj-grid-cell-link {
+.mj-grid-cell-link,
+.mj-display-grid .ag-cell a.mj-grid-cell-link {
+  font-size: inherit;
+  font-family: inherit;
+  line-height: inherit;
   color: var(--mj-brand-primary);
   text-decoration: none;
   overflow: hidden;

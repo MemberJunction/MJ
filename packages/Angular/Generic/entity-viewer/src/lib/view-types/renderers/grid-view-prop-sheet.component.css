@@ -487,3 +487,12 @@
   background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
   color: var(--mj-status-warning-text, var(--mj-text-primary));
 }
+
+.grid-picker-group-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--mj-text-muted);
+  padding: 6px 4px 2px;
+}

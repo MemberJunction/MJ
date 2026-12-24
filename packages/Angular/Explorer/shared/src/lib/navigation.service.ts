@@ -206,6 +206,7 @@ export class NavigationService implements OnDestroy {
   public readonly ResourceLoaded$ = this.resourceLoaded$.asObservable();
 
   private dashboardEditModeRequests = new Subject<string>();
+  private dashboardRecordKeyRequests = new Subject<{ TabId: string; DashboardId: string; RecordKey: string | null }>();
 
   private beforeNavigate$ = new Subject<BeforeNavigateEvent>();
   /**
@@ -1252,6 +1253,10 @@ export class NavigationService implements OnDestroy {
     }
     let forceNew = this.shouldForceNewTab(options);
 
+    const normalizedRecordKey = options?.recordKey !== undefined
+      ? (options.recordKey && options.recordKey.trim().length > 0 ? options.recordKey.trim() : null)
+      : undefined;
+
     const request: TabRequest = {
       ApplicationId: appId,
       Title: dashboardName,
@@ -1260,6 +1265,7 @@ export class NavigationService implements OnDestroy {
         dashboardId,
         recordId: dashboardId, // Also needed in Configuration for tab-container.component to populate ResourceRecordID
         ...(options?.openInEditMode ? { [DASHBOARD_EDIT_MODE_REQUEST_KEY]: true } : {}),
+        ...(normalizedRecordKey ? { recordKey: normalizedRecordKey } : {}),
       },
       ResourceRecordId: dashboardId,
       IsPinned: options?.pinTab || false
@@ -1269,10 +1275,29 @@ export class NavigationService implements OnDestroy {
     forceNew = this.handleSingleResourceModeTransition(forceNew, request);
 
     const tabId = forceNew ? this.workspaceManager.OpenTabForced(request, appColor) : this.workspaceManager.OpenTab(request, appColor);
+    const mergedQueryParams: Record<string, string | null> = {
+      ...(options?.queryParams ?? {}),
+      ...(normalizedRecordKey !== undefined ? { recordKey: normalizedRecordKey } : {}),
+    };
+    if (normalizedRecordKey !== undefined) {
+      this.workspaceManager.UpdateTabConfiguration(tabId, { recordKey: normalizedRecordKey ?? undefined });
+      this.dashboardRecordKeyRequests.next({ TabId: tabId, DashboardId: dashboardId, RecordKey: normalizedRecordKey });
+    }
+    if (Object.keys(mergedQueryParams).length > 0) {
+      this.applyQueryParamsToTab(tabId, mergedQueryParams);
+    }
     if (options?.openInEditMode) {
       this.requestEditModeInOpenTab(tabId);
     }
     return tabId;
+  }
+
+  /** Persists a dashboard tab's active bound recordKey into its TabConfiguration so restores match the picker/URL. */
+  public UpdateDashboardTabRecordKey(tabId: string | null | undefined, recordKey: string | null): void {
+    const id = tabId?.trim();
+    if (!id) return;
+    const normalized = recordKey && recordKey.trim().length > 0 ? recordKey.trim() : undefined;
+    this.workspaceManager.UpdateTabConfiguration(id, { recordKey: normalized });
   }
 
   /**
@@ -1281,6 +1306,11 @@ export class NavigationService implements OnDestroy {
    */
   public get DashboardEditModeRequested$(): Observable<string> {
     return this.dashboardEditModeRequests.asObservable();
+  }
+
+  /** Emits when OpenDashboard targets a dashboard tab with an explicit recordKey so reused open tabs switch records live. */
+  public get DashboardRecordKeyRequested$(): Observable<{ TabId: string; DashboardId: string; RecordKey: string | null }> {
+    return this.dashboardRecordKeyRequests.asObservable();
   }
 
   /**
@@ -1522,6 +1552,16 @@ export class NavigationService implements OnDestroy {
   ): string {
     if (!event || !event.Options) {
       return '';
+    }
+    if (event.TargetKind === 'dashboard' && event.Options.DashboardID) {
+      return this.OpenDashboard(
+        event.Options.DashboardID,
+        event.Options.DashboardName || event.Options.Label || 'Dashboard',
+        {
+          ...options,
+          ...(event.Options.BoundRecordKey ? { recordKey: event.Options.BoundRecordKey } : {}),
+        }
+      );
     }
     if (event.TargetKind === 'query' && event.Options.QueryID) {
       return this.OpenQuery(
