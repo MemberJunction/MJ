@@ -2,13 +2,13 @@
 
 This document records the **dependency- and import-audited** migration of every MemberJunction package declaring `"mjUILayer"` (and/or `"mjUILayerExports"`) from the legacy four-layer aliases (`runtime`, `widgets`, `surface`, `shell`) to the canonical `L0`–`L5` framework-suffix taxonomy.
 
-> Generated deterministically by [`scripts/audit-ui-layers.mjs`](../scripts/audit-ui-layers.mjs) — **no blind renames**. Every package was scanned across `dependencies`, `peerDependencies`, `exports` subpaths, transitive `@memberjunction/*` dependencies, and comment-stripped source imports.
+> Generated deterministically by [`scripts/audit-ui-layers.mjs`](../../scripts/audit-ui-layers.mjs) — **no blind renames**. Every package was scanned across `dependencies`, `peerDependencies`, `exports` subpaths, transitive `@memberjunction/*` dependencies, and comment-stripped source imports.
 
 ## Summary
 
 - **Total audited packages:** 128
 - **CI enforcement:** `npm run check:standards` (`packages/Standards/src/checks/ui-layers.ts`)
-- **Canonical guide:** [UI Layering Guide](UI_LAYERING_GUIDE.md)
+- **Canonical guide:** [UI Layering Guide](../../guides/UI_LAYERING_GUIDE.md)
 
 ### Counts Before vs. After
 

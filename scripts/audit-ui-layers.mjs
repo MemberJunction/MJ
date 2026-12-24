@@ -12,7 +12,7 @@
  * Usage:
  *   node scripts/audit-ui-layers.mjs                  # Print summary + anomalies
  *   node scripts/audit-ui-layers.mjs --json           # Print full JSON audit
- *   node scripts/audit-ui-layers.mjs --write-table    # Regenerate guides/UI_LAYER_MIGRATION_TABLE.md
+ *   node scripts/audit-ui-layers.mjs --write-table    # Regenerate plans/archive/UI_LAYER_MIGRATION_TABLE.md
  *   node scripts/audit-ui-layers.mjs --baseline=HEAD --write-table  # Use git ref for "Before" column
  *   node scripts/audit-ui-layers.mjs --apply          # Update package.json mjUILayer / mjUILayerExports
  *
@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 const PACKAGES_DIR = join(REPO_ROOT, 'packages');
-const OUTPUT_TABLE_PATH = join(REPO_ROOT, 'guides', 'UI_LAYER_MIGRATION_TABLE.md');
+const OUTPUT_TABLE_PATH = join(REPO_ROOT, 'plans', 'archive', 'UI_LAYER_MIGRATION_TABLE.md');
 
 const SKIP_DIRS = new Set([
     'node_modules',

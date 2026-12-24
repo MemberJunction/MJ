@@ -9,8 +9,8 @@ const SAMPLE_SCHEMA: IDatasetSchema = {
   Name: 'Event Registration Rollup',
   Fields: [
     { Name: 'EventName', DisplayName: 'Event', DataType: 'string', SemanticRole: 'category' },
-    { Name: 'Region', DisplayName: 'Region', DataType: 'string', SemanticRole: 'country' },
-    { Name: 'EventDate', DisplayName: 'Event Date', DataType: 'date', SemanticRole: 'date' },
+    { Name: 'Region', DisplayName: 'Region', DataType: 'string', SemanticRole: 'region' },
+    { Name: 'EventDate', DisplayName: 'Event Date', DataType: 'date', SemanticRole: 'start-date' },
     { Name: 'Registrations', DisplayName: 'Registrations', DataType: 'number', SemanticRole: 'currency' },
     { Name: 'Revenue', DisplayName: 'Revenue', DataType: 'number', SemanticRole: 'currency' },
     { Name: 'Latitude', DisplayName: 'Latitude', DataType: 'number', SemanticRole: 'latitude' },

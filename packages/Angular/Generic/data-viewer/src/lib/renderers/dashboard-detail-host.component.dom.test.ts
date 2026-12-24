@@ -4,7 +4,7 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { GridDetailDashboardPanelConfig } from '@memberjunction/display-core';
 import {
   MJ_GRID_DASHBOARD_DETAIL_RENDERER,
-  type GridDashboardDetailMountOptions,
+  type GridDashboardDetailMountRequest,
   type GridDashboardDetailRenderer,
 } from '../contracts/grid-dashboard-detail.contracts';
 import {
@@ -63,10 +63,10 @@ describe('DashboardDetailHostComponent (DOM)', () => {
   it('mounts via MJ_GRID_DASHBOARD_DETAIL_RENDERER, updates bound record in place, forwards events, and destroys cleanly', async () => {
     const updateSpy = vi.fn();
     const destroySpy = vi.fn();
-    let capturedOpts: GridDashboardDetailMountOptions | null = null;
+    const mountCalls: GridDashboardDetailMountRequest[] = [];
     const renderer: GridDashboardDetailRenderer = {
       MountDashboard: vi.fn(async (_vcr, opts) => {
-        capturedOpts = opts;
+        mountCalls.push(opts);
         return {
           UpdateBoundRecord: updateSpy,
           Destroy: destroySpy,
@@ -95,6 +95,8 @@ describe('DashboardDetailHostComponent (DOM)', () => {
     fixture.detectChanges();
 
     expect(renderer.MountDashboard).toHaveBeenCalledTimes(1);
+    const capturedOpts = mountCalls[0];
+    expect(capturedOpts).toBeDefined();
     expect(capturedOpts?.DashboardID).toBe('11111111-1111-4111-8111-111111111111');
     expect(capturedOpts?.BoundEntityName).toBe('MJ: AI Agents');
     expect(capturedOpts?.BoundRecordKey).toBe('ID|rec-1');

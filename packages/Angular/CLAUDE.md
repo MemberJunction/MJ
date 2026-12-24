@@ -97,7 +97,7 @@ There is a known multi-provider migration in flight — many existing Angular co
 > shells, plus `"mjUILayerExports"` for multi-entrypoint packages). The full model — including the
 > `MJCancellableEventArgs` (`Before*`/`After*`) contract, per-layer data-access rules, and the
 > `mj standards check` gate — is in **[/guides/UI_LAYERING_GUIDE.md](../../guides/UI_LAYERING_GUIDE.md)**
-> (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../guides/UI_LAYER_MIGRATION_TABLE.md)).
+> (audited mapping: [UI_LAYER_MIGRATION_TABLE.md](../../plans/archive/UI_LAYER_MIGRATION_TABLE.md)).
 
 ### Generic Components MUST NOT Import Router
 

@@ -21,16 +21,18 @@ function makeEngine(
     return engine;
 }
 
-describe('DashboardEngine.GetDashboardPermissions — Global vs User scope', () => {
+describe('DashboardEngine.GetDashboardPermissions — Global vs non-Global scope', () => {
     const OWNER_ID = '11111111-1111-4111-8111-111111111111';
     const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
     const GLOBAL_DASH_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const PRIVATE_DASH_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const APP_DASH_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const PERSONAL_DASH_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
-    it('grants CanRead=true and CanEdit=false for Scope === Global dashboards to non-owner authenticated users', () => {
+    it('grants CanRead=true and CanEdit=false for Scope === Global dashboards while keeping App and null-scope dashboards restricted', () => {
         const engine = makeEngine([
             { ID: GLOBAL_DASH_ID, Name: 'Organization 360 Insights', UserID: OWNER_ID, Scope: 'Global', CategoryID: null },
-            { ID: PRIVATE_DASH_ID, Name: 'Private Draft', UserID: OWNER_ID, Scope: 'User', CategoryID: null },
+            { ID: APP_DASH_ID, Name: 'App Scoped Draft', UserID: OWNER_ID, Scope: 'App', CategoryID: null },
+            { ID: PERSONAL_DASH_ID, Name: 'Personal Draft', UserID: OWNER_ID, Scope: null, CategoryID: null },
         ]);
 
         const globalPerms = engine.GetDashboardPermissions(GLOBAL_DASH_ID, OTHER_USER_ID);
@@ -42,15 +44,17 @@ describe('DashboardEngine.GetDashboardPermissions — Global vs User scope', () 
         expect(globalPerms.PermissionSource).toBe('global');
         expect(engine.CanUserReadDashboard(GLOBAL_DASH_ID, OTHER_USER_ID)).toBe(true);
 
-        // Private Scope='User' dashboard remains strictly denied to non-owners
-        const privatePerms = engine.GetDashboardPermissions(PRIVATE_DASH_ID, OTHER_USER_ID);
-        expect(privatePerms.CanRead).toBe(false);
-        expect(privatePerms.PermissionSource).toBe('none');
-        expect(engine.CanUserReadDashboard(PRIVATE_DASH_ID, OTHER_USER_ID)).toBe(false);
+        // Non-global Scope='App' and Scope=null dashboards remain strictly denied to non-owners
+        for (const restrictedId of [APP_DASH_ID, PERSONAL_DASH_ID]) {
+            const restrictedPerms = engine.GetDashboardPermissions(restrictedId, OTHER_USER_ID);
+            expect(restrictedPerms.CanRead).toBe(false);
+            expect(restrictedPerms.PermissionSource).toBe('none');
+            expect(engine.CanUserReadDashboard(restrictedId, OTHER_USER_ID)).toBe(false);
+        }
 
-        // GetAccessibleDashboards returns only the Global dashboard for the non-owner, and both for the owner
+        // GetAccessibleDashboards returns only the Global dashboard for the non-owner, and all three for the owner
         expect(engine.GetAccessibleDashboards(OTHER_USER_ID).map((d) => d.ID)).toEqual([GLOBAL_DASH_ID]);
-        expect(engine.GetAccessibleDashboards(OWNER_ID).map((d) => d.ID)).toEqual([GLOBAL_DASH_ID, PRIVATE_DASH_ID]);
+        expect(engine.GetAccessibleDashboards(OWNER_ID).map((d) => d.ID)).toEqual([GLOBAL_DASH_ID, APP_DASH_ID, PERSONAL_DASH_ID]);
     });
 
     it('preserves owner full rights, direct permission overrides on Global dashboards, and fails closed on empty userId', () => {

@@ -8,6 +8,7 @@ import {
   MJ_GRID_DASHBOARD_DETAIL_RENDERER,
   MJ_VISITED_DASHBOARD_IDS,
   type DashboardDetailCatalogProvider,
+  type GridDashboardDetailCatalogResult,
   type GridDashboardDetailMountHandle,
   type GridDashboardDetailMountRequest,
   type GridDashboardDetailRenderer,
@@ -245,7 +246,7 @@ describe('MasterDetailPropSheetComponent — Record Dashboard discovery & 1-clic
 
   it('discovers Direct and FK-bound dashboards and adds them to masterDetail panels on click', async () => {
     const catalogProvider: DashboardDetailCatalogProvider = {
-      ListDashboardsForEntity: vi.fn(async () => ({
+      ListDashboardsForEntity: vi.fn(async (): Promise<GridDashboardDetailCatalogResult> => ({
         DirectMatches: [
           {
             DashboardID: '11111111-1111-4111-8111-111111111111',

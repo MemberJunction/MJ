@@ -11,7 +11,7 @@ fork, without a routing dependency, and without copy-and-paste.
 >
 > **Boundary 1:** nothing at L0–L1 may depend on `@memberjunction/core*` or `core-entities`; nothing below L4 may import `@angular/router` or any Explorer package. **Boundary 2:** nothing at L4 may contain domain logic or presentation a widget should own.
 >
-> Layers talk **downward with props / `@Input()`** and **upward with events / `@Output()`**, using the canonical `L0` `MJCancellableEventArgs` (`Before*` / `After*`) cancelable event contract. Enforce it with `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)) via `"mjUILayer"` and optional per-subpath `"mjUILayerExports"`. See the [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md) for the audited mapping of all 128 MJ packages.
+> Layers talk **downward with props / `@Input()`** and **upward with events / `@Output()`**, using the canonical `L0` `MJCancellableEventArgs` (`Before*` / `After*`) cancelable event contract. Enforce it with `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)) via `"mjUILayer"` and optional per-subpath `"mjUILayerExports"`. See the [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md) for the audited mapping of all 128 MJ packages.
 
 > **New to MJ UI, or deciding how to build something?** Start with
 > [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)).
@@ -437,7 +437,7 @@ A package opts in by declaring its canonical layer (and optional `"mjUILayerExpo
 }
 ```
 
-Canonical values are validated against `/^L([0-5])([A-Z]{0,2})$/`. Legacy four-layer aliases (`runtime`, `widgets`, `surface`, `shell`) remain accepted solely for backward compatibility with downstream OpenApps — all 128 declared MJ packages have been migrated to canonical `L0`–`L5` values (see [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md)).
+Canonical values are validated against `/^L([0-5])([A-Z]{0,2})$/`. Legacy four-layer aliases (`runtime`, `widgets`, `surface`, `shell`) remain accepted solely for backward compatibility with downstream OpenApps — all 128 declared MJ packages have been migrated to canonical `L0`–`L5` values (see [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md)).
 
 | Layer value | Level & Target | What the gate checks |
 |---|---|---|
@@ -481,7 +481,7 @@ postdates the repo's `StandardsVersion` is reported as available and does not ru
 lets MJ ship new standards continuously without a repo on an older version waking up to a red
 build it did not ask for.
 
-**In this repo every `packages/Angular/**` and `packages/UI/**` package is declared and passing** — 128 packages audited and migrated across `packages/` (see [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md)). Once a tree is clean, **lock it**:
+**In this repo every `packages/Angular/**` and `packages/UI/**` package is declared and passing** — 128 packages audited and migrated across `packages/` (see [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md)). Once a tree is clean, **lock it**:
 
 ```jsonc
 "ui-layers": {
@@ -637,7 +637,7 @@ compatibility** with MJ Desktop:
 
 ## Related
 
-- [UI Layer Migration Table](UI_LAYER_MIGRATION_TABLE.md) — Dependency-audited mapping of all 128 MJ packages to `L0`–`L5` (`A`/`R`/`RN`) + `mjUILayerExports`
+- [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md) — Dependency-audited mapping of all 128 MJ packages to `L0`–`L5` (`A`/`R`/`RN`) + `mjUILayerExports`
 - [Navigation & Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — why `NavigationService`, never `Router`
 - [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) — the L1A–L4A stack for entity forms
 - [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — the L0–L4A stack with adapters

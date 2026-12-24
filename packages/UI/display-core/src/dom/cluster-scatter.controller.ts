@@ -870,7 +870,7 @@ export class MJClusterScatterController extends BaseDisplayController<
         }),
       );
       btn.appendChild(glyphSvg);
-      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-label' }, label));
+      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-label legend-label' }, label));
       btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-cluster-legend-count' }, String(hull.PointCount)));
       this.Listen(btn, 'click', () => this.SelectClusterPoint(hull.ClusterId, null));
 
