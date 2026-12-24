@@ -96,7 +96,43 @@ Link directly to any built-in view from dashboards, docs, notifications, or exte
 
 ---
 
-## 4. Layer 2: BizApp Open App Built-In Views
+## 4. Entity-Bound Record Dashboards (Inline Side-by-Side Row Expansion)
+
+Alongside standalone built-in views, MemberJunction supports **Entity-Bound Record Dashboards** (`UIConfigDetails.BoundEntityName` + `Properties` + 12-column `cardGrid` layouts of parameterized `View` parts) that mount directly inside **Grid Row Expansion (`type: 'dashboard'`)** via `GridDetailDashboardPanelConfig`. Expanding a single row renders side-by-side Charts, Pivot heatmaps, Timelines, and Grids scoped automatically to the expanded record's `CompositeKey` — or to an outbound foreign-key parent via `sourceForeignKeyField` — with a built-in **Open Full Dashboard** action.
+
+### Layer 1 — MJ Core 360° Record Dashboards
+
+Shipped in `metadata/dashboards/.record-dashboards.json` (paired with parameterized companion views in `metadata/user-views/.record-dashboard-views.json`):
+
+| Record Dashboard | Bound Entity | Side-by-Side Panels | Stable Dashboard ID |
+|---|---|---|---|
+| **AI Agent 360 — Record Dashboard** | `MJ: AI Agents` | Run Duration & Status Trend (`Chart`), Cost & Token Breakdown (`Pivot`), Recent Runs (`Grid`), Bound Prompts & Actions | `1E56A5C1-802E-4AD8-80E5-6584BDCC05C8` |
+| **Entity Architecture 360 — Record Dashboard** | `MJ: Entities` | Field Type & Governance Mix (`Chart` / `Pivot`), Fields Catalog (`Grid`), Relationships & Role Permissions | `1AD143F9-F310-4758-AEE9-904113FA91BC` |
+| **User Activity 360 — Record Dashboard** | `MJ: Users` | Audit Activity Breakdown (`Chart`), Role Assignments & Owned Views (`Grid`), Audit Trail (`Timeline` / `Grid`) | `7362F8C8-A42D-4751-8B63-0A479C46CD4D` |
+
+### Layer 2 — BizApp Open App 360° Record Dashboards Pattern
+
+BizApp Open Apps extend the exact same Entity-Bound Record Dashboard contract in `metadata/dashboards/.record-dashboards.json` + `metadata/user-views/.record-dashboard-views.json` + `metadata/resource-permissions/.record-dashboards-permissions.json` (with `metadata/.mj-sync.json` `directoryOrder` placing **`user-views` → `dashboards` → `resource-permissions`**):
+
+| BizApp | Record Dashboard | Bound Entity | Master-Detail Wiring | Stable Dashboard ID |
+|---|---|---|---|---|
+| `bizapps-common` | **Person 360 — Record Dashboard** | `MJ_BizApps_Common: People` | Direct `@ID` on `People — Directory & Party Inspector` | `5B3A4BD8-942E-40F9-B72E-59167B4265CD` |
+| `bizapps-common` | **Organization 360 — Record Dashboard** | `MJ_BizApps_Common: Organizations` | Direct `@ID` on `Organizations — Hierarchy & Staff Console` | `23587A2C-685D-41F0-8FDA-E1500C8324F9` |
+| `bizapps-orders` | **Order Fulfillment & Financial 360 — Record Dashboard** | `MJ_BizApps_Orders: Order Headers` | Direct `@ID` on `Orders — Order-to-Cash Master Console` | `F15BF70D-3F0D-496D-83FC-AE7D5D9FC19D` |
+| `bizapps-orders` | **Customer Order Analytics — Record Dashboard** | `MJ_BizApps_Common: People` | Cross-entity `sourceForeignKeyField: "BillToPersonID"` on `Orders — Order-to-Cash Master Console` (also directly mountable on any `People` grid) | `85651D05-5CAD-4D34-9274-09DB548FF053` |
+| `bizapps-sales` | **Deal Room 360 — Record Dashboard** | `MJ_BizApps_Sales: Deals` | Direct `@ID` on `Deals — Master-Detail Deal Console` | `8EF21485-1BBB-49DD-BF67-21DC00B7C5F5` |
+| `bizapps-contracts` | **Contract Obligations & Renewal Watch — Record Dashboard** | `MJ_BizApps_Contracts: Contracts` | Direct `@ID` on `Contracts — Lifecycle & Redline Console` (incl. `ID = @ID OR ParentContractID = @ID` amendment rollups) | `3423295C-F08F-4742-A524-B3DF56F69B40` |
+
+### Record Dashboard Schema & Security Checklist
+
+1. **Dashboard Declaration (`MJ: Dashboards`):** Set `Type: "Config"`, `Scope: "Global"`, `EnvironmentID: "@lookup:MJ: Environments.Name=Default"`, `ApprovalStatus: "Approved"`, `UserID: "@lookup:MJ: Users.Email=not.set@nowhere.com"`, and native JSON `UIConfigDetails` with `BoundEntityName`, `layoutMode: "card-grid"`, `Properties: [{ Name: "ID", Type: "uuid", IsRequired: true }]`, and 12-column `cardGrid.globalLayout.placements[]`.
+2. **Binding Companion Views:** Parameterize companion views via `Properties: [{ Name: "<Input>", Type: "uuid" | "string", Target: { Field: "<FKField>", Operator: "=" } }]` mapped by `inputMappings: [{ Input, Property: "ID" }]`, or use `extraFilter` with declared `@ID` tokens (e.g., `"FromPersonID = @ID OR ToPersonID = @ID"` or `"ID = @ID OR ParentContractID = @ID"`). `uuid` → `string` binding is type-compatible for polymorphic `RecordID` columns.
+3. **Grid Row Expansion Panel (`GridDetailDashboardPanelConfig`):** Add a panel in `masterDetail.panels[]` with `type: "dashboard"`, `kind: "dashboard"`, `dashboardId`, `boundEntityName`, `showOpenFullButton: true`, and optional `sourceForeignKeyField` when pivoting through an outbound FK (such as `Order Headers.BillToPersonID` → `People`).
+4. **Permissions & Sync Order:** Grant `Role = UI`, `PermissionLevel = View`, `Status = Approved` in `MJ: Resource Permissions` for **both** `ResourceType = Dashboards` (so `DashboardEngine.CanUserReadDashboard()` authorizes inline mounting) and every companion `ResourceType = User Views`. Order `metadata/.mj-sync.json` as `user-views` → `dashboards` → `resource-permissions`.
+
+---
+
+## 5. Layer 2: BizApp Open App Built-In Views
 
 Every BizApp Open App in `MemberJunction/bizapps-*` follows this exact same convention:
 
@@ -118,7 +154,7 @@ When authoring BizApp views, match the viewing modality to the business domain:
 
 ---
 
-## 5. Authoring & Governance Standard (How to Add New Built-In Views)
+## 6. Authoring & Governance Standard (How to Add New Built-In Views)
 
 Follow this checklist whenever adding or updating a built-in view in any repo:
 
