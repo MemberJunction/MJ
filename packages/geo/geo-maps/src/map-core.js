@@ -33,11 +33,14 @@ var MapCore = (function () {
     // Helpers
     // ================================================================
 
-    /** Escape HTML for safe popup content. */
+    /** Escape HTML for safe text and attribute popup content (including quotes). */
     function escapeHtml(text) {
-        var div = document.createElement('div');
-        div.textContent = String(text);
-        return div.innerHTML;
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     /** Read a field from a record, supporting BaseEntity .Get() and plain objects. */

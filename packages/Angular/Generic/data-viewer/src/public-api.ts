@@ -30,3 +30,5 @@ export * from './lib/renderers/hierarchy-data-renderer.component';
 export * from './lib/prop-sheets/master-detail-prop-sheet.component';
 export * from './lib/data-viewer/data-viewer.component';
 export * from './lib/data-viewer.module';
+
+export { BuildRowKey, RowKeysEqual } from './lib/helpers/fls-fk.helper';

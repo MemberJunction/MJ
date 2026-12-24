@@ -402,7 +402,7 @@ function classifyPackage(entry) {
     const hasTransitiveMJCore = transitiveMJ.some((d) => RE_MJ_CORE.test(d) || RE_MJ_CORE_ENTITIES.test(d));
     const hasDOM = usage.includes('document/window');
 
-    // Pure Svelte packages (L1S / L2S / L3S)
+    // Pure Svelte packages (L1S / L2S)
     if (hasSvelte && !hasAngular && !hasReact) {
         if (!hasMJCore && !hasTransitiveMJCore) {
             return {
@@ -789,20 +789,20 @@ function renderMigrationTableMarkdown(audited) {
     lines.push('## Classification Methodology');
     lines.push('');
     lines.push('1. **Multi-entrypoint overrides** (`@memberjunction/ui-primitives-core`, `@memberjunction/display-core`, `@memberjunction/viewing-core`) declare exact per-subpath `"mjUILayerExports"`.');
-    lines.push('2. **Shell / Host (`L5A` / `L5R`)**: Enumerable list of navigation, bootstrap, and host packages (`ng-bootstrap`, `ng-explorer-app`, `ng-explorer-core`, `ng-public-host`, `ng-shared`, `react-display-showcase`).');
-    lines.push('3. **Explorer / App Surfaces (`L4A`)**: Packages under `packages/Angular/Explorer/**` (excluding shells), `ng-bootstrap-lite`, and any package declaring `@memberjunction/ng-shared` (including `ng-file-storage` — see Notable Findings below).');
+    lines.push('2. **Shell / Host (`L5A` / `L5R`)**: Enumerable list of navigation, bootstrap, and host packages (`ng-bootstrap`, `ng-bootstrap-lite`, `ng-explorer-app`, `ng-explorer-core`, `ng-explorer-modules`, `ng-public-host`, `ng-workspace-initializer`, `tours-example-angular-host`, `react-display-showcase`).');
+    lines.push('3. **Explorer / App Surfaces (`L4A`)**: Packages under `packages/Angular/Explorer/**` (excluding L5A shells, including `ng-shared`) and any package declaring `@memberjunction/ng-shared`.');
     lines.push('4. **Framework-free TS (`L0` / `L1` / `L2` / `L3`)**: No `@angular/*`, `react`, or `react-native` dependencies/imports. Split by zero MJ/zero DOM (`L0`), zero MJ core with DOM or `global` (`L1`), MJ-aware generic (`L2`), and MJ-aware domain/source-bound (`L3`).');
     lines.push('5. **Pure React (`L1R`)**: React widget libraries with zero `@angular/*`, `@memberjunction/core*`, or `core-entities`.');
     lines.push('6. **Angular Widgets (`L1A` / `L2A` / `L3A`)**:');
     lines.push('   - **`L1A`**: Zero direct or transitive `@memberjunction/core*`, `@memberjunction/core-entities`, or `@memberjunction/ng-base-*`.');
-    lines.push('   - **`L2A`**: MJ-aware generic/source-agnostic widgets & infrastructure (either explicitly classified during Waves 2–3 — `ng-data-viewer`, `ng-clustering`, `ng-hierarchy-tree`, `ng-map-view` — or having no direct `RunView`/`RunQuery`/`RunReport`/`GetEntityObject`/`BaseEngine`/`BaseForm*` persistence calls and not in the domain-composite set).');
+    lines.push('   - **`L2A`**: MJ-aware generic/source-agnostic widgets & infrastructure (either explicitly classified during Waves 2–3 — `ng-data-viewer`, `ng-map-view`, `ng-shared-generic` — or having no direct `RunView`/`RunQuery`/`RunReport`/`GetEntityObject`/`BaseEngine`/`BaseForm*` persistence calls and not in the domain-composite set).');
     lines.push('   - **`L3A`**: Source-bound and domain composite Angular packages (direct persistence/entity/view/query/form binding, or domain-specific composites).');
     lines.push('');
     lines.push('## Notable Findings & Reviewed Exceptions');
     lines.push('');
     lines.push('- **`@memberjunction/ui-primitives-core` (`L0` + `mjUILayerExports`)**: Previously `"runtime"`; now declares `"mjUILayer": "L0"` with per-subpath `"mjUILayerExports"` (`.`/`./core`/`./catalog` → `L0`, `./angular` → `L1A`, `./react`/`./component-spec` → `L1R`, `./react-native` → `L1RN`). Four G3 parity test files under `src/__tests__/` and two G6 Playwright harness files under `tests/playwright/harness/` carry `mj-ui-layers-allow` comments because they intentionally import `react` / `react-dom` / `react-native` / `@angular/core` to verify cross-framework parity against the subpath bindings.');
     lines.push('- **`@memberjunction/ng-ui-components`, `ng-communications`, `ng-generic-dialog`, `ng-html-editor`, `ng-markdown`, `ng-realtime-media` (`widgets` → `L1A`)**: Dependency and import audit proved zero direct or transitive dependency on `@memberjunction/core*`, `@memberjunction/core-entities`, or `@memberjunction/ng-base-*`.');
-    lines.push('- **`@memberjunction/ng-file-storage` (`surface` → `L4A`)**: Declares `@memberjunction/ng-shared` in `package.json` (unused in `src/`), so it accurately remains in `L4A` until that unused dependency is removed in a follow-up cleanup.');
+    lines.push('- **`@memberjunction/ng-file-storage` (`L3A`)**: Unused `@memberjunction/ng-shared` dependency removed so Generic L2A/L3A packages remain free of transitive `@angular/router` leakage.');
     lines.push('- **`@memberjunction/ai-control-security-core` & `@memberjunction/graph` (`runtime` → `L0`)**: Pure TypeScript with zero framework, zero DOM, and zero MJ dependencies.');
     lines.push('- **`@memberjunction/livekit-room-core` (`runtime` → `L1`)**: Browser/DOM runtime with zero `@memberjunction/core*` dependencies (uses `@memberjunction/global` and `@memberjunction/ai-realtime-client`).');
     lines.push('- **`@memberjunction/dashboards-core`, `mj-livekit-core`, `tours-runtime` (`runtime` → `L3`)**: Framework-free packages that import `@memberjunction/core` / `core-entities` for domain runtime state.');

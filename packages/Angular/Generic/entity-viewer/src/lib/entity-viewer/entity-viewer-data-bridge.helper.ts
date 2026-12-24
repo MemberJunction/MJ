@@ -223,6 +223,7 @@ export function ComputeSafeDisplayConfigSignature(config: IDisplayConfiguration 
  */
 export function ProjectGridStateToFieldOverrides(
   gridState: ViewGridState | null | undefined,
+  existingOverrides?: readonly IFieldDisplayOverride[] | null,
 ): {
   FieldOverrides: IFieldDisplayOverride[];
   PinnedLeftFields: string[];
@@ -230,14 +231,27 @@ export function ProjectGridStateToFieldOverrides(
 } {
   const settings = gridState?.columnSettings ?? [];
   if (settings.length === 0) {
-    return { FieldOverrides: [], PinnedLeftFields: [], PinnedRightFields: [] };
+    return {
+      FieldOverrides: existingOverrides ? [...existingOverrides] : [],
+      PinnedLeftFields: [],
+      PinnedRightFields: [],
+    };
   }
+  const existingByName = new Map<string, IFieldDisplayOverride>();
+  for (const ov of existingOverrides ?? []) {
+    if (ov.fieldName) existingByName.set(ov.fieldName.toLowerCase(), ov);
+  }
+  const seen = new Set<string>();
   const overrides: IFieldDisplayOverride[] = [];
   const pinnedLeft: string[] = [];
   const pinnedRight: string[] = [];
   settings.forEach((col, idx) => {
     if (!col.Name) return;
+    const key = col.Name.toLowerCase();
+    seen.add(key);
+    const prev = existingByName.get(key);
     overrides.push({
+      ...(prev ?? {}),
       fieldName: col.Name,
       hidden: Boolean(col.hidden),
       sequence: col.orderIndex ?? idx,
@@ -247,6 +261,11 @@ export function ProjectGridStateToFieldOverrides(
     if (col.pinned === 'left') pinnedLeft.push(col.Name);
     else if (col.pinned === 'right') pinnedRight.push(col.Name);
   });
+  for (const [key, prev] of existingByName.entries()) {
+    if (!seen.has(key)) {
+      overrides.push(prev);
+    }
+  }
   return {
     FieldOverrides: overrides,
     PinnedLeftFields: pinnedLeft,

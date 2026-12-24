@@ -136,4 +136,42 @@ describe('EntityViewer L3A lift-and-shift parity (C1-C5, H1-H2, L2-L1)', () => {
     const cycSig = ComputeSafeDisplayConfigSignature(cyclic as unknown as IDisplayConfiguration);
     expect(cycSig).toContain('[Circular]');
   });
+
+  it('R2-L1-L3 & L3-L6: ProjectGridStateToFieldOverrides preserves non-grid override props and QuickCreate fails closed without user', async () => {
+    const existing = [
+      {
+        fieldName: 'Revenue',
+        format: { Kind: 'currency' as const, CurrencyCode: 'USD' },
+        semanticRole: 'currency' as const,
+      },
+      {
+        fieldName: 'Status',
+        colorMap: { Open: 'success' },
+      },
+    ];
+    const projected = ProjectGridStateToFieldOverrides(
+      {
+        columnSettings: [
+          { ID: 'c1', Name: 'Revenue', hidden: false, width: 180, orderIndex: 0 },
+        ],
+      },
+      existing,
+    );
+    const rev = projected.FieldOverrides.find((f) => f.fieldName === 'Revenue');
+    expect(rev?.width).toBe(180);
+    expect(rev?.format).toEqual({ Kind: 'currency', CurrencyCode: 'USD' });
+    expect(rev?.semanticRole).toBe('currency');
+    expect(projected.FieldOverrides.find((f) => f.fieldName === 'Status')?.colorMap).toEqual({ Open: 'success' });
+
+    const { PersistEntityViewerQuickCreate } = await import('./entity-viewer-mutation.bridge');
+    const entity = { Name: 'Tasks', Fields: [], GetUserPermisions: () => ({ CanCreate: true }) } as unknown as EntityInfo;
+    const noUserProvider = { CurrentUser: undefined } as unknown as import('@memberjunction/core').IMetadataProvider;
+    const outcome = await PersistEntityViewerQuickCreate({
+      Entity: entity,
+      Values: { Name: 'Test' },
+      Provider: noUserProvider,
+    });
+    expect(outcome.Success).toBe(false);
+    expect(outcome.ErrorMessage).toContain('permission');
+  });
 });

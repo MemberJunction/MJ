@@ -972,6 +972,16 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       this.emitStateChanged();
     });
 
+    ctrl.On('AfterColumnResize', (ev) => {
+      this.AfterColumnResize.emit(new AfterDataGridColumnResizeEventArgs(this, ev.Field, ev.Width));
+      this.emitStateChanged();
+    });
+
+    ctrl.On('AfterColumnMove', (ev) => {
+      this.AfterColumnMove.emit(new AfterDataGridColumnMoveEventArgs(this, ev.Field, ev.ToIndex));
+      this.emitStateChanged();
+    });
+
     ctrl.On('AfterRefresh', () => {
       this.pruneDisconnectedSlotViews();
     });

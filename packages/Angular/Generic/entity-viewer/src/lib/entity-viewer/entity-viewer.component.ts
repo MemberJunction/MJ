@@ -18,6 +18,7 @@ import {
   type DataViewerDataRequest,
   type DataViewerDrilldownNavigateEventArgs,
   type DataViewerDrilldownRequest,
+  BuildRowKey,
   type DataViewerEventMoveEventArgs,
   type DataViewerEventResizeEventArgs,
   type DataViewerKanbanMoveEventArgs,
@@ -1139,6 +1140,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   };
 
   private destroy$ = new Subject<void>();
+  private isDestroyed = false;
+  private rowMutationSeq = new Map<string, number>();
+  private cachedSelectedRowsKey = '';
+  private cachedSelectedRows: DisplayRecord[] = [];
+  private cachedAggSig = '';
+  private cachedCardAggregates: ViewGridAggregate[] = [];
+  private cachedColumnAggregates: ViewGridAggregate[] = [];
   private filterInput$ = new Subject<string>();
 
   /** Track if this is the first load (vs. load more) */
@@ -1536,6 +1544,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
     this._visibilityObserver?.disconnect();
     this._visibilityObserver = null;
     this.clearDynamicRendererCache();
@@ -1944,11 +1953,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         State: this.queryCursorState,
       });
 
-      const activeAggExpressions = (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false && Boolean(a.expression?.trim()));
+      const isGridActive = !this.UseDataViewerHost || this.DataViewerActiveViewType === 'Grid';
+      const activeAggExpressions = isGridActive
+        ? (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false && Boolean(a.expression?.trim()))
+        : [];
       if (activeAggExpressions.length > 0) {
         planned.DataParams.Aggregates = activeAggExpressions.map((a) => ({
           expression: a.expression,
-          alias: a.id || a.label || a.expression,
+          alias: a.id || a.expression,
         }));
         this.IsLoadingAggregates = true;
       } else {
@@ -1992,11 +2004,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.FilteredRecordCount = this.InternalRecords.length;
         if (result.AggregateResults && result.AggregateResults.length > 0) {
           const nextAggs = new Map<string, AggregateValue>();
-          const exprs = (resolvedGridState?.aggregates?.expressions ?? []).filter((a) => a.enabled !== false);
-          result.AggregateResults.forEach((aggRes, idx) => {
-            const key = exprs[idx]?.id ?? aggRes.alias ?? aggRes.expression;
-            nextAggs.set(key, aggRes.value ?? null);
-          });
+          for (const aggRes of result.AggregateResults) {
+            const key = aggRes.alias || aggRes.expression;
+            if (key) {
+              nextAggs.set(key, aggRes.value ?? null);
+            }
+          }
           this.AggregateValues = nextAggs;
         }
         this.IsLoadingAggregates = false;
@@ -2040,6 +2053,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       // outside Angular's zone, so detectChanges() alone may not flush properly.
       this.ngZone.run(() => {
         this.IsLoading = false;
+        this.IsLoadingAggregates = false;
         this.Pagination.isLoading = false;
         this.isInitialLoad = false;
         this.pushDynamicRendererInputs();   // keep a mounted plug-in renderer in sync with new data
@@ -3387,7 +3401,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const sanitizedExisting = StripUniversalSearchText(existingDisplayState);
     const serializedConfigs = this.serializeViewTypeConfigs();
     const canonicalGridState = this.resolveCanonicalGridState(storedConfig);
-    const projectedGridCols = ProjectGridStateToFieldOverrides(canonicalGridState);
+    const projectedGridCols = ProjectGridStateToFieldOverrides(
+      canonicalGridState,
+      sanitizedExisting?.universalSettings?.fieldOverrides,
+    );
     if (option) {
       // Strip transient runtime RunViewParams (e.g., live ViewEntity instances carrying RxJS subscriptions)
       // before placing config into canonical DisplayState so serialization never hits circular references.
@@ -3577,11 +3594,62 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return this.TotalRecordCount > this.CurrentPageSize || this.CurrentPageNumber > 1;
   }
 
-  /** Enabled card-style aggregates from canonical `GridState.aggregates` rendered in `<mj-aggregate-panel>`. */
-  public get ActiveCardAggregates(): ViewGridAggregate[] {
+  private refreshAggregateCachesIfNeeded(): void {
+    const isGrid = this.UseDataViewerHost && this.DataViewerActiveViewType === 'Grid';
+    if (!isGrid) {
+      if (this.cachedAggSig !== 'inactive') {
+        this.cachedAggSig = 'inactive';
+        this.cachedCardAggregates = [];
+        this.cachedColumnAggregates = [];
+      }
+      return;
+    }
     const gridState = this.resolveCanonicalGridState({});
-    const exprs = gridState?.aggregates?.expressions ?? [];
-    return exprs.filter((a) => a.enabled !== false && a.displayType !== 'column');
+    const exprs = (gridState?.aggregates?.expressions ?? []).filter(
+      (a) => a.enabled !== false && Boolean(a.expression?.trim()),
+    );
+    const sig = exprs.map((a) => `${a.id ?? ''}:${a.expression}:${a.displayType ?? 'card'}:${a.label ?? ''}`).join('|');
+    if (sig !== this.cachedAggSig) {
+      this.cachedAggSig = sig;
+      this.cachedCardAggregates = exprs.filter((a) => a.displayType !== 'column');
+      this.cachedColumnAggregates = exprs.filter((a) => a.displayType === 'column');
+    }
+  }
+
+  /** Enabled card-style aggregates from canonical `GridState.aggregates` rendered in `<mj-aggregate-panel>` (Grid view only). */
+  public get ActiveCardAggregates(): ViewGridAggregate[] {
+    this.refreshAggregateCachesIfNeeded();
+    return this.cachedCardAggregates;
+  }
+
+  /** Enabled column-style (footer) aggregates rendered in the Grid footer summary strip (Grid view only). */
+  public get ActiveColumnAggregates(): ViewGridAggregate[] {
+    this.refreshAggregateCachesIfNeeded();
+    return this.cachedColumnAggregates;
+  }
+
+  /** Formats a column-type footer aggregate value for display in the grid footer strip. */
+  public FormatColumnAggregateValue(agg: ViewGridAggregate): string {
+    const key = agg.id || agg.expression;
+    const val = this.AggregateValues.get(key);
+    if (val === null || val === undefined) return '—';
+    if (val instanceof Date) return val.toLocaleDateString();
+    const fmt = agg.format;
+    const prefix = fmt?.prefix ?? '';
+    const suffix = fmt?.suffix ?? '';
+    if (typeof val === 'number') {
+      const options: Intl.NumberFormatOptions = {
+        minimumFractionDigits: fmt?.decimals ?? 0,
+        maximumFractionDigits: fmt?.decimals ?? 2,
+        useGrouping: fmt?.thousandsSeparator !== false,
+      };
+      if (fmt?.currencyCode) {
+        options.style = 'currency';
+        options.currency = fmt.currencyCode;
+      }
+      return `${prefix}${new Intl.NumberFormat('en-US', options).format(val)}${suffix}`;
+    }
+    return `${prefix}${String(val)}${suffix}`;
   }
 
   /** Position of the aggregate panel (`'right'` or `'bottom'`). */
@@ -3590,27 +3658,68 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     return gridState?.aggregates?.display?.cardPosition === 'right' ? 'right' : 'bottom';
   }
 
-  /** Selected record objects matching `DataViewerSelectedKeys`. */
+  /** Matches a row against a data-viewer key (bare PK via `BuildRowKey`, `CompositeKey` `Field|Val`, or single-PK raw value). */
+  private doesRowMatchKey(row: DisplayRecord, targetLower: string, entity: EntityInfo): boolean {
+    if (this.EntitySchema) {
+      const dvKey = BuildRowKey(row, this.EntitySchema);
+      if (dvKey && dvKey.toLowerCase() === targetLower) return true;
+    }
+    const pk = BuildPkString(row as ViewingRecord, entity);
+    if (pk && pk.toLowerCase() === targetLower) return true;
+    if (entity.PrimaryKeys.length === 1) {
+      const pkName = entity.FirstPrimaryKey?.Name; // first-pk-ok: guarded by entity.PrimaryKeys.length === 1 above
+      if (pkName) {
+        const raw = row[pkName];
+        if (raw !== undefined && raw !== null && String(raw).toLowerCase() === targetLower) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Referentially stable selected record objects matching `DataViewerSelectedKeys`. */
   public get SelectedDisplayRecords(): DisplayRecord[] {
     const entity = this.EffectiveEntity;
-    if (!entity || this.DataViewerSelectedKeys.length === 0) return [];
+    const rows = this.DisplayRows;
+    if (!entity || this.DataViewerSelectedKeys.length === 0 || rows.length === 0) {
+      if (this.cachedSelectedRows.length > 0) {
+        this.cachedSelectedRows = [];
+        this.cachedSelectedRowsKey = '';
+      }
+      return this.cachedSelectedRows;
+    }
+    const cacheKey = `${entity.ID}::${rows.length}::${this.DataViewerSelectedKeys.join(' ')}`;
+    if (cacheKey === this.cachedSelectedRowsKey && this.cachedSelectedRows.length <= rows.length) {
+      return this.cachedSelectedRows;
+    }
     const selectedSet = new Set(this.DataViewerSelectedKeys.map((k) => k.toLowerCase()));
-    return this.DisplayRows.filter((row) => {
-      const pk = BuildPkString(row as ViewingRecord, entity);
-      return selectedSet.has(pk.toLowerCase());
-    });
+    const matched: DisplayRecord[] = [];
+    for (const row of rows) {
+      let hit = false;
+      for (const keyLower of selectedSet) {
+        if (this.doesRowMatchKey(row, keyLower, entity)) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) matched.push(row);
+    }
+    this.cachedSelectedRowsKey = cacheKey;
+    this.cachedSelectedRows = matched;
+    return this.cachedSelectedRows;
   }
 
   public get CanUpdateEntity(): boolean {
     const entity = this.EffectiveEntity;
     const user = this.ProviderToUse?.CurrentUser;
-    return Boolean(entity && (!user || entity.GetUserPermisions(user).CanUpdate));
+    return Boolean(entity && user && entity.GetUserPermisions(user).CanUpdate);
   }
 
   public get CanDeleteEntity(): boolean {
     const entity = this.EffectiveEntity;
     const user = this.ProviderToUse?.CurrentUser;
-    return Boolean(entity && (!user || entity.GetUserPermisions(user).CanDelete));
+    return Boolean(entity && user && entity.GetUserPermisions(user).CanDelete);
   }
 
   public get ShowL3GridBulkActionBar(): boolean {
@@ -3631,7 +3740,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   public get MutationProvider(): GridMutationProvider | null {
-    return (this.ProviderToUse as unknown as GridMutationProvider | null) ?? null;
+    return this.ProviderToUse ?? null;
   }
 
   public SetGridDensity(density: GridDensityMode): void {
@@ -3664,16 +3773,25 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   public OnBulkAddToListRequested(): void {
     const entity = this.EffectiveEntity;
-    const keys = this.SelectedDisplayRecords
-      .map((r) => BuildPkString(r as ViewingRecord, entity!))
-      .filter((k) => k.length > 0);
-    if (!entity || keys.length === 0) return;
+    if (!entity) return;
+    const selected = this.SelectedDisplayRecords;
+    const keys: string[] = [];
+    const displayNames: string[] = [];
+    const nameField = entity.NameField?.Name;
+    for (const r of selected) {
+      const key = BuildPkString(r as ViewingRecord, entity);
+      if (!key) continue;
+      keys.push(key);
+      const rawName = nameField ? r[nameField] : undefined;
+      displayNames.push(rawName != null && String(rawName).trim().length > 0 ? String(rawName) : key);
+    }
+    if (keys.length === 0) return;
     this.AddToListDialogConfig = {
       mode: 'add',
       entityId: entity.ID,
       entityName: entity.Name,
       recordIds: keys,
-      recordDisplayNames: keys,
+      recordDisplayNames: displayNames,
     };
     this.ShowAddToListDialog = true;
     this.cdr.markForCheck();
@@ -3808,9 +3926,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (!entity || !rowKey) return null;
     const target = rowKey.toLowerCase();
     for (const row of this.DisplayRows) {
-      const pk = BuildPkString(row as ViewingRecord, entity).toLowerCase();
-      const rawId = String(row['ID'] ?? '').toLowerCase();
-      if (pk === target || rawId === target) {
+      if (this.doesRowMatchKey(row, target, entity)) {
         return row;
       }
     }
@@ -3824,10 +3940,20 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   ): Promise<void> {
     const entity = this.EffectiveEntity;
     const provider = this.ProviderToUse;
-    if (!entity || !provider) return;
+    if (!entity || !provider || Object.keys(patch).length === 0) return;
     const originalRecord = explicitRecord ?? this.findDisplayRowByKey(rowKey);
-    if (!originalRecord || Object.keys(patch).length === 0) return;
+    if (!originalRecord) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        `Could not locate ${entity.Name} record to save changes.`,
+        'error',
+        5000,
+      );
+      return;
+    }
 
+    const rowSeqKey = rowKey.toLowerCase();
+    const mutationSeq = (this.rowMutationSeq.get(rowSeqKey) ?? 0) + 1;
+    this.rowMutationSeq.set(rowSeqKey, mutationSeq);
     const snapshot = { ...originalRecord };
     const outcome = await PersistEntityViewerPatch({
       Entity: entity,
@@ -3836,10 +3962,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       Provider: provider,
       ContextUser: provider.CurrentUser,
     });
+    if (this.isDestroyed) return;
+    const isLatestForRow = this.rowMutationSeq.get(rowSeqKey) === mutationSeq;
 
     if (!outcome.Success) {
-      // Optimistic rollback: force a fresh array reference with the original snapshot restored
-      this.replaceRecordInInternalList(entity, rowKey, snapshot);
+      if (isLatestForRow) {
+        // Restore prior record snapshot cleanly without clobbering any newer mutation on the same row
+        this.replaceRecordInInternalList(entity, rowKey, snapshot);
+      }
       MJNotificationService.Instance.CreateSimpleNotification(
         outcome.ErrorMessage ?? `Failed to save ${entity.Name} change.`,
         'error',
@@ -3849,7 +3979,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return;
     }
 
-    if (outcome.UpdatedRecord) {
+    if (outcome.UpdatedRecord && isLatestForRow) {
       this.replaceRecordInInternalList(entity, rowKey, outcome.UpdatedRecord);
       this.cdr.markForCheck();
     }
@@ -3861,9 +3991,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     let changed = false;
     const next = list.map((rec) => {
       const recObj = rec as unknown as DisplayRecord;
-      const pk = BuildPkString(recObj as ViewingRecord, entity).toLowerCase();
-      const rawId = String(recObj['ID'] ?? '').toLowerCase();
-      if (pk === target || rawId === target) {
+      if (this.doesRowMatchKey(recObj, target, entity)) {
         changed = true;
         return { ...recObj, ...replacement } as unknown as (typeof list)[number];
       }
@@ -3875,6 +4003,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       } else {
         this.InternalRecords = next;
       }
+      this.cachedSelectedRowsKey = '';
     }
   }
 }

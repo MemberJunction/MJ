@@ -58,4 +58,48 @@ describe('InferSQLFieldFormat whole-token hardening (Course Enrollment Summary r
     expect(yearDim?.DetectedDateBucket).toBe('year');
     expect(monthDim?.DetectedDateBucket).toBe('month');
   });
+
+  it('R2-L2-H1 & L1: omits percent Scale when unsampled so 0.15 renders as 15.0%, and rejects cyclic DayOfWeek/HourOfDay/constructor in grain analyzer', async () => {
+    const unsampledPct = InferSQLFieldFormat('decimal', 'number', 'MarginPct', false);
+    expect(unsampledPct?.Kind).toBe('percent');
+    expect(unsampledPct?.Scale).toBeUndefined();
+    expect(FieldFormatterEngine.FormatWithSpec(0.15, unsampledPct!)).toBe('15.0%');
+
+    const unsampledRate = InferSQLFieldFormat('decimal', 'number', 'CompletionRate', false);
+    expect(unsampledRate?.Kind).toBe('percent');
+
+    const cyclicSchema: IMJDatasetSchema = {
+      Name: 'Calendar Stats',
+      DisplayName: 'Calendar Stats',
+      SourceKind: 'query',
+      Fields: [
+        { Name: 'DayOfWeek', DisplayName: 'Day Of Week', DataType: 'number', Sequence: 1 },
+        { Name: 'HourOfDay', DisplayName: 'Hour Of Day', DataType: 'number', Sequence: 2 },
+        { Name: 'DayOfMonth', DisplayName: 'Day Of Month', DataType: 'number', Sequence: 3 },
+        { Name: 'MonthOfYear', DisplayName: 'Month Of Year', DataType: 'number', Sequence: 4 },
+        { Name: 'constructor', DisplayName: 'Constructor', DataType: 'string', Sequence: 5 },
+      ],
+    };
+    const grain = AnalyzeDatasetGrain(cyclicSchema);
+    for (const dim of grain.Dimensions) {
+      expect(dim.DetectedDateBucket ?? null, dim.FieldName).toBeNull();
+    }
+
+    const { CompileViewFilterBindings } = await import('../interoperability/target-binding.compiler.js');
+    const flsBlocked = CompileViewFilterBindings(
+      {
+        id: 'rel-1',
+        type: 'related-view',
+        title: 'Orders',
+        entityName: 'Orders',
+        keyBindings: [{ parentField: 'SecretTenantID', childField: 'TenantID' }],
+      },
+      { ID: '1', SecretTenantID: 't-1' },
+      { DeniedFieldNames: ['SecretTenantID'] },
+    );
+    expect(flsBlocked.Ok).toBe(false);
+    if (!flsBlocked.Ok) {
+      expect(flsBlocked.Reason).toBe('fls-denied');
+    }
+  });
 });

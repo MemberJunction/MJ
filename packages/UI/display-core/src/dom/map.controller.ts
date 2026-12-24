@@ -396,11 +396,13 @@ export class MJMapController extends BaseDisplayController<
       return;
     }
     const doc = this.mapStageEl.ownerDocument;
-    if (!this.drawAreaOverlayEl) {
+    if (!this.drawAreaOverlayEl || !this.drawAreaOverlayEl.isConnected) {
       const overlay = CreateHtmlElement(doc, 'div', {
         class: 'mj-map-draw-overlay',
+        role: 'region',
+        tabindex: '0',
         'data-mj-map-draw-overlay': 'true',
-        'aria-label': 'Drag across map to select a bounding box area. Press Escape to cancel.',
+        'aria-label': 'Area selection active. Drag to draw a bounding box, press Enter to filter to the current visible map area, or press Escape to cancel.',
       });
       overlay.style.position = 'absolute';
       overlay.style.inset = '0';
@@ -416,12 +418,15 @@ export class MJMapController extends BaseDisplayController<
       this.Listen(overlay, 'pointerdown', (ev) => this.onDrawAreaPointerDown(ev as PointerEvent));
       this.Listen(overlay, 'pointermove', (ev) => this.onDrawAreaPointerMove(ev as PointerEvent));
       this.Listen(overlay, 'pointerup', (ev) => this.onDrawAreaPointerUp(ev as PointerEvent));
+      this.Listen(overlay, 'pointercancel', () => this.cancelAreaDraw());
+      this.Listen(overlay, 'keydown', (ev) => this.onDrawAreaKeyDown(ev as KeyboardEvent));
       this.mapStageEl.appendChild(overlay);
       this.drawAreaOverlayEl = overlay;
       this.drawBoxEl = box;
     }
     this.drawAreaOverlayEl.style.display = '';
-    this.Announce('Draw area mode active. Drag across the map to filter by bounding box.');
+    this.drawAreaOverlayEl.focus?.();
+    this.Announce('Draw area mode active. Drag across the map, press Enter to filter to current viewport, or press Escape to cancel.');
   }
 
   private cancelAreaDraw(): void {
@@ -439,9 +444,40 @@ export class MJMapController extends BaseDisplayController<
     }
   }
 
+  private onDrawAreaKeyDown(ev: KeyboardEvent): void {
+    if (!this.isDrawAreaMode) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      this.cancelAreaDraw();
+      this.drawAreaBtn?.focus?.();
+      this.Announce('Area selection cancelled.');
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      this.applyViewportBoundsFilterFromKeyboard();
+    }
+  }
+
+  private applyViewportBoundsFilterFromKeyboard(): void {
+    const mapWithBounds = this.leafletMap as unknown as {
+      getBounds?: () => { getNorth: () => number; getSouth: () => number; getEast: () => number; getWest: () => number };
+    } | null;
+    const b = mapWithBounds?.getBounds?.();
+    this.cancelAreaDraw();
+    if (b) {
+      this.SetBoundsFilter({ North: b.getNorth(), South: b.getSouth(), East: b.getEast(), West: b.getWest() });
+    }
+  }
+
   private onDrawAreaPointerDown(ev: PointerEvent): void {
     if (!this.isDrawAreaMode || !this.drawAreaOverlayEl || !this.drawBoxEl) return;
     ev.preventDefault();
+    if (typeof this.drawAreaOverlayEl.setPointerCapture === 'function' && Number.isFinite(ev.pointerId)) {
+      try {
+        this.drawAreaOverlayEl.setPointerCapture(ev.pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not have an active pointerId
+      }
+    }
     const rect = this.drawAreaOverlayEl.getBoundingClientRect();
     const x = ev.clientX - rect.left;
     const y = ev.clientY - rect.top;
@@ -470,6 +506,13 @@ export class MJMapController extends BaseDisplayController<
 
   private onDrawAreaPointerUp(ev: PointerEvent): void {
     if (!this.drawStartPoint || !this.drawAreaOverlayEl) return;
+    if (typeof this.drawAreaOverlayEl.releasePointerCapture === 'function' && Number.isFinite(ev.pointerId)) {
+      try {
+        this.drawAreaOverlayEl.releasePointerCapture(ev.pointerId);
+      } catch {
+        // Ignore if pointer was not captured
+      }
+    }
     const rect = this.drawAreaOverlayEl.getBoundingClientRect();
     const x1 = Math.min(this.drawStartPoint.X, ev.clientX - rect.left);
     const y1 = Math.min(this.drawStartPoint.Y, ev.clientY - rect.top);
@@ -736,6 +779,9 @@ export class MJMapController extends BaseDisplayController<
   }
 
   private buildShell(doc: Document, content: HTMLElement): void {
+    this.cancelAreaDraw();
+    this.drawAreaOverlayEl = null;
+    this.drawBoxEl = null;
     const wrap = CreateHtmlElement(doc, 'div', {
       class: 'mj-map-view-wrapper',
       'data-mj-map': 'true',
@@ -911,6 +957,13 @@ export class MJMapController extends BaseDisplayController<
     this.Listen(mapHost, 'keydown', (ev) => {
       if (!this.keyboardNavigation) return;
       const ke = ev as KeyboardEvent;
+      if (ke.key === 'Escape' && this.isDrawAreaMode) {
+        ke.preventDefault();
+        this.cancelAreaDraw();
+        this.drawAreaBtn?.focus?.();
+        this.Announce('Area selection cancelled.');
+        return;
+      }
       if (ke.target !== mapHost) return;
       if (ke.key === 'ArrowUp' || ke.key === 'ArrowDown' || ke.key === 'ArrowLeft' || ke.key === 'ArrowRight') {
         ke.preventDefault();

@@ -154,7 +154,11 @@ export function BuildRelatedSectionFilter(
     if (rawParts.length === 0 || rawParts.length > 2 || rawParts.some((part) => !validSimpleIdent.test(part))) {
       return null;
     }
-    const fallbackSchema = relatedEntity.SchemaName?.trim();
+    const joinEntity =
+      rawParts.length === 1 && Array.isArray(provider.Entities)
+        ? provider.Entities.find((e) => (e.BaseView ?? '').toLowerCase() === rawParts[0]!.toLowerCase())
+        : undefined;
+    const fallbackSchema = (joinEntity?.SchemaName ?? relatedEntity.SchemaName)?.trim();
     const qualifiedParts =
       rawParts.length === 1 && fallbackSchema && validSimpleIdent.test(fallbackSchema)
         ? [fallbackSchema, rawParts[0]!]

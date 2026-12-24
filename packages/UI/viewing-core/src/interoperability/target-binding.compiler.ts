@@ -543,11 +543,27 @@ export function CompileViewFilterBindings(
     };
   }
 
-  const ansi = TryBuildChildFilterClause(panel, parentRow, 'ansi', defaultParentKey, options?.ChildFilterOptions);
+  if (panel.type === 'related-view' && panel.keyBindings && panel.keyBindings.length > 0) {
+    for (const kb of panel.keyBindings) {
+      if (kb.parentField && deniedLower.has(kb.parentField.trim().toLowerCase())) {
+        return {
+          Ok: false,
+          Reason: 'fls-denied',
+          Error: `Cannot build child filter using FLS-restricted parent key "${kb.parentField}".`,
+        };
+      }
+    }
+  }
+  const mergedChildOpts =
+    deniedLower.size > 0
+      ? { ...options?.ChildFilterOptions, DeniedParentFields: deniedLower }
+      : options?.ChildFilterOptions;
+
+  const ansi = TryBuildChildFilterClause(panel, parentRow, 'ansi', defaultParentKey, mergedChildOpts);
   if (!ansi.Ok) return ansi;
-  const sqlserver = TryBuildChildFilterClause(panel, parentRow, 'sqlserver', defaultParentKey, options?.ChildFilterOptions);
+  const sqlserver = TryBuildChildFilterClause(panel, parentRow, 'sqlserver', defaultParentKey, mergedChildOpts);
   if (!sqlserver.Ok) return sqlserver;
-  const postgresql = TryBuildChildFilterClause(panel, parentRow, 'postgresql', defaultParentKey, options?.ChildFilterOptions);
+  const postgresql = TryBuildChildFilterClause(panel, parentRow, 'postgresql', defaultParentKey, mergedChildOpts);
   if (!postgresql.Ok) return postgresql;
 
   const baseFilter: PlatformSQL = {

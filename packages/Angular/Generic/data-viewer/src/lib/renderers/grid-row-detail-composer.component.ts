@@ -667,14 +667,26 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
     this.loadGeneration++;
   }
 
+  private static nextComposerInstanceId = 0;
+  private readonly composerInstanceId = ++GridRowDetailComposerComponent.nextComposerInstanceId;
+
   @ViewChildren('detailTabBtn') private detailTabBtns?: QueryList<ElementRef<HTMLButtonElement>>;
 
+  private sanitizeDomIdPart(raw: string): string {
+    const cleaned = (raw ?? '').replace(/[^A-Za-z0-9_-]/g, '_');
+    let hash = 0;
+    for (let i = 0; i < raw.length; i++) {
+      hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
+    }
+    return `${cleaned.slice(0, 32)}_${(hash >>> 0).toString(36)}`;
+  }
+
   public GetDetailTabId(panelId: string): string {
-    return `mj-detail-tab-${this.RowKey}-${panelId}`;
+    return `mj-detail-tab-${this.composerInstanceId}-${this.sanitizeDomIdPart(this.RowKey)}-${this.sanitizeDomIdPart(panelId)}`;
   }
 
   public GetDetailPanelId(panelId: string): string {
-    return `mj-detail-panel-${this.RowKey}-${panelId}`;
+    return `mj-detail-panel-${this.composerInstanceId}-${this.sanitizeDomIdPart(this.RowKey)}-${this.sanitizeDomIdPart(panelId)}`;
   }
 
   public OnDetailTabKeyDown(event: KeyboardEvent, index: number): void {

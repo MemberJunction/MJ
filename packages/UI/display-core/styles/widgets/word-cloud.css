@@ -183,7 +183,7 @@
 
 .mj-wc-word:hover .mj-wc-text {
   transform: scale(1.08);
-  filter: drop-shadow(0 2px 4px color-mix(in srgb, var(--mj-text-primary) 14%, transparent));
+  opacity: 0.92;
 }
 
 .mj-wc-word:focus-visible .mj-wc-ring {

@@ -159,6 +159,8 @@ export interface GridEventMap extends BaseDisplayEventMap<GridControllerState> {
   AfterCellEdit: AfterCellEditEventArgs;
   BeforeSortChange: BeforeSortChangeEventArgs;
   AfterSortChange: AfterSortChangeEventArgs;
+  AfterColumnResize: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly Width: number };
+  AfterColumnMove: { readonly Source: unknown; readonly Timestamp: Date; readonly Field: string; readonly ToIndex: number; readonly ColumnOrder: readonly string[] };
 }
 
 /** Construction options for {@link MJGridController}. */
@@ -773,6 +775,18 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private stableKeyByRecord = new Map<DisplayRecord, string>();
 
   private gridApi: GridApi<GridRowEnvelope> | null = null;
+  private fallbackDetailCleanups: Array<() => void> = [];
+
+  private flushFallbackDetailCleanups(): void {
+    while (this.fallbackDetailCleanups.length > 0) {
+      const fn = this.fallbackDetailCleanups.pop();
+      try {
+        fn?.();
+      } catch {
+        // Ignore host slot cleanup errors during table rebuild
+      }
+    }
+  }
   private agShellEl: HTMLElement | null = null;
   private agHostEl: HTMLElement | null = null;
   private agToolbarCountEl: HTMLElement | null = null;
@@ -1212,6 +1226,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
   protected override OnDestroyInstance(): void {
     this.closeContextMenu();
+    this.flushFallbackDetailCleanups();
     if (this.gridApi) {
       this.gridApi.destroy();
       this.gridApi = null;
@@ -1240,6 +1255,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     if (this.useSemanticMode()) {
+      this.flushFallbackDetailCleanups();
       this.renderSemanticGrid(doc, content, records);
       return;
     }
@@ -1390,9 +1406,35 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         onGridReady: () => this.syncDetailGutterMetrics(),
         onFirstDataRendered: () => this.syncDetailGutterMetrics(),
         onDisplayedColumnsChanged: () => this.syncDetailGutterMetrics(),
-        onColumnResized: () => this.syncDetailGutterMetrics(),
+        onColumnResized: (ev) => {
+          this.syncDetailGutterMetrics();
+          if (ev.finished && ev.column) {
+            const field = ev.column.getColId();
+            if (field && field !== EXPANDER_COLUMN_ID && !field.startsWith('ag-Grid-')) {
+              this.EmitAfter('AfterColumnResize', { Source: this, Timestamp: new Date(), Field: field, Width: Math.round(ev.column.getActualWidth()) });
+            }
+          }
+        },
         onColumnVisible: () => this.syncDetailGutterMetrics(),
-        onColumnMoved: () => this.syncDetailGutterMetrics(),
+        onColumnMoved: (ev) => {
+          this.syncDetailGutterMetrics();
+          if (ev.finished && ev.column) {
+            const field = ev.column.getColId();
+            if (field && field !== EXPANDER_COLUMN_ID && !field.startsWith('ag-Grid-')) {
+              const allCols = ev.api
+                .getAllDisplayedColumns()
+                .map((c) => c.getColId())
+                .filter((id) => id !== EXPANDER_COLUMN_ID && !id.startsWith('ag-Grid-'));
+              this.EmitAfter('AfterColumnMove', {
+                Source: this,
+                Timestamp: new Date(),
+                Field: field,
+                ToIndex: ev.toIndex ?? Math.max(0, allCols.indexOf(field)),
+                ColumnOrder: allCols,
+              });
+            }
+          }
+        },
       };
 
       this.syncingAgSort = true;
@@ -2383,7 +2425,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     });
     const clean = this.StripDeniedFields(rec);
     if (this.gridSlots.RenderDetailRow) {
-      this.gridSlots.RenderDetailRow(detailTd, clean, rowKey);
+      const cleanup = this.gridSlots.RenderDetailRow(detailTd, clean, rowKey);
+      if (typeof cleanup === 'function') {
+        this.fallbackDetailCleanups.push(cleanup);
+      }
     } else {
       renderDefaultDetailCard(doc, detailTd, clean, rowKey, fields);
     }

@@ -810,6 +810,6 @@ function scoreMeasure(field: IDataFieldSchema, schema: IDatasetSchema): ScoredFi
   let score = 100;
   if (field.SemanticRole === "currency" || field.Format?.Kind === "currency") score += 80;
   if (MEASURE_BOOST_PATTERNS.some((p) => lower.includes(p))) score += 120;
-  if (MEASURE_PENALTY_PATTERNS.some((p) => lower === p || lower.endsWith(p))) score -= 180;
+  if (IsNonGroupedIntegerFieldName(field.Name) || MEASURE_PENALTY_PATTERNS.some((p) => lower === p || lower.endsWith(p))) score -= 180;
   return { Field: field, Score: score, Tier: score > 0 ? "measure" : "penalized", IsRecommended: score >= 100 };
 }

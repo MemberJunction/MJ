@@ -65,25 +65,28 @@ export interface DatasetGrainAnalysis {
   readonly SummaryLabel: string;
 }
 
-const DATE_GRAIN_HEAD_MAP: Readonly<Record<string, ChartDateBucket>> = {
-  year: 'year',
-  fiscalyear: 'year',
-  cohortyear: 'year',
-  calendaryear: 'year',
-  quarter: 'quarter',
-  yearquarter: 'quarter',
-  fiscalquarter: 'quarter',
-  month: 'month',
-  ordermonth: 'month',
-  yearmonth: 'month',
-  calendarmonth: 'month',
-  week: 'week',
-  yearweek: 'week',
-  isoweek: 'week',
-  day: 'day',
-  orderday: 'day',
-  activityday: 'day',
-};
+const DATE_GRAIN_HEAD_MAP: ReadonlyMap<string, ChartDateBucket> = new Map<string, ChartDateBucket>([
+  ['year', 'year'],
+  ['fiscalyear', 'year'],
+  ['cohortyear', 'year'],
+  ['calendaryear', 'year'],
+  ['quarter', 'quarter'],
+  ['yearquarter', 'quarter'],
+  ['fiscalquarter', 'quarter'],
+  ['month', 'month'],
+  ['ordermonth', 'month'],
+  ['yearmonth', 'month'],
+  ['calendarmonth', 'month'],
+  ['week', 'week'],
+  ['yearweek', 'week'],
+  ['isoweek', 'week'],
+  ['day', 'day'],
+  ['orderday', 'day'],
+  ['activityday', 'day'],
+]);
+const CYCLIC_TIME_UNIT_TOKENS: ReadonlySet<string> = new Set([
+  'hour', 'day', 'week', 'month', 'quarter', 'year',
+]);
 const MAX_SAMPLE_VALUES_FOR_BUCKET_INFERENCE = 25; // Caps sample scan per column to keep UI grain analysis instantaneous
 
 function readRowValueCaseInsensitive(row: DisplayRecord, fieldName: string): unknown {
@@ -145,8 +148,18 @@ function detectDateBucketForField(
 
   const tokens = TokenizeFieldName(field.Name);
   if (tokens.length === 0) return null;
+  // Reject cyclic ordinal-within-period columns like DayOfWeek, HourOfDay, DayOfMonth, MonthOfYear, WeekOfYear
+  const ofIdx = tokens.indexOf('of');
+  if (
+    ofIdx > 0 &&
+    ofIdx < tokens.length - 1 &&
+    CYCLIC_TIME_UNIT_TOKENS.has(tokens[ofIdx - 1]!) &&
+    CYCLIC_TIME_UNIT_TOKENS.has(tokens[ofIdx + 1]!)
+  ) {
+    return null;
+  }
   const head = tokens[tokens.length - 1]!;
-  return DATE_GRAIN_HEAD_MAP[head] ?? null;
+  return DATE_GRAIN_HEAD_MAP.get(head) ?? null;
 }
 
 function extractEntitySchemaAnchors(

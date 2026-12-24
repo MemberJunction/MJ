@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/forms-react",
   "version": "6.3.0-edge.6",
-  "description": "L2R React 19 entity forms library built on @memberjunction/entity-forms-core, @memberjunction/forms-core, and @memberjunction/display-react: zero-codegen <EntityForm />, <FormSection />, <FormField /> (with debounced FK autocomplete), <DeclarativeFormContributionHost />, and useSyncExternalStore hooks.",
+  "description": "L3R React 19 entity forms library built on @memberjunction/entity-forms-core, @memberjunction/forms-core, and @memberjunction/display-react: zero-codegen <EntityForm />, <FormSection />, <FormField /> (with debounced FK autocomplete), <DeclarativeFormContributionHost />, and useSyncExternalStore hooks.",
   "type": "module",
   "mjUILayer": "L3R",
   "sideEffects": false,
@@ -30,7 +30,7 @@
     "React",
     "Forms",
     "EntityForm",
-    "L2R"
+    "L3R"
   ],
   "author": "MemberJunction.com",
   "repository": {

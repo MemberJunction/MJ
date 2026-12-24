@@ -200,12 +200,19 @@ export async function PersistEntityViewerPatch(params: {
   if (Object.keys(params.Patch).length === 0) {
     return { Success: false, ErrorMessage: 'No writable fields resolved for this update.' };
   }
+  const user = params.ContextUser ?? params.Provider?.CurrentUser ?? undefined;
+  if (!user || !params.Entity.GetUserPermisions(user).CanUpdate) {
+    return {
+      Success: false,
+      ErrorMessage: `You do not have permission to update ${params.Entity.Name} records.`,
+    };
+  }
   const result: SaveInlineRecordPatchResult = await SaveInlineRecordPatch({
     EntityInfo: params.Entity,
     Record: params.Record as ViewingRecord,
     Patch: params.Patch,
-    Provider: (params.Provider as unknown as GridMutationProvider | null) ?? undefined,
-    ContextUser: params.ContextUser ?? params.Provider?.CurrentUser ?? undefined,
+    Provider: params.Provider ?? undefined,
+    ContextUser: user,
     UseFreshLoad: true,
   });
   if (!result.Success) {
@@ -230,20 +237,30 @@ export async function PersistEntityViewerQuickCreate(params: {
   ContextUser?: UserInfo | null;
 }): Promise<EntityViewerMutationOutcome> {
   const user = params.ContextUser ?? params.Provider.CurrentUser;
-  if (user && !params.Entity.GetUserPermisions(user).CanCreate) {
+  if (!user || !params.Entity.GetUserPermisions(user).CanCreate) {
     return { Success: false, ErrorMessage: `You do not have permission to create ${params.Entity.Name} records.` };
   }
+  const deniedCreateFields: string[] = [];
   try {
-    const providerWithGetObj = params.Provider as unknown as {
-      GetEntityObject<T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T>;
-    };
-    const entityObj = await providerWithGetObj.GetEntityObject<BaseEntity>(params.Entity.Name, user);
+    const entityObj = await params.Provider.GetEntityObject<BaseEntity>(params.Entity.Name, user);
     entityObj.NewRecord();
     for (const [fieldName, value] of Object.entries(params.Values)) {
       const meta = params.Entity.Fields.find((f) => f.Name.toLowerCase() === fieldName.toLowerCase());
-      if (meta && !meta.ReadOnly && !meta.IsVirtual && !meta.IsPrimaryKey) {
-        entityObj.Set(meta.Name, value);
+      if (!meta || meta.ReadOnly || meta.IsVirtual || meta.IsPrimaryKey) continue;
+      if (meta.HasFieldPermissions && !meta.GetUserFieldPermissions(user, params.Entity.EnableFieldLevelSecurity).CanCreate) {
+        deniedCreateFields.push(meta.DisplayNameOrName);
+        continue;
       }
+      const fieldObj = entityObj.GetFieldByName(meta.Name);
+      if (fieldObj) {
+        fieldObj.Value = value;
+      }
+    }
+    if (deniedCreateFields.length > 0) {
+      return {
+        Success: false,
+        ErrorMessage: `Field-level security prevented setting ${deniedCreateFields.join(', ')} on ${params.Entity.Name}.`,
+      };
     }
     const saved = await entityObj.Save();
     if (!saved) {
@@ -269,16 +286,13 @@ export async function DeleteEntityViewerRecords(params: {
   ContextUser?: UserInfo | null;
 }): Promise<{ DeletedCount: number; FailedCount: number; ErrorMessage?: string }> {
   const user = params.ContextUser ?? params.Provider.CurrentUser;
-  if (user && !params.Entity.GetUserPermisions(user).CanDelete) {
+  if (!user || !params.Entity.GetUserPermisions(user).CanDelete) {
     return {
       DeletedCount: 0,
       FailedCount: params.Records.length,
       ErrorMessage: `You do not have permission to delete ${params.Entity.Name} records.`,
     };
   }
-  const providerWithGetObj = params.Provider as unknown as {
-    GetEntityObject<T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T>;
-  };
   let deleted = 0;
   let failed = 0;
   let firstError: string | undefined;
@@ -289,7 +303,7 @@ export async function DeleteEntityViewerRecords(params: {
         failed++;
         continue;
       }
-      const entityObj = await providerWithGetObj.GetEntityObject<BaseEntity>(params.Entity.Name, user);
+      const entityObj = await params.Provider.GetEntityObject<BaseEntity>(params.Entity.Name, user);
       const loaded = await entityObj.InnerLoad(ck);
       if (!loaded) {
         failed++;

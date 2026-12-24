@@ -569,3 +569,58 @@ describe('Svelte UI layers (L1S-L5S)', () => {
         }
     });
 });
+
+describe('ui-layers downward-only dependency direction', () => {
+    it('flags an upward workspace dependency (e.g. L2A depending on L3A)', async () => {
+        writeMultiEntryPackage(
+            'higher-l3a',
+            {
+                name: '@memberjunction/test-l3a',
+                mjUILayer: 'L3A',
+            },
+            { 'src/index.ts': 'export const a = 1;' },
+        );
+        writeMultiEntryPackage(
+            'lower-l2a',
+            {
+                name: '@memberjunction/test-l2a',
+                mjUILayer: 'L2A',
+                dependencies: { '@memberjunction/test-l3a': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const b = 2;' },
+        );
+        const result = await run();
+        expect(result.Violations.some((v) => v.Message.includes('@memberjunction/test-l3a') && v.Message.includes('L3A'))).toBe(true);
+    });
+
+    it('allows downward and same-layer workspace dependencies (L3A -> L2A, L2A -> L1A)', async () => {
+        writeMultiEntryPackage(
+            'base-l1a',
+            {
+                name: '@memberjunction/test-base-l1a',
+                mjUILayer: 'L1A',
+            },
+            { 'src/index.ts': 'export const a = 1;' },
+        );
+        writeMultiEntryPackage(
+            'mid-l2a',
+            {
+                name: '@memberjunction/test-mid-l2a',
+                mjUILayer: 'L2A',
+                dependencies: { '@memberjunction/test-base-l1a': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const b = 2;' },
+        );
+        writeMultiEntryPackage(
+            'top-l3a',
+            {
+                name: '@memberjunction/test-top-l3a',
+                mjUILayer: 'L3A',
+                dependencies: { '@memberjunction/test-mid-l2a': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const c = 3;' },
+        );
+        const result = await run();
+        expect(result.Violations).toHaveLength(0);
+    });
+});

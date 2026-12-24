@@ -157,4 +157,55 @@ describe('Canonical CSV/TSV export & master-detail SQL hardening', () => {
     );
     expect(denied.Ok).toBe(false);
   });
+
+  it('R2-L2: handles unsampled percent fractions, StartedAt/EndedAt roles, money totals/per-unit/dues/digits, and 10 --mj-viz tokens', async () => {
+    // Unsampled percent fraction (0.15) renders as 15% (not 0.2%)
+    expect(FieldFormatterEngine.FormatWithSpec(0.15, { Kind: 'percent' })).toBe('15%');
+    expect(FieldFormatterEngine.FormatWithSpec(85, { Kind: 'percent' })).toBe('85%');
+
+    // Start/End date tokens recognize MJ core entity timestamps
+    const {
+      InferFieldSemanticRole,
+      IsCurrencyFieldName,
+      IsPercentFieldName,
+      IsNonGroupedIntegerFieldName,
+      CLUSTER_PALETTE_TOKENS,
+      ResolveSmartDisplayDefaults,
+    } = await import('../index.js');
+
+    for (const s of ['StartedAt', 'StartsAt', 'BeganAt', 'StartDate']) {
+      expect(InferFieldSemanticRole(s, 'datetime'), s).toBe('start-date');
+    }
+    for (const e of ['EndedAt', 'EndsAt', 'ValidTo', 'EndDate']) {
+      expect(InferFieldSemanticRole(e, 'datetime'), e).toBe('end-date');
+    }
+
+    // Currency expansion + digit splitting
+    for (const c of ['OrderTotal', 'GrandTotal', 'LineTotal', 'Total', 'PricePerHour', 'CostPerUnit', 'RevenuePerStudent', 'AnnualDues', 'Revenue2024']) {
+      expect(IsCurrencyFieldName(c), c).toBe(true);
+    }
+    expect(IsNonGroupedIntegerFieldName('Zip5')).toBe(true);
+    expect(IsPercentFieldName('CompletionRate')).toBe(true);
+    expect(IsPercentFieldName('HourlyRate')).toBe(false);
+
+    // ZipCode / PostalCode / PortNumber penalized out of recommended measures
+    const ranked = ResolveSmartDisplayDefaults({
+      Name: 'Locations',
+      Fields: [
+        { Name: 'ZipCode', DisplayName: 'Zip', DataType: 'number', Sequence: 1 },
+        { Name: 'PostalCode', DisplayName: 'Postal', DataType: 'number', Sequence: 2 },
+        { Name: 'PortNumber', DisplayName: 'Port', DataType: 'number', Sequence: 3 },
+        { Name: 'Revenue', DisplayName: 'Revenue', DataType: 'number', Sequence: 4 },
+      ],
+    }).RankedMeasureFields;
+    expect(ranked.find((r) => r.Field.Name === 'ZipCode')?.IsRecommended).toBe(false);
+    expect(ranked.find((r) => r.Field.Name === 'PostalCode')?.IsRecommended).toBe(false);
+    expect(ranked.find((r) => r.Field.Name === 'PortNumber')?.IsRecommended).toBe(false);
+    expect(ranked.find((r) => r.Field.Name === 'Revenue')?.IsRecommended).toBe(true);
+
+    // Cluster palette has 10 distinct canonical --mj-viz-* tokens
+    expect(CLUSTER_PALETTE_TOKENS).toHaveLength(10);
+    expect(new Set(CLUSTER_PALETTE_TOKENS).size).toBe(10);
+    expect(CLUSTER_PALETTE_TOKENS.every((t) => t.startsWith('var(--mj-viz-'))).toBe(true);
+  });
 });

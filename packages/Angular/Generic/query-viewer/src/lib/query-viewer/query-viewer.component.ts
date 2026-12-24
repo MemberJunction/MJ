@@ -546,6 +546,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.QuerySchema = null;
         this.QueryDataSource = null;
         this.runSeq += 1;
+        this.IsLoading = false;
         this.ActiveDisplayConfig = this._displayConfigurationInput;
         this.ActiveViewType = 'Grid';
         this.savedViewTypeId = null;
@@ -683,7 +684,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 const gridStateSetting = await this.getUserSetting(GetQueryGridStateKey(queryId));
                 if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
                 if (gridStateSetting) {
-                    parsedGridState = JSON.parse(gridStateSetting) as QueryGridState;
+                    try {
+                        parsedGridState = JSON.parse(gridStateSetting) as QueryGridState;
+                    } catch (err) {
+                        console.warn('Error parsing saved query grid state:', err);
+                    }
                 }
 
                 const userDisplaySetting = await this.getUserSetting(GetQueryDisplayStateKey(queryId));
@@ -709,7 +714,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
                 const paramsSetting = await this.getUserSetting(GetQueryParamsKey(queryId));
                 if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) return;
                 if (paramsSetting) {
-                    parsedParams = JSON.parse(paramsSetting) as QueryParameterValues;
+                    try {
+                        parsedParams = JSON.parse(paramsSetting) as QueryParameterValues;
+                    } catch (err) {
+                        console.warn('Error parsing saved query parameters:', err);
+                    }
                 }
             }
 

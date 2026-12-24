@@ -104,8 +104,16 @@ export class FieldFormatterEngine {
       case 'percent': {
         const num = Number(value);
         if (!Number.isFinite(num)) return String(value);
-        // Column-wide scale prevents values on either side of 1 inside the same column from flipping scales
-        const normalized = spec.Scale === 'fraction' ? num : num / 100;
+        // When column-wide Scale is explicitly inferred ('fraction' | 'whole'), honor it uniformly across the column.
+        // When Scale is omitted (e.g. unsampled entity schema), infer fraction vs whole safely so 0.15 renders as 15%.
+        const normalized =
+          spec.Scale === 'fraction'
+            ? num
+            : spec.Scale === 'whole'
+              ? num / 100
+              : Math.abs(num) > 1
+                ? num / 100
+                : num;
         return new Intl.NumberFormat(locale, {
           style: 'percent',
           minimumFractionDigits: spec.Decimals ?? 0,
@@ -150,7 +158,7 @@ export class FieldFormatterEngine {
     }
   }
 
-  /** Formats numeric KPIs compactly (`1.5M`, `-$2.5M`, `12.3K`, or localized currency/number). */
+  /** Formats numeric KPIs compactly (`1.5M`, `-2.5M`, `12.3K`, or localized currency/number such as `-$500`). */
   public static FormatCompactNumber(value: DisplayFieldValue, fieldName: string): string {
     if (value === null || value === undefined) return '-';
     const num = Number(value);

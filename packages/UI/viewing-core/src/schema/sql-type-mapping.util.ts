@@ -155,10 +155,14 @@ export function InferSQLFieldFormat(
     return { Kind: 'currency', CurrencyCode: 'USD', Decimals: 2 };
   }
 
-  const sampleMaxAbs = options?.SampleValues ? ComputeSampleMaxAbs(options.SampleValues) : undefined;
+  const hasSamples = Boolean(options?.SampleValues && options.SampleValues.length > 0);
+  const sampleMaxAbs = hasSamples ? ComputeSampleMaxAbs(options!.SampleValues!) : undefined;
   if (semanticRole === 'progress' || IsPercentFieldName(fieldName, { SampleMaxAbs: sampleMaxAbs })) {
-    const scale = options?.SampleValues ? InferPercentScaleFromSamples(options.SampleValues) : 'whole';
-    return { Kind: 'percent', Decimals: 1, Scale: scale };
+    if (hasSamples && sampleMaxAbs !== undefined) {
+      const scale = InferPercentScaleFromSamples(options!.SampleValues!);
+      return { Kind: 'percent', Decimals: 1, Scale: scale };
+    }
+    return { Kind: 'percent', Decimals: 1 };
   }
 
   if (isIntSql) {

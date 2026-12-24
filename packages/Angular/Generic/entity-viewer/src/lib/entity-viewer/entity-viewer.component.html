@@ -110,10 +110,10 @@
     @if (UseDataViewerHost && EffectiveEntity && !IsResolvingViewType && !((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)) {
       <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
         @if (ShowL3GridDensitySelector) {
-          <div class="l3-grid-density-bar" role="toolbar" aria-label="Grid density">
-            <button type="button" mjButton [variant]="ActiveGridDensity === 'compact' ? 'primary' : 'outline'" size="sm" (click)="SetGridDensity('compact')">Compact</button>
-            <button type="button" mjButton [variant]="ActiveGridDensity === 'comfortable' ? 'primary' : 'outline'" size="sm" (click)="SetGridDensity('comfortable')">Comfortable</button>
-            <button type="button" mjButton [variant]="ActiveGridDensity === 'spacious' ? 'primary' : 'outline'" size="sm" (click)="SetGridDensity('spacious')">Spacious</button>
+          <div class="l3-grid-density-bar" role="group" aria-label="Grid density">
+            <button type="button" mjButton [variant]="ActiveGridDensity === 'compact' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'compact'" (click)="SetGridDensity('compact')">Compact</button>
+            <button type="button" mjButton [variant]="ActiveGridDensity === 'comfortable' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'comfortable'" (click)="SetGridDensity('comfortable')">Comfortable</button>
+            <button type="button" mjButton [variant]="ActiveGridDensity === 'spacious' ? 'primary' : 'outline'" size="sm" [attr.aria-pressed]="ActiveGridDensity === 'spacious'" (click)="SetGridDensity('spacious')">Spacious</button>
           </div>
         }
 
@@ -168,6 +168,17 @@
             </mj-aggregate-panel>
           }
         </div>
+
+        @if (ActiveColumnAggregates.length > 0) {
+          <div class="l3-grid-column-aggregates" data-testid="entity-viewer-column-aggregates" role="region" aria-label="Column totals">
+            @for (agg of ActiveColumnAggregates; track agg.id || agg.expression) {
+              <span class="l3-grid-column-aggregate-item">
+                <span class="l3-grid-column-aggregate-label">{{ agg.label || agg.column || agg.expression }}:</span>
+                <strong class="l3-grid-column-aggregate-value">{{ FormatColumnAggregateValue(agg) }}</strong>
+              </span>
+            }
+          </div>
+        }
 
         @if (ShowL3GridBulkActionBar) {
           <mj-grid-bulk-action-bar

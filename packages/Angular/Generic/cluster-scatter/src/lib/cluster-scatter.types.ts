@@ -3,6 +3,8 @@
  * Zero MemberJunction runtime dependencies.
  */
 
+import { CLUSTER_PALETTE_TOKENS } from '@memberjunction/display-core';
+
 /** A single projected data point rendered in the scatter plot. */
 export interface ClusterScatterPoint {
   X: number;
@@ -54,7 +56,6 @@ export interface ClusterPointSlotContext {
   Entries: Array<{ Key: string; Label: string; Value: unknown }>;
 }
 
-import { CLUSTER_PALETTE_TOKENS } from '@memberjunction/display-core';
 
 /** Default accessible categorical token palette for clusters (delegates to L0 `display-core` design tokens). */
 export const DEFAULT_CLUSTER_SCATTER_COLORS: readonly string[] = CLUSTER_PALETTE_TOKENS;

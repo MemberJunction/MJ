@@ -252,9 +252,16 @@ function buildSchemaFromFieldInputs(params: {
   const deniedNames: string[] = [];
   const keyFields: string[] = [];
 
+  const maxFormatSampleRows = 25; // Caps sample scan per column to avoid O(rows * cols) overhead on 10k-row query results
+  const sampledRows = params.SampleRows ? params.SampleRows.slice(0, maxFormatSampleRows) : undefined;
   for (const input of params.FieldInputs) {
     const lineage = resolveSourceLineage(input, params.Provider, params.User);
-    const sampleValues = params.SampleRows?.map((r) => r[input.Name]);
+    const lowerName = input.Name.toLowerCase();
+    const sampleValues = sampledRows?.map((r) => {
+      if (input.Name in r) return r[input.Name];
+      const matchKey = Object.keys(r).find((k) => k.toLowerCase() === lowerName);
+      return matchKey !== undefined ? r[matchKey] : undefined;
+    });
     const adapted = adaptQueryField(input, lineage, params.CanRead === false, sampleValues);
     if (adapted.MJ?.IsDeniedByFLS) {
       deniedNames.push(adapted.Name);
