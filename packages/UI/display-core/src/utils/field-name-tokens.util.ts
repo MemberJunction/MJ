@@ -165,6 +165,11 @@ export function IsPercentFieldName(fieldName: string, options?: PercentFieldName
   }
   if (head === 'rate') {
     const prefix = tokens.slice(0, -1);
+    const immediatePrefix = prefix.length > 0 ? prefix[prefix.length - 1]! : '';
+    // Check immediate modifier before `rate` first so `MemberRetentionRate`, `EarlyRenewalRate`, `GroupDiscountRate` are percentages
+    if (PERCENT_RATE_PREFIX_TOKENS.has(immediatePrefix)) {
+      return options?.SampleMaxAbs !== undefined ? options.SampleMaxAbs <= 100 : true;
+    }
     if (prefix.some((t) => NON_PERCENT_RATE_MODIFIERS.has(t))) {
       return false;
     }
@@ -190,17 +195,13 @@ export function IsNonGroupedIntegerFieldName(fieldName: string): boolean {
   if (tokens.length === 0) return false;
   const head = tokens[tokens.length - 1]!;
   if (NON_GROUPED_INTEGER_HEAD_TOKENS.has(head)) return true;
-  // Leading `Year*` metadata columns like `YearFounded`, `YearOfBirth`, `YearEstablished`
-  // (exclude measures such as `YearToDateSales`, `YearTotal`, `YearCount`, `YearRevenue`)
-  if (
-    tokens[0] === 'year' &&
-    tokens.length >= 2 &&
-    !MONEY_HEAD_TOKENS.has(head) &&
-    !NON_MONEY_HEAD_TOKENS.has(head) &&
-    !PERCENT_HEAD_TOKENS.has(head) &&
-    head !== 'total' &&
-    head !== 'rate'
-  ) {
+  // Leading `Year*` calendar-year metadata columns (e.g. `YearFounded`, `YearOfBirth`, `YearEstablished`)
+  // Explicit allowlist ensures `YearToDateGifts` / `YearToDateDonations` remain grouped counts
+  const yearMetadataHeadTokens = new Set([
+    'founded', 'established', 'birth', 'born', 'built', 'incorporated', 'created', 'graduated',
+    'joined', 'started', 'ended', 'opened', 'closed', 'published', 'released', 'issued', 'awarded', 'acquired',
+  ]);
+  if (tokens[0] === 'year' && tokens.length >= 2 && yearMetadataHeadTokens.has(head)) {
     return true;
   }
   return false;

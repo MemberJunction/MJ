@@ -249,10 +249,15 @@ describe('Canonical CSV/TSV export & master-detail SQL hardening', () => {
     expect(IsNonGroupedIntegerFieldName('YearOfBirth')).toBe(true);
     expect(IsNonGroupedIntegerFieldName('YearEstablished')).toBe(true);
     expect(IsNonGroupedIntegerFieldName('YearToDateSales')).toBe(false);
+    expect(IsNonGroupedIntegerFieldName('YearToDateGifts')).toBe(false);
+    expect(IsNonGroupedIntegerFieldName('YearToDateDonations')).toBe(false);
 
-    // DiscountRate / RefundRate are percentages; EarlyBirdRate with 0 samples is NOT percentage
+    // DiscountRate / RefundRate / MemberRetentionRate / EarlyRenewalRate / GroupDiscountRate are percentages; EarlyBirdRate is NOT
     expect(IsPercentFieldName('DiscountRate')).toBe(true);
     expect(IsPercentFieldName('RefundRate')).toBe(true);
+    expect(IsPercentFieldName('MemberRetentionRate')).toBe(true);
+    expect(IsPercentFieldName('EarlyRenewalRate')).toBe(true);
+    expect(IsPercentFieldName('GroupDiscountRate')).toBe(true);
     expect(IsPercentFieldName('EarlyBirdRate', { SampleMaxAbs: 0 })).toBe(false);
 
     // Sample-inferred fractional bare `Total` formats as currency; integer bare `Total` does not

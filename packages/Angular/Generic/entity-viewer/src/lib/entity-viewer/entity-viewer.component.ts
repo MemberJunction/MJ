@@ -3684,10 +3684,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (typeof val === 'string') {
       const bareDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val.trim());
       if (bareDateMatch) {
-        const localCal = new Date(Number(bareDateMatch[1]), Number(bareDateMatch[2]) - 1, Number(bareDateMatch[3]));
-        return localCal.toLocaleDateString();
+        const y = Number(bareDateMatch[1]);
+        const m = Number(bareDateMatch[2]);
+        const d = Number(bareDateMatch[3]);
+        const localCal = new Date(y, m - 1, d);
+        if (localCal.getFullYear() === y && localCal.getMonth() === m - 1 && localCal.getDate() === d) {
+          return localCal.toLocaleDateString();
+        }
+        return `${prefix}${val}${suffix}`;
       }
-      if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$/i.test(val.trim())) {
+      if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?(?:Z|\+00:00)$/i.test(val.trim())) {
         const utcDate = new Date(val.trim());
         if (!Number.isNaN(utcDate.getTime())) {
           return utcDate.toLocaleDateString(undefined, { timeZone: 'UTC' });
