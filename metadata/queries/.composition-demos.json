@@ -10,7 +10,26 @@
       "QualityRank": 8,
       "ExecutionCostRank": 1,
       "Reusable": true,
-      "UsesTemplate": false
+      "UsesTemplate": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Cards",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Cards",
+            "config": {
+              "layout": "compact",
+              "titleField": "Name",
+              "subtitleField": "Email",
+              "badgeField": "Type",
+              "footerFields": [
+                "CreatedAt"
+              ],
+              "groupByField": "Type",
+              "showQuickActions": false
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
@@ -108,7 +127,24 @@
       "QualityRank": 8,
       "ExecutionCostRank": 2,
       "Reusable": true,
-      "UsesTemplate": true
+      "UsesTemplate": true,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=TagCloud",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=TagCloud",
+            "config": {
+              "sourceMode": "field",
+              "fieldName": "EntityName",
+              "weightField": "ChangeCount",
+              "weightOp": "sum",
+              "maxTags": 40,
+              "minFrequency": 1,
+              "colorScheme": "categorical"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [
@@ -216,7 +252,27 @@
       "QualityRank": 7,
       "ExecutionCostRank": 3,
       "Reusable": false,
-      "UsesTemplate": true
+      "UsesTemplate": true,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "bar",
+              "categoryField": "UserName",
+              "valueField": "RecentChanges",
+              "op": "sum",
+              "sortBy": "value_desc",
+              "topN": 15,
+              "orientation": "horizontal",
+              "showDataLabels": true,
+              "legendPosition": "hidden",
+              "valueFormat": "integer"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

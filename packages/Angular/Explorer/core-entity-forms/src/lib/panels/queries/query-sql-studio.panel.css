@@ -1,0 +1,233 @@
+:host {
+  display: contents;
+}
+
+.qss-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qss-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+}
+
+.qss-composition-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qss-strip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.qss-strip-muted {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--mj-text-muted);
+}
+
+.qss-comp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.qss-comp-chip:hover {
+  background: color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-bg-surface));
+}
+
+.qss-editor-wrap {
+  border-radius: 8px;
+  border: 1px solid var(--mj-border-default);
+  overflow: hidden;
+  background: var(--mj-bg-surface);
+}
+
+.qss-sql-editor {
+  display: block;
+  min-height: 280px;
+}
+
+.qss-filters-help {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+}
+
+.qss-help-title {
+  margin: 0 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--mj-text-primary);
+}
+
+.qss-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.qss-filter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface);
+}
+
+.qss-filter-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--mj-brand-primary);
+}
+
+.qss-filter-desc {
+  font-size: 11.5px;
+  color: var(--mj-text-secondary);
+}
+
+.qss-filter-syntax {
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-primary);
+}
+
+.qss-lineage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.qss-lineage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+}
+
+.qss-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qss-card-header h5 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mj-text-secondary);
+}
+
+.qss-count-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+
+.qss-empty-copy {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mj-text-muted);
+}
+
+.qss-pill-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qss-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+}
+
+.qss-chip-primary {
+  font-weight: 600;
+}
+
+.qss-chip-type {
+  font-size: 11px;
+  color: var(--mj-text-muted);
+}
+
+.qss-chip-req {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+}
+
+.qss-chip-lineage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+}
+
+@media (max-width: 900px) {
+  .qss-lineage-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

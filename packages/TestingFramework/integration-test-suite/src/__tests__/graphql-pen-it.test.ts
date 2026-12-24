@@ -520,6 +520,10 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             "Query execution failed: Invalid object name '__mj.z_neg_rf_mj_2_nonexistent'.",
             'Error executing SQL: ...',
             'Connection pool is closed; could not execute request',
+            // Neither says that a policy refused the payload: see IsMaskedViewFailure and IsAdhocSqlUnavailable.
+            'The view query failed. Details are in the server log.',
+            'No read-only data source available for ad-hoc query execution',
+            'Read-only data source is not available. TestQuerySQL requires a read-only connection for security.',
         ]) {
             expect(
                 IsQueryPolicyRefusal(

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import type { MJViewTypeEntity } from '@memberjunction/core-entities';
 import { CalendarViewType, LoadViewTypeDescriptors, ViewTypeEngine } from '../lib/view-types';
-import { CalendarViewRendererComponent } from '../lib/view-types/renderers/calendar-view-renderer.component';
+import { CalendarDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { CalendarViewPropSheetComponent } from '../lib/view-types/renderers/calendar-view-prop-sheet.component';
 
 LoadViewTypeDescriptors();
@@ -54,7 +54,7 @@ describe('CalendarViewType', () => {
   it('mounts the calendar renderer and offers its prop sheet', () => {
     const d = new CalendarViewType();
     expect(d.Name).toBe('CalendarViewType');
-    expect(d.RendererComponent).toBe(CalendarViewRendererComponent);
+    expect(d.RendererComponent).toBe(CalendarDataRendererComponent);
     expect(d.PropSheetComponent).toBe(CalendarViewPropSheetComponent);
   });
 

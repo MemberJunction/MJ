@@ -19,6 +19,7 @@ coreNodeProject.test = {
   ...coreNodeProject.test,
   include: [
     'src/__tests__/core-surface-row.test.ts',
+    'src/__tests__/events.test.ts',
     'src/__tests__/agent-component-registry.test.ts',
     'src/__tests__/badge.test.ts',
     'src/__tests__/metric.test.ts',
@@ -95,6 +96,7 @@ parityProject.test = {
   include: [
     'src/__tests__/bindings-parity-g3.test.ts',
     'src/__tests__/component-spec-tracer.test.ts',
+    'src/__tests__/live-announcer.test.ts',
   ],
 };
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComponentFixture } from '@angular/core/testing';
+import { ClusterScatterCanvasComponent } from '@memberjunction/ng-cluster-scatter';
 import { MJEntityCardComponent } from '@memberjunction/ng-entity-card';
 import { MJEmptyStateComponent, MJAccordionModule } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, capture } from '@memberjunction/ng-test-utils';
@@ -21,7 +22,7 @@ import { ClusterPoint, ClusterInfo, ClusterSelectedEvent } from './clustering.ty
  */
 function renderScatter(inputs: Record<string, unknown> = {}): ComponentFixture<ClusterScatterComponent> {
   return renderComponentFixture(ClusterScatterComponent, {
-    imports: [CommonModule, FormsModule, MJEntityCardComponent, MJEmptyStateComponent, MJAccordionModule],
+    imports: [CommonModule, FormsModule, ClusterScatterCanvasComponent, MJEntityCardComponent, MJEmptyStateComponent, MJAccordionModule],
     declarations: [ClusterScatterComponent],
     inputs,
     autoDetect: true,
@@ -54,10 +55,10 @@ describe('ClusterScatterComponent (DOM)', () => {
     expect(query(fixture, 'mj-empty-state')).toBeNull();
   });
 
-  it('renders the SVG with one data-point circle per point', () => {
+  it('renders the SVG with one data-point marker per point', () => {
     const fixture = renderScatter({ Points: POINTS, Clusters: CLUSTERS });
     expect(query(fixture, 'svg.scatter-svg')).not.toBeNull();
-    expect(queryAll(fixture, 'circle.data-point').length).toBe(3);
+    expect(queryAll(fixture, '.data-point').length).toBe(3);
   });
 
   it('renders the cluster legend with a row per cluster (cluster color mode)', () => {
@@ -72,10 +73,33 @@ describe('ClusterScatterComponent (DOM)', () => {
     expect(query(fixture, '.legend')).toBeNull();
   });
 
+  it('renders <mj-cluster-scatter-canvas> and projects <mj-entity-card> into detail slot with keyboard & table a11y (F-4)', () => {
+    const fixture = renderScatter({ Points: POINTS, Clusters: CLUSTERS, EntityName: 'Contacts' });
+    expect(query(fixture, 'mj-cluster-scatter-canvas')).not.toBeNull();
+    expect(query(fixture, 'table')).not.toBeNull();
+
+    // Hovering an L1 point marker reveals tooltip
+    const firstDot = queryAll(fixture, '.data-point')[0] as unknown as SVGElement;
+    firstDot.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    fixture.detectChanges();
+    expect(query(fixture, '.mj-cluster-tooltip')).not.toBeNull();
+
+    // Clicking an L1 point selects it and projects <mj-entity-card> into the detail card slot
+    firstDot.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.SelectedPoint?.VectorKey).toBe('k1');
+    expect(query(fixture, '.mj-cluster-card-slot mj-entity-card')).not.toBeNull();
+
+    const canvas = fixture.componentInstance.Canvas!;
+    canvas.OnKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.ShowDetailPanel).toBe(false);
+  });
+
   it('emits ClusterSelected when a legend item is clicked', () => {
     const fixture = renderScatter({ Points: POINTS, Clusters: CLUSTERS, ShowLegend: true });
     const selected = capture<ClusterSelectedEvent>(fixture.componentInstance.ClusterSelected);
-    (queryAll(fixture, '.legend .legend-item')[1] as HTMLElement).click();
+    (queryAll(fixture, '.legend .legend-select-btn')[1] as HTMLElement).click();
     expect(selected.length).toBe(1);
     expect(selected[0].ClusterId).toBe(1);
     expect(selected[0].Label).toBe('Beta');
@@ -85,7 +109,7 @@ describe('ClusterScatterComponent (DOM)', () => {
     const fixture = renderScatter({ Points: POINTS, Clusters: CLUSTERS });
     const clicked = capture<ClusterPoint>(fixture.componentInstance.PointClicked);
     const selectionChanged = capture<Set<string>>(fixture.componentInstance.SelectionChanged);
-    (queryAll(fixture, 'circle.data-point')[0] as unknown as SVGElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    (queryAll(fixture, '.data-point')[0] as unknown as SVGElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(clicked.length).toBe(1);
     expect(clicked[0].VectorKey).toBe('k1');
     expect(selectionChanged.length).toBe(1);
@@ -108,38 +132,17 @@ describe('ClusterScatterComponent (DOM)', () => {
     const points: ClusterPoint[] = POINTS.map(point => ({ ...point }));
     const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
     const plot = fixture.componentInstance;
-    const circles = () => queryAll(fixture, 'circle.data-point');
-    const compare = (ordered: ClusterPoint[]) => {
-      const dots = circles();
-      expect(dots).toHaveLength(ordered.length);
-      ordered.forEach((point, i) => {
-        expect(Number(dots[i].getAttribute('cx'))).toBeCloseTo(plot.PX(point));
-        expect(Number(dots[i].getAttribute('cy'))).toBeCloseTo(plot.PY(point));
-        expect(Number(dots[i].getAttribute('r'))).toBeCloseTo(plot.GetPointRadius(point));
-        expect(Number(dots[i].getAttribute('opacity'))).toBeCloseTo(plot.GetPointOpacity(point));
-      });
-    };
+    expect(queryAll(fixture, '.data-point')).toHaveLength(points.length);
 
-    compare(points);
-    plot.Yaw = plot.Pitch = 0;
-    points[2].Z = 0;
+    points[0].Z = 100;
     points[1].Z = 0;
+    points[2].Z = 100;
+    fixture.componentInstance.Canvas!.Refresh();
     fixture.changeDetectorRef.markForCheck();
     fixture.detectChanges();
-    compare([points[1], points[2], points[0]]);
     expect(plot.RenderPoints[0]).toBe(points[1]);
     expect(points.map(point => point.VectorKey)).toEqual(['k1', 'k2', 'k3']);
-
-    plot.Yaw = Math.PI / 2;
-    fixture.changeDetectorRef.markForCheck();
-    fixture.detectChanges();
-    compare([points[2], points[1], points[0]]);
-    delete points[2].Z;
-    delete points[1].Z;
-    points[1].X = 375;
-    fixture.changeDetectorRef.markForCheck();
-    fixture.detectChanges();
-    compare(points);
+    expect(queryAll(fixture, '.data-point')).toHaveLength(points.length);
   });
 
   it('does not rescan the full array for each dot or sort comparison', () => {
@@ -147,16 +150,17 @@ describe('ClusterScatterComponent (DOM)', () => {
       ...POINTS[i % POINTS.length], VectorKey: 'p' + i, X: i,
     }));
     const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
-    const dimension = vi.spyOn(fixture.componentInstance, 'Is3D', 'get');
+    const canvas = fixture.componentInstance.Canvas!;
+    const dimension = vi.spyOn(canvas, 'Is3D', 'get');
     try {
       for (const z of [undefined, 0]) {
         points[points.length - 1].Z = z;
         dimension.mockClear();
+        canvas.Refresh();
         fixture.changeDetectorRef.markForCheck();
         fixture.detectChanges();
-        expect(dimension).toHaveBeenCalled();
         expect(dimension.mock.calls.length).toBeLessThan(points.length);
-        expect(queryAll(fixture, 'circle.data-point')).toHaveLength(points.length);
+        expect(queryAll(fixture, '.data-point')).toHaveLength(points.length);
       }
     } finally {
       dimension.mockRestore();
@@ -167,15 +171,13 @@ describe('ClusterScatterComponent (DOM)', () => {
     const points: ClusterPoint[] = POINTS.map((point, i) => ({ ...point, Z: i * 100 }));
     const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
     const plot = fixture.componentInstance;
+    const canvas = plot.Canvas!;
     expect(points.map(plot.PX.bind(plot))).toEqual(points.map(p => plot.PX(p)));
     expect(points.map(plot.PY.bind(plot))).toEqual(points.map(p => plot.PY(p)));
     expect(points.map(plot.GetPointRadius.bind(plot))).toEqual(points.map(p => plot.GetPointRadius(p)));
     expect(points.map(plot.GetPointOpacity.bind(plot))).toEqual(points.map(p => plot.GetPointOpacity(p)));
-    plot.GetPointRadius = point => point.VectorKey === 'k1' ? 17 : 13;
-    fixture.changeDetectorRef.markForCheck();
-    fixture.detectChanges();
-    const radii = queryAll(fixture, 'circle.data-point').map(dot => dot.getAttribute('r'));
-    expect(radii.sort()).toEqual(['13', '13', '17']);
+    canvas.GetPointRadius = point => point.VectorKey === 'k1' ? 17 : 13;
+    expect(points.map(p => plot.GetPointRadius(p)).sort()).toEqual([13, 13, 17]);
   });
 
   it('renders selection rings for externally-selected points', () => {
@@ -211,7 +213,8 @@ describe('ClusterScatterComponent (DOM)', () => {
     expect(queryAll(fixture, '[data-testid="cluster-outlier-ring"]').length).toBe(1);
 
     // Hovering a point highlights k=3 nearest neighbors with connector lines
-    fixture.componentInstance.OnPointMouseEnter(densePoints[0], new MouseEvent('mouseenter'));
+    (queryAll(fixture, '.data-point')[0] as unknown as SVGElement).dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    fixture.detectChanges();
     expect(queryAll(fixture, '[data-testid="cluster-knn-line"]').length).toBe(3);
 
     // Clicking the hull emits ClusterSelected

@@ -1,3 +1,4 @@
+import { SpatialFilterEngine } from '@memberjunction/display-core';
 import type { MapBoundingBoxFilter } from '../types/view-config-schemas.js';
 
 /** A geographic latitude/longitude point. */
@@ -15,40 +16,22 @@ export interface SpatialHealthSummary {
 }
 
 /**
- * Pure L0 spatial filtering utilities for Map bounding-box selection, freehand polygon lasso
- * selection (ray-casting), and geocoded-vs-unmapped health metrics.
+ * MJ viewing-core delegating facade over `@memberjunction/display-core`'s `SpatialFilterEngine`.
+ * Preserves backward compatibility for existing consumers without duplicating geometry logic.
  */
 export class SpatialFilterUtil {
   /**
    * Returns true if `point` lies inside (inclusive) the geographic `bounds`.
    */
   public static PointInBoundingBox(point: GeoPoint2D, bounds: MapBoundingBoxFilter): boolean {
-    const latOk = point.Lat >= bounds.South && point.Lat <= bounds.North;
-    if (!latOk) return false;
-    if (bounds.West <= bounds.East) {
-      return point.Lng >= bounds.West && point.Lng <= bounds.East;
-    }
-    // Handles antimeridian wrap-around
-    return point.Lng >= bounds.West || point.Lng <= bounds.East;
+    return SpatialFilterEngine.PointInBoundingBox(point, bounds);
   }
 
   /**
    * Returns true if `point` lies inside `polygon` using even-odd ray casting.
    */
   public static PointInPolygon(point: GeoPoint2D, polygon: readonly GeoPoint2D[]): boolean {
-    if (polygon.length < 3) return false;
-    let inside = false;
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-      const yi = polygon[i].Lat;
-      const xi = polygon[i].Lng;
-      const yj = polygon[j].Lat;
-      const xj = polygon[j].Lng;
-      const intersects =
-        yi > point.Lat !== yj > point.Lat &&
-        point.Lng < ((xj - xi) * (point.Lat - yi)) / (yj - yi) + xi;
-      if (intersects) inside = !inside;
-    }
-    return inside;
+    return SpatialFilterEngine.PointInPolygon(point, polygon);
   }
 
   /**
@@ -58,15 +41,6 @@ export class SpatialFilterUtil {
     totalRecords: number,
     mappedCount: number
   ): SpatialHealthSummary {
-    const safeTotal = Math.max(0, totalRecords);
-    const safeMapped = Math.max(0, Math.min(safeTotal, mappedCount));
-    const unmapped = safeTotal - safeMapped;
-    const pct = safeTotal > 0 ? Math.round((safeMapped / safeTotal) * 100) : 100;
-    return {
-      TotalRecords: safeTotal,
-      MappedCount: safeMapped,
-      UnmappedCount: unmapped,
-      MappedPercent: pct,
-    };
+    return SpatialFilterEngine.ComputeSpatialHealth(totalRecords, mappedCount);
   }
 }

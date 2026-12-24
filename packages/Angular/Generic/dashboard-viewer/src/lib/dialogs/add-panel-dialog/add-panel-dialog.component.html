@@ -16,7 +16,17 @@
         </div>
         <!-- Content -->
         <div class="dialog-content">
-          <p class="instruction">Select a part type to add to your dashboard:</p>
+          <div class="quick-discovery-section">
+            <p class="instruction">Quick-add a saved view or approved query (hybrid semantic &amp; keyword search):</p>
+            <mj-view-query-picker
+              Mode="both"
+              [Provider]="Provider"
+              [Placeholder]="'Find a view or query by name or meaning...'"
+              [AriaLabel]="'Quick search accessible views and queries'"
+              (ItemSelected)="OnQuickPickerSelected($event)">
+            </mj-view-query-picker>
+          </div>
+          <p class="instruction">Or select a part type to add to your dashboard:</p>
           <div class="part-type-grid">
             @for (partType of partTypes; track partType) {
               <div

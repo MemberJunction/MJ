@@ -36,7 +36,7 @@ describe('dashboard-browser-agent-context', () => {
         SelectedCategoryName: null,
         ViewMode: 'cards',
         IsLoading: false,
-        LibraryCounts: { all: 0, mine: 0, shared: 0, favorites: 0, recent: 0 },
+        LibraryCounts: { all: 0, mine: 0, shared: 0, favorites: 0, recent: 0, record: 0 },
         RecentlyOpenedNames: [],
     };
 
@@ -144,16 +144,16 @@ describe('dashboard-browser-agent-context', () => {
         it('passes the Library counts and names at most three recently opened dashboards', () => {
             const ctx = BuildDashboardBrowserAgentContext({
                 ...base,
-                LibraryCounts: { all: 5, mine: 3, shared: 2, favorites: 1, recent: 4 },
+                LibraryCounts: { all: 5, mine: 3, shared: 2, favorites: 1, recent: 4, record: 1 },
                 RecentlyOpenedNames: ['A', 'B', 'C', 'D'],
             });
             expect(RECENTLY_OPENED_NAME_CAP).toBe(3);
-            expect(ctx['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 1, recent: 4 });
+            expect(ctx['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 1, recent: 4, record: 1 });
             expect(ctx['RecentlyOpenedNames']).toEqual(['A', 'B', 'C']);
         });
 
         it('publishes a copy of the Library counts, not the caller object', () => {
-            const counts = { all: 1, mine: 1, shared: 0, favorites: 0, recent: 0 };
+            const counts = { all: 1, mine: 1, shared: 0, favorites: 0, recent: 0, record: 0 };
             const ctx = BuildDashboardBrowserAgentContext({ ...base, LibraryCounts: counts });
             expect(ctx['LibraryCounts']).toEqual(counts);
             expect(ctx['LibraryCounts']).not.toBe(counts);

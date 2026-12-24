@@ -197,4 +197,27 @@ describe('AiFilterBarComponent (DOM)', () => {
       setSettingSpy.mockRestore();
     }
   });
+
+  it('emits PreviewCleared when user empties the Just Ask input while no active filter remains', () => {
+    const provider = createFakeProvider();
+    const entity = makeEntity();
+    const fixture = renderComponentFixture(AiFilterBarComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Provider: provider,
+        Entity: entity,
+        ActiveExplanation: 'Sorted by newest.',
+        CurrentWhereClause: '',
+      },
+    });
+    const component = fixture.componentInstance;
+    let clearedCount = 0;
+    component.PreviewCleared.subscribe(() => {
+      clearedCount++;
+    });
+
+    component.PromptText = '';
+    component.OnPromptInputChanged();
+    expect(clearedCount).toBe(1);
+  });
 });

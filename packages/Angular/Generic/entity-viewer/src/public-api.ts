@@ -15,7 +15,9 @@ export * from './lib/entity-record-detail-panel/record-drawer-driver';
 
 // Components
 export * from './lib/entity-cards/entity-cards.component';
+export * from './lib/entity-timeline/entity-timeline.component';
 export * from './lib/entity-viewer/entity-viewer.component';
+export * from './lib/entity-viewer/entity-viewer-data-bridge.helper';
 export * from './lib/entity-viewer/view-property-chips';
 export * from './lib/entity-record-detail-panel/entity-record-detail-panel.component';
 export * from './lib/pill/pill.component';
@@ -59,6 +61,10 @@ export * from './lib/shared-view-warning-dialog/shared-view-warning-dialog.compo
 // View Selector (saved-view dropdown)
 export * from './lib/view-selector/view-selector.component';
 
+// Permission-aware Hybrid Semantic + Keyword View & Query Picker
+export * from './lib/view-query-picker/view-query-discovery.helper';
+export * from './lib/view-query-picker/view-query-picker.component';
+
 // View Workspace (composite: browse an entity's data across saved views)
 export * from './lib/view-workspace/view-workspace.component';
 export * from './lib/view-workspace/pinned-views.helper';
@@ -76,28 +82,19 @@ export * from './lib/recycle-bin/events/recycle-bin-events';
 
 // View-Type Plugin Architecture (contracts, engine, built-in descriptors)
 export * from './lib/view-types';
+export * from './lib/view-types/renderers/grid-view-prop-sheet.component';
 
 // View-type renderer plug-ins (dynamic-mounted by the container) + their per-view config shapes.
 // Exported so downstream apps can strongly type a view's `config` blob or register custom view types.
-export * from './lib/view-types/renderers/grid-view-renderer.component';
-export * from './lib/view-types/renderers/cards-view-renderer.component';
 export * from './lib/view-types/renderers/cards-view-prop-sheet.component';
-export * from './lib/view-types/renderers/timeline-view-renderer.component';
 export * from './lib/view-types/renderers/timeline-view-prop-sheet.component';
-export * from './lib/view-types/renderers/map-view-renderer.component';
 export * from './lib/view-types/renderers/map-view-prop-sheet.component';
-export * from './lib/view-types/renderers/calendar-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-prop-sheet.component';
-export * from './lib/view-types/renderers/kanban-view-renderer.component';
 export * from './lib/view-types/renderers/kanban-view-prop-sheet.component';
-export * from './lib/view-types/renderers/chart-view-renderer.component';
 export * from './lib/view-types/renderers/chart-view-prop-sheet.component';
-export * from './lib/view-types/renderers/pivot-view-renderer.component';
 export * from './lib/view-types/renderers/pivot-view-prop-sheet.component';
-export * from './lib/view-types/renderers/tag-cloud-view-renderer.component';
 export * from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
 export * from './lib/view-types/renderers/drilldown-tabs.helper';
-export * from './lib/view-types/renderers/drilldown-tabs-pane.component';
 
 // Wire-level query planner helper
 export * from './lib/entity-viewer/viewer-query-planner.util';

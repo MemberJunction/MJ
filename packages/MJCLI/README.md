@@ -1450,10 +1450,7 @@ mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs 
 mj test estate-certify --ref=HEAD --tier=edge --dry-run
 mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
 mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
-
-# Check that what is about to be published matches a passed certification: exits 1 when a target's app, commit
-# or version is not in the release manifest, or when the receipt did not pass or was altered.
-# --targets is a JSON array of { AppSlug, GitSha, Version }
+# Verify publish targets against an untampered, passed estate certification receipt and immutable release-manifest.json
 mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
 
 # Print per-criterion rubric breakdown for a test run

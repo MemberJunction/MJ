@@ -58,6 +58,9 @@ export type RowItemRole = (typeof VALID_ROW_ITEM_ROLES)[number];
 /** Cancelable before-transition event payload for MJ UI Primitives. */
 export interface PrimitiveBeforeEvent<TReason extends string = string> {
   Cancel: boolean;
+  /** Optional user-facing or diagnostic reason explaining why the action was canceled (D7). */
+  CancelReason?: string;
+  /** Trigger source / cause of the transition (e.g. 'user'). */
   Reason?: TReason;
 }
 

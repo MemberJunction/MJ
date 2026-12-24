@@ -132,6 +132,7 @@ export class RubricScaleFormPolicy extends BaseFormPolicy {
         contributionKey: 'rubric-scale-levels',
         inclusion: 'Primary',
         leadsWhenUnsaved: true,
+        detailEligible: false,
     },
 })
 @Component({

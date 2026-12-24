@@ -68,19 +68,19 @@
         "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.38\"/><rect x=\"11\" y=\"29\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"11\" y=\"37\" width=\"20\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"57\" y=\"5\" width=\"46\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"36\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.38\"/><rect x=\"62\" y=\"29\" width=\"30\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"62\" y=\"37\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"109\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"29\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"37\" width=\"18\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/></svg>",
         "PreviewMotifs": [
           {
-            "MatchField": "layoutMode",
+            "MatchField": "layout",
             "MatchValue": "masonry",
             "SubtypeLabel": "Masonry",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"45\" height=\"28\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"9\" width=\"35\" height=\"9\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"11\" y=\"22\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"6\" y=\"36\" width=\"45\" height=\"16\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"42\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.45\"/><rect x=\"57\" y=\"4\" width=\"46\" height=\"18\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"30\" height=\"5\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.45\"/><rect x=\"57\" y=\"26\" width=\"46\" height=\"26\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"31\" width=\"36\" height=\"10\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.35\"/><rect x=\"62\" y=\"44\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"109\" y=\"4\" width=\"45\" height=\"32\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"9\" width=\"35\" height=\"13\" rx=\"2\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.38\"/><rect x=\"114\" y=\"26\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.4\"/><rect x=\"109\" y=\"40\" width=\"45\" height=\"12\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/></svg>"
           },
           {
-            "MatchField": "layoutMode",
+            "MatchField": "layout",
             "MatchValue": "compact",
             "SubtypeLabel": "Compact",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"5\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"18\" cy=\"15\" r=\"5\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"28\" y=\"11\" width=\"36\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"28\" y=\"17\" width=\"24\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"84\" y=\"5\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"94\" cy=\"15\" r=\"5\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"104\" y=\"11\" width=\"34\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"104\" y=\"17\" width=\"22\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"8\" y=\"31\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"18\" cy=\"41\" r=\"5\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/><rect x=\"28\" y=\"37\" width=\"32\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"28\" y=\"43\" width=\"26\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"84\" y=\"31\" width=\"68\" height=\"20\" rx=\"5\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"94\" cy=\"41\" r=\"5\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.55\"/><rect x=\"104\" y=\"37\" width=\"36\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.45\"/><rect x=\"104\" y=\"43\" width=\"20\" height=\"3\" rx=\"1.5\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/></svg>"
           },
           {
-            "MatchField": "layoutMode",
+            "MatchField": "layout",
             "MatchValue": "magazine",
             "SubtypeLabel": "Magazine",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"11\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.38\"/><rect x=\"11\" y=\"29\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"11\" y=\"37\" width=\"20\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"57\" y=\"5\" width=\"46\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"62\" y=\"10\" width=\"36\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.38\"/><rect x=\"62\" y=\"29\" width=\"30\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"62\" y=\"37\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/><rect x=\"109\" y=\"5\" width=\"45\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"114\" y=\"10\" width=\"35\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"29\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-primary)\" fill-opacity=\"0.4\"/><rect x=\"114\" y=\"37\" width=\"18\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.35\"/></svg>"
@@ -133,19 +133,7 @@
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"148\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"12\" y=\"11\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"18\" y=\"13\" width=\"54\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-brand-primary)\"/><rect x=\"12\" y=\"24\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"46\" y=\"26\" width=\"64\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-success)\"/><rect x=\"12\" y=\"37\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"74\" y=\"39\" width=\"56\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-warning)\"/><line x1=\"98\" y1=\"7\" x2=\"98\" y2=\"49\" stroke=\"var(--mj-status-error)\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/></svg>"
           },
           {
-            "MatchField": "mode",
-            "MatchValue": "gantt",
-            "SubtypeLabel": "Gantt",
-            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"148\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"12\" y=\"11\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"18\" y=\"13\" width=\"54\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-brand-primary)\"/><rect x=\"12\" y=\"24\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"46\" y=\"26\" width=\"64\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-success)\"/><rect x=\"12\" y=\"37\" width=\"136\" height=\"9\" rx=\"4\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"74\" y=\"39\" width=\"56\" height=\"5\" rx=\"2.5\" fill=\"var(--mj-status-warning)\"/><line x1=\"98\" y1=\"7\" x2=\"98\" y2=\"49\" stroke=\"var(--mj-status-error)\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/></svg>"
-          },
-          {
             "MatchField": "layoutMode",
-            "MatchValue": "feed",
-            "SubtypeLabel": "Feed",
-            "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"34\" y1=\"6\" x2=\"34\" y2=\"50\" stroke=\"var(--mj-border-strong)\" stroke-width=\"2\"/><circle cx=\"34\" cy=\"12\" r=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"46\" y=\"7\" width=\"98\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"10\" width=\"48\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"28\" r=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"46\" y=\"23\" width=\"82\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"26\" width=\"42\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"44\" r=\"4\" fill=\"var(--mj-status-warning)\"/><rect x=\"46\" y=\"39\" width=\"90\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"42\" width=\"54\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>"
-          },
-          {
-            "MatchField": "mode",
             "MatchValue": "feed",
             "SubtypeLabel": "Feed",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"34\" y1=\"6\" x2=\"34\" y2=\"50\" stroke=\"var(--mj-border-strong)\" stroke-width=\"2\"/><circle cx=\"34\" cy=\"12\" r=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"46\" y=\"7\" width=\"98\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"10\" width=\"48\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"28\" r=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"46\" y=\"23\" width=\"82\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"26\" width=\"42\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><circle cx=\"34\" cy=\"44\" r=\"4\" fill=\"var(--mj-status-warning)\"/><rect x=\"46\" y=\"39\" width=\"90\" height=\"10\" rx=\"4\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"52\" y=\"42\" width=\"54\" height=\"4\" rx=\"2\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>"
@@ -204,7 +192,7 @@
           },
           {
             "MatchField": "renderMode",
-            "MatchValue": "heat",
+            "MatchValue": "heatmap",
             "SubtypeLabel": "Heatmap",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><circle cx=\"56\" cy=\"28\" r=\"18\" fill=\"var(--mj-status-error)\" fill-opacity=\"0.16\"/><circle cx=\"56\" cy=\"28\" r=\"11\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.35\"/><circle cx=\"56\" cy=\"28\" r=\"5\" fill=\"var(--mj-status-error)\" fill-opacity=\"0.78\"/><circle cx=\"112\" cy=\"24\" r=\"15\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.18\"/><circle cx=\"112\" cy=\"24\" r=\"8\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.48\"/><circle cx=\"112\" cy=\"24\" r=\"4\" fill=\"var(--mj-status-error)\" fill-opacity=\"0.7\"/></svg>"
           },
@@ -255,13 +243,13 @@
         "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"4\" width=\"144\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"14\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"41\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"68\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"95\" y=\"10\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"122\" y=\"10\" width=\"24\" height=\"4\" rx=\"2\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.4\"/><rect x=\"14\" y=\"19\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"41\" y=\"19\" width=\"49\" height=\"12\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.42\"/><rect x=\"95\" y=\"19\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"122\" y=\"19\" width=\"24\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"14\" y=\"35\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"41\" y=\"35\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-bg-surface-sunken)\"/><rect x=\"68\" y=\"35\" width=\"22\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.4\"/><rect x=\"95\" y=\"35\" width=\"51\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.42\"/></svg>",
         "PreviewMotifs": [
           {
-            "MatchField": "viewMode",
+            "MatchField": "mode",
             "MatchValue": "agenda",
             "SubtypeLabel": "Agenda",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"4\" width=\"144\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><rect x=\"16\" y=\"11\" width=\"22\" height=\"8\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.22\"/><rect x=\"46\" y=\"11\" width=\"96\" height=\"8\" rx=\"4\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"16\" y=\"24\" width=\"22\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.22\"/><rect x=\"46\" y=\"24\" width=\"76\" height=\"8\" rx=\"4\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"16\" y=\"37\" width=\"22\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.24\"/><rect x=\"46\" y=\"37\" width=\"86\" height=\"8\" rx=\"4\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/></svg>"
           },
           {
-            "MatchField": "viewMode",
+            "MatchField": "mode",
             "MatchValue": "week",
             "SubtypeLabel": "Week",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"8\" y=\"4\" width=\"144\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><line x1=\"38\" y1=\"10\" x2=\"38\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><line x1=\"68\" y1=\"10\" x2=\"68\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><line x1=\"98\" y1=\"10\" x2=\"98\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><line x1=\"128\" y1=\"10\" x2=\"128\" y2=\"48\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><rect x=\"14\" y=\"12\" width=\"20\" height=\"18\" rx=\"3\" fill=\"var(--mj-brand-primary)\" fill-opacity=\"0.55\"/><rect x=\"42\" y=\"18\" width=\"22\" height=\"24\" rx=\"3\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.55\"/><rect x=\"72\" y=\"10\" width=\"22\" height=\"16\" rx=\"3\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.55\"/><rect x=\"102\" y=\"24\" width=\"22\" height=\"20\" rx=\"3\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.5\"/></svg>"
@@ -422,14 +410,14 @@
         "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"12\" width=\"20\" height=\"36\" rx=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"54\" y=\"24\" width=\"20\" height=\"24\" rx=\"4\" fill=\"var(--mj-text-violet)\"/><rect x=\"84\" y=\"18\" width=\"20\" height=\"30\" rx=\"4\" fill=\"var(--mj-status-success)\"/><rect x=\"114\" y=\"28\" width=\"20\" height=\"20\" rx=\"4\" fill=\"var(--mj-status-warning)\"/></svg>",
         "PreviewMotifs": [
           {
-            "MatchField": "chartType",
-            "MatchValue": "stacked",
+            "MatchField": "stacked",
+            "MatchValue": "true",
             "SubtypeLabel": "Stacked",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"16\" y1=\"48\" x2=\"144\" y2=\"48\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"28\" width=\"20\" height=\"20\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"24\" y=\"12\" width=\"20\" height=\"14\" rx=\"3\" fill=\"var(--mj-status-success)\"/><rect x=\"54\" y=\"32\" width=\"20\" height=\"16\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"54\" y=\"18\" width=\"20\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-warning)\"/><rect x=\"84\" y=\"24\" width=\"20\" height=\"24\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"84\" y=\"10\" width=\"20\" height=\"12\" rx=\"3\" fill=\"var(--mj-text-violet)\"/><rect x=\"114\" y=\"30\" width=\"20\" height=\"18\" rx=\"2\" fill=\"var(--mj-brand-primary)\"/><rect x=\"114\" y=\"16\" width=\"20\" height=\"12\" rx=\"3\" fill=\"var(--mj-status-success)\"/></svg>"
           },
           {
-            "MatchField": "chartType",
-            "MatchValue": "horizontal-bar",
+            "MatchField": "orientation",
+            "MatchValue": "horizontal",
             "SubtypeLabel": "H-Bar",
             "PreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><line x1=\"20\" y1=\"6\" x2=\"20\" y2=\"50\" stroke=\"var(--mj-border-default)\" stroke-width=\"1.5\"/><rect x=\"24\" y=\"9\" width=\"112\" height=\"8\" rx=\"3\" fill=\"var(--mj-brand-primary)\"/><rect x=\"24\" y=\"21\" width=\"84\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-success)\"/><rect x=\"24\" y=\"33\" width=\"96\" height=\"8\" rx=\"3\" fill=\"var(--mj-text-violet)\"/><rect x=\"24\" y=\"45\" width=\"60\" height=\"6\" rx=\"3\" fill=\"var(--mj-status-warning)\"/></svg>"
           },
@@ -530,6 +518,110 @@
     "sync": {
       "lastModified": "2026-12-14T19:04:29.896Z",
       "checksum": "05c69ea7e45fda76d3c04e0c7f9cf91f699d342fdb31a4d7e5403ac7f1cac3cc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gantt",
+      "DisplayName": "Gantt",
+      "Description": "Interactive project schedule visualization with WBS hierarchy, duration bars, milestones, FS/SS/FF/SF dependency links, critical path highlighting, baselines, and auto-scheduling.",
+      "DriverClass": "GanttViewType",
+      "PropertySheetDriverClass": "GanttViewPropSheet",
+      "Icon": "fa-solid fa-chart-gantt",
+      "Sequence": 35,
+      "IsActive": 1,
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sorting",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Gantt Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-chart-gantt",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": true,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": false,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"5\" width=\"148\" height=\"46\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><line x1=\"46\" y1=\"5\" x2=\"46\" y2=\"51\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1\"/><rect x=\"12\" y=\"13\" width=\"26\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.55\"/><rect x=\"54\" y=\"11\" width=\"42\" height=\"8\" rx=\"3\" fill=\"var(--mj-brand-primary)\"/><rect x=\"12\" y=\"26\" width=\"22\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.45\"/><rect x=\"74\" y=\"24\" width=\"48\" height=\"8\" rx=\"3\" fill=\"var(--mj-status-success)\"/><path d=\"M96 15 L102 15 L102 28 L74 28\" stroke=\"var(--mj-border-strong)\" stroke-width=\"1.2\" fill=\"none\"/><rect x=\"12\" y=\"39\" width=\"28\" height=\"4\" rx=\"2\" fill=\"var(--mj-text-muted)\" fill-opacity=\"0.45\"/><polygon points=\"134,37 140,42 134,47 128,42\" fill=\"var(--mj-status-warning)\"/><line x1=\"104\" y1=\"6\" x2=\"104\" y2=\"50\" stroke=\"var(--mj-status-error)\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/></svg>"
+      }
+    },
+    "primaryKey": {
+      "ID": "63588076-B0E1-4D0A-8B9C-298D0B412E32"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Graph",
+      "DisplayName": "Graph",
+      "Description": "Interactive node-link network visualization supporting force-directed, circular, hierarchy, and grid layouts, N-hop neighborhood expansion, and category filtering.",
+      "DriverClass": "GraphViewType",
+      "PropertySheetDriverClass": "GraphViewPropSheet",
+      "Icon": "fa-solid fa-circle-nodes",
+      "Sequence": 100,
+      "IsActive": 1,
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Graph Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-circle-nodes",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": false,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><line x1=\"42\" y1=\"18\" x2=\"80\" y2=\"28\" stroke=\"var(--mj-border-strong)\" stroke-width=\"1.5\"/><line x1=\"80\" y1=\"28\" x2=\"120\" y2=\"16\" stroke=\"var(--mj-border-strong)\" stroke-width=\"1.5\"/><line x1=\"80\" y1=\"28\" x2=\"114\" y2=\"40\" stroke=\"var(--mj-border-strong)\" stroke-width=\"1.5\"/><line x1=\"42\" y1=\"18\" x2=\"48\" y2=\"40\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1.2\"/><line x1=\"48\" y1=\"40\" x2=\"80\" y2=\"28\" stroke=\"var(--mj-border-subtle)\" stroke-width=\"1.2\"/><circle cx=\"80\" cy=\"28\" r=\"7\" fill=\"var(--mj-brand-primary)\"/><circle cx=\"42\" cy=\"18\" r=\"5\" fill=\"var(--mj-status-success)\"/><circle cx=\"120\" cy=\"16\" r=\"5.5\" fill=\"var(--mj-status-warning)\"/><circle cx=\"114\" cy=\"40\" r=\"4.5\" fill=\"var(--mj-text-violet)\"/><circle cx=\"48\" cy=\"40\" r=\"4\" fill=\"var(--mj-status-info)\"/></svg>"
+      }
+    },
+    "primaryKey": {
+      "ID": "F380BAAC-58FB-452C-A0C2-6D5000B88B29"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Hierarchy",
+      "DisplayName": "Hierarchy",
+      "Description": "Interactive tree and org-chart visualization for self-referencing entities and parent-child hierarchies with search, subtree focus, and drag-to-reparent.",
+      "DriverClass": "HierarchyViewType",
+      "PropertySheetDriverClass": "HierarchyViewPropSheet",
+      "Icon": "fa-solid fa-sitemap",
+      "Sequence": 110,
+      "IsActive": 1,
+      "SupportsConfiguration": 1,
+      "Configuration": {
+        "PropertySheetMode": "unified",
+        "PropSheetTabs": [
+          "view-type",
+          "type-settings",
+          "filters",
+          "sorting",
+          "sharing",
+          "properties"
+        ],
+        "DefaultPropSheetTab": "type-settings",
+        "TypeSettingsTabLabel": "Hierarchy Settings",
+        "TypeSettingsTabIcon": "fa-solid fa-sitemap",
+        "RequiresVisibleColumns": false,
+        "SupportsSorting": true,
+        "SupportsAggregates": false,
+        "SupportsDrillDown": true,
+        "DefaultPreviewSvg": "<svg viewBox=\"0 0 160 56\" fill=\"none\"><rect x=\"6\" y=\"4\" width=\"148\" height=\"48\" rx=\"6\" fill=\"var(--mj-bg-surface)\" stroke=\"var(--mj-border-default)\" stroke-width=\"1\"/><path d=\"M80 20 L80 27 L38 27 L38 33 M80 27 L80 33 M80 27 L122 27 L122 33\" stroke=\"var(--mj-border-strong)\" stroke-width=\"1.5\" fill=\"none\"/><rect x=\"60\" y=\"9\" width=\"40\" height=\"11\" rx=\"4\" fill=\"var(--mj-brand-primary)\"/><rect x=\"20\" y=\"33\" width=\"36\" height=\"11\" rx=\"4\" fill=\"var(--mj-status-success)\" fill-opacity=\"0.85\"/><rect x=\"62\" y=\"33\" width=\"36\" height=\"11\" rx=\"4\" fill=\"var(--mj-status-warning)\" fill-opacity=\"0.85\"/><rect x=\"104\" y=\"33\" width=\"36\" height=\"11\" rx=\"4\" fill=\"var(--mj-text-violet)\" fill-opacity=\"0.85\"/></svg>"
+      }
+    },
+    "primaryKey": {
+      "ID": "9CD19632-AAEE-4FBC-BB75-622C22E6DD66"
     }
   }
 ]

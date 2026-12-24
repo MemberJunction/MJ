@@ -11,7 +11,28 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "area",
+              "categoryField": "DayBucket",
+              "valueField": "OwnCost",
+              "seriesField": "SourceKind",
+              "op": "sum",
+              "dateBucket": "day",
+              "sortBy": "category",
+              "stacked": true,
+              "showDataLabels": false,
+              "legendPosition": "bottom",
+              "valueFormat": "currency"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

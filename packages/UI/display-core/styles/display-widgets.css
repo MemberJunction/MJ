@@ -1,0 +1,19 @@
+/* Master Shared L1 Display Widget Stylesheet — Single Source of Truth for Angular (L1A) and React (L1R) */
+@import "./display-tokens.css";
+@import "./widgets/base.css";
+@import "./widgets/data-grid.css";
+@import "./widgets/pivot.css";
+@import "./widgets/card-gallery.css";
+@import "./widgets/calendar.css";
+@import "./widgets/timeline.css";
+@import "./widgets/kanban.css";
+@import "./widgets/tree-view.css";
+@import "./widgets/word-cloud.css";
+@import "./widgets/charts.css";
+@import "./widgets/graph.css";
+@import "./widgets/hierarchy.css";
+@import "./widgets/cluster-scatter.css";
+@import "./widgets/map.css";
+@import "./widgets/gantt.css";
+@import "./widgets/drilldown-tabs-pane.css";
+@import "./layer-xray.css";
