@@ -150,10 +150,6 @@ describe('EntityDataGridComponent (DOM)', () => {
       paginationGetTotalPages(): number;
       paginationGoToPage(p: number): void;
     }
-    interface GridApiTestAccessor {
-      gridApi: FakeBulkEditGridApi;
-    }
-
     const f = render();
     const grid = f.componentInstance;
     const viewport = document.createElement('div');
@@ -163,13 +159,14 @@ describe('EntityDataGridComponent (DOM)', () => {
 
     const goToPage = vi.fn();
     let totalPages = 5;
-    (grid as unknown as GridApiTestAccessor).gridApi = {
+    const fakeGridApi: FakeBulkEditGridApi = {
       isDestroyed: () => false,
       getGridOption: (k: string) => (k === 'pagination' ? true : undefined),
       paginationGetCurrentPage: () => 3,
       paginationGetTotalPages: () => totalPages,
       paginationGoToPage: goToPage,
     };
+    Object.defineProperty(grid, 'gridApi', { value: fakeGridApi, writable: true, configurable: true });
     const refreshSpy = vi.spyOn(grid, 'Refresh').mockImplementation(async () => {
       viewport.scrollTop = 0; // Simulate AG Grid resetting viewport scroll on rowData replace
     });

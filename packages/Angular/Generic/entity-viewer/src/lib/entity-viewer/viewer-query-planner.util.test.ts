@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CompositeKey, EntityInfo, UserInfo } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, UserInfo, type EntityFieldInfo } from '@memberjunction/core';
 import type { IViewRenderer } from '../view-types/view-type.contracts';
 import {
   ComputeFieldsSignature,
@@ -9,7 +9,7 @@ import {
   ResetViewerQueryCursorState,
 } from './viewer-query-planner.util';
 
-function makeSinglePkEntity(fields?: Array<Record<string, unknown>>): EntityInfo {
+function makeSinglePkEntity(fields?: Array<Partial<EntityFieldInfo>>): EntityInfo {
   return new EntityInfo({
     ID: 'E0000200-0000-0000-0000-000000000200',
     Name: 'Contacts',
