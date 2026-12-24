@@ -4,28 +4,37 @@
  * Built directly on top of MemberJunction's hardened Record Set Processing engine
  * (`RecordSetProcessor` + `FieldRulesProcessor` + `GenericProcessRunTracker` + `EntityFieldRules`):
  * - Enforces active, non-scope-limited principal + `Bulk Edit:*` capability hierarchy & row caps
+ * - Validates every rule shape in `Authorize()` before checking capabilities (clean `FORBIDDEN`)
+ * - Validates `TemplateRecordProcessID` ownership/entity/WorkType before audit attribution
  * - Enforces entity `AllowUpdateAPI`, `EntityPermission.CanUpdate`, and full FLS (`EntityFieldRules.Validate`)
- * - Issues & verifies short-lived HMAC-SHA256 `PreviewToken` bound to `(userId, entityName, ruleSet, recordKeys)`
- *   enforcing mandatory Dry-Run Preview above threshold or on non-static rules
- * - Writes an `MJ: Process Runs` audit row (`RecordProcessID = templateId ?? NULL`, `StartedByUserID = user.ID`)
+ * - Issues & verifies short-lived, anti-replay HMAC-SHA256 `PreviewToken` bound to
+ *   `(userId, entityName, templateId, ruleSet, sorted recordKeys, live record state fingerprint, jti, expiresAt)`
+ *   using stable multi-node key material (`mj.config.cjs` `bulkEdit.previewTokenSecret` -> HKDF over server key material)
+ * - Writes an `MJ: Process Runs` audit row (`RecordProcessID = validatedTemplateId ?? NULL`, `StartedByUserID = user.ID`)
  * - Streams live RO-3 progress notifications via `context.emitProgress(...)`
  *
  * @module @memberjunction/server
  */
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
+    BaseEntity,
     BaseRemotableOperation,
+    CompositeKey,
     EntityFieldRules,
     type EntityInfo,
     type IMetadataProvider,
+    IsValidFieldRuleShape,
+    LogError,
     type RemoteOpServerContext,
     UserInfo,
 } from '@memberjunction/core';
+import { MJRecordProcessEntity } from '@memberjunction/core-entities';
 import {
     GetGlobalObjectStore,
     NormalizeUUID,
     RegisterClass,
+    UUIDsEqual,
     type FieldChange,
     type FieldRuleSet,
 } from '@memberjunction/global';
@@ -60,20 +69,94 @@ import {
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 
 const PREVIEW_TOKEN_SECRET_STORE_KEY = '__MJ_BULK_EDIT_PREVIEW_TOKEN_SECRET__';
+const PREVIEW_TOKEN_KEY_MATERIAL_STORE_KEY = '__MJ_BULK_EDIT_PREVIEW_KEY_MATERIAL__';
+const PREVIEW_TOKEN_CONSUMED_JTI_STORE_KEY = '__MJ_BULK_EDIT_CONSUMED_PREVIEW_JTIS__';
+const PREVIEW_TOKEN_WARNED_STORE_KEY = '__MJ_BULK_EDIT_PREVIEW_EPHEMERAL_WARNED__';
 const PREVIEW_TOKEN_TTL_MS = 15 * 60 * 1000; // 15-minute validity window for a signed Dry-Run Preview confirmation token
+const MIN_SECRET_LENGTH = 16; // Minimum character length for a configured preview token secret
+const HKDF_KEY_BYTE_LENGTH = 32; // 256-bit HMAC key derived via HKDF-SHA256 for multi-node consistency
 const ESTIMATED_AI_TOKENS_PER_PROMPT_ROW = 800; // Conservative per-row token estimate for pre-flight AI prompt rule budgets
 const ESTIMATED_AI_USD_PER_PROMPT_ROW = 0.002; // Conservative per-row USD estimate when prompt pricing metadata is unavailable
 
-function getPreviewTokenSecret(): string {
-    const envSecret = process.env['MJ_BULK_EDIT_PREVIEW_SECRET'];
-    if (envSecret && envSecret.trim().length >= 16) {
-        return envSecret.trim();
-    }
+/** Server key material registered from `mj.config.cjs` during `LoadConfig()`. */
+export interface BulkEditPreviewKeyMaterialConfig {
+    ConfiguredSecret?: string;
+    FallbackKeyMaterial?: string;
+}
+
+/**
+ * Registers stable key material from `mj.config.cjs` (`bulkEdit.previewTokenSecret` or fallback
+ * server signing/API key material) so load-balanced MJAPI nodes verify preview tokens identically.
+ */
+export function RegisterBulkEditPreviewTokenKeyMaterial(config: BulkEditPreviewKeyMaterialConfig): void {
     const store = GetGlobalObjectStore();
-    if (typeof store[PREVIEW_TOKEN_SECRET_STORE_KEY] !== 'string') {
-        store[PREVIEW_TOKEN_SECRET_STORE_KEY] = randomBytes(32).toString('hex');
+    store[PREVIEW_TOKEN_KEY_MATERIAL_STORE_KEY] = config;
+    delete store[PREVIEW_TOKEN_SECRET_STORE_KEY];
+}
+
+function getPreviewTokenSecret(): Buffer {
+    const store = GetGlobalObjectStore();
+    const cached = store[PREVIEW_TOKEN_SECRET_STORE_KEY];
+    if (Buffer.isBuffer(cached)) {
+        return cached;
     }
-    return store[PREVIEW_TOKEN_SECRET_STORE_KEY] as string;
+
+    const registered = store[PREVIEW_TOKEN_KEY_MATERIAL_STORE_KEY] as BulkEditPreviewKeyMaterialConfig | undefined;
+    const explicitSecret = (registered?.ConfiguredSecret ?? process.env['MJ_BULK_EDIT_PREVIEW_SECRET'] ?? '').trim();
+    if (explicitSecret.length >= MIN_SECRET_LENGTH) {
+        const derived = Buffer.from(
+            hkdfSync('sha256', Buffer.from(explicitSecret, 'utf8'), 'mj-bulk-edit-preview-salt-v1', 'mj-bulk-edit-preview', HKDF_KEY_BYTE_LENGTH),
+        );
+        store[PREVIEW_TOKEN_SECRET_STORE_KEY] = derived;
+        return derived;
+    }
+
+    const fallbackIkm = (
+        registered?.FallbackKeyMaterial ??
+        process.env['MJ_MAGIC_LINK_PRIVATE_KEY'] ??
+        process.env['MJ_ENCRYPTION_KEY'] ??
+        ''
+    ).trim();
+    if (fallbackIkm.length >= MIN_SECRET_LENGTH) {
+        const derived = Buffer.from(
+            hkdfSync('sha256', Buffer.from(fallbackIkm, 'utf8'), 'mj-bulk-edit-preview-salt-v1', 'mj-bulk-edit-preview', HKDF_KEY_BYTE_LENGTH),
+        );
+        store[PREVIEW_TOKEN_SECRET_STORE_KEY] = derived;
+        return derived;
+    }
+
+    // Last resort: ephemeral per-process CSPRNG key with one-time operator warning
+    const ephemeral = randomBytes(HKDF_KEY_BYTE_LENGTH);
+    store[PREVIEW_TOKEN_SECRET_STORE_KEY] = ephemeral;
+    if (!store[PREVIEW_TOKEN_WARNED_STORE_KEY]) {
+        store[PREVIEW_TOKEN_WARNED_STORE_KEY] = true;
+        LogError(
+            '[BulkEdit] bulkEdit.previewTokenSecret is not configured and no fallback server key material is present. ' +
+            'Using an ephemeral per-process secret; dry-run preview tokens will fail across multi-node or restarted MJAPI instances.',
+        );
+    }
+    return ephemeral;
+}
+
+function getConsumedJtiMap(): Map<string, number> {
+    const store = GetGlobalObjectStore();
+    if (!(store[PREVIEW_TOKEN_CONSUMED_JTI_STORE_KEY] instanceof Map)) {
+        store[PREVIEW_TOKEN_CONSUMED_JTI_STORE_KEY] = new Map<string, number>();
+    }
+    return store[PREVIEW_TOKEN_CONSUMED_JTI_STORE_KEY] as Map<string, number>;
+}
+
+function consumePreviewJti(jti: string, expiresAtMs: number): boolean {
+    const now = Date.now();
+    const consumed = getConsumedJtiMap();
+    for (const [key, exp] of consumed.entries()) {
+        if (exp <= now) consumed.delete(key);
+    }
+    if (consumed.has(jti)) {
+        return false;
+    }
+    consumed.set(jti, expiresAtMs);
+    return true;
 }
 
 function canonicalSha256(value: unknown): string {
@@ -93,44 +176,93 @@ function normalizeRecordKeys(rawKeys: readonly string[]): string[] {
     return out;
 }
 
-function signPreviewToken(
-    userId: string,
-    entityName: string,
-    ruleSet: FieldRuleSet,
-    recordKeys: readonly string[],
-    expiresAtMs: number,
-): string {
-    const sortedKeys = [...recordKeys].sort();
-    const payload = [
-        NormalizeUUID(userId),
-        entityName.trim().toLowerCase(),
-        canonicalSha256(ruleSet),
-        canonicalSha256(sortedKeys),
-        String(expiresAtMs),
-    ].join('|');
-    const sig = createHmac('sha256', getPreviewTokenSecret()).update(payload, 'utf8').digest('hex');
-    return `${expiresAtMs}.${sig}`;
+interface PreviewTokenBinding {
+    UserId: string;
+    EntityName: string;
+    TemplateId: string;
+    RuleSet: FieldRuleSet;
+    RecordKeys: readonly string[];
+    StateHash: string;
 }
 
-function verifyPreviewToken(
-    token: string | undefined,
-    userId: string,
-    entityName: string,
-    ruleSet: FieldRuleSet,
-    recordKeys: readonly string[],
-): boolean {
-    if (!token || typeof token !== 'string') return false;
-    const dot = token.indexOf('.');
-    if (dot <= 0) return false;
-    const expiresAtMs = Number(token.slice(0, dot));
-    const providedHex = token.slice(dot + 1);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs < Date.now()) return false;
+function buildPreviewTokenPayload(binding: PreviewTokenBinding, jti: string, expiresAtMs: number): string {
+    const sortedKeys = [...binding.RecordKeys].sort();
+    return [
+        NormalizeUUID(binding.UserId),
+        binding.EntityName.trim().toLowerCase(),
+        binding.TemplateId ? NormalizeUUID(binding.TemplateId) : '',
+        canonicalSha256(binding.RuleSet),
+        canonicalSha256(sortedKeys),
+        binding.StateHash,
+        jti,
+        String(expiresAtMs),
+    ].join('|');
+}
 
-    const expected = signPreviewToken(userId, entityName, ruleSet, recordKeys, expiresAtMs);
-    const expectedHex = expected.slice(expected.indexOf('.') + 1);
+function signPreviewToken(binding: PreviewTokenBinding, expiresAtMs: number): string {
+    const jti = randomBytes(12).toString('hex');
+    const payload = buildPreviewTokenPayload(binding, jti, expiresAtMs);
+    const sig = createHmac('sha256', getPreviewTokenSecret()).update(payload, 'utf8').digest('hex');
+    return `${expiresAtMs}.${jti}.${sig}`;
+}
+
+function verifyAndConsumePreviewToken(token: string | undefined, binding: PreviewTokenBinding): boolean {
+    if (!token || typeof token !== 'string') return false;
+    const parts = token.split('.');
+    if (parts.length !== 3) return false;
+    const [expRaw, jti, providedHex] = parts;
+    const expiresAtMs = Number(expRaw);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs < Date.now() || !jti || !providedHex) return false;
+
+    const payload = buildPreviewTokenPayload(binding, jti, expiresAtMs);
+    const expectedHex = createHmac('sha256', getPreviewTokenSecret()).update(payload, 'utf8').digest('hex');
     const a = Buffer.from(providedHex, 'utf8');
     const b = Buffer.from(expectedHex, 'utf8');
-    return a.length === b.length && timingSafeEqual(a, b);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+
+    return consumePreviewJti(jti, expiresAtMs);
+}
+
+/**
+ * Computes a deterministic SHA-256 fingerprint of the target records' current state
+ * (`key + __mj_UpdatedAt + target field values`). Because any mutation updates `__mj_UpdatedAt`
+ * and/or the target field values, this invalidates a PreviewToken across all load-balanced nodes
+ * after the first apply or after any concurrent edit, with zero shared state required.
+ */
+async function computeLiveRecordsStateHash(
+    entityInfo: EntityInfo,
+    recordKeys: readonly string[],
+    ruleSet: FieldRuleSet,
+    provider: IMetadataProvider,
+    user: UserInfo,
+): Promise<string> {
+    const targetFields = Array.from(new Set(ruleSet.Rules.map((r) => r.TargetField))).sort();
+    const sortedKeys = [...recordKeys].sort();
+    const snapshots: Array<Record<string, unknown>> = [];
+
+    for (const rawKey of sortedKeys) {
+        const obj = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, user);
+        const loaded = await obj.InnerLoad(CompositeKey.FromURLSegment(entityInfo, rawKey));
+        if (!loaded) {
+            snapshots.push({ Key: rawKey, Loaded: false });
+            continue;
+        }
+        // fls-guard: hashed server-side into SHA-256 state fingerprint only; never returned on the wire
+        const all = obj.GetAll();
+        const updatedAt = all['__mj_UpdatedAt'];
+        const targetValues: Record<string, unknown> = {};
+        for (const f of targetFields) {
+            targetValues[f] = all[f] ?? null;
+        }
+        snapshots.push({
+            Key: rawKey,
+            Loaded: true,
+            UpdatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : (updatedAt ?? null),
+            TargetValues: targetValues,
+        });
+    }
+
+    return canonicalSha256(snapshots);
 }
 
 function resolveBatchSize(requested?: number): number {
@@ -149,11 +281,6 @@ function estimateAiUsage(ruleSet: FieldRuleSet, recordCount: number): { Tokens?:
     };
 }
 
-/**
- * Delegating tracker wrapper that forwards persistence to `GenericProcessRunTracker` (writing
- * `MJ: Process Runs` with `RecordProcessID = templateId ?? NULL` and `StartedByUserID = user.ID`)
- * while collecting per-record `FieldRulesResultPayload` diffs in memory for the RO response.
- */
 class CollectingProcessRunTracker implements IProcessRunTracker {
     public readonly RecordedOutcomes: Array<{ Record: RecordRef; Result: RecordResult }> = [];
 
@@ -284,6 +411,8 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
         if (!Array.isArray(input.RecordKeys) || input.RecordKeys.length === 0) return false;
         if (input.RecordKeys.length > MAX_REMOTE_BULK_UPDATE_RECORDS) return false;
         if (!input.RuleSet || !Array.isArray(input.RuleSet.Rules) || input.RuleSet.Rules.length === 0) return false;
+        // F-9: verify every rule has a valid structural shape so malformed rules return FORBIDDEN cleanly
+        if (!input.RuleSet.Rules.every((r) => IsValidFieldRuleShape(r))) return false;
 
         const provider = context?.provider;
         if (!provider) return false;
@@ -310,6 +439,18 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
             return this.failureOutput(input.Mode, dedupedKeys.length, `Entity "${input.EntityName}" was not found in metadata.`);
         }
 
+        // F-3: validate TemplateRecordProcessID before audit attribution or token binding
+        const templateValidation = await this.validateTemplateAttribution(
+            input.TemplateRecordProcessID,
+            entityInfo,
+            provider,
+            user,
+        );
+        if (templateValidation.Valid === false) {
+            return this.failureOutput(input.Mode, dedupedKeys.length, templateValidation.ErrorMessage);
+        }
+        const validatedTemplateId = templateValidation.TemplateId;
+
         const validation = EntityFieldRules.Validate(entityInfo.Name, input.RuleSet, provider, user);
         if (!validation.Valid) {
             return {
@@ -321,30 +462,70 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
         const capabilities = BulkEditAuthPolicy.ResolveCapabilities(entityInfo, user, provider);
         const requiresPreview = BulkEditAuthPolicy.RequiresDryRunPreview(dedupedKeys.length, input.RuleSet, capabilities);
 
+        // Compute live record state hash for anti-replay token binding (F-4)
+        const stateHash = await computeLiveRecordsStateHash(entityInfo, dedupedKeys, input.RuleSet, provider, user);
+        const tokenBinding: PreviewTokenBinding = {
+            UserId: user.ID,
+            EntityName: entityInfo.Name,
+            TemplateId: validatedTemplateId ?? '',
+            RuleSet: input.RuleSet,
+            RecordKeys: dedupedKeys,
+            StateHash: stateHash,
+        };
+
         if (input.Mode === 'apply' && requiresPreview) {
-            const tokenValid = verifyPreviewToken(
-                input.PreviewToken,
-                user.ID,
-                entityInfo.Name,
-                input.RuleSet,
-                dedupedKeys,
-            );
+            const tokenValid = verifyAndConsumePreviewToken(input.PreviewToken, tokenBinding);
             if (!tokenValid) {
                 return this.failureOutput(
                     'apply',
                     dedupedKeys.length,
-                    'A fresh, valid Dry-Run Preview confirmation token is required before applying these rules.',
+                    'A fresh, unconsumed Dry-Run Preview confirmation token matching the current record state is required before applying these rules.',
                 );
             }
         }
 
-        return this.executeWithRecordSetProcessor(entityInfo, dedupedKeys, input, provider, user, context);
+        return this.executeWithRecordSetProcessor(
+            entityInfo,
+            dedupedKeys,
+            input,
+            validatedTemplateId,
+            tokenBinding,
+            provider,
+            user,
+            context,
+        );
+    }
+
+    private async validateTemplateAttribution(
+        rawTemplateId: string | undefined,
+        entityInfo: EntityInfo,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<{ Valid: true; TemplateId?: string } | { Valid: false; ErrorMessage: string }> {
+        const trimmed = typeof rawTemplateId === 'string' ? rawTemplateId.trim() : '';
+        if (!trimmed) {
+            return { Valid: true, TemplateId: undefined };
+        }
+        const rp = await provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', user);
+        const loaded = await rp.Load(trimmed);
+        if (!loaded) {
+            return { Valid: false, ErrorMessage: `Template Record Process "${trimmed}" was not found or is not accessible.` };
+        }
+        if (rp.WorkType !== 'FieldRules') {
+            return { Valid: false, ErrorMessage: `Record Process "${trimmed}" is not a FieldRules template.` };
+        }
+        if (!rp.EntityID || !UUIDsEqual(rp.EntityID, entityInfo.ID)) {
+            return { Valid: false, ErrorMessage: `Template Record Process "${trimmed}" does not target entity "${entityInfo.Name}".` };
+        }
+        return { Valid: true, TemplateId: rp.ID || trimmed };
     }
 
     private async executeWithRecordSetProcessor(
         entityInfo: EntityInfo,
         dedupedKeys: readonly string[],
         input: BulkExecuteFieldRulesInput,
+        validatedTemplateId: string | undefined,
+        tokenBinding: PreviewTokenBinding,
         provider: IMetadataProvider,
         user: UserInfo,
         context: RemoteOpServerContext,
@@ -361,7 +542,7 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
             Tracker: tracker,
             ContextUser: user,
             Provider: provider,
-            RecordProcessID: input.TemplateRecordProcessID ?? undefined,
+            RecordProcessID: validatedTemplateId,
             EntityID: entityInfo.ID,
             TriggeredBy: 'OnDemand',
             DryRun: isPreview,
@@ -397,7 +578,7 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
         let previewExpiresAt: string | undefined;
         if (isPreview && runResult.Error === 0) {
             const expiresMs = Date.now() + PREVIEW_TOKEN_TTL_MS;
-            previewToken = signPreviewToken(user.ID, entityInfo.Name, input.RuleSet, dedupedKeys, expiresMs);
+            previewToken = signPreviewToken(tokenBinding, expiresMs);
             previewExpiresAt = new Date(expiresMs).toISOString();
         }
 

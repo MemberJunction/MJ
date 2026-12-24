@@ -27,6 +27,8 @@ import { EntityFieldTSType, EntityInfo } from './entityInfo';
 import { Metadata } from './metadata';
 import { IMetadataProvider } from './interfaces';
 import { UserInfo } from './securityInfo';
+import { GetDialect } from '@memberjunction/sql-dialect';
+import { ResolvePlatformKey } from './platformSQL';
 import { RunView } from '../views/runView';
 
 const SAFE_LOOKUP_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_ ]*$/;
@@ -528,11 +530,18 @@ export class EntityFieldRules {
                 }
             }
 
+            const dialect = GetDialect(ResolvePlatformKey(md));
+            const quotedMatchField = dialect.QuoteIdentifier(matchField.Name);
+            const extraFilter =
+                lookup.MatchValue === null || lookup.MatchValue === undefined
+                    ? `${quotedMatchField} IS NULL`
+                    : `${quotedMatchField} = ${EntityFieldRules.sqlLiteral(lookup.MatchValue, dialect.BooleanLiteral.bind(dialect))}`;
+
             const rv = RunView.FromMetadataProvider(md);
             const result = await rv.RunView(
                 {
                     EntityName: lookupEntity.Name,
-                    ExtraFilter: `[${matchField.Name}] = ${EntityFieldRules.sqlLiteral(lookup.MatchValue)}`,
+                    ExtraFilter: extraFilter,
                     Fields: [returnField.Name],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
@@ -540,18 +549,20 @@ export class EntityFieldRules {
                 },
                 this.contextUser,
             );
-            if (!result.Success || !result.Results?.length) {
+            if (!result.Success) {
+                throw new Error(`Lookup on '${lookupEntity.Name}' failed: ${result.ErrorMessage ?? 'unknown error'}`);
+            }
+            if (!result.Results?.length) {
                 return undefined;
             }
             return (result.Results[0] as Record<string, unknown>)[returnField.Name];
         };
     }
 
-    /** Safe SQL literal rendering for the lookup filter using centralized `EscapeSQLString`. */
-    private static sqlLiteral(value: unknown): string {
-        if (value == null) return 'NULL';
+    /** Platform-aware SQL literal rendering using dialect BooleanLiteral and centralized `EscapeSQLString`. */
+    private static sqlLiteral(value: unknown, formatBoolean: (b: boolean) => string): string {
         if (typeof value === 'number' || typeof value === 'bigint') return String(value);
-        if (typeof value === 'boolean') return value ? '1' : '0';
+        if (typeof value === 'boolean') return formatBoolean(value);
         return `'${EscapeSQLString(String(value))}'`;
     }
 }

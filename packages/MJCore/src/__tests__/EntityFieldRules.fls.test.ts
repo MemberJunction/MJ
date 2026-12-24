@@ -267,4 +267,72 @@ describe('EntityFieldRules — FLS & Metadata Hardening', () => {
         expect(changes[0].NewValue).toBe('Alice');
         fromProviderSpy.mockRestore();
     });
+
+    it('uses PostgreSQL identifier quoting, boolean literals, IS NULL, and throws on failed lookup RunView (F-6)', async () => {
+        const contacts = makeEntity({ name: 'Contacts' });
+        const accounts = makeEntity({
+            name: 'Accounts',
+            fields: [
+                makeField({ Name: 'ID', IsPrimaryKey: true }),
+                makeField({ Name: 'IsActive', TSType: EntityFieldTSType.Boolean }),
+                makeField({ Name: 'Code' }),
+                makeField({ Name: 'OwnerName' }),
+            ],
+        });
+        const pgProvider = {
+            PlatformKey: 'postgresql',
+            EntityByName: (name: string) => [contacts, accounts].find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+        } as unknown as IMetadataProvider;
+        const user = makeUser();
+
+        const runViewMock = vi.fn()
+            .mockResolvedValueOnce({ Success: true, Results: [{ OwnerName: 'PgOwner' }] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ OwnerName: 'NullOwner' }] })
+            .mockResolvedValueOnce({ Success: false, ErrorMessage: 'db unavailable', Results: [] });
+        const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewMock } as unknown as RunView);
+
+        const mockRecord = {
+            EntityInfo: contacts,
+            ContextCurrentUser: user,
+            GetAll: () => ({ ID: 'c-1', LastName: null, Status: 'Lead' }),
+        } as unknown as BaseEntity;
+
+        const rules = new EntityFieldRules(user, undefined, undefined, pgProvider);
+        const changes = await rules.ComputeForEntity(mockRecord, {
+            Rules: [
+                {
+                    TargetField: 'Status',
+                    Source: {
+                        Kind: 'lookup',
+                        Lookup: { Entity: 'Accounts', MatchField: 'IsActive', MatchValue: { Kind: 'static', Value: true }, ReturnField: 'OwnerName' },
+                    },
+                },
+                {
+                    TargetField: 'LastName',
+                    Source: {
+                        Kind: 'lookup',
+                        Lookup: { Entity: 'Accounts', MatchField: 'Code', MatchValue: { Kind: 'field', Field: 'LastName' }, ReturnField: 'OwnerName' },
+                    },
+                },
+            ],
+        });
+
+        expect(runViewMock.mock.calls[0][0].ExtraFilter).toBe('"IsActive" = true');
+        expect(runViewMock.mock.calls[1][0].ExtraFilter).toBe('"Code" IS NULL');
+        expect(changes[0].NewValue).toBe('PgOwner');
+        expect(changes[1].NewValue).toBe('NullOwner');
+
+        // Failed lookup surfaces an explicit rule error instead of silently returning undefined
+        const failedChanges = await rules.ComputeForEntity(mockRecord, {
+            Rules: [{
+                TargetField: 'Status',
+                Source: {
+                    Kind: 'lookup',
+                    Lookup: { Entity: 'Accounts', MatchField: 'Code', MatchValue: { Kind: 'static', Value: 'X' }, ReturnField: 'OwnerName' },
+                },
+            }],
+        });
+        expect(failedChanges[0].Error).toContain('db unavailable');
+        spy.mockRestore();
+    });
 });

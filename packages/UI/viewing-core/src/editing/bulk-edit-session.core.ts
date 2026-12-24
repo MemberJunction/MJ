@@ -576,11 +576,14 @@ export class BulkEditSessionCore {
     if (!tpl || !tpl.Configuration) return false;
     try {
       const parsed = JSON.parse(tpl.Configuration) as {
+        Rules?: FieldRule[];
         RuleSet?: FieldRuleSet;
         ruleSet?: FieldRuleSet;
         work?: { RuleSet?: FieldRuleSet; ruleSet?: FieldRuleSet };
       };
-      const ruleSet = parsed.RuleSet ?? parsed.ruleSet ?? parsed.work?.RuleSet ?? parsed.work?.ruleSet;
+      const ruleSet: FieldRuleSet | undefined = Array.isArray(parsed.Rules)
+        ? { Rules: parsed.Rules }
+        : (parsed.RuleSet ?? parsed.ruleSet ?? parsed.work?.RuleSet ?? parsed.work?.ruleSet);
       if (!ruleSet?.Rules?.length) return false;
 
       const hydrated = this.fromFieldRuleSet(ruleSet);
@@ -616,9 +619,8 @@ export class BulkEditSessionCore {
       rp.OnDemandEnabled = true;
       rp.ScheduleEnabled = false;
       rp.OnChangeEnabled = false;
-      rp.Configuration = JSON.stringify({
-        RuleSet: this.ToFieldRuleSet(),
-      });
+      // Canonical top-level FieldRuleSet shape required by RecordProcessExecutor.BuildProcessor
+      rp.Configuration = JSON.stringify(this.ToFieldRuleSet());
       const saved = await rp.Save();
       if (saved) {
         this.activeTemplateId = rp.ID;
@@ -941,8 +943,8 @@ export class BulkEditSessionCore {
   private summarizeTemplateConfig(configJson: string | null): { Summary: string; Count: number } {
     if (!configJson) return { Summary: '', Count: 0 };
     try {
-      const parsed = JSON.parse(configJson) as { RuleSet?: FieldRuleSet; ruleSet?: FieldRuleSet };
-      const rules = (parsed.RuleSet ?? parsed.ruleSet)?.Rules ?? [];
+      const parsed = JSON.parse(configJson) as { Rules?: FieldRule[]; RuleSet?: FieldRuleSet; ruleSet?: FieldRuleSet };
+      const rules = Array.isArray(parsed.Rules) ? parsed.Rules : ((parsed.RuleSet ?? parsed.ruleSet)?.Rules ?? []);
       const names = rules.map((r) => r.TargetField).slice(0, 3);
       return {
         Summary: names.length > 0 ? `Updates ${names.join(', ')}${rules.length > 3 ? '…' : ''}` : '',

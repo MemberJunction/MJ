@@ -5,11 +5,14 @@
  * @module @memberjunction/record-set-processor
  */
 
-import { RegisterClass, type FieldRuleSet } from '@memberjunction/global';
+import { RegisterClass, SafeJSONParse, type FieldRuleSet } from '@memberjunction/global';
 import {
-    AuthorizationEvaluator,
     BaseRemotableOperation,
+    CheckBulkEditRuleSetAuthorization,
+    HasBulkEditAuthorization,
     IMetadataProvider,
+    IsScopeLimitedBulkEditPrincipal,
+    IsValidFieldRuleShape,
     RemoteOpServerContext,
     UserInfo,
 } from '@memberjunction/core';
@@ -27,49 +30,44 @@ import {
 import { RecordProcessExecutor } from '../RecordProcessExecutor';
 
 const RUN_RECORD_PROCESSES_AUTH_NAME = 'Run Record Processes';
-const BULK_EDIT_QUICK_AUTH_NAME = 'Bulk Edit: Quick';
-const BULK_EDIT_RULES_AUTH_NAME = 'Bulk Edit: Rules & Formulas';
-const BULK_EDIT_AI_RULES_AUTH_NAME = 'Bulk Edit: AI Rules';
 
-function hasNamedAuthorization(
-    user: UserInfo,
-    authName: string,
-    provider: IMetadataProvider,
-): boolean {
-    const auths = provider.Authorizations;
-    if (!Array.isArray(auths) || auths.length === 0) return false;
-    const target = auths.find((a) => a.Name.toLowerCase() === authName.toLowerCase());
-    if (!target || !target.IsActive) return false;
-    return new AuthorizationEvaluator().UserCanExecuteWithAncestors(target, user, auths);
+/**
+ * Extracts explicit record selection count when a Bulk Edit user invokes a `FieldRules` process
+ * over selected rows (`input.scope.Kind === 'records'` or `input.singleRecordID`).
+ * Returns `null` for stored-scope or broad view/list/filter runs, which require `Run Record Processes`.
+ */
+function resolveExplicitBulkEditRecordCount(input: RecordProcessRunNowInput): number | null {
+    if (input.scope) {
+        if (input.scope.Kind !== 'records' || !Array.isArray(input.scope.RecordIDs) || input.scope.RecordIDs.length === 0) {
+            return null;
+        }
+        return input.scope.RecordIDs.length;
+    }
+    if (typeof input.singleRecordID === 'string' && input.singleRecordID.trim().length > 0) {
+        return 1;
+    }
+    return null;
 }
 
-function requiredBulkEditAuthForFieldRulesConfig(configJson: string | null | undefined): string {
-    if (!configJson) return BULK_EDIT_QUICK_AUTH_NAME;
-    try {
-        const parsed = JSON.parse(configJson) as { ruleSet?: FieldRuleSet; RuleSet?: FieldRuleSet; work?: { ruleSet?: FieldRuleSet; RuleSet?: FieldRuleSet } };
-        const ruleSet = parsed.RuleSet ?? parsed.ruleSet ?? parsed.work?.RuleSet ?? parsed.work?.ruleSet;
-        const rules = ruleSet?.Rules ?? [];
-        let needsRulesAuth = false;
-        for (const rule of rules) {
-            if (rule.Source.Kind === 'prompt' || rule.Source.Kind === 'entityDocument') {
-                return BULK_EDIT_AI_RULES_AUTH_NAME;
-            }
-            if (rule.Source.Kind !== 'static' || (rule.Condition && rule.Condition.trim().length > 0) || (rule.Transforms && rule.Transforms.length > 0)) {
-                needsRulesAuth = true;
-            }
-        }
-        return needsRulesAuth ? BULK_EDIT_RULES_AUTH_NAME : BULK_EDIT_QUICK_AUTH_NAME;
-    } catch {
-        return RUN_RECORD_PROCESSES_AUTH_NAME;
+/**
+ * Parses `MJRecordProcessEntity.Configuration` in the exact top-level `FieldRuleSet` shape required
+ * by {@link RecordProcessExecutor.BuildProcessor}. Fails closed (`null`) on malformed or empty configs.
+ */
+function parseCanonicalFieldRuleSet(configJson: string | null | undefined): FieldRuleSet | null {
+    if (!configJson) return null;
+    const parsed = SafeJSONParse<FieldRuleSet>(configJson);
+    if (!parsed || !Array.isArray(parsed.Rules) || parsed.Rules.length === 0) {
+        return null;
     }
+    if (!parsed.Rules.every((rule) => IsValidFieldRuleShape(rule))) {
+        return null;
+    }
+    return parsed;
 }
 
 /**
  * Server implementation of `RecordProcess.RunNow` — runs a Record Process on demand, honoring an optional
- * dry-run (compute-only preview) and runtime scope override (the rows a UI selected). Extends the
- * client-safe {@link RecordProcessRunNowOperation} base in `-base` (which carries the key + typed I/O) and
- * supplies the server body; registered last so it wins server-side dispatch. Marked `LongRunning` (the
- * handle is a `ProcessRunID`).
+ * dry-run (compute-only preview) and runtime scope override (the rows a UI selected).
  */
 @RegisterClass(BaseRemotableOperation, 'RecordProcess.RunNow')
 export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOperation {
@@ -83,18 +81,31 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
         if (!provider || !input?.recordProcessID) return false;
 
         // Primary gate: holders of `Run Record Processes` (or ancestor `Record Processing`) may run any permitted process.
-        if (hasNamedAuthorization(user, RUN_RECORD_PROCESSES_AUTH_NAME, provider)) {
+        if (HasBulkEditAuthorization(user, RUN_RECORD_PROCESSES_AUTH_NAME, provider)) {
             return true;
         }
 
-        // Secondary scoped allowance: users with Bulk Edit capabilities may run FieldRules processes they can read.
+        // Secondary scoped Bulk Edit allowance: strictly bounded to non-scope-limited principals running
+        // a readable `FieldRules` process over an explicit record-key selection within their row cap & capabilities.
+        if (IsScopeLimitedBulkEditPrincipal(user)) return false;
+
+        const rowCount = resolveExplicitBulkEditRecordCount(input);
+        if (rowCount === null) return false;
+
         const rp = await provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', user);
         const loaded = await rp.Load(input.recordProcessID);
-        if (!loaded) return false;
-        if (rp.WorkType !== 'FieldRules') return false;
+        if (!loaded || rp.WorkType !== 'FieldRules') return false;
 
-        const requiredAuth = requiredBulkEditAuthForFieldRulesConfig(rp.Configuration);
-        return hasNamedAuthorization(user, requiredAuth, provider);
+        const targetEntity = rp.EntityID ? provider.EntityByID(rp.EntityID) : undefined;
+        if (!targetEntity || targetEntity.AllowUpdateAPI === false || !targetEntity.GetUserPermisions(user).CanUpdate) {
+            return false;
+        }
+
+        const ruleSet = parseCanonicalFieldRuleSet(rp.Configuration);
+        if (!ruleSet) return false;
+
+        const check = CheckBulkEditRuleSetAuthorization(ruleSet, rowCount, user, provider);
+        return check.Authorized;
     }
 
     protected async InternalExecute(input: RecordProcessRunNowInput, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<RecordProcessRunNowOutput> {
@@ -109,8 +120,6 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
             DryRun: input.dryRun,
             Scope: input.scope,
             OverwriteHumanValues: input.overwriteHumanValues === true,
-            // RO-3: forward the executor's per-batch progress as typed RemoteOpProgress, so an `attached`
-            // caller's onProgress (and, over the wire, the progress channel) sees live run progress.
             OnProgress: (p) =>
                 context.emitProgress({
                     OperationKey: this.OperationKey,

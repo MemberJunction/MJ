@@ -193,12 +193,18 @@ function trimString(raw: unknown): string {
 
 function concatStrings(...args: unknown[]): string {
     const parts: string[] = [];
+    let totalLen = 0;
     for (const arg of args) {
         if (arg !== null && arg !== undefined) {
-            parts.push(String(arg));
+            const piece = String(arg);
+            totalLen += piece.length;
+            if (totalLen > MAX_HELPER_STRING_LENGTH) {
+                throw new RangeError(`Formula string helper result exceeds maximum length (${MAX_HELPER_STRING_LENGTH})`);
+            }
+            parts.push(piece);
         }
     }
-    return clampStringResult(parts.join(''));
+    return parts.join('');
 }
 
 function replaceString(rawSource: unknown, rawSearch: unknown, rawReplacement: unknown): string {
@@ -207,7 +213,21 @@ function replaceString(rawSource: unknown, rawSearch: unknown, rawReplacement: u
     const search = rawSearch === null || rawSearch === undefined ? '' : String(rawSearch);
     if (search.length === 0) return clampStringResult(source);
     const replacement = rawReplacement === null || rawReplacement === undefined ? '' : String(rawReplacement);
-    return clampStringResult(source.split(search).join(replacement));
+
+    // Pre-flight size check before allocation so REPLACE cannot amplify memory past MAX_HELPER_STRING_LENGTH
+    let occurrences = 0;
+    let pos = 0;
+    while (true) {
+        const found = source.indexOf(search, pos);
+        if (found === -1) break;
+        occurrences++;
+        pos = found + search.length;
+    }
+    const projectedLen = source.length + occurrences * (replacement.length - search.length);
+    if (projectedLen > MAX_HELPER_STRING_LENGTH) {
+        throw new RangeError(`Formula string helper result exceeds maximum length (${MAX_HELPER_STRING_LENGTH})`);
+    }
+    return source.split(search).join(replacement);
 }
 
 function leftString(raw: unknown, rawCount: unknown): string {

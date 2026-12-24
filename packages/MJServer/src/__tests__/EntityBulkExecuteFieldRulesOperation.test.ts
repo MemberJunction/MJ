@@ -18,6 +18,7 @@ import {
 import {
     EntityBulkExecuteFieldRulesServerOperation,
     LoadEntityBulkExecuteFieldRulesOperation,
+    RegisterBulkEditPreviewTokenKeyMaterial,
 } from '../operations/EntityBulkExecuteFieldRulesOperation.js';
 
 function makeAuth(id: string, name: string, allowed: boolean, parentId: string | null = null): AuthorizationInfo {
@@ -254,5 +255,82 @@ describe('EntityBulkExecuteFieldRulesServerOperation', () => {
         );
         expect(res.Output?.Success).toBe(false);
         expect(res.Output?.ValidationErrors.length).toBeGreaterThan(0);
+    });
+
+    it('blocks PreviewToken replay and concurrent record modification (F-4) and derives stable key via config (F-5)', async () => {
+        RegisterBulkEditPreviewTokenKeyMaterial({ ConfiguredSecret: 'multi-node-shared-secret-value-123456' });
+        const entity = makeEntityInfo();
+        const user = makeUser();
+        const rec = makeMockRecord(entity, user, { ID: 'c-1', LastName: 'Chen', Status: 'Lead', __mj_UpdatedAt: '2026-12-24T10:00:00Z' });
+        const { ctx } = makeContext({ entity, user, allowQuick: true, allowRules: true, records: new Map([['c-1', rec]]) });
+        const op = new EntityBulkExecuteFieldRulesServerOperation();
+
+        const baseInput: Omit<BulkExecuteFieldRulesInput, 'Mode'> = {
+            EntityName: 'Contacts',
+            RecordKeys: ['c-1'],
+            RuleSet: {
+                Rules: [{ TargetField: 'LastName', Source: { Kind: 'formula', Expression: "CONCAT(fields.LastName, '-y')" } }],
+            },
+        };
+
+        const preview = await op.ExecuteServer({ ...baseInput, Mode: 'preview' }, ctx);
+        expect(preview.Output?.PreviewToken).toBeTruthy();
+
+        // First apply succeeds
+        const firstApply = await op.ExecuteServer({ ...baseInput, Mode: 'apply', PreviewToken: preview.Output?.PreviewToken }, ctx);
+        expect(firstApply.Output?.Success).toBe(true);
+        expect(rec.State['LastName']).toBe('Chen-y');
+
+        // Replaying the exact same PreviewToken MUST fail (both state hash changed & jti consumed)
+        const replay = await op.ExecuteServer({ ...baseInput, Mode: 'apply', PreviewToken: preview.Output?.PreviewToken }, ctx);
+        expect(replay.Output?.Success).toBe(false);
+        expect(replay.Output?.ErrorMessage).toContain('unconsumed');
+        expect(rec.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects invalid/cross-entity TemplateRecordProcessID (F-3) and malformed rules missing Source (F-9)', async () => {
+        const entity = makeEntityInfo();
+        const user = makeUser();
+        const { ctx } = makeContext({ entity, user, allowQuick: true, allowRules: true });
+        (ctx.provider.GetEntityObject as ReturnType<typeof vi.fn>).mockImplementation(async (name: string) => {
+            if (name === 'MJ: Record Processes') {
+                return {
+                    ID: 'rp-other',
+                    EntityID: 'ent-DIFFERENT',
+                    WorkType: 'FieldRules',
+                    Load: vi.fn().mockResolvedValue(true),
+                };
+            }
+            return makeMockRecord(entity, user, { ID: 'c-1', LastName: 'Chen', Status: 'Lead' });
+        });
+
+        const op = new EntityBulkExecuteFieldRulesServerOperation();
+
+        // F-3: Template targeting wrong entity is rejected
+        const wrongTpl = await op.ExecuteServer(
+            {
+                EntityName: 'Contacts',
+                RecordKeys: ['c-1'],
+                Mode: 'preview',
+                TemplateRecordProcessID: 'rp-other',
+                RuleSet: { Rules: [{ TargetField: 'Status', Source: { Kind: 'static', Value: 'Active' } }] },
+            },
+            ctx,
+        );
+        expect(wrongTpl.Output?.Success).toBe(false);
+        expect(wrongTpl.Output?.ErrorMessage).toContain('does not target entity');
+
+        // F-9: Malformed rule missing Source fails cleanly with FORBIDDEN (never throws EXECUTION_ERROR)
+        const malformed = await op.ExecuteServer(
+            {
+                EntityName: 'Contacts',
+                RecordKeys: ['c-1'],
+                Mode: 'preview',
+                RuleSet: { Rules: [{ TargetField: 'Status' } as unknown as { TargetField: string; Source: { Kind: 'static'; Value: string } }] },
+            },
+            ctx,
+        );
+        expect(malformed.Success).toBe(false);
+        expect(malformed.ResultCode).toBe('FORBIDDEN');
     });
 });

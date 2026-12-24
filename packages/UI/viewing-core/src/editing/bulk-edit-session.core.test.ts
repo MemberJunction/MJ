@@ -323,4 +323,68 @@ describe('BulkEditAuthPolicy & BulkEditSessionCore (L2 pure TS)', () => {
     );
     rvSpy.mockRestore();
   });
+
+  it('saves and loads templates in canonical top-level FieldRuleSet shape (F-2)', async () => {
+    const entity = makeEntity();
+    const user = makeUser();
+    const rpEntity = makeEntity();
+    Object.defineProperty(rpEntity, 'Name', { value: 'MJ: Record Processes', configurable: true });
+    let savedConfig = '';
+    const provider = makeProvider(entity, { allowRoot: true });
+    (provider as unknown as { EntityByName: (n: string) => EntityInfo | undefined }).EntityByName = (n: string) => {
+      if (n.toLowerCase() === 'contacts') return entity;
+      if (n.toLowerCase() === 'mj: record processes') return rpEntity;
+      return undefined;
+    };
+    (provider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi.fn().mockResolvedValue({
+      ID: 'rp-saved-1',
+      NewRecord: vi.fn(),
+      Save: vi.fn().mockImplementation(async function (this: { Configuration: string }) {
+        savedConfig = this.Configuration;
+        return true;
+      }),
+    });
+
+    const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation(() => ({
+      RunView: vi.fn().mockImplementation(async () => ({
+        Success: true,
+        Results: savedConfig
+          ? [{ ID: 'rp-saved-1', Name: 'Saved Tpl', Description: null, Configuration: savedConfig }]
+          : [],
+      })),
+    }) as unknown as RunView);
+
+    const session = new BulkEditSessionCore({
+      Entity: entity,
+      CurrentUser: user,
+      Provider: provider,
+      SelectedRows: [{ ID: 'c-1', LastName: 'Chen', Status: 'Lead' }],
+    });
+    session.SetRules([{
+      Id: 'r1',
+      TargetField: 'LastName',
+      SourceKind: 'formula',
+      StaticValue: '',
+      SourceField: 'LastName',
+      FormulaExpression: "CONCAT(fields.LastName, '-z')",
+      LookupEntity: '',
+      LookupMatchField: '',
+      LookupMatchValueField: '',
+      LookupReturnField: '',
+      PromptID: '',
+      Condition: '',
+    }]);
+
+    const ok = await session.SaveAsTemplateAsync('Saved Tpl');
+    expect(ok).toBe(true);
+    const parsed = JSON.parse(savedConfig) as { Rules?: unknown[] };
+    expect(Array.isArray(parsed.Rules)).toBe(true);
+    expect(parsed.Rules).toHaveLength(1);
+
+    // Reloading canonical top-level FieldRuleSet succeeds
+    session.SetRules([]);
+    expect(session.LoadTemplateById('rp-saved-1')).toBe(true);
+    expect(session.GetSnapshot().Rules[0]?.FormulaExpression).toBe("CONCAT(fields.LastName, '-z')");
+    rvSpy.mockRestore();
+  });
 });

@@ -68,4 +68,10 @@ describe('SafeTransformAstEvaluator — Pure Formula Helpers', () => {
         expect(engine.Compile("Function('return 1')()")).toBeInstanceOf(Error);
         expect(engine.Compile("process.exit(1)")).toBeInstanceOf(Error);
     });
+
+    it('enforces pre-allocation length bounds on CONCAT and REPLACE (F-8)', () => {
+        const big = 'a'.repeat(20_000);
+        expect(() => engine.Evaluate("CONCAT(fields.a, fields.a, fields.a, fields.a, fields.a, fields.a)", undefined, { a: big })).toThrow(/maximum length/);
+        expect(() => engine.Evaluate("REPLACE(fields.s, 'a', fields.rep)", undefined, { s: 'a'.repeat(1000), rep: 'b'.repeat(200) })).toThrow(/maximum length/);
+    });
 });

@@ -7,7 +7,10 @@
  */
 
 import {
-  AuthorizationEvaluator,
+  CheckBulkEditRuleSetAuthorization,
+  HasBulkEditAuthorization,
+  RequiredBulkEditAuthorizationsForRuleSet,
+  type BulkEditAuthorizationCheckResult,
   type EntityInfo,
   type IMetadataProvider,
   type UserInfo,
@@ -38,14 +41,6 @@ export const DEFAULT_BULK_EDIT_STANDARD_DRY_RUN_THRESHOLD = 25; // Human-in-the-
 /** Selections above this count require a verified server Dry-Run Preview even for High Volume users. */
 export const DEFAULT_BULK_EDIT_HIGH_VOLUME_DRY_RUN_THRESHOLD = 100; // High-volume safety threshold requiring dry-run diff preview
 
-/** Result of verifying whether a user's authorizations cover a specific rule set and row count. */
-export interface BulkEditAuthorizationCheckResult {
-  Authorized: boolean;
-  MissingAuthorizations: string[];
-  ExceedsMaxRows: boolean;
-  MaxAllowedRows: number;
-}
-
 /**
  * Pure, strongly-typed Bulk Edit authorization and guardrail policy evaluator.
  * Shared across L2 client (`BulkEditSessionCore`) and server Remote Operations (`MJServer`).
@@ -60,18 +55,7 @@ export class BulkEditAuthPolicy {
     authName: string,
     provider?: IMetadataProvider | null,
   ): boolean {
-    if (!user || !user.ID || user.IsActive === false || !Array.isArray(user.UserRoles)) {
-      return false;
-    }
-    const auths = provider?.Authorizations;
-    if (!Array.isArray(auths) || auths.length === 0) {
-      return false;
-    }
-    const target = auths.find((a) => a.Name.toLowerCase() === authName.toLowerCase());
-    if (!target || !target.IsActive) {
-      return false;
-    }
-    return new AuthorizationEvaluator().UserCanExecuteWithAncestors(target, user, auths);
+    return HasBulkEditAuthorization(user, authName, provider);
   }
 
   /**
@@ -147,22 +131,7 @@ export class BulkEditAuthPolicy {
    * Lists every `Bulk Edit:*` authorization required to execute `ruleSet` over `rowCount` records.
    */
   public static RequiredAuthorizationsForRuleSet(ruleSet: FieldRuleSet, rowCount: number): string[] {
-    const required = new Set<string>([BULK_EDIT_AUTH_NAMES.Quick]);
-    for (const rule of ruleSet.Rules) {
-      if (rule.Source.Kind === 'prompt' || rule.Source.Kind === 'entityDocument') {
-        required.add(BULK_EDIT_AUTH_NAMES.AiRules);
-      } else if (
-        rule.Source.Kind !== 'static' ||
-        (typeof rule.Condition === 'string' && rule.Condition.trim().length > 0) ||
-        (Array.isArray(rule.Transforms) && rule.Transforms.length > 0)
-      ) {
-        required.add(BULK_EDIT_AUTH_NAMES.RulesAndFormulas);
-      }
-    }
-    if (rowCount > DEFAULT_BULK_EDIT_STANDARD_MAX_ROWS) {
-      required.add(BULK_EDIT_AUTH_NAMES.HighVolume);
-    }
-    return Array.from(required);
+    return RequiredBulkEditAuthorizationsForRuleSet(ruleSet, rowCount);
   }
 
   /**
@@ -174,30 +143,6 @@ export class BulkEditAuthPolicy {
     user: UserInfo | null | undefined,
     provider?: IMetadataProvider | null,
   ): BulkEditAuthorizationCheckResult {
-    const required = BulkEditAuthPolicy.RequiredAuthorizationsForRuleSet(ruleSet, rowCount);
-    const missing: string[] = [];
-
-    for (const authName of required) {
-      if (authName === BULK_EDIT_AUTH_NAMES.Quick) {
-        const hasQuickOrHigher =
-          BulkEditAuthPolicy.HasAuthorization(user, BULK_EDIT_AUTH_NAMES.Quick, provider) ||
-          BulkEditAuthPolicy.HasAuthorization(user, BULK_EDIT_AUTH_NAMES.RulesAndFormulas, provider) ||
-          BulkEditAuthPolicy.HasAuthorization(user, BULK_EDIT_AUTH_NAMES.AiRules, provider);
-        if (!hasQuickOrHigher) missing.push(authName);
-      } else if (!BulkEditAuthPolicy.HasAuthorization(user, authName, provider)) {
-        missing.push(authName);
-      }
-    }
-
-    const canHighVol = BulkEditAuthPolicy.HasAuthorization(user, BULK_EDIT_AUTH_NAMES.HighVolume, provider);
-    const maxAllowed = canHighVol ? DEFAULT_BULK_EDIT_HIGH_VOLUME_MAX_ROWS : DEFAULT_BULK_EDIT_STANDARD_MAX_ROWS;
-    const exceedsMaxRows = rowCount > maxAllowed;
-
-    return {
-      Authorized: missing.length === 0 && !exceedsMaxRows,
-      MissingAuthorizations: missing,
-      ExceedsMaxRows: exceedsMaxRows,
-      MaxAllowedRows: maxAllowed,
-    };
+    return CheckBulkEditRuleSetAuthorization(ruleSet, rowCount, user, provider);
   }
 }

@@ -143,14 +143,18 @@ function parseJsonResponse(raw: string): RawAiSuggestResponse {
     return parsed;
 }
 
-async function runGovernedPrompt(data: BulkEditSuggestPromptData, user: UserInfo): Promise<string> {
+async function runGovernedPrompt(
+    data: BulkEditSuggestPromptData,
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string> {
     const store = GetGlobalObjectStore();
     const override = store[TEST_RUNNER_STORE_KEY] as BulkEditSuggestRulesRunnerFn | undefined;
     if (override) {
         return override(data, user);
     }
 
-    await AIEngine.Instance.Config(false, user);
+    await AIEngine.Instance.Config(false, user, provider);
     const prompt = AIEngine.Instance.Prompts.find(
         (p) => p.Name.toLowerCase() === SUGGEST_RULES_PROMPT_NAME.toLowerCase(),
     );
@@ -160,7 +164,8 @@ async function runGovernedPrompt(data: BulkEditSuggestPromptData, user: UserInfo
 
     const params = new AIPromptParams();
     params.prompt = prompt;
-    params.data = data as unknown as Record<string, unknown>;
+    const promptDataObj: Record<string, unknown> = { ...data };
+    params.data = promptDataObj;
     params.contextUser = user;
 
     const result = await new AIPromptRunner().ExecutePrompt(params);
@@ -231,7 +236,7 @@ export class BulkEditSuggestRulesServerOperation extends BulkEditSuggestRulesOpe
 
         let parsed: RawAiSuggestResponse;
         try {
-            const rawText = await runGovernedPrompt(promptData, user);
+            const rawText = await runGovernedPrompt(promptData, user, provider);
             parsed = parseJsonResponse(rawText);
         } catch (err) {
             return {
