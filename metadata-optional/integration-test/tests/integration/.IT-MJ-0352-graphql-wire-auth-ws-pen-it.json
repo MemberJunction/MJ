@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT-MJ-0352 - Live-Wire HTTP/WS JWT and Subscription Isolation Pen-IT",
+    "Description": "Adversarial live-wire HTTP and WebSocket (graphql-transport-ws) authentication and isolation pen-test probing alg:none JWTs, tampered/expired JWTs (JWT_EXPIRED isolation), malformed bearer headers, spoofed X-MJ-* identity headers alongside a valid credential, real created-and-revoked API keys, unauthorized cross-user impersonation attempts, WS close-code 4403 rejection using connectionParams.Authorization, and cross-user isolation across all 12 @Subscription operations in packages/MJServer/src/ (10 in src/resolvers/ plus statusUpdates and cacheInvalidation in src/generic/).",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All WA1-WA4 probes reject forged/unauthenticated credentials over HTTP and WebSocket with zero unauthorized connection_ack or subscription payload delivery."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "graphql-wire-auth-ws-pen-it"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "6976A29F-A609-419C-AFB2-8C8526134BD9"
+  }
+}

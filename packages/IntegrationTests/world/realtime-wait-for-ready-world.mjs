@@ -1,3 +1,4 @@
+// @world-module core-mj/realtime-wait-for-ready
 /**
  * Deterministic multi-entity domain seed fixtures for Realtime WaitForReady cross-stack
  * integration checks (`IRealtimeSession`, `BaseRealtimeBridge`, `BaseTelephonyBridge`, and `LiveKitBridge`).

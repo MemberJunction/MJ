@@ -1446,6 +1446,11 @@ mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./b
 mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
 mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
 
+# Plan or execute layered OpenApp estate certification (world seeding, no-teardown IT, tiered bench, SHA-bound receipt)
+mj test estate-certify --ref=HEAD --tier=edge --dry-run
+mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
+mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
+
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>
 
@@ -1465,22 +1470,29 @@ mj test scripts --promote --yes --format=md --output=drift.md
 
 #### mj test bench
 
-Cross-configuration **MJ Bench** evaluation suite (`mj test bench` prints the subcommand overview). Run matrix benchmarks against `MJ: AI Configurations`, export database runs into `mj-bench/runs/<mj-version>/`, regenerate Pareto-ranked leaderboards, and enforce release regression gates.
+Cross-configuration, Model Family, and Single-Model **MJ Bench** evaluation suite (`mj test bench` prints the subcommand overview). Run matrix benchmarks across `MJ: AI Configurations`, opt-in Model Family presets (`--family`), or zero-boilerplate single-model runtime pins (`--model` / `--models`), calibrate empirical variance (`mj test bench calibrate`), export database runs into `mj-bench/runs/<mj-version>/`, regenerate Pareto-ranked leaderboards, and enforce release regression gates with `inconclusive` (exit `2`) classification and `--advisory` shadow mode.
 
 ```bash
-# Run matrix across AI configurations with k=3 trials per target
+# Run matrix across AI configurations, Model Families, and single-model runtime pins
 mj test bench run --configs "Fast,Standard,High Power" --k 3
-mj test bench run --configs "gemini-frontier,claude-frontier" --k 1 --dry-run
+mj test bench run --model "Gemini 2.5 Pro" --model "GPT 5.4" --k 3
+mj test bench run --models "Gemini 2.5 Pro,GPT 5.4" --family "Anthropic Claude" --k 1 --dry-run
+
+# Calibrate empirical variance across N repeated runs (or offline run JSON artifacts)
+mj test bench calibrate --config Standard --runs 8 --k 1
+mj test bench calibrate --model "Gemini 2.5 Pro" --runs 8 --dry-run
+mj test bench calibrate --from-dir mj-bench/runs/6.3.0 --config-slug standard --format json
 
 # Export existing database benchmark suite runs into mj-bench/runs/<mj-version>/
-mj test bench export --mj-version 6.2.0
+mj test bench export --mj-version 6.3.0
 
 # Regenerate mj-bench/leaderboard/{latest,history}.json and display leaderboard
 mj test bench leaderboard --format table
-mj test bench leaderboard --include-partial
+mj test bench leaderboard --include-partial --include-inconclusive
 
-# Compare candidate run against baseline and exit non-zero on regression threshold failure
-mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.2.0/run.json
+# Compare candidate run against baseline (exit 0=pass/advisory, 1=confirmed regression, 2=inconclusive)
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.3.0/run.json
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.3.0/run.json --advisory
 ```
 
 #### mj test regression

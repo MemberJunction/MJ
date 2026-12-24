@@ -341,4 +341,233 @@ describe('TestingGetBenchmarkLeaderboardOperation', () => {
         expect(noReadRes.ResultCode).toBe('FORBIDDEN');
         expect(noReadRes.ErrorMessage).toMatch(/read permission/i);
     });
+
+    it('hydrates configKind, vendor, modelFamily, modelsUsed, and inconclusive verdict from verified run artifacts and defaults legacy entries to blended-config', async () => {
+        const benchDir = await createTempBenchFixture('v11-artifact-bench');
+        await fs.mkdir(path.join(benchDir, 'leaderboard', 'v11'), { recursive: true });
+        await fs.mkdir(path.join(benchDir, 'runs', '6.3.0'), { recursive: true });
+
+        await fs.writeFile(
+            path.join(benchDir, 'definitions', 'v11.json'),
+            JSON.stringify({
+                benchmarkVersion: '1.0.0',
+                name: 'MJ Bench v1.1 Test',
+                description: 'v1.1 test',
+                judgeConfigName: 'MJ Bench Judge',
+                thresholds: { maxHeadlineDropPoints: 3, failOnTier1Critical: true },
+                pillars: [{ id: 'p1', name: 'P1', weight: 1, tier: 1, targets: [{ id: 't1', name: 'T1', kind: 'agent', weight: 1 }] }],
+            }),
+            'utf8',
+        );
+
+        await fs.writeFile(
+            path.join(benchDir, 'runs', '6.3.0', 'gemini.json'),
+            JSON.stringify({
+                schemaVersion: '1.0.0',
+                benchmarkRunId: 'run-gemini',
+                benchmarkVersion: '1.0.0',
+                mjVersion: '6.3.0',
+                gitSha: 'abcdef1',
+                runDate: '2026-12-23T00:00:00Z',
+                configSlug: 'model-gemini-2-5-pro',
+                aiConfigurationName: 'Gemini 2.5 Pro',
+                configKind: 'single-model',
+                vendor: 'Google',
+                modelFamily: 'Gemini',
+                modelsUsed: ['gemini-2.5-pro'],
+                verdict: 'inconclusive',
+                inconclusiveReason: 'provider-rate-limit-429',
+                inconclusiveDetail: 'HTTP 429',
+                judgeConfigName: 'MJ Bench Judge',
+                kTrials: 3,
+                indices: { intelligenceIndex: 88, reliabilityPassK: 80, latencyP50Ms: 900, latencyP95Ms: 1400, totalCostUsd: 0.2, valueScore: 80 },
+                pillarScores: [],
+                targetScores: [{ targetId: 't1', targetName: 'T1', pillarId: 'p1', kind: 'agent', score: 88, passK: 80, latencyP50Ms: 900, latencyP95Ms: 1400, totalCostUsd: 0.2, trialsExecuted: 3, trialsPassed: 3 }],
+            }),
+            'utf8',
+        );
+
+        await fs.writeFile(
+            path.join(benchDir, 'leaderboard', 'v11', 'latest.json'),
+            JSON.stringify({
+                version: '1.0.0',
+                generatedAt: '2026-12-23T00:00:00Z',
+                latestMjVersion: '6.3.0',
+                entries: [
+                    {
+                        rank: 1,
+                        benchmarkRunId: 'run-gemini',
+                        configSlug: 'model-gemini-2-5-pro',
+                        aiConfigurationName: 'Gemini 2.5 Pro',
+                        mjVersion: '6.3.0',
+                        gitSha: 'abcdef1',
+                        runDate: '2026-12-23T00:00:00Z',
+                        runPath: 'runs/6.3.0/gemini.json',
+                        intelligenceIndex: 88,
+                        reliabilityPassK: 80,
+                        latencyP50Ms: 900,
+                        latencyP95Ms: 1400,
+                        totalCostUsd: 0.2,
+                        valueScore: 80,
+                        paretoOptimal: true,
+                        paretoRank: 1,
+                        pillarScores: [],
+                        targetScores: [],
+                    },
+                    {
+                        rank: 2,
+                        benchmarkRunId: 'run-legacy',
+                        configSlug: 'standard',
+                        aiConfigurationName: 'Standard',
+                        mjVersion: '6.3.0',
+                        gitSha: 'abcdef1',
+                        runDate: '2026-12-23T00:00:00Z',
+                        intelligenceIndex: 80,
+                        reliabilityPassK: 75,
+                        latencyP50Ms: 1200,
+                        latencyP95Ms: 2000,
+                        totalCostUsd: 0.4,
+                        valueScore: 70,
+                        paretoOptimal: false,
+                        paretoRank: 2,
+                        pillarScores: [],
+                        targetScores: [],
+                    },
+                ],
+            }),
+            'utf8',
+        );
+
+        process.env.MJ_BENCH_DIR = benchDir;
+        const op = new TestingGetBenchmarkLeaderboardOperation();
+        const res = await op.ExecuteServer(
+            { BenchmarkId: 'v11' },
+            { provider: makeProvider([]), user: TEST_USER, emitProgress: () => undefined },
+        );
+        expect(res.Success).toBe(true);
+        const entries = res.Output?.Leaderboard?.entries ?? [];
+        expect(entries.length).toBe(2);
+        expect(entries[0]).toMatchObject({
+            configKind: 'single-model',
+            vendor: 'Google',
+            modelFamily: 'Gemini',
+            modelsUsed: ['gemini-2.5-pro'],
+            verdict: 'inconclusive',
+            inconclusiveReason: 'provider-rate-limit-429',
+        });
+        expect(entries[1]).toMatchObject({
+            configKind: 'blended-config',
+            vendor: 'Multi-Vendor',
+        });
+    });
+
+    it('infers configKind, vendor, modelFamily, and modelsUsed for live DB runs from RunContextDetails and AI Prompt Runs', async () => {
+        process.env.MJ_BENCH_DIR = path.join(os.tmpdir(), 'nonexistent-mj-bench-dir-v11');
+        const cfgId = 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA';
+        const suiteId = 'BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB';
+        const runView = vi.fn(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Test Suite Runs') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: '11111111-1111-1111-1111-111111111111',
+                            SuiteID: suiteId,
+                            Suite: 'MJ Bench — Sage',
+                            Status: 'Completed',
+                            StartedAt: '2026-12-23T01:00:00Z',
+                            PassedTests: 9,
+                            FailedTests: 1,
+                            TotalTests: 10,
+                            TotalCostUSD: 0.25,
+                            TotalDurationSeconds: 12,
+                            GitCommit: 'abc1234',
+                            AgentVersion: '6.3.0',
+                            Tags: null,
+                            RunContextDetails: JSON.stringify({
+                                modelOverrideId: '33333333-3333-3333-3333-333333333333',
+                                modelOverrideName: 'Gemini 2.5 Pro',
+                                configKind: 'single-model',
+                                vendor: 'Google',
+                                modelFamily: 'Gemini',
+                                resolvedModels: ['Gemini 2.5 Pro'],
+                            }),
+                        },
+                        {
+                            ID: '22222222-2222-2222-2222-222222222222',
+                            SuiteID: suiteId,
+                            Suite: 'MJ Bench — Sage',
+                            Status: 'Completed',
+                            StartedAt: '2026-12-23T02:00:00Z',
+                            PassedTests: 8,
+                            FailedTests: 2,
+                            TotalTests: 10,
+                            TotalCostUSD: 0.35,
+                            TotalDurationSeconds: 15,
+                            GitCommit: 'abc1234',
+                            AgentVersion: '6.3.0',
+                            Tags: null,
+                            RunContextDetails: JSON.stringify({
+                                aiConfigurationId: cfgId,
+                                aiConfigurationName: 'Family: Anthropic Claude',
+                            }),
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: AI Configuration Params') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ConfigurationID: cfgId, Name: 'MJBench.ConfigKind', Value: 'model-family' },
+                        { ConfigurationID: cfgId, Name: 'MJBench.Vendor', Value: 'Anthropic' },
+                        { ConfigurationID: cfgId, Name: 'MJBench.ModelFamily', Value: 'Claude' },
+                        { ConfigurationID: cfgId, Name: 'MJBench.PrimaryModels', Value: JSON.stringify(['Claude Opus 4.6', 'Claude Sonnet 4.6']) },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: AI Prompt Runs') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ConfigurationID: cfgId, Model: 'Claude Opus 4.6' },
+                        { ConfigurationID: cfgId, Model: 'Claude Sonnet 4.6' },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const provider = {
+            Entities: [
+                { Name: 'MJ: Test Suite Runs', GetUserPermisions: () => ({ CanRead: true }) },
+                { Name: 'MJ: AI Configuration Params', GetUserPermisions: () => ({ CanRead: true }) },
+                { Name: 'MJ: AI Prompt Runs', GetUserPermisions: () => ({ CanRead: true }) },
+            ],
+            RunView: runView,
+        } as unknown as IMetadataProvider;
+
+        const op = new TestingGetBenchmarkLeaderboardOperation();
+        const res = await op.ExecuteServer(
+            { BenchmarkId: 'live-suite-runs' },
+            { provider, user: TEST_USER, emitProgress: () => undefined },
+        );
+
+        expect(res.Success).toBe(true);
+        const entries = res.Output?.Leaderboard?.entries ?? [];
+        const gemini = entries.find((e) => e.configSlug === 'model-gemini-2-5-pro');
+        const claude = entries.find((e) => e.configSlug === 'family-anthropic-claude');
+        expect(gemini).toMatchObject({
+            configKind: 'single-model',
+            vendor: 'Google',
+            modelFamily: 'Gemini',
+            modelsUsed: ['Gemini 2.5 Pro'],
+        });
+        expect(claude).toMatchObject({
+            configKind: 'model-family',
+            vendor: 'Anthropic',
+            modelFamily: 'Claude',
+            modelsUsed: ['Claude Opus 4.6', 'Claude Sonnet 4.6'],
+        });
+    });
 });

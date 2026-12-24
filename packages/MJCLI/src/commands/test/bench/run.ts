@@ -1,22 +1,47 @@
-import { Command, Flags } from '@oclif/core';
+import { Command, Errors, Flags } from '@oclif/core';
 
 export default class TestBenchRun extends Command {
-  static description = 'Execute an MJ Bench matrix run across one or more MJ: AI Configurations';
+  static description =
+    'Execute an MJ Bench matrix run across AI Configurations, Model Families, and/or zero-boilerplate single-model pins';
 
   static examples = [
     '<%= config.bin %> <%= command.id %> --configs "Fast,Standard,High Power" --k 3',
-    '<%= config.bin %> <%= command.id %> --configs "gemini-frontier,claude-frontier" --k 1 --dry-run',
+    '<%= config.bin %> <%= command.id %> --model "Gemini 2.5 Pro" --k 3',
+    '<%= config.bin %> <%= command.id %> --models "Gemini 2.5 Pro,GPT 5.4" --family "Anthropic Claude" --k 3',
+    '<%= config.bin %> <%= command.id %> --config Standard --calibrate 8 --advisory',
   ];
 
   static flags = {
     configs: Flags.string({
       description: 'Comma-separated AI configuration names or slugs to benchmark',
-      required: true,
+    }),
+    config: Flags.string({
+      description: 'Single AI configuration name or slug to benchmark (repeatable)',
+      multiple: true,
+    }),
+    model: Flags.string({
+      description: 'Single MJ: AI Models name or APIName to pin at runtime without metadata rows (repeatable)',
+      multiple: true,
+    }),
+    models: Flags.string({
+      description: 'Comma-separated MJ: AI Models names or APINames for side-by-side single-model sweeps',
+    }),
+    family: Flags.string({
+      description: 'Model Family preset name or slug (e.g. "Google Gemini", "Anthropic Claude", "OpenAI") (repeatable)',
+      multiple: true,
     }),
     k: Flags.integer({
       description: 'Number of trials per target for pass^k reliability',
       default: 3,
       min: 1,
+    }),
+    calibrate: Flags.integer({
+      description: 'Run N identical evaluations per target and save empirical variance calibration under mj-bench/calibration/',
+      min: 1,
+    }),
+    advisory: Flags.boolean({
+      description: 'Shadow/advisory mode: report regressions without exiting with code 1 (inconclusive still exits 2)',
+      default: false,
     }),
     definition: Flags.string({
       description: 'Path to benchmark definition manifest JSON (default: mj-bench/definitions/mj-bench-v1.0.json)',
@@ -61,20 +86,32 @@ export default class TestBenchRun extends Command {
   };
 
   async run(): Promise<void> {
-    const { MJBenchCommand } = await import('@memberjunction/testing-cli');
-    const { flags } = await this.parse(TestBenchRun);
-
-    const parsedMaxCost =
-      flags['max-cost-usd'] !== undefined ? Number.parseFloat(flags['max-cost-usd']) : undefined;
-    if (parsedMaxCost !== undefined && (!Number.isFinite(parsedMaxCost) || parsedMaxCost < 0)) {
-      this.error('Invalid --max-cost-usd value: expected a non-negative number.');
-    }
-
     try {
+      const { MJBenchCommand, ParseBenchTargetList } = await import('@memberjunction/testing-cli');
+      const { flags } = await this.parse(TestBenchRun);
+
+      const parsedMaxCost =
+        flags['max-cost-usd'] !== undefined ? Number.parseFloat(flags['max-cost-usd']) : undefined;
+      if (parsedMaxCost !== undefined && (!Number.isFinite(parsedMaxCost) || parsedMaxCost < 0)) {
+        this.error('Invalid --max-cost-usd value: expected a non-negative number.', { exit: 1 });
+      }
+
+      const mergedConfigs = ParseBenchTargetList(flags.configs, flags.config);
+      const mergedModels = ParseBenchTargetList(flags.models, flags.model);
+      const mergedFamilies = ParseBenchTargetList(undefined, flags.family);
+
+      if (mergedConfigs.length === 0 && mergedModels.length === 0 && mergedFamilies.length === 0) {
+        this.error('Specify at least one target via --configs/--config, --model/--models, or --family.', { exit: 1 });
+      }
+
       const cmd = new MJBenchCommand();
       await cmd.Run({
-        Configs: flags.configs,
+        Configs: mergedConfigs.length > 0 ? mergedConfigs.join(',') : undefined,
+        Models: mergedModels.length > 0 ? mergedModels.join(',') : undefined,
+        Families: mergedFamilies.length > 0 ? mergedFamilies.join(',') : undefined,
         K: flags.k,
+        CalibrateRuns: flags.calibrate,
+        Advisory: flags.advisory,
         Definition: flags.definition,
         OutputDir: flags['output-dir'],
         DryRun: flags['dry-run'],
@@ -89,7 +126,10 @@ export default class TestBenchRun extends Command {
         GitSha: flags['git-sha'],
       });
     } catch (error) {
-      this.error(error as Error);
+      if (error instanceof Errors.ExitError) {
+        throw error;
+      }
+      this.error(error as Error, { exit: 1 });
     }
   }
 }

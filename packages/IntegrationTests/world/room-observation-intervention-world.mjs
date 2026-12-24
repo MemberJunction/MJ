@@ -1,3 +1,4 @@
+// @world-module core-mj/room-observation-intervention
 /**
  * Deterministic multi-entity domain seed fixtures for Room Observation, Intervention,
  * Fail-Closed Observer Authorization, and Interaction Lifecycle Auditing cross-stack checks.

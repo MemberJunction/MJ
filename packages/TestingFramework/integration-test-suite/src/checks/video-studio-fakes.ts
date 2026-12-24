@@ -881,6 +881,12 @@ export async function UseMemoryStorage(
 
     let fixture: AccountFixture | null = null;
     const restore = async (): Promise<void> => {
+        const driverCache = (
+            storageEngine as unknown as { _driverCache?: Map<string, FileStorageBase> }
+        )._driverCache;
+        if (fixture) {
+            driverCache?.delete(fixture.Account.ID);
+        }
         memoryDriver.Clear();
         if (fixture) {
             for (const perm of fixture.Permissions) {

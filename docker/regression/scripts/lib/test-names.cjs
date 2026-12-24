@@ -29,7 +29,32 @@ function countTestNames(raw) {
     return parseTestNames(raw).length;
 }
 
-module.exports = { parseTestNames, formatTestNames, countTestNames };
+const TEST_ID_PATTERN = '(?:T\\d+|REG-MJ-\\d+)';
+const TEST_FILE_RE = /^\.(?:T\d+|REG-MJ-\d+).*\.json$/;
+const STRICT_TEST_FILE_RE = /^\.(?:T\d{3,}|REG-MJ-\d{4,})-.*\.json$/;
+const TEST_ID_PREFIX_RE = /^(T\d+|REG-MJ-\d+)/;
+
+function isRegressionTestFile(fileName) {
+    return TEST_FILE_RE.test(fileName);
+}
+
+function isStrictRegressionTestFile(fileName) {
+    return STRICT_TEST_FILE_RE.test(fileName);
+}
+
+function testIdOf(name) {
+    return String(name ?? '').match(TEST_ID_PREFIX_RE)?.[1] ?? null;
+}
+
+module.exports = {
+    TEST_ID_PATTERN,
+    isRegressionTestFile,
+    isStrictRegressionTestFile,
+    testIdOf,
+    parseTestNames,
+    formatTestNames,
+    countTestNames,
+};
 
 if (require.main === module) {
     const [mode, ...rest] = process.argv.slice(2);

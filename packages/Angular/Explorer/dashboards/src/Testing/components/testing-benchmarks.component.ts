@@ -23,7 +23,9 @@ import type {
   TestResultsMatrixData,
 } from '@memberjunction/ng-testing';
 import {
+  NormalizeLeaderboardEntryMetadata,
   TESTING_GET_BENCHMARK_LEADERBOARD_KEY,
+  type BenchmarkConfigKind,
   type BenchmarkDefinitionSummary,
   type GetBenchmarkLeaderboardInput,
   type GetBenchmarkLeaderboardOutput,
@@ -50,6 +52,17 @@ export type BenchmarkSortColumn =
   | 'latencyP95Ms'
   | 'totalCostUsd'
   | 'valueScore';
+
+export type BenchmarkKindFilter = 'all' | BenchmarkConfigKind;
+
+export interface BenchmarkHeatmapConfigColumn {
+  Slug: string;
+  Name: string;
+  ConfigKind: BenchmarkConfigKind;
+  Vendor?: string;
+  ModelsUsedLabel: string;
+  IsInconclusive: boolean;
+}
 
 export interface BenchmarkHeatmapRow {
   TargetId: string;
@@ -113,8 +126,9 @@ const SERIES_TOKEN_COLORS: readonly string[] = [
  * Generic, metadata-driven Testing Benchmarks workspace.
  *
  * Supports switching across any benchmark definition (defaulting to shipped `MJ Bench v1.0`),
- * auto-loading Leaderboard + Heatmap + Regression Trends from `Testing.GetBenchmarkLeaderboard`,
- * and lazily inspecting Suite-scoped Matrix & Pareto Frontier comparisons across AI configurations.
+ * filtering across Single Models, Model Families, Blended Configs, and Vendors, inspecting
+ * `Inconclusive` verdicts and `ModelsUsed` provenance, and lazily exploring Suite-scoped
+ * Matrix & Pareto Frontier comparisons across AI configurations.
  */
 @Component({
   standalone: false,
@@ -141,15 +155,25 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
 
   public SortColumn: BenchmarkSortColumn = 'rank';
   public SortDirection: 'asc' | 'desc' = 'asc';
+  public SelectedConfigKind: BenchmarkKindFilter = 'all';
+  public SelectedVendor = 'all';
   public SelectedPillar = 'all';
   public TrendMetric: 'intelligenceIndex' | 'reliabilityPassK' = 'intelligenceIndex';
   public JsonLoaderOpen = false;
   public JsonDraft = '';
   public JsonParseError: string | null = null;
 
+  public TotalEntryCount = 0;
+  public AvailableVendors: string[] = [];
+  public KindCounts: Record<BenchmarkKindFilter, number> = {
+    all: 0,
+    'single-model': 0,
+    'model-family': 0,
+    'blended-config': 0,
+  };
   public SortedEntries: LeaderboardEntry[] = [];
   public PillarOptions: Array<{ Id: string; Name: string }> = [];
-  public HeatmapConfigs: Array<{ Slug: string; Name: string }> = [];
+  public HeatmapConfigs: BenchmarkHeatmapConfigColumn[] = [];
   public HeatmapRows: BenchmarkHeatmapRow[] = [];
   public TrendVersions: string[] = [];
   public TrendSeries: BenchmarkTrendSeries[] = [];
@@ -181,6 +205,10 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
     return this.SuiteOptions.find((s) => UUIDsEqual(s.ID, this.SelectedSuiteId))?.Name ?? 'Selected Suite';
   }
 
+  public get HasActiveEntryFilters(): boolean {
+    return this.SelectedConfigKind !== 'all' || this.SelectedVendor !== 'all';
+  }
+
   public ngOnInit(): void {
     this.SelectedPassK = LoadTestingWorkbenchFilters().Matrix.PassK;
     void this.LoadBenchmarkData();
@@ -204,7 +232,28 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   public OnSelectBenchmark(benchmarkId: string): void {
     this.SelectedBenchmarkId = benchmarkId;
     this.SelectedPillar = 'all';
+    this.SelectedConfigKind = 'all';
+    this.SelectedVendor = 'all';
     void this.LoadBenchmarkData(benchmarkId);
+  }
+
+  public OnSelectConfigKind(kind: BenchmarkKindFilter): void {
+    this.SelectedConfigKind = kind;
+    this.recomputeViewModels();
+    this.cdr.markForCheck();
+  }
+
+  public OnSelectVendor(vendor: string): void {
+    this.SelectedVendor = vendor;
+    this.recomputeViewModels();
+    this.cdr.markForCheck();
+  }
+
+  public OnResetEntryFilters(): void {
+    this.SelectedConfigKind = 'all';
+    this.SelectedVendor = 'all';
+    this.recomputeViewModels();
+    this.cdr.markForCheck();
   }
 
   public OnSelectSuite(suiteId: string): void {
@@ -239,10 +288,11 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
         if (res.Success && res.Output) {
           this.Definitions = res.Output.Definitions ?? [];
           this.SelectedBenchmarkId = res.Output.ActiveBenchmarkId || this.Definitions[0]?.Id || '';
-          this.LeaderboardPayload = res.Output.Leaderboard;
-          this.HistoryPayload = res.Output.History;
+          this.LeaderboardPayload = this.normalizeLeaderboard(res.Output.Leaderboard);
+          this.HistoryPayload = this.normalizeLeaderboard(res.Output.History);
           this.DataSource = res.Output.Source;
           this.LeaderboardWarning = res.Output.Warning ?? null;
+          this.recomputeFilterCatalog();
           this.recomputeViewModels();
           return;
         }
@@ -331,17 +381,22 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
       this.cdr.markForCheck();
       return;
     }
-    const normalizedEntries = parsed.entries.map((entry) => ({
-      ...entry,
-      pillarScores: Array.isArray(entry.pillarScores) ? entry.pillarScores : [],
-      targetScores: Array.isArray(entry.targetScores) ? entry.targetScores : [],
-    }));
+    const normalizedEntries = parsed.entries.map((entry) =>
+      NormalizeLeaderboardEntryMetadata({
+        ...entry,
+        pillarScores: Array.isArray(entry.pillarScores) ? entry.pillarScores : [],
+        targetScores: Array.isArray(entry.targetScores) ? entry.targetScores : [],
+      }),
+    );
     const normalizedPayload: Leaderboard = { ...(parsed as Leaderboard), entries: normalizedEntries };
     this.LeaderboardPayload = normalizedPayload;
     this.HistoryPayload = { ...(parsed as LeaderboardHistory), entries: normalizedEntries };
     this.DataSource = 'artifact';
     this.LeaderboardWarning = null;
     this.JsonLoaderOpen = false;
+    this.SelectedConfigKind = 'all';
+    this.SelectedVendor = 'all';
+    this.recomputeFilterCatalog();
     this.recomputeViewModels();
     this.cdr.markForCheck();
   }
@@ -367,6 +422,29 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
     this.TrendMetric = metric;
     this.recomputeTrends();
     this.cdr.markForCheck();
+  }
+
+  public ConfigKindLabel(kind?: BenchmarkConfigKind): string {
+    switch (kind) {
+      case 'single-model':
+        return 'Single Model';
+      case 'model-family':
+        return 'Model Family';
+      case 'blended-config':
+      default:
+        return 'Blended';
+    }
+  }
+
+  public ModelsUsedLabel(entry: LeaderboardEntry): string {
+    const models = entry.modelsUsed ?? [];
+    return models.length > 0 ? models.join(', ') : '';
+  }
+
+  public InconclusiveTooltip(entry: LeaderboardEntry): string {
+    const reason = entry.inconclusiveReason ?? 'infrastructure or judge error';
+    const detail = entry.inconclusiveDetail ? ` — ${entry.inconclusiveDetail}` : '';
+    return `Inconclusive run (${reason})${detail}`;
   }
 
   public FormatMetric(value: number | null | undefined, digits = 1, suffix = ''): string {
@@ -428,6 +506,52 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
     }
   }
 
+  private normalizeLeaderboard<T extends Leaderboard | LeaderboardHistory>(payload: T | null): T | null {
+    if (!payload) return null;
+    return {
+      ...payload,
+      entries: (payload.entries ?? []).map((entry) => NormalizeLeaderboardEntryMetadata(entry)),
+    };
+  }
+
+  private matchesActiveFilters(entry: LeaderboardEntry): boolean {
+    const kind = entry.configKind ?? 'blended-config';
+    if (this.SelectedConfigKind !== 'all' && kind !== this.SelectedConfigKind) {
+      return false;
+    }
+    if (this.SelectedVendor !== 'all') {
+      const vendor = (entry.vendor ?? '').trim();
+      if (vendor.toLowerCase() !== this.SelectedVendor.toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private recomputeFilterCatalog(): void {
+    const entries = this.LeaderboardPayload?.entries ?? [];
+    this.TotalEntryCount = entries.length;
+    const counts: Record<BenchmarkKindFilter, number> = {
+      all: entries.length,
+      'single-model': 0,
+      'model-family': 0,
+      'blended-config': 0,
+    };
+    const vendors = new Set<string>();
+    for (const entry of entries) {
+      const kind = entry.configKind ?? 'blended-config';
+      counts[kind] += 1;
+      if (entry.vendor?.trim()) {
+        vendors.add(entry.vendor.trim());
+      }
+    }
+    this.KindCounts = counts;
+    this.AvailableVendors = [...vendors].sort((a, b) => a.localeCompare(b));
+    if (this.SelectedVendor !== 'all' && !this.AvailableVendors.includes(this.SelectedVendor)) {
+      this.SelectedVendor = 'all';
+    }
+  }
+
   private recomputeViewModels(): void {
     this.recomputeSortedEntries();
     this.recomputeHeatmap();
@@ -435,7 +559,7 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   }
 
   private recomputeSortedEntries(): void {
-    const entries = [...(this.LeaderboardPayload?.entries ?? [])];
+    const entries = (this.LeaderboardPayload?.entries ?? []).filter((e) => this.matchesActiveFilters(e));
     const dir = this.SortDirection === 'asc' ? 1 : -1;
     entries.sort((a, b) => {
       switch (this.SortColumn) {
@@ -464,14 +588,21 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   }
 
   private recomputeHeatmap(): void {
-    const entries = this.LeaderboardPayload?.entries ?? [];
+    const entries = (this.LeaderboardPayload?.entries ?? []).filter((e) => this.matchesActiveFilters(e));
     const pillarMap = new Map<string, string>();
-    const configs: Array<{ Slug: string; Name: string }> = [];
+    const configs: BenchmarkHeatmapConfigColumn[] = [];
     const rowMap = new Map<string, BenchmarkHeatmapRow>();
 
     for (const entry of entries) {
       if (!configs.some((c) => c.Slug === entry.configSlug)) {
-        configs.push({ Slug: entry.configSlug, Name: entry.aiConfigurationName });
+        configs.push({
+          Slug: entry.configSlug,
+          Name: entry.aiConfigurationName,
+          ConfigKind: entry.configKind ?? 'blended-config',
+          Vendor: entry.vendor,
+          ModelsUsedLabel: this.ModelsUsedLabel(entry),
+          IsInconclusive: entry.verdict === 'inconclusive',
+        });
       }
       for (const p of entry.pillarScores ?? []) {
         if (!pillarMap.has(p.pillarId)) {
@@ -507,7 +638,8 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   }
 
   private recomputeTrends(): void {
-    const historyEntries = this.HistoryPayload?.entries ?? this.LeaderboardPayload?.entries ?? [];
+    const rawHistory = this.HistoryPayload?.entries ?? this.LeaderboardPayload?.entries ?? [];
+    const historyEntries = rawHistory.filter((e) => this.matchesActiveFilters(e));
     const versions = Array.from(new Set(historyEntries.map((e) => e.mjVersion).filter(Boolean))).sort(compareSemver);
     this.TrendVersions = versions;
     if (versions.length === 0) {
