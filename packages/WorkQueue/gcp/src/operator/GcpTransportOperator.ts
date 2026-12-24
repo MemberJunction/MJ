@@ -115,7 +115,10 @@ export class GcpTransportOperator implements ITransportOperator {
                 },
                 ...(config.EnableMessageOrdering ? { OrderingKey: OrderingKeyFor(envelope) } : {}),
             });
-            await this.gateway.AcknowledgeDeadLetter(config.DeadLetterSubscriptionName, Match.Raw.AckId);
+            const acked = await this.gateway.AcknowledgeDeadLetter(config.DeadLetterSubscriptionName, Match.Raw.AckId);
+            if (!acked) {
+                return { Supported: true, Changed: true, DeadLetterRemains: true };
+            }
             ackedToken = Match.Raw.AckId;
             return { Supported: true, Changed: true };
         } finally {
@@ -134,7 +137,10 @@ export class GcpTransportOperator implements ITransportOperator {
             if (Match === null) {
                 return { Supported: false };
             }
-            await this.gateway.AcknowledgeDeadLetter(config.DeadLetterSubscriptionName, Match.Raw.AckId);
+            const acked = await this.gateway.AcknowledgeDeadLetter(config.DeadLetterSubscriptionName, Match.Raw.AckId);
+            if (!acked) {
+                return { Supported: true, Changed: false };
+            }
             ackedToken = Match.Raw.AckId;
             return { Supported: true, Changed: true };
         } finally {

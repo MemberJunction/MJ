@@ -63,6 +63,34 @@ const INSTALL_STEP_ORDER: InstallStep[] = ['RecordCreated', 'PackagesInstalled',
 const UPGRADE_STEP_ORDER: UpgradeStep[] = ['MigrationsApplied', 'PackagesInstalled', 'ConfigUpdated', 'AngularExcludesUpdated', 'RecordUpdated', 'HooksRun', 'DependenciesReplaced'];
 const REMOVE_STEP_ORDER: RemoveStep[] = ['DbCleanupDone', 'FilesRemoved'];
 
+/** Per-schema async lock tails serializing DB teardown decisions across RemoveApp calls in this process. */
+const schemaTeardownLocks = new Map<string, Promise<void>>();
+
+/**
+ * Runs `work` exclusively for `schemaName` (case-insensitive) within this process. It does not
+ * cover two `mj` processes: if both check before either writes its checkpoint, both keep the
+ * schema, and removing either app again drops it.
+ */
+async function WithSchemaTeardownLock<T>(schemaName: string, work: () => Promise<T>): Promise<T> {
+  const key = schemaName.toLowerCase();
+  const previous = schemaTeardownLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  schemaTeardownLocks.set(key, tail);
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release();
+    if (schemaTeardownLocks.get(key) === tail) {
+      schemaTeardownLocks.delete(key);
+    }
+  }
+}
+
 function IsStepDone<T extends string>(order: readonly T[], checkpoint: string | null | undefined, step: T): boolean {
   if (!checkpoint) {
     return false;
@@ -431,13 +459,17 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
           await RecordFailureHistory(context.ContextUser, createdAppId!, 'Install', manifest, 'Config', configResult.ErrorMessage ?? 'Config update failed', startTime);
           return BuildFailureResult('Install', manifest.name, manifest.version, 'Config', startTime, configResult.ErrorMessage ?? 'Config update failed');
         }
-        await SetAppStep(context.ContextUser, createdAppId!, 'ConfigUpdated');
+        if (!npmInstallWarning) {
+          await SetAppStep(context.ContextUser, createdAppId!, 'ConfigUpdated');
+        }
       }
 
       // Step 13: Update angular.json prebundle excludes
       if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'AngularExcludesUpdated')) {
         HandleAngularPrebundleExcludes(manifest, context);
-        await SetAppStep(context.ContextUser, createdAppId!, 'AngularExcludesUpdated');
+        if (!npmInstallWarning) {
+          await SetAppStep(context.ContextUser, createdAppId!, 'AngularExcludesUpdated');
+        }
       }
     }
 
@@ -1205,7 +1237,17 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     if (!existingApp) {
       return BuildFailureResult('Upgrade', options.AppName, '', 'Schema', startTime, `App '${options.AppName}' is not installed`);
     }
-    upgradeAppId = existingApp.ID;
+
+    if (existingApp.Status === 'Removed') {
+      return BuildFailureResult(
+        'Upgrade',
+        options.AppName,
+        existingApp.Version,
+        'Schema',
+        startTime,
+        `App '${options.AppName}' has been removed (status 'Removed') and cannot be upgraded. Reinstall it with 'mj app install <source>'.`,
+      );
+    }
 
     // Mutex: 'Upgrading' is allowed through as the resume path below; 'Error' is allowed
     // because a failed upgrade's documented recovery IS re-running 'mj app upgrade' (B21).
@@ -1246,7 +1288,12 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     if (!upgradeCheck.Compatible) {
       return BuildFailureResult('Upgrade', options.AppName, targetVersion, 'Schema', startTime, upgradeCheck.Message ?? 'Invalid upgrade version');
     }
-    if (upgradeCheck.AlreadyAtTarget && !options.Reapply) {
+    const normalizedTargetVersion = targetVersion.replace(/^v/, '');
+    const isIncompleteUpgrade =
+      existingApp.Status === 'Upgrading' ||
+      existingApp.Status === 'Error' ||
+      (!!existingApp.LastCompletedStep && existingApp.LastCompletedStepTargetVersion === normalizedTargetVersion);
+    if (upgradeCheck.AlreadyAtTarget && !options.Reapply && !isIncompleteUpgrade) {
       return {
         Success: true,
         Action: 'Upgrade',
@@ -1394,6 +1441,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     // this stale value sitting there for a LATER upgrade to this same version to wrongly resume
     // from, skipping work on a row that other operation already partially tore down
     // (cross-operation checkpoint contamination).
+    upgradeAppId = existingApp.ID;
     if (!resumeCheckpoint && existingApp.LastCompletedStep) {
       await SetAppStep(context.ContextUser, existingApp.ID, null);
     }
@@ -1528,57 +1576,40 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
         await SetAppStatus(context.ContextUser, existingApp.ID, 'Error');
         return BuildFailureResult('Upgrade', options.AppName, targetVersion, 'Config', startTime, pruneResult.ErrorMessage ?? 'Config prune failed');
       }
-      await SetAppStep(context.ContextUser, existingApp.ID, 'ConfigUpdated', undefined, manifest.version);
+      if (!npmInstallWarning) {
+        await SetAppStep(context.ContextUser, existingApp.ID, 'ConfigUpdated', undefined, manifest.version);
+      }
     }
 
     // Step 8: Update angular.json prebundle excludes (handles new scopes in upgraded manifest)
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'AngularExcludesUpdated')) {
       HandleAngularPrebundleExcludes(manifest, context);
-      await SetAppStep(context.ContextUser, existingApp.ID, 'AngularExcludesUpdated', undefined, manifest.version);
+      if (!npmInstallWarning) {
+        await SetAppStep(context.ContextUser, existingApp.ID, 'AngularExcludesUpdated', undefined, manifest.version);
+      }
     }
 
-    // Step 9: Update app record first (including final Status) so the bootstrap regen below
-    // reads the final status from the DB. Mirrors the install path's Step 14: if `npm install`
-    // failed (deps unresolved) and the package files could not be restored (a restored upgrade
-    // returned above), finalize 'Disabled' — not 'Active' — and flip the app's
-    // dynamicPackages entries off so the server loader / client bootstrap skip the app until
-    // `mj app enable` after a manual `npm install`. An upgraded app whose new packages never
-    // resolved must not be advertised as healthy.
+    // Step 9: Persist updated manifest and schema metadata while keeping Status='Upgrading' until hooks and dependency updates finish.
     const upgradeFinalStatus = npmInstallWarning ? 'Disabled' : 'Active';
-    // `SchemaName` is refreshed from the manifest alongside `ManifestJSON` — the manifest is the
-    // documented source of truth for the app's schema, so the denormalized column must not be
-    // allowed to drift from it across upgrades. Before this, `SchemaName` was written ONLY by
-    // install: an app whose manifest later corrected its schema name (most commonly its CASING,
-    // e.g. '__bcsaas' -> '__BCSaaS') kept the stale value forever, because every subsequent
-    // upgrade rewrote ManifestJSON around it. That stale value is not inert — CodeGen's
-    // `spUpdateSchemaInfoFromDatabase` backfills `SchemaInfo.CanonicalSchemaName` FROM this
-    // column, and `vwEntities` prefers CanonicalSchemaName when deriving entity ClassName/CodeName
-    // and the runtime GraphQL type names. A stale casing here therefore propagates into
-    // client-computed GraphQL operation names that no longer match the server's generated
-    // resolvers, failing every operation on the app's entities with GRAPHQL_VALIDATION_FAILED.
-    // Only written when the manifest declares a schema, so a schema-less app's column is left alone.
-    await UpdateAppRecord(context.ContextUser, existingApp.ID, {
-      Version: manifest.version,
-      ManifestJSON: JSON.stringify(manifest),
-      Status: upgradeFinalStatus,
-      ...(manifest.schema ? { SchemaName: manifest.schema.name } : {}),
-    });
-    if (upgradeFinalStatus !== 'Active') {
-      // Array-agnostic by AppName — sweeps the server, client and publicPages arrays.
-      ToggleServerDynamicPackages(context.RepoRoot, manifest.name, false, context.ServerPackagePath);
-    }
+    if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'RecordUpdated')) {
+      await UpdateAppRecord(context.ContextUser, existingApp.ID, {
+        Version: manifest.version,
+        ManifestJSON: JSON.stringify(manifest),
+        Status: 'Upgrading',
+        ...(manifest.schema ? { SchemaName: manifest.schema.name } : {}),
+      });
+      if (upgradeFinalStatus !== 'Active') {
+        ToggleServerDynamicPackages(context.RepoRoot, manifest.name, false, context.ServerPackagePath);
+      }
 
-    // Re-assert the canonical schema name on the app's SchemaInfo row, mirroring the install path
-    // (Steps 6-7). The backfill inside `spUpdateSchemaInfoFromDatabase` only ever FILLS NULLS, so
-    // a CanonicalSchemaName already frozen from a stale `OpenApp.SchemaName` is never corrected by
-    // codegen — only an upgrade that re-asserts it can heal the row. Runs after the record update
-    // above so both the column and the SchemaInfo row are set from the same manifest value.
-    // Best-effort by contract (warns, never fatal), and idempotent.
-    if (manifest.schema) {
-      await PersistCanonicalSchemaName(manifest, context);
-    }
+      if (manifest.schema) {
+        await PersistCanonicalSchemaName(manifest, context);
+      }
 
-    await SetAppStep(context.ContextUser, existingApp.ID, 'RecordUpdated', undefined, manifest.version);
+      if (!npmInstallWarning) {
+        await SetAppStep(context.ContextUser, existingApp.ID, 'RecordUpdated', undefined, manifest.version);
+      }
+    }
 
     // Step 11: Execute hooks
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'HooksRun')) {
@@ -1600,24 +1631,29 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       if (manifest.hooks?.postUpgrade || manifest.hooks?.postUpgradeModule) {
         await ExecutePostMigrationTasksSafe(context, 'open-app-upgrade', manifest.name, manifest.schema?.name, options.Verbose, upgradeMutatedEntities);
       }
-      await SetAppStep(context.ContextUser, existingApp.ID, 'HooksRun', undefined, manifest.version);
+      if (!npmInstallWarning) {
+        await SetAppStep(context.ContextUser, existingApp.ID, 'HooksRun', undefined, manifest.version);
+      }
     }
 
-    // Update dependency records to reflect new manifest. Delete + re-add atomically so a
-    // crash mid-rewrite can't leave the app with zero dependency rows (B23). The upgrade
-    // itself is already complete (status Active) at this point, so a failure to update the
-    // dependency-tracking rows is a warning, not an upgrade failure.
+    // Update dependency records to reflect new manifest atomically.
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'DependenciesReplaced') && manifest.dependencies) {
       const depsReplaced = await ReplaceAppDependenciesAtomically(context.ContextUser, existingApp.ID, manifest.dependencies);
       if (!depsReplaced) {
-        Callbacks?.OnWarn?.('Record', 'App upgraded, but its dependency records could not be updated atomically — re-run the upgrade to refresh them.');
-      } else {
+        Callbacks?.OnWarn?.('Record', 'App upgraded, but its dependency records could not be updated. Run ' +
+          `'mj app upgrade ${options.AppName}${explicitUpgradeVersion ? ` --version ${explicitUpgradeVersion}` : ''} --reapply' to write them.`);
+      } else if (!npmInstallWarning) {
         await SetAppStep(context.ContextUser, existingApp.ID, 'DependenciesReplaced', undefined, manifest.version);
       }
     }
 
-    // Nothing left to resume — clear the checkpoint before the best-effort audit write.
-    await SetAppStep(context.ContextUser, existingApp.ID, null, undefined, manifest.version);
+    // Finalize settled status and clear the resume checkpoint in one write.
+    await UpdateAppRecord(context.ContextUser, existingApp.ID, {
+      Version: manifest.version,
+      Status: upgradeFinalStatus,
+      LastCompletedStep: null,
+      LastCompletedStepTargetVersion: null,
+    });
 
     // Best-effort audit write — the upgrade is already complete (status Active); a failure to
     // write the history entry must NOT throw into the outer catch and downgrade a successful
@@ -1722,6 +1758,14 @@ function BuildSchemaDropRefusalMessage(check: SchemaNameValidation, appName: str
   );
 }
 
+/** Whether the app's schema is still in the database, for example after a remove that kept its data. */
+async function AppSchemaExists(app: InstalledAppInfo, context: OrchestratorContext): Promise<boolean> {
+  if (!app.SchemaName) {
+    return false;
+  }
+  return SchemaExists(context.DatabaseProvider.Dialect.CanonicalSchemaName(app.SchemaName), context.DatabaseProvider);
+}
+
 /**
  * Executes the remove flow for an installed Open App, inverting whatever the install added.
  *
@@ -1741,7 +1785,10 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
     if (!existingApp) {
       return BuildFailureResult('Remove', options.AppName, '', 'Schema', startTime, `App '${options.AppName}' is not installed`);
     }
-    removeAppId = existingApp.ID;
+
+    if (existingApp.Status === 'Removed' && (options.KeepData || !(await AppSchemaExists(existingApp, context)))) {
+      return BuildFailureResult('Remove', options.AppName, existingApp.Version, 'Schema', startTime, `App '${options.AppName}' is already removed (status 'Removed').`);
+    }
 
     // Mutex: 'Removing' is allowed through as the resume path below; 'Error' is allowed
     // because a failed remove's documented recovery IS re-running 'mj app remove' (the
@@ -1803,6 +1850,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       }
     }
 
+    removeAppId = existingApp.ID;
     if (existingApp.LastCompletedStep && !resumeCheckpoint) {
       await SetAppStep(context.ContextUser, existingApp.ID, null);
     }
@@ -1839,102 +1887,96 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
     // target anyway, but skipping avoids redundant work and (for teardown) re-running
     // seed-migration DELETE scripts that assume the rows are still present.
     if (!IsStepDone(REMOVE_STEP_ORDER, resumeCheckpoint, 'DbCleanupDone')) {
-      const shareCheck: SchemaShareCheck = existingApp.SchemaName
-        ? await CheckSchemaSharedByOtherApps(context.ContextUser, existingApp.SchemaName, existingApp.ID)
-        : { Shared: false, CheckFailed: false };
-      const schemaShared = shareCheck.Shared;
-      // An INDETERMINATE share-check (the query failed) is not a license to skip-and-strip — that
-      // would leave a half-removed app (files gone, schema + metadata intact, status Removed). Treat
-      // it like a removal error and abort BEFORE touching the filesystem (joined into removalErrors
-      // below). B14/B20.
-      const shareCheckError = shareCheck.CheckFailed
-        ? `Could not determine whether schema '${existingApp.SchemaName}' is shared by other Open Apps (share-check query failed): ${shareCheck.ErrorMessage ?? 'unknown error'}`
-        : undefined;
-      if (schemaShared && !shareCheck.CheckFailed) {
-        Callbacks?.OnWarn?.('Schema', `Schema '${existingApp.SchemaName}' is still used by another installed Open App — skipping metadata + schema removal to protect co-tenant data.`);
-      }
-
-      let metadataResult: { Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] } = { Success: true };
-      if (existingApp.SchemaName && !schemaShared) {
-        Callbacks?.OnProgress?.('Metadata', `Removing entity metadata for schema '${existingApp.SchemaName}'...`);
-        // Applications the app's OWN migrations declare (fixed-GUID spCreateApplication). A nav
-        // Application has no FK to the app's schema and often zero ApplicationEntity links, so the
-        // link-based detector can't see it — the migrations are the authoritative "owned" set.
-        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
-        // Pass the context's bound provider (not undefined) so the entity-layer fallback + all RunView/
-        // metadata reads inside use THIS provider rather than the process-global `new Metadata()` — the
-        // multi-provider rule. `DatabaseProviderBase` implements `IMetadataProvider`.
-        metadataResult = await RemoveAppEntityMetadata(existingApp.SchemaName, context.ContextUser, Callbacks, context.DatabaseProvider, {
-          DatabaseProvider: context.DatabaseProvider,
-          MJCoreSchema: context.MJCoreSchema,
-          DeclaredApplicationIds: declaredApplicationIds,
-        });
-        for (const name of metadataResult.MutatedEntityNames ?? []) {
-          removeMutatedEntities.add(name);
+      const runDbCleanup = async (): Promise<AppOperationResult | null> => {
+        const shareCheck: SchemaShareCheck = existingApp.SchemaName
+          ? await CheckSchemaSharedByOtherApps(context.ContextUser, existingApp.SchemaName, existingApp.ID)
+          : { Shared: false, CheckFailed: false };
+        const schemaShared = shareCheck.Shared;
+        const shareCheckError = shareCheck.CheckFailed
+          ? `Could not determine whether schema '${existingApp.SchemaName}' is shared by other Open Apps (share-check query failed): ${shareCheck.ErrorMessage ?? 'unknown error'}`
+          : undefined;
+        if (schemaShared && !shareCheck.CheckFailed) {
+          Callbacks?.OnWarn?.('Schema', `Schema '${existingApp.SchemaName}' is still used by another installed Open App — skipping metadata + schema removal to protect co-tenant data.`);
         }
-      } else if (context.DatabaseProvider && (await HasAnyAppMetadataOverrides(context.DatabaseProvider, context.ContextUser))) {
-        // Schema-less or shared-schema apps may still own Application rows that shipped
-        // MetadataOverrides targeting core entities; extract their declared Application IDs
-        // only when app-scoped MetadataOverrides actually exist in the database.
-        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
-        if (declaredApplicationIds.length > 0) {
-          const overrideCleanup = await CleanupAppMetadataOverrides(
-            context.DatabaseProvider,
-            declaredApplicationIds,
-            context.ContextUser,
-            Callbacks,
-          );
-          for (const name of overrideCleanup.MutatedEntityNames) {
+
+        let metadataResult: { Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] } = { Success: true };
+        if (existingApp.SchemaName && !schemaShared) {
+          Callbacks?.OnProgress?.('Metadata', `Removing entity metadata for schema '${existingApp.SchemaName}'...`);
+          const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
+          metadataResult = await RemoveAppEntityMetadata(existingApp.SchemaName, context.ContextUser, Callbacks, context.DatabaseProvider, {
+            DatabaseProvider: context.DatabaseProvider,
+            MJCoreSchema: context.MJCoreSchema,
+            DeclaredApplicationIds: declaredApplicationIds,
+          });
+          for (const name of metadataResult.MutatedEntityNames ?? []) {
             removeMutatedEntities.add(name);
           }
+        } else if (context.DatabaseProvider && (await HasAnyAppMetadataOverrides(context.DatabaseProvider, context.ContextUser))) {
+          const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
+          if (declaredApplicationIds.length > 0) {
+            const overrideCleanup = await CleanupAppMetadataOverrides(
+              context.DatabaseProvider,
+              declaredApplicationIds,
+              context.ContextUser,
+              Callbacks,
+            );
+            for (const name of overrideCleanup.MutatedEntityNames) {
+              removeMutatedEntities.add(name);
+            }
+          }
         }
-      }
 
-      // Teardown — retire the rows this app's seed migrations wrote into the SHARED core schema
-      // (Integration/IO/IOF/Action rows in __mj); dropping the app's own schema cannot reach them.
-      // Data removal, so gated on !KeepData and only run when metadata teardown succeeded.
-      let teardownResult: InternalResult = { Success: true };
-      if (!options.KeepData && metadataResult.Success && !shareCheckError) {
-        teardownResult = await HandleTeardown(manifest, context, appSource);
-        if (!teardownResult.Success) {
-          Callbacks?.OnError?.('Metadata', `Teardown failed: ${teardownResult.ErrorMessage}`);
+        let teardownResult: InternalResult = { Success: true };
+        if (!options.KeepData && metadataResult.Success && !shareCheckError) {
+          teardownResult = await HandleTeardown(manifest, context, appSource);
+          if (!teardownResult.Success) {
+            Callbacks?.OnError?.('Metadata', `Teardown failed: ${teardownResult.ErrorMessage}`);
+          }
         }
-      }
 
-      let schemaDropError: string | undefined;
-      if (!options.KeepData && existingApp.SchemaName && !schemaShared && metadataResult.Success && teardownResult.Success) {
-        // Only drop the schema after entity metadata and seed teardown succeed so a failure
-        // never leaves orphan Entity rows pointing at dropped tables.
-        const dropResult = await DropSchemaAndReport(existingApp.SchemaName, existingApp.Name, 'Schema', {
-          allowDoubleUnderscore: options.AllowDoubleUnderscoreSchema === true,
-          CoreSchema: context.MJCoreSchema,
-        }, context);
-        schemaDropError = dropResult.Success ? undefined : dropResult.ErrorMessage;
-      }
+        let schemaDropError: string | undefined;
+        if (!options.KeepData && existingApp.SchemaName && !schemaShared && metadataResult.Success && teardownResult.Success) {
+          const dropResult = await DropSchemaAndReport(existingApp.SchemaName, existingApp.Name, 'Schema', {
+            allowDoubleUnderscore: options.AllowDoubleUnderscoreSchema === true,
+            CoreSchema: context.MJCoreSchema,
+          }, context);
+          schemaDropError = dropResult.Success ? undefined : dropResult.ErrorMessage;
+        }
 
-      // Abort BEFORE touching the filesystem if DB cleanup failed — the app stays installed
-      // (status Error) with its files intact, so it can be retried/removed again cleanly.
-      const removalErrors = [
-        shareCheckError,
-        teardownResult.Success ? undefined : teardownResult.ErrorMessage,
-        metadataResult.Success ? undefined : metadataResult.ErrorMessage,
-        schemaDropError,
-      ].filter((e): e is string => !!e);
-      if (removalErrors.length > 0) {
-        const combined = removalErrors.join('; ');
-        await RecordInstallHistoryEntry(context.ContextUser, existingApp.ID, 'Remove', manifest, {
-          Success: false,
-          DurationSeconds: GetDurationSeconds(startTime),
-          StartedAt: new Date(startTime),
-          EndedAt: new Date(),
-          Summary: `Remove failed: ${combined}`,
-        });
-        await SetAppStatus(context.ContextUser, existingApp.ID, 'Error');
-        return BuildFailureResult('Remove', options.AppName, existingApp.Version, 'Schema', startTime, combined);
+        const removalErrors = [
+          shareCheckError,
+          teardownResult.Success ? undefined : teardownResult.ErrorMessage,
+          metadataResult.Success ? undefined : metadataResult.ErrorMessage,
+          schemaDropError,
+        ].filter((e): e is string => !!e);
+        if (removalErrors.length > 0) {
+          const combined = removalErrors.join('; ');
+          await RecordInstallHistoryEntry(context.ContextUser, existingApp.ID, 'Remove', manifest, {
+            Success: false,
+            DurationSeconds: GetDurationSeconds(startTime),
+            StartedAt: new Date(startTime),
+            EndedAt: new Date(),
+            Summary: `Remove failed: ${combined}`,
+          });
+          await SetAppStatus(context.ContextUser, existingApp.ID, 'Error');
+          return BuildFailureResult('Remove', options.AppName, existingApp.Version, 'Schema', startTime, combined);
+        }
+        await DeleteAppDependencies(context.ContextUser, existingApp.ID);
+        await ExecutePostMigrationTasksSafe(context, 'open-app-remove', options.AppName, existingApp.SchemaName ?? undefined, options.Verbose, removeMutatedEntities);
+        // The checkpoint tells co-tenants that this app no longer needs the schema, so an app that
+        // keeps its data does not write it and repeats the cleanup on a resume.
+        if (!options.KeepData) {
+          await SetAppStep(context.ContextUser, existingApp.ID, 'DbCleanupDone');
+        }
+        return null;
+      };
+
+      const dbFailure = existingApp.SchemaName
+        ? await WithSchemaTeardownLock(existingApp.SchemaName, runDbCleanup)
+        : await runDbCleanup();
+      if (dbFailure) {
+        return dbFailure;
       }
-      await DeleteAppDependencies(context.ContextUser, existingApp.ID);
-      await ExecutePostMigrationTasksSafe(context, 'open-app-remove', options.AppName, existingApp.SchemaName ?? undefined, options.Verbose, removeMutatedEntities);
-      await SetAppStep(context.ContextUser, existingApp.ID, 'DbCleanupDone');
     }
 
     // Steps 4-7: Remove config, client bootstrap, angular.json excludes, and package refs
@@ -1979,7 +2021,9 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       if (!installResult.Success) {
         Callbacks?.OnWarn?.('Packages', `Package install warning during removal: ${installResult.ErrorMessage}`);
       }
-      await SetAppStep(context.ContextUser, existingApp.ID, 'FilesRemoved');
+      if (!options.KeepData) {
+        await SetAppStep(context.ContextUser, existingApp.ID, 'FilesRemoved');
+      }
     }
 
     // Step 8: Update records. Clear the checkpoint and flip Status='Removed' in ONE write —

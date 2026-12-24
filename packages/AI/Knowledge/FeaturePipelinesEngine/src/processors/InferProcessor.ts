@@ -629,7 +629,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             TriggeredBy: context.TriggeredBy, DryRun: context.DryRun, ContextUser: context.ContextUser, Provider: context.Provider,
         });
         this.PipelineVersion = resolved.Version;
-        this.versionPinHash = resolved.Version === null ? null : pinHash;
+        this.versionPinHash = pinHash;
         this.dryRunRefusal = resolved.WouldRefuse || null;
     }
 
@@ -714,6 +714,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 });
 
                 if (cached) {
+                    if (this.IsRederivationDeferred(record.RecordID)) {
+                        return InferProcessor.DeferredResult();
+                    }
                     let cachedPayload = JSON.parse(cached.OutputsJSON);
                     if (typeof cachedPayload === 'string') {
                         try {
@@ -753,12 +756,20 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return finalized.Result;
     }
 
+    /** Prefers a non-stale record as the key-group sample so re-derivation budget or lease state does not defer fresh records. */
+    private selectGroupSample(group: CacheKeyGroup): RecordRef {
+        if (!this.rederivation) {
+            return group.records[0];
+        }
+        return group.records.find((r) => !this.rederivation!.IsStale(r.RecordID)) ?? group.records[0];
+    }
+
     /**
-     * Runs the driver on a key group's first record and notes the outputs below the escalation floor. An uncacheable
+     * Runs the driver on a key group's selected sample record and notes the outputs below the escalation floor. An uncacheable
      * group gets a key from the context fields, used only as its Feature Values' input hash.
      */
     private async computeSample(group: CacheKeyGroup, context: RecordProcessorContext, run: PipelineRunState): Promise<ComputedSample> {
-        const sample = group.records[0];
+        const sample = this.selectGroupSample(group);
         group.keyInfo ??= await FeatureValueCacheService.Instance.ComputeCacheKey({
             keyFields: this.spec?.Context?.Fields,
             recordData: this.recordToPlain(sample),
@@ -1022,6 +1033,10 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 }
                 const annotations = this.RecordedAnnotations(cachedPayload);
                 for (const rec of group.records) {
+                    if (this.IsRederivationDeferred(rec.RecordID)) {
+                        results.set(rec.RecordID, InferProcessor.DeferredResult());
+                        continue;
+                    }
                     results.set(rec.RecordID, await this.WithFeatureValues({
                         Status: 'Succeeded',
                         ResultPayload: cachedPayload,
@@ -1046,8 +1061,8 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 // CACHE MISS, escalating pipeline: computed together below, so the below-floor records escalate together
                 escalatingMisses.push(group);
             } else {
-                // CACHE MISS: Execute prompt ONCE for the distinct key (using the first record in the group)
-                const sampleRecord = group.records[0];
+                // CACHE MISS: Execute prompt ONCE for the distinct key (preferring a non-stale sample)
+                const sampleRecord = this.selectGroupSample(group);
                 const singleResult = await this.ProcessRecord(sampleRecord, context, {
                     skipLookup: true,
                     keyInfo: group.keyInfo,
@@ -1088,10 +1103,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         const pin = await this.ResolvePin(prompt as MJAIPromptEntityExtended, context);
         const pinHash = await FeaturePipelinePin.ComputeHash(pin);
         if (this.versionPinHash && pinHash !== this.versionPinHash) {
-            // The prompt, model, parameters, spec or escalation target changed after the run resolved its version: a
-            // value computed now would carry a version that did not compute it.
+            const versionLabel = this.PipelineVersion !== null ? `version v${this.PipelineVersion}` : 'its initial pin';
             return {
-                ErrorMessage: `The Feature Pipeline's prompt, model, parameters or spec changed during the run, after it resolved version v${this.PipelineVersion}. This record was not computed; run the pipeline again to compute it under the new version.`,
+                ErrorMessage: `The Feature Pipeline's prompt, model, parameters or spec changed during the run, after it resolved ${versionLabel}. This record was not computed; run the pipeline again to compute it under the new version.`,
             };
         }
         const resolved = await this.ResolveConstraints(context);
@@ -1265,6 +1279,8 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         for (const rec of group.records) {
             if (rec.RecordID === sample.RecordID) {
                 results.set(rec.RecordID, result);
+            } else if (this.IsRederivationDeferred(rec.RecordID)) {
+                results.set(rec.RecordID, InferProcessor.DeferredResult());
             } else {
                 const copy: FeaturePipelineRecordResult = { ...result, ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}) };
                 results.set(rec.RecordID, featureValues ? await this.WithFeatureValues(copy, { ...featureValues, Record: rec }) : copy);
@@ -1458,6 +1474,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
         // The escalated answer is recorded under this pipeline's outputs, so it is held to their confidence floors too
         const payload = this.ApplyConfidenceFloors(checked.payload);
+        if (this.IsRederivationDeferred(record.RecordID)) {
+            return { Result: InferProcessor.DeferredResult() };
+        }
         try {
             await this.recordSupersededDecision(sample, decision, outcome, context, run);
         } catch (e) {
@@ -1483,6 +1502,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             AIPromptRunID: outcome.AIPromptRunID,
             PromptVersionHash: outcome.PromptVersionHash,
             FeatureValueCacheID: outcome.FeatureValueCacheID,
+            Escalated: true,
         }, { ...featureValues, Record: record });
         return { Result: result, FeatureValues: result.Status === 'Succeeded' ? featureValues : undefined };
     }
@@ -1605,6 +1625,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      * `PipelineVersion` and `PipelinePin`. A dry run writes nothing: `DryRun: true` and no `Outcome`.
      */
     protected async WithFeatureValues(result: FeaturePipelineRecordResult, featureValues: FeatureValueWriteParams): Promise<FeaturePipelineRecordResult> {
+        if (this.IsRederivationDeferred(featureValues.Record.RecordID)) {
+            return InferProcessor.DeferredResult();
+        }
         let outcome: RecordFeatureValuesOutcome | null;
         try {
             outcome = await this.UpsertFeatureValues(featureValues);

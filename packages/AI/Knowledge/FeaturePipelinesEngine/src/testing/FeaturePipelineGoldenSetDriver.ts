@@ -12,6 +12,7 @@ import {
     FeaturePipelineVersionService,
     MJFeaturePipelineVersionEntityExtended,
     type DataFeatureActivation,
+    type FeaturePipelineRecordResult,
     type GoldenSetResultDetails,
     type FeaturePipelinePinData,
     type ResolvedConstraint,
@@ -142,7 +143,11 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
             throw new GoldenSetEvaluationError(`Pipeline '${rp.Name}' would not run: ${refusal}`);
         }
         const pin = await p.Processor.ResolveRunPin(ctx);
-        const { Answers: answers, CostUSD: cost } = await this.AnswerCases(p.Processor, rp.EntityID, p.Cases, ctx, p.Config);
+        const { Answers: answers, CostUSD: cost } = await this.AnswerCases(p.Processor, rp.EntityID, p.Cases, ctx, p.Config, pin);
+        const postPin = await p.Processor.ResolveRunPin(ctx);
+        if (!FeaturePipelineGoldenSetDriver.PinsEqual(pin, postPin)) {
+            throw new GoldenSetEvaluationError('The pipeline pin changed during golden-set evaluation; nothing was stored');
+        }
         const score = GoldenSetScorer.Score(p.Cases, answers, p.Activation.Metric);
         const row = await this.StoreResult(pin, rp, p.Activation, score, answers, p.LabelQuality, context);
         return this.BuildResult(score, row, p.Activation, p.Cases.length, started, cost, p.Cases.filter((c) => c.Required === true).length);
@@ -200,12 +205,15 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * @throws GoldenSetEvaluationError when a case could not be answered for a reason other than its answer
      */
     protected async AnswerCases(processor: InferProcessor, entityID: string, cases: GoldenCase[], ctx: RecordProcessorContext,
-        config: FeaturePipelineGoldenSetConfig): Promise<GoldenSetAnswers> {
+        config: FeaturePipelineGoldenSetConfig, expectedPin?: FeaturePipelinePinData): Promise<GoldenSetAnswers> {
         const constraints = await processor.GetResolvedConstraints(ctx);
         const records: RecordRef[] = cases.map((c) => ({ EntityID: entityID, RecordID: `golden-${c.ID}`, Record: { ...c.Input } }));
         const results = await processor.ProcessBatch(records, ctx);
         const cost = await FeaturePipelineGoldenSetDriver.PromptRunCost(results.values(), ctx.Provider ?? this.Provider, ctx.ContextUser);
         FeaturePipelineGoldenSetDriver.AssertAnswered(cases, results);
+        if (expectedPin) {
+            FeaturePipelineGoldenSetDriver.AssertConsistentPin(cases, results, expectedPin);
+        }
         const answers = cases.map((c): GoldenAnswer => {
             const r = results.get(`golden-${c.ID}`);
             const withheld = r?.BelowConfidenceOutputs || [];
@@ -262,6 +270,36 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
             const reason = first ? first.ErrorMessage || first.Status : 'no result';
             throw new GoldenSetEvaluationError(`${failed.length} of ${cases.length} golden cases could not be run (case ${failed[0].ID}: ${reason}); nothing was stored`);
         }
+    }
+
+    /**
+     * Fails when a case carrying a `PipelinePin` was computed under a different pin than `expectedPin`. An escalated
+     * case carries the escalation target's pin and is not compared; `expectedPin.SpecHash` covers the target.
+     */
+    protected static AssertConsistentPin(cases: GoldenCase[], results: Map<string, FeaturePipelineRecordResult>, expectedPin: FeaturePipelinePinData): void {
+        for (const c of cases) {
+            const result = results.get(`golden-${c.ID}`);
+            const actual = result?.PipelinePin;
+            if (!actual || result.Escalated) {
+                continue;
+            }
+            const sameModel = (actual.AIModelID || null) === (expectedPin.AIModelID || null) ||
+                (actual.AIModelID != null && expectedPin.AIModelID != null && UUIDsEqual(actual.AIModelID, expectedPin.AIModelID));
+            if (actual.PromptVersionHash !== expectedPin.PromptVersionHash || !sameModel || actual.ParametersHash !== expectedPin.ParametersHash) {
+                throw new GoldenSetEvaluationError(`Golden case ${c.ID} ran under a different pipeline pin than captured at run start; nothing was stored`);
+            }
+        }
+    }
+
+    /** True when two resolved run pins describe the exact same prompt, model, parameters, and spec. */
+    protected static PinsEqual(a: FeaturePipelinePinData, b: FeaturePipelinePinData): boolean {
+        const sameModel = (a.AIModelID || null) === (b.AIModelID || null) ||
+            (a.AIModelID != null && b.AIModelID != null && UUIDsEqual(a.AIModelID, b.AIModelID));
+        return UUIDsEqual(a.PromptID, b.PromptID) &&
+            a.PromptVersionHash === b.PromptVersionHash &&
+            sameModel &&
+            a.ParametersHash === b.ParametersHash &&
+            a.SpecHash === b.SpecHash;
     }
 
     /**

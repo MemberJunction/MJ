@@ -214,6 +214,10 @@ export class PipelineProcessor implements IRecordProcessor {
             if (outcome.Status === 'Complete') {
                 const persisted = await this.persistChildren(working, record, context);
                 children = persisted.Committed;
+                if (this.shouldSuppressCommitForAbort(context)) {
+                    await this.withdrawOwnChunks(working, context);
+                    return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
+                }
                 if (persisted.Failed > 0) {
                     const detail = persisted.FirstError ? `: ${persisted.FirstError}` : '';
                     outcome = Outcome.Retry(
@@ -224,13 +228,17 @@ export class PipelineProcessor implements IRecordProcessor {
                     await this.markReportedRemovals(working, context);
                 }
             } else if (outcome.Status === 'Skipped') {
-                await this.sweepOrphans(working, context);
+                if (!this.shouldSuppressCommitForAbort(context)) {
+                    await this.sweepOrphans(working, context);
+                }
             }
             if (this.shouldSuppressCommitForAbort(context)) {
                 return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
             }
             const committed = await this.persist(working, outcome, context, producingStage);
-            await this.settleOwningItems([working], context);
+            if (!this.shouldSuppressCommitForAbort(context)) {
+                await this.settleOwningItems([working], context);
+            }
             return this.toRecordResult(outcome, started, committed, children, working.Children.length);
         } catch (error) {
             return this.toRecordResult(this.classify(error), started, null);
@@ -291,8 +299,15 @@ export class PipelineProcessor implements IRecordProcessor {
                     if (outcome.Status === 'Complete') {
                         ready.Set(record.RecordID, { Record: record, RecordID: record.RecordID, ResultKey: resultKey, Working: working, Context: recordCtx });
                     } else {
-                        if (outcome.Status === 'Skipped') {
+                        if (outcome.Status === 'Skipped' && !this.shouldSuppressCommitForAbort(recordCtx)) {
                             await this.sweepOrphans(working, recordCtx);
+                        }
+                        if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                            results.set(
+                                resultKey,
+                                this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
+                            );
+                            continue;
                         }
                         // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
                         // Left alone, the record would be selected again by every run.
@@ -435,16 +450,19 @@ export class PipelineProcessor implements IRecordProcessor {
                     if (entry && outcome.Status === 'Complete' && entry.Working.Children.length > 0) {
                         const persisted = await this.persistChildren(entry.Working, entry.Record, recordCtx);
                         children = persisted.Committed;
-                        if (persisted.Failed > 0) {
+                        if (!this.shouldSuppressCommitForAbort(recordCtx) && persisted.Failed > 0) {
                             const detail = persisted.FirstError ? `: ${persisted.FirstError}` : '';
                             outcome = Outcome.Retry(
                                 `${persisted.Failed} of ${entry.Working.Children.length} produced record(s) could not be committed${detail}`,
                             );
                         }
-                    } else if (entry && outcome.Status === 'Skipped') {
+                    } else if (entry && outcome.Status === 'Skipped' && !this.shouldSuppressCommitForAbort(recordCtx)) {
                         await this.sweepOrphans(entry.Working, recordCtx);
                     }
                     if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                        if (entry) {
+                            await this.withdrawOwnChunks(entry.Working, recordCtx);
+                        }
                         results.set(
                             resultKey,
                             this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
@@ -626,6 +644,9 @@ export class PipelineProcessor implements IRecordProcessor {
         if (working.GetExtension<boolean>('Pipeline', 'purged')) {
             return [];
         }
+        if (this.shouldSuppressCommitForAbort(context)) {
+            return null;
+        }
         if (outcome.Status !== 'Complete' && context.Signal?.aborted) {
             return null;
         }
@@ -677,6 +698,9 @@ export class PipelineProcessor implements IRecordProcessor {
         record: RecordRef,
         context: RecordProcessorContext,
     ): Promise<{ Committed: number; Failed: number; FirstError?: string }> {
+        if (this.shouldSuppressCommitForAbort(context)) {
+            return { Committed: 0, Failed: 0 };
+        }
         if (working.Children.length === 0) {
             await this.sweepOrphans(working, context);
             return { Committed: 0, Failed: 0 };
@@ -688,6 +712,9 @@ export class PipelineProcessor implements IRecordProcessor {
         let failed = 0;
         let firstError: string | undefined;
         for (const child of working.Children) {
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return { Committed: committed, Failed: failed, FirstError: firstError };
+            }
             this.resolveParentChunkLink(child, chunkIdsBySequence);
             const outcome = await this.persistOneChild(child, working, defaults, committer);
             if (outcome.Status === 'Failed') {
@@ -699,6 +726,9 @@ export class PipelineProcessor implements IRecordProcessor {
             }
             await this.progress?.RecordChildOutcome?.(record, child.Identity.Key, outcome, this.entityIDFor(child.Entity, context));
             if (outcome.Status !== 'Failed' && child.Children.length > 0) {
+                if (this.shouldSuppressCommitForAbort(context)) {
+                    return { Committed: committed, Failed: failed, FirstError: firstError };
+                }
                 if (typeof defaults.ContentSourceID === 'string' && !child.GetExtension<string>('Pipeline', 'contentSourceID')) {
                     child.SetExtension('Pipeline', 'contentSourceID', defaults.ContentSourceID);
                 }
@@ -708,7 +738,7 @@ export class PipelineProcessor implements IRecordProcessor {
                 firstError ??= nested.FirstError;
             }
         }
-        if (failed === 0) {
+        if (failed === 0 && !this.shouldSuppressCommitForAbort(context)) {
             // Only a complete set of children says what no longer exists.
             await this.sweepOrphans(working, context);
         }
@@ -834,6 +864,9 @@ export class PipelineProcessor implements IRecordProcessor {
      * archive member, a manifest row) goes with its parent, never on its own, as with Sync.
      */
     private async markReportedRemovals(working: WorkingRecord, context: RecordProcessorContext): Promise<void> {
+        if (this.shouldSuppressCommitForAbort(context)) {
+            return;
+        }
         const removed = working.GetExtension<string[]>(DISCOVER_STAGE, 'removed') ?? [];
         if (removed.length === 0 || working.Entity !== 'Content Source' || !working.Identity.RecordID) {
             return;
@@ -848,16 +881,24 @@ export class PipelineProcessor implements IRecordProcessor {
             },
             context.ContextUser,
         );
-        if (!items.Success) {
-            LogError(`PipelineProcessor: could not find the items reported gone from '${working.Identity.RecordID}': ${items.ErrorMessage}`);
+        if (!items.Success || this.shouldSuppressCommitForAbort(context)) {
+            if (!items.Success) {
+                LogError(`PipelineProcessor: could not find the items reported gone from '${working.Identity.RecordID}': ${items.ErrorMessage}`);
+            }
             return;
         }
         await this.markOrphansForDeletion(items.Results.map((r) => ({ Entity: 'MJ: Content Items' as const, ID: r.ID })), context);
     }
 
     private async markOrphansForDeletion(orphans: readonly Orphan[], context: RecordProcessorContext): Promise<void> {
+        if (orphans.length === 0 || this.shouldSuppressCommitForAbort(context)) {
+            return;
+        }
         const marker = new ContentPipelineDeleteMarker(context.Provider, context.ContextUser);
         for (const orphan of orphans) {
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return;
+            }
             await marker.MarkForDeletion(orphan.Entity, orphan.ID);
         }
     }
@@ -875,7 +916,8 @@ export class PipelineProcessor implements IRecordProcessor {
     ): Promise<RecordResult> {
         try {
             if (!this.config.IsTest) {
-                await committer.CommitChild(child, defaults, this.childStatusField(child), this.childStatus(child));
+                const result = await committer.CommitChild(child, defaults, this.childStatusField(child), this.childStatus(child));
+                child.SetExtension('Pipeline', 'createdByRun', result.Created);
             }
             return {
                 Status: 'Succeeded',
@@ -895,7 +937,7 @@ export class PipelineProcessor implements IRecordProcessor {
 
     /** Housekeeping: a failed sweep must not fail a record whose stage succeeded; the next run sweeps again. */
     private async sweepOrphans(working: WorkingRecord, context: RecordProcessorContext): Promise<void> {
-        if (this.config.IsTest || !working.Identity.RecordID || working.Entity !== 'Content Item') {
+        if (this.config.IsTest || !working.Identity.RecordID || working.Entity !== 'Content Item' || this.shouldSuppressCommitForAbort(context)) {
             return; // Discover over a source adds; Sync over a source reconciles via evaluateSyncWalk.
         }
         if (typeof (context.Provider as { RunView?: unknown })?.RunView !== 'function') {
@@ -911,6 +953,9 @@ export class PipelineProcessor implements IRecordProcessor {
             const orphans = isSegment
                 ? await this.supersededChunks(working, context)
                 : await this.orphanedItems(working, context);
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return;
+            }
             await this.markOrphansForDeletion(orphans, context);
         } catch (error) {
             LogError(`PipelineProcessor: orphan reconciliation failed for '${working.Identity.Key}': ${messageOf(error)}`);
@@ -937,25 +982,72 @@ export class PipelineProcessor implements IRecordProcessor {
 
     /**
      * Every live chunk a re-segmentation replaced. Re-segmenting mints fresh chunks rather than overwriting
-     * by position, so nothing that recorded chunk N ends up pointing at text it never saw.
+     * by position, so nothing that recorded chunk N ends up pointing at text it never saw. Chunks created at or
+     * after this worker's own first chunk belong to a concurrent owner and are left alone.
      */
     private async supersededChunks(working: WorkingRecord, context: RecordProcessorContext): Promise<Orphan[]> {
+        if (this.shouldSuppressCommitForAbort(context)) {
+            return [];
+        }
         const current = new Set(
             working.Children.map((c) => c.Identity.RecordID).filter((id): id is string => !!id).map(NormalizeUUID),
         );
-        const live = await RunView.FromMetadataProvider(context.Provider).RunView<{ ID: string }>(
+        const live = await RunView.FromMetadataProvider(context.Provider).RunView<{ ID: string; __mj_CreatedAt?: Date | string }>(
             {
                 EntityName: 'MJ: Content Item Chunks',
                 ExtraFilter: WhereEqual({ ContentItemID: working.Identity.RecordID, DeleteStatus: null }),
-                Fields: ['ID'],
+                Fields: ['ID', '__mj_CreatedAt'],
                 ResultType: 'simple',
+                BypassCache: true,
             },
             context.ContextUser,
         );
-        if (!live.Success) {
+        if (!live.Success || this.shouldSuppressCommitForAbort(context)) {
             return [];
         }
-        return live.Results.filter((c) => !current.has(NormalizeUUID(c.ID))).map((c) => ({ Entity: 'MJ: Content Item Chunks' as const, ID: c.ID }));
+        let minCurrentCreatedMs: number | null = null;
+        for (const row of live.Results) {
+            if (!current.has(NormalizeUUID(row.ID))) {
+                continue;
+            }
+            const createdMs = timestampMs(row.__mj_CreatedAt);
+            if (createdMs !== null && (minCurrentCreatedMs === null || createdMs < minCurrentCreatedMs)) {
+                minCurrentCreatedMs = createdMs;
+            }
+        }
+        return live.Results
+            .filter((c) => {
+                if (current.has(NormalizeUUID(c.ID))) {
+                    return false;
+                }
+                if (minCurrentCreatedMs !== null) {
+                    const createdMs = timestampMs(c.__mj_CreatedAt);
+                    if (createdMs !== null && createdMs >= minCurrentCreatedMs) {
+                        return false;
+                    }
+                }
+                return true;
+            })
+            .map((c) => ({ Entity: 'MJ: Content Item Chunks' as const, ID: c.ID }));
+    }
+
+    /**
+     * Marks the chunks this run created for deletion. For a run that lost ownership of the record: only the
+     * chunks of the record's owner stay live. A failure is logged; it does not change the record's outcome.
+     */
+    private async withdrawOwnChunks(working: WorkingRecord, context: RecordProcessorContext): Promise<void> {
+        const marker = new ContentPipelineDeleteMarker(context.Provider, context.ContextUser);
+        for (const child of working.Children) {
+            const id = child.Identity.RecordID;
+            if (id && child.Entity === 'Content Item Chunk' && child.GetExtension<boolean>('Pipeline', 'createdByRun')) {
+                try {
+                    await marker.MarkForDeletion('MJ: Content Item Chunks', id);
+                } catch (error) {
+                    LogError(`PipelineProcessor: could not withdraw chunk '${id}': ${messageOf(error)}`);
+                }
+            }
+            await this.withdrawOwnChunks(child, context);
+        }
     }
 
     /**
@@ -1115,4 +1207,15 @@ function reasonOf(signal: AbortSignal | undefined): string {
 
 function messageOf(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+function timestampMs(value: Date | string | undefined): number | null {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value.getTime();
+    }
+    if (typeof value === 'string' && value.length > 0) {
+        const parsed = new Date(value).getTime();
+        return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
 }
