@@ -1,4 +1,3 @@
-import { router, type Href } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
@@ -29,16 +28,6 @@ import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
-import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
-import {
-    RunWhenRootStackReady,
-    UseOptionalNavigationContainerRef,
-} from '@/navigation/plugin-deep-link-dispatcher';
-import {
-    BuildExpoRouterHrefForPluginMatch,
-    PluginDeepLinkCoordinator,
-} from '@/navigation/plugin-deep-link-matcher';
-import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -120,35 +109,9 @@ export default function LoginScreen() {
         setServerUrlDraft(activeServerUrl);
     }, [activeServerUrl]);
 
-    const postLoginRoute = useMemo(() => {
-        const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
-        const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
-        const tabPlan = ResolveShellTabPlan({
-            BrandTabs: stampedBrand.Capabilities.Tabs,
-            EnabledModules: enabledModules,
-            ContributedTabs: contributedTabs,
-        });
-        return ResolveInitialTabRoute(tabPlan);
-    }, [stampedBrand.Capabilities.Tabs, stampedBrand.Capabilities.EnabledModules]);
-
-    const navRef = UseOptionalNavigationContainerRef();
-
-    useEffect(() => {
-        if (status !== 'ready') return undefined;
-        return RunWhenRootStackReady(navRef, () => {
-            const coordinator = PluginDeepLinkCoordinator.Instance;
-            coordinator.SetSessionStatus('ready');
-            const pendingDeepLink = coordinator.ConsumePendingAuthReplay();
-            if (pendingDeepLink) {
-                router.replace(BuildExpoRouterHrefForPluginMatch(pendingDeepLink) as Href);
-                return;
-            }
-            if (coordinator.WasReplayConsumedInCurrentSession()) {
-                return;
-            }
-            router.replace(postLoginRoute as Href);
-        });
-    }, [status, postLoginRoute, navRef]);
+    // Post-login landing (pending deep-link replay or OrderedTabs[0] route) is owned by
+    // `<PluginDeepLinkReplayBoot />` mounted inside `<BootGate>` after `status === 'ready'`,
+    // because `BootGate` unmounts this screen during `no-token -> loading -> ready`.
 
     const handleProviderSignIn = async (option: LoginAuthButtonOption) => {
         setLocalError(null);

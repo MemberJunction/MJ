@@ -10,17 +10,21 @@
  *   (coordinated with `app/login.tsx` so post-login routing never overrides the deep link).
  */
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Linking } from 'react-native';
 import * as ExpoRouter from 'expo-router';
 import type { Href } from 'expo-router';
-import type { MobileDeepLinkMatch } from '@/host/BaseMobileModulePlugin';
+import {
+    MobileModulePluginRegistry,
+    type MobileDeepLinkMatch,
+} from '@/host/BaseMobileModulePlugin';
 import {
     BuildExpoRouterHrefForPluginMatch,
     MatchPluginDeepLinkUrl,
     PluginDeepLinkCoordinator,
     type PluginDeepLinkSource,
 } from '@/navigation/plugin-deep-link-matcher';
+import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { useMJ } from '@/providers/mj-provider';
 
 /** Structural subset of React Navigation's container ref used to verify nested Stack readiness. */
@@ -210,12 +214,42 @@ export function UsePluginDeepLinks(options?: UsePluginDeepLinksOptions): void {
 }
 
 /**
- * Replays any auth-interrupted plugin deep link once `<Stack />` has mounted inside `<BootGate>`
- * and registered its nested navigator state, avoiding a root-route replace/remount.
+ * Resolves the post-login landing route from the active brand manifest and enabled plugins
+ * (always the first visible entry in `ResolveShellTabPlan(...).OrderedTabs`).
+ */
+export function ResolvePostLoginLandingRoute(params: {
+    readonly BrandTabs?: readonly string[] | null;
+    readonly EnabledModules?: readonly string[] | null;
+}): string {
+    const enabledModules = params.EnabledModules ?? null;
+    const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
+    const tabPlan = ResolveShellTabPlan({
+        BrandTabs: params.BrandTabs,
+        EnabledModules: enabledModules,
+        ContributedTabs: contributedTabs,
+    });
+    return ResolveInitialTabRoute(tabPlan);
+}
+
+/**
+ * Replays any auth-interrupted plugin deep link (or executes the one-shot post-login landing
+ * route to `OrderedTabs[0]`) once `<Stack />` has mounted inside `<BootGate>` and registered
+ * its nested navigator state.
+ *
+ * Keeping post-login landing here instead of in `app/login.tsx` guarantees it runs reliably
+ * even when `BootGate` unmounts `login.tsx` during the `no-token -> loading -> ready` transition.
  */
 export function PluginDeepLinkReplayBoot(): null {
-    const { status } = useMJ();
+    const { status, stampedBrand } = useMJ();
     const navRef = UseOptionalNavigationContainerRef();
+    const postLoginRoute = useMemo(
+        () =>
+            ResolvePostLoginLandingRoute({
+                BrandTabs: stampedBrand.Capabilities.Tabs,
+                EnabledModules: stampedBrand.Capabilities.EnabledModules ?? null,
+            }),
+        [stampedBrand.Capabilities.Tabs, stampedBrand.Capabilities.EnabledModules],
+    );
 
     useEffect(() => {
         if (status !== 'ready') return undefined;
@@ -225,9 +259,13 @@ export function PluginDeepLinkReplayBoot(): null {
             const pendingReplay = coordinator.ConsumePendingAuthReplay();
             if (pendingReplay) {
                 DispatchPluginDeepLinkMatch(pendingReplay);
+                return;
+            }
+            if (coordinator.ConsumePendingPostLoginLanding()) {
+                ExpoRouter.router.replace(postLoginRoute as Href);
             }
         });
-    }, [status, navRef]);
+    }, [status, postLoginRoute, navRef]);
 
     return null;
 }

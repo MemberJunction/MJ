@@ -25,6 +25,7 @@ import {
     type StampedMobileBrandConfig,
 } from '@/brand/runtime-brand-hydration';
 import {
+    ClearPersistedTier1ServerOverride,
     LoadPersistedTier1ServerOverride,
     SavePersistedTier1ServerOverride,
 } from '@/brand/tier1-server-persistence';
@@ -188,6 +189,8 @@ type MJState = {
     forceUpdateRequired: boolean;
     /** Re-fetches `/auth/login-screen`, `/client-version-policy`, and `/auth/providers` (throws on unreachable explicit switch). */
     refreshRuntimeBrandAndPolicy: (overrideServerUrl?: string, overrideAppSlug?: string) => Promise<void>;
+    /** Clears any Tier 1 server override and returns to the default workspace (no-op on Tier 3 locked builds). */
+    resetToDefaultServer: () => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained Auth0 token bundle. */
     bootWithAuth0Tokens: (tokens: Auth0Tokens) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained MSAL token bundle. */
@@ -632,6 +635,44 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         setStatus('no-token');
     }, []);
 
+    /**
+     * Clears any persisted Tier 1 workspace server override and returns to the stamped/env
+     * default workspace so a switched workspace enforcing `forceUpdate` never locks a Tier 1
+     * user out of every workspace. Strictly a no-op on Tier 3 locked builds.
+     */
+    const resetToDefaultServer = useCallback(async () => {
+        if (!stampedBrand.AllowServerSwitching) {
+            return;
+        }
+        ClearPersistedTier1ServerOverride();
+        const coordinator = brandCoordinatorRef.current;
+        if (coordinator) {
+            const resetSnapshot = coordinator.ResetToDefaultServer();
+            setBrandDisplayName(resetSnapshot.Brand.DisplayName);
+            setBrandSlug(resetSnapshot.Brand.Slug);
+            setBrandLogos(resetSnapshot.Brand.Logos);
+            setActiveServerUrl(resetSnapshot.ActiveGraphqlUrl);
+            setHasSwitchedServer(false);
+            setWorkspaceExplorerUrl(null);
+            setDiscoveredProviders([]);
+            setLoginScreen(null);
+            setVersionPolicy(null);
+            setForceUpdateRequired(false);
+            SetBrandIdentity({
+                DisplayName: resetSnapshot.Brand.DisplayName,
+                Slug: resetSnapshot.Brand.Slug,
+                Logos: resetSnapshot.Brand.Logos,
+                Seeds: resetSnapshot.Brand.Seeds,
+            });
+        } else {
+            setHasSwitchedServer(false);
+            setVersionPolicy(null);
+            setForceUpdateRequired(false);
+        }
+        await signOut();
+        void refreshRuntimeBrandAndPolicy();
+    }, [SetBrandIdentity, refreshRuntimeBrandAndPolicy, signOut, stampedBrand.AllowServerSwitching]);
+
     const attachmentUploadService = useMemo(
         () =>
             CreateMobileAttachmentUploadService({
@@ -666,6 +707,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         versionPolicy,
         forceUpdateRequired,
         refreshRuntimeBrandAndPolicy,
+        resetToDefaultServer,
         bootWithAuth0Tokens,
         bootWithMsalTokens,
         bootWithExternalToken,
@@ -688,6 +730,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         versionPolicy,
         forceUpdateRequired,
         refreshRuntimeBrandAndPolicy,
+        resetToDefaultServer,
         bootWithAuth0Tokens,
         bootWithMsalTokens,
         bootWithExternalToken,

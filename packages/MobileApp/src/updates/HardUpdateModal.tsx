@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useState } from 'react';
-import { Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import type { MobileClientVersionPolicy } from '@/brand/runtime-brand-hydration';
 import { Icons } from '@/components/Icon';
@@ -23,6 +23,13 @@ export interface HardUpdateModalProps {
     readonly CurrentVersion?: string;
     /** Optional URL opener override for unit tests (defaults to `Linking.openURL`). */
     readonly OpenUrl?: (url: string) => Promise<void>;
+    /**
+     * Enables the "Use a different workspace" escape hatch strictly for Tier 1 Container builds
+     * that have switched away from their stamped default server. Never enabled on Tier 3 builds.
+     */
+    readonly AllowWorkspaceReset?: boolean;
+    /** Clears the Tier 1 server override and returns the user to the default workspace login screen. */
+    readonly OnResetWorkspace?: () => Promise<void> | void;
 }
 
 const ALLOWED_STORE_SCHEMES = new Set(['https:', 'itms-apps:', 'market:']);
@@ -53,11 +60,14 @@ export function HardUpdateModal({
     Policy,
     CurrentVersion,
     OpenUrl,
+    AllowWorkspaceReset = false,
+    OnResetWorkspace,
 }: HardUpdateModalProps): React.ReactElement | null {
     const { Colors, BrandDisplayName, ActiveLogoUrl } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [linkError, setLinkError] = useState<string | null>(null);
     const [logoFailed, setLogoFailed] = useState(false);
+    const [resettingWorkspace, setResettingWorkspace] = useState(false);
 
     const installedVersion = CurrentVersion?.trim() || ResolveAppVersion();
     const minVersion = Policy?.minSupportedVersion;
@@ -91,6 +101,21 @@ export function HardUpdateModal({
         },
         [OpenUrl],
     );
+
+    const handleResetWorkspace = useCallback(async () => {
+        if (!AllowWorkspaceReset || !OnResetWorkspace) {
+            return;
+        }
+        setLinkError(null);
+        setResettingWorkspace(true);
+        try {
+            await OnResetWorkspace();
+        } catch (err) {
+            setLinkError(err instanceof Error ? err.message : 'Unable to switch workspace.');
+        } finally {
+            setResettingWorkspace(false);
+        }
+    }, [AllowWorkspaceReset, OnResetWorkspace]);
 
     if (!Visible) {
         return null;
@@ -161,6 +186,23 @@ export function HardUpdateModal({
                             onPress={() => void openExternal(releaseNotesUrl)}
                         >
                             <Text style={styles.secondaryBtnText}>What's new</Text>
+                        </Pressable>
+                    ) : null}
+
+                    {AllowWorkspaceReset && OnResetWorkspace ? (
+                        <Pressable
+                            style={[styles.resetWorkspaceBtn, resettingWorkspace && styles.disabledBtn]}
+                            accessibilityRole="button"
+                            accessibilityLabel="Use a different workspace"
+                            testID="hard-update-switch-workspace-btn"
+                            disabled={resettingWorkspace}
+                            onPress={() => void handleResetWorkspace()}
+                        >
+                            {resettingWorkspace ? (
+                                <ActivityIndicator color={Colors.ink} size="small" />
+                            ) : (
+                                <Text style={styles.resetWorkspaceBtnText}>Use a different workspace</Text>
+                            )}
                         </Pressable>
                     ) : null}
 
@@ -275,6 +317,25 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         fontSize: Type.small,
         fontWeight: Type.semibold,
         color: Colors.brand,
+    },
+    resetWorkspaceBtn: {
+        width: '100%',
+        minHeight: 44,
+        borderRadius: Radius.lg,
+        backgroundColor: Colors.surface2,
+        borderWidth: 1,
+        borderColor: Colors.line2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: Spacing.md,
+    },
+    resetWorkspaceBtnText: {
+        fontSize: Type.small,
+        fontWeight: Type.semibold,
+        color: Colors.ink,
+    },
+    disabledBtn: {
+        opacity: 0.5,
     },
     errorText: {
         fontSize: Type.caption,

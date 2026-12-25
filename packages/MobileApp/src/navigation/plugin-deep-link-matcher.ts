@@ -42,6 +42,7 @@ interface PendingDeepLinkCandidate {
 export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoordinator> {
     private sessionReady = false;
     private authInterrupted = false;
+    private pendingPostLoginLanding = false;
     private replayConsumedInCurrentSession = false;
     private pendingCandidate: PendingDeepLinkCandidate | null = null;
     private pendingAuthReplay: MobileDeepLinkMatch | null = null;
@@ -62,6 +63,7 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
         if (status === 'no-token') {
             this.sessionReady = false;
             this.authInterrupted = true;
+            this.pendingPostLoginLanding = true;
             this.replayConsumedInCurrentSession = false;
             if (this.pendingCandidate) {
                 this.pendingAuthReplay = this.pendingCandidate.Match;
@@ -176,12 +178,31 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
         return this.replayConsumedInCurrentSession;
     }
 
+    /** Returns `true` when sign-in interrupted the session (`no-token`) and post-login landing has not run yet. */
+    public HasPendingPostLoginLanding(): boolean {
+        return this.pendingPostLoginLanding && !this.replayConsumedInCurrentSession;
+    }
+
+    /**
+     * Atomically consumes the post-login landing flag so post-auth landing runs at most once
+     * per sign-in and never overrides an already-replayed deep link.
+     */
+    public ConsumePendingPostLoginLanding(): boolean {
+        if (!this.pendingPostLoginLanding || this.replayConsumedInCurrentSession) {
+            this.pendingPostLoginLanding = false;
+            return false;
+        }
+        this.pendingPostLoginLanding = false;
+        return true;
+    }
+
     /** Atomically consumes and clears the pending replay target so it can never fire twice. */
     public ConsumePendingAuthReplay(): MobileDeepLinkMatch | null {
         const match = this.pendingAuthReplay;
         this.pendingAuthReplay = null;
         if (match !== null) {
             this.replayConsumedInCurrentSession = true;
+            this.pendingPostLoginLanding = false;
         }
         return match;
     }
@@ -190,6 +211,7 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
     public Reset(): void {
         this.sessionReady = false;
         this.authInterrupted = false;
+        this.pendingPostLoginLanding = false;
         this.replayConsumedInCurrentSession = false;
         this.pendingCandidate = null;
         this.pendingAuthReplay = null;

@@ -244,4 +244,47 @@ describe('HardUpdateModal branded store link resolution (F-1)', () => {
         await (actionBtn[0]!.props.onPress as () => Promise<void>)();
         expect(openUrl).toHaveBeenCalledWith('https://apps.apple.com/app/id999999999');
     });
+
+    it('renders "Use a different workspace" ONLY when AllowWorkspaceReset is true (Tier 1 switched workspace) and keeps Tier 3 non-dismissible (F-3)', async () => {
+        const onResetWorkspace = vi.fn(async () => undefined);
+
+        // Tier 3 locked build (AllowWorkspaceReset omitted/false): no escape button rendered
+        const tier3Tree = expandElement(
+            HardUpdateModal({
+                Visible: true,
+                Policy: FORCE_POLICY_NO_URL,
+                CurrentVersion: '1.0.0',
+                AllowWorkspaceReset: false,
+                OnResetWorkspace: onResetWorkspace,
+            }),
+        );
+        expect(findAllNodes(tier3Tree, (n) => n.props.testID === 'hard-update-switch-workspace-btn')).toHaveLength(0);
+
+        // Tier 1 switched workspace (AllowWorkspaceReset: true): renders escape button and invokes reset
+        const tier1Tree = expandElement(
+            HardUpdateModal({
+                Visible: true,
+                Policy: FORCE_POLICY_NO_URL,
+                CurrentVersion: '1.0.0',
+                AllowWorkspaceReset: true,
+                OnResetWorkspace: onResetWorkspace,
+            }),
+        );
+        const resetBtn = findAllNodes(tier1Tree, (n) => n.props.testID === 'hard-update-switch-workspace-btn');
+        expect(resetBtn).toHaveLength(1);
+        expect(collectText(resetBtn[0]!)).toContain('Use a different workspace');
+        await (resetBtn[0]!.props.onPress as () => Promise<void>)();
+        expect(onResetWorkspace).toHaveBeenCalledTimes(1);
+
+        // Verify BootGate gates AllowWorkspaceReset strictly on allowServerSwitching && hasSwitchedServer
+        const bootGateSrc = readFileSync(resolve(__dirname, '../boot/BootGate.tsx'), 'utf8');
+        expect(bootGateSrc).toContain('const canResetWorkspace = allowServerSwitching && hasSwitchedServer;');
+        expect(bootGateSrc).toContain('AllowWorkspaceReset={canResetWorkspace}');
+        expect(bootGateSrc).toContain('OnResetWorkspace={canResetWorkspace ? resetToDefaultServer : undefined}');
+
+        // Verify MJProviderRoot calls ClearPersistedTier1ServerOverride() in production resetToDefaultServer
+        const providerSrc = readFileSync(resolve(__dirname, '../providers/mj-provider.tsx'), 'utf8');
+        expect(providerSrc).toContain('ClearPersistedTier1ServerOverride()');
+        expect(providerSrc).toContain('coordinator.ResetToDefaultServer()');
+    });
 });

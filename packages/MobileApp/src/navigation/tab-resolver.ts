@@ -278,6 +278,20 @@ export function ResolveInitialTabGroupName(plan: ResolvedShellTabPlan): string {
     return '(plugins)';
 }
 
+/**
+ * Resolves the default plugin slug for the `(plugins)` tab stack (`plugin/[slug]`)
+ * preferring `OrderedTabs[0]` when it is a hosted plugin tab and falling back to the
+ * first non-inbox plugin tab in `OrderedTabs`.
+ */
+export function ResolveInitialPluginSlug(plan: ResolvedShellTabPlan): string | undefined {
+    const first = plan.OrderedTabs[0];
+    if (first?.Kind === 'plugin' && first.Slug !== 'inbox') {
+        return first.Slug;
+    }
+    const firstPlugin = plan.OrderedTabs.find((tab) => tab.Kind === 'plugin' && tab.Slug !== 'inbox');
+    return firstPlugin?.Slug;
+}
+
 function inferBuiltInSlugFromPathname(pathname: string): string | null {
     if (pathname === '/' || pathname.startsWith('/explorer') || pathname.startsWith('/artifact')) {
         return 'home';

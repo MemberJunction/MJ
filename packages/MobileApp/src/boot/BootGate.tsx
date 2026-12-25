@@ -31,7 +31,16 @@ import { HardUpdateModal } from '@/updates/HardUpdateModal';
  * Interactions: "Clear tokens & sign in again" / "Sign in again" (both call `signOut`).
  */
 export function BootGate({ children }: { children: ReactNode }) {
-    const { status, error, signOut, versionPolicy, forceUpdateRequired } = useMJ();
+    const {
+        status,
+        error,
+        signOut,
+        versionPolicy,
+        forceUpdateRequired,
+        allowServerSwitching,
+        hasSwitchedServer,
+        resetToDefaultServer,
+    } = useMJ();
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const segments = useSegments();
@@ -47,7 +56,15 @@ export function BootGate({ children }: { children: ReactNode }) {
     }, [status]);
 
     if (forceUpdateRequired) {
-        return <HardUpdateModal Visible={true} Policy={versionPolicy} />;
+        const canResetWorkspace = allowServerSwitching && hasSwitchedServer;
+        return (
+            <HardUpdateModal
+                Visible={true}
+                Policy={versionPolicy}
+                AllowWorkspaceReset={canResetWorkspace}
+                OnResetWorkspace={canResetWorkspace ? resetToDefaultServer : undefined}
+            />
+        );
     }
 
     if (status === 'loading') {

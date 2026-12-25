@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
@@ -40,7 +40,8 @@ export default function PluginSurfaceRouteScreen() {
     const styles = UseThemedStyles(createStyles);
     const router = useRouter();
     const rawParams = useLocalSearchParams();
-    const routeSlug = readSingleParam(rawParams['slug']);
+    const rawSlug = readSingleParam(rawParams['slug']);
+    const routeSlug = rawSlug === '[slug]' ? '' : rawSlug;
     const requestedDriverClass = readSingleParam(rawParams['driverClass']);
     const routeParams = useMemo(() => extractResourceRouteParams(rawParams), [rawParams]);
 
@@ -92,6 +93,14 @@ export default function PluginSurfaceRouteScreen() {
     );
 
     const Body = resource?.Component ?? null;
+
+    // When `(plugins)` opens as the initial tab group without a concrete `slug` (or `driverClass`),
+    // redirect cleanly to the resolved initial tab route (e.g. `/plugin/events-agenda` or `/`)
+    // instead of stranding the user on "Module surface unavailable".
+    if (!routeSlug && !requestedDriverClass && fallbackRoute && fallbackRoute !== '/plugin/[slug]') {
+        return <Redirect href={fallbackRoute as Href} />;
+    }
+
     const handleBack = () => {
         if (typeof router.canGoBack === 'function' && router.canGoBack()) {
             router.back();

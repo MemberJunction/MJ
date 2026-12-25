@@ -533,4 +533,79 @@ describe('MobileApp runtime brand hydration & version policy', () => {
         expect(afterAuthoritativeEmpty?.CatalogReachable).toBe(true);
         expect(afterAuthoritativeEmpty?.DiscoveredProviders).toEqual([]);
     });
+
+    it('ResetToDefaultServer clears a switched Tier 1 forceUpdate lockout and is a strict no-op on Tier 3 locked builds (F-3)', async () => {
+        const forceUpdateFetch = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/client-version-policy')) {
+                return new Response(
+                    JSON.stringify({
+                        minSupportedVersion: '9.0.0',
+                        recommendedVersion: '9.0.0',
+                        updateUrl: null,
+                        releaseNotesUrl: null,
+                        forceUpdate: true,
+                        message: 'Tenant requires v9.0.0',
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            if (url.includes('/auth/providers')) {
+                return new Response(JSON.stringify({ providers: [] }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        // 1. Tier 1 Container: switch to a strict workspace that returns forceUpdate: true, then reset back
+        const tier1Stamped = ReadStampedMobileBrandConfig({
+            slug: 'mj-mobile',
+            displayName: 'MemberJunction',
+            api: {
+                defaultServerUrl: 'https://default.mj.org/graphql',
+                allowServerSwitching: true,
+            },
+        });
+        const tier1Coordinator = new MobileRuntimeBrandCoordinator({
+            StampedBrand: tier1Stamped,
+            FallbackEnvGraphqlUrl: 'http://localhost:4000/graphql',
+        });
+
+        const lockedSnap = await tier1Coordinator.Refresh({
+            OverrideServerUrl: 'https://strict-tenant.example.org/graphql',
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: forceUpdateFetch,
+            RequireReachable: true,
+        });
+        expect(lockedSnap?.ForceUpdateRequired).toBe(true);
+        expect(lockedSnap?.HasSwitchedFromStampedServer).toBe(true);
+        expect(lockedSnap?.ActiveGraphqlUrl).toBe('https://strict-tenant.example.org/graphql');
+
+        const resetSnap = tier1Coordinator.ResetToDefaultServer();
+        expect(resetSnap.ForceUpdateRequired).toBe(false);
+        expect(resetSnap.HasSwitchedFromStampedServer).toBe(false);
+        expect(resetSnap.ActiveGraphqlUrl).toBe('https://default.mj.org/graphql');
+        expect(resetSnap.VersionPolicy).toBeNull();
+
+        // 2. Tier 3 Locked Build: ResetToDefaultServer is a strict no-op (never dismisses HardUpdateModal)
+        const tier3Stamped = ReadStampedMobileBrandConfig(ACME_STAMPED_EXTRA);
+        const tier3Coordinator = new MobileRuntimeBrandCoordinator({
+            StampedBrand: tier3Stamped,
+            FallbackEnvGraphqlUrl: 'http://localhost:4000/graphql',
+        });
+        const tier3Locked = await tier3Coordinator.Refresh({
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: forceUpdateFetch,
+        });
+        expect(tier3Locked?.ForceUpdateRequired).toBe(true);
+        expect(tier3Locked?.HasSwitchedFromStampedServer).toBe(false);
+
+        const afterTier3Reset = tier3Coordinator.ResetToDefaultServer();
+        expect(afterTier3Reset.ForceUpdateRequired).toBe(true);
+        expect(afterTier3Reset.ActiveGraphqlUrl).toBe('https://api.acme-assoc.org/graphql');
+    });
 });

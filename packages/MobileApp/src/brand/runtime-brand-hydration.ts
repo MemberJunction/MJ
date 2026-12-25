@@ -799,6 +799,41 @@ export class MobileRuntimeBrandCoordinator {
     }
 
     /**
+     * Resets an active Tier 1 workspace server override back to the stamped/env default server,
+     * invalidating any in-flight hydration requests and clearing any switched-server hard-update
+     * gate so a user is never locked out of every workspace.
+     * No-ops on Tier 3 locked builds (`AllowServerSwitching === false`).
+     */
+    public ResetToDefaultServer(): MobileRuntimeBrandCoordinatorSnapshot {
+        if (this.stampedBrand.AllowServerSwitching === false) {
+            return this.snapshot;
+        }
+        this.requestSeq += 1;
+        this.activeServerUrl = this.defaultServerUrl;
+        this.activeAppSlug = this.stampedBrand.Slug;
+        this.lastBrandServerUrl = null;
+        this.lastPolicyServerUrl = null;
+        this.lastCatalogServerUrl = null;
+        const endpoints = this.GetActiveGraphqlEndpoints();
+        this.snapshot = {
+            Brand: ResolveEffectiveMobileBrand(null, this.stampedBrand, this.activeAppSlug),
+            LoginScreen: null,
+            VersionPolicy: null,
+            ForceUpdateRequired: false,
+            DiscoveredProviders: [],
+            CatalogReachable: false,
+            Reachable: true,
+            ReachabilityError: null,
+            ActiveServerUrl: this.activeServerUrl,
+            ActiveAppSlug: this.activeAppSlug,
+            ActiveGraphqlUrl: endpoints.GraphqlUrl,
+            ActiveGraphqlWsUrl: endpoints.GraphqlWsUrl,
+            HasSwitchedFromStampedServer: false,
+        };
+        return this.snapshot;
+    }
+
+    /**
      * Fetches runtime branding, version policy, and `/auth/providers` catalog atomically under a
      * single monotonic sequence guard. Returns `null` when superseded by a newer request.
      * When `RequireReachable` is `true` and the target server fails reachability, preserves the

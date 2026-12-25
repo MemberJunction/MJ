@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 const routeMocks = vi.hoisted(() => ({
     searchParams: {} as Record<string, string | string[] | undefined>,
     enabledModules: undefined as readonly string[] | undefined,
+    tabs: undefined as readonly string[] | undefined,
     back: vi.fn(),
     replace: vi.fn(),
     canGoBack: vi.fn(() => false),
@@ -33,6 +34,7 @@ vi.mock('expo-constants', () => ({
                         displayName: 'ICF Summit 2027',
                         capabilities: {
                             enabledModules: routeMocks.enabledModules,
+                            tabs: routeMocks.tabs,
                         },
                     },
                 },
@@ -42,6 +44,7 @@ vi.mock('expo-constants', () => ({
 }));
 
 vi.mock('expo-router', () => ({
+    Redirect: 'Redirect',
     useLocalSearchParams: () => routeMocks.searchParams,
     useRouter: () => ({
         back: routeMocks.back,
@@ -186,6 +189,7 @@ beforeAll(() => {
 beforeEach(() => {
     routeMocks.searchParams = {};
     routeMocks.enabledModules = [BIZAPPS_EVENTS_MODULE_KEY];
+    routeMocks.tabs = undefined;
     routeMocks.back.mockReset();
     routeMocks.replace.mockReset();
     capturedCustomProps.length = 0;
@@ -249,5 +253,24 @@ describe('Hosted /plugin/[slug] route params & DriverClass delivery (F-2)', () =
         routeMocks.enabledModules = [BIZAPPS_EVENTS_MODULE_KEY];
         const blockedTree = expandElement(PluginSurfaceRouteScreen());
         expect(findAllNodes(blockedTree, (n) => n.props.testID === 'custom-detail-probe')).toHaveLength(0);
+    });
+
+    it('redirects cleanly to OrderedTabs[0] (/plugin/events-agenda) when slug is missing on a plugin-first brand instead of showing Module surface unavailable (F-1)', () => {
+        // Case A: schema-valid tabs ['you'] with BizAppsEvents enabled -> OrderedTabs[0] is events-agenda
+        routeMocks.enabledModules = [BIZAPPS_EVENTS_MODULE_KEY];
+        routeMocks.tabs = ['you'];
+        routeMocks.searchParams = {};
+        const treeYouOnly = expandElement(PluginSurfaceRouteScreen());
+        const redirectYouOnly = findAllNodes(treeYouOnly, (n) => n.type === 'Redirect');
+        expect(redirectYouOnly).toHaveLength(1);
+        expect(redirectYouOnly[0]?.props.href).toBe('/plugin/events-agenda');
+
+        // Case B: explicit tabs ['events-agenda', 'you'] with literal '[slug]' placeholder
+        routeMocks.tabs = ['events-agenda', 'you'];
+        routeMocks.searchParams = { slug: '[slug]' };
+        const treePlaceholder = expandElement(PluginSurfaceRouteScreen());
+        const redirectPlaceholder = findAllNodes(treePlaceholder, (n) => n.type === 'Redirect');
+        expect(redirectPlaceholder).toHaveLength(1);
+        expect(redirectPlaceholder[0]?.props.href).toBe('/plugin/events-agenda');
     });
 });
