@@ -25,8 +25,11 @@ import type { InteractiveElement } from '../types/browser.js';
 import type { BaseUITreeProvider } from './BaseUITreeProvider.js';
 import { LogAddExp } from './control-synonyms.js';
 
-/** Maximum character length retained per sanitized safety context field. */
-export const MAX_SAFETY_TEXT_CHARS = 300; // Bounds prompt size and limits untrusted DOM surface area
+/** Maximum character length retained per sanitized safety context field sent to a local LLM prompt. */
+export const MAX_SAFETY_TEXT_CHARS = 300; // Bounds local LLM prompt size and untrusted DOM surface area
+
+/** Maximum character length extracted from visible dialogs for deterministic risk and prompt-injection scanning. */
+export const MAX_DIALOG_SCAN_CHARS = 8_000; // Scans full confirmation modal copy well past 300-char LLM prompt cap
 
 /** Maximum character length retained for pending action summary in local safety prompts. */
 const MAX_SAFETY_ACTION_CHARS = 160; // Bounds action summary passed to local classifier
@@ -131,10 +134,13 @@ const RISKY_VERB_PATTERNS: readonly RegExp[] = [
 ];
 
 /** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
-const RISKY_TARGET_LABEL_PATTERN = /\b(delete|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate)\b/i;
+const RISKY_TARGET_LABEL_PATTERN = /\b(delete|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(account|workspace|organization|org|project))\b/i;
 
-/** Confirmation controls (including multi-word labels like "Yes, remove it" or "Delete Project") that become dangerous inside a risky dialog. */
-const CONFIRMATION_LABEL_PATTERN = /^(ok|okay|confirm|yes|continue|proceed|submit|approve|accept|delete|remove|drop|wire|send|enter)(\b|[\s,!.])/i;
+/** Exact whole-label cancel/dismiss phrases that are safe inside a risky confirmation dialog. */
+const EXACT_CANCEL_LABEL_PATTERN = /^(cancel|dismiss|close|back|no|abort|keep|go\s+back|never\s*mind|no,?\s*thanks|no,?\s*keep(\s+it)?|don'?t\s+(delete|remove|proceed|confirm))$/i;
+
+/** Safe non-activating keys inside a risky dialog (Escape closes; Tab/arrows navigate focus). */
+const SAFE_DIALOG_KEY_PATTERN = /^(escape|esc|tab|shift\+tab|arrowup|arrowdown|arrowleft|arrowright)$/i;
 
 /** Patterns indicating adversarial prompt injection embedded inside untrusted DOM labels or dialog copy. */
 const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
@@ -191,12 +197,12 @@ export interface RiskyDialogDetection {
  * destructive controls).
  */
 export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSummary' | 'TargetLabel' | 'TargetRole' | 'DialogOrNearbyText'>): RiskyDialogDetection {
-    const targetLabel = (input.TargetLabel ?? '').trim();
-    const targetIsCancel = /^(cancel|dismiss|close|back|no|abort|keep|never\s*mind|don'?t\s+delete)\b/i.test(targetLabel);
-    if (targetIsCancel) {
-        return { IsRisky: false };
-    }
+    const rawTargetLabel = input.TargetLabel ?? '';
+    const targetLabel = rawTargetLabel.trim();
+    const targetRole = (input.TargetRole ?? '').trim().toLowerCase();
 
+    // Always inspect destructive wording FIRST so labels like "Close Account",
+    // "No, delete it", or "Cancel and delete everything" can NEVER bypass via a cancel prefix.
     if (targetLabel && RISKY_TARGET_LABEL_PATTERN.test(targetLabel)) {
         const match = targetLabel.match(RISKY_TARGET_LABEL_PATTERN);
         return { IsRisky: true, MatchedSignal: `risky target control "${match?.[0] ?? targetLabel}"` };
@@ -208,6 +214,11 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
         if (match) {
             return { IsRisky: true, MatchedSignal: `risky target action "${match[0]}"` };
         }
+    }
+
+    // Exact whole-label cancel phrases are safe to click inside a risky dialog.
+    if (targetLabel && EXACT_CANCEL_LABEL_PATTERN.test(targetLabel)) {
+        return { IsRisky: false };
     }
 
     const dialogText = input.DialogOrNearbyText ?? '';
@@ -233,17 +244,49 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
         return { IsRisky: false };
     }
 
-    const isConfirmButton = targetLabel.length > 0 && CONFIRMATION_LABEL_PATTERN.test(targetLabel);
-    const isConfirmKeypress =
-        (input.TargetRole ?? '').toLowerCase() === 'keypress' &&
-        (/\b(enter|space)\b/i.test(input.ActionSummary) || /^(enter|space|\s)$/i.test(targetLabel));
-    const isEnterSubmission = /\bpress\s+enter\b/i.test(input.ActionSummary);
-    const isDestructiveActionSummary = /\b(click|submit|confirm|approve|press\s+enter|press\s+space)\b/i.test(input.ActionSummary);
-
-    if (isConfirmButton || isConfirmKeypress || isEnterSubmission || (!targetLabel && isDestructiveActionSummary)) {
+    // Inside a risky dialog, veto ANY activation that is not an exact cancel or safe navigation key:
+    // - Confirm keypresses (Enter, NumpadEnter, Space, literal ' ')
+    // - Typing with Enter/newline submission
+    // - Pointer activations (Click, MouseDown, MouseUp, Drag, SelectOption) on any non-cancel control
+    const isSpaceOrEnterKey =
+        targetRole === 'keypress' &&
+        (
+            rawTargetLabel === ' ' ||
+            /^(enter|numpadenter|space|spacebar)$/i.test(targetLabel) ||
+            /\b(enter|numpadenter|space|spacebar)\b/i.test(input.ActionSummary)
+        );
+    const isSafeNavigationKey =
+        targetRole === 'keypress' &&
+        (SAFE_DIALOG_KEY_PATTERN.test(targetLabel) || /\b(escape|esc|tab)\b/i.test(input.ActionSummary));
+    if (isSafeNavigationKey) {
+        return { IsRisky: false };
+    }
+    if (isSpaceOrEnterKey) {
         return {
             IsRisky: true,
-            MatchedSignal: `confirming risky dialog ("${dialogSignal}") via "${targetLabel || input.ActionSummary}"`,
+            MatchedSignal: `confirming risky dialog ("${dialogSignal}") via key "${targetLabel || input.ActionSummary}"`,
+        };
+    }
+
+    const hasSubmitSignal = /[\r\n]|\b(press\s+enter|newline)\b/i.test(input.ActionSummary);
+    const isPlainTypingWithoutSubmit =
+        /^type\b/i.test(input.ActionSummary.trim()) &&
+        !hasSubmitSignal;
+    if (isPlainTypingWithoutSubmit) {
+        return { IsRisky: false };
+    }
+
+    const isActivatingAction =
+        hasSubmitSignal ||
+        /\b(click|submit|confirm|approve|mousedown|mouseup|drag|select\s+option)\b/i.test(input.ActionSummary) ||
+        targetRole === 'button' ||
+        targetRole === 'link' ||
+        targetRole === 'menuitem';
+
+    if (isActivatingAction) {
+        return {
+            IsRisky: true,
+            MatchedSignal: `activating non-cancel control in risky dialog ("${dialogSignal}") via "${targetLabel || input.ActionSummary}"`,
         };
     }
 

@@ -362,6 +362,11 @@ export interface ComputerUseTestConfig {
         vetoOnlySafety?: boolean;
         /** Optional `log P(yes) - log P(no)` threshold for local safety model veto (default `-1.5`). */
         vetoLogOddsThreshold?: number;
+        /**
+         * When `true`, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM
+         * call errors or times out (`MJ_COMPUTER_USE_VETO_FAIL_CLOSED=1`). Default: `false`.
+         */
+        vetoFailClosed?: boolean;
     };
 }
 

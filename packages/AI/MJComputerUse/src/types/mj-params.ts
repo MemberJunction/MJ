@@ -198,6 +198,12 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
     public VetoLogOddsThreshold?: number;
 
     /**
+     * When `true`, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM call
+     * fails or times out instead of degrading to allow. Default: `false`.
+     */
+    public VetoFailClosedOnLLMError?: boolean;
+
+    /**
      * Optional model target used solely for `VetoOnlySafetyGate` yes/no log-odds when
      * `VetoSafetyEnabled` is true without `LogprobHealTarget`.
      */

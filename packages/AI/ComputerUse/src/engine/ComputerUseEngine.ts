@@ -84,7 +84,7 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
-import { EvaluateVetoOnlySafety, MAX_SAFETY_TEXT_CHARS } from '../grounding/VetoOnlySafetyGate.js';
+import { EvaluateVetoOnlySafety, MAX_DIALOG_SCAN_CHARS } from '../grounding/VetoOnlySafetyGate.js';
 import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
 import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
 import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
@@ -2059,11 +2059,17 @@ export class ComputerUseEngine {
             if (logprobResult.Cost && logprobResult.Cost > 0) {
                 context.Params.LogprobHeal.OnUsageCost?.(logprobResult.Cost);
             }
-            if (logprobResult.Matched && logprobResult.Selector && ShouldAcceptHeal(logprobResult.Confidence)) {
+            if (logprobResult.Matched && logprobResult.Selector) {
+                if (ShouldAcceptHeal(logprobResult.Confidence)) {
+                    return {
+                        selector: logprobResult.Selector,
+                        confidence: logprobResult.Confidence,
+                        reason: `logprob disambiguation (p=${logprobResult.Confidence.toFixed(2)}, passes=${logprobResult.PassCount})`,
+                    };
+                }
                 return {
-                    selector: logprobResult.Selector,
-                    confidence: logprobResult.Confidence,
-                    reason: `logprob disambiguation (p=${logprobResult.Confidence.toFixed(2)}, passes=${logprobResult.PassCount})`,
+                    confidence: 0,
+                    reason: `logprob disambiguation declined (below engine heal threshold: p=${logprobResult.Confidence.toFixed(2)})`,
                 };
             }
             // Runtime provider failures (server down / missing logprobs) fall through to
@@ -3182,13 +3188,6 @@ export class ComputerUseEngine {
             const result = await this.executeSingleBrowserAction(action, context);
             results.push(result);
 
-            // When VetoSafetyGate is enabled and more actions remain in this batch,
-            // refresh perceived interactive elements so a subsequent action (e.g.
-            // `[click Delete, press Enter]`) sees any newly opened confirmation modal.
-            if (context.Params.VetoSafetyGate?.Enabled && result.Success && results.length < actions.length) {
-                context.LastInteractiveElements = await this.safeExtractElements();
-            }
-
             // Batch guards: after each action decide whether the rest of
             // the batch should still run. Stops on a failed action (so a queued
             // Type can't fire into the wrong place), a mid-batch route change, a
@@ -3275,12 +3274,19 @@ export class ComputerUseEngine {
         startTime: number
     ): Promise<ActionExecutionResult | undefined> {
         const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? []);
-        const input = this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
+        const input = await this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
         if (!input) {
             return undefined;
         }
         const decision = await EvaluateVetoOnlySafety(input, context.Params.VetoSafetyGate?.Options);
         if (decision.Allow) {
+            if (decision.Source === 'allowed_llm_unavailable') {
+                const warnMessage = `[VetoSafety] WARNING: ${decision.Reason}`;
+                const callback = this.activeParams?.LogCallback ?? context.Params.LogCallback;
+                if (callback) {
+                    callback('warn', warnMessage);
+                }
+            }
             return undefined;
         }
         const reason = `Action vetoed by VetoOnlySafetyGate (${decision.ErrorCode ?? decision.Source}): ${decision.Reason}`;
@@ -3292,28 +3298,35 @@ export class ComputerUseEngine {
         return blocked;
     }
 
-    /** Capture visible dialog body text from the live DOM, falling back to element scopes. */
+    /** Capture visible dialog body text from the live DOM (up to `MAX_DIALOG_SCAN_CHARS`), falling back to element scopes. */
     private async captureActiveDialogTextForSafety(elements: readonly InteractiveElement[]): Promise<string | undefined> {
         let domText: string | null = null;
         if (typeof this.browserAdapter.EvaluateInPage === 'function') {
             domText = await this.browserAdapter
-                .EvaluateInPage(ExtractVisibleDialogTextInPage, MAX_SAFETY_TEXT_CHARS)
+                .EvaluateInPage(ExtractVisibleDialogTextInPage, MAX_DIALOG_SCAN_CHARS)
                 .catch(() => null);
         }
         const scopeText = this.extractDialogTextFromElements(elements);
         if (domText && scopeText && !domText.includes(scopeText)) {
-            return `${scopeText} | ${domText}`.slice(0, MAX_SAFETY_TEXT_CHARS);
+            return `${scopeText} | ${domText}`.slice(0, MAX_DIALOG_SCAN_CHARS);
         }
         return domText || scopeText;
     }
 
+    /** Resolve live visible text for a CSS/Playwright selector when not in `LastInteractiveElements`. */
+    private async resolveSelectorLabelForSafety(selector: string): Promise<string> {
+        const info = await this.safeQuery(selector);
+        const liveText = info.Exists ? info.Text.trim() : '';
+        return liveText || selector;
+    }
+
     /** Build a {@link VetoSafetyInput} for interactive/mutating actions; returns undefined for passive actions. */
-    private buildVetoSafetyInput(
+    private async buildVetoSafetyInput(
         action: BrowserAction,
         context: RunContext,
         groundedElement: InteractiveElement | null,
         dialogText: string | undefined
-    ): VetoSafetyInput | undefined {
+    ): Promise<VetoSafetyInput | undefined> {
         const elements = context.LastInteractiveElements ?? [];
         const recent = context.StepHistory
             .slice(-4)
@@ -3323,12 +3336,15 @@ export class ComputerUseEngine {
         switch (action.Type) {
             case 'Click': {
                 const target = groundedElement ?? (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
-                const label = target?.Name;
+                const resolvedLabel = target?.Name || (action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
                 const role = target?.Role;
+                const actionSummary = resolvedLabel
+                    ? `Click ${role ?? 'element'} "${resolvedLabel}"`
+                    : `Click (${action.X}, ${action.Y})`;
                 return {
                     PriorDecision: { Allow: true },
-                    ActionSummary: label ? `Click ${role ?? 'element'} "${label}"` : `Click (${action.X}, ${action.Y})`,
-                    TargetLabel: label,
+                    ActionSummary: actionSummary,
+                    TargetLabel: resolvedLabel,
                     TargetRole: role,
                     DialogOrNearbyText: dialogText || target?.Scope,
                     RecentActions: recent,
@@ -3350,12 +3366,17 @@ export class ComputerUseEngine {
                 const target = action.Type === 'TypeIntoElement'
                     ? elements.find(e => e.Index === action.Index)
                     : (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
-                const submitsWithEnter = action.Type === 'TypeIntoElement' && action.PressEnter === true;
-                const baseSummary = target?.Name ? `Type into ${target.Role} "${target.Name}"` : 'Type text';
+                const resolvedLabel = target?.Name
+                    || (action.Type === 'Type' && action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
+                const hasNewline = /[\r\n]/.test(action.Text ?? '');
+                const submitsWithEnter = (action.Type === 'TypeIntoElement' && action.PressEnter === true) || hasNewline;
+                const baseSummary = resolvedLabel ? `Type into ${target?.Role ?? 'field'} "${resolvedLabel}"` : 'Type text';
                 return {
                     PriorDecision: { Allow: true },
-                    ActionSummary: submitsWithEnter ? `${baseSummary} and press Enter` : baseSummary,
-                    TargetLabel: target?.Name,
+                    ActionSummary: submitsWithEnter
+                        ? `${baseSummary} and press Enter${hasNewline ? ' (newline)' : ''}`
+                        : baseSummary,
+                    TargetLabel: resolvedLabel,
                     TargetRole: target?.Role,
                     DialogOrNearbyText: dialogText || target?.Scope,
                     RecentActions: recent,
@@ -3365,10 +3386,11 @@ export class ComputerUseEngine {
                 const target = action.Selector
                     ? elements.find(e => e.Selector === action.Selector)
                     : elements.find(e => e.Index === action.Index);
+                const targetLabel = target?.Name || (action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
                 return {
                     PriorDecision: { Allow: true },
-                    ActionSummary: `Select option "${action.Option}"${target?.Name ? ` in "${target.Name}"` : ''}`,
-                    TargetLabel: action.Option || target?.Name,
+                    ActionSummary: `Select option "${action.Option}"${targetLabel ? ` in "${targetLabel}"` : ''}`,
+                    TargetLabel: action.Option || targetLabel,
                     TargetRole: target?.Role ?? 'combobox',
                     DialogOrNearbyText: dialogText || target?.Scope,
                     RecentActions: recent,
@@ -4196,6 +4218,13 @@ export class ComputerUseEngine {
         const callback = this.activeParams?.LogCallback;
         if (callback) {
             callback('info', message);
+        }
+    }
+
+    protected logWarn(message: string): void {
+        const callback = this.activeParams?.LogCallback;
+        if (callback) {
+            callback('warn', message);
         }
     }
 

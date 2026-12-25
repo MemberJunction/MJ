@@ -55,11 +55,6 @@ export class RunPrelude {
 }
 
 /**
- * One section of a multi-section "tour" test. A checkpoint is **met** when all
- * its {@link Assertions} and {@link VisualCriteria} pass. See
- * `plans/regression-testing/checkpoint-tours-design.md`.
- */
-/**
  * Opt-in configuration for single-token logprob + shuffled-list order-invariance
  * replay self-healing.
  */
@@ -92,6 +87,11 @@ export interface VetoSafetyGateConfig {
  */
 export type ReplayHealPolicy = 'llm' | 'deterministic' | 'off';
 
+/**
+ * One section of a multi-section "tour" test. A checkpoint is **met** when all
+ * its {@link Assertions} and {@link VisualCriteria} pass. See
+ * `plans/regression-testing/checkpoint-tours-design.md`.
+ */
 export class RunCheckpoint {
     /** Stable label for the section, e.g. "agents-list". */
     public Name: string = '';

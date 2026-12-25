@@ -64,7 +64,7 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
         expect(policy.VetoOnlySafetyEnabled).toBe(false);
     });
 
-    it('reads all valid MJ_COMPUTER_USE_* env vars and ignores malformed or non-loopback endpoints', () => {
+    it('reads all valid MJ_COMPUTER_USE_* env vars, ignores invalid scalars, and preserves disallowed endpoints for fail-closed refusal (M-4, M-5)', async () => {
         const parsed = ReadGroundingRunOverrides({
             MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING: '0',
             MJ_COMPUTER_USE_LOGPROB_HEAL: '1',
@@ -76,6 +76,7 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
             MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER: 'false',
             MJ_COMPUTER_USE_VETO_SAFETY: 'true',
             MJ_COMPUTER_USE_VETO_THRESHOLD: '-2.0',
+            MJ_COMPUTER_USE_VETO_FAIL_CLOSED: '1',
         });
         expect(parsed).toEqual({
             DeterministicGrounding: false,
@@ -89,17 +90,41 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
             VerifyOrderInvariance: false,
             VetoOnlySafetyEnabled: true,
             VetoLogOddsThreshold: -2.0,
+            VetoFailClosedOnLLMError: true,
         });
 
-        const rejected = ReadGroundingRunOverrides({
+        const rejectedScalars = ReadGroundingRunOverrides({
             MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING: 'maybe',
-            MJ_COMPUTER_USE_LOGPROB_ENDPOINT: 'https://attacker.example/v1',
             MJ_COMPUTER_USE_LOGPROB_PROVIDER: 'unknown-vendor',
             MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE: '0',
             MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN: '1.5',
             MJ_COMPUTER_USE_VETO_THRESHOLD: 'NaN',
+            MJ_COMPUTER_USE_VETO_FAIL_CLOSED: 'sometimes',
         });
-        expect(rejected).toEqual({});
+        expect(rejectedScalars).toEqual({});
+
+        // M-4: A non-allowlisted endpoint MUST NOT be silently dropped (which would fall back to default OpenAI cloud!)
+        const disallowedPolicy = ResolveGroundingPolicy({}, {
+            MJ_COMPUTER_USE_LOGPROB_HEAL: '1',
+            MJ_COMPUTER_USE_LOGPROB_PROVIDER: 'openai',
+            MJ_COMPUTER_USE_LOGPROB_MODEL: 'gpt-4o-mini',
+            MJ_COMPUTER_USE_LOGPROB_ENDPOINT: 'https://attacker.example/v1',
+        });
+        expect(disallowedPolicy.Endpoint).toBe('https://attacker.example/v1');
+
+        const factory = vi.fn(() => fakeLLM());
+        const refused = await ResolveLogprobLLM(
+            {
+                Provider: disallowedPolicy.Provider,
+                Model: disallowedPolicy.Model,
+                Endpoint: disallowedPolicy.Endpoint,
+                EndpointFromEnv: disallowedPolicy.EndpointFromEnv,
+            },
+            { CreateInstance: factory, APIKeyResolver: () => 'sk-real-key', Env: {} }
+        );
+        expect(refused.Resolved).toBeUndefined();
+        expect(refused.Warning).toContain('not permitted');
+        expect(factory).not.toHaveBeenCalled();
     });
 
     it('applies env overrides above per-test config above suite config', () => {
@@ -193,13 +218,22 @@ describe('Logprob LLM resolver (SSRF, credential isolation, LLAMACPP_PORT & acti
         expect(openaiRes.Warning).toContain('Refusing to send ambient OpenAI API keys');
         expect(factory).not.toHaveBeenCalled();
 
-        // Untrusted custom endpoint on llamacpp does NOT receive ambient LLAMACPP_API_KEY
+        // Untrusted custom endpoint on llamacpp receives a non-empty placeholder key (NOT '' and NOT ambient LLAMACPP_API_KEY) (M-1)
         const llamaRes = await ResolveLogprobLLM(
             { Provider: 'llamacpp', Endpoint: 'http://127.0.0.1:8080/v1', EndpointFromEnv: false },
             { CreateInstance: factory, Env: { LLAMACPP_API_KEY: 'secret-llama-key' } }
         );
         expect(llamaRes.Resolved).toBeDefined();
-        expect(factory).toHaveBeenCalledWith('LlamaCppLLM', '', 'http://127.0.0.1:8080/v1');
+        expect(factory).toHaveBeenCalledWith('LlamaCppLLM', 'llama-cpp-no-auth', 'http://127.0.0.1:8080/v1');
+
+        // Credentialed/invalid endpoint with Model + no Provider must fail closed (never fall through to mj-model) and never echo credentials
+        const credEndpointRes = await ResolveLogprobLLM(
+            { Model: 'GPT 4o Mini', Endpoint: 'http://admin:supersecret@127.0.0.1:8080/v1', EndpointFromEnv: true },
+            { CreateInstance: factory, LoadModels: vi.fn(async () => []), Env: {} }
+        );
+        expect(credEndpointRes.Resolved).toBeUndefined();
+        expect(credEndpointRes.Warning).toContain('not permitted');
+        expect(credEndpointRes.Warning).not.toContain('supersecret');
     });
 
     it('resolves Ollama endpoint and configures baseUrl via SetAdditionalSettings', async () => {
@@ -282,6 +316,7 @@ describe('MJComputerUseEngine runtime grounding wiring', () => {
             };
             callerParams.VetoSafetyEnabled = true;
             callerParams.VetoLogOddsThreshold = -1.25;
+            callerParams.VetoFailClosedOnLLMError = true;
 
             const apply = (engine as unknown as {
                 applyGroundingRuntimeConfig: (p: MJRunComputerUseParams) => Promise<MJRunComputerUseParams>;
@@ -297,6 +332,7 @@ describe('MJComputerUseEngine runtime grounding wiring', () => {
             expect(effective.VetoSafetyGate?.Enabled).toBe(true);
             expect(effective.VetoSafetyGate?.Options?.LLM).toBe(llm);
             expect(effective.VetoSafetyGate?.Options?.LogOddsThreshold).toBe(-1.25);
+            expect(effective.VetoSafetyGate?.Options?.FailClosedOnLLMError).toBe(true);
             expect(spy).toHaveBeenCalledTimes(1);
 
             effective.LogprobHeal?.OnUsageCost?.(0.0012);
@@ -323,6 +359,7 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
             'MJ_COMPUTER_USE_LOGPROB_MODEL',
             'MJ_COMPUTER_USE_LOGPROB_ENDPOINT',
             'MJ_COMPUTER_USE_VETO_SAFETY',
+            'MJ_COMPUTER_USE_VETO_FAIL_CLOSED',
         ] as const;
         const saved: Record<string, string | undefined> = {};
         for (const key of keys) {
@@ -339,6 +376,7 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
             process.env.MJ_COMPUTER_USE_LOGPROB_ENDPOINT = 'http://127.0.0.1:8080/v1';
             process.env.MJ_COMPUTER_USE_LOGPROB_MODEL = 'gemma-4-E2B-it-Q4_K_M';
             process.env.MJ_COMPUTER_USE_VETO_SAFETY = '1';
+            process.env.MJ_COMPUTER_USE_VETO_FAIL_CLOSED = '1';
 
             const enabled = driver.BuildParams({}, { goal: 'Check home' }, mockContext);
             expect(enabled.DeterministicGrounding).toBe(true);
@@ -350,6 +388,7 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
                 Options: undefined,
             });
             expect(enabled.VetoSafetyEnabled).toBe(true);
+            expect(enabled.VetoFailClosedOnLLMError).toBe(true);
         } finally {
             for (const key of keys) {
                 if (saved[key] === undefined) delete process.env[key];

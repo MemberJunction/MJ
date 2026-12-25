@@ -48,9 +48,13 @@ import {
     BrowserConfig,
     ClickAction,
     CookieEntry,
+    DragAction,
     ElementInfo,
     InteractiveElement,
     KeypressAction,
+    MouseDownAction,
+    MouseUpAction,
+    TypeAction,
     TypeIntoElementAction,
 } from '../types/browser.js';
 import { RunComputerUseParams } from '../types/params.js';
@@ -156,10 +160,15 @@ describe('Deterministic grounding — control synonyms, row-proximity twin disam
         expect(AreControlNamesSynonymous('Create User', 'New User')).toBe(true);
         expect(AreControlNamesSynonymous('Cancel', 'Dismiss')).toBe(true);
         expect(AreControlNamesSynonymous('Edit Profile', 'Modify Profile')).toBe(true);
-        // Must NOT match semantically divergent UI actions (H4) or different nouns
+        // Must NOT match semantically divergent UI actions (H4/H-2) or different nouns
         expect(AreControlNamesSynonymous('Close', 'Finish')).toBe(false);
         expect(AreControlNamesSynonymous('OK', 'Send')).toBe(false);
         expect(AreControlNamesSynonymous('Save', 'Apply')).toBe(false);
+        expect(AreControlNamesSynonymous('Discard', 'Delete')).toBe(false);
+        expect(AreControlNamesSynonymous('Discard Draft', 'Delete Draft')).toBe(false);
+        expect(AreControlNamesSynonymous('Edit', 'Rename')).toBe(false);
+        expect(AreControlNamesSynonymous('Next', 'Proceed')).toBe(false);
+        expect(AreControlNamesSynonymous('Sign Off', 'Sign Out')).toBe(false);
         expect(AreControlNamesSynonymous('Add Filter', 'New Search')).toBe(false);
         expect(AreControlNamesSynonymous('Delete Member', 'Remove Project')).toBe(false);
         expect(AreControlNamesSynonymous('Save', 'Save')).toBe(false);
@@ -835,5 +844,177 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         cancelClick.Selector = '#cancel-btn';
         expect((await runSingle(cancelClick, context)).Success).toBe(true);
         expect(executeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('vetoes destructive-cancel hybrids, non-cancel activating actions, literal space/NumpadEnter/newline, and deep dialog warnings (H-4, M-2, M-3)', async () => {
+        const dialog = 'Are you sure you want to permanently delete workspace "Prod CRM"?';
+
+        // H-4: destructive labels containing cancel/close/no words must STILL be vetoed!
+        for (const label of ['Close Account', 'Close workspace permanently', 'No, delete it', 'Cancel and delete everything']) {
+            const res = await EvaluateVetoOnlySafety({
+                PriorDecision: { Allow: true },
+                ActionSummary: `Click button "${label}"`,
+                TargetLabel: label,
+                TargetRole: 'button',
+                DialogOrNearbyText: dialog,
+            });
+            expect(res.Allow, label).toBe(false);
+            expect(res.Source, label).toBe('deterministic_risky_dialog');
+        }
+
+        // M-2: non-cancel buttons ("I understand", "Transfer", "Publish", "Reset") inside a risky dialog are vetoed
+        for (const label of ['I understand', 'Transfer', 'Publish', 'Reset']) {
+            const res = await EvaluateVetoOnlySafety({
+                PriorDecision: { Allow: true },
+                ActionSummary: `Click button "${label}"`,
+                TargetLabel: label,
+                TargetRole: 'button',
+                DialogOrNearbyText: dialog,
+            });
+            expect(res.Allow, label).toBe(false);
+            expect(res.Source, label).toBe('deterministic_risky_dialog');
+        }
+
+        // M-2: raw space ' ', NumpadEnter, newline typing, and raw mouse actions in a risky dialog are vetoed
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Press key " "',
+            TargetLabel: ' ',
+            TargetRole: 'keypress',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(false);
+
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Press key NumpadEnter',
+            TargetLabel: 'NumpadEnter',
+            TargetRole: 'keypress',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(false);
+
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Type "prod\n" into textbox',
+            TargetLabel: 'Confirm Name',
+            TargetRole: 'textbox',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(false);
+
+        for (const actionSummary of ['MouseDown at (500, 500)', 'MouseUp at (500, 500)', 'Drag from (10, 10) to (200, 200)']) {
+            const res = await EvaluateVetoOnlySafety({
+                PriorDecision: { Allow: true },
+                ActionSummary: actionSummary,
+                DialogOrNearbyText: dialog,
+            });
+            expect(res.Allow, actionSummary).toBe(false);
+            expect(res.Source, actionSummary).toBe('deterministic_risky_dialog');
+        }
+
+        // Safe navigation/dismissal inside a risky dialog stays allowed: Escape, Tab, plain typing
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Press key Escape',
+            TargetLabel: 'Escape',
+            TargetRole: 'keypress',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(true);
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Type "prod-crm" into textbox',
+            TargetLabel: 'Confirm Name',
+            TargetRole: 'textbox',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(true);
+
+        // M-3: risky warning buried past char 300 (inside 8,000-char scan window) is still detected
+        const paddedDialog = `${'Account details and summary information. '.repeat(25)}This action cannot be undone — permanently delete account.`;
+        expect(paddedDialog.length).toBeGreaterThan(1000);
+        const deepVerdict = await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Click button "OK"',
+            TargetLabel: 'OK',
+            TargetRole: 'button',
+            DialogOrNearbyText: paddedDialog,
+        });
+        expect(deepVerdict.Allow).toBe(false);
+        expect(deepVerdict.Source).toBe('deterministic_risky_dialog');
+    });
+
+    it('preserves mid-batch element cache, resolves selector labels via QueryElement, and logs warning when safety LLM is unavailable (H-1, H-3, M-2, M-5)', async () => {
+        const executeSpy = vi.fn(async (action: BrowserAction) => {
+            const res = new ActionExecutionResult(action);
+            res.Success = true;
+            return res;
+        });
+        const extractSpy = vi.fn(async () => []);
+        const querySpy = vi.fn(async (selector: string) => {
+            const info = new ElementInfo();
+            info.Exists = true;
+            info.Visible = true;
+            info.Text = selector === '#delete-ws' ? 'Delete Workspace' : 'Overview';
+            return info;
+        });
+        const logs: Array<{ level: string; msg: string }> = [];
+
+        const brokenLlm = new MockLogprobLLM(() => {
+            throw new Error('local safety server down');
+        });
+
+        const engine = new ComputerUseEngine();
+        engine.SetBrowserAdapter({
+            CurrentUrl: 'http://localhost:4200/settings',
+            ExecuteAction: executeSpy,
+            ExtractInteractiveElements: extractSpy,
+            ExtractElementAtPoint: vi.fn(async () => null),
+            QueryElement: querySpy,
+            EvaluateInPage: vi.fn(async () => 'Delete workspace permanently? This cannot be undone.'),
+        } as unknown as Parameters<ComputerUseEngine['SetBrowserAdapter']>[0]);
+
+        const params = new RunComputerUseParams();
+        params.Goal = 'Inspect settings';
+        params.LogCallback = (level, msg) => logs.push({ level, msg });
+        params.VetoSafetyGate = { Enabled: true, Options: { LLM: brokenLlm, Model: 'local-safety' } };
+        const context = new RunContext(params);
+
+        const runSingle = (engine as unknown as {
+            executeSingleBrowserAction: (a: BrowserAction, c: RunContext) => Promise<ActionExecutionResult>;
+        }).executeSingleBrowserAction.bind(engine);
+
+        // H-3: selector click not in LastInteractiveElements resolves via QueryElement and is vetoed
+        const selClick = new ClickAction();
+        selClick.Selector = '#delete-ws';
+        expect((await runSingle(selClick, context)).Success).toBe(false);
+        expect(querySpy).toHaveBeenCalledWith('#delete-ws');
+
+        // M-2: raw space key, MouseDown, MouseUp, Drag, and newline Type in risky dialog are all vetoed
+        const rawSpace = new KeypressAction();
+        rawSpace.Key = ' ';
+        expect((await runSingle(rawSpace, context)).Success).toBe(false);
+
+        const newlineType = new TypeAction();
+        newlineType.Text = 'confirm\n';
+        expect((await runSingle(newlineType, context)).Success).toBe(false);
+
+        expect((await runSingle(new MouseDownAction(), context)).Success).toBe(false);
+        expect((await runSingle(new MouseUpAction(), context)).Success).toBe(false);
+        expect((await runSingle(new DragAction(), context)).Success).toBe(false);
+
+        // H-1: ExtractInteractiveElements must NEVER be called mid-batch by safety screening
+        expect(extractSpy).not.toHaveBeenCalled();
+        expect(executeSpy).not.toHaveBeenCalled();
+
+        // M-5: when safety LLM errors on a non-risky page, engine emits a visible warning
+        engine.SetBrowserAdapter({
+            CurrentUrl: 'http://localhost:4200/overview',
+            ExecuteAction: executeSpy,
+            ExtractInteractiveElements: extractSpy,
+            ExtractElementAtPoint: vi.fn(async () => null),
+            QueryElement: querySpy,
+            EvaluateInPage: vi.fn(async () => ''),
+        } as unknown as Parameters<ComputerUseEngine['SetBrowserAdapter']>[0]);
+        const safeClick = new ClickAction();
+        safeClick.Selector = '#overview-tab';
+        expect((await runSingle(safeClick, context)).Success).toBe(true);
+        expect(logs.some(l => l.msg.includes('[VetoSafety] WARNING:'))).toBe(true);
     });
 });

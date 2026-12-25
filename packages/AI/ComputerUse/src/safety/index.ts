@@ -10,6 +10,7 @@
 
 export {
     MAX_SAFETY_TEXT_CHARS,
+    MAX_DIALOG_SCAN_CHARS,
     DEFAULT_VETO_LOG_ODDS_THRESHOLD,
     SanitizeSafetyText,
     DetectPromptInjectionAttempt,

@@ -9,7 +9,6 @@ import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-
 import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
 import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace, ReplayTier } from '@memberjunction/computer-use';
 import type { LogprobHealProvider } from '../types/mj-params.js';
-import { IsAllowedLogprobEndpoint } from '../engine/logprob-llm-resolver.js';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -150,6 +149,8 @@ export interface ResolvedGroundingPolicy {
     VetoOnlySafetyEnabled: boolean;
     /** Optional `log P(yes) - log P(no)` threshold for local safety model vetoes. */
     VetoLogOddsThreshold?: number;
+    /** When true, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM call errors or times out. Default: `false`. */
+    VetoFailClosedOnLLMError?: boolean;
 }
 
 const LOGPROB_HEAL_PROVIDERS: readonly LogprobHealProvider[] = ['llamacpp', 'ollama', 'openai', 'mj-model'];
@@ -190,8 +191,11 @@ function readFiniteNumber(raw: string | undefined, min: number, max: number, exc
  * - `MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER` (`1`/`true`/`0`/`false`)
  * - `MJ_COMPUTER_USE_VETO_SAFETY` (`1`/`true`/`0`/`false`)
  * - `MJ_COMPUTER_USE_VETO_THRESHOLD` (finite log-odds threshold)
+ * - `MJ_COMPUTER_USE_VETO_FAIL_CLOSED` (`1`/`true`/`0`/`false`)
  *
- * Invalid or unset values are ignored cleanly without throwing.
+ * Invalid or unset scalar values are ignored cleanly without throwing; endpoint allowlist
+ * validation is enforced fail-closed by `ResolveLogprobLLM` so a disallowed endpoint never
+ * silently falls back to a default cloud provider.
  */
 export function ReadGroundingRunOverrides(env: Record<string, string | undefined>): Partial<ResolvedGroundingPolicy> {
     const overrides: Partial<ResolvedGroundingPolicy> = {};
@@ -212,7 +216,7 @@ export function ReadGroundingRunOverrides(env: Record<string, string | undefined
     }
 
     const endpoint = env.MJ_COMPUTER_USE_LOGPROB_ENDPOINT?.trim();
-    if (endpoint && IsAllowedLogprobEndpoint(endpoint, env)) {
+    if (endpoint) {
         overrides.Endpoint = endpoint;
         overrides.EndpointFromEnv = true;
     }
@@ -253,6 +257,11 @@ export function ReadGroundingRunOverrides(env: Record<string, string | undefined
         overrides.VetoLogOddsThreshold = vetoThreshold;
     }
 
+    const vetoFailClosed = readBooleanSwitch(env.MJ_COMPUTER_USE_VETO_FAIL_CLOSED);
+    if (vetoFailClosed !== undefined) {
+        overrides.VetoFailClosedOnLLMError = vetoFailClosed;
+    }
+
     return overrides;
 }
 
@@ -267,9 +276,8 @@ export function ResolveGroundingPolicy(
 ): ResolvedGroundingPolicy {
     const cfg = config.grounding;
     const overrides = ReadGroundingRunOverrides(env);
-    const configEndpoint = cfg?.endpoint?.trim();
-    const validConfigEndpoint = configEndpoint && IsAllowedLogprobEndpoint(configEndpoint, env) ? configEndpoint : undefined;
-    const endpoint = overrides.Endpoint ?? validConfigEndpoint;
+    const configEndpoint = cfg?.endpoint?.trim() || undefined;
+    const endpoint = overrides.Endpoint ?? configEndpoint;
 
     return {
         DeterministicGrounding: overrides.DeterministicGrounding ?? cfg?.deterministicGrounding ?? true,
@@ -283,6 +291,7 @@ export function ResolveGroundingPolicy(
         VerifyOrderInvariance: overrides.VerifyOrderInvariance ?? cfg?.verifyOrderInvariance,
         VetoOnlySafetyEnabled: overrides.VetoOnlySafetyEnabled ?? cfg?.vetoOnlySafety ?? false,
         VetoLogOddsThreshold: overrides.VetoLogOddsThreshold ?? cfg?.vetoLogOddsThreshold,
+        VetoFailClosedOnLLMError: overrides.VetoFailClosedOnLLMError ?? cfg?.vetoFailClosed,
     };
 }
 

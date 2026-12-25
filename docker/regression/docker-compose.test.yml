@@ -319,6 +319,7 @@ services:
       MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER: "${MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER:-}"
       MJ_COMPUTER_USE_VETO_SAFETY: "${MJ_COMPUTER_USE_VETO_SAFETY:-}"
       MJ_COMPUTER_USE_VETO_THRESHOLD: "${MJ_COMPUTER_USE_VETO_THRESHOLD:-}"
+      MJ_COMPUTER_USE_VETO_FAIL_CLOSED: "${MJ_COMPUTER_USE_VETO_FAIL_CLOSED:-}"
       EXTRA_METADATA_DIRS: "${EXTRA_METADATA_DIRS:-}"
       # Variable-substitution payload for `{{baseUrl}}`, `{{authUsername}}`,
       # etc. inside test JSONs. Mode A leaves these empty; the entrypoint

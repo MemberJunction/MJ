@@ -292,6 +292,7 @@ Every knob can be set per-test / suite-wide under `Configuration.grounding` or o
 | `MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER` | `true` | Run deterministic shuffled-list pass to veto positional bias (`order_inconsistent`) |
 | `MJ_COMPUTER_USE_VETO_SAFETY` | `false` | Opt into `VetoOnlySafetyGate` pre-action screening (strictly veto-only: never overrides blocks) |
 | `MJ_COMPUTER_USE_VETO_THRESHOLD` | `-1.5` | Optional `log P(yes) - log P(no)` threshold when a local safety model is configured |
+| `MJ_COMPUTER_USE_VETO_FAIL_CLOSED` | `false` | Veto actions if the configured safety LLM call errors or times out instead of degrading to allow |
 
 ### Running the Full Regression Suite
 

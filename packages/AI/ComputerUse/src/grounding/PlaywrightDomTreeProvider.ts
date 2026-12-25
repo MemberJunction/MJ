@@ -27,8 +27,8 @@ const DEFAULT_VIEWPORT_WIDTH_PX = 1280; // Standard desktop browser viewport wid
 /** Default fallback viewport height when Playwright page has no explicit viewport size. */
 const DEFAULT_VIEWPORT_HEIGHT_PX = 720; // Standard desktop browser viewport height fallback
 
-/** Maximum characters collected from visible modal/dialog elements on the page. */
-const MAX_DIALOG_EXTRACT_CHARS = 600; // Bounds extracted dialog copy while keeping heading + body intact
+/** Maximum characters collected from visible modal/dialog elements for deterministic risk/injection scanning. */
+const MAX_DIALOG_EXTRACT_CHARS = 8_000; // Covers long confirmation modals well past the 300-char local LLM prompt cap
 
 /**
  * Browser-side function passed to `page.evaluate` / `adapter.EvaluateInPage` to

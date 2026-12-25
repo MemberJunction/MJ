@@ -558,12 +558,12 @@ function disambiguateTwins(
  *  - 0.9  — a UNIQUE exact role+name match (the common "element moved" drift),
  *           after narrowing to the recorded region when one survives.
  *  - 0.78 — MULTIPLE role+name matches disambiguated by row-proximity to a
- *           unique sibling row anchor from step context (survives row reorder).
+ *           unique full-token sibling row anchor from step context (opt-in via `EnableRowProximity`).
  *  - 0.75 — MULTIPLE role+name matches, one of which sits where the recording
  *           clicked (position breaks the tie; see below).
- *  - 0.65 — a UNIQUE UI control-synonym match (e.g. "Delete" <-> "Remove",
- *           "Settings" <-> "Preferences"), or synonym twins disambiguated by row anchor.
- *  - 0.6  — a UNIQUE name-substring match (label lightly reworded).
+ *  - 0.6  — a UNIQUE name-substring match (label lightly reworded), checked BEFORE
+ *           synonyms; OR a UNIQUE UI control-synonym match (e.g. "Delete" <-> "Remove",
+ *           "Settings" <-> "Preferences") when opted in via `EnableSynonyms`.
  *  - 0.3  — MULTIPLE role+name matches and no positional/anchor evidence (ambiguous;
  *           the LLM seam must disambiguate).
  *  - 0    — nothing plausible, or the recorded target had no role/name.

@@ -34,6 +34,9 @@ export const DEFAULT_LOCAL_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434';
 /** Default Ollama TCP port used to auto-detect Ollama endpoints. */
 const OLLAMA_DEFAULT_PORT = '11434'; // Standard Ollama server port
 
+/** Non-empty sentinel key passed to LlamaCppLLM for test-config endpoints so LlamaCppLLM never falls back to process.env.LLAMACPP_API_KEY. */
+const LLAMACPP_UNTRUSTED_ENDPOINT_NO_AUTH_KEY = 'llama-cpp-no-auth';
+
 /** Loopback / local-host aliases permitted for custom endpoints without explicit remote allowlist. */
 const ALLOWED_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
     '127.0.0.1',
@@ -264,7 +267,7 @@ function resolveDirectProviderLLM(
     if (rawEndpoint && !IsAllowedLogprobEndpoint(rawEndpoint, env)) {
         return {
             Warning:
-                `[LogprobHeal] Endpoint "${RedactEndpointForLog(rawEndpoint) ?? rawEndpoint}" is not permitted ` +
+                `[LogprobHeal] Endpoint "${RedactEndpointForLog(rawEndpoint) ?? '(invalid endpoint)'}" is not permitted ` +
                 `(must be credential-free http(s):// targeting loopback or a host listed in MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS)`,
         };
     }
@@ -331,7 +334,11 @@ function resolveDirectProviderLLM(
         : resolveDefaultLlamaCppEndpoint(env);
     const model = target.Model?.trim() || DEFAULT_LOCAL_LLAMACPP_MODEL;
     // Never forward ambient LLAMACPP_API_KEY to a test-config-supplied custom endpoint.
-    const apiKey = target.ApiKey?.trim() || (hasUntrustedCustomEndpoint ? '' : (env.LLAMACPP_API_KEY?.trim() || ''));
+    // Pass a non-empty placeholder key because LlamaCppLLM treats '' as "fall back to process.env.LLAMACPP_API_KEY".
+    const apiKey = target.ApiKey?.trim()
+        || (hasUntrustedCustomEndpoint
+            ? LLAMACPP_UNTRUSTED_ENDPOINT_NO_AUTH_KEY
+            : (env.LLAMACPP_API_KEY?.trim() || ''));
     const instance = createInstance('LlamaCppLLM', apiKey, endpoint);
     if (!instance) {
         return { Warning: '[LogprobHeal] LlamaCppLLM driver is not registered in ClassFactory' };
@@ -419,7 +426,16 @@ export async function ResolveLogprobLLM(
     deps: LogprobLLMResolverDeps = {}
 ): Promise<LogprobLLMResolutionResult> {
     try {
-        const provider = InferLogprobProvider(target, deps.Env);
+        const env = deps.Env ?? process.env;
+        const rawEndpoint = target.Endpoint?.trim();
+        if (rawEndpoint && !IsAllowedLogprobEndpoint(rawEndpoint, env)) {
+            return {
+                Warning:
+                    `[LogprobHeal] Endpoint "${RedactEndpointForLog(rawEndpoint) ?? '(invalid endpoint)'}" is not permitted ` +
+                    `(must be credential-free http(s):// targeting loopback or a host listed in MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS)`,
+            };
+        }
+        const provider = InferLogprobProvider(target, env);
         if (provider === 'mj-model') {
             return await resolveMJModelLLM(target, deps);
         }

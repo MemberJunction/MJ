@@ -33,26 +33,30 @@ export function LogAddExp(a: number, b: number): number {
  * High-precision app-agnostic UI control synonym groups.
  * Index 0 of each group is the canonical stem; every member in the group maps
  * to that canonical stem for deterministic synonym matching and task ranking.
- * Groups with divergent side effects (e.g. Close vs Finish, OK vs Send,
- * Search vs Filter, Save vs Apply) are intentionally excluded.
+ * Groups with divergent side effects (e.g. Discard vs Delete, Close vs Finish,
+ * OK vs Send, Search vs Filter, Save vs Apply, Edit vs Rename, Next vs Proceed,
+ * Sign Off vs Sign Out) are intentionally excluded.
  */
 const CONTROL_SYNONYM_GROUPS: readonly (readonly string[])[] = [
-    ['delete', 'remove', 'trash', 'discard', 'erase'],
+    ['delete', 'remove', 'trash', 'erase'],
     ['settings', 'preferences', 'options', 'configuration', 'config'],
     ['signin', 'sign in', 'log in', 'login'],
-    ['signout', 'sign out', 'log out', 'logout', 'log off', 'sign off'],
+    ['signout', 'sign out', 'log out', 'logout', 'log off'],
     ['cancel', 'dismiss', 'abort'],
-    ['edit', 'modify', 'rename'],
+    ['edit', 'modify'],
     ['create', 'add', 'new', 'insert'],
     ['refresh', 'reload', 'sync'],
     ['search', 'find', 'lookup'],
     ['export', 'download'],
     ['import', 'upload'],
-    ['next', 'continue', 'proceed', 'forward'],
+    ['next', 'continue', 'forward'],
     ['back', 'previous', 'prev'],
     ['copy', 'duplicate', 'clone'],
     ['view', 'open', 'inspect', 'details'],
 ];
+
+/** Destructive verb tokens that a non-destructive recorded control label may never be mapped into. */
+const DESTRUCTIVE_CONTROL_TOKENS: ReadonlySet<string> = new Set(['delete', 'remove', 'trash', 'erase']);
 
 /** Common UI instruction stop-words excluded when extracting row-anchor keywords. */
 const ANCHOR_STOP_WORDS = new Set<string>([
@@ -129,6 +133,14 @@ export function AreControlNamesSynonymous(recordedName: string, candidateName: s
     if (!rawRecorded || !rawCandidate || rawRecorded === rawCandidate) {
         return false;
     }
+    const leftRawTokens = TokenizeControlText(rawRecorded);
+    const rightRawTokens = TokenizeControlText(rawCandidate);
+    const recordedIsDestructive = leftRawTokens.some(t => DESTRUCTIVE_CONTROL_TOKENS.has(t));
+    const candidateIsDestructive = rightRawTokens.some(t => DESTRUCTIVE_CONTROL_TOKENS.has(t));
+    if (!recordedIsDestructive && candidateIsDestructive) {
+        return false;
+    }
+
     const left = CanonicalizeControlName(rawRecorded);
     const right = CanonicalizeControlName(rawCandidate);
     if (left.length === 0 || left.length !== right.length) {

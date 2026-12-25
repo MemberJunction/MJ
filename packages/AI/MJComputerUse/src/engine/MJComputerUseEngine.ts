@@ -744,6 +744,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     LLM: safetyResolved?.LLM,
                     Model: safetyResolved?.Model,
                     LogOddsThreshold: params.VetoLogOddsThreshold,
+                    FailClosedOnLLMError: params.VetoFailClosedOnLLMError,
                     OnUsageCost: recordCost,
                 },
             };

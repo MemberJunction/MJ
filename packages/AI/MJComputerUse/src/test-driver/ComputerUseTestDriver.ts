@@ -435,6 +435,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                     deterministicGrounding: groundingPolicy.DeterministicGrounding,
                     logprobHealEnabled: groundingPolicy.LogprobHealEnabled,
                     vetoOnlySafetyEnabled: groundingPolicy.VetoOnlySafetyEnabled,
+                    vetoFailClosed: groundingPolicy.VetoFailClosedOnLLMError,
                     model: groundingPolicy.Model,
                     endpoint: RedactEndpointForLog(groundingPolicy.Endpoint),
                     provider: groundingPolicy.Provider,
@@ -2013,7 +2014,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         if (grounding.endpoint && !IsAllowedLogprobEndpoint(grounding.endpoint)) {
             errors.push({
                 category: 'configuration',
-                message: `Invalid grounding.endpoint URL "${RedactEndpointForLog(grounding.endpoint) ?? grounding.endpoint}" — must be credential-free http(s):// targeting loopback or an allowlisted host`,
+                message: `Invalid grounding.endpoint URL "${RedactEndpointForLog(grounding.endpoint) ?? '(invalid URL)'}" — must be credential-free http(s):// targeting loopback or an allowlisted host`,
                 field: 'Configuration.grounding.endpoint',
                 suggestion: 'Set grounding.endpoint to a loopback http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1") without embedded credentials',
             });
@@ -2066,6 +2067,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         if (grounding.VetoOnlySafetyEnabled) {
             params.VetoSafetyEnabled = true;
             params.VetoLogOddsThreshold = grounding.VetoLogOddsThreshold;
+            params.VetoFailClosedOnLLMError = grounding.VetoFailClosedOnLLMError;
             if (!grounding.LogprobHealEnabled && (grounding.Model || grounding.Endpoint || grounding.Provider)) {
                 params.SafetyModelTarget = {
                     Model: grounding.Model,
