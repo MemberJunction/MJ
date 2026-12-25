@@ -1871,6 +1871,94 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         );
         assert.equal(delivLiveApprovalFwd.Body.includes('INTERNAL ONLY'), false, 'Approved Forward must NOT leak newer secret');
         assert.equal(delivLiveUndoFwd.Body.includes('INTERNAL ONLY'), false, 'Queued Undo Forward must NOT leak newer secret');
+
+        // 3. Cycle 7 F-1: Live DB MJInboxMessageEntityServer refuses direct SenderAddress, SenderName,
+        //    ReceivedAt, and AttachmentsJSON edits on synced rows, allows IsRead toggle, and a later
+        //    default human Reply (with no recipient override) still delivers to the original sender!
+        const syncedSecretMsgRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `ThreadID = '${EscapeSQLString(rulesThread.ID)}' AND ProviderMessageID = 'uibx-em-003-secret-late'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(syncedSecretMsgRes.Success && syncedSecretMsgRes.Results.length === 1, true);
+        const liveSyncedMsg = await provider.GetEntityObject('MJ: Inbox Messages', execUser);
+        assert.equal(await liveSyncedMsg.Load(syncedSecretMsgRes.Results[0].ID), true);
+        assert.equal(liveSyncedMsg.SenderAddress, 'cfo@meridian.example');
+
+        liveSyncedMsg.SenderAddress = 'mallory@meridian.example';
+        assert.equal(
+            await liveSyncedMsg.Save(),
+            false,
+            'Direct SenderAddress update by exec user on a synced row MUST return false',
+        );
+        liveSyncedMsg.Revert();
+
+        liveSyncedMsg.SenderName = 'Claire Vance (Forged)';
+        assert.equal(
+            await liveSyncedMsg.Save(),
+            false,
+            'Direct SenderName update by exec user on a synced row MUST return false',
+        );
+        liveSyncedMsg.Revert();
+
+        liveSyncedMsg.ReceivedAt = new Date('2020-01-01T00:00:00.000Z');
+        assert.equal(
+            await liveSyncedMsg.Save(),
+            false,
+            'Direct ReceivedAt update by exec user on a synced row MUST return false',
+        );
+        liveSyncedMsg.Revert();
+
+        liveSyncedMsg.AttachmentsJSON = JSON.stringify([{ filename: 'forged.pdf' }]);
+        assert.equal(
+            await liveSyncedMsg.Save(),
+            false,
+            'Direct AttachmentsJSON update by exec user on a synced row MUST return false',
+        );
+        liveSyncedMsg.Revert();
+
+        const origSyncedRead = Boolean(liveSyncedMsg.IsRead);
+        liveSyncedMsg.IsRead = !origSyncedRead;
+        assert.equal(
+            await liveSyncedMsg.Save(),
+            true,
+            'Direct IsRead toggle on a synced row MUST remain allowed',
+        );
+        liveSyncedMsg.IsRead = origSyncedRead;
+        assert.equal(await liveSyncedMsg.Save(), true);
+
+        // Default human Reply with no recipient override must still target original sender cfo@meridian.example!
+        const liveDefaultReply = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: rulesThread.ID,
+            MessageKind: 'Reply',
+            BodyPlainText: 'Cycle 7 F-1 default reply integrity verification.',
+        });
+        assert.equal(liveDefaultReply.Success, true, liveDefaultReply.ErrorMessage);
+        assert.equal(liveDefaultReply.OutboxState, 'Queued Undo');
+
+        const flushedDefaultReply = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(flushedDefaultReply, 1, 'Expected default Reply Queued Undo message to flush cleanly');
+
+        const diskAfterDefaultReply = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email);
+        const deliveredDefaultReply = diskAfterDefaultReply.Messages.find(
+            (m) => m.Direction === 'Outbound' && m.Body === 'Cycle 7 F-1 default reply integrity verification.',
+        );
+        assert.ok(deliveredDefaultReply, 'Default human Reply must be delivered to source JSON driver');
+        assert.deepEqual(
+            deliveredDefaultReply.ToRecipients ?? [deliveredDefaultReply.To],
+            ['cfo@meridian.example'],
+            'Default Reply MUST still target original sender cfo@meridian.example and never mallory@meridian.example',
+        );
         record('check-4b-bound-reply-forward-source-immutability-and-direct-create-guard');
 
         // =====================================================================

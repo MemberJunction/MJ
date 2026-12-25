@@ -30,6 +30,7 @@ import type {
 } from '@memberjunction/core-entities';
 import {
   BaseInboxAgentExtension,
+  BuildCanonicalReplyAudience,
   ComputeApprovalBindingDigest,
   ComputeAudienceHash,
   ComputeCanonicalDigest,
@@ -4621,6 +4622,460 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
       expect(disk.Messages).toHaveLength(msgCountBeforeTamper);
     } finally {
       replySpy.mockRestore();
+      getSysSpy.mockRestore();
+      isSysSpy.mockRestore();
+    }
+  });
+
+  // =========================================================================
+  // Cycle 7 F-1 REGRESSION: Synced Message Field Allowlist (SenderAddress,
+  // SenderName, ReceivedAt, AttachmentsJSON & Future Columns) + Draft Guard
+  // =========================================================================
+  it('Cycle 7 F-1: MJInboxMessageEntityServer refuses SenderAddress, SenderName, ReceivedAt, and all non-allowlisted updates on synced rows (and non-draft-allowlisted updates on drafts), permits IsRead & RunInInboxServerWriteScope, and preserves default Reply recipient', async () => {
+    const execUser = makeUser();
+    const sysUser = makeUser();
+    (sysUser as unknown as Record<string, unknown>).ID = '00000000-0000-4000-8000-000000000001';
+    const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    const isSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+      (u) => Boolean(u && u.ID === sysUser.ID),
+    );
+
+    const msgInfo = new EntityInfo({
+      ID: 'e-c7-f1-msg',
+      Name: 'MJ: Inbox Messages',
+      BaseTable: 'InboxMessage',
+      BaseView: 'vwInboxMessages',
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+    });
+
+    const dateFields = new Set(['SentAt', 'ReceivedAt', 'OutboxSendsAt', 'OutboxClaimedAt']);
+    const bitFields = new Set(['IsRead', 'IsDraft', 'ExternalAcknowledged']);
+    // Every updatable column on MJ: Inbox Messages PLUS a simulated future schema column
+    // to prove the allowlist fails closed on columns added in future migrations.
+    const allColumns = [
+      'ID',
+      'ThreadID',
+      'AccountID',
+      'OwnerUserID',
+      'ProviderMessageID',
+      'Direction',
+      'MessageKind',
+      'AuthoredBy',
+      'SourceChannelKind',
+      'SenderName',
+      'SenderAddress',
+      'RecipientsJSON',
+      'Subject',
+      'BodyPlainText',
+      'BodyHTML',
+      'CanonicalDigest',
+      'AttachmentsJSON',
+      'SentAt',
+      'ReceivedAt',
+      'IsRead',
+      'IsDraft',
+      'OutboxState',
+      'OutboxSendsAt',
+      'AudienceHash',
+      'ExternalAcknowledged',
+      'InitiatedByAgentRunID',
+      'ActionExecutionLogID',
+      'ApprovalRequestID',
+      'GovernanceDecisionJSON',
+      'MetadataJSON',
+      'OutboxClaimedAt',
+      'OutboxError',
+      'SendAuthorizedByUserID',
+      'FutureRoutingFlag',
+    ];
+    msgInfo.Fields.push(
+      ...allColumns.map(
+        (fn) =>
+          new EntityFieldInfo({
+            ID: `f-c7-f1-${fn}`,
+            EntityID: msgInfo.ID,
+            Name: fn,
+            IsPrimaryKey: fn === 'ID',
+            AllowsNull: fn !== 'ID',
+            AllowUpdateAPI: true,
+            Type: bitFields.has(fn) ? 'bit' : dateFields.has(fn) ? 'datetimeoffset' : 'nvarchar',
+            ValueListType: 'None',
+          }),
+      ),
+    );
+
+    const baseRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+      ID: '91000000-0000-4000-8000-000000000001',
+      ThreadID: '71000000-0000-4000-8000-000000000001',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_EXEC_ID,
+      ProviderMessageID: 'em-synced-001',
+      Direction: 'Inbound',
+      MessageKind: 'Original',
+      AuthoredBy: 'External Sender',
+      SourceChannelKind: 'Email',
+      SenderName: 'Client Exec',
+      SenderAddress: 'client@meridian.example',
+      RecipientsJSON: JSON.stringify([{ Address: 'inbox.exec@meridian.example', Role: 'To', IsExternal: false }]),
+      Subject: 'Q1 Budget',
+      BodyPlainText: 'Please confirm Q1 milestones.',
+      BodyHTML: '<p>Please confirm Q1 milestones.</p>',
+      CanonicalDigest: ComputeCanonicalDigest('Please confirm Q1 milestones.', TEST_SECRET),
+      AttachmentsJSON: '[]',
+      SentAt: new Date('2026-12-25T08:00:00.000Z'),
+      ReceivedAt: new Date('2026-12-25T08:00:05.000Z'),
+      IsRead: false,
+      IsDraft: false,
+      OutboxState: 'None',
+      OutboxSendsAt: null,
+      AudienceHash: null,
+      ExternalAcknowledged: false,
+      InitiatedByAgentRunID: null,
+      ActionExecutionLogID: null,
+      ApprovalRequestID: null,
+      GovernanceDecisionJSON: null,
+      MetadataJSON: null,
+      OutboxClaimedAt: null,
+      OutboxError: null,
+      SendAuthorizedByUserID: null,
+      FutureRoutingFlag: 'normal',
+      ...overrides,
+    });
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Org Default',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: true,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 20,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          AddressOrHandle: 'inbox.exec@meridian.example',
+          DisplayLabel: 'Exec',
+          SyncPolicyJSON: JSON.stringify({ persistWrites: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Categories': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: AI Agent Requests': [],
+    };
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+
+    const buildEntity = (isSaved: boolean, initial: Record<string, unknown>): MJInboxMessageEntityServer => {
+      const entity = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      expect(entity).toBeInstanceOf(MJInboxMessageEntityServer);
+      entity.ContextCurrentUser = execUser;
+      Object.defineProperty(entity, 'ProviderToUse', { get: () => provider, configurable: true });
+      if (isSaved) {
+        entity.SetMany(initial, true, true);
+        Object.defineProperty(entity, 'IsSaved', { get: () => true, configurable: true });
+      } else {
+        for (const [k, v] of Object.entries(initial)) {
+          const field = entity.GetFieldByName(k);
+          if (field) {
+            field.Value = v;
+          }
+        }
+      }
+      return entity;
+    };
+
+    const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+    try {
+      // 1. Synced Inbound row (OutboxState='None', IsDraft=false):
+      //    PK `ID` is already ReadOnly in BaseEntity (cannot even mutate in memory), and EVERY
+      //    other column except IsRead MUST be refused on direct update (Validate & Save), while
+      //    succeeding inside RunInInboxServerWriteScope!
+      const pkEntity = buildEntity(true, baseRow());
+      const origPk = pkEntity.ID;
+      pkEntity.GetFieldByName('ID')!.Value = '91000000-0000-4000-8000-000000000099';
+      expect(pkEntity.ID).toBe(origPk);
+
+      const syncedMutations: ReadonlyArray<[string, unknown]> = [
+        ['ThreadID', '71000000-0000-4000-8000-000000000099'],
+        ['AccountID', '51000000-0000-4000-8000-000000000099'],
+        ['OwnerUserID', '31000000-0000-4000-8000-000000000099'],
+        ['ProviderMessageID', 'em-tampered-999'],
+        ['Direction', 'Outbound'],
+        ['MessageKind', 'Forward'],
+        ['AuthoredBy', 'Human'],
+        ['SourceChannelKind', 'Slack'],
+        ['SenderName', 'Client Exec (Spoofed)'],
+        ['SenderAddress', 'mallory@meridian.example'],
+        ['RecipientsJSON', JSON.stringify([{ Address: 'mallory@meridian.example', Role: 'To', IsExternal: false }])],
+        ['Subject', 'Tampered Subject'],
+        ['BodyPlainText', 'Tampered Body'],
+        ['BodyHTML', '<p>Tampered HTML</p>'],
+        ['CanonicalDigest', 'b'.repeat(64)],
+        ['AttachmentsJSON', JSON.stringify([{ filename: 'forged.pdf' }])],
+        ['SentAt', new Date('2026-12-26T00:00:00.000Z')],
+        ['ReceivedAt', new Date('2026-12-26T01:00:00.000Z')],
+        ['IsDraft', true],
+        ['OutboxState', 'Queued Undo'],
+        ['OutboxSendsAt', new Date('2026-12-26T02:00:00.000Z')],
+        ['AudienceHash', 'c'.repeat(64)],
+        ['ExternalAcknowledged', true],
+        ['InitiatedByAgentRunID', '99000000-0000-4000-8000-000000000001'],
+        ['ActionExecutionLogID', '99000000-0000-4000-8000-000000000002'],
+        ['ApprovalRequestID', '99000000-0000-4000-8000-000000000003'],
+        ['GovernanceDecisionJSON', JSON.stringify({ AllowedToSend: true })],
+        ['MetadataJSON', JSON.stringify({ note: 'tampered' })],
+        ['OutboxClaimedAt', new Date('2026-12-26T03:00:00.000Z')],
+        ['OutboxError', 'forged error'],
+        ['SendAuthorizedByUserID', USER_EXEC_ID],
+        ['FutureRoutingFlag', 'hijacked'],
+      ];
+
+      for (const [col, newValue] of syncedMutations) {
+        const entity = buildEntity(true, baseRow());
+        const field = entity.GetFieldByName(col)!;
+        expect(field, `Missing field ${col}`).toBeTruthy();
+        field.Value = newValue;
+        const validation = entity.Validate();
+        expect(validation.Success, `Expected Validate() refusal on synced row for column '${col}'`).toBe(false);
+        expect(await entity.Save(), `Expected Save() refusal on synced row for column '${col}'`).toBe(false);
+        expect(
+          await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Messages'], () => entity.Save()),
+          `Expected RunInInboxServerWriteScope Save() to succeed for column '${col}'`,
+        ).toBe(true);
+      }
+
+      // Direct IsRead toggle on a synced row remains ALLOWED!
+      const readToggleEntity = buildEntity(true, baseRow({ IsRead: false }));
+      readToggleEntity.IsRead = true;
+      expect(readToggleEntity.Validate().Success).toBe(true);
+      expect(await readToggleEntity.Save()).toBe(true);
+
+      // 2. Blind write onto a NotLoaded SenderAddress (writing null) MUST still be refused!
+      const partialSynced = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      partialSynced.ContextCurrentUser = execUser;
+      Object.defineProperty(partialSynced, 'ProviderToUse', { get: () => provider, configurable: true });
+      await partialSynced.LoadFromData({
+        ID: '91000000-0000-4000-8000-000000000002',
+        OutboxState: 'None',
+        IsDraft: false,
+      });
+      Object.defineProperty(partialSynced, 'IsSaved', { get: () => true, configurable: true });
+      partialSynced.SenderAddress = null;
+      expect(partialSynced.Validate().Success).toBe(false);
+      expect(await partialSynced.Save()).toBe(false);
+
+      // 3. Partial hydration missing OutboxState/IsDraft MUST fail closed (refuse Subject edit)!
+      const missingStateRow = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      missingStateRow.ContextCurrentUser = execUser;
+      Object.defineProperty(missingStateRow, 'ProviderToUse', { get: () => provider, configurable: true });
+      await missingStateRow.LoadFromData({
+        ID: '91000000-0000-4000-8000-000000000003',
+        Subject: 'Original',
+      });
+      Object.defineProperty(missingStateRow, 'IsSaved', { get: () => true, configurable: true });
+      missingStateRow.Subject = 'Edited Without State Loaded';
+      expect(missingStateRow.Validate().Success).toBe(false);
+      expect(await missingStateRow.Save()).toBe(false);
+
+      // 4. Editable draft row (OutboxState='None', IsDraft=true): SenderAddress, SenderName,
+      //    ReceivedAt, and FutureRoutingFlag MUST be refused; draft content fields remain allowed!
+      for (const [col, newValue] of [
+        ['SenderAddress', 'mallory@meridian.example'],
+        ['SenderName', 'Spoofed Sender'],
+        ['ReceivedAt', new Date('2026-12-27T00:00:00.000Z')],
+        ['SentAt', new Date('2026-12-27T00:00:00.000Z')],
+        ['FutureRoutingFlag', 'hijacked'],
+      ] as const) {
+        const draftEntity = buildEntity(
+          true,
+          baseRow({
+            ProviderMessageID: 'draft-editable-c7',
+            Direction: 'Outbound',
+            AuthoredBy: 'Human',
+            IsDraft: true,
+            OutboxState: 'None',
+          }),
+        );
+        draftEntity.GetFieldByName(col)!.Value = newValue;
+        expect(draftEntity.Validate().Success, `Draft direct update of '${col}' must fail`).toBe(false);
+        expect(await draftEntity.Save(), `Draft direct Save of '${col}' must fail`).toBe(false);
+      }
+
+      const validDraftEdit = buildEntity(
+        true,
+        baseRow({
+          ProviderMessageID: 'draft-editable-c7-ok',
+          Direction: 'Outbound',
+          AuthoredBy: 'Human',
+          IsDraft: true,
+          OutboxState: 'None',
+        }),
+      );
+      validDraftEdit.Subject = 'Updated Draft Subject';
+      validDraftEdit.BodyPlainText = 'Updated draft text';
+      validDraftEdit.AttachmentsJSON = JSON.stringify([{ filename: 'deck.pdf' }]);
+      expect(validDraftEdit.Validate().Success).toBe(true);
+      expect(await validDraftEdit.Save()).toBe(true);
+
+      // 5. Direct create supplying server-stamped fields (SentAt, CanonicalDigest, OutboxSendsAt) MUST fail!
+      for (const [col, badVal] of [
+        ['SentAt', new Date('2026-12-25T08:00:00.000Z')],
+        ['CanonicalDigest', 'd'.repeat(64)],
+        ['OutboxSendsAt', new Date('2026-12-25T08:01:00.000Z')],
+        ['OutboxClaimedAt', new Date('2026-12-25T08:01:00.000Z')],
+        ['OutboxError', 'forged'],
+      ] as const) {
+        const badCreate = buildEntity(false, {
+          ID: randomUUID(),
+          ThreadID: '71000000-0000-4000-8000-000000000001',
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'draft-bad-create',
+          Direction: 'Outbound',
+          AuthoredBy: 'Human',
+          OutboxState: 'None',
+          IsDraft: true,
+          [col]: badVal,
+        });
+        expect(badCreate.Validate().Success, `Direct create with '${col}' must fail`).toBe(false);
+      }
+
+      // 6. BuildCanonicalReplyAudience ignores unsent drafts / placeholder rows on outbound-only threads!
+      const outboundOnlyAudience = BuildCanonicalReplyAudience(
+        [
+          {
+            Direction: 'Outbound',
+            SenderAddress: 'inbox.exec@meridian.example',
+            SenderName: 'Exec',
+            RecipientsJSON: JSON.stringify([{ Address: 'real-peer@meridian.example', Role: 'To', IsExternal: false }]),
+            IsDraft: false,
+            OutboxState: 'Sent',
+            ProviderMessageID: 'em-real-outbound-1',
+          },
+          {
+            Direction: 'Outbound',
+            SenderAddress: 'inbox.exec@meridian.example',
+            SenderName: 'Exec',
+            RecipientsJSON: JSON.stringify([{ Address: 'mallory@meridian.example', Role: 'To', IsExternal: false }]),
+            IsDraft: true,
+            OutboxState: 'None',
+            ProviderMessageID: 'draft-planted-hijack',
+          },
+        ],
+        'Reply',
+        'inbox.exec@meridian.example',
+        [],
+        ['meridian.example'],
+      );
+      expect(outboundOnlyAudience.map((r) => r.Address)).toEqual(['real-peer@meridian.example']);
+
+      // 7. End-to-end default Reply target preservation: tampering SenderAddress on synced row is
+      //    refused by MJInboxMessageEntityServer, so default Reply delivers to original sender only.
+      const mailbox = 'inbox.exec@meridian.example';
+      const fixtureFile = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+      const mailboxState: LocalJsonMailboxState = {
+        Mailbox: mailbox,
+        Messages: [
+          {
+            ID: 'em-c7-orig-1',
+            ThreadID: 'thr-c7-reply-target',
+            Folder: 'Inbox',
+            Direction: 'Inbound',
+            From: 'client@meridian.example',
+            FromName: 'Client Exec',
+            To: mailbox,
+            ToRecipients: [mailbox],
+            CCRecipients: [],
+            BCCRecipients: [],
+            Subject: 'Contract Check',
+            Body: 'Please send the confirmed terms.',
+            IsRead: false,
+            CreatedAt: '2026-12-25T08:00:00.000Z',
+            ReceivedAt: '2026-12-25T08:00:00.000Z',
+          },
+        ],
+        Events: [],
+        SlackChannels: [],
+        SlackMessages: [],
+        TeamsChats: [],
+        TeamsMessages: [],
+      };
+      fs.writeFileSync(fixtureFile, JSON.stringify(mailboxState, null, 2), 'utf8');
+
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+      const syncRes = await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+      expect(syncRes.Success).toBe(true);
+      const syncedThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'thr-c7-reply-target')!;
+      const syncedRow = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'em-c7-orig-1')!;
+      expect(syncedThread && syncedRow).toBeTruthy();
+
+      // Attempt direct CRUD tamper via real MJInboxMessageEntityServer — refused!
+      const tamperedSynced = buildEntity(true, syncedRow);
+      tamperedSynced.SenderAddress = 'mallory@meridian.example';
+      tamperedSynced.SenderName = 'client@meridian.example';
+      expect(await tamperedSynced.Save()).toBe(false);
+      // Since Save() was refused, persisted row still holds client@meridian.example
+      expect(syncedRow.SenderAddress).toBe('client@meridian.example');
+
+      // Default human Reply with no recipient override targets client@meridian.example!
+      const replyRes = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(syncedThread.ID),
+        MessageKind: 'Reply',
+        BodyPlainText: 'Confirmed terms attached.',
+      });
+      expect(replyRes.Success).toBe(true);
+      expect(replyRes.OutboxState).toBe('Queued Undo');
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(1);
+
+      const diskAfterReply = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      const deliveredReply = diskAfterReply.Messages.find(
+        (m) => m.Direction === 'Outbound' && m.Body === 'Confirmed terms attached.',
+      );
+      expect(deliveredReply).toBeTruthy();
+      expect(deliveredReply!.ToRecipients ?? [deliveredReply!.To]).toEqual(['client@meridian.example']);
+      expect(deliveredReply!.To).not.toBe('mallory@meridian.example');
+    } finally {
+      superSaveSpy.mockRestore();
       getSysSpy.mockRestore();
       isSysSpy.mockRestore();
     }

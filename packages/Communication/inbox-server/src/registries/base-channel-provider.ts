@@ -40,7 +40,10 @@ import {
   NormalizeCanonicalText,
   type InboxRecipient,
 } from '../crypto/inbox-crypto.js';
-import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
+import {
+  IsPlaceholderProviderMessageId,
+  RunInInboxServerWriteScope,
+} from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 import {
   BuildComposeTargetProviderThreadId,
@@ -465,7 +468,10 @@ export function ClassifyRecipientsServerSide(
  * and optional caller-supplied recipients (used for `Original` / `Forward`).
  */
 export function BuildCanonicalReplyAudience(
-  messages: ReadonlyArray<Pick<MJInboxMessageEntity, 'Direction' | 'SenderAddress' | 'SenderName' | 'RecipientsJSON'>>,
+  messages: ReadonlyArray<
+    Pick<MJInboxMessageEntity, 'Direction' | 'SenderAddress' | 'SenderName' | 'RecipientsJSON'> &
+      Partial<Pick<MJInboxMessageEntity, 'IsDraft' | 'OutboxState' | 'ProviderMessageID'>>
+  >,
   messageKind: MJInboxMessageEntity['MessageKind'],
   selfAddress: string | null | undefined,
   requestedRecipients: ReadonlyArray<InboxRecipient>,
@@ -483,7 +489,28 @@ export function BuildCanonicalReplyAudience(
     return ClassifyRecipientsServerSide(requestedRecipients, internalDomains);
   }
 
-  const latestInbound = [...messages].reverse().find((m) => m.Direction === 'Inbound') ?? messages[messages.length - 1];
+  // Ignore unsent drafts and non-sent placeholder rows so direct draft creation cannot hijack
+  // the default reply recipient on an outbound-only thread (while still allowing server-sent
+  // 202 `graph-sent-*` messages whose OutboxState is 'Sent' and IsDraft is false).
+  const eligibleMessages = messages.filter((m) => {
+    if (m.IsDraft) return false;
+    if (m.OutboxState && m.OutboxState !== 'None' && m.OutboxState !== 'Sent') return false;
+    if (
+      m.ProviderMessageID !== undefined &&
+      m.OutboxState !== 'Sent' &&
+      IsPlaceholderProviderMessageId(m.ProviderMessageID)
+    ) {
+      return false;
+    }
+    return true;
+  });
+  if (eligibleMessages.length === 0) {
+    return [];
+  }
+
+  const latestInbound =
+    [...eligibleMessages].reverse().find((m) => m.Direction === 'Inbound') ??
+    eligibleMessages[eligibleMessages.length - 1];
   const byAddress = new Map<string, InboxRecipient>();
 
   const addCandidate = (address: string | null | undefined, name: string | null | undefined, role: InboxRecipient['Role']): void => {
