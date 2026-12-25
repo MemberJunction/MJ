@@ -2263,7 +2263,17 @@ ${this.buildExternallyConnectableMatcherSource()}
     };
   }
 
+  // SECURITY (P0-1 & CWS Compliance): Evaluate portal origin allowlist BEFORE touching page DOM.
+  // NEVER stamp data-mj-extension-* attributes onto <html> of arbitrary third-party websites —
+  // ONLY expose the portal readiness handshake and main-world bridge on origins explicitly
+  // authorized in EXTERNALLY_CONNECTABLE_MATCHES.
+  const currentPageHref = (typeof window !== 'undefined' && window.location && window.location.href) || '';
+  const IS_ALLOWED_PORTAL_ORIGIN = matchesExternallyConnectable(currentPageHref, EXTERNALLY_CONNECTABLE_MATCHES);
+
   function ensureReadyAttributes() {
+    if (!IS_ALLOWED_PORTAL_ORIGIN) {
+      return;
+    }
     if (document.documentElement) {
       if (document.documentElement.getAttribute('data-mj-extension-content-script') !== 'ready') {
         document.documentElement.setAttribute('data-mj-extension-content-script', 'ready');
@@ -2486,22 +2496,15 @@ ${this.buildExternallyConnectableMatcherSource()}
     }
   }
 
-  ensureReadyAttributes();
-  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
-    const attrObserver = new MutationObserver(() => ensureReadyAttributes());
-    attrObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-mj-extension-content-script', 'data-mj-extension-brand']
-    });
-  }
-
-  // SECURITY (P0-1): Only attach main-world DOM portal handoff bridges on origins explicitly
-  // authorized in EXTERNALLY_CONNECTABLE_MATCHES, and NEVER permit MJ_CS_*, MJ_EXT_FORWARD_TO_ACTIVE_TAB,
-  // MJ_EXT_GET_ACTIVE_TAB, or MJ_EXT_CDP_* from any web page.
-  const currentPageHref = (typeof window !== 'undefined' && window.location && window.location.href) || '';
-  const IS_ALLOWED_PORTAL_ORIGIN = matchesExternallyConnectable(currentPageHref, EXTERNALLY_CONNECTABLE_MATCHES);
-
   if (IS_ALLOWED_PORTAL_ORIGIN) {
+    ensureReadyAttributes();
+    if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+      const attrObserver = new MutationObserver(() => ensureReadyAttributes());
+      attrObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-mj-extension-content-script', 'data-mj-extension-brand']
+      });
+    }
     // Forward live host portal conversation & realtime session updates (mj-ext-host-sync) to the extension
     document.addEventListener('mj-ext-host-sync', (ev) => {
       const detail = (ev && ev.detail) || {};
@@ -3762,10 +3765,11 @@ globalThis.__MJ_EXTENSION_BRAND_PROFILE__ = ${JSON.stringify(profile, null, 2)};
         const pageTitle = this.escapeHtml(profile.SidePanelHeaderTitle ?? profile.BrandName);
         const safeSlug = this.escapeHtml(profile.BrandSlug);
         return `<!DOCTYPE html>
-<html lang="en" data-theme="light" data-theme-overlay="${safeSlug}">
+<html lang="en" data-theme-overlay="${safeSlug}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>${pageTitle}</title>
   <base href="./sidepanel-app/" />
   <link rel="stylesheet" href="styles.css" />
@@ -3836,10 +3840,11 @@ try {
         const safeSlug = this.escapeHtml(profile.BrandSlug);
         const safeAssistantName = this.escapeHtml(profile.AssistantDisplayName);
         return `<!DOCTYPE html>
-<html lang="en" data-theme="light" data-theme-overlay="${safeSlug}">
+<html lang="en" data-theme-overlay="${safeSlug}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Enable Microphone — ${safeAssistantName}</title>
   <link rel="stylesheet" href="brand-theme.css" />
   <style>

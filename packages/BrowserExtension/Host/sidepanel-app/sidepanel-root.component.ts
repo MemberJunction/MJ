@@ -62,16 +62,19 @@ import {
   PlaybookStepExecuteEvent,
 } from '@memberjunction/ng-browser-extension';
 import {
+  BrowserContextEngine,
   BrowserControlBackendMode,
   type BrowserExecutionGuard,
   BrowserPageStateSnapshot,
   BrowserPlaybookDefinition,
   ChromeDebuggerBrowserAdapter,
+  CoachMarkPlaybookProvider,
   ControlModeCascade,
   DomainPolicyPreferencesStore,
   EnterpriseManagedPolicy,
   ExtensionBrandProfile,
   ExtensionBrowserAdapter,
+  ExtensionContextProviderRegistry,
   ExtensionOAuthProviderConfig,
   ExtensionOAuthProviderKind,
   ExtensionRunPrivacyMode,
@@ -80,16 +83,21 @@ import {
   type IChromeDebuggerTransport,
   type IContentScriptDomBridge,
   type IMJCredentialVaultWriter,
+  InboxCaptureProvider,
+  type InboxCaptureVisibilityMode,
   IsAllowedNavigationUrlScheme,
+  LoadReferenceExtensionContextProviders,
   LocalBrowserChannel,
   MatchesExternallyConnectable,
   ModelBlindSecretVaultPipe,
   type PreActSupervisorContext,
   type PreActSupervisorHook,
   RuntimeBrandKitHydrator,
+  type RuntimeLoginScreenLogos,
   SensitivePageGuard,
   SupportPermissionLadder,
   SupportPermissionLevel,
+  type UndoableInboxCaptureHandle,
 } from '@memberjunction/browser-extension-core';
 import type {
   ChromeExtensionNamespace,
@@ -98,6 +106,7 @@ import type {
   SidePanelWindowGlobals,
 } from './chrome-extension-ambient';
 import type {
+  ConnectedAppProviderItem,
   ContextualQuickActionItem,
   DiscoveredAuthProviderCatalogEntry,
   InteractiveElementRoleFilter,
@@ -105,10 +114,16 @@ import type {
   LivePageContextDossier,
   MjHostSessionExtractResult,
   PersistedAuthSession,
+  SidePanelColorTheme,
+  SidePanelInboxCaptureItem,
+  SidePanelRecentNote,
   SyncedConversationMessage,
 } from './chrome-extension-types';
 
-type SidePanelTabId = 'context' | 'chat' | 'playbooks';
+type SidePanelTabId = 'overview' | 'chat' | 'inbox' | 'guide';
+type SidePanelTabInput = SidePanelTabId | 'context' | 'playbooks';
+
+LoadReferenceExtensionContextProviders();
 
 /** Name of the canonical `MJ: Templates` record holding active Side Panel instructions. */
 export const BROWSER_EXTENSION_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE_NAME =
@@ -398,6 +413,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
       [attr.data-brand-slug]="BrandProfile.BrandSlug"
       [attr.data-assistant-name]="BrandProfile.AssistantDisplayName"
       [attr.data-agent-tab-label]="AgentTabLabel"
+      [attr.data-theme]="ActiveTheme"
+      [attr.data-under-the-hood]="UnderTheHoodEnabled ? 'true' : 'false'"
       [attr.data-ready]="IsBootstrapped ? 'true' : null"
       [attr.data-default-backend]="BrandProfile.DefaultControlBackend"
       [attr.data-last-oauth-url]="LastOAuthUrl"
@@ -425,15 +442,29 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           <div class="mj-brand-copy">
             <div class="mj-brand-title-row">
               <h1 class="mj-sidepanel-title">{{ BrandProfile.AssistantDisplayName }}</h1>
-              <span id="mj-active-host-badge" class="mj-host-badge" [title]="ActiveTabUrl">
-                <i class="fa-solid fa-globe" aria-hidden="true"></i>
-                {{ ActiveHostLabel }}
-              </span>
+              @if (UnderTheHoodEnabled) {
+                <span id="mj-tech-header-chip" class="mj-tech-chip">MV3 Side Panel · Live RLS</span>
+              }
             </div>
-            <p class="mj-sidepanel-tagline">{{ BrandProfile.Tagline }}</p>
+            <p class="mj-sidepanel-tagline">{{ ActiveHostLabel }}</p>
           </div>
         </div>
         <div class="mj-header-actions">
+          <button
+            id="mj-btn-toggle-theme"
+            type="button"
+            class="mj-icon-btn"
+            [title]="ActiveTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+            [attr.aria-label]="ActiveTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+            [attr.aria-pressed]="ActiveTheme === 'dark'"
+            (click)="OnToggleTheme()"
+          >
+            @if (ActiveTheme === 'dark') {
+              <i class="fa-solid fa-sun" aria-hidden="true"></i>
+            } @else {
+              <i class="fa-solid fa-moon" aria-hidden="true"></i>
+            }
+          </button>
           <button
             id="mj-btn-toggle-auth"
             type="button"
@@ -463,12 +494,17 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           <button
             id="mj-btn-toggle-settings"
             type="button"
-            class="mj-icon-btn"
-            title="Settings"
-            aria-label="Settings"
+            class="mj-icon-btn mj-settings-gear-btn"
+            [class.active]="SettingsDrawerOpen"
+            title="Connected Apps &amp; Settings"
+            aria-label="Connected Apps and Settings"
+            [attr.aria-expanded]="SettingsDrawerOpen"
             (click)="OnToggleSettingsDrawer()"
           >
-            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            <i class="fa-solid fa-gear" aria-hidden="true"></i>
+            @if (UnderTheHoodEnabled) {
+              <span class="mj-icon-active-dot" aria-hidden="true"></span>
+            }
           </button>
         </div>
       </header>
@@ -597,21 +633,74 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         </details>
       </section>
 
-      <!-- Collapsible Settings Drawer (plain-English controls; technical options tucked under Advanced) -->
+      <!-- Level 2 / Level 3 Connected Apps & Settings Drawer -->
       <section
         id="mj-settings-drawer"
-        class="mj-drawer"
+        class="mj-drawer mj-connected-apps-drawer"
         [class.open]="SettingsDrawerOpen"
-        aria-label="Assistant Settings"
+        aria-label="Connected Apps and Settings"
       >
         <div class="mj-drawer-header">
-          <strong class="mj-drawer-title">
-            Assistant Settings
-            @if (ManagedPolicyActive) {
-              <span id="mj-mdm-enforced-badge" class="mj-badge mj-badge-info">Managed by IT</span>
-            }
-          </strong>
+          <div class="mj-drawer-title-group">
+            <button
+              id="mj-btn-close-settings"
+              type="button"
+              class="mj-icon-btn"
+              aria-label="Close Connected Apps"
+              (click)="OnToggleSettingsDrawer()"
+            >
+              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+            </button>
+            <strong class="mj-drawer-title">
+              Connected Apps
+              @if (ManagedPolicyActive) {
+                <span id="mj-mdm-enforced-badge" class="mj-badge mj-badge-info">Managed by IT</span>
+              }
+            </strong>
+          </div>
+          <span id="mj-active-apps-count" class="mj-badge mj-badge-neutral">
+            {{ ActiveConnectedAppCount }} of {{ ConnectedApps.length }} active
+          </span>
         </div>
+
+        <p class="mj-drawer-copy">
+          Choose which workspace apps enrich the pages you visit. Changes take effect immediately.
+        </p>
+
+        <div class="mj-connected-apps-list">
+          @for (app of ConnectedApps; track app.Key) {
+            <div class="mj-app-row-card">
+              <div class="mj-app-row-main">
+                <div class="mj-app-icon-box" aria-hidden="true">
+                  <i [class]="app.IconClass"></i>
+                </div>
+                <div class="mj-app-row-copy">
+                  <div class="mj-app-friendly-name">{{ app.FriendlyName }}</div>
+                  <div class="mj-app-friendly-desc">{{ app.FriendlyDescription }}</div>
+                  @if (UnderTheHoodEnabled) {
+                    <div class="mj-app-tech-meta">
+                      <div class="mj-mono-code">{{ app.DriverClassName }}</div>
+                      <div class="mj-app-tech-sub">{{ app.OpenAppSlug }} · {{ app.PriorityLabel }} · {{ app.UrlPatternSummary }}</div>
+                    </div>
+                  }
+                </div>
+              </div>
+              <button
+                type="button"
+                class="mj-switch-btn"
+                role="switch"
+                [attr.aria-checked]="app.Enabled ? 'true' : 'false'"
+                [attr.aria-label]="'Toggle ' + app.FriendlyName"
+                [attr.data-toggle-app]="app.Key"
+                (click)="OnToggleConnectedApp(app.Key)"
+              >
+                <span class="mj-switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
+          }
+        </div>
+
+        <div class="mj-drawer-section-label">Page Access &amp; Permissions</div>
         <div class="mj-trust-row">
           <select
             id="mj-select-exposure"
@@ -652,11 +741,52 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
             Clear
           </button>
         </div>
-        <details id="mj-settings-advanced-details" class="mj-advanced-details">
-          <summary class="mj-advanced-summary">Advanced (Developers)</summary>
-          <div class="mj-advanced-body">
-            <div class="mj-el-counter">Interactive elements detected: <strong id="mj-el-count">{{ GroundedElementCount }}</strong></div>
-            <label class="mj-field-label" for="mj-select-backend">Browser action engine</label>
+
+        <div class="mj-drawer-section-label">Advanced</div>
+        <div class="mj-app-row-card" [class.mj-app-row-dashed]="UnderTheHoodEnabled">
+          <div class="mj-app-row-main">
+            <div class="mj-app-icon-box" aria-hidden="true">
+              <i class="fa-solid fa-code"></i>
+            </div>
+            <div class="mj-app-row-copy">
+              <div class="mj-app-friendly-name">Technical Details (Under the Hood)</div>
+              <div class="mj-app-friendly-desc">
+                Show provider driver classes, priority rules, security scopes &amp; package slugs for admins
+              </div>
+            </div>
+          </div>
+          <button
+            id="mj-switch-under-the-hood"
+            type="button"
+            class="mj-switch-btn"
+            role="switch"
+            [attr.aria-checked]="UnderTheHoodEnabled ? 'true' : 'false'"
+            aria-label="Toggle Technical Details (Under the Hood)"
+            (click)="OnToggleUnderTheHood()"
+          >
+            <span class="mj-switch-thumb" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        @if (UnderTheHoodEnabled) {
+          <div id="mj-drawer-tech-inspector" class="mj-tech-inspector" aria-label="Technical Registry Inspector">
+            <div class="mj-tech-inspector-head">
+              <span>&#64;RegisterClass Registry</span>
+              <span class="mj-mono-code">BaseExtensionContextProvider</span>
+            </div>
+            <div class="mj-tech-kv">
+              <span class="mj-tech-k">Permission Mode</span>
+              <span class="mj-mono-code">CWS activeTab + Optional Hosts</span>
+            </div>
+            <div class="mj-tech-kv">
+              <span class="mj-tech-k">Data Security</span>
+              <span class="mj-mono-code">User-Scoped Live RLS / FLS</span>
+            </div>
+            <div class="mj-tech-kv">
+              <span class="mj-tech-k">Detected Elements</span>
+              <strong id="mj-el-count" class="mj-mono-code">{{ GroundedElementCount }}</strong>
+            </div>
+            <label class="mj-field-label mj-top-gap" for="mj-select-backend">Browser action engine</label>
             <select
               id="mj-select-backend"
               class="mj-select"
@@ -671,13 +801,23 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               }
             </select>
           </div>
-        </details>
+        }
       </section>
 
-      <!-- Status Toast -->
+      <!-- Status Toast (with optional 10s Undo button for Unified Inbox captures) -->
       @if (ToastMessage) {
         <div id="mj-status-toast" class="mj-status-toast visible" role="status" aria-live="polite">
-          {{ ToastMessage }}
+          <span class="mj-toast-copy">{{ ToastMessage }}</span>
+          @if (ToastUndoLabel && ToastUndoCallback) {
+            <button
+              id="mj-btn-toast-undo"
+              type="button"
+              class="mj-ext-btn mj-ext-btn-xs mj-ext-btn-primary"
+              (click)="OnToastUndo()"
+            >
+              {{ ToastUndoLabel }}
+            </button>
+          }
         </div>
       }
 
@@ -709,163 +849,365 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         </div>
       }
 
-      <!-- Primary 3-Tab Strip (opens straight to Agent chat) -->
-      <nav class="mj-nav-tabs" aria-label="Extension Views">
+      <!-- Primary 4-Tab Bar (Level 1 Calm Glance: Overview · Chat · Inbox · Guide) -->
+      <nav class="mj-nav-tabs" role="tablist" aria-label="Side Panel Views">
         <button
           type="button"
+          role="tab"
+          class="mj-nav-tab"
+          [class.active]="ActiveTab === 'overview'"
+          [attr.aria-selected]="ActiveTab === 'overview' ? 'true' : 'false'"
+          data-tab="overview"
+          (click)="SwitchTab('overview')"
+        >
+          Overview
+        </button>
+        <button
+          type="button"
+          role="tab"
           class="mj-nav-tab"
           [class.active]="ActiveTab === 'chat'"
+          [attr.aria-selected]="ActiveTab === 'chat' ? 'true' : 'false'"
           data-tab="chat"
           (click)="SwitchTab('chat')"
         >
-          {{ AgentTabLabel }}
+          Chat
         </button>
         <button
           type="button"
+          role="tab"
           class="mj-nav-tab"
-          [class.active]="ActiveTab === 'context'"
-          data-tab="context"
-          (click)="SwitchTab('context')"
+          [class.active]="ActiveTab === 'inbox'"
+          [attr.aria-selected]="ActiveTab === 'inbox' ? 'true' : 'false'"
+          data-tab="inbox"
+          (click)="SwitchTab('inbox')"
         >
-          This Page
+          Inbox
         </button>
         <button
           type="button"
+          role="tab"
           class="mj-nav-tab"
-          [class.active]="ActiveTab === 'playbooks'"
-          data-tab="playbooks"
-          (click)="SwitchTab('playbooks')"
+          [class.active]="ActiveTab === 'guide'"
+          [attr.aria-selected]="ActiveTab === 'guide' ? 'true' : 'false'"
+          data-tab="guide"
+          (click)="SwitchTab('guide')"
         >
-          Quick Help
+          Guide
         </button>
       </nav>
 
       <!-- Main Viewport -->
       <main id="mj-sidepanel-context-view" class="mj-main-viewport" [class.mj-chat-active]="ActiveTab === 'chat'">
-        <!-- TAB 1: CONTEXT -->
-        @if (ActiveTab === 'context') {
+        <!-- TAB 1: OVERVIEW (Level 1 Calm Glance + Level 2 Disclosures + Level 3 Opt-In Inspector) -->
+        @if (ActiveTab === 'overview') {
           <div class="mj-tab-scroll">
             @if (PageSnapshot?.IsAuthOrMfaScreen) {
               <div class="mj-sensitive-banner" role="alert">
-                🔒 <strong>Sensitive Login / MFA Screen Detected</strong> — Password, OTP, and payment inputs are automatically redacted before context leaves the page.
+                <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                <strong>Sensitive Login / MFA Screen Detected</strong> — Password, OTP, and payment inputs are automatically protected before context leaves the page.
               </div>
             }
 
-            @if (PageDossier; as dossier) {
-              <article class="mj-card">
-                <div class="mj-entity-hero">
-                  <div class="mj-entity-avatar" aria-hidden="true">{{ GetInitials(dossier.DisplayName) }}</div>
-                  <div class="mj-entity-hero-body">
-                    <div class="mj-entity-title-row">
-                      <h2 class="mj-entity-name">{{ dossier.DisplayName }}</h2>
-                      @if (dossier.MatchedInMJ) {
-                        <span class="mj-badge mj-badge-success">✓ In {{ PlatformDisplayName }} ({{ dossier.MatchedEntityName }})</span>
-                      } @else if (IsSignedIn) {
-                        <span class="mj-badge mj-badge-neutral">Not in {{ PlatformDisplayName }} ({{ dossier.EntityType }})</span>
-                      } @else {
-                        <span class="mj-badge mj-badge-warn">Not in {{ PlatformDisplayName }} · Sign in to check</span>
-                      }
-                    </div>
-                    <p class="mj-entity-sub">{{ dossier.Subtitle }}</p>
-                  </div>
-                </div>
-
-                @for (entry of dossier.FieldEntries; track entry.Key) {
-                  <div class="mj-kv-row">
-                    <span class="mj-kv-key">{{ entry.Key }}</span>
-                    <span class="mj-kv-val">{{ entry.Value }}</span>
-                  </div>
-                }
-
-                <div class="mj-toolbar-actions mj-top-gap">
-                  @if (dossier.MatchedInMJ && dossier.MatchedRecordID) {
-                    <button
-                      type="button"
-                      class="mj-ext-btn mj-ext-btn-primary"
-                      (click)="OnOpenMatchedRecordInExplorer(dossier)"
-                    >
-                      ↗ Open Record in {{ PortalDisplayName }}
-                    </button>
-                  } @else {
-                    <button
-                      type="button"
-                      class="mj-ext-btn mj-ext-btn-primary"
-                      (click)="OnCaptureCandidateToMj(dossier)"
-                    >
-                      ➕ Create in {{ PlatformDisplayName }}
-                    </button>
-                  }
-                  <button type="button" class="mj-ext-btn" (click)="OnAskAgentAboutPage(dossier)">
-                    💬 Ask {{ AgentTabLabel }}
-                  </button>
-                  <button type="button" class="mj-ext-btn" (click)="OnSpotlightPrimaryElement()">
-                    🎯 Highlight on Page
-                  </button>
-                </div>
-              </article>
-
-              @if (!IsSignedIn) {
-                <section class="mj-card mj-muted-card">
-                  <strong class="mj-card-kicker">Connect to Query Live {{ PlatformDisplayName }} Records</strong>
-                  <p class="mj-card-body-copy">
-                    Only real signals extracted from <strong>{{ PageSnapshot?.Hostname || 'this tab' }}</strong> are shown above. Sign in via <strong>{{ PortalDisplayName }}</strong> to resolve matching Organizations, People, and installed Open App records.
-                  </p>
-                </section>
-              } @else if (dossier.Facets.length > 0) {
-                @for (facet of dossier.Facets; track facet.Header) {
-                  <section class="mj-card">
-                    <div class="mj-facet-header">
-                      <div>
-                        <div class="mj-facet-app">{{ facet.App }}</div>
-                        <h3 class="mj-facet-title">{{ facet.Header }}</h3>
-                      </div>
-                      <span class="mj-badge mj-badge-info">{{ facet.Badge }}</span>
-                    </div>
-                    @for (item of facet.Items; track item.RecordID) {
-                      <div class="mj-facet-item">
-                        <div class="mj-facet-item-main">
-                          <div class="mj-facet-item-title">{{ item.Title }}</div>
-                          <div class="mj-facet-item-sub">{{ item.Subtitle }}</div>
-                        </div>
-                        <span class="mj-badge mj-badge-success">{{ item.Badge }}</span>
-                      </div>
-                    }
-                  </section>
-                }
-              } @else if (!dossier.MatchedInMJ) {
-                <section class="mj-card mj-muted-card">
-                  <strong class="mj-card-kicker">No Matching {{ dossier.TargetEntityName }} Found in {{ PlatformDisplayName }}</strong>
-                  <p class="mj-card-body-copy">
-                    Queried live <code>{{ dossier.TargetEntityName }}</code> records on your {{ PlatformDisplayName }} server and found <strong>0</strong> matches for <strong>{{ dossier.DisplayName }}</strong>. Click <strong>➕ Create in {{ PlatformDisplayName }}</strong> above to add this record, or switch to <strong>{{ AgentTabLabel }}</strong>.
-                  </p>
-                </section>
-              }
-
-              <details class="mj-card mj-signals-details">
-                <summary class="mj-signals-summary">
-                  Page details ({{ dossier.FieldEntries.length }})
-                </summary>
-                <div class="mj-signals-list">
-                  @for (entry of dossier.FieldEntries; track entry.Key) {
-                    <div class="mj-signal-line">
-                      <span>{{ entry.Key }}</span>
-                      <code>{{ entry.Value }}</code>
-                    </div>
-                  }
-                </div>
-              </details>
-            } @else {
-              <section class="mj-card mj-muted-card">
-                <strong class="mj-card-kicker">Ready for this page</strong>
+            @if (!IsConnectedAppEnabled('bizapps-common')) {
+              <section class="mj-card mj-paused-card">
+                <strong class="mj-card-kicker">Auto-matching is paused</strong>
                 <p class="mj-card-body-copy">
-                  Switch to any web page or tap <strong>Refresh Page</strong> to view details about what's open.
+                  Turn on <strong>Contacts &amp; Organizations</strong> in Connected Apps to automatically see records while you browse.
                 </p>
-                <div class="mj-toolbar-actions mj-top-gap">
-                  <button type="button" class="mj-ext-btn mj-ext-btn-primary" (click)="ScanActiveTab()">
-                    <i class="fa-solid fa-rotate" aria-hidden="true"></i> Refresh Page
+                <div class="mj-top-gap">
+                  <button
+                    id="mj-btn-enable-contacts-app"
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+                    (click)="OnEnableConnectedApp('bizapps-common')"
+                  >
+                    Turn On Contacts &amp; Organizations
                   </button>
                 </div>
               </section>
+            } @else {
+              <!-- Level 1: Airy Hero Record Card -->
+              <article class="mj-card mj-hero-card">
+                <div class="mj-entity-hero">
+                  <div class="mj-entity-avatar" aria-hidden="true">
+                    {{ GetInitials(PageDossier?.DisplayName || BrandProfile.AssistantDisplayName) }}
+                  </div>
+                  <div class="mj-entity-hero-body">
+                    <div class="mj-entity-title-row">
+                      <h2 class="mj-entity-name">{{ PageDossier?.DisplayName || BrandProfile.AssistantDisplayName }}</h2>
+                      @if (PageDossier?.MatchedInMJ) {
+                        <span class="mj-badge mj-badge-success">{{ PageDossier?.MatchedEntityName || 'Synced' }}</span>
+                      } @else if (PageDossier && IsSignedIn) {
+                        <span class="mj-badge mj-badge-neutral">Not in {{ PlatformDisplayName }}</span>
+                      } @else if (PageDossier) {
+                        <span class="mj-badge mj-badge-warn">Not in {{ PlatformDisplayName }}</span>
+                      } @else {
+                        <span class="mj-badge mj-badge-info">Ready</span>
+                      }
+                    </div>
+                    <p class="mj-entity-sub">{{ PageDossier?.Subtitle || BrandProfile.Tagline }}</p>
+                    <div class="mj-sync-status">
+                      <span class="mj-sync-dot" aria-hidden="true"></span>
+                      <span>{{ HeroSyncStatusLabel }}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 2 High-Signal Metric Tiles -->
+                <div class="mj-metric-strip">
+                  <div class="mj-metric-box">
+                    <div class="mj-metric-label">{{ HeroPrimaryMetric.Label }}</div>
+                    <div class="mj-metric-val">{{ HeroPrimaryMetric.Value }}</div>
+                    <div class="mj-metric-sub">{{ HeroPrimaryMetric.Sub }}</div>
+                  </div>
+                  <div class="mj-metric-box">
+                    <div class="mj-metric-label">{{ HeroSecondaryMetric.Label }}</div>
+                    <div class="mj-metric-val">{{ HeroSecondaryMetric.Value }}</div>
+                    <div class="mj-metric-sub">{{ HeroSecondaryMetric.Sub }}</div>
+                  </div>
+                </div>
+
+                <!-- 1 Clear Primary CTA -->
+                <button
+                  id="mj-btn-log-note"
+                  type="button"
+                  class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+                  (click)="OnToggleLogNote()"
+                >
+                  <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                  <span>Log Note</span>
+                </button>
+
+                <!-- Compact 3-Button Secondary Row -->
+                <div class="mj-quick-action-row">
+                  <button
+                    id="mj-btn-quick-save"
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-compact mj-secondary-action"
+                    [class.active]="IsCurrentRecordSaved"
+                    (click)="OnToggleSaveCurrentRecord()"
+                  >
+                    <i class="fa-solid fa-bookmark" aria-hidden="true"></i>
+                    <span>{{ IsCurrentRecordSaved ? 'Saved' : 'Save' }}</span>
+                  </button>
+                  <button
+                    id="mj-btn-quick-attach"
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-compact mj-secondary-action"
+                    (click)="SwitchTab('inbox')"
+                  >
+                    <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+                    <span>Attach</span>
+                  </button>
+                  <button
+                    id="mj-btn-quick-full-record"
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-compact mj-secondary-action"
+                    (click)="OnOpenHeroFullRecord()"
+                  >
+                    <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                    <span>Full Record</span>
+                  </button>
+                </div>
+
+                <!-- Inline Log Note Composer -->
+                @if (LogNoteOpen) {
+                  <form id="mj-inline-note-form" class="mj-inline-note-form" (submit)="OnSubmitInlineNote($event)">
+                    <input
+                      id="mj-input-inline-note"
+                      type="text"
+                      class="mj-input"
+                      [value]="InlineNoteDraft"
+                      (input)="OnInlineNoteInput($event)"
+                      placeholder="Add a quick note about this record…"
+                    />
+                    <button id="mj-btn-save-inline-note" type="submit" class="mj-ext-btn mj-ext-btn-primary">
+                      Save
+                    </button>
+                  </form>
+                }
+
+                @if (PageDossier && !PageDossier.MatchedInMJ && IsSignedIn) {
+                  <div class="mj-top-gap">
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-compact"
+                      (click)="OnCaptureCandidateToMj(PageDossier)"
+                    >
+                      <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                      <span>Create in {{ PlatformDisplayName }}</span>
+                    </button>
+                  </div>
+                }
+              </article>
+
+              <!-- Level 2: On-Demand Collapsible <details> Facet Disclosures (Collapsed by Default) -->
+              <div class="mj-disclosure-stack">
+                @if (PageDossier && PageDossier.Facets.length > 0) {
+                  @for (facet of PageDossier.Facets; track facet.Header) {
+                    <details class="mj-sp-disclosure" [attr.data-disclosure-facet]="facet.Header">
+                      <summary>
+                        <span class="mj-disc-title">
+                          <span>{{ facet.Header }}</span>
+                          <span class="mj-disc-count">({{ facet.Items.length }})</span>
+                          @if (UnderTheHoodEnabled) {
+                            <span class="mj-disc-slug">{{ facet.App }}</span>
+                          }
+                        </span>
+                        <span class="mj-disc-preview">{{ facet.Badge || (facet.Items[0]?.Title ?? '') }}</span>
+                      </summary>
+                      <div class="mj-disc-body">
+                        @for (item of facet.Items; track item.RecordID) {
+                          <div class="mj-facet-item">
+                            <div class="mj-facet-item-main">
+                              <div class="mj-facet-item-title">{{ item.Title }}</div>
+                              <div class="mj-facet-item-sub">{{ item.Subtitle }}</div>
+                            </div>
+                            <span class="mj-badge mj-badge-success">{{ item.Badge }}</span>
+                          </div>
+                        }
+                      </div>
+                    </details>
+                  }
+                } @else {
+                  @if (IsConnectedAppEnabled('bizapps-sales')) {
+                    <details class="mj-sp-disclosure" data-disclosure="deals">
+                      <summary>
+                        <span class="mj-disc-title">
+                          <span>Deals</span>
+                          <span class="mj-disc-count">(0)</span>
+                          @if (UnderTheHoodEnabled) {
+                            <span class="mj-disc-slug">bizapps-sales</span>
+                          }
+                        </span>
+                        <span class="mj-disc-preview">{{ IsSignedIn ? 'No open deals' : 'Sign in to view' }}</span>
+                      </summary>
+                      <div class="mj-disc-body">
+                        <p class="mj-card-body-copy">
+                          {{ IsSignedIn ? 'No active deals are linked to this page yet.' : ('Sign in to ' + PlatformDisplayName + ' to view open deals for matched records.') }}
+                        </p>
+                      </div>
+                    </details>
+                  }
+
+                  @if (IsConnectedAppEnabled('bizapps-events')) {
+                    <details class="mj-sp-disclosure" data-disclosure="events">
+                      <summary>
+                        <span class="mj-disc-title">
+                          <span>Upcoming Events</span>
+                          <span class="mj-disc-count">(0)</span>
+                          @if (UnderTheHoodEnabled) {
+                            <span class="mj-disc-slug">bizapps-events</span>
+                          }
+                        </span>
+                        <span class="mj-disc-preview">{{ IsSignedIn ? 'None scheduled' : 'Sign in to view' }}</span>
+                      </summary>
+                      <div class="mj-disc-body">
+                        <p class="mj-card-body-copy">
+                          {{ IsSignedIn ? 'No upcoming event registrations found for this record.' : ('Sign in to ' + PlatformDisplayName + ' to view event registrations and badges.') }}
+                        </p>
+                      </div>
+                    </details>
+                  }
+
+                  <details class="mj-sp-disclosure" data-disclosure="contacts">
+                    <summary>
+                      <span class="mj-disc-title">
+                        <span>Key Contacts</span>
+                        <span class="mj-disc-count">(0)</span>
+                        @if (UnderTheHoodEnabled) {
+                          <span class="mj-disc-slug">bizapps-common</span>
+                        }
+                      </span>
+                      <span class="mj-disc-preview">{{ IsSignedIn ? 'Auto-matched on sites' : 'Sign in to view' }}</span>
+                    </summary>
+                    <div class="mj-disc-body">
+                      <p class="mj-card-body-copy">
+                        {{ IsSignedIn ? 'Browse a company website or profile to view related contacts here.' : ('Sign in to ' + PlatformDisplayName + ' to see key contacts for matched organizations.') }}
+                      </p>
+                    </div>
+                  </details>
+                }
+
+                <details
+                  class="mj-sp-disclosure"
+                  data-disclosure="notes"
+                  [attr.open]="RecentNotesExpanded ? '' : null"
+                >
+                  <summary>
+                    <span class="mj-disc-title">
+                      <span>Recent Notes</span>
+                      <span class="mj-disc-count">({{ RecentNotes.length }})</span>
+                    </span>
+                    <span class="mj-disc-preview">{{ RecentNotes[0]?.CreatedAtLabel || 'Add a note' }}</span>
+                  </summary>
+                  <div class="mj-disc-body">
+                    @if (RecentNotes.length === 0) {
+                      <p class="mj-card-body-copy">
+                        No notes logged yet. Click <strong>Log Note</strong> above to capture a quick takeaway.
+                      </p>
+                    } @else {
+                      @for (note of RecentNotes; track note.Id) {
+                        <div class="mj-disc-item">
+                          <div class="mj-note-meta">{{ note.CreatedAtLabel }} · {{ note.EntityLabel }}</div>
+                          <div class="mj-note-text">{{ note.Text }}</div>
+                        </div>
+                      }
+                    }
+                  </div>
+                </details>
+
+                @if (PageDossier && PageDossier.FieldEntries.length > 0) {
+                  <details class="mj-sp-disclosure" data-disclosure="page-details">
+                    <summary>
+                      <span class="mj-disc-title">
+                        <span>Page Details</span>
+                        <span class="mj-disc-count">({{ PageDossier.FieldEntries.length }})</span>
+                      </span>
+                      <span class="mj-disc-preview">{{ ActiveHostLabel }}</span>
+                    </summary>
+                    <div class="mj-disc-body">
+                      @for (entry of PageDossier.FieldEntries; track entry.Key) {
+                        <div class="mj-signal-line">
+                          <span>{{ entry.Key }}</span>
+                          <code>{{ entry.Value }}</code>
+                        </div>
+                      }
+                    </div>
+                  </details>
+                }
+              </div>
+
+              <!-- Level 3: Opt-In Under the Hood Technical Inspector (STRICTLY OFF by Default) -->
+              @if (UnderTheHoodEnabled) {
+                <section id="mj-overview-tech-inspector" class="mj-tech-inspector" aria-label="Technical Architecture Details">
+                  <div class="mj-tech-inspector-head">
+                    <span><i class="fa-solid fa-code" aria-hidden="true"></i> Under the Hood</span>
+                    <span class="mj-mono-code">Live RLS</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Provider</span>
+                    <span class="mj-mono-code">{{ ActiveTechnicalProviderSummary.DriverClassName }}</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Rule</span>
+                    <span class="mj-mono-code">{{ ActiveTechnicalProviderSummary.RuleSummary }}</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Contract</span>
+                    <span class="mj-mono-code">BaseExtensionContextProvider</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Packages</span>
+                    <span class="mj-mono-code">{{ ActiveTechnicalPackageSlugs }}</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Permissions</span>
+                    <span class="mj-mono-code">CWS activeTab · User RLS</span>
+                  </div>
+                </section>
+              }
             }
           </div>
         }
@@ -1005,198 +1347,330 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           }
         </div>
 
-        <!-- TAB 3: ACTIONS & GUIDED PLAYBOOKS (100% Live DOM + Metadata-Driven — Zero Hardcoded Playbooks) -->
-        @if (ActiveTab === 'playbooks') {
+        <!-- TAB 3: INBOX (Unified Inbox v3 Capture with Only Me / Share With Team + 10s Undo) -->
+        @if (ActiveTab === 'inbox') {
           <div class="mj-tab-scroll">
-            <!-- 1. Contextual Agent & Record Quick Actions -->
-            <section id="mj-contextual-actions-card" class="mj-card">
-              <div class="mj-facet-header">
-                <div>
-                  <div class="mj-facet-app">Live Page &amp; {{ PlatformDisplayName }}</div>
-                  <h2 class="mj-facet-title">Contextual Actions</h2>
-                </div>
-                <span class="mj-badge mj-badge-info">{{ ActiveHostLabel }}</span>
-              </div>
-              <div class="mj-toolbar-actions mj-top-gap">
-                @for (act of ContextualQuickActions; track act.Id) {
+            @if (!IsConnectedAppEnabled('mj-inbox')) {
+              <section class="mj-card mj-paused-card">
+                <strong class="mj-card-kicker">Unified Inbox is paused</strong>
+                <p class="mj-card-body-copy">
+                  Turn on <strong>Unified Inbox</strong> in Connected Apps to save emails and web pages directly to your records.
+                </p>
+                <div class="mj-top-gap">
                   <button
                     type="button"
-                    class="mj-ext-btn mj-ext-btn-compact"
-                    [class.mj-ext-btn-primary]="act.Id === 'summarize-page'"
-                    (click)="OnRunContextualQuickAction(act)"
+                    class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+                    (click)="OnEnableConnectedApp('mj-inbox')"
                   >
-                    <i [class]="act.IconClass" aria-hidden="true"></i>
-                    <span>{{ act.Label }}</span>
+                    Turn On Unified Inbox
                   </button>
-                }
-              </div>
-            </section>
-
-            <!-- 2. Live Grounded Interactive Elements on Active Browser Tab -->
-            <section id="mj-grounded-elements-card" class="mj-card">
-              <div class="mj-facet-header">
-                <div>
-                  <div class="mj-facet-app">DOM Perception · Coach-Marks</div>
-                  <h2 class="mj-facet-title">Grounded Elements on {{ ActiveHostLabel }}</h2>
                 </div>
-                <span class="mj-badge mj-badge-neutral">
-                  {{ FilteredInteractiveElements.length }} / {{ GroundedElementCount }}
-                </span>
+              </section>
+            } @else {
+              <section id="mj-inbox-capture-card" class="mj-card">
+                <div class="mj-facet-header">
+                  <span class="mj-inbox-kicker">{{ InboxCaptureHeading }}</span>
+                  <span class="mj-badge mj-badge-success">{{ PageDossier?.DisplayName || ActiveHostLabel }}</span>
+                </div>
+                <div class="mj-inbox-subject">{{ InboxCaptureSubject }}</div>
+
+                <div class="mj-inline-seg" role="group" aria-label="Capture Visibility">
+                  <button
+                    type="button"
+                    class="mj-inline-seg-btn"
+                    data-capture-mode="private"
+                    [attr.aria-pressed]="InboxCaptureMode === 'private' ? 'true' : 'false'"
+                    (click)="SetInboxCaptureMode('private')"
+                  >
+                    Only Me
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-inline-seg-btn"
+                    data-capture-mode="shared"
+                    [attr.aria-pressed]="InboxCaptureMode === 'shared' ? 'true' : 'false'"
+                    (click)="SetInboxCaptureMode('shared')"
+                  >
+                    Share With Team
+                  </button>
+                </div>
+
+                <button
+                  id="mj-btn-inbox-capture"
+                  type="button"
+                  class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+                  (click)="OnCaptureCurrentPageToInbox()"
+                >
+                  <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+                  <span>Save to Record &amp; Inbox</span>
+                </button>
+              </section>
+
+              <div class="mj-drawer-section-label">
+                Recent Captures ({{ CapturedInboxItems.length }})
               </div>
 
-              <div class="mj-toolbar-actions">
-                <button type="button" class="mj-ext-btn mj-ext-btn-xs mj-ext-btn-primary" (click)="ScanActiveTab()">
-                  <i class="fa-solid fa-rotate" aria-hidden="true"></i>
-                  <span>Rescan Tab</span>
-                </button>
-                <button type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnSpotlightPrimaryElement()">
-                  <i class="fa-solid fa-bullseye" aria-hidden="true"></i>
-                  <span>Spotlight #0</span>
-                </button>
-                <button type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnClearSpotlights()">
-                  <i class="fa-solid fa-eraser" aria-hidden="true"></i>
-                  <span>Clear Highlights</span>
-                </button>
-              </div>
-
-              @if (ExposureMode === 'none') {
-                <p class="mj-card-body-copy mj-top-gap">
-                  Page perception is paused (<code>Exposure: None</code>). Re-enable DOM State in Settings to inspect or spotlight live elements.
-                </p>
-              } @else if (GroundedElementCount === 0) {
-                <p class="mj-card-body-copy mj-top-gap">
-                  No grounded interactive elements captured yet. Focus an <code>http://</code> or <code>https://</code> tab and click <strong>Rescan Tab</strong>.
-                </p>
-              } @else {
-                <search class="mj-elements-search mj-top-gap">
-                  <label class="mj-field-label" for="mj-filter-elements-input">
-                    Filter elements on {{ ActiveHostLabel }}
-                  </label>
-                  <input
-                    id="mj-filter-elements-input"
-                    name="elementFilter"
-                    type="search"
-                    class="mj-input"
-                    [value]="ElementSearchQuery"
-                    (input)="OnElementSearchInput($event)"
-                    placeholder="Search buttons, links, inputs..."
-                    autocorrect="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                  />
-                  <div class="mj-role-filter-row" role="group" aria-label="Filter by element role">
-                    <button
-                      type="button"
-                      class="mj-ext-btn mj-ext-btn-xs"
-                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'all'"
-                      (click)="SetElementRoleFilter('all')"
-                    >
-                      All ({{ GroundedElementCount }})
-                    </button>
-                    <button
-                      type="button"
-                      class="mj-ext-btn mj-ext-btn-xs"
-                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'button'"
-                      (click)="SetElementRoleFilter('button')"
-                    >
-                      Buttons
-                    </button>
-                    <button
-                      type="button"
-                      class="mj-ext-btn mj-ext-btn-xs"
-                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'link'"
-                      (click)="SetElementRoleFilter('link')"
-                    >
-                      Links
-                    </button>
-                    <button
-                      type="button"
-                      class="mj-ext-btn mj-ext-btn-xs"
-                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'input'"
-                      (click)="SetElementRoleFilter('input')"
-                    >
-                      Inputs
-                    </button>
-                  </div>
-                </search>
-
-                @if (FilteredInteractiveElements.length === 0) {
-                  <p class="mj-card-body-copy mj-top-gap">
-                    No elements match "{{ ElementSearchQuery }}" in filter <code>{{ ElementRoleFilter }}</code>.
+              @if (CapturedInboxItems.length === 0) {
+                <section class="mj-card mj-muted-card">
+                  <p class="mj-card-body-copy">
+                    Save an email thread or webpage above. Every capture supports a 10-second undo.
                   </p>
-                } @else {
-                  <ul class="mj-grounded-element-list">
-                    @for (el of FilteredInteractiveElements; track el.Index) {
-                      <li class="mj-grounded-element-item">
-                        <div class="mj-grounded-element-info">
-                          <div class="mj-grounded-element-header">
-                            <span class="mj-el-idx-pill">#{{ el.Index }}</span>
-                            <span class="mj-el-role-pill">{{ el.Role }}</span>
-                            @if (el.Scope) {
-                              <span class="mj-el-scope-text">{{ el.Scope }}</span>
-                            }
-                          </div>
-                          <div class="mj-grounded-element-name">{{ GetElementDisplayLabel(el) }}</div>
-                        </div>
-                        <div class="mj-grounded-element-actions">
-                          <button
-                            type="button"
-                            class="mj-ext-btn mj-ext-btn-xs"
-                            title="Draw Coach-Mark Spotlight on page"
-                            (click)="OnSpotlightElement(el)"
-                          >
-                            Spotlight
-                          </button>
-                          <button
-                            type="button"
-                            class="mj-ext-btn mj-ext-btn-xs"
-                            [disabled]="el.Disabled"
-                            title="Click element on active tab"
-                            (click)="OnClickGroundedElement(el)"
-                          >
-                            Click
-                          </button>
-                          <button
-                            type="button"
-                            class="mj-ext-btn mj-ext-btn-xs"
-                            title="Ask Agent about this element"
-                            (click)="OnAskAgentAboutElement(el)"
-                          >
-                            Ask
-                          </button>
-                        </div>
-                      </li>
-                    }
-                  </ul>
+                </section>
+              } @else {
+                @for (item of CapturedInboxItems; track item.CaptureID) {
+                  <article class="mj-card mj-inbox-item-card">
+                    <div class="mj-inbox-item-head">
+                      <span class="mj-inbox-sender">{{ item.SenderOrSite }}</span>
+                      <span class="mj-inbox-time">{{ item.TimeLabel }}</span>
+                    </div>
+                    <div class="mj-inbox-item-subject">{{ item.Subject }}</div>
+                    <div class="mj-inbox-item-foot">
+                      <div class="mj-inbox-pills">
+                        <span class="mj-badge mj-badge-neutral">{{ item.Channel }}</span>
+                        <span class="mj-badge mj-badge-info">{{ item.EntityLabel }}</span>
+                      </div>
+                      <span class="mj-inbox-vis">{{ item.VisibilityLabel }}</span>
+                    </div>
+                  </article>
                 }
               }
-            </section>
 
-            <!-- 3. Metadata-Driven Guided Playbooks (from Application.AgentSettings.BrowserExtension.Playbooks) -->
-            <section id="mj-guided-playbooks-card" class="mj-card mj-playbook-picker-card">
-              @if (AvailablePlaybooks.length > 1) {
-                <div class="mj-playbook-tabs">
-                  @for (pb of AvailablePlaybooks; track pb.Id) {
+              @if (UnderTheHoodEnabled) {
+                <section class="mj-tech-inspector" aria-label="Inbox Technical Details">
+                  <div class="mj-tech-inspector-head">
+                    <span><i class="fa-solid fa-code" aria-hidden="true"></i> Under the Hood</span>
+                    <span class="mj-mono-code">Live RLS</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Provider</span>
+                    <span class="mj-mono-code">InboxCaptureProvider</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Capture Payload</span>
+                    <span class="mj-mono-code">{{ InboxCaptureMode === 'private' ? 'PrivateLink' : 'SharedSnapshot' }}</span>
+                  </div>
+                  <div class="mj-tech-kv">
+                    <span class="mj-tech-k">Undo Window</span>
+                    <span class="mj-mono-code">10s Undo Hold</span>
+                  </div>
+                </section>
+              }
+            }
+          </div>
+        }
+
+        <!-- TAB 4: GUIDE (Friendly Step-by-Step Walkthroughs & Interactive Guides) -->
+        @if (ActiveTab === 'guide') {
+          <div class="mj-tab-scroll">
+            @if (!IsConnectedAppEnabled('mj-coach-marks')) {
+              <section class="mj-card mj-paused-card">
+                <strong class="mj-card-kicker">Interactive Guides are paused</strong>
+                <p class="mj-card-body-copy">
+                  Turn on <strong>Interactive Guides</strong> in Connected Apps for step-by-step walkthroughs on web portals.
+                </p>
+                <div class="mj-top-gap">
+                  <button
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+                    (click)="OnEnableConnectedApp('mj-coach-marks')"
+                  >
+                    Turn On Interactive Guides
+                  </button>
+                </div>
+              </section>
+            } @else {
+              <!-- Friendly Step-by-Step Walkthrough Card -->
+              <section id="mj-guided-playbooks-card" class="mj-card mj-playbook-picker-card">
+                @if (EffectiveGuidePlaybooks.length > 1) {
+                  <div class="mj-playbook-tabs">
+                    @for (pb of EffectiveGuidePlaybooks; track pb.Id) {
+                      <button
+                        type="button"
+                        class="mj-ext-btn mj-ext-btn-xs"
+                        [class.mj-ext-btn-primary]="EffectiveSelectedPlaybook?.Id === pb.Id"
+                        (click)="SelectPlaybook(pb)"
+                      >
+                        {{ pb.Name }}
+                      </button>
+                    }
+                  </div>
+                }
+                <mj-extension-playbook-stepper
+                  [Provider]="Provider"
+                  [Playbook]="EffectiveSelectedPlaybook"
+                  [HostLabel]="ActiveHostLabel"
+                  [PlatformDisplayName]="PlatformDisplayName"
+                  [ActiveStepIndex]="ActivePlaybookStepIndex"
+                  (ExecuteStep)="OnExecutePlaybookStep($event)"
+                ></mj-extension-playbook-stepper>
+              </section>
+
+              <!-- Contextual Quick Actions -->
+              <section id="mj-contextual-actions-card" class="mj-card">
+                <div class="mj-facet-header">
+                  <div>
+                    <div class="mj-facet-app">{{ PlatformDisplayName }}</div>
+                    <h2 class="mj-facet-title">Quick Actions</h2>
+                  </div>
+                  <span class="mj-badge mj-badge-info">{{ ActiveHostLabel }}</span>
+                </div>
+                <div class="mj-toolbar-actions mj-top-gap">
+                  @for (act of ContextualQuickActions; track act.Id) {
                     <button
                       type="button"
-                      class="mj-ext-btn mj-ext-btn-xs"
-                      [class.mj-ext-btn-primary]="SelectedPlaybook?.Id === pb.Id"
-                      (click)="SelectPlaybook(pb)"
+                      class="mj-ext-btn mj-ext-btn-compact"
+                      [class.mj-ext-btn-primary]="act.Id === 'summarize-page'"
+                      (click)="OnRunContextualQuickAction(act)"
                     >
-                      {{ pb.Name }}
+                      <i [class]="act.IconClass" aria-hidden="true"></i>
+                      <span>{{ act.Label }}</span>
                     </button>
                   }
                 </div>
+              </section>
+
+              <!-- Level 3 ONLY: Grounded Interactive Elements Inspector -->
+              @if (UnderTheHoodEnabled) {
+                <section id="mj-grounded-elements-card" class="mj-card">
+                  <div class="mj-facet-header">
+                    <div>
+                      <div class="mj-facet-app">CoachMarkPlaybookProvider · Priority 30</div>
+                      <h2 class="mj-facet-title">Grounded Elements on {{ ActiveHostLabel }}</h2>
+                    </div>
+                    <span class="mj-badge mj-badge-neutral">
+                      {{ FilteredInteractiveElements.length }} / {{ GroundedElementCount }}
+                    </span>
+                  </div>
+
+                  <div class="mj-toolbar-actions">
+                    <button type="button" class="mj-ext-btn mj-ext-btn-xs mj-ext-btn-primary" (click)="ScanActiveTab()">
+                      <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                      <span>Rescan Tab</span>
+                    </button>
+                    <button type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnSpotlightPrimaryElement()">
+                      <i class="fa-solid fa-bullseye" aria-hidden="true"></i>
+                      <span>Spotlight #0</span>
+                    </button>
+                    <button type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnClearSpotlights()">
+                      <i class="fa-solid fa-eraser" aria-hidden="true"></i>
+                      <span>Clear Highlights</span>
+                    </button>
+                  </div>
+
+                  @if (ExposureMode === 'none') {
+                    <p class="mj-card-body-copy mj-top-gap">
+                      Page perception is paused. Re-enable page reading in Connected Apps &amp; Settings to inspect elements.
+                    </p>
+                  } @else if (GroundedElementCount === 0) {
+                    <p class="mj-card-body-copy mj-top-gap">
+                      No interactive elements captured yet. Focus a webpage tab and click <strong>Rescan Tab</strong>.
+                    </p>
+                  } @else {
+                    <search class="mj-elements-search mj-top-gap">
+                      <label class="mj-field-label" for="mj-filter-elements-input">
+                        Filter elements on {{ ActiveHostLabel }}
+                      </label>
+                      <input
+                        id="mj-filter-elements-input"
+                        name="elementFilter"
+                        type="search"
+                        class="mj-input"
+                        [value]="ElementSearchQuery"
+                        (input)="OnElementSearchInput($event)"
+                        placeholder="Search buttons, links, inputs..."
+                        autocorrect="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                      />
+                      <div class="mj-role-filter-row" role="group" aria-label="Filter by element role">
+                        <button
+                          type="button"
+                          class="mj-ext-btn mj-ext-btn-xs"
+                          [class.mj-ext-btn-primary]="ElementRoleFilter === 'all'"
+                          (click)="SetElementRoleFilter('all')"
+                        >
+                          All ({{ GroundedElementCount }})
+                        </button>
+                        <button
+                          type="button"
+                          class="mj-ext-btn mj-ext-btn-xs"
+                          [class.mj-ext-btn-primary]="ElementRoleFilter === 'button'"
+                          (click)="SetElementRoleFilter('button')"
+                        >
+                          Buttons
+                        </button>
+                        <button
+                          type="button"
+                          class="mj-ext-btn mj-ext-btn-xs"
+                          [class.mj-ext-btn-primary]="ElementRoleFilter === 'link'"
+                          (click)="SetElementRoleFilter('link')"
+                        >
+                          Links
+                        </button>
+                        <button
+                          type="button"
+                          class="mj-ext-btn mj-ext-btn-xs"
+                          [class.mj-ext-btn-primary]="ElementRoleFilter === 'input'"
+                          (click)="SetElementRoleFilter('input')"
+                        >
+                          Inputs
+                        </button>
+                      </div>
+                    </search>
+
+                    @if (FilteredInteractiveElements.length === 0) {
+                      <p class="mj-card-body-copy mj-top-gap">
+                        No elements match "{{ ElementSearchQuery }}" in filter <code>{{ ElementRoleFilter }}</code>.
+                      </p>
+                    } @else {
+                      <ul class="mj-grounded-element-list">
+                        @for (el of FilteredInteractiveElements; track el.Index) {
+                          <li class="mj-grounded-element-item">
+                            <div class="mj-grounded-element-info">
+                              <div class="mj-grounded-element-header">
+                                <span class="mj-el-idx-pill">#{{ el.Index }}</span>
+                                <span class="mj-el-role-pill">{{ el.Role }}</span>
+                                @if (el.Scope) {
+                                  <span class="mj-el-scope-text">{{ el.Scope }}</span>
+                                }
+                              </div>
+                              <div class="mj-grounded-element-name">{{ GetElementDisplayLabel(el) }}</div>
+                            </div>
+                            <div class="mj-grounded-element-actions">
+                              <button
+                                type="button"
+                                class="mj-ext-btn mj-ext-btn-xs"
+                                title="Highlight element on page"
+                                (click)="OnSpotlightElement(el)"
+                              >
+                                Spotlight
+                              </button>
+                              <button
+                                type="button"
+                                class="mj-ext-btn mj-ext-btn-xs"
+                                [disabled]="el.Disabled"
+                                title="Click element on active tab"
+                                (click)="OnClickGroundedElement(el)"
+                              >
+                                Click
+                              </button>
+                              <button
+                                type="button"
+                                class="mj-ext-btn mj-ext-btn-xs"
+                                title="Ask assistant about this element"
+                                (click)="OnAskAgentAboutElement(el)"
+                              >
+                                Ask
+                              </button>
+                            </div>
+                          </li>
+                        }
+                      </ul>
+                    }
+                  }
+                </section>
               }
-              <mj-extension-playbook-stepper
-                [Provider]="Provider"
-                [Playbook]="SelectedPlaybook"
-                [HostLabel]="ActiveHostLabel"
-                [PlatformDisplayName]="PlatformDisplayName"
-                [ActiveStepIndex]="ActivePlaybookStepIndex"
-                (ExecuteStep)="OnExecutePlaybookStep($event)"
-              ></mj-extension-playbook-stepper>
-            </section>
+            }
           </div>
         }
       </main>
@@ -1517,7 +1991,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
       }
       .mj-nav-tabs {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 4px;
         padding: 5px 10px;
         background: var(--mj-bg-surface-sunken);
@@ -2052,6 +2526,434 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         gap: 5px;
         flex-wrap: wrap;
       }
+      .mj-settings-gear-btn {
+        position: relative;
+      }
+      .mj-settings-gear-btn.active {
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+        color: var(--mj-brand-primary);
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-icon-active-dot {
+        position: absolute;
+        top: 3px;
+        right: 3px;
+        width: 5px;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--mj-brand-primary);
+      }
+      .mj-tech-chip {
+        font-family: var(--mj-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font-size: 9.5px;
+        font-weight: 700;
+        padding: 1.5px 6px;
+        border-radius: 5px;
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+        color: var(--mj-brand-primary);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 38%, transparent);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .mj-connected-apps-drawer {
+        max-height: 76vh;
+        overflow-y: auto;
+      }
+      .mj-drawer-title-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .mj-connected-apps-list {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .mj-app-row-card {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 11px;
+        border-radius: 10px;
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-default);
+      }
+      .mj-app-row-dashed {
+        border-style: dashed;
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-app-row-main {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        min-width: 0;
+        flex: 1;
+      }
+      .mj-app-icon-box {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-brand-primary);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        flex-shrink: 0;
+      }
+      .mj-app-row-copy {
+        min-width: 0;
+        flex: 1;
+      }
+      .mj-app-friendly-name {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+        line-height: 1.3;
+      }
+      .mj-app-friendly-desc {
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+        line-height: 1.35;
+        margin-top: 2px;
+      }
+      .mj-app-tech-meta {
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px dashed var(--mj-border-default);
+      }
+      .mj-app-tech-sub {
+        font-size: 10px;
+        color: var(--mj-text-muted);
+        margin-top: 2px;
+        word-break: break-word;
+      }
+      .mj-drawer-section-label {
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--mj-text-muted);
+        margin: 6px 2px 2px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .mj-switch-btn {
+        width: 36px;
+        height: 20px;
+        border-radius: 999px;
+        background: var(--mj-bg-surface-sunken);
+        border: 1px solid var(--mj-border-strong, var(--mj-border-default));
+        position: relative;
+        flex-shrink: 0;
+        padding: 0;
+        cursor: pointer;
+        transition: background 0.16s ease, border-color 0.16s ease;
+      }
+      .mj-switch-btn[aria-checked='true'] {
+        background: var(--mj-brand-primary);
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-switch-thumb {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: var(--mj-brand-on-primary);
+        transition: transform 0.16s ease;
+      }
+      .mj-switch-btn[aria-checked='true'] .mj-switch-thumb {
+        transform: translateX(16px);
+      }
+      .mj-hero-card {
+        padding: 14px;
+      }
+      .mj-paused-card {
+        text-align: center;
+        padding: 20px 14px;
+      }
+      .mj-sync-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--mj-text-muted);
+        margin-top: 5px;
+      }
+      .mj-sync-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--mj-status-success);
+        flex-shrink: 0;
+      }
+      .mj-metric-strip {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 8px;
+        margin: 10px 0 12px;
+      }
+      .mj-metric-box {
+        padding: 9px 10px;
+        border-radius: 9px;
+        background: var(--mj-bg-surface-sunken);
+        border: 1px solid var(--mj-border-default);
+        min-width: 0;
+      }
+      .mj-metric-label {
+        font-size: 10.5px;
+        font-weight: 500;
+        color: var(--mj-text-muted);
+        margin-bottom: 2px;
+      }
+      .mj-metric-val {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--mj-text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mj-metric-sub {
+        font-size: 10.5px;
+        color: var(--mj-text-secondary);
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mj-quick-action-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .mj-secondary-action {
+        justify-content: center;
+        white-space: nowrap;
+      }
+      .mj-secondary-action.active {
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+        color: var(--mj-brand-primary);
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-inline-note-form {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .mj-disclosure-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      details.mj-sp-disclosure {
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-default);
+        border-radius: 11px;
+        overflow: hidden;
+      }
+      details.mj-sp-disclosure > summary {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        cursor: pointer;
+        user-select: none;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+      }
+      details.mj-sp-disclosure > summary::-webkit-details-marker {
+        display: none;
+      }
+      details.mj-sp-disclosure > summary:hover {
+        background: var(--mj-bg-surface-sunken);
+      }
+      .mj-disc-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .mj-disc-count {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--mj-text-muted);
+      }
+      .mj-disc-slug {
+        font-family: var(--mj-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+        padding: 1px 6px;
+        border-radius: 5px;
+      }
+      .mj-disc-preview {
+        margin-left: auto;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--mj-text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mj-disc-body {
+        padding: 8px 12px 11px;
+        border-top: 1px solid var(--mj-border-default);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-disc-item {
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--mj-border-default);
+      }
+      .mj-disc-item:last-child {
+        padding-bottom: 0;
+        border-bottom: none;
+      }
+      .mj-note-meta {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--mj-text-muted);
+      }
+      .mj-note-text {
+        font-size: 12px;
+        color: var(--mj-text-primary);
+        margin-top: 2px;
+        line-height: 1.4;
+      }
+      .mj-tech-inspector {
+        padding: 11px 12px;
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--mj-brand-primary) 7%, var(--mj-bg-surface-card));
+        border: 1px dashed color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+        font-size: 11px;
+      }
+      .mj-tech-inspector-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 7px;
+        font-weight: 700;
+        color: var(--mj-brand-primary);
+      }
+      .mj-tech-kv {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 0;
+        border-bottom: 1px solid var(--mj-border-default);
+      }
+      .mj-tech-kv:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+      }
+      .mj-tech-k {
+        color: var(--mj-text-muted);
+        flex-shrink: 0;
+      }
+      .mj-mono-code {
+        font-family: var(--mj-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+        text-align: right;
+        word-break: break-word;
+      }
+      .mj-status-toast {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .mj-toast-copy {
+        flex: 1;
+        min-width: 0;
+      }
+      .mj-inbox-kicker {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--mj-brand-primary);
+      }
+      .mj-inbox-subject {
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.35;
+        margin-bottom: 10px;
+        color: var(--mj-text-primary);
+      }
+      .mj-inline-seg {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        padding: 3px;
+        border-radius: 9px;
+        background: var(--mj-bg-surface-sunken);
+        border: 1px solid var(--mj-border-default);
+        margin-bottom: 10px;
+      }
+      .mj-inline-seg-btn {
+        height: 29px;
+        border-radius: 7px;
+        border: none;
+        background: transparent;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--mj-text-secondary);
+        cursor: pointer;
+      }
+      .mj-inline-seg-btn[aria-pressed='true'] {
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-sm);
+      }
+      .mj-inbox-item-card {
+        padding: 10px 12px;
+      }
+      .mj-inbox-item-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 4px;
+      }
+      .mj-inbox-sender {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+      }
+      .mj-inbox-time {
+        font-size: 10.5px;
+        color: var(--mj-text-muted);
+      }
+      .mj-inbox-item-subject {
+        font-size: 11.5px;
+        color: var(--mj-text-secondary);
+        line-height: 1.38;
+        margin-bottom: 7px;
+      }
+      .mj-inbox-item-foot {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-inbox-pills {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .mj-inbox-vis {
+        font-size: 10.5px;
+        color: var(--mj-text-muted);
+      }
     `,
   ],
 })
@@ -2070,7 +2972,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public BrandProfile: ExtensionBrandProfile = DEFAULT_BRAND_PROFILE;
   public IsBootstrapped = false;
-  public ActiveTab: SidePanelTabId = 'chat';
+  public ActiveTab: SidePanelTabId = 'overview';
+
+  // 3-Level Progressive-Disclosure UX, Dark/Light Theme & Runtime BrandKit State
+  public ActiveTheme: SidePanelColorTheme = 'light';
+  public UnderTheHoodEnabled = false;
+  public ConnectedApps: ConnectedAppProviderItem[] = [];
+  public LogNoteOpen = false;
+  public InlineNoteDraft = '';
+  public IsCurrentRecordSaved = false;
+  public RecentNotes: SidePanelRecentNote[] = [];
+  public RecentNotesExpanded = false;
+  public InboxCaptureMode: InboxCaptureVisibilityMode = 'private';
+  public CapturedInboxItems: SidePanelInboxCaptureItem[] = [];
+  public ToastUndoLabel = '';
+  public ToastUndoCallback: (() => void) | null = null;
+  private readonly inboxCaptureProvider = new InboxCaptureProvider();
+  private readonly coachMarkPlaybookProvider = new CoachMarkPlaybookProvider();
+  private activeUndoCaptureHandle: UndoableInboxCaptureHandle | null = null;
+  private runtimeHydratedLogos: RuntimeLoginScreenLogos | null = null;
+  private brandHydrationSeq = 0;
+  private userOverrodeTheme = false;
+  private themeMediaQueryList: MediaQueryList | null = null;
+  private boundThemeMediaListener: ((ev: MediaQueryListEvent) => void) | null = null;
 
   // Enterprise MDM & Support Permission Ladder state (enforced via chrome.storage.managed + ControlModeCascade)
   public ManagedPolicy: EnterpriseManagedPolicy | null = null;
@@ -2275,6 +3199,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public get ResolvedHeaderLogoUrl(): string | null {
+    const runtimeLogo =
+      this.ActiveTheme === 'dark'
+        ? this.runtimeHydratedLogos?.DarkMarkURL || this.runtimeHydratedLogos?.LightMarkURL
+        : this.runtimeHydratedLogos?.LightMarkURL || this.runtimeHydratedLogos?.DarkMarkURL;
+    if (runtimeLogo) {
+      return runtimeLogo;
+    }
     const raw = this.BrandProfile.HeaderLogoUrl?.trim();
     if (!raw) {
       return null;
@@ -2285,6 +3216,121 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return chromeApi?.runtime?.getURL ? chromeApi.runtime.getURL(normalizedRel) : `../${normalizedRel}`;
     }
     return raw;
+  }
+
+  public get ActiveConnectedAppCount(): number {
+    return this.ConnectedApps.filter((a) => a.Enabled).length;
+  }
+
+  public get HeroSyncStatusLabel(): string {
+    const host = (this.PageSnapshot?.Hostname || '').toLowerCase();
+    if (this.PageDossier?.MatchedInMJ) {
+      if (host.includes('linkedin.com')) {
+        return 'Matched on LinkedIn · Synced';
+      }
+      if (host.includes('mail.google.com')) {
+        return 'Matched from Gmail · Synced';
+      }
+      return 'Matched from website · Synced';
+    }
+    if (this.PageDossier) {
+      return this.IsSignedIn ? 'Live page detected · Ready to link' : 'Page detected · Sign in to sync';
+    }
+    return this.IsSignedIn ? 'Connected · Ready on this page' : 'Ready on this page';
+  }
+
+  public get HeroPrimaryMetric(): { Label: string; Value: string; Sub: string } {
+    if (this.PageDossier?.MatchedInMJ) {
+      return {
+        Label: 'Record Status',
+        Value: 'Synced',
+        Sub: this.PageDossier.MatchedEntityName || this.PlatformDisplayName,
+      };
+    }
+    return {
+      Label: 'Current Site',
+      Value: this.ActiveHostLabel || 'Ready',
+      Sub: this.IsSignedIn ? 'Connected' : 'Local preview',
+    };
+  }
+
+  public get HeroSecondaryMetric(): { Label: string; Value: string; Sub: string } {
+    if (this.PageDossier?.Facets && this.PageDossier.Facets.length > 0) {
+      const totalItems = this.PageDossier.Facets.reduce((sum, f) => sum + f.Items.length, 0);
+      return {
+        Label: 'Related Items',
+        Value: `${totalItems}`,
+        Sub: `${this.PageDossier.Facets.length} connected views`,
+      };
+    }
+    return {
+      Label: 'Connected Apps',
+      Value: `${this.ActiveConnectedAppCount} of ${this.ConnectedApps.length}`,
+      Sub: 'Active on this page',
+    };
+  }
+
+  public get InboxCaptureHeading(): string {
+    const channel = this.inboxCaptureProvider.DetectChannel(this.ActiveTabUrl);
+    return channel === 'Gmail' || channel === 'Outlook' ? 'Save This Thread' : 'Save Current Page';
+  }
+
+  public get InboxCaptureSubject(): string {
+    return (
+      this.PageSnapshot?.Title?.trim() ||
+      this.PageDossier?.DisplayName ||
+      this.ActiveHostLabel ||
+      'Current Browser Tab'
+    );
+  }
+
+  public get EffectiveGuidePlaybooks(): BrowserPlaybookDefinition[] {
+    if (this.AvailablePlaybooks.length > 0) {
+      return this.AvailablePlaybooks;
+    }
+    if (!this.IsConnectedAppEnabled('mj-coach-marks')) {
+      return [];
+    }
+    return this.coachMarkPlaybookProvider.GetPlaybooksForUrl(this.ActiveTabUrl);
+  }
+
+  public get EffectiveSelectedPlaybook(): BrowserPlaybookDefinition | null {
+    if (this.SelectedPlaybook) {
+      return this.SelectedPlaybook;
+    }
+    return this.EffectiveGuidePlaybooks[0] ?? null;
+  }
+
+  public get ActiveTechnicalProviderSummary(): { DriverClassName: string; RuleSummary: string } {
+    const url = (this.PageSnapshot?.Url || this.ActiveTabUrl || '').toLowerCase();
+    if (url.includes('linkedin.com/in/')) {
+      return {
+        DriverClassName: 'LinkedInPersonContextProvider',
+        RuleSummary: 'Priority 10 · *://*.linkedin.com/in/*',
+      };
+    }
+    if (url.includes('mail.google.com') || url.includes('outlook.')) {
+      return {
+        DriverClassName: 'InboxCaptureProvider',
+        RuleSummary: 'Priority 20 · mail.google.com · outlook.*',
+      };
+    }
+    return {
+      DriverClassName: 'CompanyWebsiteOrgProvider',
+      RuleSummary: 'Priority 50 · *://*/*',
+    };
+  }
+
+  public get ActiveTechnicalPackageSlugs(): string {
+    const enabledSlugs = Array.from(
+      new Set(this.ConnectedApps.filter((a) => a.Enabled).map((a) => a.OpenAppSlug))
+    );
+    return enabledSlugs.length > 0 ? enabledSlugs.join(', ') : 'none';
+  }
+
+  public IsConnectedAppEnabled(appKey: string): boolean {
+    const found = this.ConnectedApps.find((a) => a.Key === appKey);
+    return found ? found.Enabled : true;
   }
 
   private isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -2735,6 +3781,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public ngOnInit(): void {
+    this.initializeConnectedApps();
+    this.initializeColorTheme();
     this.hydrateBrandProfile();
     this.configureBrowserChannelAdapter();
     this.registerSidePanelSupervisorHostHook();
@@ -2756,6 +3804,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.cdr.markForCheck();
       return;
     }
+    void this.HydrateRuntimeBrandKit({ bootProbe: true });
     await this.initializeSessionAndScan(initSeq);
   }
 
@@ -2763,6 +3812,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.tabActivatedEpoch += 1;
     this.pageNavigationEpoch += 1;
     this.managedPolicyLoadSeq += 1;
+    this.brandHydrationSeq += 1;
     this.invalidatePendingPlaybookExecutions();
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
@@ -2772,6 +3822,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       document.removeEventListener('mj-ext-command', this.boundForwardListener);
       this.boundForwardListener = null;
     }
+    if (this.themeMediaQueryList && this.boundThemeMediaListener) {
+      this.themeMediaQueryList.removeEventListener('change', this.boundThemeMediaListener);
+      this.boundThemeMediaListener = null;
+    }
+    if (this.activeUndoCaptureHandle) {
+      this.activeUndoCaptureHandle.Dispose();
+      this.activeUndoCaptureHandle = null;
+    }
     this.unregisterSidePanelSupervisorHostHook();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
@@ -2779,9 +3837,372 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  public SwitchTab(tab: SidePanelTabId): void {
-    this.ActiveTab = tab;
+  public SwitchTab(tab: SidePanelTabInput): void {
+    const normalized: SidePanelTabId =
+      tab === 'context' ? 'overview' : tab === 'playbooks' ? 'guide' : tab;
+    this.ActiveTab = normalized;
+    this.SettingsDrawerOpen = false;
     this.cdr.markForCheck();
+  }
+
+  public OnToggleTheme(): void {
+    this.userOverrodeTheme = true;
+    const nextTheme: SidePanelColorTheme = this.ActiveTheme === 'dark' ? 'light' : 'dark';
+    this.ApplyColorTheme(nextTheme);
+    const chromeApi = this.getChromeApi();
+    chromeApi?.storage?.local?.set({ mj_ext_theme_preference: nextTheme });
+    this.cdr.markForCheck();
+  }
+
+  public ApplyColorTheme(theme: SidePanelColorTheme): void {
+    this.ActiveTheme = theme;
+    if (typeof document !== 'undefined') {
+      document.documentElement?.setAttribute('data-theme', theme);
+      let meta = document.querySelector('meta[name="color-scheme"]');
+      if (!meta && document.head) {
+        meta = document.createElement('meta');
+        meta.setAttribute('name', 'color-scheme');
+        document.head.appendChild(meta);
+      }
+      meta?.setAttribute('content', theme);
+    }
+  }
+
+  public OnToggleConnectedApp(appKey: string): void {
+    const app = this.ConnectedApps.find((a) => a.Key === appKey);
+    if (!app) {
+      return;
+    }
+    app.Enabled = !app.Enabled;
+    this.syncEnabledProvidersToContextEngine();
+    this.showToast(`${app.FriendlyName} ${app.Enabled ? 'turned on' : 'turned off'}.`);
+    this.cdr.markForCheck();
+  }
+
+  public OnEnableConnectedApp(appKey: string): void {
+    const app = this.ConnectedApps.find((a) => a.Key === appKey);
+    if (!app || app.Enabled) {
+      return;
+    }
+    app.Enabled = true;
+    this.syncEnabledProvidersToContextEngine();
+    this.showToast(`${app.FriendlyName} turned on.`);
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleUnderTheHood(): void {
+    this.UnderTheHoodEnabled = !this.UnderTheHoodEnabled;
+    this.showToast(
+      this.UnderTheHoodEnabled ? 'Technical Details enabled.' : 'Returned to calm end-user view.'
+    );
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleLogNote(): void {
+    this.LogNoteOpen = !this.LogNoteOpen;
+    this.cdr.markForCheck();
+  }
+
+  public OnInlineNoteInput(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    this.InlineNoteDraft = input?.value ?? '';
+  }
+
+  public OnSubmitInlineNote(event: Event): void {
+    event.preventDefault();
+    const text = this.InlineNoteDraft.trim();
+    if (!text) {
+      return;
+    }
+    const entityLabel = this.PageDossier?.DisplayName || this.ActiveHostLabel || 'Workspace';
+    this.RecentNotes = [
+      {
+        Id: `note-${Date.now()}`,
+        CreatedAtLabel: 'Just now',
+        Text: text,
+        EntityLabel: entityLabel,
+      },
+      ...this.RecentNotes,
+    ];
+    this.InlineNoteDraft = '';
+    this.LogNoteOpen = false;
+    this.RecentNotesExpanded = true;
+    this.showToast(`Note saved to ${entityLabel}.`);
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleSaveCurrentRecord(): void {
+    this.IsCurrentRecordSaved = !this.IsCurrentRecordSaved;
+    const target = this.PageDossier?.DisplayName || this.ActiveHostLabel || 'this page';
+    this.showToast(this.IsCurrentRecordSaved ? `Saved ${target}.` : `Removed ${target} from saved.`);
+    this.cdr.markForCheck();
+  }
+
+  public OnOpenHeroFullRecord(): void {
+    if (this.PageDossier?.MatchedInMJ && this.PageDossier.MatchedRecordID) {
+      this.OnOpenMatchedRecordInExplorer(this.PageDossier);
+      return;
+    }
+    this.OnOpenMjExplorer();
+  }
+
+  public SetInboxCaptureMode(mode: InboxCaptureVisibilityMode): void {
+    this.InboxCaptureMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  public OnCaptureCurrentPageToInbox(): void {
+    const snapshot: BrowserPageStateSnapshot = this.PageSnapshot ?? {
+      Url: this.ActiveTabUrl || 'https://workspace.local/',
+      Title: this.InboxCaptureSubject,
+      Hostname: this.ActiveHostLabel || 'workspace',
+      ViewportWidth: 420,
+      ViewportHeight: 840,
+      InteractiveElements: [],
+      VisibleTextExcerpt: '',
+      OpenGraph: {},
+      SchemaOrgEntities: [],
+      MetaTags: {},
+      CapturedSignals: {},
+      IsAuthOrMfaScreen: false,
+      ActiveBackend: 'content-script',
+      CapturedAtIso: new Date().toISOString(),
+    };
+    const draft = this.inboxCaptureProvider.CreateCaptureDraft({
+      Snapshot: snapshot,
+      Mode: this.InboxCaptureMode,
+      SubjectOverride: this.InboxCaptureSubject,
+    });
+    if (this.activeUndoCaptureHandle) {
+      this.activeUndoCaptureHandle.Dispose();
+    }
+    const item: SidePanelInboxCaptureItem = {
+      CaptureID: draft.CaptureID,
+      Channel: draft.Channel,
+      TimeLabel: 'Just now',
+      Subject: draft.Subject,
+      SenderOrSite: draft.SenderOrSite,
+      EntityLabel: this.PageDossier?.DisplayName || this.ActiveHostLabel || this.PlatformDisplayName,
+      VisibilityLabel: draft.VisibilityLabel,
+      VisibilityMode: draft.VisibilityMode,
+    };
+    this.CapturedInboxItems = [item, ...this.CapturedInboxItems];
+    this.activeUndoCaptureHandle = this.inboxCaptureProvider.CreateUndoableCapture(draft, {
+      OnUndo: (undoneDraft) => {
+        this.CapturedInboxItems = this.CapturedInboxItems.filter(
+          (existing) => existing.CaptureID !== undoneDraft.CaptureID
+        );
+        this.showToast('Capture undone.');
+        this.cdr.markForCheck();
+      },
+    });
+    this.showToast(`Saved (${draft.VisibilityLabel}) · Undo available`, {
+      UndoLabel: 'Undo',
+      OnUndo: () => {
+        this.activeUndoCaptureHandle?.Undo();
+      },
+      DurationMs: InboxCaptureProvider.DEFAULT_UNDO_WINDOW_MS,
+    });
+    this.cdr.markForCheck();
+  }
+
+  public OnToastUndo(): void {
+    const cb = this.ToastUndoCallback;
+    this.clearToastState();
+    if (cb) {
+      cb();
+    }
+    this.cdr.markForCheck();
+  }
+
+  private initializeConnectedApps(): void {
+    const registered = ExtensionContextProviderRegistry.Instance.DiscoverRegisteredProviders();
+    const enabledConfigKeys = this.BrandProfile.EnabledContextProviders;
+    const isEnabledByConfig = (keys: string[], slug: string): boolean => {
+      if (!enabledConfigKeys || enabledConfigKeys.length === 0) {
+        return true;
+      }
+      const lower = new Set(enabledConfigKeys.map((k) => k.toLowerCase()));
+      return keys.some((k) => lower.has(k.toLowerCase())) || lower.has(slug.toLowerCase());
+    };
+
+    const hasLinkedIn = registered.some((p) => p.ProviderKey === 'linkedin-person');
+    const hasOrg = registered.some((p) => p.ProviderKey === 'company-website-org');
+    const commonDrivers = [
+      hasLinkedIn ? 'LinkedInPersonContextProvider' : null,
+      hasOrg ? 'CompanyWebsiteOrgProvider' : null,
+    ]
+      .filter((v): v is string => Boolean(v))
+      .join(' · ');
+
+    this.ConnectedApps = [
+      {
+        Key: 'bizapps-common',
+        ProviderKeys: ['linkedin-person', 'company-website-org'],
+        OpenAppSlug: 'bizapps-common',
+        FriendlyName: 'Contacts & Organizations',
+        FriendlyDescription: 'Auto-match people on LinkedIn and company websites',
+        IconClass: 'fa-solid fa-users',
+        DriverClassName: commonDrivers || 'LinkedInPersonContextProvider · CompanyWebsiteOrgProvider',
+        PriorityLabel: 'Priority 10 / 50',
+        UrlPatternSummary: 'linkedin.com/in/* · company domains',
+        Enabled: isEnabledByConfig(['linkedin-person', 'company-website-org'], 'bizapps-common'),
+      },
+      {
+        Key: 'bizapps-sales',
+        ProviderKeys: ['bizapps-sales'],
+        OpenAppSlug: 'bizapps-sales',
+        FriendlyName: 'Sales & Deals',
+        FriendlyDescription: 'Show active deals, values, and close dates',
+        IconClass: 'fa-solid fa-briefcase',
+        DriverClassName: 'BizAppsSalesDealsFacetProvider',
+        PriorityLabel: 'Stage 2 Facet',
+        UrlPatternSummary: 'Braids onto People & Organizations',
+        Enabled: isEnabledByConfig(['bizapps-sales'], 'bizapps-sales'),
+      },
+      {
+        Key: 'bizapps-events',
+        ProviderKeys: ['bizapps-events'],
+        OpenAppSlug: 'bizapps-events',
+        FriendlyName: 'Events & Badges',
+        FriendlyDescription: 'Show event registrations, badges, and sessions',
+        IconClass: 'fa-solid fa-calendar-check',
+        DriverClassName: 'BizAppsEventsRegistrationsFacetProvider',
+        PriorityLabel: 'Stage 2 Facet',
+        UrlPatternSummary: 'Braids onto People & Organizations',
+        Enabled: isEnabledByConfig(['bizapps-events'], 'bizapps-events'),
+      },
+      {
+        Key: 'mj-inbox',
+        ProviderKeys: ['inbox-capture'],
+        OpenAppSlug: 'mj-inbox',
+        FriendlyName: 'Unified Inbox',
+        FriendlyDescription: 'Save emails and pages directly to records',
+        IconClass: 'fa-solid fa-envelope',
+        DriverClassName: 'InboxCaptureProvider',
+        PriorityLabel: 'Priority 20',
+        UrlPatternSummary: 'mail.google.com · outlook.office.com · any tab',
+        Enabled: isEnabledByConfig(['inbox-capture'], 'mj-inbox'),
+      },
+      {
+        Key: 'mj-coach-marks',
+        ProviderKeys: ['coach-mark-playbooks'],
+        OpenAppSlug: 'mj-coach-marks',
+        FriendlyName: 'Interactive Guides',
+        FriendlyDescription: 'Show step-by-step walkthroughs on portals',
+        IconClass: 'fa-solid fa-compass',
+        DriverClassName: 'CoachMarkPlaybookProvider',
+        PriorityLabel: 'Priority 30',
+        UrlPatternSummary: 'Portal walkthroughs · Shadow-DOM overlay',
+        Enabled: isEnabledByConfig(['coach-mark-playbooks'], 'mj-coach-marks'),
+      },
+    ];
+    this.syncEnabledProvidersToContextEngine();
+  }
+
+  private syncEnabledProvidersToContextEngine(): void {
+    const enabledKeys: string[] = [];
+    for (const app of this.ConnectedApps) {
+      if (app.Enabled) {
+        enabledKeys.push(...app.ProviderKeys);
+      }
+    }
+    BrowserContextEngine.Instance.ConfigureFromProviders({
+      EnabledProviderKeys: enabledKeys,
+    });
+  }
+
+  private initializeColorTheme(): void {
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    this.ApplyColorTheme(prefersDark ? 'dark' : 'light');
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.themeMediaQueryList = window.matchMedia('(prefers-color-scheme: dark)');
+      this.boundThemeMediaListener = (ev: MediaQueryListEvent): void => {
+        if (!this.userOverrodeTheme) {
+          this.ApplyColorTheme(ev.matches ? 'dark' : 'light');
+          this.cdr.markForCheck();
+        }
+      };
+      this.themeMediaQueryList.addEventListener('change', this.boundThemeMediaListener);
+    }
+
+    const chromeApi = this.getChromeApi();
+    if (chromeApi?.storage?.local?.get) {
+      try {
+        chromeApi.storage.local.get(['mj_ext_theme_preference'], (items) => {
+          const saved = items?.mj_ext_theme_preference;
+          if ((saved === 'dark' || saved === 'light') && !this.userOverrodeTheme) {
+            this.userOverrodeTheme = true;
+            this.ApplyColorTheme(saved);
+            this.cdr.markForCheck();
+          }
+        });
+      } catch {
+        // Ignore storage read errors in non-extension contexts
+      }
+    }
+  }
+
+  /**
+   * Hydrates runtime BrandKit tokens and logos from `GET /auth/login-screen?appSlug=<slug>`
+   * via {@link RuntimeBrandKitHydrator.FetchAndHydrateFromLoginScreen} with offline fallback
+   * to the build-stamped {@link BrandProfile}.
+   */
+  public async HydrateRuntimeBrandKit(options?: {
+    ServerUrl?: string;
+    FetchImpl?: typeof fetch;
+    bootProbe?: boolean;
+  }): Promise<boolean> {
+    const seq = ++this.brandHydrationSeq;
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      options?.ServerUrl ?? this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    const targetServerUrl = serverPolicy.EffectiveServerUrl;
+    if (!targetServerUrl || !serverPolicy.ServerUrlAllowed) {
+      return false;
+    }
+    if (options?.bootProbe && !options.FetchImpl && typeof window !== 'undefined') {
+      const protocol = (window.location?.protocol ?? '').toLowerCase();
+      const isExtensionOrigin =
+        protocol === 'chrome-extension:' ||
+        protocol === 'moz-extension:' ||
+        protocol === 'safari-web-extension:';
+      const targetOrigin = this.extractOriginSafe(targetServerUrl);
+      const currentOrigin = this.extractOriginSafe(window.location?.href);
+      const isSameOrigin = Boolean(targetOrigin && currentOrigin && targetOrigin === currentOrigin);
+      if (!isExtensionOrigin && !isSameOrigin) {
+        return false;
+      }
+    }
+    const result = await this.brandHydrator.FetchAndHydrateFromLoginScreen(
+      this.BrandProfile,
+      targetServerUrl,
+      {
+        AppSlug: this.BrandProfile.BrandSlug,
+        FetchImpl: options?.FetchImpl,
+      }
+    );
+    if (seq !== this.brandHydrationSeq) {
+      return false;
+    }
+    if (result.Source === 'remote') {
+      if (result.Logos) {
+        this.runtimeHydratedLogos = result.Logos;
+        this.HeaderLogoLoadFailed = false;
+      }
+      if (typeof document !== 'undefined') {
+        this.brandHydrator.ApplyThemeToDocument(document, result.Theme);
+      }
+      this.cdr.markForCheck();
+      return true;
+    }
+    return false;
   }
 
   public OnToggleAuthDrawer(): void {
@@ -8093,6 +9514,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.IsConnectingProvider = true;
     this.cdr.markForCheck();
+    void this.HydrateRuntimeBrandKit({ ServerUrl: this.ConnectedServerUrl });
 
     try {
       await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl, hydrationSeq);
@@ -9229,15 +10651,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return win?.chrome ?? win?.browser;
   }
 
-  private showToast(message: string): void {
+  private clearToastState(): void {
+    this.ToastMessage = '';
+    this.ToastUndoLabel = '';
+    this.ToastUndoCallback = null;
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+  }
+
+  private showToast(
+    message: string,
+    options?: { UndoLabel?: string; OnUndo?: () => void; DurationMs?: number }
+  ): void {
     this.ToastMessage = message;
+    this.ToastUndoLabel = options?.UndoLabel ?? '';
+    this.ToastUndoCallback = options?.OnUndo ?? null;
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
     }
+    const duration = options?.DurationMs ?? 3800;
     this.toastTimer = setTimeout(() => {
-      this.ToastMessage = '';
+      this.clearToastState();
       this.cdr.markForCheck();
-    }, 3800);
+    }, duration);
     this.cdr.markForCheck();
   }
 

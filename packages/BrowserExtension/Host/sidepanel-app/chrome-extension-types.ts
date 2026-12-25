@@ -118,3 +118,49 @@ export interface ContextualQuickActionItem {
   Prompt?: string;
   Badge?: string;
 }
+
+/**
+ * Connected workspace app / context provider entry shown in the Level 2 Connected Apps drawer
+ * with Level 3 technical metadata hidden unless Under the Hood is explicitly enabled.
+ */
+export interface ConnectedAppProviderItem {
+  Key: string;
+  ProviderKeys: string[];
+  OpenAppSlug: string;
+  FriendlyName: string;
+  FriendlyDescription: string;
+  IconClass: string;
+  DriverClassName: string;
+  PriorityLabel: string;
+  UrlPatternSummary: string;
+  Enabled: boolean;
+}
+
+/**
+ * Quick note logged inline from the Side Panel Overview Hero Card.
+ */
+export interface SidePanelRecentNote {
+  Id: string;
+  CreatedAtLabel: string;
+  Text: string;
+  EntityLabel: string;
+}
+
+/**
+ * Captured Unified Inbox v3 item displayed in the Side Panel Inbox tab.
+ */
+export interface SidePanelInboxCaptureItem {
+  CaptureID: string;
+  Channel: 'Gmail' | 'Outlook' | 'Web';
+  TimeLabel: string;
+  Subject: string;
+  SenderOrSite: string;
+  EntityLabel: string;
+  VisibilityLabel: 'Only Me' | 'Share With Team';
+  VisibilityMode: 'private' | 'shared';
+}
+
+/**
+ * Active Side Panel color theme (`'dark'` or `'light'`).
+ */
+export type SidePanelColorTheme = 'dark' | 'light';

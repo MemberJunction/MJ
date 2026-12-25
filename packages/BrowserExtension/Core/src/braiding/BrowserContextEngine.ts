@@ -51,10 +51,18 @@ import {
     REFERENCE_BROWSER_CONTEXT_RULES,
     REFERENCE_BROWSER_ENTITY_FACETS,
 } from './ReferenceOpenAppConfigs.js';
+import {
+    BaseExtensionContextProvider,
+    ExtensionContextProviderRegistry,
+    type ExtensionQuickAction,
+    type MergedExtensionBraidingConfig,
+} from './BaseExtensionContextProvider.js';
+import { LoadReferenceExtensionContextProviders } from './ReferenceContextProviders.js';
 
-// Ensure standard and LinkedIn extractors are registered in ClassFactory
+// Ensure standard/LinkedIn extractors and reference context providers are registered in ClassFactory
 LoadStandardPageExtractor();
 LoadLinkedInPageExtractor();
+LoadReferenceExtensionContextProviders();
 
 /**
  * Lightweight row returned by a batched view query.
@@ -215,6 +223,8 @@ export class MJMetadataPersistenceAdapter implements IBrowserEntityPersistenceAd
 export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
     private rules: BrowserContextRuleSpec[] = [...REFERENCE_BROWSER_CONTEXT_RULES];
     private facets: BrowserEntityFacetSpec[] = [...REFERENCE_BROWSER_ENTITY_FACETS];
+    private activeProviders: BaseExtensionContextProvider[] = [];
+    private customExtractorsByRuleName: Record<string, BaseBrowserPageExtractor> = {};
     private viewRunner: IBrowserEntityViewRunner = new MJRunViewBatchAdapter();
     private persistenceAdapter: IBrowserEntityPersistenceAdapter | null = new MJMetadataPersistenceAdapter();
     private readonly defaultExtractor = new StandardPageExtractor();
@@ -254,6 +264,94 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         if (options.PersistenceAdapter !== undefined) {
             this.persistenceAdapter = options.PersistenceAdapter;
         }
+    }
+
+    /**
+     * Registers a {@link BaseExtensionContextProvider} on {@link ExtensionContextProviderRegistry}
+     * and merges its Stage 1 context rules, Stage 2 cross-app entity facets, and optional custom
+     * page extractor into this engine immediately.
+     */
+    public RegisterContextProvider(provider: BaseExtensionContextProvider): void {
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(provider);
+        const existingIndex = this.activeProviders.findIndex(
+            (p) => p.ProviderKey.toLowerCase() === provider.ProviderKey.toLowerCase()
+        );
+        if (existingIndex >= 0) {
+            this.activeProviders[existingIndex] = provider;
+        } else {
+            this.activeProviders.push(provider);
+            this.activeProviders.sort((a, b) => a.Priority - b.Priority);
+        }
+        const customExtractor = provider.GetCustomExtractor();
+        const providerRules = provider.GetContextRules().map((rule) => ({
+            ...rule,
+            Priority: rule.Priority ?? provider.Priority,
+        }));
+        if (customExtractor) {
+            for (const rule of providerRules) {
+                this.customExtractorsByRuleName[rule.Name] = customExtractor;
+            }
+        }
+        this.RegisterOpenAppBraiding(providerRules, provider.GetEntityFacets());
+    }
+
+    /**
+     * Configures this engine directly from {@link ExtensionContextProviderRegistry.BuildMergedBraidingConfig}
+     * so Stage 1 & Stage 2 batched `RunViews()` execute only the active providers' rules and facets
+     * under the configured `ViewRunner` (preserving user RLS/FLS).
+     */
+    public ConfigureFromProviders(options?: {
+        EnabledProviderKeys?: readonly string[];
+        ViewRunner?: IBrowserEntityViewRunner;
+        PersistenceAdapter?: IBrowserEntityPersistenceAdapter | null;
+    }): MergedExtensionBraidingConfig {
+        const merged = ExtensionContextProviderRegistry.Instance.BuildMergedBraidingConfig(
+            options?.EnabledProviderKeys
+        );
+        this.activeProviders = [...merged.Providers];
+        this.customExtractorsByRuleName = { ...merged.CustomExtractorsByRuleName };
+        this.Configure({
+            ContextRules: merged.ContextRules,
+            EntityFacets: merged.EntityFacets,
+            ViewRunner: options?.ViewRunner,
+            PersistenceAdapter: options?.PersistenceAdapter,
+        });
+        return merged;
+    }
+
+    /**
+     * Returns the currently active {@link BaseExtensionContextProvider} instances configured on this engine.
+     */
+    public GetActiveContextProviders(): readonly BaseExtensionContextProvider[] {
+        return this.activeProviders;
+    }
+
+    /**
+     * Collects deduplicated contextual quick actions from all active providers matching the current
+     * page snapshot URL and resolved entity match.
+     */
+    public GetQuickActionsForContext(
+        snapshot: BrowserPageStateSnapshot,
+        match: BraidedEntityContextMatch | null
+    ): ExtensionQuickAction[] {
+        const providers =
+            this.activeProviders.length > 0
+                ? this.activeProviders
+                : ExtensionContextProviderRegistry.Instance.GetActiveProviders();
+        const actions: ExtensionQuickAction[] = [];
+        const seenKeys = new Set<string>();
+        for (const provider of providers) {
+            if (!provider.MatchesUrl(snapshot.Url)) {
+                continue;
+            }
+            for (const action of provider.GetQuickActions({ Snapshot: snapshot, Match: match })) {
+                if (!seenKeys.has(action.ActionKey)) {
+                    seenKeys.add(action.ActionKey);
+                    actions.push(action);
+                }
+            }
+        }
+        return actions;
     }
 
     /**
@@ -308,7 +406,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         }> = [];
 
         for (const rule of matchingRules) {
-            const extractor = this.resolveExtractor(rule.CustomExtractorClass);
+            const extractor = this.resolveExtractor(rule.CustomExtractorClass, rule.Name);
             const extracted = extractor.Extract(snapshot, rule);
             const filter = this.interpolateFilterTemplate(
                 rule.LookupFilterTemplate,
@@ -593,7 +691,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         return MatchWildcardPattern(trimmed, url);
     }
 
-    private resolveExtractor(customClass?: string): BaseBrowserPageExtractor {
+    private resolveExtractor(customClass?: string, ruleName?: string): BaseBrowserPageExtractor {
+        if (ruleName && this.customExtractorsByRuleName[ruleName]) {
+            return this.customExtractorsByRuleName[ruleName];
+        }
         if (!customClass) {
             return this.defaultExtractor;
         }

@@ -159,6 +159,7 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
 export interface ChromeStorageItems {
   mj_ext_auth_session?: PersistedAuthSession;
   mj_ext_handoff_session?: PersistedHandoffSession;
+  mj_ext_theme_preference?: 'dark' | 'light';
 }
 
 /**

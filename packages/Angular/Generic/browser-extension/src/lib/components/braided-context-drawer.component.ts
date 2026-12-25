@@ -117,7 +117,9 @@ export interface ApplyPageEntityDiffsEvent {
                                             {{ match.Anchor.RecordDisplayName }}
                                         </button>
                                     </div>
-                                    <span class="mj-rule-tag">{{ match.Anchor.RuleName }}</span>
+                                    @if (UnderTheHoodEnabled) {
+                                        <span class="mj-rule-tag">{{ match.Anchor.RuleName }}</span>
+                                    }
                                 </div>
 
                                 @if (GetActionableDiffs(match).length > 0) {
@@ -159,7 +161,7 @@ export interface ApplyPageEntityDiffsEvent {
                                 @if (match.Facets.length > 0) {
                                     <div class="mj-facets-grid">
                                         @for (facet of match.Facets; track facet.HeaderTitle) {
-                                            <details open class="mj-facet-card">
+                                            <details [attr.open]="ExpandFacetsByDefault ? '' : null" class="mj-facet-card">
                                                 <summary class="mj-facet-header">
                                                     <span class="mj-facet-title">{{ facet.HeaderTitle }}</span>
                                                     <span class="mj-facet-badge">{{ facet.TotalCount }}</span>
@@ -446,6 +448,12 @@ export class MJBraidedContextDrawerComponent extends BaseAngularComponent {
 
     /** White-label display name for the backend platform. */
     @Input() public PlatformDisplayName = 'Workspace';
+
+    /** Whether cross-app `<details>` facet disclosures start expanded (defaults to `false` for calm Level 2 progressive disclosure). */
+    @Input() public ExpandFacetsByDefault = false;
+
+    /** Whether opt-in Level 3 Under the Hood technical metadata (rule names, provider details) is visible. */
+    @Input() public UnderTheHoodEnabled = false;
 
     /** Cancelable event emitted before opening an MJ entity record. */
     @Output() public readonly BeforeOpenRecord = new EventEmitter<BeforeOpenExtensionRecordEvent>();

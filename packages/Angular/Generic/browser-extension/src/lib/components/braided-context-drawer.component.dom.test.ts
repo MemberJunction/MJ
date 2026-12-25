@@ -155,4 +155,23 @@ describe('MJBraidedContextDrawerComponent (DOM TestBed)', () => {
         expect(diffEvents[1].RecordID).toBeNull();
         expect(diffEvents[1].EntityName).toBe('Organizations');
     });
+
+    it('keeps facet <details> collapsed and hides technical rule tags by default unless UnderTheHoodEnabled is true', () => {
+        const fixture = TestBed.createComponent(MJBraidedContextDrawerComponent);
+        const comp = fixture.componentInstance;
+        comp.BraidedContext = createSampleContext();
+        fixture.detectChanges();
+
+        const host = fixture.nativeElement as HTMLElement;
+        const facetDetails = host.querySelector('details.mj-facet-card') as HTMLDetailsElement | null;
+        expect(facetDetails).not.toBeNull();
+        expect(facetDetails?.hasAttribute('open')).toBe(false);
+        expect(host.querySelector('.mj-rule-tag')).toBeNull();
+
+        fixture.componentRef.setInput('UnderTheHoodEnabled', true);
+        fixture.componentRef.setInput('ExpandFacetsByDefault', true);
+        fixture.detectChanges();
+        expect(host.querySelector('.mj-rule-tag')?.textContent).toContain('LinkedIn Person Profile Match');
+        expect((host.querySelector('details.mj-facet-card') as HTMLDetailsElement | null)?.hasAttribute('open')).toBe(true);
+    });
 });

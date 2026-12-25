@@ -65,10 +65,169 @@ export function EnsureFontFallbackStack(fontFamily: string | undefined, kind: 's
 }
 
 /**
+ * Resolved logos returned from `GET /auth/login-screen?appSlug=<slug>`.
+ */
+export interface RuntimeLoginScreenLogos {
+    LightMarkURL?: string;
+    DarkMarkURL?: string;
+}
+
+/**
+ * Result of live runtime BrandKit hydration via `GET /auth/login-screen?appSlug=<slug>`.
+ */
+export interface RuntimeLoginScreenHydrationResult {
+    /** Hydrated theme (either from remote `/auth/login-screen` or build-stamped fallback). */
+    Theme: HydratedExtensionBrandTheme;
+    /** Indicates whether the theme came from the remote endpoint or fell back to the build-stamped profile. */
+    Source: 'remote' | 'fallback';
+    /** Optional validated remote logo URLs for light and dark surfaces. */
+    Logos?: RuntimeLoginScreenLogos;
+    /** Optional remote display name override. */
+    DisplayName?: string;
+}
+
+/**
  * Hydrates `@memberjunction/theme-engine` token contracts from an {@link ExtensionBrandProfile}
  * or a runtime `MJ: Brand Kits` seed payload.
  */
 export class RuntimeBrandKitHydrator {
+    /** 5-second default timeout when probing `/auth/login-screen` during extension boot or connect. */
+    public static readonly DEFAULT_LOGIN_SCREEN_TIMEOUT_MS = 5_000;
+
+    /**
+     * Builds the unauthenticated `GET /auth/login-screen?appSlug=<slug>` URL from a GraphQL or base server URL.
+     * Returns `null` when `serverUrl` is not a valid `http:` or `https:` URL.
+     */
+    public BuildLoginScreenUrl(serverUrl: string, appSlug?: string): string | null {
+        const trimmed = (serverUrl ?? '').trim();
+        if (!trimmed) {
+            return null;
+        }
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                return null;
+            }
+            const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/graphql$/i, '');
+            const base = `${parsed.origin}${cleanPath}`;
+            const slug = (appSlug ?? '').trim();
+            return slug
+                ? `${base}/auth/login-screen?appSlug=${encodeURIComponent(slug)}`
+                : `${base}/auth/login-screen`;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Fetches `GET /auth/login-screen?appSlug=<slug>` from `serverUrl` and hydrates a runtime
+     * BrandKit override via {@link HydrateRuntimeBrandKitOverride}. Falls back cleanly to
+     * {@link HydrateFromBrandProfile} when offline, timed out, or returning non-2xx/invalid JSON.
+     */
+    public async FetchAndHydrateFromLoginScreen(
+        baseProfile: ExtensionBrandProfile,
+        serverUrl: string,
+        options?: {
+            AppSlug?: string;
+            FetchImpl?: typeof fetch;
+            TimeoutMs?: number;
+        }
+    ): Promise<RuntimeLoginScreenHydrationResult> {
+        const fallbackTheme = this.HydrateFromBrandProfile(baseProfile);
+        const targetSlug = (options?.AppSlug ?? baseProfile.BrandSlug ?? '').trim();
+        const url = this.BuildLoginScreenUrl(serverUrl, targetSlug || undefined);
+        const fetchFn = options?.FetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+        if (!url || !fetchFn) {
+            return { Theme: fallbackTheme, Source: 'fallback' };
+        }
+
+        const timeoutMs = options?.TimeoutMs ?? RuntimeBrandKitHydrator.DEFAULT_LOGIN_SCREEN_TIMEOUT_MS;
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+        try {
+            const resp = await fetchFn(url, {
+                method: 'GET',
+                headers: { Accept: 'application/json' },
+                signal: controller?.signal,
+            });
+            if (!resp.ok) {
+                return { Theme: fallbackTheme, Source: 'fallback' };
+            }
+            const raw: unknown = await resp.json();
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                return { Theme: fallbackTheme, Source: 'fallback' };
+            }
+            const payload = raw as Record<string, unknown>;
+            const seedsCandidate = payload['Seeds'] ?? payload['ThemeSeeds'] ?? payload['SeedsJson'];
+            const nameCandidate =
+                (typeof payload['DisplayName'] === 'string' && payload['DisplayName'].trim()) ||
+                (typeof payload['ThemeName'] === 'string' && payload['ThemeName'].trim()) ||
+                undefined;
+            const logos = this.extractSafeLogos(payload['Logos']);
+
+            const hasValidSeeds =
+                typeof seedsCandidate === 'string'
+                    ? seedsCandidate.trim().length > 0
+                    : Boolean(seedsCandidate && typeof seedsCandidate === 'object');
+
+            if (!hasValidSeeds && !nameCandidate && !logos) {
+                return { Theme: fallbackTheme, Source: 'fallback' };
+            }
+
+            const hydrated = this.HydrateRuntimeBrandKitOverride(baseProfile, {
+                Name: nameCandidate,
+                SeedsJson:
+                    typeof seedsCandidate === 'string' || (seedsCandidate && typeof seedsCandidate === 'object')
+                        ? (seedsCandidate as string | Record<string, unknown>)
+                        : undefined,
+            });
+
+            return {
+                Theme: hydrated,
+                Source: 'remote',
+                DisplayName: nameCandidate,
+                Logos: logos,
+            };
+        } catch {
+            return { Theme: fallbackTheme, Source: 'fallback' };
+        } finally {
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        }
+    }
+
+    private extractSafeLogos(rawLogos: unknown): RuntimeLoginScreenLogos | undefined {
+        if (!rawLogos || typeof rawLogos !== 'object' || Array.isArray(rawLogos)) {
+            return undefined;
+        }
+        const record = rawLogos as Record<string, unknown>;
+        const lightMark = this.sanitizeHttpLogoUrl(record['lightMarkURL'] ?? record['LightMarkURL']);
+        const darkMark = this.sanitizeHttpLogoUrl(record['darkMarkURL'] ?? record['DarkMarkURL']);
+        if (!lightMark && !darkMark) {
+            return undefined;
+        }
+        return {
+            ...(lightMark ? { LightMarkURL: lightMark } : {}),
+            ...(darkMark ? { DarkMarkURL: darkMark } : {}),
+        };
+    }
+
+    private sanitizeHttpLogoUrl(candidate: unknown): string | undefined {
+        if (typeof candidate !== 'string' || !candidate.trim()) {
+            return undefined;
+        }
+        try {
+            const parsed = new URL(candidate.trim());
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                return parsed.toString();
+            }
+            return undefined;
+        } catch {
+            return undefined;
+        }
+    }
     /**
      * Derives the full `--mj-*` CSS stylesheet and token maps from an {@link ExtensionBrandProfile}.
      */
@@ -160,8 +319,9 @@ export class RuntimeBrandKitHydrator {
         return [
             `/* Generated brand theme stylesheet for "${brandSlug}" */`,
             overlayBlock.trim(),
-            `:root, :host {\n${rootVars}\n}`,
-            `[data-theme="dark"], :host([data-theme="dark"]) {\n${darkVars}\n}`,
+            `:root, :host {\n  color-scheme: light dark;\n${rootVars}\n}`,
+            `[data-theme="light"], :host([data-theme="light"]) {\n  color-scheme: light;\n${rootVars}\n}`,
+            `[data-theme="dark"], :host([data-theme="dark"]) {\n  color-scheme: dark;\n${darkVars}\n}`,
         ].join('\n\n') + '\n';
     }
 

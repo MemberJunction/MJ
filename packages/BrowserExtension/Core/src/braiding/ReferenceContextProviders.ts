@@ -1,0 +1,702 @@
+/**
+ * @fileoverview Four concrete reference {@link BaseExtensionContextProvider} implementations
+ * shipped with `@memberjunction/browser-extension-core`:
+ *
+ * 1. {@link LinkedInPersonContextProvider} — LinkedIn `/in/*` -> `MJ_BizApps_Common: People` (Priority 10)
+ * 2. {@link CompanyWebsiteOrgProvider} — Any company website -> `MJ_BizApps_Common: Organizations` (Priority 50)
+ * 3. {@link CoachMarkPlaybookProvider} — Active portal/web walkthrough guides wired to
+ *    {@link GuidedPlaybookRunner} & {@link CoachMarkOverlayRenderer}
+ * 4. {@link InboxCaptureProvider} — Gmail, Outlook, and any-tab capture into Unified Inbox v3
+ *    (`Only Me` / `Share With Team` mode with 10s Undo)
+ *
+ * @module @memberjunction/browser-extension-core
+ */
+
+import { RegisterClass } from '@memberjunction/global';
+import type {
+    BraidedEntityContextMatch,
+    BrowserCoachMarkRequest,
+    BrowserContextRuleSpec,
+    BrowserEntityFacetSpec,
+    BrowserPageStateSnapshot,
+    BrowserPlaybookDefinition,
+    IBrowserControlAdapter,
+} from '../types/extension-types.js';
+import { CoachMarkOverlayRenderer } from '../adapters/CoachMarkOverlayRenderer.js';
+import { GuidedPlaybookRunner, type PlaybookStepConfirmationGate } from '../playbooks/GuidedPlaybookRunner.js';
+import { ModelBlindSecretVaultPipe } from '../playbooks/ModelBlindSecretVaultPipe.js';
+import { REFERENCE_BROWSER_PLAYBOOKS } from '../playbooks/ReferencePlaybooks.js';
+import { MatchWildcardPattern } from '../security/SensitivePageGuard.js';
+import type { BaseBrowserPageExtractor } from './BaseBrowserPageExtractor.js';
+import {
+    BaseExtensionContextProvider,
+    type ExtensionActionExecutionContext,
+    type ExtensionQuickAction,
+} from './BaseExtensionContextProvider.js';
+import { LinkedInPageExtractor, LoadLinkedInPageExtractor } from './LinkedInPageExtractor.js';
+import { LoadStandardPageExtractor, StandardPageExtractor } from './StandardPageExtractor.js';
+
+LoadLinkedInPageExtractor();
+LoadStandardPageExtractor();
+
+/**
+ * Visibility mode for Unified Inbox v3 captures (`'private'` = Only Me, `'shared'` = Share With Team).
+ */
+export type InboxCaptureVisibilityMode = 'private' | 'shared';
+
+/**
+ * Structured Unified Inbox v3 capture draft created by {@link InboxCaptureProvider}.
+ */
+export interface InboxCaptureDraft {
+    /** Stable capture identifier. */
+    CaptureID: string;
+    /** Source channel label (`'Gmail' | 'Outlook' | 'Web'`). */
+    Channel: 'Gmail' | 'Outlook' | 'Web';
+    /** Source page URL. */
+    SourceUrl: string;
+    /** Page or email subject title. */
+    Subject: string;
+    /** Sender or site hostname display label. */
+    SenderOrSite: string;
+    /** Optional linked entity name (e.g. `'MJ_BizApps_Common: People'`). */
+    LinkedEntityName: string | null;
+    /** Optional linked record ID. */
+    LinkedRecordID: string | null;
+    /** Linked record display name. */
+    LinkedRecordDisplayName: string | null;
+    /** Privacy visibility (`'private'` = Only Me, `'shared'` = Share With Team). */
+    VisibilityMode: InboxCaptureVisibilityMode;
+    /** Human-readable visibility label (`'Only Me'` or `'Share With Team'`). */
+    VisibilityLabel: 'Only Me' | 'Share With Team';
+    /** Underlying Unified Inbox v3 capture payload strategy. */
+    PayloadStrategy: 'PrivateLink' | 'SharedSnapshot';
+    /** ISO-8601 timestamp when captured. */
+    CapturedAtIso: string;
+    /** ISO-8601 timestamp when the 10-second Undo window expires. */
+    UndoExpiresAtIso: string;
+    /** Undo window duration in milliseconds. */
+    UndoWindowMs: number;
+}
+
+/**
+ * Active undoable Unified Inbox v3 capture handle returned by {@link InboxCaptureProvider.CreateUndoableCapture}.
+ */
+export interface UndoableInboxCaptureHandle {
+    /** The created capture draft. */
+    Draft: InboxCaptureDraft;
+    /** Cancels the capture if still within the 10-second undo window; returns `true` when undone. */
+    Undo: () => boolean;
+    /** Returns `true` if the capture has already been undone. */
+    IsUndone: () => boolean;
+    /** Returns `true` if the 10-second undo window is still open and not undone. */
+    CanUndo: () => boolean;
+    /** Clears any internal expiration timer cleanly. */
+    Dispose: () => void;
+}
+
+// ─── 1. LinkedInPersonContextProvider ────────────────────────────────────────
+
+/**
+ * Reference Provider #1: Resolves LinkedIn profile pages (`https://*.linkedin.com/in/*`)
+ * to `MJ_BizApps_Common: People` (Priority 10) using {@link LinkedInPageExtractor}
+ * and surfaces calm quick actions (`Log Note`, `Save`, `Attach`, `Full Record`).
+ */
+@RegisterClass(BaseExtensionContextProvider, 'LinkedInPersonContextProvider')
+export class LinkedInPersonContextProvider extends BaseExtensionContextProvider {
+    public readonly ProviderKey = 'linkedin-person';
+    public readonly OpenAppSlug = 'bizapps-common';
+    public readonly FriendlyName = 'Contacts & Organizations';
+    public readonly FriendlyDescription = 'Auto-match people on LinkedIn and view their profile details';
+    public readonly DisplayName = 'LinkedIn Person Context';
+    public readonly Priority = 10;
+
+    private readonly extractor = new LinkedInPageExtractor();
+
+    public override GetContextRules(): BrowserContextRuleSpec[] {
+        return [
+            {
+                Name: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+                UrlPattern: '*://*.linkedin.com/in/*',
+                Signals: [
+                    {
+                        Source: 'FullUrl',
+                        Normalize: 'StripTrailingSlash',
+                    },
+                ],
+                TargetEntityName: 'MJ_BizApps_Common: People',
+                LookupFilterTemplate: "LinkedInURL = '{{signal_0}}' OR LinkedInURL = '{{FullUrl}}'",
+                CustomExtractorClass: 'LinkedInPageExtractor',
+                AllowCreateIfUnmatched: true,
+                Priority: this.Priority,
+            },
+        ];
+    }
+
+    public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+        return [
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: People',
+                FacetEntityName: 'Deals',
+                ForeignKeyField: 'PrimaryContactID',
+                ExtraFilter: "Stage NOT IN ('Closed Won', 'Closed Lost')",
+                OrderBy: 'CloseDate ASC',
+                MaxRecords: 5,
+                CardTemplate: {
+                    HeaderTitle: 'Deals',
+                    Icon: 'fa-solid fa-handshake',
+                    TitleField: 'Name',
+                    SubtitleField: 'Stage',
+                    BadgeField: 'Amount',
+                    SummaryFields: ['CloseDate'],
+                },
+            },
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: People',
+                FacetEntityName: 'Event Registrations',
+                ForeignKeyField: 'AttendeeID',
+                OrderBy: 'EventDate DESC',
+                MaxRecords: 5,
+                CardTemplate: {
+                    HeaderTitle: 'Upcoming Events',
+                    Icon: 'fa-solid fa-calendar-check',
+                    TitleField: 'EventName',
+                    SubtitleField: 'RegistrationType',
+                    BadgeField: 'AttendanceStatus',
+                    SummaryFields: ['EventDate'],
+                },
+            },
+        ];
+    }
+
+    public override GetCustomExtractor(): BaseBrowserPageExtractor {
+        return this.extractor;
+    }
+
+    public override GetQuickActions(context: {
+        Snapshot: BrowserPageStateSnapshot;
+        Match: BraidedEntityContextMatch | null;
+    }): ExtensionQuickAction[] {
+        const entityName = context.Match?.Anchor.EntityName ?? 'MJ_BizApps_Common: People';
+        const recordId = context.Match?.Anchor.RecordID;
+
+        return [
+            {
+                ActionKey: 'log-note',
+                Label: 'Log Note',
+                Icon: 'fa-solid fa-pen-to-square',
+                Tone: 'Primary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
+                    const path = targetId
+                        ? `/entity/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}?action=log-note`
+                        : `/entity/${encodeURIComponent(entityName)}?action=log-note`;
+                    await execCtx.OpenPortalUrl(path);
+                },
+            },
+            {
+                ActionKey: 'save',
+                Label: 'Save',
+                Icon: 'fa-solid fa-bookmark',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    await execCtx.OpenInboxCapture({
+                        Mode: 'private',
+                        EntityName: entityName,
+                        RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
+                    });
+                },
+            },
+            {
+                ActionKey: 'attach',
+                Label: 'Attach',
+                Icon: 'fa-solid fa-inbox',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    await execCtx.OpenInboxCapture({
+                        Mode: 'shared',
+                        EntityName: entityName,
+                        RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
+                    });
+                },
+            },
+            {
+                ActionKey: 'full-record',
+                Label: 'Full Record',
+                Icon: 'fa-solid fa-arrow-up-right-from-square',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
+                    const targetPath = targetId
+                        ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}`
+                        : `/resource/entity/${encodeURIComponent(entityName)}`;
+                    await execCtx.OpenPortalUrl(targetPath);
+                },
+            },
+        ];
+    }
+}
+
+// ─── 2. CompanyWebsiteOrgProvider ────────────────────────────────────────────
+
+/**
+ * Reference Provider #2: Resolves company websites (all web domains) to
+ * `MJ_BizApps_Common: Organizations` (Priority 50) via {@link StandardPageExtractor}
+ * and braids Stage 2 facets (`Key Contacts`, `Subscriptions & Renewal Health`).
+ */
+@RegisterClass(BaseExtensionContextProvider, 'CompanyWebsiteOrgProvider')
+export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
+    public readonly ProviderKey = 'company-website-org';
+    public readonly OpenAppSlug = 'bizapps-common';
+    public readonly FriendlyName = 'Company Websites';
+    public readonly FriendlyDescription = 'Match company websites to organizations, key contacts, and renewals';
+    public readonly DisplayName = 'Company Website Organization Context';
+    public readonly Priority = 50;
+
+    private readonly extractor = new StandardPageExtractor();
+
+    public override GetContextRules(): BrowserContextRuleSpec[] {
+        return [
+            {
+                Name: 'Company Website -> MJ_BizApps_Common: Organizations',
+                UrlPattern: '*://*/*',
+                Signals: [
+                    {
+                        Source: 'HostnameRoot',
+                        Normalize: 'HostnameRoot',
+                    },
+                ],
+                TargetEntityName: 'MJ_BizApps_Common: Organizations',
+                LookupFilterTemplate: "Domain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
+                CustomExtractorClass: 'StandardPageExtractor',
+                AllowCreateIfUnmatched: true,
+                Priority: this.Priority,
+            },
+        ];
+    }
+
+    public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+        return [
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: Organizations',
+                FacetEntityName: 'MJ_BizApps_Common: People',
+                ForeignKeyField: 'OrganizationID',
+                OrderBy: 'Name ASC',
+                MaxRecords: 5,
+                CardTemplate: {
+                    HeaderTitle: 'Key Contacts',
+                    Icon: 'fa-solid fa-address-book',
+                    TitleField: 'Name',
+                    SubtitleField: 'Title',
+                    BadgeField: 'Role',
+                    SummaryFields: ['Email', 'Phone'],
+                },
+            },
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: Organizations',
+                FacetEntityName: 'Memberships',
+                ForeignKeyField: 'OrganizationID',
+                OrderBy: 'RenewalDate DESC',
+                MaxRecords: 3,
+                CardTemplate: {
+                    HeaderTitle: 'Subscriptions & Renewal Health',
+                    Icon: 'fa-solid fa-heart-pulse',
+                    TitleField: 'MembershipTier',
+                    SubtitleField: 'RenewalDate',
+                    BadgeField: 'Status',
+                    SummaryFields: ['HealthScore', 'AnnualDues'],
+                },
+            },
+        ];
+    }
+
+    public override GetCustomExtractor(): BaseBrowserPageExtractor {
+        return this.extractor;
+    }
+
+    public override GetQuickActions(context: {
+        Snapshot: BrowserPageStateSnapshot;
+        Match: BraidedEntityContextMatch | null;
+    }): ExtensionQuickAction[] {
+        const entityName = context.Match?.Anchor.EntityName ?? 'MJ_BizApps_Common: Organizations';
+        const recordId = context.Match?.Anchor.RecordID;
+
+        return [
+            {
+                ActionKey: 'update-details',
+                Label: 'Update Details',
+                Icon: 'fa-solid fa-arrows-rotate',
+                Tone: 'Primary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
+                    const path = targetId
+                        ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}`
+                        : `/resource/entity/${encodeURIComponent(entityName)}`;
+                    await execCtx.OpenPortalUrl(path);
+                },
+            },
+            {
+                ActionKey: 'attach-org',
+                Label: 'Attach',
+                Icon: 'fa-solid fa-inbox',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    await execCtx.OpenInboxCapture({
+                        Mode: 'private',
+                        EntityName: entityName,
+                        RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
+                    });
+                },
+            },
+            {
+                ActionKey: 'full-org-record',
+                Label: 'Full Record',
+                Icon: 'fa-solid fa-arrow-up-right-from-square',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
+                    const path = targetId
+                        ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}`
+                        : `/resource/entity/${encodeURIComponent(entityName)}`;
+                    await execCtx.OpenPortalUrl(path);
+                },
+            },
+        ];
+    }
+}
+
+// ─── 3. CoachMarkPlaybookProvider ────────────────────────────────────────────
+
+/**
+ * Reference Provider #3: Wires active portal and web walkthrough guides to
+ * {@link GuidedPlaybookRunner} and {@link CoachMarkOverlayRenderer}.
+ */
+@RegisterClass(BaseExtensionContextProvider, 'CoachMarkPlaybookProvider')
+export class CoachMarkPlaybookProvider extends BaseExtensionContextProvider {
+    public readonly ProviderKey = 'coach-mark-playbooks';
+    public readonly OpenAppSlug = 'mj-coach-marks';
+    public readonly FriendlyName = 'Interactive Guides';
+    public readonly FriendlyDescription = 'Show step-by-step walkthroughs and highlights on portals';
+    public readonly DisplayName = 'Coach-Mark Playbooks';
+    public readonly Priority = 30;
+
+    private readonly playbooks: BrowserPlaybookDefinition[] = [...REFERENCE_BROWSER_PLAYBOOKS];
+
+    public override GetContextRules(): BrowserContextRuleSpec[] {
+        return [];
+    }
+
+    public override GetUrlPatterns(): string[] {
+        const patterns = new Set<string>(['*://*/*']);
+        for (const pb of this.playbooks) {
+            if (pb.StartUrl) {
+                try {
+                    const parsed = new URL(pb.StartUrl);
+                    patterns.add(`*://${parsed.hostname}/*`);
+                } catch {
+                    // ignore malformed start URL
+                }
+            }
+        }
+        return Array.from(patterns);
+    }
+
+    public override GetPlaybooks(): BrowserPlaybookDefinition[] {
+        return [...this.playbooks];
+    }
+
+    /**
+     * Registers or replaces a guided walkthrough playbook managed by this provider.
+     */
+    public RegisterPlaybook(playbook: BrowserPlaybookDefinition): void {
+        const existingIdx = this.playbooks.findIndex((p) => p.Id === playbook.Id);
+        if (existingIdx >= 0) {
+            this.playbooks[existingIdx] = playbook;
+        } else {
+            this.playbooks.push(playbook);
+        }
+    }
+
+    /**
+     * Returns playbooks matching a given browser tab URL (matching `StartUrl` host or step `ExpectedUrlPattern`).
+     */
+    public GetPlaybooksForUrl(url: string): BrowserPlaybookDefinition[] {
+        if (!url) {
+            return [...this.playbooks];
+        }
+        const matched = this.playbooks.filter((pb) => this.doesPlaybookMatchUrl(pb, url));
+        return matched.length > 0 ? matched : [...this.playbooks];
+    }
+
+    /**
+     * Instantiates a {@link GuidedPlaybookRunner} preloaded with this provider's playbooks.
+     */
+    public CreateRunner(options: {
+        Adapter: IBrowserControlAdapter;
+        SecretVaultPipe?: ModelBlindSecretVaultPipe;
+        ConfirmationGate?: PlaybookStepConfirmationGate;
+        AutoApproveDomMutations?: boolean;
+    }): GuidedPlaybookRunner {
+        return new GuidedPlaybookRunner({
+            Adapter: options.Adapter,
+            SecretVaultPipe: options.SecretVaultPipe,
+            Playbooks: this.GetPlaybooks(),
+            ConfirmationGate: options.ConfirmationGate,
+            AutoApproveDomMutations: options.AutoApproveDomMutations,
+        });
+    }
+
+    /**
+     * Builds a Shadow-DOM {@link BrowserCoachMarkRequest} for a given playbook step so callers
+     * can render directly via {@link CoachMarkOverlayRenderer}.
+     */
+    public BuildCoachMarkRequest(
+        playbook: BrowserPlaybookDefinition,
+        stepIndex: number
+    ): BrowserCoachMarkRequest | null {
+        const step = playbook.Steps[stepIndex];
+        if (!step) {
+            return null;
+        }
+        return {
+            HighlightId: `${playbook.Id}:${step.StepId}`,
+            Selector: step.TargetSelector,
+            Label: step.Instruction,
+            StepBadge: `Step ${stepIndex + 1} of ${playbook.Steps.length}`,
+            CalloutPosition: step.CalloutPosition ?? 'auto',
+        };
+    }
+
+    /**
+     * Creates a {@link CoachMarkOverlayRenderer} for highlighting walkthrough steps in an isolated Shadow DOM.
+     */
+    public CreateOverlayRenderer(doc?: Document): CoachMarkOverlayRenderer {
+        return new CoachMarkOverlayRenderer({ Document: doc });
+    }
+
+    public override GetQuickActions(context: {
+        Snapshot: BrowserPageStateSnapshot;
+        Match: BraidedEntityContextMatch | null;
+    }): ExtensionQuickAction[] {
+        const candidates = this.GetPlaybooksForUrl(context.Snapshot.Url);
+        const firstPlaybook = candidates[0];
+        if (!firstPlaybook) {
+            return [];
+        }
+        return [
+            {
+                ActionKey: `launch-playbook-${firstPlaybook.Id}`,
+                Label: 'Start Guide',
+                Icon: 'fa-solid fa-compass',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    await execCtx.LaunchPlaybook(firstPlaybook.Id, 0);
+                },
+            },
+        ];
+    }
+
+    private doesPlaybookMatchUrl(playbook: BrowserPlaybookDefinition, url: string): boolean {
+        if (playbook.StartUrl) {
+            try {
+                const startHost = new URL(playbook.StartUrl).hostname.toLowerCase();
+                const currentHost = new URL(url).hostname.toLowerCase();
+                if (startHost && startHost === currentHost) {
+                    return true;
+                }
+            } catch {
+                // fall through to pattern checks
+            }
+        }
+        return playbook.Steps.some(
+            (s) => Boolean(s.ExpectedUrlPattern) && MatchWildcardPattern(s.ExpectedUrlPattern!, url)
+        );
+    }
+}
+
+// ─── 4. InboxCaptureProvider ─────────────────────────────────────────────────
+
+/**
+ * Reference Provider #4: Wires Gmail, Outlook, and any-tab capture into Unified Inbox v3
+ * with `Only Me` (`'private'`) and `Share With Team` (`'shared'`) modes and a 10-second Undo window.
+ */
+@RegisterClass(BaseExtensionContextProvider, 'InboxCaptureProvider')
+export class InboxCaptureProvider extends BaseExtensionContextProvider {
+    /** 10-second Unified Inbox v3 undo hold window before finalization. */
+    public static readonly DEFAULT_UNDO_WINDOW_MS = 10_000;
+
+    public readonly ProviderKey = 'inbox-capture';
+    public readonly OpenAppSlug = 'mj-inbox';
+    public readonly FriendlyName = 'Unified Inbox';
+    public readonly FriendlyDescription = 'Save emails and pages directly to records and your inbox';
+    public readonly DisplayName = 'Unified Inbox Capture';
+    public readonly Priority = 20;
+
+    private captureCounter = 0;
+
+    public override GetContextRules(): BrowserContextRuleSpec[] {
+        return [];
+    }
+
+    public override GetUrlPatterns(): string[] {
+        return [
+            '*://mail.google.com/*',
+            '*://outlook.office.com/*',
+            '*://outlook.live.com/*',
+            '*://*/*',
+        ];
+    }
+
+    /**
+     * Detects whether a URL belongs to a supported webmail client (`'Gmail'` | `'Outlook'`) or `'Web'`.
+     */
+    public DetectChannel(url: string): 'Gmail' | 'Outlook' | 'Web' {
+        const lower = (url || '').toLowerCase();
+        if (lower.includes('mail.google.com')) {
+            return 'Gmail';
+        }
+        if (lower.includes('outlook.office.com') || lower.includes('outlook.live.com')) {
+            return 'Outlook';
+        }
+        return 'Web';
+    }
+
+    /**
+     * Builds a strongly-typed Unified Inbox v3 capture draft from the active tab snapshot and match.
+     */
+    public CreateCaptureDraft(options: {
+        Snapshot: BrowserPageStateSnapshot;
+        Mode: InboxCaptureVisibilityMode;
+        Match?: BraidedEntityContextMatch | null;
+        SubjectOverride?: string;
+        UndoWindowMs?: number;
+        NowMs?: number;
+    }): InboxCaptureDraft {
+        const nowMs = options.NowMs ?? Date.now();
+        const undoWindowMs = options.UndoWindowMs ?? InboxCaptureProvider.DEFAULT_UNDO_WINDOW_MS;
+        const channel = this.DetectChannel(options.Snapshot.Url);
+        const isShared = options.Mode === 'shared';
+        this.captureCounter += 1;
+
+        const subject =
+            options.SubjectOverride?.trim() ||
+            options.Snapshot.Title?.trim() ||
+            options.Snapshot.Hostname ||
+            'Captured Page';
+
+        return {
+            CaptureID: `inbox-cap-${nowMs}-${this.captureCounter}`,
+            Channel: channel,
+            SourceUrl: options.Snapshot.Url,
+            Subject: subject,
+            SenderOrSite: options.Match?.Anchor.RecordDisplayName || options.Snapshot.Hostname || 'Web',
+            LinkedEntityName: options.Match?.Anchor.EntityName ?? null,
+            LinkedRecordID: options.Match?.Anchor.RecordID ?? null,
+            LinkedRecordDisplayName: options.Match?.Anchor.RecordDisplayName ?? null,
+            VisibilityMode: options.Mode,
+            VisibilityLabel: isShared ? 'Share With Team' : 'Only Me',
+            PayloadStrategy: isShared ? 'SharedSnapshot' : 'PrivateLink',
+            CapturedAtIso: new Date(nowMs).toISOString(),
+            UndoExpiresAtIso: new Date(nowMs + undoWindowMs).toISOString(),
+            UndoWindowMs: undoWindowMs,
+        };
+    }
+
+    /**
+     * Creates an undoable Unified Inbox v3 capture handle enforcing the 10-second Undo hold window.
+     */
+    public CreateUndoableCapture(
+        draft: InboxCaptureDraft,
+        callbacks?: {
+            OnUndo?: (draft: InboxCaptureDraft) => void;
+            OnFinalized?: (draft: InboxCaptureDraft) => void;
+        }
+    ): UndoableInboxCaptureHandle {
+        const expiresAtMs = Date.parse(draft.UndoExpiresAtIso);
+        let undone = false;
+        let finalized = false;
+
+        const remainingMs = Math.max(0, expiresAtMs - Date.now());
+        const timer: ReturnType<typeof setTimeout> | null =
+            callbacks?.OnFinalized
+                ? setTimeout(() => {
+                      if (!undone && !finalized) {
+                          finalized = true;
+                          callbacks.OnFinalized?.(draft);
+                      }
+                  }, remainingMs)
+                : null;
+
+        const clearPendingTimer = (): void => {
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
+
+        return {
+            Draft: draft,
+            Undo: (): boolean => {
+                if (undone || finalized || Date.now() > expiresAtMs) {
+                    return false;
+                }
+                undone = true;
+                clearPendingTimer();
+                callbacks?.OnUndo?.(draft);
+                return true;
+            },
+            IsUndone: (): boolean => undone,
+            CanUndo: (): boolean => !undone && !finalized && Date.now() <= expiresAtMs,
+            Dispose: (): void => {
+                clearPendingTimer();
+            },
+        };
+    }
+
+    public override GetQuickActions(context: {
+        Snapshot: BrowserPageStateSnapshot;
+        Match: BraidedEntityContextMatch | null;
+    }): ExtensionQuickAction[] {
+        const entityName = context.Match?.Anchor.EntityName;
+        const recordId = context.Match?.Anchor.RecordID;
+
+        return [
+            {
+                ActionKey: 'inbox-save-private',
+                Label: 'Save to Inbox (Only Me)',
+                Icon: 'fa-solid fa-lock',
+                Tone: 'Primary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    await execCtx.OpenInboxCapture({
+                        Mode: 'private',
+                        EntityName: execCtx.Match?.Anchor.EntityName ?? entityName,
+                        RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
+                    });
+                },
+            },
+            {
+                ActionKey: 'inbox-share-team',
+                Label: 'Share With Team',
+                Icon: 'fa-solid fa-users',
+                Tone: 'Secondary',
+                Execute: async (execCtx: ExtensionActionExecutionContext) => {
+                    await execCtx.OpenInboxCapture({
+                        Mode: 'shared',
+                        EntityName: execCtx.Match?.Anchor.EntityName ?? entityName,
+                        RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
+                    });
+                },
+            },
+        ];
+    }
+}
+
+/**
+ * Prevents tree-shaking of all four reference {@link BaseExtensionContextProvider}
+ * `@RegisterClass` registrations.
+ */
+export function LoadReferenceExtensionContextProviders(): void {
+    // Static references ensure ClassFactory registration decorators execute when bundled
+    void LinkedInPersonContextProvider;
+    void CompanyWebsiteOrgProvider;
+    void CoachMarkPlaybookProvider;
+    void InboxCaptureProvider;
+}

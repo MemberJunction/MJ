@@ -1,0 +1,392 @@
+/**
+ * @fileoverview Extensible `BaseExtensionContextProvider` plugin contract and
+ * `ExtensionContextProviderRegistry` for the MemberJunction Browser Extension.
+ *
+ * Open Apps and vertical solutions subclass {@link BaseExtensionContextProvider} and
+ * register themselves via `@RegisterClass(BaseExtensionContextProvider, '<DriverClass>')`.
+ * {@link ExtensionContextProviderRegistry} discovers registered providers via
+ * `MJGlobal.Instance.ClassFactory`, respects per-user enable/disable toggles, and builds
+ * a merged braiding configuration fed directly into {@link BrowserContextEngine} for
+ * Stage 1 & Stage 2 batched `RunViews()` execution under strict RLS/FLS.
+ *
+ * @module @memberjunction/browser-extension-core
+ */
+
+import type { UserInfo } from '@memberjunction/core';
+import { BaseSingleton, MJGlobal, RequiresSubclass } from '@memberjunction/global';
+import type {
+    BraidedEntityContextMatch,
+    BrowserContextRuleSpec,
+    BrowserEntityFacetSpec,
+    BrowserPageStateSnapshot,
+    BrowserPlaybookDefinition,
+} from '../types/extension-types.js';
+import { MatchWildcardPattern } from '../security/SensitivePageGuard.js';
+import type { BaseBrowserPageExtractor } from './BaseBrowserPageExtractor.js';
+
+/**
+ * Visual emphasis tone for a provider-contributed quick action button.
+ */
+export type ExtensionQuickActionTone = 'Primary' | 'Secondary' | 'Destructive';
+
+/**
+ * Runtime execution context passed to {@link ExtensionQuickAction.Execute}.
+ */
+export interface ExtensionActionExecutionContext {
+    /** Current sanitized browser tab snapshot. */
+    Snapshot: BrowserPageStateSnapshot;
+    /** Matched braided entity context, or `null` when unmatched. */
+    Match: BraidedEntityContextMatch | null;
+    /** Authenticated MemberJunction user context (when signed in). */
+    ContextUser?: UserInfo;
+    /** Opens a relative path or absolute URL in the host MemberJunction portal. */
+    OpenPortalUrl: (relativePathOrUrl: string) => Promise<void> | void;
+    /** Opens the Unified Inbox capture workflow in the Side Panel. */
+    OpenInboxCapture: (options?: {
+        Mode?: 'private' | 'shared';
+        EntityName?: string;
+        RecordID?: string;
+    }) => Promise<void> | void;
+    /** Launches a guided walkthrough playbook by ID at an optional step index. */
+    LaunchPlaybook: (playbookId: string, stepIndex?: number) => Promise<void> | void;
+}
+
+/**
+ * Contextual quick action contributed by a {@link BaseExtensionContextProvider}.
+ */
+export interface ExtensionQuickAction {
+    /** Stable identifier for the action within its provider (e.g. `'log-note'`, `'save-record'`). */
+    ActionKey: string;
+    /** End-user button label (plain English, no developer jargon). */
+    Label: string;
+    /** Font Awesome icon class (e.g. `'fa-solid fa-pen-to-square'`). */
+    Icon: string;
+    /** Visual button tone (`'Primary' | 'Secondary' | 'Destructive'`). */
+    Tone: ExtensionQuickActionTone;
+    /** Executes the action using the host runtime callbacks. */
+    Execute: (context: ExtensionActionExecutionContext) => Promise<void> | void;
+}
+
+/**
+ * Metadata descriptor summarizing an installed {@link BaseExtensionContextProvider}
+ * for both end-user Connected Apps UI (`FriendlyName`, `FriendlyDescription`) and
+ * opt-in Level 3 Under the Hood inspection (`ProviderKey`, `OpenAppSlug`, `Priority`, `UrlPatterns`).
+ */
+export interface ExtensionContextProviderDescriptor {
+    /** Unique provider key (e.g. `'linkedin-person'`, `'company-website-org'`). */
+    ProviderKey: string;
+    /** Owning Open App package slug (e.g. `'bizapps-common'`, `'mj-inbox'`). */
+    OpenAppSlug: string;
+    /** Plain-English end-user name displayed in Connected Apps (Level 2). */
+    FriendlyName: string;
+    /** Plain-English end-user description displayed in Connected Apps (Level 2). */
+    FriendlyDescription: string;
+    /** Concise display name for the provider. */
+    DisplayName: string;
+    /** Evaluation priority (lower numbers run first). */
+    Priority: number;
+    /** URL match patterns covered by this provider's context rules. */
+    UrlPatterns: string[];
+    /** Whether this provider is enabled out of the box when no user override exists. */
+    EnabledByDefault: boolean;
+    /** Driver class name surfaced strictly in Level 3 Under the Hood inspector. */
+    DriverClassName: string;
+}
+
+/**
+ * Merged braiding configuration produced by {@link ExtensionContextProviderRegistry.BuildMergedBraidingConfig}
+ * for direct consumption by {@link BrowserContextEngine}.
+ */
+export interface MergedExtensionBraidingConfig {
+    /** Active provider instances sorted by ascending `Priority`. */
+    Providers: BaseExtensionContextProvider[];
+    /** Metadata descriptors for all active providers. */
+    Descriptors: ExtensionContextProviderDescriptor[];
+    /** Merged Stage 1 context rules sorted by ascending `Priority`. */
+    ContextRules: BrowserContextRuleSpec[];
+    /** Merged Stage 2 cross-app entity facets. */
+    EntityFacets: BrowserEntityFacetSpec[];
+    /** Merged guided playbooks contributed by active providers. */
+    Playbooks: BrowserPlaybookDefinition[];
+    /** Direct custom extractor instances keyed by context rule `Name`. */
+    CustomExtractorsByRuleName: Record<string, BaseBrowserPageExtractor>;
+}
+
+/**
+ * Abstract base class for extensible Browser Extension context providers.
+ *
+ * Subclasses register with `@RegisterClass(BaseExtensionContextProvider, '<DriverClass>')`
+ * and contribute Stage 1 rules, Stage 2 cross-app entity facets, optional custom page extractors,
+ * guided playbooks, and contextual quick actions.
+ */
+@RequiresSubclass()
+export abstract class BaseExtensionContextProvider {
+    /** Unique stable identifier for this provider (e.g. `'linkedin-person'`). */
+    public abstract readonly ProviderKey: string;
+    /** Owning Open App slug (e.g. `'bizapps-common'`, `'mj-coach-marks'`, `'mj-inbox'`). */
+    public abstract readonly OpenAppSlug: string;
+    /** Plain-English end-user title shown in the Connected Apps drawer. */
+    public abstract readonly FriendlyName: string;
+    /** Plain-English end-user description shown in the Connected Apps drawer. */
+    public abstract readonly FriendlyDescription: string;
+    /** Human-readable provider display name. */
+    public abstract readonly DisplayName: string;
+    /** Evaluation priority (lower runs first; e.g. `10` before `50`). */
+    public abstract readonly Priority: number;
+    /** Whether this provider is enabled by default unless turned off by the user. */
+    public readonly EnabledByDefault: boolean = true;
+
+    /**
+     * Returns Stage 1 anchor-entity lookup rules contributed by this provider.
+     */
+    public abstract GetContextRules(): BrowserContextRuleSpec[];
+
+    /**
+     * Returns Stage 2 cross-app entity facets contributed by this provider.
+     */
+    public GetEntityFacets(): BrowserEntityFacetSpec[] {
+        return [];
+    }
+
+    /**
+     * Returns an optional custom {@link BaseBrowserPageExtractor} instance for this provider's rules.
+     */
+    public GetCustomExtractor(): BaseBrowserPageExtractor | null {
+        return null;
+    }
+
+    /**
+     * Returns contextual quick actions surfaced in the Side Panel for the given page snapshot and match.
+     */
+    public GetQuickActions(
+        _context: {
+            Snapshot: BrowserPageStateSnapshot;
+            Match: BraidedEntityContextMatch | null;
+        }
+    ): ExtensionQuickAction[] {
+        return [];
+    }
+
+    /**
+     * Returns optional guided walkthrough playbooks contributed by this provider.
+     */
+    public GetPlaybooks(): BrowserPlaybookDefinition[] {
+        return [];
+    }
+
+    /**
+     * Returns URL patterns matched by this provider (defaults to the unique `UrlPattern`s from {@link GetContextRules}).
+     */
+    public GetUrlPatterns(): string[] {
+        const patterns = new Set<string>();
+        for (const rule of this.GetContextRules()) {
+            const trimmed = rule.UrlPattern.trim();
+            if (trimmed) {
+                patterns.add(trimmed);
+            }
+        }
+        return Array.from(patterns);
+    }
+
+    /**
+     * Checks whether a tab URL matches any URL pattern declared by this provider.
+     */
+    public MatchesUrl(url: string): boolean {
+        if (!url) {
+            return false;
+        }
+        const patterns = this.GetUrlPatterns();
+        if (patterns.length === 0) {
+            return false;
+        }
+        return patterns.some((pattern) => {
+            const trimmed = pattern.trim();
+            if (trimmed === '*://*/*' || trimmed === '*') {
+                return true;
+            }
+            return MatchWildcardPattern(trimmed, url);
+        });
+    }
+
+    /**
+     * Builds the strongly-typed {@link ExtensionContextProviderDescriptor} for UI & inspector surfaces.
+     */
+    public GetDescriptor(): ExtensionContextProviderDescriptor {
+        return {
+            ProviderKey: this.ProviderKey,
+            OpenAppSlug: this.OpenAppSlug,
+            FriendlyName: this.FriendlyName,
+            FriendlyDescription: this.FriendlyDescription,
+            DisplayName: this.DisplayName,
+            Priority: this.Priority,
+            UrlPatterns: this.GetUrlPatterns(),
+            EnabledByDefault: this.EnabledByDefault,
+            DriverClassName: this.constructor.name,
+        };
+    }
+}
+
+/**
+ * Singleton registry discovering, filtering, and merging {@link BaseExtensionContextProvider}
+ * plugins registered via `@RegisterClass(BaseExtensionContextProvider, '<DriverClass>')`
+ * or explicitly via {@link RegisterProvider}.
+ */
+export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionContextProviderRegistry> {
+    private readonly providersByKey = new Map<string, BaseExtensionContextProvider>();
+
+    protected constructor() {
+        super();
+    }
+
+    /**
+     * Singleton instance backed by `@memberjunction/global`'s Global Object Store.
+     */
+    public static get Instance(): ExtensionContextProviderRegistry {
+        return super.getInstance<ExtensionContextProviderRegistry>();
+    }
+
+    /**
+     * Explicitly registers (or replaces by `ProviderKey`) a {@link BaseExtensionContextProvider} instance.
+     */
+    public RegisterProvider(provider: BaseExtensionContextProvider): void {
+        const normalizedKey = provider.ProviderKey.trim();
+        if (!normalizedKey) {
+            throw new Error('BaseExtensionContextProvider.ProviderKey must be a non-empty string.');
+        }
+        this.providersByKey.set(normalizedKey, provider);
+    }
+
+    /**
+     * Unregisters a provider by its `ProviderKey`.
+     */
+    public UnregisterProvider(providerKey: string): boolean {
+        return this.providersByKey.delete(providerKey.trim());
+    }
+
+    /**
+     * Clears explicitly registered provider instances (primarily for test isolation).
+     */
+    public ClearRegisteredProviders(): void {
+        this.providersByKey.clear();
+    }
+
+    /**
+     * Discovers all `@RegisterClass(BaseExtensionContextProvider, ...)` subclasses from
+     * `MJGlobal.Instance.ClassFactory`, merges them with explicitly registered providers
+     * (explicit registrations take precedence on matching `ProviderKey`), and returns all
+     * providers sorted by ascending `Priority`.
+     */
+    public DiscoverRegisteredProviders(): BaseExtensionContextProvider[] {
+        const merged = new Map<string, BaseExtensionContextProvider>();
+
+        const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(
+            BaseExtensionContextProvider
+        );
+        const seenKeys = new Set<string>();
+        for (const reg of registrations) {
+            const regKey = reg.Key ?? '';
+            if (seenKeys.has(regKey)) {
+                continue;
+            }
+            seenKeys.add(regKey);
+            try {
+                const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseExtensionContextProvider>(
+                    BaseExtensionContextProvider,
+                    reg.Key ?? null
+                );
+                if (instance && instance instanceof BaseExtensionContextProvider && instance.ProviderKey) {
+                    merged.set(instance.ProviderKey, instance);
+                }
+            } catch {
+                // Skip abstract or non-zero-arg subclasses cleanly
+            }
+        }
+
+        // Explicitly registered instances override ClassFactory-discovered ones with the same key
+        for (const [key, provider] of this.providersByKey.entries()) {
+            merged.set(key, provider);
+        }
+
+        return this.sortProviders(Array.from(merged.values()));
+    }
+
+    /**
+     * Returns active {@link BaseExtensionContextProvider} instances filtered by `enabledKeys`.
+     * - When `enabledKeys` is omitted (`undefined`), returns all providers where `EnabledByDefault === true`.
+     * - When `enabledKeys` is provided, returns providers whose `ProviderKey` or `OpenAppSlug` is listed.
+     */
+    public GetActiveProviders(enabledKeys?: readonly string[]): BaseExtensionContextProvider[] {
+        const allProviders = this.DiscoverRegisteredProviders();
+        if (enabledKeys === undefined) {
+            return allProviders.filter((p) => p.EnabledByDefault);
+        }
+        const allowSet = new Set(
+            enabledKeys.map((k) => k.trim().toLowerCase()).filter((k) => k.length > 0)
+        );
+        return allProviders.filter(
+            (p) =>
+                allowSet.has(p.ProviderKey.toLowerCase()) ||
+                allowSet.has(p.OpenAppSlug.toLowerCase())
+        );
+    }
+
+    /**
+     * Builds the merged Stage 1 rules, Stage 2 cross-app facets, playbooks, and custom extractor
+     * map across all active providers for consumption by {@link BrowserContextEngine}.
+     */
+    public BuildMergedBraidingConfig(
+        enabledKeys?: readonly string[]
+    ): MergedExtensionBraidingConfig {
+        const activeProviders = this.GetActiveProviders(enabledKeys);
+        const contextRules: BrowserContextRuleSpec[] = [];
+        const entityFacets: BrowserEntityFacetSpec[] = [];
+        const playbooks: BrowserPlaybookDefinition[] = [];
+        const customExtractorsByRuleName: Record<string, BaseBrowserPageExtractor> = {};
+        const seenPlaybookIds = new Set<string>();
+
+        for (const provider of activeProviders) {
+            const customExtractor = provider.GetCustomExtractor();
+            for (const rule of provider.GetContextRules()) {
+                const normalizedRule: BrowserContextRuleSpec = {
+                    ...rule,
+                    Priority: rule.Priority ?? provider.Priority,
+                };
+                contextRules.push(normalizedRule);
+                if (customExtractor) {
+                    customExtractorsByRuleName[normalizedRule.Name] = customExtractor;
+                }
+            }
+
+            for (const facet of provider.GetEntityFacets()) {
+                entityFacets.push({ ...facet, CardTemplate: { ...facet.CardTemplate } });
+            }
+
+            for (const playbook of provider.GetPlaybooks()) {
+                if (!seenPlaybookIds.has(playbook.Id)) {
+                    seenPlaybookIds.add(playbook.Id);
+                    playbooks.push(playbook);
+                }
+            }
+        }
+
+        contextRules.sort((a, b) => (a.Priority ?? 100) - (b.Priority ?? 100));
+
+        return {
+            Providers: activeProviders,
+            Descriptors: activeProviders.map((p) => p.GetDescriptor()),
+            ContextRules: contextRules,
+            EntityFacets: entityFacets,
+            Playbooks: playbooks,
+            CustomExtractorsByRuleName: customExtractorsByRuleName,
+        };
+    }
+
+    private sortProviders(providers: BaseExtensionContextProvider[]): BaseExtensionContextProvider[] {
+        return [...providers].sort((a, b) => {
+            if (a.Priority !== b.Priority) {
+                return a.Priority - b.Priority;
+            }
+            return a.ProviderKey.localeCompare(b.ProviderKey);
+        });
+    }
+}
