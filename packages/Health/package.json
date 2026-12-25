@@ -17,7 +17,7 @@
   "devDependencies": {
     "@memberjunction/unit-testing": "6.3.0-edge.7",
     "typescript": "5.9.3",
-    "vitest": "4.0.18"
+    "vitest": "4.1.11"
   },
   "dependencies": {
     "@memberjunction/core": "6.3.0-edge.7",

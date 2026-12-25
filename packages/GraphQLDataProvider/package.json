@@ -45,7 +45,7 @@
     "fake-indexeddb": "^6.2.5",
     "pkgroll": "2.23.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.11"
   },
   "optionalDependencies": {
     "@esbuild/win32-x64": "0.24.0",
