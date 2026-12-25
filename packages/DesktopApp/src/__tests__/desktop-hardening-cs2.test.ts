@@ -1384,4 +1384,253 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         });
         expect(stapleSpy).toHaveBeenCalledWith('/tmp/out/More Cheese.dmg');
     });
+
+    it('resolves CS2 cycle 2 review findings: GitHub Releases auto-updater stamping (F-1), durable scratchpad anchors across failed StartCapture and restart (F-2), and non-colliding HUD hotkey + real scratchpad HUD UI (F-3)', async () => {
+        const configUrl = pathToFileURL(join(pkgRoot, 'electron-builder.config.mjs')).href;
+        const builderMod = (await import(configUrl)) as {
+            BuildElectronBuilderConfig: (
+                options?: Record<string, unknown>,
+                env?: Record<string, string | undefined>
+            ) => {
+                publish: Array<Record<string, unknown>>;
+            };
+        };
+        const prepareUrl = pathToFileURL(join(pkgRoot, 'scripts', 'prepare-package.mjs')).href;
+        const prepareMod = (await import(prepareUrl)) as {
+            PrepareDesktopPackageStage: (opts: {
+                pkgRoot?: string;
+                stageDir?: string;
+                brandConfigPath?: string;
+                env?: Record<string, string | undefined>;
+            }) => { stageDir: string; runtimePackageJson: Record<string, unknown> };
+        };
+
+        // F-1: Package a custom brand with NO desktopFeedUrl and WITH GitHub owner/repo in the build env
+        // (matching .github/workflows/native-brand-release.yml). Boot the staged brand-config.json with
+        // MJ_DESKTOP_GITHUB_OWNER / MJ_DESKTOP_GITHUB_REPO absent from the runtime env and assert
+        // electron-updater checkForUpdates() runs cleanly without setFeedURL().
+        const ghBrandFixture = createMoreCheeseBrandFixture({ IncludeUpdates: false });
+        const buildEnvWithGitHub = {
+            MJ_BRAND_CONFIG: ghBrandFixture.StampedPath,
+            MJ_DESKTOP_GITHUB_OWNER: 'MoreCheeseOrg',
+            MJ_DESKTOP_GITHUB_REPO: 'more-cheese-desktop',
+        };
+        const ghBuilderCfg = builderMod.BuildElectronBuilderConfig({}, buildEnvWithGitHub);
+        expect(ghBuilderCfg.publish).toEqual([
+            expect.objectContaining({
+                provider: 'github',
+                owner: 'MoreCheeseOrg',
+                repo: 'more-cheese-desktop',
+            }),
+        ]);
+        const ghStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(ghBrandFixture.RootDir, '.stage-gh-releases'),
+            brandConfigPath: ghBrandFixture.StampedPath,
+            env: buildEnvWithGitHub,
+        });
+        const stagedGhConfigPath = join(ghStage.stageDir, 'assets', 'brand-config.json');
+        const stagedGhJson = JSON.parse(readFileSync(stagedGhConfigPath, 'utf8')) as {
+            updates?: { desktopProvider?: string; autoUpdateEnabled?: boolean; desktopFeedUrl?: string };
+        };
+        expect(stagedGhJson.updates?.desktopProvider).toBe('github');
+        expect(stagedGhJson.updates?.autoUpdateEnabled).toBe(true);
+        expect(stagedGhJson.updates?.desktopFeedUrl).toBeUndefined();
+
+        const stagedGhBundle = ResolveDesktopRuntimeBrandBundle({
+            BrandConfigPath: stagedGhConfigPath,
+            Env: {},
+        });
+        expect(stagedGhBundle.AutoUpdateEnabled).toBe(true);
+        expect(stagedGhBundle.UpdateProvider).toBe('github');
+
+        // Ensure runtime env has NO MJ_DESKTOP_GITHUB_* variables (simulating an end-user machine)
+        const prevOwner = process.env.MJ_DESKTOP_GITHUB_OWNER;
+        const prevRepo = process.env.MJ_DESKTOP_GITHUB_REPO;
+        delete process.env.MJ_DESKTOP_GITHUB_OWNER;
+        delete process.env.MJ_DESKTOP_GITHUB_REPO;
+        try {
+            const ghCheckUpdatesSpy = vi.fn(async () => ({ isUpdateAvailable: false }));
+            const ghSetFeedSpy = vi.fn();
+            const ghRawUpdater: RawElectronAutoUpdater = {
+                autoDownload: true,
+                autoInstallOnAppQuit: false,
+                setFeedURL: ghSetFeedSpy,
+                checkForUpdates: ghCheckUpdatesSpy,
+                downloadUpdate: async () => undefined,
+                quitAndInstall: () => undefined,
+                on: () => undefined,
+            };
+            const ghUserData = join(ghBrandFixture.RootDir, 'userdata-gh');
+            const ghHarness = createRawElectronMock(ghUserData, { IsPackaged: true });
+            const ghBoot = await StartDesktopElectronApp({
+                Argv: ['more-cheese'],
+                BrandConfigPath: stagedGhConfigPath,
+                ElectronModule: ghHarness.ElectronMod,
+                AutoUpdaterModule: ghRawUpdater,
+                AutoCheckUpdatesDelayMs: 0,
+                UserDataDir: ghUserData,
+            });
+            try {
+                await new Promise((r) => setTimeout(r, 25));
+                expect(ghCheckUpdatesSpy).toHaveBeenCalled();
+                const callsBeforeManual = ghCheckUpdatesSpy.mock.calls.length;
+                await ghBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);
+                expect(ghCheckUpdatesSpy.mock.calls.length).toBeGreaterThan(callsBeforeManual);
+                expect(ghSetFeedSpy).not.toHaveBeenCalled();
+            } finally {
+                ghBoot.Dispose();
+            }
+
+            // Counter-check: brand packaged with publish: [] stamps autoUpdateEnabled: false and keeps updater OFF
+            const disabledStage = prepareMod.PrepareDesktopPackageStage({
+                pkgRoot,
+                stageDir: join(ghBrandFixture.RootDir, '.stage-no-publish'),
+                brandConfigPath: ghBrandFixture.StampedPath,
+                env: {},
+            });
+            const disabledConfigPath = join(disabledStage.stageDir, 'assets', 'brand-config.json');
+            const disabledJson = JSON.parse(readFileSync(disabledConfigPath, 'utf8')) as {
+                updates?: { desktopProvider?: string; autoUpdateEnabled?: boolean };
+            };
+            expect(disabledJson.updates?.autoUpdateEnabled).toBe(false);
+            expect(disabledJson.updates?.desktopProvider).toBeUndefined();
+
+            const disabledCheckSpy = vi.fn(async () => ({ isUpdateAvailable: false }));
+            const disabledRawUpdater: RawElectronAutoUpdater = {
+                autoDownload: true,
+                autoInstallOnAppQuit: false,
+                setFeedURL: vi.fn(),
+                checkForUpdates: disabledCheckSpy,
+                downloadUpdate: async () => undefined,
+                quitAndInstall: () => undefined,
+                on: () => undefined,
+            };
+            const disabledUserData = join(ghBrandFixture.RootDir, 'userdata-disabled');
+            const disabledHarness = createRawElectronMock(disabledUserData, { IsPackaged: true });
+            const disabledBoot = await StartDesktopElectronApp({
+                Argv: ['more-cheese'],
+                BrandConfigPath: disabledConfigPath,
+                ElectronModule: disabledHarness.ElectronMod,
+                AutoUpdaterModule: disabledRawUpdater,
+                AutoCheckUpdatesDelayMs: 0,
+                UserDataDir: disabledUserData,
+            });
+            try {
+                await new Promise((r) => setTimeout(r, 25));
+                await disabledBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);
+                expect(disabledCheckSpy).not.toHaveBeenCalled();
+            } finally {
+                disabledBoot.Dispose();
+            }
+        } finally {
+            if (prevOwner !== undefined) {
+                process.env.MJ_DESKTOP_GITHUB_OWNER = prevOwner;
+            }
+            if (prevRepo !== undefined) {
+                process.env.MJ_DESKTOP_GITHUB_REPO = prevRepo;
+            }
+        }
+
+        // F-2: Standalone scratchpad notes persist via DesktopStateStore, are readable via NotetakerGetState,
+        // and survive both a failed StartCapture() AND a full app restart.
+        const persistFixture = createMoreCheeseBrandFixture();
+        const persistUserData = join(persistFixture.RootDir, 'userdata-scratchpad-persist');
+        const persistHarness1 = createRawElectronMock(persistUserData);
+        const persistBoot1 = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: persistFixture.StampedPath,
+            ElectronModule: persistHarness1.ElectronMod,
+            UserDataDir: persistUserData,
+        });
+        let firstAnchorId = '';
+        try {
+            const added = (await persistBoot1.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+                'Bring aged gouda samples to Q1 review'
+            )) as Record<string, unknown>;
+            firstAnchorId = String(added['AnchorId']);
+            expect(added['NoteLine']).toBe('Bring aged gouda samples to Q1 review');
+
+            const stateAfterAdd = (await persistBoot1.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as { AnchorCount: number; Anchors: Array<{ AnchorId: string; NoteLine: string }> };
+            expect(stateAfterAdd.AnchorCount).toBe(1);
+            expect(stateAfterAdd.Anchors).toHaveLength(1);
+            expect(stateAfterAdd.Anchors[0]?.NoteLine).toBe('Bring aged gouda samples to Q1 review');
+
+            // Failed StartCapture must NOT discard persisted standalone scratchpad notes
+            await expect(
+                persistBoot1.NotetakerController!.StartCapture({
+                    SessionId: 'fail-sess-1',
+                    Title: 'Unavailable Native Audio',
+                    Disclosure: {
+                        DisclosureMethod: 'Posted To Meeting',
+                        DisclosureNoticeText: 'Recording notes.',
+                        DisclosurePostedAt: new Date(),
+                    },
+                })
+            ).rejects.toThrow(/audio capture is not available/i);
+
+            const stateAfterFailedStart = (await persistBoot1.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as { AnchorCount: number; Anchors: Array<{ AnchorId: string; NoteLine: string }> };
+            expect(stateAfterFailedStart.AnchorCount).toBe(1);
+            expect(stateAfterFailedStart.Anchors).toHaveLength(1);
+            expect(stateAfterFailedStart.Anchors[0]?.NoteLine).toBe('Bring aged gouda samples to Q1 review');
+        } finally {
+            persistBoot1.Dispose();
+        }
+
+        // Restart app against the same UserDataDir: note survives restart and new notes get unique IDs
+        const persistHarness2 = createRawElectronMock(persistUserData);
+        const persistBoot2 = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: persistFixture.StampedPath,
+            ElectronModule: persistHarness2.ElectronMod,
+            UserDataDir: persistUserData,
+        });
+        try {
+            const stateAfterRestart = (await persistBoot2.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as { AnchorCount: number; Anchors: Array<{ AnchorId: string; NoteLine: string }> };
+            expect(stateAfterRestart.AnchorCount).toBe(1);
+            expect(stateAfterRestart.Anchors).toHaveLength(1);
+            expect(stateAfterRestart.Anchors[0]?.AnchorId).toBe(firstAnchorId);
+            expect(stateAfterRestart.Anchors[0]?.NoteLine).toBe('Bring aged gouda samples to Q1 review');
+
+            const secondAdded = (await persistBoot2.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+                'Confirm delivery window with logistics'
+            )) as Record<string, unknown>;
+            expect(secondAdded['AnchorId']).not.toBe(firstAnchorId);
+
+            const stateWithTwo = (await persistBoot2.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as { AnchorCount: number; Anchors: Array<{ AnchorId: string; NoteLine: string }> };
+            expect(stateWithTwo.AnchorCount).toBe(2);
+            expect(stateWithTwo.Anchors.map((a) => a.NoteLine)).toEqual([
+                'Bring aged gouda samples to Q1 review',
+                'Confirm delivery window with logistics',
+            ]);
+        } finally {
+            persistBoot2.Dispose();
+        }
+
+        // F-3: Default Notetaker HUD accelerator must NOT hijack Cmd/Ctrl+Shift+N (Finder/Chrome Incognito)
+        // and DesktopPinnedWidgetComponent must render a real interactive scratchpad UI for the HUD placement.
+        expect(DEFAULT_NOTETAKER_HUD_SHORTCUT).toBe('CommandOrControl+Alt+Shift+N');
+        expect(DEFAULT_NOTETAKER_HUD_SHORTCUT).not.toBe('CommandOrControl+Shift+N');
+
+        const pinnedWidgetSrc = readFileSync(
+            join(pkgRoot, 'renderer-app', 'app', 'desktop-pinned-widget.component.ts'),
+            'utf8'
+        );
+        expect(pinnedWidgetSrc).toContain(NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID);
+        expect(pinnedWidgetSrc).toContain('data-testid="notetaker-scratchpad-hud"');
+        expect(pinnedWidgetSrc).toContain('data-testid="notetaker-scratchpad-input"');
+        expect(pinnedWidgetSrc).toContain('data-testid="notetaker-scratchpad-submit"');
+        expect(pinnedWidgetSrc).toContain('data-testid="notetaker-scratchpad-list"');
+        expect(pinnedWidgetSrc).toContain('AddNotetakerScratchpadAnchor');
+    });
 });

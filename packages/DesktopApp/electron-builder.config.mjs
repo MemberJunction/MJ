@@ -392,23 +392,13 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null, options =
 
     const links = readSafeBrandLinks(runtimeSource?.links ?? payload?.links);
     const desktopControlEnabled = ResolveDesktopControlEnabled(loadedBrand, options, env);
-    const rawUpdates = payload?.updates && typeof payload.updates === 'object' ? payload.updates : {};
-    const validDesktopFeedUrl = ValidateDesktopUpdateFeedUrl(
-        options.desktopFeedUrl ?? env?.MJ_DESKTOP_FEED_URL ?? rawUpdates.desktopFeedUrl
-    );
-    const rawDesktopChannel = (
-        options.updateChannel ??
-        env?.MJ_DESKTOP_UPDATE_CHANNEL ??
-        rawUpdates.desktopChannel ??
-        ''
-    ).trim();
-    const safeUpdates =
-        validDesktopFeedUrl || rawDesktopChannel
-            ? {
-                  ...(validDesktopFeedUrl ? { desktopFeedUrl: validDesktopFeedUrl } : {}),
-                  ...(rawDesktopChannel ? { desktopChannel: rawDesktopChannel } : {}),
-              }
-            : undefined;
+    const publishTarget = resolveDesktopPublishTarget(options, env, loadedBrand, false);
+    const safeUpdates = {
+        ...(publishTarget.feedUrl ? { desktopFeedUrl: publishTarget.feedUrl } : {}),
+        ...(publishTarget.rawChannel ? { desktopChannel: publishTarget.rawChannel } : {}),
+        ...(publishTarget.provider ? { desktopProvider: publishTarget.provider } : {}),
+        autoUpdateEnabled: publishTarget.autoUpdateEnabled,
+    };
 
     return {
         schemaVersion: '1.0',
@@ -444,8 +434,72 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null, options =
                     : true,
         },
         ...(links ? { links } : {}),
-        ...(safeUpdates ? { updates: safeUpdates } : {}),
+        updates: safeUpdates,
         openApps,
+    };
+}
+
+function resolveDesktopPublishTarget(options = {}, env = {}, loadedBrand = null, throwOnInvalidFeedUrl = false) {
+    const brandUpdates = loadedBrand?.payload?.updates ?? {};
+    const rawFeedUrl = (
+        options.desktopFeedUrl ??
+        env?.MJ_DESKTOP_FEED_URL ??
+        brandUpdates.desktopFeedUrl ??
+        ''
+    ).trim();
+    const rawChannel = (
+        options.updateChannel ??
+        env?.MJ_DESKTOP_UPDATE_CHANNEL ??
+        brandUpdates.desktopChannel ??
+        ''
+    ).trim();
+    const channel = rawChannel || 'latest';
+
+    if (rawFeedUrl.length > 0) {
+        const validatedFeedUrl = ValidateDesktopUpdateFeedUrl(rawFeedUrl);
+        if (!validatedFeedUrl) {
+            if (throwOnInvalidFeedUrl) {
+                throw new Error(
+                    `Invalid desktop update feed URL "${rawFeedUrl}": must use https:// (or loopback http://) without credentials or whitespace.`
+                );
+            }
+            return {
+                provider: null,
+                autoUpdateEnabled: false,
+                feedUrl: undefined,
+                rawChannel,
+                channel,
+            };
+        }
+        return {
+            provider: 'generic',
+            autoUpdateEnabled: true,
+            feedUrl: validatedFeedUrl,
+            rawChannel,
+            channel,
+        };
+    }
+
+    const explicitGithubOwner = (options.githubOwner ?? env?.MJ_DESKTOP_GITHUB_OWNER ?? '').trim();
+    const explicitGithubRepo = (options.githubRepo ?? env?.MJ_DESKTOP_GITHUB_REPO ?? '').trim();
+    if (loadedBrand !== null && (!explicitGithubOwner || !explicitGithubRepo)) {
+        return {
+            provider: null,
+            autoUpdateEnabled: false,
+            feedUrl: undefined,
+            rawChannel,
+            channel,
+        };
+    }
+
+    return {
+        provider: 'github',
+        autoUpdateEnabled: true,
+        feedUrl: undefined,
+        rawChannel,
+        channel,
+        owner: explicitGithubOwner || DEFAULT_DESKTOP_GITHUB_OWNER,
+        repo: explicitGithubRepo || DEFAULT_DESKTOP_GITHUB_REPO,
     };
 }
 
@@ -460,47 +514,23 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null, options =
  */
 export function BuildDesktopPublishConfig(options = {}, env = process.env, loadedBrand = undefined) {
     const brand = loadedBrand === undefined ? LoadDesktopBrandConfig(env, options.brandConfigPath) : loadedBrand;
-    const brandUpdates = brand?.payload?.updates ?? {};
+    const target = resolveDesktopPublishTarget(options, env, brand, true);
 
-    const rawFeedUrl = (
-        options.desktopFeedUrl ??
-        env.MJ_DESKTOP_FEED_URL ??
-        brandUpdates.desktopFeedUrl ??
-        ''
-    ).trim();
-    const channel =
-        (
-            options.updateChannel ??
-            env.MJ_DESKTOP_UPDATE_CHANNEL ??
-            brandUpdates.desktopChannel ??
-            'latest'
-        ).trim() || 'latest';
-
-    if (rawFeedUrl.length > 0) {
-        const validatedFeedUrl = ValidateDesktopUpdateFeedUrl(rawFeedUrl);
-        if (!validatedFeedUrl) {
-            throw new Error(
-                `Invalid desktop update feed URL "${rawFeedUrl}": must use https:// (or loopback http://) without credentials or whitespace.`
-            );
-        }
+    if (target.provider === 'generic') {
         return [
             {
                 provider: 'generic',
-                url: validatedFeedUrl,
-                channel,
+                url: target.feedUrl,
+                channel: target.channel,
                 useMultipleRangeRequest: true,
             },
         ];
     }
 
-    const explicitGithubOwner = (options.githubOwner ?? env.MJ_DESKTOP_GITHUB_OWNER ?? '').trim();
-    const explicitGithubRepo = (options.githubRepo ?? env.MJ_DESKTOP_GITHUB_REPO ?? '').trim();
-    if (brand !== null && (!explicitGithubOwner || !explicitGithubRepo)) {
+    if (target.provider !== 'github') {
         return [];
     }
 
-    const owner = explicitGithubOwner || DEFAULT_DESKTOP_GITHUB_OWNER;
-    const repo = explicitGithubRepo || DEFAULT_DESKTOP_GITHUB_REPO;
     const tagNamePrefix = (
         options.githubTagPrefix ??
         env.MJ_DESKTOP_GITHUB_TAG_PREFIX ??
@@ -509,14 +539,14 @@ export function BuildDesktopPublishConfig(options = {}, env = process.env, loade
     const releaseType = (
         options.releaseType ??
         env.MJ_DESKTOP_RELEASE_TYPE ??
-        (channel !== 'latest' ? 'prerelease' : 'release')
+        (target.channel !== 'latest' ? 'prerelease' : 'release')
     ).trim();
     return [
         {
             provider: 'github',
-            owner,
-            repo,
-            channel,
+            owner: target.owner,
+            repo: target.repo,
+            channel: target.channel,
             tagNamePrefix,
             releaseType,
         },

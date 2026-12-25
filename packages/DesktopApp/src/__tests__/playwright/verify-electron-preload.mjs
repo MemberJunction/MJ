@@ -421,6 +421,7 @@ async function runVerification() {
     const quickSummonPath = resolve(screenshotsDir, '1c-quick-summon.png');
     const trayPopoverPath = resolve(screenshotsDir, '1c-tray-popover.png');
     const miniBarPath = resolve(screenshotsDir, '1c-realtime-minibar.png');
+    const scratchpadHudPath = resolve(screenshotsDir, '1c-notetaker-scratchpad-hud.png');
     const screenPickerPath = resolve(screenshotsDir, '1c-screen-picker.png');
     const controlConsentModalPath = resolve(screenshotsDir, '1d-control-consent-modal.png');
     const controlHudActivePath = resolve(screenshotsDir, '1d-control-hud-active.png');
@@ -693,7 +694,7 @@ async function runVerification() {
                 );
             }
 
-            // CS2: Real Notetaker IPC round-trip works end-to-end (never throws "NotetakerController is not configured")
+            // CS2: Real Notetaker IPC & Floating Scratchpad HUD UI round-trip works end-to-end
             const notetakerInitial = await page.evaluate(() => window.mjDesktopBridge.Notetaker.GetState());
             if (notetakerInitial?.Status !== 'idle') {
                 throw new Error(`[notetaker] Expected initial Status="idle", got ${JSON.stringify(notetakerInitial)}`);
@@ -702,12 +703,37 @@ async function runVerification() {
             if (notetakerHudOpened !== true) {
                 throw new Error(`[notetaker] Expected ToggleScratchpadHud() === true, got ${notetakerHudOpened}`);
             }
-            const notetakerAnchor = await page.evaluate(() =>
-                window.mjDesktopBridge.Notetaker.AddScratchpadAnchor('Follow up on Q4 schedule')
+            const scratchpadPage = await waitForWindowMatching(
+                electronApp,
+                (p) => p.url().includes('/widget/notetaker-scratchpad-hud'),
+                LAUNCH_TIMEOUT_MS
             );
-            if (notetakerAnchor?.NoteLine !== 'Follow up on Q4 schedule') {
-                throw new Error(`[notetaker] Expected AddScratchpadAnchor round-trip, got ${JSON.stringify(notetakerAnchor)}`);
+            attachCompanionDiagnostics(scratchpadPage, 'notetaker-scratchpad-hud');
+            await scratchpadPage.waitForSelector('[data-testid="notetaker-scratchpad-hud"]', {
+                timeout: LAUNCH_TIMEOUT_MS,
+            });
+            await scratchpadPage.fill('[data-testid="notetaker-scratchpad-input"]', 'Follow up on Q4 schedule');
+            await scratchpadPage.click('[data-testid="notetaker-scratchpad-submit"]');
+            await scratchpadPage.waitForFunction(
+                () =>
+                    document
+                        .querySelector('[data-testid="notetaker-scratchpad-list"]')
+                        ?.textContent?.includes('Follow up on Q4 schedule'),
+                null,
+                { timeout: LAUNCH_TIMEOUT_MS }
+            );
+            const notetakerAfterAdd = await page.evaluate(() => window.mjDesktopBridge.Notetaker.GetState());
+            if (
+                notetakerAfterAdd?.AnchorCount !== 1 ||
+                !Array.isArray(notetakerAfterAdd?.Anchors) ||
+                notetakerAfterAdd.Anchors[0]?.NoteLine !== 'Follow up on Q4 schedule'
+            ) {
+                throw new Error(
+                    `[notetaker] Expected persisted scratchpad anchor in GetState(), got ${JSON.stringify(notetakerAfterAdd)}`
+                );
             }
+            await scratchpadPage.waitForTimeout(150);
+            await scratchpadPage.screenshot({ path: scratchpadHudPath, animations: 'disabled' });
             const notetakerHudClosed = await page.evaluate(() => window.mjDesktopBridge.Notetaker.ToggleScratchpadHud());
             if (notetakerHudClosed !== false) {
                 throw new Error(`[notetaker] Expected second ToggleScratchpadHud() === false, got ${notetakerHudClosed}`);
@@ -745,6 +771,7 @@ async function runVerification() {
                     quickSummonPath,
                     trayPopoverPath,
                     miniBarPath,
+                    scratchpadHudPath,
                     ...(screenPickerVerified ? { screenPickerPath } : {}),
                 },
             };

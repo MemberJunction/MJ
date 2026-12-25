@@ -143,6 +143,9 @@ export interface DesktopSafeRuntimeBrandConfig {
     readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
 }
 
+/** Auto-updater publish provider stamped at packaging time. */
+export type DesktopUpdateProviderKind = 'generic' | 'github';
+
 /** Optional update feed metadata extracted from `MJ_BRAND_CONFIG` for main-process autoUpdater. */
 export interface DesktopBrandUpdateDefaults {
     readonly FeedUrl?: string;
@@ -154,6 +157,8 @@ export interface ResolvedDesktopBrandBundle {
     readonly RuntimeConfig: DesktopSafeRuntimeBrandConfig;
     readonly OpenAppsManifest: DesktopRuntimeOpenAppsManifest;
     readonly UpdateDefaults: DesktopBrandUpdateDefaults;
+    readonly AutoUpdateEnabled: boolean;
+    readonly UpdateProvider?: DesktopUpdateProviderKind;
     readonly SourcePath: string | null;
 }
 
@@ -531,6 +536,26 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
     const rawUpdates = isRecord(parsedRaw) && isRecord(parsedRaw['updates']) ? parsedRaw['updates'] : {};
     const updateFeedUrl = readSafeUpdateFeedUrl(rawUpdates['desktopFeedUrl']);
     const updateChannel = readNonEmptyString(rawUpdates['desktopChannel']);
+    const rawProvider = readNonEmptyString(rawUpdates['desktopProvider']);
+    const updateProvider: DesktopUpdateProviderKind | undefined =
+        rawProvider === 'generic' || rawProvider === 'github'
+            ? rawProvider
+            : updateFeedUrl
+              ? 'generic'
+              : undefined;
+    const isCustomBrand = runtimeConfig.slug !== DEFAULT_DESKTOP_BRAND_SLUG;
+    const explicitAutoUpdateFlag =
+        typeof rawUpdates['autoUpdateEnabled'] === 'boolean' ? rawUpdates['autoUpdateEnabled'] : undefined;
+    const autoUpdateEnabled =
+        explicitAutoUpdateFlag === false
+            ? false
+            : updateFeedUrl !== undefined
+              ? true
+              : updateProvider === 'github'
+                ? true
+                : explicitAutoUpdateFlag === true
+                  ? updateProvider !== 'generic'
+                  : !isCustomBrand;
 
     return {
         RuntimeConfig: runtimeConfig,
@@ -539,6 +564,8 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
             ...(updateFeedUrl ? { FeedUrl: updateFeedUrl } : {}),
             ...(updateChannel ? { Channel: updateChannel } : {}),
         },
+        AutoUpdateEnabled: autoUpdateEnabled,
+        ...(updateProvider ? { UpdateProvider: updateProvider } : {}),
         SourcePath: sourcePath,
     };
 }

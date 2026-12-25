@@ -4,10 +4,11 @@
  * audio capture orchestration for `@memberjunction/desktop-app` (Master Plan §8).
  */
 
-import type { JsonObject } from '@memberjunction/interactive-component-types';
+import type { JsonObject, RuntimeValue } from '@memberjunction/interactive-component-types';
 import type {
     DesktopAudioLevelEvent,
     DesktopAudioShardEvent,
+    DesktopStateStore,
     DisplayBounds,
     ElectronAudioCaptureHost,
     ElectronGlobalShortcutHost,
@@ -16,10 +17,12 @@ import type {
 import type { DesktopNotificationManager } from './notifications-and-deeplinks.js';
 import type { PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
 
-/** Default global hotkey summoning the always-on-top Floating Scratchpad HUD over any conferencing app. */
-export const DEFAULT_NOTETAKER_HUD_SHORTCUT = 'CommandOrControl+Shift+N';
+/** Default global hotkey summoning the always-on-top Floating Scratchpad HUD without colliding with OS/browser shortcuts (e.g. Finder/Chrome Cmd/Ctrl+Shift+N). */
+export const DEFAULT_NOTETAKER_HUD_SHORTCUT = 'CommandOrControl+Alt+Shift+N';
 /** Stable placement ID for the Floating Scratchpad HUD pinned desktop widget. */
 export const NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID = 'notetaker-scratchpad-hud';
+/** Default {@link DesktopStateStore} key persisting standalone Notetaker scratchpad notes across restarts. */
+export const DEFAULT_NOTETAKER_SCRATCHPAD_STORAGE_KEY = 'mj-desktop-notetaker-scratchpad';
 
 /** Permitted disclosure methods matching `MJ: Notetaker Sessions.DisclosureMethod`. */
 export type DesktopNotetakerDisclosureMethod =
@@ -83,6 +86,7 @@ export interface DesktopNotetakerStateSnapshot {
     readonly ShardsUploaded: number;
     readonly ScratchpadHudVisible: boolean;
     readonly AnchorCount: number;
+    readonly Anchors: readonly DesktopScratchpadAnchor[];
     readonly DisclosureMethod: DesktopNotetakerDisclosureMethod | null;
     readonly DisclosurePostedAtIso: string | null;
 }
@@ -94,6 +98,10 @@ export interface DesktopNotetakerControllerOptions {
     readonly PinnedWidgetsManager: PinnedDesktopWidgetsManager;
     readonly ShortcutHost: ElectronGlobalShortcutHost;
     readonly NotificationManager: DesktopNotificationManager;
+    /** Optional persistent store for standalone scratchpad notes added while idle. */
+    readonly StateStore?: DesktopStateStore;
+    /** Optional storage key override for standalone scratchpad notes. */
+    readonly ScratchpadStorageKey?: string;
     /** Active brand display name used in tray tooltips. */
     readonly AppName?: string;
     /** Active custom URL scheme used in actionable meeting notifications (default `'mj'`). */
@@ -116,6 +124,8 @@ export class DesktopNotetakerController {
     private readonly pinnedWidgets: PinnedDesktopWidgetsManager;
     private readonly shortcutHost: ElectronGlobalShortcutHost;
     private readonly notifications: DesktopNotificationManager;
+    private readonly stateStore?: DesktopStateStore;
+    private readonly scratchpadStorageKey: string;
     private readonly appName: string;
     private readonly protocolScheme: string;
     private readonly hudShortcut: string;
@@ -143,7 +153,9 @@ export class DesktopNotetakerController {
     private unsubscribePinnedWidgetChanges?: () => void;
     private disclosureMethod: DesktopNotetakerDisclosureMethod | null = null;
     private disclosurePostedAt: Date | null = null;
-    private readonly anchors: DesktopScratchpadAnchor[] = [];
+    private readonly standaloneAnchors: DesktopScratchpadAnchor[] = [];
+    private readonly sessionAnchors: DesktopScratchpadAnchor[] = [];
+    private persistedAnchorsLoaded = false;
     private shortcutRegistered = false;
     private anchorSeq = 0;
 
@@ -153,6 +165,8 @@ export class DesktopNotetakerController {
         this.pinnedWidgets = options.PinnedWidgetsManager;
         this.shortcutHost = options.ShortcutHost;
         this.notifications = options.NotificationManager;
+        this.stateStore = options.StateStore;
+        this.scratchpadStorageKey = options.ScratchpadStorageKey?.trim() || DEFAULT_NOTETAKER_SCRATCHPAD_STORAGE_KEY;
         this.appName = options.AppName?.trim() || 'MemberJunction';
         this.protocolScheme = options.ProtocolScheme?.trim().toLowerCase() || 'mj';
         this.hudShortcut = options.HudShortcutAccelerator ?? DEFAULT_NOTETAKER_HUD_SHORTCUT;
@@ -187,8 +201,41 @@ export class DesktopNotetakerController {
         return this.shortcutRegistered;
     }
 
+    /** Loads persisted standalone scratchpad notes from {@link DesktopStateStore} (idempotent). */
+    public async LoadPersistedAnchors(): Promise<readonly DesktopScratchpadAnchor[]> {
+        if (this.persistedAnchorsLoaded) {
+            return this.GetScratchpadAnchors();
+        }
+        this.persistedAnchorsLoaded = true;
+        if (!this.stateStore) {
+            return this.GetScratchpadAnchors();
+        }
+        const raw = await this.stateStore.ReadItem(this.scratchpadStorageKey);
+        const restored = parsePersistedAnchorsJson(raw);
+        if (restored.length > 0) {
+            const existingIds = new Set(this.standaloneAnchors.map((a) => a.AnchorId));
+            const merged: DesktopScratchpadAnchor[] = [];
+            for (const entry of restored) {
+                if (!existingIds.has(entry.AnchorId)) {
+                    merged.push(entry);
+                }
+            }
+            merged.push(...this.standaloneAnchors);
+            this.standaloneAnchors.length = 0;
+            this.standaloneAnchors.push(...merged);
+            this.anchorSeq = Math.max(this.anchorSeq, computeNextAnchorSequence(this.standaloneAnchors));
+        }
+        return this.GetScratchpadAnchors();
+    }
+
+    /** Returns all current scratchpad notes (persisted standalone notes + active session anchors). */
+    public GetScratchpadAnchors(): readonly DesktopScratchpadAnchor[] {
+        return [...this.standaloneAnchors, ...this.sessionAnchors];
+    }
+
     /** Returns the current immutable state snapshot. */
     public GetState(): DesktopNotetakerStateSnapshot {
+        const anchors = this.GetScratchpadAnchors();
         return {
             Status: this.status,
             SessionId: this.sessionId,
@@ -202,7 +249,8 @@ export class DesktopNotetakerController {
             SystemLevel: this.systemLevel,
             ShardsUploaded: this.shardsUploaded,
             ScratchpadHudVisible: this.isScratchpadHudVisible(),
-            AnchorCount: this.anchors.length,
+            AnchorCount: anchors.length,
+            Anchors: anchors,
             DisclosureMethod: this.disclosureMethod,
             DisclosurePostedAtIso: this.disclosurePostedAt ? this.disclosurePostedAt.toISOString() : null,
         };
@@ -225,6 +273,7 @@ export class DesktopNotetakerController {
             ShardsUploaded: s.ShardsUploaded,
             ScratchpadHudVisible: s.ScratchpadHudVisible,
             AnchorCount: s.AnchorCount,
+            Anchors: s.Anchors.map(serializeScratchpadAnchor),
             DisclosureMethod: s.DisclosureMethod,
             DisclosurePostedAtIso: s.DisclosurePostedAtIso,
         };
@@ -278,7 +327,7 @@ export class DesktopNotetakerController {
         this.micLevel = 0;
         this.systemLevel = 0;
         this.shardsUploaded = 0;
-        this.anchors.length = 0;
+        this.sessionAnchors.length = 0;
         this.status = 'recording';
 
         try {
@@ -318,7 +367,7 @@ export class DesktopNotetakerController {
             this.micLevel = 0;
             this.systemLevel = 0;
             this.shardsUploaded = 0;
-            this.anchors.length = 0;
+            this.sessionAnchors.length = 0;
             throw err;
         }
 
@@ -411,13 +460,17 @@ export class DesktopNotetakerController {
 
     /**
      * Records a timestamped human scratchpad note. When a native capture session is active,
-     * anchors the note to the live recording clock; otherwise stores a standalone scratchpad note
-     * at offset `0` so the Floating Scratchpad HUD works end-to-end alongside browser capture.
+     * anchors the note to the live recording clock; otherwise stores and persists a standalone
+     * scratchpad note at offset `0` so the Floating Scratchpad HUD survives restarts and failed
+     * capture starts.
      */
     public async AddScratchpadAnchor(noteLine: string): Promise<DesktopScratchpadAnchor> {
         const trimmed = noteLine.trim();
         if (!trimmed) {
             throw new Error('Scratchpad note line cannot be empty.');
+        }
+        if (!this.persistedAnchorsLoaded && this.stateStore) {
+            await this.LoadPersistedAnchors();
         }
         const isCapturing = Boolean(this.sessionId && (this.status === 'recording' || this.status === 'paused'));
         const anchorScopeId = isCapturing && this.sessionId ? this.sessionId : 'scratchpad';
@@ -428,7 +481,12 @@ export class DesktopNotetakerController {
             RecordingOffsetMs: isCapturing ? this.computeElapsedMs() : 0,
             AnchoredAtIso: this.nowFn().toISOString(),
         };
-        this.anchors.push(anchor);
+        if (isCapturing) {
+            this.sessionAnchors.push(anchor);
+        } else {
+            this.standaloneAnchors.push(anchor);
+            await this.persistStandaloneAnchors();
+        }
         if (this.onScratchpadAnchorAdded) {
             await this.onScratchpadAnchorAdded(anchorScopeId, anchor);
         }
@@ -513,7 +571,80 @@ export class DesktopNotetakerController {
         this.trayHost.SetToolTip(`${this.appName} Notetaker (${this.status}): ${this.title ?? 'Recording'} — ${mm}:${ss}`);
     }
 
+    private async persistStandaloneAnchors(): Promise<void> {
+        if (!this.stateStore) {
+            return;
+        }
+        await this.stateStore.WriteItem(
+            this.scratchpadStorageKey,
+            JSON.stringify(this.standaloneAnchors.map(serializeScratchpadAnchor))
+        );
+    }
+
     private emitState(): void {
         this.onStateChanged?.(this.GetState());
     }
+}
+
+function serializeScratchpadAnchor(anchor: DesktopScratchpadAnchor): JsonObject {
+    return {
+        AnchorId: anchor.AnchorId,
+        NoteLine: anchor.NoteLine,
+        RecordingOffsetMs: anchor.RecordingOffsetMs,
+        AnchoredAtIso: anchor.AnchoredAtIso,
+    };
+}
+
+function parsePersistedAnchorsJson(raw: string | null): DesktopScratchpadAnchor[] {
+    if (!raw) {
+        return [];
+    }
+    try {
+        const parsed: RuntimeValue = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+            return [];
+        }
+        const out: DesktopScratchpadAnchor[] = [];
+        for (const item of parsed) {
+            if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+                continue;
+            }
+            const anchorId = Reflect.get(item, 'AnchorId');
+            const noteLine = Reflect.get(item, 'NoteLine');
+            const offsetMs = Reflect.get(item, 'RecordingOffsetMs');
+            const anchoredAtIso = Reflect.get(item, 'AnchoredAtIso');
+            if (
+                typeof anchorId === 'string' &&
+                anchorId.trim().length > 0 &&
+                typeof noteLine === 'string' &&
+                noteLine.trim().length > 0 &&
+                typeof anchoredAtIso === 'string' &&
+                anchoredAtIso.trim().length > 0
+            ) {
+                out.push({
+                    AnchorId: anchorId.trim(),
+                    NoteLine: noteLine.trim(),
+                    RecordingOffsetMs: typeof offsetMs === 'number' && Number.isFinite(offsetMs) && offsetMs >= 0 ? offsetMs : 0,
+                    AnchoredAtIso: anchoredAtIso.trim(),
+                });
+            }
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+function computeNextAnchorSequence(anchors: readonly DesktopScratchpadAnchor[]): number {
+    let maxSeq = anchors.length;
+    for (const anchor of anchors) {
+        const match = /-(\d+)$/.exec(anchor.AnchorId);
+        if (match) {
+            const parsed = Number.parseInt(match[1], 10);
+            if (Number.isFinite(parsed) && parsed > maxSeq) {
+                maxSeq = parsed;
+            }
+        }
+    }
+    return maxSeq;
 }

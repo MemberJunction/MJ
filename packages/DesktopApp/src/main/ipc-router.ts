@@ -346,6 +346,12 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
                 ShardsUploaded: snapshot.ShardsUploaded,
                 ScratchpadHudVisible: snapshot.ScratchpadHudVisible,
                 AnchorCount: snapshot.AnchorCount,
+                Anchors: snapshot.Anchors.map((a) => ({
+                    AnchorId: a.AnchorId,
+                    NoteLine: a.NoteLine,
+                    RecordingOffsetMs: a.RecordingOffsetMs,
+                    AnchoredAtIso: a.AnchoredAtIso,
+                })),
             });
         }
     };
@@ -649,7 +655,7 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     handlers.set(DESKTOP_IPC_CHANNELS.NotetakerGetState, (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerGetState);
         if (!options.NotetakerController) {
-            return { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0 };
+            return { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0, Anchors: [] };
         }
         return options.NotetakerController.GetSerializableState();
     });

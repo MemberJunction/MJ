@@ -1758,12 +1758,10 @@ export async function StartDesktopElectronApp(
     );
     const updateChannel =
         options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL ?? brandBundle.UpdateDefaults.Channel;
-    const isCustomBrand = brandBundle.RuntimeConfig.slug !== DEFAULT_DESKTOP_BRAND_SLUG;
-    const hasExplicitGitHubOverride = Boolean(
-        process.env.MJ_DESKTOP_GITHUB_OWNER?.trim() && process.env.MJ_DESKTOP_GITHUB_REPO?.trim()
-    );
-    // White-label builds without a configured per-brand update feed must never fall back to MemberJunction's GitHub feed.
-    const autoUpdaterEnabled = !isCustomBrand || Boolean(updateFeedUrl) || hasExplicitGitHubOverride;
+    // Decide auto-updater enablement from packaging-time stamped brand-config.json (`autoUpdateEnabled` / `desktopProvider`)
+    // or an explicit valid runtime feed URL so GitHub Releases white-label builds work without build-time env vars,
+    // while brands packaged with `publish: []` keep the updater cleanly off.
+    const autoUpdaterEnabled = brandBundle.AutoUpdateEnabled || Boolean(updateFeedUrl);
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: () => activeAllowedOrigins,
         AutoUpdaterModule: autoUpdaterEnabled ? autoUpdaterMod : undefined,
@@ -1854,6 +1852,7 @@ export async function StartDesktopElectronApp(
         DesktopControlEnabled: brandBundle.RuntimeConfig.capabilities.desktopControlEnabled === true,
     });
     shell.SetRouterHandle(ipcRouter);
+    await shell.NotetakerController.LoadPersistedAnchors();
     await shell.AppShell.Start();
     shell.NotetakerController.RegisterGlobalShortcut();
 
@@ -2293,6 +2292,7 @@ function wireDesktopShell(
         PinnedWidgetsManager: pinnedWidgetsManager,
         ShortcutHost: adapters.GlobalShortcutHost,
         NotificationManager: notificationManager,
+        StateStore: stateStore,
         AppName: brandDisplayName,
         ProtocolScheme: protocolScheme,
         OnUploadShard: async () => {

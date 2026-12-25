@@ -1078,7 +1078,9 @@ function createFrozenNotetakerBridge(
     return Object.freeze<DesktopPreloadNotetakerBridge>({
         GetState: async () => {
             const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerGetState);
-            return isPlainJsonObject(res) ? res : { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0 };
+            return isPlainJsonObject(res)
+                ? res
+                : { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0, Anchors: [] };
         },
         ToggleScratchpadHud: async () => {
             const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud);
