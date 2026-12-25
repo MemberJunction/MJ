@@ -1,3 +1,4 @@
+import Decimal from 'decimal.js';
 import { AssertFiniteNumber, EnsureFiniteResult, FinancialMathError } from './errors.js';
 
 /** Milliseconds in one UTC calendar day (24 × 60 × 60 × 1000). */
@@ -12,6 +13,12 @@ const SOLVER_CONVERGENCE_STEPS = 200;
 const SOLVER_TOLERANCE = 1e-12;
 /** Relative residual tolerance accepted once a Newton-Raphson step has converged. */
 const NEWTON_RESIDUAL_TOLERANCE = 1e-8;
+/** Maximum relative Newton step `|f / f'| / (1 + |x|)` allowed for residual-based early exit. */
+const NEWTON_STEP_TOLERANCE = 1e-8;
+/** Working precision digits used when netting same-day XIRR cash flows to eliminate cancellation. */
+const XIRR_NETTING_PRECISION = 34;
+
+const NettingDecimal = Decimal.clone({ precision: XIRR_NETTING_PRECISION });
 /** Relative residual tolerance accepted when Brent reaches its iteration limit. */
 const BRENT_FALLBACK_TOLERANCE = 1e-7;
 /** Relative derivative floor below which Newton abandons the tangent step for bracketing. */
@@ -265,10 +272,35 @@ function solveBrent(
 }
 
 /**
+ * Verify that `x` satisfies both the normalized residual tolerance and a converged,
+ * well-defined Newton step `|f / f'| <= NEWTON_STEP_TOLERANCE * (1 + |x|)`.
+ * Rejects runaway asymptotic tails where `f / scale -> 0` and identically-zero functions.
+ */
+function isConvergedNewtonRoot(
+  evalFn: (x: number) => EvaluatedResidual,
+  dfn: (x: number) => number,
+  x: number
+): boolean {
+  const { value: fx, scale } = evalFn(x);
+  if (!Number.isFinite(fx) || !Number.isFinite(scale) || scale <= 0) return false;
+  if (Math.abs(fx) > SOLVER_TOLERANCE * scale) return false;
+  const dfx = dfn(x);
+  if (!Number.isFinite(dfx) || Math.abs(dfx) <= MIN_DERIVATIVE_SCALE * scale) return false;
+  const step = fx / dfx;
+  return Number.isFinite(step) && Math.abs(step) <= NEWTON_STEP_TOLERANCE * (1 + Math.abs(x));
+}
+
+/**
  * Geometrically expands the upper bracket past `startX` to locate roots above `RATE_UPPER_BOUND`
  * (e.g. short-holding-period XIRRs or extreme positive IRRs/RATEs).
  */
-function expandUpperBracket(fn: (x: number) => number, startX: number, startF: number): number | null {
+function expandUpperBracket(
+  fn: (x: number) => number,
+  evalFn: (x: number) => EvaluatedResidual,
+  dfn: (x: number) => number,
+  startX: number,
+  startF: number
+): number | null {
   if (startX <= 0 || !Number.isFinite(startF)) return null;
   let prevX = startX;
   let prevF = startF;
@@ -277,7 +309,7 @@ function expandUpperBracket(fn: (x: number) => number, startX: number, startF: n
     if (!Number.isFinite(curX) || curX <= prevX) break;
     const curF = fn(curX);
     if (!Number.isFinite(curF)) break;
-    if (Math.abs(curF) <= SOLVER_TOLERANCE) return curX;
+    if (Math.abs(curF) <= SOLVER_TOLERANCE && isConvergedNewtonRoot(evalFn, dfn, curX)) return curX;
     if (prevF * curF < 0) {
       const root = solveBrent(fn, prevX, curX);
       if (root !== null) return root;
@@ -359,13 +391,26 @@ function evalNormalizedCashFlowLogSpace(
 }
 
 /**
+ * Return true if `u` sits at an exact zero of `fnU` where the residual strictly changes sign across `u`.
+ */
+function hasExactSignChangeAtLogPoint(fnU: (u: number) => number, u: number): boolean {
+  const probeDelta = Math.max(SOLVER_TOLERANCE, NEWTON_STEP_TOLERANCE * (1 + Math.abs(u)));
+  const lowU = Math.max(LOG_RATE_FLOOR, u - probeDelta);
+  const highU = u + probeDelta;
+  if (lowU >= u || highU <= u) return false;
+  const fLow = fnU(lowU);
+  const fHigh = fnU(highU);
+  return Number.isFinite(fLow) && Number.isFinite(fHigh) && fLow * fHigh < 0;
+}
+
+/**
  * Search for a root in `u = ln(1 + r)` space from `uStart` down to `LOG_RATE_FLOOR`
  * so arbitrarily severe losses with representable rates in `(-1, -0.999999]` converge.
  */
 function solveLogLowerBracket(fnU: (u: number) => number, uStart: number): number | null {
   let prevU = uStart;
   let prevF = fnU(prevU);
-  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE) {
+  if (prevF === 0 && hasExactSignChangeAtLogPoint(fnU, prevU)) {
     const r = Math.expm1(prevU);
     return Number.isFinite(r) && r > -1 ? r : null;
   }
@@ -373,9 +418,12 @@ function solveLogLowerBracket(fnU: (u: number) => number, uStart: number): numbe
   while (prevU > LOG_RATE_FLOOR) {
     const curU = Math.max(LOG_RATE_FLOOR, prevU - LOG_RATE_SCAN_STEP);
     const curF = fnU(curU);
-    if (Number.isFinite(curF) && Math.abs(curF) <= SOLVER_TOLERANCE) {
-      const r = Math.expm1(curU);
-      return Number.isFinite(r) && r > -1 ? r : null;
+    if (curF === 0) {
+      if (hasExactSignChangeAtLogPoint(fnU, curU)) {
+        const r = Math.expm1(curU);
+        return Number.isFinite(r) && r > -1 ? r : null;
+      }
+      continue;
     }
     if (Number.isFinite(prevF) && Number.isFinite(curF) && prevF * curF < 0) {
       const rootU = solveBrent(fnU, curU, prevU);
@@ -402,12 +450,14 @@ function runNewton(
   for (let iter = 0; iter < SOLVER_CONVERGENCE_STEPS; iter++) {
     const { value: fx, scale } = evalFn(x);
     if (!Number.isFinite(fx) || !Number.isFinite(scale) || scale <= 0) break;
-    if (Math.abs(fx) <= SOLVER_TOLERANCE * scale) {
-      return x;
-    }
     const dfx = dfn(x);
     if (!Number.isFinite(dfx) || Math.abs(dfx) <= MIN_DERIVATIVE_SCALE * scale) break;
-    const next = x - fx / dfx;
+    const step = fx / dfx;
+    if (!Number.isFinite(step)) break;
+    if (Math.abs(fx) <= SOLVER_TOLERANCE * scale && Math.abs(step) <= NEWTON_STEP_TOLERANCE * (1 + Math.abs(x))) {
+      return x;
+    }
+    const next = x - step;
     if (!Number.isFinite(next) || next <= lowerBound) break;
     if (Math.abs(next - x) <= SOLVER_TOLERANCE * (1 + Math.abs(next))) {
       const nextRes = evalFn(next);
@@ -462,7 +512,7 @@ function solveHybrid(
 
   let prevX = grid[0];
   let prevF = normFn(prevX);
-  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE) {
+  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE && isConvergedNewtonRoot(evalFn, dfn, prevX)) {
     candidates.push(prevX);
   }
 
@@ -474,7 +524,7 @@ function solveHybrid(
       prevF = curF;
       continue;
     }
-    if (Math.abs(curF) <= SOLVER_TOLERANCE) {
+    if (Math.abs(curF) <= SOLVER_TOLERANCE && isConvergedNewtonRoot(evalFn, dfn, curX)) {
       candidates.push(curX);
     } else if (Number.isFinite(prevF) && prevF * curF < 0) {
       const root = solveBrent(normFn, prevX, curX);
@@ -485,7 +535,7 @@ function solveHybrid(
   }
 
   if (candidates.length === 0 || (Number.isFinite(guess) && guess > upperBound)) {
-    const upperRoot = expandUpperBracket(normFn, prevX, prevF);
+    const upperRoot = expandUpperBracket(normFn, evalFn, dfn, prevX, prevF);
     if (upperRoot !== null) candidates.push(upperRoot);
   }
   if (fnU && (candidates.length === 0 || (Number.isFinite(guess) && guess <= lowerBound))) {
@@ -589,6 +639,35 @@ export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_
   return EnsureFiniteResult(root, 'IRR');
 }
 
+interface NettedCashFlows {
+  values: number[];
+  dayOffsets: number[];
+}
+
+function netCashFlowsByDay(values: ReadonlyArray<number>, rawDays: ReadonlyArray<number>): NettedCashFlows {
+  const byDay = new Map<number, Decimal>();
+  for (let i = 0; i < values.length; i++) {
+    const day = rawDays[i];
+    const current = byDay.get(day);
+    const amount = new NettingDecimal(values[i]);
+    byDay.set(day, current ? current.plus(amount) : amount);
+  }
+
+  const nonZeroDays = Array.from(byDay.entries())
+    .filter(([, total]) => !total.isZero())
+    .sort((a, b) => a[0] - b[0]);
+
+  if (nonZeroDays.length < 2) {
+    return { values: [], dayOffsets: [] };
+  }
+
+  const baseDay = nonZeroDays[0][0];
+  return {
+    values: nonZeroDays.map(([, total]) => EnsureFiniteResult(total.toNumber(), 'XIRR')),
+    dayOffsets: nonZeroDays.map(([day]) => day - baseDay),
+  };
+}
+
 /**
  * Excel-compatible `XIRR(values, dates, guess?)` using the exact `365`-day year basis.
  */
@@ -605,16 +684,21 @@ export function Xirr(
   if (!hasSignChange(clean)) {
     throw new FinancialMathError('#NUM!', 'XIRR requires at least one positive and one negative cash flow.');
   }
-  const maxAbs = maxAbsValue(clean);
-  const normClean = clean.map((v) => v / maxAbs);
   const d0 = toUtcDays(dates[0], 'dates[0]');
-  const yearOffsets = dates.map((d, i) => {
+  const rawDays = dates.map((d, i) => {
     const di = toUtcDays(d, `dates[${i}]`);
     if (di < d0) {
       throw new FinancialMathError('#NUM!', `dates[${i}] cannot precede dates[0] for XIRR.`);
     }
-    return (di - d0) / XIRR_DAY_BASIS;
+    return di;
   });
+  const netted = netCashFlowsByDay(clean, rawDays);
+  if (netted.values.length < 2 || !hasSignChange(netted.values)) {
+    throw new FinancialMathError('#NUM!', 'XIRR requires at least one positive and one negative cash flow.');
+  }
+  const maxAbs = maxAbsValue(netted.values);
+  const normClean = netted.values.map((v) => v / maxAbs);
+  const yearOffsets = netted.dayOffsets.map((d) => d / XIRR_DAY_BASIS);
 
   const evalFn = (r: number): EvaluatedResidual => {
     const base = 1 + r;

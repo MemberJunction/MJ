@@ -242,6 +242,32 @@ describe('tvm', () => {
       expect((err as FinancialMathError).Code).toBe('#NUM!');
     }
 
+    // Regression (Cycle 6 F-1): same-day offsetting flows and runaway asymptotic tails must return #NUM!.
+    const expectNumError = (fn: () => number): void => {
+      expect(fn).toThrow(FinancialMathError);
+      try {
+        fn();
+      } catch (err) {
+        expect((err as FinancialMathError).Code).toBe('#NUM!');
+      }
+    };
+    expectNumError(() => Xirr([-100, 100, 50, 60], ['2024-01-01', '2024-01-01', '2025-01-01', '2026-01-01']));
+    expectNumError(() =>
+      Xirr(
+        [-1_000_000, 700_000, 300_000, 50_000, 60_000],
+        ['2024-01-01', '2024-01-01', '2024-01-01', '2025-01-01', '2026-01-01']
+      )
+    );
+    expectNumError(() => Xirr([-100, 100], ['2024-01-01', '2024-01-01']));
+    expectNumError(() => Xirr([-0.3, 0.1, 0.2, 50, 60], ['2024-01-01', '2024-01-01', '2024-01-01', '2025-01-01', '2026-01-01']));
+    expectNumError(() => Rate(12, 100, -100, 0, 1));
+
+    // Regression (Cycle 6 F-1): same-day offsetting pair does not degrade genuine XIRR precision below 1e-8.
+    const cleanXirr = Xirr([-1000, 1200], ['2025-01-01', '2026-01-01']);
+    const offsetXirr = Xirr([-1e8, 1e8, -1000, 1200], ['2024-01-01', '2024-01-01', '2025-01-01', '2026-01-01']);
+    expect(Math.abs(offsetXirr - cleanXirr)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(offsetXirr - 0.2)).toBeLessThanOrEqual(GOLDEN_TOL);
+
     // Regression (Cycle 5 F-1): scale-invariant convergence across 18 orders of magnitude on multi-root series.
     const scales = [1e-9, 1, 1e3, 1e6, 1e9];
     const multiRoot5 = [-1, 0.5, 0.5, 0.5, -0.1];

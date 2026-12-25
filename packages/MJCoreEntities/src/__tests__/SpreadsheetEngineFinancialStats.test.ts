@@ -300,6 +300,70 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
       expect(evalFormula('=CORREL(B1:B3, A1:A3)', cells)).toBe('#DIV/0!');
       expect(evalFormula('=CORREL(B1:B3, B1:B3)', cells)).toBe('#DIV/0!');
     }
+
+    // Regression (Cycle 6 F-1): same-day offsetting XIRR flows and RATE(12,100,-100,0,1) return #NUM! (catchable by IFERROR).
+    expect(
+      evalFormula('=XIRR(A1:A4, B1:B4)', {
+        A1: -100,
+        A2: 100,
+        A3: 50,
+        A4: 60,
+        B1: '2024-01-01',
+        B2: '2024-01-01',
+        B3: '2025-01-01',
+        B4: '2026-01-01',
+      })
+    ).toBe('#NUM!');
+    expect(
+      evalFormula('=IFERROR(XIRR(A1:A4, B1:B4), -999)', {
+        A1: -100,
+        A2: 100,
+        A3: 50,
+        A4: 60,
+        B1: '2024-01-01',
+        B2: '2024-01-01',
+        B3: '2025-01-01',
+        B4: '2026-01-01',
+      })
+    ).toBe(-999);
+    expect(
+      evalFormula('=XIRR(A1:A5, B1:B5)', {
+        A1: -1_000_000,
+        A2: 700_000,
+        A3: 300_000,
+        A4: 50_000,
+        A5: 60_000,
+        B1: '2024-01-01',
+        B2: '2024-01-01',
+        B3: '2024-01-01',
+        B4: '2025-01-01',
+        B5: '2026-01-01',
+      })
+    ).toBe('#NUM!');
+    expect(
+      evalFormula('=XIRR(A1:A2, B1:B2)', {
+        A1: -100,
+        A2: 100,
+        B1: '2024-01-01',
+        B2: '2024-01-01',
+      })
+    ).toBe('#NUM!');
+    expect(evalFormula('=RATE(12, 100, -100, 0, 1)')).toBe('#NUM!');
+    expect(evalFormula('=IFERROR(RATE(12, 100, -100, 0, 1), -999)')).toBe(-999);
+    expect(
+      Math.abs(
+        (evalFormula('=XIRR(A1:A4, B1:B4)', {
+          A1: -1e8,
+          A2: 1e8,
+          A3: -1000,
+          A4: 1200,
+          B1: '2024-01-01',
+          B2: '2024-01-01',
+          B3: '2025-01-01',
+          B4: '2026-01-01',
+        }) as number) - 0.2
+      )
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
   });
 
   it('treats explicit empty arguments as 0 in TVM formulas (F-3)', () => {
