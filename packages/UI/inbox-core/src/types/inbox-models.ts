@@ -17,8 +17,18 @@ export type InboxChannelCategory = 'FirstParty' | 'OpenApp' | 'Custom';
 /** Account health state. */
 export type InboxAccountHealth = 'Healthy' | 'ReauthRequired' | 'Throttled' | 'Disconnected';
 
-/** Thread lifecycle status. */
-export type InboxThreadStatus = 'Open' | 'Snoozed' | 'Archived' | 'Deleted';
+/** Thread lifecycle status matching `MJ: Inbox Threads.Status`. */
+export type InboxThreadStatus = 'Open' | 'Snoozed' | 'Archived' | 'Trash';
+
+/** Outbound message outbox state. */
+export type InboxOutboxState =
+  | 'None'
+  | 'Queued'
+  | 'Pending Approval'
+  | 'Sending'
+  | 'Sent'
+  | 'Cancelled'
+  | 'Failed';
 
 /** Promotion attachment mode. */
 export type InboxPromotionMode = 'Private Link' | 'Shared Snapshot';
@@ -114,7 +124,7 @@ export interface InboxEntityLinkModel {
   MatchedText: string;
   StartOffset?: number | null;
   EndOffset?: number | null;
-  State: 'Proposed' | 'Confirmed' | 'Dismissed' | 'Corrected';
+  State: 'Active' | 'Confirmed' | 'Corrected' | 'Dismissed' | 'Retracted' | 'Proposed';
   Confidence?: number | null;
 }
 
@@ -135,6 +145,7 @@ export interface InboxAttachmentModel {
   FileName: string;
   ContentType: string;
   SizeBytes: number;
+  ContentBase64?: string;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked';
 }
 
@@ -153,7 +164,7 @@ export interface InboxMessageModel {
   QuotedText?: string | null;
   SentOrReceivedAt: string;
   IsExternalAudience: boolean;
-  OutboxState?: 'None' | 'Queued' | 'Sending' | 'Sent' | 'Cancelled' | 'Failed';
+  OutboxState?: InboxOutboxState;
   OutboxSendsAt?: string | null;
   Attachments?: InboxAttachmentModel[];
 }
@@ -188,7 +199,29 @@ export interface InboxThreadModel {
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
   EntityLinks: InboxEntityLinkModel[];
   Messages: InboxMessageModel[];
+  IsHydrated?: boolean;
+  HydrationError?: string | null;
 }
+
+/** Server-supported deterministic Inbox rule condition keys (`InboxRuleConditions`). */
+export type InboxRuleConditionField =
+  | 'SenderDomain'
+  | 'SenderAddressContains'
+  | 'SubjectContains'
+  | 'ChannelKind'
+  | 'IsExternalAudience'
+  | 'Direction';
+
+/** Server-supported deterministic Inbox rule action keys (`InboxRuleActions`). */
+export type InboxRuleActionType =
+  | 'AddTags'
+  | 'Archive'
+  | 'MarkRead'
+  | 'MarkNeedsReply'
+  | 'SnoozeMinutes'
+  | 'CategoryName'
+  | 'Priority'
+  | 'Collapse';
 
 /** Deterministic T0 Inbox rule (`MJ: Inbox Rules`, zero AI). */
 export interface InboxRuleModel {
@@ -196,11 +229,15 @@ export interface InboxRuleModel {
   Name: string;
   Scope: 'Org Lock' | 'Org Default' | 'User';
   Priority: number;
-  ConditionField: 'SenderDomain' | 'SenderAddress' | 'SubjectContains' | 'BodyContains' | 'ChannelDriver' | 'IsExternal';
+  ConditionField: InboxRuleConditionField;
   ConditionValue: string;
-  ActionType: 'ApplyTag' | 'Archive' | 'MarkRead' | 'SnoozeHours' | 'Star';
+  ActionType: InboxRuleActionType;
   ActionValue: string;
   IsActive: boolean;
+  /** Original server JSON preserved verbatim so unrepresented keys survive toggle/edits. */
+  RawConditionsJSON?: string;
+  /** Original server JSON preserved verbatim so unrepresented keys survive toggle/edits. */
+  RawActionsJSON?: string;
 }
 
 /** Promotion sink (`MJ: Inbox Promotion Sinks`). */
@@ -281,6 +318,38 @@ export interface InboxEffectiveGovernanceState {
   EffectivePolicy: InboxGovernancePolicyModel;
   LockedByTier: InboxLockedByTierMap;
   AppliedPolicyIDs: string[];
+  UserPolicyID?: string | null;
+}
+
+/** Request payload for server-authoritative audience classification & HMAC AudienceHash preview. */
+export interface InboxAudiencePreviewRequest {
+  AccountID?: string;
+  ThreadID?: string | null;
+  MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward';
+  Recipients: InboxParticipantModel[];
+}
+
+/** Response returned by host `OnPreviewAudience` callback (`Inbox.PreviewAudience`). */
+export interface InboxAudiencePreviewResult {
+  Success: boolean;
+  Recipients: InboxParticipantModel[];
+  HasExternalRecipient: boolean;
+  AudienceHash: string | null;
+  ErrorMessage?: string | null;
+}
+
+/** Outcome returned by host `OnSaveRule` callback. */
+export interface InboxRuleSaveResult {
+  Success: boolean;
+  RuleID?: string | null;
+  ErrorMessage?: string | null;
+}
+
+/** Outcome returned by host `OnSaveGovernance` callback. */
+export interface InboxGovernanceSaveResult {
+  Success: boolean;
+  Governance?: InboxEffectiveGovernanceState | null;
+  ErrorMessage?: string | null;
 }
 
 /** Declarative contribution payload mounted into one of the 3 zero-footprint agent slots. */
@@ -342,7 +411,8 @@ export interface InboxComposeSubmission {
   Subject: string;
   BodyPlainText: string;
   Attachments: InboxAttachmentModel[];
-  ExpectedAudienceHash: string;
+  /** Server-issued HMAC AudienceHash (never client-computed). */
+  ExpectedAudienceHash?: string | null;
   ExternalAcknowledged: boolean;
 }
 
@@ -353,7 +423,9 @@ export interface InboxReplySubmission {
   Recipients: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
-  ExpectedAudienceHash: string;
+  Attachments?: InboxAttachmentModel[];
+  /** Server-issued HMAC AudienceHash (never client-computed). */
+  ExpectedAudienceHash?: string | null;
   ExternalAcknowledged: boolean;
 }
 
@@ -385,14 +457,15 @@ export interface InboxSearchResultItem {
 /** Redacted Shared Snapshot item displayed in `<mj-inbox-record-timeline>`. */
 export interface InboxRecordTimelineItem {
   ID: string;
-  ThreadID: string;
-  Subject: string;
-  RedactedSnippet: string;
-  ChannelDisplayName: string;
-  PromotedByName: string;
-  PromotedAt: string;
-  SinkDriverClass: string;
+  /** Non-null ONLY when the viewing principal has live read access to the originating thread. */
+  ThreadID: string | null;
+  RedactedSnapshotText: string;
+  PromotedAt: string | null;
+  SinkDriverClass: string | null;
+  SinkDisplayName: string | null;
+  SinkRecordID: string | null;
   RedactionCount: number;
+  PreflightWarnings: string[];
 }
 
 /** Result returned by host send/reply handlers. */
@@ -400,15 +473,17 @@ export interface InboxSendResultModel {
   Success: boolean;
   ThreadID?: string;
   MessageID?: string;
-  OutboxState: 'None' | 'Queued' | 'Sending' | 'Sent' | 'Cancelled' | 'Failed';
+  OutboxState: InboxOutboxState;
   OutboxSendsAt?: string;
   AudienceHash?: string;
+  ApprovalRequestID?: string;
   ErrorMessage?: string;
 }
 
 /** Complete input state passed into `MJInboxWorkspaceController`. */
 export interface InboxWorkspaceData {
   Threads: InboxThreadModel[];
+  TotalThreadCount?: number;
   ChannelTypes: InboxChannelTypeModel[];
   Accounts: InboxAccountModel[];
   Rules: InboxRuleModel[];
@@ -423,4 +498,5 @@ export interface InboxWorkspaceData {
   InitialChannelID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
+  LoadError?: string | null;
 }

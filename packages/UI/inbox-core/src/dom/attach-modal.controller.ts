@@ -42,6 +42,7 @@ export interface InboxAttachModalControllerOptions {
   OnBeforeAttach?: (args: BeforeAttachToRecordEventArgs) => void;
   OnAfterAttach?: (args: AfterAttachToRecordEventArgs) => void;
   OnAttachToRecord?: (submission: InboxAttachSubmission) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+  OnSearchTargets?: (query: string) => Promise<InboxPromotionTargetModel[]>;
 }
 
 /** Standalone L1 Vanilla DOM Attach-to-Record & Click-to-Redact modal controller. */
@@ -52,6 +53,9 @@ export class MJInboxAttachModalController {
   private mode: InboxPromotionMode = 'Private Link';
   private selectedTargetKey = '';
   private selectedSinkDriver = '';
+  private targetSearchQuery = '';
+  private searchedTargets: InboxPromotionTargetModel[] = [];
+  private searchSeq = 0;
   private redactions: InboxRedactionSpanModel[] = [];
   private acknowledgeWarnings = false;
   private errorMessage: string | null = null;
@@ -76,11 +80,17 @@ export class MJInboxAttachModalController {
     this.options = {
       ...this.options,
       ...next,
+      IsOpen: next.IsOpen !== undefined ? next.IsOpen : this.options.IsOpen,
       Sinks: next.Sinks ? [...next.Sinks] : this.options.Sinks,
       Targets: next.Targets ? [...next.Targets] : this.options.Targets,
     };
     if (!wasOpen && this.options.IsOpen) {
       this.resetDefaults();
+    } else if (!this.selectedTargetKey) {
+      const firstTarget = this.getAvailableTargets()[0];
+      if (firstTarget) {
+        this.selectedTargetKey = `${firstTarget.EntityID}:${firstTarget.RecordID}`;
+      }
     }
     this.Render();
   }
@@ -145,9 +155,40 @@ export class MJInboxAttachModalController {
     this.redactions = [];
     this.acknowledgeWarnings = false;
     this.errorMessage = null;
-    const firstTarget = this.options.Targets[0];
+    this.targetSearchQuery = '';
+    this.searchedTargets = [];
+    const firstTarget = this.getAvailableTargets()[0];
     this.selectedTargetKey = firstTarget ? `${firstTarget.EntityID}:${firstTarget.RecordID}` : '';
     this.selectedSinkDriver = this.options.Sinks[0]?.DriverClass ?? 'CoreInboxSnapshot';
+  }
+
+  private getAvailableTargets(): InboxPromotionTargetModel[] {
+    const byKey = new Map<string, InboxPromotionTargetModel>();
+    const add = (target: InboxPromotionTargetModel) => {
+      if (!target.EntityID || !target.RecordID) return;
+      const key = `${target.EntityID.toLowerCase()}:${target.RecordID.toLowerCase()}`;
+      if (!byKey.has(key)) {
+        byKey.set(key, target);
+      }
+    };
+    if (this.options.Thread) {
+      for (const link of this.options.Thread.EntityLinks) {
+        if (link.State === 'Dismissed' || link.State === 'Retracted') continue;
+        add({
+          EntityID: link.EntityID,
+          EntityName: link.EntityName,
+          RecordID: link.RecordID,
+          DisplayName: link.DisplayName,
+        });
+      }
+    }
+    for (const t of this.options.Targets) {
+      add(t);
+    }
+    for (const t of this.searchedTargets) {
+      add(t);
+    }
+    return [...byKey.values()];
   }
 
   private getSourceText(thread: InboxThreadModel): string {
@@ -196,6 +237,38 @@ export class MJInboxAttachModalController {
     modeGrid.append(privateCard, sharedCard);
     body.appendChild(modeGrid);
 
+    // Optional provider-scoped record search input
+    if (this.options.OnSearchTargets) {
+      const searchField = CreateEl(doc, 'label', 'mj-inbox-field', 'Search MJ Records');
+      const searchInput = doc.createElement('input');
+      searchInput.type = 'search';
+      searchInput.className = 'mj-inbox-input';
+      searchInput.dataset['testid'] = 'inbox-attach-target-search';
+      searchInput.placeholder = 'Search companies, people, users, or records...';
+      searchInput.value = this.targetSearchQuery;
+      this.listeners.Add(searchInput, 'input', () => {
+        this.targetSearchQuery = searchInput.value;
+        const seq = ++this.searchSeq;
+        const q = this.targetSearchQuery.trim();
+        if (q.length < 2) {
+          return;
+        }
+        void this.options.OnSearchTargets?.(q).then((hits) => {
+          if (seq !== this.searchSeq) return;
+          this.searchedTargets = hits;
+          if (!this.selectedTargetKey && hits[0]) {
+            this.selectedTargetKey = `${hits[0].EntityID}:${hits[0].RecordID}`;
+          }
+          this.populateTargetSelect(targetSelect);
+          this.updateConfirmDisabled(preflight);
+        }).catch(() => {
+          // Non-fatal search failure keeps existing targets usable.
+        });
+      });
+      searchField.appendChild(searchInput);
+      body.appendChild(searchField);
+    }
+
     // Target record + Promotion Sink selectors
     const formGrid = CreateEl(doc, 'div', 'mj-inbox-form-grid');
 
@@ -203,16 +276,10 @@ export class MJInboxAttachModalController {
     const targetSelect = doc.createElement('select');
     targetSelect.className = 'mj-inbox-select';
     targetSelect.dataset['testid'] = 'inbox-attach-target-select';
-    for (const target of this.options.Targets) {
-      const opt = doc.createElement('option');
-      const key = `${target.EntityID}:${target.RecordID}`;
-      opt.value = key;
-      opt.textContent = `${target.EntityName}: ${target.DisplayName}`;
-      opt.selected = key === this.selectedTargetKey;
-      targetSelect.appendChild(opt);
-    }
+    this.populateTargetSelect(targetSelect);
     this.listeners.Add(targetSelect, 'change', () => {
       this.selectedTargetKey = targetSelect.value;
+      this.updateConfirmDisabled(preflight);
     });
     targetField.appendChild(targetSelect);
 
@@ -365,9 +432,45 @@ export class MJInboxAttachModalController {
     return footer;
   }
 
+  private populateTargetSelect(select: HTMLSelectElement): void {
+    ClearEl(select);
+    const doc = select.ownerDocument;
+    const targets = this.getAvailableTargets();
+    if (targets.length === 0) {
+      const opt = doc.createElement('option');
+      opt.value = '';
+      opt.textContent = this.options.OnSearchTargets
+        ? 'Search above to pick a record...'
+        : 'No target records available';
+      select.appendChild(opt);
+      this.selectedTargetKey = '';
+      return;
+    }
+    if (!targets.some((t) => `${t.EntityID}:${t.RecordID}` === this.selectedTargetKey)) {
+      this.selectedTargetKey = `${targets[0]!.EntityID}:${targets[0]!.RecordID}`;
+    }
+    for (const target of targets) {
+      const opt = doc.createElement('option');
+      const key = `${target.EntityID}:${target.RecordID}`;
+      opt.value = key;
+      opt.textContent = `${target.EntityName}: ${target.DisplayName}`;
+      opt.selected = key === this.selectedTargetKey;
+      select.appendChild(opt);
+    }
+  }
+
+  private updateConfirmDisabled(preflight: ReturnType<typeof EvaluatePreflightWarnings>): void {
+    const btn = this.container?.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]');
+    if (!btn) return;
+    const blockedByPreflight =
+      this.mode === 'Shared Snapshot' &&
+      (preflight.HasBlockingWarnings || (preflight.Warnings.length > 0 && !this.acknowledgeWarnings));
+    btn.disabled = this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
+  }
+
   private async handleConfirm(): Promise<void> {
     if (!this.options.Thread || this.isSubmitting) return;
-    const target = this.options.Targets.find(
+    const target = this.getAvailableTargets().find(
       (t) => `${t.EntityID}:${t.RecordID}` === this.selectedTargetKey,
     );
     if (!target) return;
@@ -393,9 +496,14 @@ export class MJInboxAttachModalController {
     this.errorMessage = null;
     this.Render();
 
-    const result = this.options.OnAttachToRecord
-      ? await this.options.OnAttachToRecord(submission)
-      : { Success: true };
+    let result: { Success: boolean; ErrorMessage?: string };
+    try {
+      result = this.options.OnAttachToRecord
+        ? await this.options.OnAttachToRecord(submission)
+        : { Success: true };
+    } catch (err) {
+      result = { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
 
     this.isSubmitting = false;
     this.options.OnAfterAttach?.(

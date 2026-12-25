@@ -1,8 +1,8 @@
 /**
  * L1 Vanilla DOM Controller #7: `MJInboxRulesController`.
  * Hosts 4 utility modals from one cohesive controller:
- *  - Deterministic T0 Inbox Rules (`rules`)
- *  - 3-Tier Monotonic Governance Settings with lock badges & swappable Prompt selectors (`governance`)
+ *  - Deterministic T0 Inbox Rules (`rules`) with full server-supported condition & action selectors
+ *  - 3-Tier Monotonic Governance Settings (`governance`) displaying server-resolved effective policy & lock badges
  *  - Unified `⌘K` Search (`search`)
  *  - `?` Keyboard Shortcuts (`shortcuts`)
  */
@@ -12,7 +12,11 @@ import {
   IsGovernanceFieldLocked,
 } from '../engines/governance-settings.engine.js';
 import { INBOX_KEYBOARD_SHORTCUTS } from '../engines/keyboard-shortcuts.engine.js';
-import { SortInboxRules } from '../engines/rules.engine.js';
+import {
+  INBOX_RULE_ACTION_OPTIONS,
+  INBOX_RULE_CONDITION_OPTIONS,
+  SortInboxRules,
+} from '../engines/rules.engine.js';
 import { SearchInboxWorkspace } from '../engines/search.engine.js';
 import {
   AfterGovernanceSaveEventArgs,
@@ -25,8 +29,12 @@ import type {
   InboxChannelTypeModel,
   InboxEffectiveGovernanceState,
   InboxGovernancePolicyModel,
+  InboxGovernanceSaveResult,
   InboxPromptOptionModel,
+  InboxRuleActionType,
+  InboxRuleConditionField,
   InboxRuleModel,
+  InboxRuleSaveResult,
   InboxSearchResultItem,
   InboxThreadModel,
 } from '../types/inbox-models.js';
@@ -54,10 +62,16 @@ export interface InboxRulesControllerOptions {
   OnClose?: () => void;
   OnBeforeRuleSave?: (args: BeforeRuleSaveEventArgs) => void;
   OnAfterRuleSave?: (args: AfterRuleSaveEventArgs) => void;
-  OnSaveRule?: (rule: InboxRuleModel) => Promise<boolean> | boolean;
+  OnSaveRule?: (
+    rule: InboxRuleModel,
+  ) => Promise<InboxRuleSaveResult | boolean> | InboxRuleSaveResult | boolean;
   OnBeforeGovernanceSave?: (args: BeforeGovernanceSaveEventArgs) => void;
   OnAfterGovernanceSave?: (args: AfterGovernanceSaveEventArgs) => void;
-  OnSaveGovernance?: (patch: Partial<InboxGovernancePolicyModel>) => Promise<boolean> | boolean;
+  OnSaveGovernance?: (
+    patch: Partial<InboxGovernancePolicyModel>,
+  ) => Promise<InboxGovernanceSaveResult | boolean> | InboxGovernanceSaveResult | boolean;
+  /** Invoked when governance save returns the server-resolved effective policy + locks. */
+  OnGovernanceResolved?: (governance: InboxEffectiveGovernanceState) => void;
   OnRemoteSearch?: (query: string) => Promise<InboxSearchResultItem[]>;
   OnSelectSearchThread?: (threadID: string) => void;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
@@ -71,17 +85,20 @@ export class MJInboxRulesController {
 
   // Rule creator form state
   private newRuleName = '';
-  private newRuleField: InboxRuleModel['ConditionField'] = 'SenderDomain';
+  private newRuleField: InboxRuleConditionField = 'SenderDomain';
   private newRuleValue = '';
-  private newRuleAction: InboxRuleModel['ActionType'] = 'ApplyTag';
+  private newRuleAction: InboxRuleActionType = 'AddTags';
   private newRuleActionValue = '';
+  private ruleError: string | null = null;
 
   // Governance draft edits
   private govDraft: InboxGovernancePolicyModel;
+  private govError: string | null = null;
 
   // Unified search state
   private searchQuery = '';
   private searchResults: InboxSearchResultItem[] = [];
+  private searchSeq = 0;
 
   constructor(options: InboxRulesControllerOptions) {
     this.options = {
@@ -101,9 +118,12 @@ export class MJInboxRulesController {
   }
 
   public Update(next: Partial<InboxRulesControllerOptions>): void {
+    const wasOpen = this.options.IsOpen;
     this.options = {
       ...this.options,
       ...next,
+      IsOpen: next.IsOpen !== undefined ? next.IsOpen : this.options.IsOpen,
+      Mode: next.Mode !== undefined ? next.Mode : this.options.Mode,
       Rules: next.Rules ? [...next.Rules] : this.options.Rules,
       TriagePromptOptions: next.TriagePromptOptions
         ? [...next.TriagePromptOptions]
@@ -114,8 +134,12 @@ export class MJInboxRulesController {
       Threads: next.Threads ? [...next.Threads] : this.options.Threads,
       ChannelTypes: next.ChannelTypes ? [...next.ChannelTypes] : this.options.ChannelTypes,
     };
-    if (next.Governance) {
+    if (next.Governance && (!wasOpen || this.options.Mode !== 'governance')) {
       this.govDraft = { ...next.Governance.EffectivePolicy };
+    }
+    // Avoid clobbering user input while rules/governance/search modal is actively open.
+    if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && next.Mode === undefined) {
+      return;
     }
     this.Render();
   }
@@ -123,6 +147,8 @@ export class MJInboxRulesController {
   public Open(mode: InboxUtilityModalMode): void {
     this.options.Mode = mode;
     this.options.IsOpen = true;
+    this.ruleError = null;
+    this.govError = null;
     this.govDraft = { ...this.options.Governance.EffectivePolicy };
     if (mode === 'search') {
       this.searchQuery = '';
@@ -135,6 +161,10 @@ export class MJInboxRulesController {
     this.options.IsOpen = false;
     this.Render();
     this.options.OnClose?.();
+  }
+
+  public GetIsOpen(): boolean {
+    return this.options.IsOpen;
   }
 
   public Render(): void {
@@ -236,13 +266,14 @@ export class MJInboxRulesController {
       const row = CreateEl(doc, 'div', 'mj-inbox-card-row');
       row.dataset['testid'] = `inbox-rule-row-${rule.ID}`;
       const info = CreateEl(doc, 'div');
+      const actionSummary = rule.ActionValue ? `${rule.ActionType} ${rule.ActionValue}` : rule.ActionType;
       info.append(
         CreateEl(doc, 'strong', undefined, `${rule.Name} (${rule.Scope})`),
         CreateEl(
           doc,
           'div',
           'mj-inbox-rail-item-sub',
-          `IF ${rule.ConditionField} = "${rule.ConditionValue}" → ${rule.ActionType} ${rule.ActionValue}`,
+          `IF ${rule.ConditionField} = "${rule.ConditionValue}" → ${actionSummary}`,
         ),
       );
       const toggleBtn = CreateBtn(
@@ -253,6 +284,7 @@ export class MJInboxRulesController {
       );
       toggleBtn.disabled = rule.Scope === 'Org Lock';
       this.listeners.Add(toggleBtn, 'click', () => {
+        // Preserve RawConditionsJSON & RawActionsJSON when toggling IsActive!
         void this.saveRule({ ...rule, IsActive: !rule.IsActive });
       });
       row.append(info, toggleBtn);
@@ -260,31 +292,106 @@ export class MJInboxRulesController {
     }
     body.appendChild(list);
 
-    // Add new personal rule form
+    // Add new personal rule form with full server-supported condition & action selectors
     body.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Add Deterministic User Rule'));
     const grid = CreateEl(doc, 'div', 'mj-inbox-form-grid');
 
-    const nameInput = this.createLabeledInput(doc, 'Rule Name', 'inbox-new-rule-name', this.newRuleName, (v) => {
-      this.newRuleName = v;
+    const nameInput = this.createLabeledInput(
+      doc,
+      'Rule Name',
+      'inbox-new-rule-name',
+      this.newRuleName,
+      'e.g. Tag Member Renewals',
+      (v) => {
+        this.newRuleName = v;
+      },
+    );
+
+    const condMeta =
+      INBOX_RULE_CONDITION_OPTIONS.find((c) => c.Field === this.newRuleField) ??
+      INBOX_RULE_CONDITION_OPTIONS[0]!;
+    const condFieldWrap = CreateEl(doc, 'label', 'mj-inbox-field', 'Condition Field');
+    const condSelect = doc.createElement('select');
+    condSelect.className = 'mj-inbox-select';
+    condSelect.dataset['testid'] = 'inbox-new-rule-field';
+    for (const opt of INBOX_RULE_CONDITION_OPTIONS) {
+      const el = doc.createElement('option');
+      el.value = opt.Field;
+      el.textContent = opt.Label;
+      el.selected = opt.Field === this.newRuleField;
+      condSelect.appendChild(el);
+    }
+    this.listeners.Add(condSelect, 'change', () => {
+      this.newRuleField = condSelect.value as InboxRuleConditionField;
+      this.Render();
     });
-    const valInput = this.createLabeledInput(doc, 'Match Value', 'inbox-new-rule-value', this.newRuleValue, (v) => {
-      this.newRuleValue = v;
+    condFieldWrap.appendChild(condSelect);
+
+    const valInput = this.createLabeledInput(
+      doc,
+      'Match Value',
+      'inbox-new-rule-value',
+      this.newRuleValue,
+      condMeta.Placeholder,
+      (v) => {
+        this.newRuleValue = v;
+      },
+    );
+
+    const actMeta =
+      INBOX_RULE_ACTION_OPTIONS.find((a) => a.Type === this.newRuleAction) ??
+      INBOX_RULE_ACTION_OPTIONS[0]!;
+    const actFieldWrap = CreateEl(doc, 'label', 'mj-inbox-field', 'Action Type');
+    const actSelect = doc.createElement('select');
+    actSelect.className = 'mj-inbox-select';
+    actSelect.dataset['testid'] = 'inbox-new-rule-action';
+    for (const opt of INBOX_RULE_ACTION_OPTIONS) {
+      const el = doc.createElement('option');
+      el.value = opt.Type;
+      el.textContent = opt.Label;
+      el.selected = opt.Type === this.newRuleAction;
+      actSelect.appendChild(el);
+    }
+    this.listeners.Add(actSelect, 'change', () => {
+      this.newRuleAction = actSelect.value as InboxRuleActionType;
+      this.Render();
     });
+    actFieldWrap.appendChild(actSelect);
+
     const actInput = this.createLabeledInput(
       doc,
-      'Action Value (e.g. Tag name)',
+      actMeta.NeedsValue ? 'Action Value' : 'Action Value (not required)',
       'inbox-new-rule-action-value',
       this.newRuleActionValue,
+      actMeta.Placeholder,
       (v) => {
         this.newRuleActionValue = v;
       },
+      !actMeta.NeedsValue,
     );
-    grid.append(nameInput, valInput, actInput);
+
+    grid.append(nameInput, condFieldWrap, valInput, actFieldWrap, actInput);
     body.appendChild(grid);
+
+    if (this.ruleError) {
+      const err = CreateEl(doc, 'div', 'mj-inbox-preflight', this.ruleError);
+      err.dataset['testid'] = 'inbox-rule-error';
+      body.appendChild(err);
+    }
 
     const addBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Add Rule', 'inbox-add-rule-btn');
     this.listeners.Add(addBtn, 'click', () => {
-      if (!this.newRuleName.trim() || !this.newRuleValue.trim()) return;
+      if (!this.newRuleName.trim() || !this.newRuleValue.trim()) {
+        this.ruleError = 'Enter both a rule name and match value.';
+        this.Render();
+        return;
+      }
+      if (actMeta.NeedsValue && !this.newRuleActionValue.trim()) {
+        this.ruleError = `Enter a value for "${actMeta.Label}".`;
+        this.Render();
+        return;
+      }
+      this.ruleError = null;
       const rule: InboxRuleModel = {
         ID: `rule-${Date.now()}`,
         Name: this.newRuleName.trim(),
@@ -293,13 +400,10 @@ export class MJInboxRulesController {
         ConditionField: this.newRuleField,
         ConditionValue: this.newRuleValue.trim(),
         ActionType: this.newRuleAction,
-        ActionValue: this.newRuleActionValue.trim() || 'Triage',
+        ActionValue: actMeta.NeedsValue ? this.newRuleActionValue.trim() : 'true',
         IsActive: true,
       };
-      this.newRuleName = '';
-      this.newRuleValue = '';
-      this.newRuleActionValue = '';
-      void this.saveRule(rule);
+      void this.saveRule(rule, true);
     });
     body.appendChild(addBtn);
   }
@@ -327,6 +431,12 @@ export class MJInboxRulesController {
       this.buildGovPromptRow(doc, 'DefaultDraftPromptID', 'Draft Reply Prompt', this.govDraft.DefaultDraftPromptID, this.options.DraftPromptOptions),
     );
     body.appendChild(list);
+
+    if (this.govError) {
+      const err = CreateEl(doc, 'div', 'mj-inbox-preflight', this.govError);
+      err.dataset['testid'] = 'inbox-gov-error';
+      body.appendChild(err);
+    }
 
     if (gov.AppliedPolicyIDs.length > 0) {
       body.appendChild(
@@ -499,14 +609,20 @@ export class MJInboxRulesController {
       );
       drawResults();
       if (this.options.OnRemoteSearch && this.searchQuery.trim().length >= 2) {
+        const seq = ++this.searchSeq;
         const q = this.searchQuery;
-        void this.options.OnRemoteSearch(q).then((remoteHits) => {
-          if (this.searchQuery !== q) return;
-          if (remoteHits.length > 0) {
-            this.searchResults = remoteHits;
-            drawResults();
-          }
-        });
+        void this.options
+          .OnRemoteSearch(q)
+          .then((remoteHits) => {
+            if (seq !== this.searchSeq || this.searchQuery !== q) return;
+            if (remoteHits.length > 0) {
+              this.searchResults = remoteHits;
+              drawResults();
+            }
+          })
+          .catch(() => {
+            // Keep local search hits visible on transient remote search errors.
+          });
       }
     });
   }
@@ -553,31 +669,62 @@ export class MJInboxRulesController {
     label: string,
     testId: string,
     value: string,
+    placeholder: string,
     onChange: (val: string) => void,
+    disabled = false,
   ): HTMLElement {
     const field = CreateEl(doc, 'label', 'mj-inbox-field', label);
     const input = doc.createElement('input');
     input.className = 'mj-inbox-input';
     input.dataset['testid'] = testId;
+    input.placeholder = placeholder;
     input.value = value;
+    input.disabled = disabled;
     this.listeners.Add(input, 'input', () => onChange(input.value));
     field.appendChild(input);
     return field;
   }
 
-  private async saveRule(rule: InboxRuleModel): Promise<void> {
+  private async saveRule(rule: InboxRuleModel, clearForm = false): Promise<void> {
     const before = new BeforeRuleSaveEventArgs(rule);
     this.options.OnBeforeRuleSave?.(before);
     if (before.Cancel) return;
-    const ok = this.options.OnSaveRule ? await this.options.OnSaveRule(rule) : true;
-    this.options.OnAfterRuleSave?.(new AfterRuleSaveEventArgs(rule, ok));
-    if (ok) {
-      const idx = this.options.Rules.findIndex((r) => InboxIdsEqual(r.ID, rule.ID));
-      if (idx >= 0) {
-        this.options.Rules[idx] = rule;
-      } else {
-        this.options.Rules = [...this.options.Rules, rule];
+
+    let normalized: InboxRuleSaveResult;
+    try {
+      const raw = this.options.OnSaveRule ? await this.options.OnSaveRule(rule) : true;
+      normalized =
+        typeof raw === 'boolean'
+          ? { Success: raw, RuleID: rule.ID }
+          : raw;
+    } catch (err) {
+      normalized = { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+
+    const persistedRule: InboxRuleModel =
+      normalized.Success && normalized.RuleID
+        ? { ...rule, ID: normalized.RuleID }
+        : rule;
+
+    this.options.OnAfterRuleSave?.(new AfterRuleSaveEventArgs(persistedRule, normalized.Success));
+    if (normalized.Success) {
+      this.ruleError = null;
+      if (clearForm) {
+        this.newRuleName = '';
+        this.newRuleValue = '';
+        this.newRuleActionValue = '';
       }
+      const idx = this.options.Rules.findIndex(
+        (r) => InboxIdsEqual(r.ID, rule.ID) || InboxIdsEqual(r.ID, persistedRule.ID),
+      );
+      if (idx >= 0) {
+        this.options.Rules[idx] = persistedRule;
+      } else {
+        this.options.Rules = [...this.options.Rules, persistedRule];
+      }
+      this.Render();
+    } else {
+      this.ruleError = normalized.ErrorMessage ?? 'Unable to save rule.';
       this.Render();
     }
   }
@@ -587,10 +734,28 @@ export class MJInboxRulesController {
     const before = new BeforeGovernanceSaveEventArgs(clamped);
     this.options.OnBeforeGovernanceSave?.(before);
     if (before.Cancel) return;
-    const ok = this.options.OnSaveGovernance ? await this.options.OnSaveGovernance(clamped) : true;
-    this.options.OnAfterGovernanceSave?.(new AfterGovernanceSaveEventArgs(clamped, ok));
-    if (ok) {
+
+    let normalized: InboxGovernanceSaveResult;
+    try {
+      const raw = this.options.OnSaveGovernance ? await this.options.OnSaveGovernance(clamped) : true;
+      normalized = typeof raw === 'boolean' ? { Success: raw } : raw;
+    } catch (err) {
+      normalized = { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+
+    if (normalized.Success && normalized.Governance) {
+      this.options.Governance = normalized.Governance;
+      this.govDraft = { ...normalized.Governance.EffectivePolicy };
+      this.options.OnGovernanceResolved?.(normalized.Governance);
+    }
+
+    this.options.OnAfterGovernanceSave?.(new AfterGovernanceSaveEventArgs(clamped, normalized.Success));
+    if (normalized.Success) {
+      this.govError = null;
       this.Close();
+    } else {
+      this.govError = normalized.ErrorMessage ?? 'Unable to save governance settings.';
+      this.Render();
     }
   }
 }

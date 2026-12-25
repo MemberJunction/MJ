@@ -19,6 +19,10 @@
     },
     "primaryKey": {
       "ID": "4E9DDB60-0AB1-4692-A92B-19125F38DCE0"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.112Z",
+      "checksum": "ed55a775fc7c7a727996fa795c295b85bba7764d34dc754b3535afa6bb5088bb"
     }
   },
   {
@@ -41,6 +45,10 @@
     },
     "primaryKey": {
       "ID": "696A7F5D-5FCC-41E8-9EF1-09E15E753E3E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.137Z",
+      "checksum": "f7db671f45ee6e3eb8b2912efb3473b27b33afc9f5662725ab1d13ff3d937161"
     }
   },
   {
@@ -63,6 +71,10 @@
     },
     "primaryKey": {
       "ID": "E660986E-648A-4DCA-97B0-205D71B0B5BB"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.947Z",
+      "checksum": "24b3c20db035dd2b810c5b4c700935faed80efa00ad5a25440b9939ca956f1dc"
     }
   },
   {
@@ -111,6 +123,10 @@
     },
     "primaryKey": {
       "ID": "5760EF65-6A02-4A9D-8533-4090F3764F2A"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.961Z",
+      "checksum": "9571e070e1e216f3744d81cb72c300a477146ecba0fc51a95d1646791ebc59ba"
     }
   },
   {
@@ -133,6 +149,10 @@
     },
     "primaryKey": {
       "ID": "EF7CC6E0-9BD3-4600-BFE2-0BE3198D71A7"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:16.968Z",
+      "checksum": "86d961308de9fa36d06a9e29cf37878f7e41c07abb1744b81aa8feb398ab570f"
     }
   },
   {
@@ -157,8 +177,8 @@
       "ID": "06DD6C0E-8A26-45FB-A501-970715647052"
     },
     "sync": {
-      "lastModified": "2026-12-25T01:38:25.127Z",
-      "checksum": "a2e55ff4f49953a48b9c3a76255914c174d043eb4e34661514a66699c689547b"
+      "lastModified": "2026-12-25T21:11:16.981Z",
+      "checksum": "3cb958841d909af73227a765eb575f2989fd6599d99a1af1786422034cec1d97"
     }
   },
   {
@@ -181,6 +201,10 @@
     },
     "primaryKey": {
       "ID": "BDA1B400-FE0B-4017-B950-1C271B94CF4E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.272Z",
+      "checksum": "6c48e06280ae5e37db360decc77b777b4157f807eaefa1f664c196eb3b5a76e0"
     }
   },
   {
@@ -203,6 +227,10 @@
     },
     "primaryKey": {
       "ID": "04A89FE3-E7ED-4CE5-AB6B-9495A8531891"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.295Z",
+      "checksum": "af4231f01323bec5b6fb756140ab652d6f09881c46618b7ed9c437542c16f21b"
     }
   },
   {
@@ -225,6 +253,10 @@
     },
     "primaryKey": {
       "ID": "CAEE20EE-403E-4F61-95A1-412965A5B740"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.312Z",
+      "checksum": "7bf7db13ad54187d793b49630483c809fd7fcb5c2a1587b6cca0d7ea8234b19e"
     }
   },
   {
@@ -247,6 +279,10 @@
     },
     "primaryKey": {
       "ID": "C7B5CB14-AE2F-4609-AF14-91C9DF08DA6E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.333Z",
+      "checksum": "be0802a69a8fb4304f574c3ce1d57503e24085103a7e1fd0550b2df36818a09a"
     }
   },
   {
@@ -269,6 +305,10 @@
     },
     "primaryKey": {
       "ID": "9EC1C5E3-5B57-454A-809A-3FA9F8FB89B7"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.350Z",
+      "checksum": "044976bcd0cab6e357423291791279ffeb9d0696b0aef133d49829b5d75e1107"
     }
   },
   {
@@ -343,6 +383,10 @@
     },
     "primaryKey": {
       "ID": "4115336B-4EC4-4F3C-BD86-C1C2E1809382"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.393Z",
+      "checksum": "c54ab11d05ebaae9c540d02fe2ee14b0f0c1dc44c5ac0921a9708c0a5cf6dc5c"
     }
   },
   {
@@ -365,6 +409,10 @@
     },
     "primaryKey": {
       "ID": "3DE7410E-54E3-42B8-AD02-7512905405FA"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.407Z",
+      "checksum": "110576b417553c5ffaa2c15d1d1e15340954291686d9bbf4212bac12c030be5b"
     }
   },
   {
@@ -387,6 +435,10 @@
     },
     "primaryKey": {
       "ID": "817EAFE4-6DED-49CE-B20E-7F8D94DBAF81"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.421Z",
+      "checksum": "57239b339096052bfa39cc7e72117b4e6411171ab6a9e66c48f5dafee00ab098"
     }
   },
   {
@@ -409,6 +461,10 @@
     },
     "primaryKey": {
       "ID": "DC498AB1-5763-4C00-B981-20351AEB3DA4"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.437Z",
+      "checksum": "6f77e46112028b0fd0fcb569c9246042c4f18b4fa0c0f52adbf087836c8d628c"
     }
   },
   {
@@ -431,6 +487,10 @@
     },
     "primaryKey": {
       "ID": "C484C44F-C324-414A-B0E9-791207BB669D"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.452Z",
+      "checksum": "fda56cf7813cab7acfc06a31572bbdc12ba050a420084bb111b56dd58d2db458"
     }
   },
   {
@@ -453,6 +513,10 @@
     },
     "primaryKey": {
       "ID": "5E6C0CB4-54E4-453F-BFC9-A800798F819F"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.467Z",
+      "checksum": "2e5f7ba1fa58aeb63663a7f2425462b8f06c8dd59cbd67d0fbc3fb5106c0a3ef"
     }
   },
   {
@@ -477,8 +541,8 @@
       "ID": "0193FCB0-C66D-4178-8EDF-DC48AEF837CE"
     },
     "sync": {
-      "lastModified": "2026-12-25T01:38:25.202Z",
-      "checksum": "7a078c0bdeeac6bbb03eca9c890ff3953da7942a9b1d865afec329052abe631d"
+      "lastModified": "2026-12-25T18:37:22.285Z",
+      "checksum": "6c3f93ae6e9e28ceb7254011064414b84e62aec092e62f3dccb3b6bb4c9abd10"
     }
   },
   {
@@ -527,6 +591,10 @@
     },
     "primaryKey": {
       "ID": "514B5B9B-B2A0-4089-83A8-9703C4227C8E"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.510Z",
+      "checksum": "9d12ebdef0bf2a85692f45a9c7b74373c0119dc60b9050916942e1a0a16f3243"
     }
   },
   {
@@ -549,6 +617,62 @@
     },
     "primaryKey": {
       "ID": "EBB257FA-86D2-49F9-8B06-6422BBA4D9EF"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T17:44:04.525Z",
+      "checksum": "1caf2dbffc7626078036a2b45c88bd1560d3d1bcd96524b3e3a6b82563d855b5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Preview Audience",
+      "OperationKey": "Inbox.PreviewAudience",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Resolves server-authoritative recipient classification and keyed HMAC-SHA-256 AudienceHash for Compose, Reply, Reply All, or Forward before sending.",
+      "InputTypeName": "InboxPreviewAudienceInput",
+      "InputTypeDefinition": "@file:types/inbox-preview-audience.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxPreviewAudienceOutput",
+      "OutputTypeDefinition": "@file:types/inbox-preview-audience.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A88826ED-85BC-4C46-9425-E5683D8C0DFB"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:17.031Z",
+      "checksum": "f052c5454061c7951fb69ee44af94922e542767f2f8b3493d8d23fa9da7f0bc0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Set Starred",
+      "OperationKey": "Inbox.SetStarred",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Stars or unstars an accessible Inbox thread and propagates the state to the channel provider.",
+      "InputTypeName": "InboxSetStarredInput",
+      "InputTypeDefinition": "@file:types/inbox-set-starred.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "1F125854-F065-43A5-A6BC-62E6C7842577"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T21:11:17.051Z",
+      "checksum": "b6b6994f20c74736114e35b1b4cb982b9010ad90e35e2c1dda5dc2f89b719b2b"
     }
   }
 ]

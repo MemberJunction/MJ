@@ -94,6 +94,10 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
       }
     }, [props.Callbacks]);
 
+    useEffect(() => {
+      ctrlRef.current?.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
+    }, [props.CurrentUserAddress]);
+
     useImperativeHandle(
       ref,
       () => ({

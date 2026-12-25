@@ -708,6 +708,20 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                       ? [message.To]
                       : [];
 
+            const storedAttachments: LocalJsonStoredAttachment[] | undefined =
+                message.Attachments && message.Attachments.length > 0
+                    ? message.Attachments.map((att, idx) => ({
+                          ID: att.ID || `att-${crypto.randomUUID()}-${idx}`,
+                          FileName: att.FileName,
+                          ContentType: att.ContentType,
+                          SizeBytes:
+                              typeof att.SizeBytes === 'number' && att.SizeBytes >= 0
+                                  ? att.SizeBytes
+                                  : Buffer.from(att.ContentBase64, 'base64').byteLength,
+                          ContentBase64: att.ContentBase64,
+                      }))
+                    : undefined;
+
             const sentRecord: LocalJsonStoredMessage = {
                 ID: id,
                 ThreadID: threadId,
@@ -721,6 +735,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 Subject: message.ProcessedSubject || message.Subject || '',
                 Body: message.ProcessedBody || message.Body || '',
                 HTMLBody: message.ProcessedHTMLBody || message.HTMLBody || undefined,
+                ...(storedAttachments ? { Attachments: storedAttachments } : {}),
                 IsRead: true,
                 CreatedAt: nowIso,
                 SentAt: nowIso,
@@ -1002,6 +1017,20 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
 
             const nowIso = new Date().toISOString();
             const forwardedId = `mock-fwd-${crypto.randomUUID()}`;
+            const forwardedAttachments: LocalJsonStoredAttachment[] | undefined =
+                params.Attachments && params.Attachments.length > 0
+                    ? params.Attachments.map((att, idx) => ({
+                          ID: att.ID || `att-${crypto.randomUUID()}-${idx}`,
+                          FileName: att.FileName,
+                          ContentType: att.ContentType,
+                          SizeBytes:
+                              typeof att.SizeBytes === 'number' && att.SizeBytes >= 0
+                                  ? att.SizeBytes
+                                  : Buffer.from(att.ContentBase64, 'base64').byteLength,
+                          ContentBase64: att.ContentBase64,
+                      }))
+                    : undefined;
+
             const forwarded: LocalJsonStoredMessage = {
                 ID: forwardedId,
                 ThreadID: original.ThreadID,
@@ -1017,6 +1046,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                     (/^(?:fw|fwd)\s*:/i.test(original.Subject) ? original.Subject : `Fwd: ${original.Subject}`),
                 Body: `${params.Message ? `${params.Message}\n\n` : ''}--- Forwarded message ---\n${original.Body}`,
                 HTMLBody: params.HTMLMessage || undefined,
+                ...(forwardedAttachments ? { Attachments: forwardedAttachments } : {}),
                 IsRead: true,
                 CreatedAt: nowIso,
                 SentAt: nowIso,
@@ -1070,6 +1100,20 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 params.Message.Subject ||
                 (original.Subject.startsWith('Re:') ? original.Subject : `Re: ${original.Subject}`);
 
+            const replyAttachments: LocalJsonStoredAttachment[] | undefined =
+                params.Message.Attachments && params.Message.Attachments.length > 0
+                    ? params.Message.Attachments.map((att, idx) => ({
+                          ID: att.ID || `att-${crypto.randomUUID()}-${idx}`,
+                          FileName: att.FileName,
+                          ContentType: att.ContentType,
+                          SizeBytes:
+                              typeof att.SizeBytes === 'number' && att.SizeBytes >= 0
+                                  ? att.SizeBytes
+                                  : Buffer.from(att.ContentBase64, 'base64').byteLength,
+                          ContentBase64: att.ContentBase64,
+                      }))
+                    : undefined;
+
             const reply: LocalJsonStoredMessage = {
                 ID: replyId,
                 ThreadID: original.ThreadID,
@@ -1083,6 +1127,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 Subject: subject,
                 Body: params.Message.ProcessedBody || params.Message.Body || '',
                 HTMLBody: params.Message.ProcessedHTMLBody || params.Message.HTMLBody || undefined,
+                ...(replyAttachments ? { Attachments: replyAttachments } : {}),
                 IsRead: true,
                 CreatedAt: nowIso,
                 SentAt: nowIso,

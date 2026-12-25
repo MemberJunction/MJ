@@ -21,6 +21,7 @@ import {
   InboxListSnapshotsForRecordOperation,
   InboxListThreadsOperation,
   InboxMarkReadOperation,
+  InboxPreviewAudienceOperation,
   InboxPreviewPromotionOperation,
   InboxReplyToThreadOperation,
   InboxResolveEntityHovercardOperation,
@@ -29,6 +30,7 @@ import {
   InboxSearchOperation,
   InboxSendDraftOperation,
   InboxSendMessageOperation,
+  InboxSetStarredOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
   InboxUpdateDraftOperation,
@@ -56,6 +58,8 @@ import {
   type InboxListThreadsInput,
   type InboxListThreadsOutput,
   type InboxMarkReadInput,
+  type InboxPreviewAudienceInput,
+  type InboxPreviewAudienceOutput,
   type InboxPreviewPromotionInput,
   type InboxPreviewPromotionOutput,
   type InboxReplyToThreadInput,
@@ -69,6 +73,7 @@ import {
   type InboxSendDraftInput,
   type InboxSendMessageInput,
   type InboxSendMessageOutput,
+  type InboxSetStarredInput,
   type InboxSimpleActionOutput,
   type InboxSubmitLinkFeedbackInput,
   type InboxSyncAccountInput,
@@ -178,7 +183,11 @@ export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
     // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
     const rawRows = res.Threads.map((t) => t.GetAll());
     const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
-    return { ThreadsJSON: JSON.stringify(safeRows), TotalCount: res.TotalCount };
+    return {
+      ThreadsJSON: JSON.stringify(safeRows),
+      ThreadSummariesJSON: JSON.stringify(res.ThreadSummaries),
+      TotalCount: res.TotalCount,
+    };
   }
 }
 
@@ -224,7 +233,49 @@ export class InboxSearchServerOperation extends InboxSearchOperation {
     // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
     const rawRows = res.Threads.map((t) => t.GetAll());
     const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
-    return { ThreadsJSON: JSON.stringify(safeRows), TotalCount: res.TotalCount };
+    return {
+      ThreadsJSON: JSON.stringify(safeRows),
+      ThreadSummariesJSON: JSON.stringify(res.ThreadSummaries),
+      TotalCount: res.TotalCount,
+    };
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.PreviewAudience')
+export class InboxPreviewAudienceServerOperation extends InboxPreviewAudienceOperation {
+  protected async InternalExecute(
+    input: InboxPreviewAudienceInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxPreviewAudienceOutput> {
+    const composeTargetRes = normalizeComposeTargetInput(input.ComposeTarget);
+    if (composeTargetRes.Ok === false) {
+      return { Success: false, RecipientsJSON: '[]', HasExternalRecipient: false, ErrorMessage: composeTargetRes.Error };
+    }
+    let parsedRecipients: unknown;
+    try {
+      parsedRecipients =
+        input.RecipientsJSON && input.RecipientsJSON.trim()
+          ? parseJsonValue(input.RecipientsJSON)
+          : undefined;
+    } catch {
+      return { Success: false, RecipientsJSON: '[]', HasExternalRecipient: false, ErrorMessage: 'RecipientsJSON is not valid JSON.' };
+    }
+    const kind = normalizeMessageKind(input.MessageKind);
+    const res = await getSharedInboxService().PreviewAudience(provider, user, {
+      AccountID: input.AccountID,
+      ThreadID: input.ThreadID,
+      MessageKind: kind,
+      Recipients: parsedRecipients,
+      ComposeTarget: composeTargetRes.Target,
+    });
+    return {
+      Success: res.Success,
+      RecipientsJSON: JSON.stringify(res.Recipients),
+      HasExternalRecipient: res.HasExternalRecipient,
+      AudienceHash: res.AudienceHash,
+      ErrorMessage: res.ErrorMessage,
+    };
   }
 }
 
@@ -248,6 +299,15 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
     }
+    let parsedAttachments: unknown;
+    try {
+      parsedAttachments =
+        input.AttachmentsJSON && input.AttachmentsJSON.trim()
+          ? parseJsonValue(input.AttachmentsJSON)
+          : undefined;
+    } catch {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'AttachmentsJSON is not valid JSON.' };
+    }
     return await getSharedInboxService().SendOrReply(provider, user, {
       AccountID: input.AccountID,
       MessageKind: 'Original',
@@ -255,6 +315,7 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
       Subject: input.Subject,
       BodyPlainText: input.BodyPlainText,
       BodyHTML: input.BodyHTML,
+      Attachments: parsedAttachments,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
       ComposeTarget: composeTargetRes.Target,
@@ -282,6 +343,15 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
     }
+    let parsedAttachments: unknown;
+    try {
+      parsedAttachments =
+        input.AttachmentsJSON && input.AttachmentsJSON.trim()
+          ? parseJsonValue(input.AttachmentsJSON)
+          : undefined;
+    } catch {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'AttachmentsJSON is not valid JSON.' };
+    }
     const kind = normalizeMessageKind(input.MessageKind);
     return await getSharedInboxService().SendOrReply(provider, user, {
       ThreadID: input.ThreadID,
@@ -290,6 +360,7 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
       Subject: input.Subject ?? '',
       BodyPlainText: input.BodyPlainText,
       BodyHTML: input.BodyHTML,
+      Attachments: parsedAttachments,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
       CalendarResponse: calendarRes.Response,
@@ -406,6 +477,19 @@ export class InboxMarkReadServerOperation extends InboxMarkReadOperation {
   ): Promise<InboxSimpleActionOutput> {
     return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
       IsRead: input.IsRead,
+    });
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SetStarred')
+export class InboxSetStarredServerOperation extends InboxSetStarredOperation {
+  protected async InternalExecute(
+    input: InboxSetStarredInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      IsStarred: Boolean(input.IsStarred),
     });
   }
 }

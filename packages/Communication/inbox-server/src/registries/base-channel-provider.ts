@@ -11,6 +11,7 @@ import {
 import {
   BaseCommunicationProvider,
   type GetMessageMessage,
+  type OutboundMessageAttachment,
   type ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
 import {
@@ -274,6 +275,15 @@ export interface InboxConversationAudienceResult {
   ErrorMessage?: string;
 }
 
+/** Validated outbound file attachment payload passed into channel providers. */
+export interface InboxOutboundAttachment {
+  ID: string;
+  FileName: string;
+  ContentType: string;
+  SizeBytes: number;
+  ContentBase64: string;
+}
+
 /** Pre-queue outbound dispatch validation input. */
 export interface InboxOutboundValidationInput {
   ThreadProviderID?: string | null;
@@ -281,6 +291,7 @@ export interface InboxOutboundValidationInput {
   Recipients: ReadonlyArray<InboxRecipient>;
   ComposeTarget?: InboxComposeTarget | null;
   CalendarResponse?: InboxCalendarRsvpResponse | null;
+  Attachments?: ReadonlyArray<InboxOutboundAttachment>;
 }
 
 /** Pre-queue outbound dispatch validation result. */
@@ -300,6 +311,7 @@ export interface InboxDispatchInput {
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string | null;
+  Attachments?: ReadonlyArray<InboxOutboundAttachment>;
   ComposeTarget?: InboxComposeTarget | null;
   CalendarResponse?: InboxCalendarRsvpResponse | null;
 }
@@ -641,6 +653,12 @@ export abstract class BaseInboxChannelProvider {
       return {
         Valid: false,
         ErrorMessage: `Channel driver '${this.DriverClass}' does not support CalendarResponse RSVP operations.`,
+      };
+    }
+    if (input.Attachments && input.Attachments.length > 0 && !this.Capabilities.SupportsAttachments) {
+      return {
+        Valid: false,
+        ErrorMessage: `Channel driver '${this.DriverClass}' does not support outbound attachments.`,
       };
     }
     return { Valid: true };
@@ -1666,6 +1684,17 @@ function buildProcessedMessage(
   msg.ProcessedBody = input.BodyPlainText;
   msg.HTMLBody = input.BodyHTML ?? undefined;
   msg.ProcessedHTMLBody = input.BodyHTML ?? undefined;
+  if (input.Attachments && input.Attachments.length > 0) {
+    msg.Attachments = input.Attachments.map(
+      (att): OutboundMessageAttachment => ({
+        ID: att.ID,
+        FileName: att.FileName,
+        ContentType: att.ContentType,
+        ContentBase64: att.ContentBase64,
+        SizeBytes: att.SizeBytes,
+      }),
+    );
+  }
   return msg;
 }
 
@@ -2243,10 +2272,34 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     return persistNormalizedSyncItems(ctx, syncItems, 'MJCollaborationInboxProvider.SyncAccount');
   }
 
+  public override async ValidateOutboundDispatch(
+    ctx: InboxChannelProviderContext,
+    input: InboxOutboundValidationInput,
+  ): Promise<InboxOutboundValidationResult> {
+    const base = await super.ValidateOutboundDispatch(ctx, input);
+    if (!base.Valid) {
+      return base;
+    }
+    if (input.Attachments && input.Attachments.length > 0) {
+      return {
+        Valid: false,
+        ErrorMessage: 'MJ Collaboration does not support outbound file attachments.',
+      };
+    }
+    return { Valid: true };
+  }
+
   public async DispatchMessage(
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
+    if (input.Attachments && input.Attachments.length > 0) {
+      throw new InboxChannelError(
+        'MJ Collaboration does not support outbound file attachments.',
+        'Disconnected',
+        'Definite',
+      );
+    }
     // Resolve and validate all recipients as active MJ users (reject unreachable/external recipients).
     const recipientUsers: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
     const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -2739,6 +2792,12 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
     if (!hasNonEmailCompose && !calEventId && !slackTarget && !teamsChatId) {
       return { Valid: true };
+    }
+    if (input.Attachments && input.Attachments.length > 0) {
+      return {
+        Valid: false,
+        ErrorMessage: 'Outbound file attachments are only supported for Email messages on this channel.',
+      };
     }
 
     const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
@@ -3864,6 +3923,18 @@ async function dispatchViaCommunicationProvider(
         ToRecipients: to.length > 0 ? to : input.Recipients.map((r) => r.Address),
         CCRecipients: cc.length > 0 ? cc : undefined,
         BCCRecipients: bcc.length > 0 ? bcc : undefined,
+        Attachments:
+          input.Attachments && input.Attachments.length > 0
+            ? input.Attachments.map(
+                (att): OutboundMessageAttachment => ({
+                  ID: att.ID,
+                  FileName: att.FileName,
+                  ContentType: att.ContentType,
+                  ContentBase64: att.ContentBase64,
+                  SizeBytes: att.SizeBytes,
+                }),
+              )
+            : undefined,
         ContextData: baseContextData,
       },
       credentials,

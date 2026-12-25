@@ -51,23 +51,31 @@ export class TimelineThreadOpenRequestedEventArgs {
         @for (item of Snapshots; track item.ID) {
           <article class="mj-inbox-timeline-item" [attr.data-testid]="'inbox-timeline-item-' + item.ID">
             <div class="mj-inbox-thread-top">
-              <strong>{{ item.Subject }}</strong>
-              <span class="mj-inbox-mono-tag">{{ item.ChannelDisplayName }} · {{ item.SinkDriverClass }}</span>
+              <strong>{{ item.SinkDisplayName || item.SinkDriverClass || 'Shared Snapshot' }}</strong>
+              @if (item.PromotedAt) {
+                <span class="mj-inbox-mono-tag">{{ item.PromotedAt }}</span>
+              }
             </div>
             <div class="mj-inbox-rail-item-sub">
-              Shared by {{ item.PromotedByName }} · {{ item.RedactionCount }} redaction(s) applied
+              @if (item.RedactionCount > 0) {
+                <span>{{ item.RedactionCount }} redaction(s) applied</span>
+              } @else {
+                <span>Redacted Shared Snapshot</span>
+              }
             </div>
-            <div class="mj-inbox-msg-body">{{ item.RedactedSnippet }}</div>
-            <div>
-              <button
-                type="button"
-                class="mj-inbox-btn-subtle"
-                [attr.data-testid]="'inbox-timeline-open-' + item.ID"
-                (click)="OnOpenThread(item)"
-              >
-                Open in Inbox
-              </button>
-            </div>
+            <div class="mj-inbox-msg-body" [attr.data-testid]="'inbox-timeline-body-' + item.ID">{{ item.RedactedSnapshotText }}</div>
+            @if (item.ThreadID) {
+              <div>
+                <button
+                  type="button"
+                  class="mj-inbox-btn-subtle"
+                  [attr.data-testid]="'inbox-timeline-open-' + item.ID"
+                  (click)="OnOpenThread(item)"
+                >
+                  Open in Inbox
+                </button>
+              </div>
+            }
           </article>
         }
       }
@@ -166,6 +174,7 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
   }
 
   public OnOpenThread(item: InboxRecordTimelineItem): void {
+    if (!item.ThreadID) return;
     this.ThreadOpenRequested.emit(
       new TimelineThreadOpenRequestedEventArgs(item.ThreadID, item.ID),
     );

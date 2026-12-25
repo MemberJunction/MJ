@@ -2,7 +2,30 @@
  * @memberjunction/ng-inbox-workspace — L3A MJ-bound Unified Inbox workspace and Embedded Record Timeline.
  */
 
-export { InboxRemoteDataAdapter } from './lib/inbox-remote-adapter';
+export {
+  DEFAULT_INBOX_PAGE_SIZE,
+  InboxRemoteDataAdapter,
+  MapAccountHealth,
+  MapAccountScope,
+  MapChannelCategory,
+  MapEntityLinkState,
+  MapOutboxState,
+  MapThreadStatus,
+  ParseSlotContributionsJSON,
+  RuleModelToServerJson,
+  ServerRuleRowToModel,
+  type InboxAccountRow,
+  type InboxChannelTypeRow,
+  type InboxEntityLinkRow,
+  type InboxMessageRow,
+  type InboxRuleRow,
+  type InboxThreadRow,
+  type InboxThreadSummaryRow,
+  type ReanchoredInboxLinkRow,
+  type ServerInboxRuleActions,
+  type ServerInboxRuleConditions,
+  type SharedSnapshotSummaryRow,
+} from './lib/inbox-remote-adapter';
 export { MJInboxConnectedWorkspaceComponent } from './lib/mj-inbox-connected-workspace.component';
 export {
   MJInboxRecordTimelineComponent,

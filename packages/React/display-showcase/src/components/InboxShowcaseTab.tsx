@@ -258,7 +258,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
         Priority: 10,
         ConditionField: 'SubjectContains',
         ConditionValue: 'renewal',
-        ActionType: 'ApplyTag',
+        ActionType: 'AddTags',
         ActionValue: 'Renewals',
         IsActive: true,
       },

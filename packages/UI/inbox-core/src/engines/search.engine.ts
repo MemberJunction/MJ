@@ -44,7 +44,7 @@ export function SearchInboxWorkspace(
     }
 
     for (const link of thread.EntityLinks) {
-      if (link.State === 'Dismissed') continue;
+      if (link.State === 'Dismissed' || link.State === 'Retracted') continue;
       const entityKey = `${link.EntityName}:${link.RecordID}`.toLowerCase();
       if (seenEntities.has(entityKey)) continue;
       const matchesEntity =

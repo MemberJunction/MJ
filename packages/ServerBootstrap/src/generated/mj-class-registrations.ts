@@ -2424,7 +2424,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (43 classes)
+// @memberjunction/inbox-server (45 classes)
 import {
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -2447,6 +2447,7 @@ import {
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
     InboxMarkReadServerOperation,
+    InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
@@ -2455,6 +2456,7 @@ import {
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxSetStarredServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxUpdateDraftServerOperation,
@@ -4500,6 +4502,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxListSnapshotsForRecordServerOperation,
     InboxListThreadsServerOperation,
     InboxMarkReadServerOperation,
+    InboxPreviewAudienceServerOperation,
     InboxPreviewPromotionServerOperation,
     InboxReplyToThreadServerOperation,
     InboxResolveEntityHovercardServerOperation,
@@ -4508,6 +4511,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSearchServerOperation,
     InboxSendDraftServerOperation,
     InboxSendMessageServerOperation,
+    InboxSetStarredServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxUpdateDraftServerOperation,
@@ -4624,7 +4628,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1986;
+export const CLASS_REGISTRATIONS_COUNT = 1988;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

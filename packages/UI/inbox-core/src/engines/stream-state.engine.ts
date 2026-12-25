@@ -117,13 +117,13 @@ export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey):
     case 'needsReply':
       return thread.Status === 'Open' && thread.NeedsReply;
     case 'starred':
-      return thread.IsStarred && thread.Status !== 'Deleted';
+      return thread.IsStarred && thread.Status !== 'Trash';
     case 'snoozed':
       return thread.Status === 'Snoozed';
     case 'archive':
       return thread.Status === 'Archived';
     case 'sent':
-      return thread.HasSentMessage && thread.Status !== 'Deleted';
+      return thread.HasSentMessage && thread.Status !== 'Trash';
     default:
       return false;
   }

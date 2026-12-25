@@ -1399,6 +1399,28 @@
     gap: 7px;
   }
 
+  .mj-inbox-toast[data-tone='error'] {
+    border-color: var(--mj-inbox-danger-border);
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+  }
+
+  .mj-inbox-toast[data-tone='warning'] {
+    border-color: var(--mj-inbox-warning-border);
+    background: var(--mj-inbox-warning-soft);
+    color: var(--mj-inbox-warning);
+  }
+
+  .mj-inbox-toast[data-tone='success'] {
+    border-color: var(--mj-inbox-success-border);
+  }
+
+  .mj-inbox-load-more-wrap {
+    padding: 8px 6px 4px;
+    display: flex;
+    justify-content: center;
+  }
+
   .mj-inbox-toast-row {
     display: flex;
     align-items: center;

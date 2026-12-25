@@ -12,22 +12,39 @@ import {
   InboxListSnapshotsForRecordOperation,
   InboxListThreadsOperation,
   InboxMarkReadOperation,
+  InboxPreviewAudienceOperation,
   InboxReplyToThreadOperation,
   InboxResolveEntityHovercardOperation,
   InboxSaveGovernancePolicyOperation,
   InboxSaveRuleOperation,
   InboxSearchOperation,
   InboxSendMessageOperation,
+  InboxSetStarredOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
+  type MJAIPromptEntity,
+  type MJCompanyEntity,
+  type MJEmployeeEntity,
+  type MJInboxAccountEntity,
+  type MJInboxChannelTypeEntity,
+  type MJInboxEntityLinkEntity,
+  type MJInboxGovernancePolicyEntity,
+  type MJInboxMessageEntity,
   type MJInboxPromotionSinkEntity,
+  type MJInboxRuleEntity,
+  type MJInboxThreadEntity,
   type MJUserEntity,
 } from '@memberjunction/core-entities';
-import { UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
   CreateFailClosedGovernancePolicy,
+  type InboxAccountHealth,
   type InboxAccountModel,
   type InboxAttachSubmission,
+  type InboxAttachmentModel,
+  type InboxAudiencePreviewRequest,
+  type InboxAudiencePreviewResult,
+  type InboxChannelCategory,
   type InboxChannelTypeModel,
   type InboxComposeSubmission,
   type InboxDraftRequestModel,
@@ -35,33 +52,657 @@ import {
   type InboxEffectiveGovernanceState,
   type InboxEntityLinkModel,
   type InboxGovernancePolicyModel,
+  type InboxGovernanceSaveResult,
   type InboxHovercardModel,
   type InboxLinkFeedbackKind,
   type InboxMessageModel,
+  type InboxOutboxState,
   type InboxParticipantModel,
   type InboxPromotionSinkModel,
+  type InboxPromotionTargetModel,
+  type InboxPromptOptionModel,
   type InboxRecipientCandidate,
   type InboxRecordTimelineItem,
   type InboxReplySubmission,
+  type InboxRuleActionType,
+  type InboxRuleConditionField,
   type InboxRuleModel,
+  type InboxRuleSaveResult,
   type InboxSearchResultItem,
   type InboxSendResultModel,
   type InboxSlotContributionModel,
   type InboxThreadActionKind,
   type InboxThreadModel,
+  type InboxThreadStatus,
+  type InboxUISlotName,
+  type InboxViewKey,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
 
 /** Default snooze duration in hours when user clicks the quick Snooze action. */
 const DEFAULT_QUICK_SNOOZE_HOURS = 4; // half-workday default snooze interval
 
-/** Maximum initial threads fetched on workspace load. */
-const DEFAULT_INITIAL_THREAD_LIMIT = 50; // calm inbox page size matching server default
+/** Maximum threads fetched per page from `Inbox.ListThreads`. */
+export const DEFAULT_INBOX_PAGE_SIZE = 50; // calm inbox page size matching server default
 
-/** Maximum directory recipient candidates loaded for Compose autocomplete. */
+/** Maximum initial directory recipient candidates loaded for Compose autocomplete. */
 const DEFAULT_RECIPIENT_DIRECTORY_LIMIT = 100; // fast local type-ahead list
 
-type RawRow = Record<string, string | number | boolean | null | undefined>;
+/** Maximum records fetched per entity during live recipient/target type-ahead search. */
+const DEFAULT_TYPEAHEAD_ENTITY_LIMIT = 15; // keeps interactive autocomplete sub-100ms
+
+/** Maximum threads returned by `Inbox.Search`. */
+const DEFAULT_SEARCH_LIMIT = 20; // crisp command-palette result list
+
+/** One hour in milliseconds for velocity estimation fallback during thread hydration. */
+const ONE_HOUR_MS = 3_600_000; // standard 60-minute window for MessagesPerHour calculation
+
+/** Milliseconds per snooze hour. */
+const MS_PER_HOUR = 3_600_000; // converts DEFAULT_QUICK_SNOOZE_HOURS to epoch offset
+
+/** Wire date type for JSON-serialized entity timestamps. */
+type WireDate = string | Date | null | undefined;
+
+/** JSON-serialized shape of `MJ: Inbox Channel Types` returned by `Inbox.ListChannels`. */
+export type InboxChannelTypeRow = Pick<
+  MJInboxChannelTypeEntity,
+  | 'ID'
+  | 'Name'
+  | 'DisplayName'
+  | 'DriverClass'
+  | 'Category'
+  | 'AuthMode'
+  | 'CapabilitiesJSON'
+  | 'Icon'
+  | 'BrandToken'
+  | 'IsActive'
+>;
+
+/** JSON-serialized shape of `MJ: Inbox Accounts` returned by `Inbox.ListChannels`. */
+export type InboxAccountRow = Omit<
+  Pick<
+    MJInboxAccountEntity,
+    | 'ID'
+    | 'ChannelTypeID'
+    | 'AccountScope'
+    | 'DisplayLabel'
+    | 'AddressOrHandle'
+    | 'HealthStatus'
+    | 'LastSyncedAt'
+    | 'IsActive'
+    | 'ChannelType'
+  >,
+  'LastSyncedAt'
+> & { LastSyncedAt?: WireDate };
+
+/** JSON-serialized shape of `MJ: Inbox Threads` returned by `Inbox.ListThreads` / `Inbox.GetThread`. */
+export type InboxThreadRow = Omit<
+  Pick<
+    MJInboxThreadEntity,
+    | 'ID'
+    | 'AccountID'
+    | 'Subject'
+    | 'Snippet'
+    | 'LastMessageAt'
+    | 'MessageCount'
+    | 'IsRead'
+    | 'IsStarred'
+    | 'NeedsReply'
+    | 'SnoozedUntil'
+    | 'IsExternalAudience'
+    | 'PromotionState'
+    | 'Status'
+    | '__mj_UpdatedAt'
+  >,
+  'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt'
+> & {
+  LastMessageAt?: WireDate;
+  SnoozedUntil?: WireDate;
+  __mj_UpdatedAt?: WireDate;
+};
+
+/** Server-computed summary entry returned in `InboxListThreadsOutput.ThreadSummariesJSON`. */
+export interface InboxThreadSummaryRow {
+  ThreadID: string;
+  SenderName: string;
+  SenderAddress: string;
+  Participants: Array<{
+    Name?: string;
+    Address: string;
+    Role?: 'To' | 'CC' | 'BCC';
+    IsExternal?: boolean;
+  }>;
+  HasSentMessage: boolean;
+  MessagesPerHour: number;
+  MentionsCurrentUser: boolean;
+  Tags: string[];
+}
+
+/** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
+export type InboxMessageRow = Omit<
+  Pick<
+    MJInboxMessageEntity,
+    | 'ID'
+    | 'ThreadID'
+    | 'Direction'
+    | 'MessageKind'
+    | 'SenderName'
+    | 'SenderAddress'
+    | 'RecipientsJSON'
+    | 'Subject'
+    | 'BodyPlainText'
+    | 'BodyHTML'
+    | 'AttachmentsJSON'
+    | 'SentAt'
+    | 'ReceivedAt'
+    | 'IsDraft'
+    | 'OutboxState'
+    | 'OutboxSendsAt'
+    | '__mj_CreatedAt'
+  >,
+  'SentAt' | 'ReceivedAt' | 'OutboxSendsAt' | '__mj_CreatedAt'
+> & {
+  SentAt?: WireDate;
+  ReceivedAt?: WireDate;
+  OutboxSendsAt?: WireDate;
+  __mj_CreatedAt?: WireDate;
+};
+
+/** JSON-serialized shape of `MJ: Inbox Entity Links` returned by `Inbox.GetThread`. */
+export type InboxEntityLinkRow = Pick<
+  MJInboxEntityLinkEntity,
+  | 'ID'
+  | 'ThreadID'
+  | 'MessageID'
+  | 'TargetEntityID'
+  | 'TargetEntity'
+  | 'TargetRecordID'
+  | 'TargetDisplayName'
+  | 'TextQuoteAnchorJSON'
+  | 'Confidence'
+  | 'State'
+>;
+
+/** Re-anchored link metadata returned in `InboxGetThreadOutput.ReanchoredLinksJSON`. */
+export interface ReanchoredInboxLinkRow {
+  LinkID: string;
+  MessageID: string | null;
+  TargetEntityID: string;
+  TargetRecordID: string;
+  State: MJInboxEntityLinkEntity['State'];
+  Confidence: number;
+  MatchedText: string | null;
+  Anchor: {
+    Matched: boolean;
+    Reanchored?: boolean;
+    StartOffset: number;
+    EndOffset: number;
+    Confidence?: number;
+    DigestMatches?: boolean;
+  } | null;
+}
+
+/** JSON-serialized shape of `MJ: Inbox Rules` returned by `Inbox.ListRules`. */
+export type InboxRuleRow = Pick<
+  MJInboxRuleEntity,
+  'ID' | 'Name' | 'Scope' | 'Priority' | 'ConditionsJSON' | 'ActionsJSON' | 'IsActive'
+>;
+
+/** Server-supported `InboxRuleConditions` schema (`deterministic-rule-engine.ts`). */
+export interface ServerInboxRuleConditions {
+  SenderDomain?: string;
+  SenderAddressContains?: string;
+  SubjectContains?: string;
+  ChannelKind?: string;
+  IsExternalAudience?: boolean;
+  Direction?: 'Inbound' | 'Outbound';
+}
+
+/** Server-supported `InboxRuleActions` schema (`deterministic-rule-engine.ts`). */
+export interface ServerInboxRuleActions {
+  CategoryName?: string;
+  Priority?: 'Urgent' | 'High' | 'Normal' | 'Low';
+  AddTags?: string[];
+  Archive?: boolean;
+  MarkRead?: boolean;
+  MarkNeedsReply?: boolean;
+  SnoozeMinutes?: number;
+  Collapse?: boolean;
+}
+
+/** Server `SharedSnapshotSummary` returned in `InboxListSnapshotsForRecordOutput.SnapshotsJSON`. */
+export interface SharedSnapshotSummaryRow {
+  LinkID: string;
+  TargetEntityID: string;
+  TargetRecordID: string;
+  RedactedSnapshotText: string | null;
+  PreflightWarningsJSON: string | null;
+  PromotedAt: string | null;
+  SinkRecordID: string | null;
+  RedactionCount?: number;
+  SinkDriverClass?: string | null;
+  SinkDisplayName?: string | null;
+  AccessibleThreadID?: string | null;
+}
+
+/** Server `InboxSlotContribution` entry inside `ContributionsJSON`. */
+interface ServerSlotContributionItem {
+  ExtensionDriverClass?: string;
+  Slot?: InboxUISlotName;
+  Title?: string;
+  Summary?: string;
+  Severity?: 'Info' | 'Warning' | 'Action';
+  ActionLabel?: string;
+  ActionDraftText?: string;
+  Metrics?: Array<{ Label: string; Value: string }>;
+  Payload?: Record<string, string | number | boolean | null>;
+}
+
+interface ParsedCapabilities {
+  Shape?: string;
+  SupportsRichHtml?: boolean;
+  SupportsThreads?: boolean;
+  SupportsAttachments?: boolean;
+  ReadStateMode?: string;
+  CachePolicy?: string;
+  ExternalAudienceAware?: boolean;
+}
+
+interface ParsedTextQuoteAnchor {
+  Exact?: string;
+  StartOffset?: number;
+  EndOffset?: number;
+}
+
+/** Exhaustively maps `MJInboxChannelTypeEntity['Category']` -> UI category. */
+export function MapChannelCategory(
+  raw: MJInboxChannelTypeEntity['Category'] | string | null | undefined,
+): InboxChannelCategory {
+  switch (raw) {
+    case 'First Party':
+      return 'FirstParty';
+    case 'Open App':
+      return 'OpenApp';
+    case 'Custom':
+      return 'Custom';
+    default:
+      return 'Custom';
+  }
+}
+
+/** Exhaustively maps `MJInboxAccountEntity['AccountScope']` -> UI account scope. */
+export function MapAccountScope(
+  raw: MJInboxAccountEntity['AccountScope'] | string | null | undefined,
+): InboxAccountModel['AccountScope'] {
+  switch (raw) {
+    case 'Personal':
+      return 'Personal';
+    case 'Org Shared':
+      return 'OrgShared';
+    case 'Native Virtual':
+      return 'NativeVirtual';
+    default:
+      return 'Personal';
+  }
+}
+
+/** Exhaustively maps `MJInboxAccountEntity['HealthStatus']` -> UI health status (fail-closed to Disconnected). */
+export function MapAccountHealth(
+  raw: MJInboxAccountEntity['HealthStatus'] | string | null | undefined,
+): InboxAccountHealth {
+  switch (raw) {
+    case 'Healthy':
+      return 'Healthy';
+    case 'Reauth Required':
+      return 'ReauthRequired';
+    case 'Throttled':
+      return 'Throttled';
+    case 'Disconnected':
+      return 'Disconnected';
+    default:
+      return 'Disconnected';
+  }
+}
+
+/** Exhaustively maps `MJInboxThreadEntity['Status']` -> UI thread status. */
+export function MapThreadStatus(
+  raw: MJInboxThreadEntity['Status'] | string | null | undefined,
+): InboxThreadStatus {
+  switch (raw) {
+    case 'Open':
+      return 'Open';
+    case 'Snoozed':
+      return 'Snoozed';
+    case 'Archived':
+      return 'Archived';
+    case 'Trash':
+      return 'Trash';
+    default:
+      return 'Trash';
+  }
+}
+
+/** Exhaustively maps `MJInboxMessageEntity['OutboxState']` -> UI outbox state. */
+export function MapOutboxState(
+  raw: MJInboxMessageEntity['OutboxState'] | string | null | undefined,
+): InboxOutboxState {
+  switch (raw) {
+    case 'Queued Undo':
+      return 'Queued';
+    case 'Pending Approval':
+      return 'Pending Approval';
+    case 'Sending':
+      return 'Sending';
+    case 'Sent':
+      return 'Sent';
+    case 'Cancelled':
+      return 'Cancelled';
+    case 'Failed':
+      return 'Failed';
+    case 'None':
+    default:
+      return 'None';
+  }
+}
+
+/** Exhaustively maps `MJInboxEntityLinkEntity['State']` -> UI link state. */
+export function MapEntityLinkState(
+  raw: MJInboxEntityLinkEntity['State'] | string | null | undefined,
+): InboxEntityLinkModel['State'] {
+  switch (raw) {
+    case 'Active':
+      return 'Active';
+    case 'Confirmed':
+      return 'Confirmed';
+    case 'Corrected':
+      return 'Corrected';
+    case 'Dismissed':
+      return 'Dismissed';
+    case 'Retracted':
+      return 'Retracted';
+    default:
+      return 'Retracted';
+  }
+}
+
+/**
+ * Flatten `Inbox.GetAgentSlotContributions` `ContributionsJSON` (slot-keyed object or array)
+ * into a flat `InboxSlotContributionModel[]`. Preserves `[]` when zero extensions are active.
+ */
+export function ParseSlotContributionsJSON(
+  json: string | undefined | null,
+): InboxSlotContributionModel[] {
+  if (!json || !json.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object') return [];
+
+  const validSlots: ReadonlyArray<InboxUISlotName> = [
+    'TopBannerSlot',
+    'InlineThreadSlot',
+    'RightRailSlot',
+  ];
+  const out: InboxSlotContributionModel[] = [];
+
+  const pushItem = (item: ServerSlotContributionItem, fallbackSlot?: InboxUISlotName): void => {
+    const slot = item.Slot ?? fallbackSlot;
+    if (!slot || !validSlots.includes(slot)) return;
+    if (!item.Title || !item.ExtensionDriverClass) return;
+    const payloadActionLabel =
+      typeof item.Payload?.['ActionLabel'] === 'string' ? item.Payload['ActionLabel'] : undefined;
+    const payloadDraftText =
+      typeof item.Payload?.['ActionDraftText'] === 'string'
+        ? item.Payload['ActionDraftText']
+        : undefined;
+    out.push({
+      ExtensionDriverClass: item.ExtensionDriverClass,
+      Slot: slot,
+      Title: item.Title,
+      Summary: item.Summary,
+      Severity: item.Severity,
+      ActionLabel: item.ActionLabel ?? payloadActionLabel,
+      ActionDraftText: item.ActionDraftText ?? payloadDraftText,
+      Metrics: Array.isArray(item.Metrics) ? item.Metrics : undefined,
+      Payload: item.Payload,
+    });
+  };
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (item && typeof item === 'object') {
+        pushItem(item as ServerSlotContributionItem);
+      }
+    }
+    return out;
+  }
+
+  const slotMap = parsed as Record<string, unknown>;
+  for (const slotName of validSlots) {
+    const bucket = slotMap[slotName];
+    if (!Array.isArray(bucket)) continue;
+    for (const item of bucket) {
+      if (item && typeof item === 'object') {
+        pushItem(item as ServerSlotContributionItem, slotName);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Convert a server `MJ: Inbox Rules` row into a UI {@link InboxRuleModel},
+ * preserving `RawConditionsJSON` and `RawActionsJSON` so unrepresented keys survive edits/toggles.
+ */
+export function ServerRuleRowToModel(row: InboxRuleRow): InboxRuleModel {
+  const cond = safeParseRecord<ServerInboxRuleConditions>(row.ConditionsJSON, {});
+  const act = safeParseRecord<ServerInboxRuleActions>(row.ActionsJSON, {});
+
+  const { field, value } = extractPrimaryCondition(cond);
+  const { actionType, actionValue } = extractPrimaryAction(act);
+
+  return {
+    ID: row.ID,
+    Name: row.Name || 'Untitled Rule',
+    Scope: row.Scope,
+    Priority: typeof row.Priority === 'number' && Number.isFinite(row.Priority) ? row.Priority : 100,
+    ConditionField: field,
+    ConditionValue: value,
+    ActionType: actionType,
+    ActionValue: actionValue,
+    IsActive: Boolean(row.IsActive),
+    RawConditionsJSON: row.ConditionsJSON,
+    RawActionsJSON: row.ActionsJSON,
+  };
+}
+
+/**
+ * Convert a UI {@link InboxRuleModel} into server-compliant `ConditionsJSON` & `ActionsJSON`
+ * matching `InboxRuleConditions` / `InboxRuleActions` in `deterministic-rule-engine.ts`.
+ * Preserves unrepresented keys when `RawConditionsJSON` / `RawActionsJSON` are present.
+ */
+export function RuleModelToServerJson(rule: InboxRuleModel): {
+  ConditionsJSON: string;
+  ActionsJSON: string;
+} {
+  const existingCond = rule.RawConditionsJSON
+    ? safeParseRecord<ServerInboxRuleConditions>(rule.RawConditionsJSON, {})
+    : null;
+  const existingAct = rule.RawActionsJSON
+    ? safeParseRecord<ServerInboxRuleActions>(rule.RawActionsJSON, {})
+    : null;
+
+  let conditionsJson: string;
+  if (existingCond && Object.keys(existingCond).length > 0) {
+    const orig = extractPrimaryCondition(existingCond);
+    if (orig.field === rule.ConditionField && orig.value === rule.ConditionValue) {
+      conditionsJson = rule.RawConditionsJSON!;
+    } else {
+      const merged: ServerInboxRuleConditions = { ...existingCond };
+      delete merged[orig.field];
+      applyConditionField(merged, rule.ConditionField, rule.ConditionValue);
+      conditionsJson = JSON.stringify(merged);
+    }
+  } else {
+    const built: ServerInboxRuleConditions = {};
+    applyConditionField(built, rule.ConditionField, rule.ConditionValue);
+    conditionsJson = JSON.stringify(built);
+  }
+
+  let actionsJson: string;
+  if (existingAct && Object.keys(existingAct).length > 0) {
+    const orig = extractPrimaryAction(existingAct);
+    if (orig.actionType === rule.ActionType && orig.actionValue === rule.ActionValue) {
+      actionsJson = rule.RawActionsJSON!;
+    } else {
+      const merged: ServerInboxRuleActions = { ...existingAct };
+      delete merged[orig.actionType];
+      applyActionField(merged, rule.ActionType, rule.ActionValue);
+      actionsJson = JSON.stringify(merged);
+    }
+  } else {
+    const built: ServerInboxRuleActions = {};
+    applyActionField(built, rule.ActionType, rule.ActionValue);
+    actionsJson = JSON.stringify(built);
+  }
+
+  return { ConditionsJSON: conditionsJson, ActionsJSON: actionsJson };
+}
+
+function extractPrimaryCondition(cond: ServerInboxRuleConditions): {
+  field: InboxRuleConditionField;
+  value: string;
+} {
+  if (typeof cond.SenderDomain === 'string' && cond.SenderDomain.length > 0) {
+    return { field: 'SenderDomain', value: cond.SenderDomain };
+  }
+  if (typeof cond.SenderAddressContains === 'string' && cond.SenderAddressContains.length > 0) {
+    return { field: 'SenderAddressContains', value: cond.SenderAddressContains };
+  }
+  if (typeof cond.SubjectContains === 'string' && cond.SubjectContains.length > 0) {
+    return { field: 'SubjectContains', value: cond.SubjectContains };
+  }
+  if (typeof cond.ChannelKind === 'string' && cond.ChannelKind.length > 0) {
+    return { field: 'ChannelKind', value: cond.ChannelKind };
+  }
+  if (typeof cond.IsExternalAudience === 'boolean') {
+    return { field: 'IsExternalAudience', value: String(cond.IsExternalAudience) };
+  }
+  if (cond.Direction === 'Inbound' || cond.Direction === 'Outbound') {
+    return { field: 'Direction', value: cond.Direction };
+  }
+  return { field: 'SubjectContains', value: '' };
+}
+
+function extractPrimaryAction(act: ServerInboxRuleActions): {
+  actionType: InboxRuleActionType;
+  actionValue: string;
+} {
+  if (Array.isArray(act.AddTags) && act.AddTags.length > 0) {
+    return { actionType: 'AddTags', actionValue: act.AddTags.join(', ') };
+  }
+  if (act.Archive === true) {
+    return { actionType: 'Archive', actionValue: 'true' };
+  }
+  if (act.MarkRead === true) {
+    return { actionType: 'MarkRead', actionValue: 'true' };
+  }
+  if (typeof act.MarkNeedsReply === 'boolean') {
+    return { actionType: 'MarkNeedsReply', actionValue: String(act.MarkNeedsReply) };
+  }
+  if (typeof act.SnoozeMinutes === 'number' && act.SnoozeMinutes > 0) {
+    return { actionType: 'SnoozeMinutes', actionValue: String(act.SnoozeMinutes) };
+  }
+  if (typeof act.CategoryName === 'string' && act.CategoryName.length > 0) {
+    return { actionType: 'CategoryName', actionValue: act.CategoryName };
+  }
+  if (act.Priority) {
+    return { actionType: 'Priority', actionValue: act.Priority };
+  }
+  if (act.Collapse === true) {
+    return { actionType: 'Collapse', actionValue: 'true' };
+  }
+  return { actionType: 'AddTags', actionValue: '' };
+}
+
+function applyConditionField(
+  target: ServerInboxRuleConditions,
+  field: InboxRuleConditionField,
+  rawValue: string,
+): void {
+  const trimmed = rawValue.trim();
+  switch (field) {
+    case 'SenderDomain':
+      target.SenderDomain = trimmed.replace(/^@/, '');
+      break;
+    case 'SenderAddressContains':
+      target.SenderAddressContains = trimmed;
+      break;
+    case 'SubjectContains':
+      target.SubjectContains = trimmed;
+      break;
+    case 'ChannelKind':
+      target.ChannelKind = trimmed;
+      break;
+    case 'IsExternalAudience':
+      target.IsExternalAudience = trimmed.toLowerCase() !== 'false';
+      break;
+    case 'Direction':
+      target.Direction = trimmed.toLowerCase() === 'outbound' ? 'Outbound' : 'Inbound';
+      break;
+  }
+}
+
+function applyActionField(
+  target: ServerInboxRuleActions,
+  actionType: InboxRuleActionType,
+  rawValue: string,
+): void {
+  const trimmed = rawValue.trim();
+  switch (actionType) {
+    case 'AddTags':
+      target.AddTags = trimmed
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      break;
+    case 'Archive':
+      target.Archive = true;
+      break;
+    case 'MarkRead':
+      target.MarkRead = true;
+      break;
+    case 'MarkNeedsReply':
+      target.MarkNeedsReply = trimmed.toLowerCase() !== 'false';
+      break;
+    case 'SnoozeMinutes': {
+      const mins = Number(trimmed);
+      target.SnoozeMinutes = Number.isFinite(mins) && mins > 0 ? Math.round(mins) : 60;
+      break;
+    }
+    case 'CategoryName':
+      target.CategoryName = trimmed;
+      break;
+    case 'Priority': {
+      const norm = trimmed.toLowerCase();
+      target.Priority =
+        norm === 'urgent'
+          ? 'Urgent'
+          : norm === 'high'
+            ? 'High'
+            : norm === 'low'
+              ? 'Low'
+              : 'Normal';
+      break;
+    }
+    case 'Collapse':
+      target.Collapse = true;
+      break;
+  }
+}
 
 function safeParseArray<T>(json: string | undefined | null): T[] {
   if (!json || !json.trim()) return [];
@@ -73,7 +714,7 @@ function safeParseArray<T>(json: string | undefined | null): T[] {
   }
 }
 
-function safeParseRecord<T extends object>(json: string | undefined | null, fallback: T): T {
+function safeParseRecord<T extends object | null>(json: string | undefined | null, fallback: T): T {
   if (!json || !json.trim()) return fallback;
   try {
     const parsed: unknown = JSON.parse(json);
@@ -83,16 +724,38 @@ function safeParseRecord<T extends object>(json: string | undefined | null, fall
   }
 }
 
-function asString(val: unknown, fallback = ''): string {
+function toIsoString(val: WireDate, fallback = ''): string {
+  if (!val) return fallback;
+  if (val instanceof Date) return val.toISOString();
   return typeof val === 'string' ? val : fallback;
 }
 
-function asNumber(val: unknown, fallback = 0): number {
-  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+function isExternalAddress(address: string, internalDomains: ReadonlyArray<string>): boolean {
+  const lower = address.trim().toLowerCase();
+  const atIdx = lower.lastIndexOf('@');
+  if (atIdx < 0) return false;
+  if (internalDomains.length === 0) return false;
+  const domain = lower.slice(atIdx + 1);
+  return !internalDomains.some((d) => d.trim().toLowerCase() === domain);
 }
 
-function asBool(val: unknown, fallback = false): boolean {
-  return typeof val === 'boolean' ? val : fallback;
+/** Build a URL-segment key string supporting both single-column and composite primary keys. */
+function buildRowKeyString(
+  pkNames: ReadonlyArray<string>,
+  row: Record<string, string | null>,
+): string | null {
+  if (pkNames.length === 0) return null;
+  if (pkNames.length === 1) {
+    const val = row[pkNames[0]!];
+    return val ? String(val) : null;
+  }
+  const parts: string[] = [];
+  for (const name of pkNames) {
+    const val = row[name];
+    if (!val) return null;
+    parts.push(`${name}|${val}`);
+  }
+  return parts.join('||');
 }
 
 /**
@@ -102,85 +765,236 @@ function asBool(val: unknown, fallback = false): boolean {
 export class InboxRemoteDataAdapter {
   constructor(private readonly provider: IMetadataProvider) {}
 
-  /** Load full initial workspace state (channels, accounts, threads, rules, governance, sinks, slots). */
-  public async LoadWorkspaceData(): Promise<InboxWorkspaceData> {
-    const [channelsRes, threadsRes, rulesRes, govRes, slotsRes, sinks, candidates] = await Promise.all([
+  /**
+   * Load full initial workspace state (channels, accounts, threads for initial view,
+   * rules, governance + user policy ID, sinks, initial targets, recipient candidates, prompts, slots).
+   * Explicitly checks `Success` on critical remote operations so failures never masquerade as 0 accounts.
+   */
+  public async LoadWorkspaceData(options?: {
+    View?: InboxViewKey;
+    ChannelTypeID?: string | null;
+    Limit?: number;
+  }): Promise<InboxWorkspaceData> {
+    const view = options?.View ?? 'inbox';
+    const listInput = this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit);
+
+    const [
+      channelsRes,
+      threadsRes,
+      rulesRes,
+      govRes,
+      slotsRes,
+      sinks,
+      userPolicyID,
+      promptOptions,
+    ] = await Promise.all([
       new InboxListChannelsOperation().Execute({ IncludeInactive: false }, { provider: this.provider }),
-      new InboxListThreadsOperation().Execute({ Limit: DEFAULT_INITIAL_THREAD_LIMIT }, { provider: this.provider }),
+      new InboxListThreadsOperation().Execute(listInput, { provider: this.provider }),
       new InboxListRulesOperation().Execute({ IncludeInactive: true }, { provider: this.provider }),
       new InboxGetEffectiveGovernancePolicyOperation().Execute({}, { provider: this.provider }),
       new InboxGetAgentSlotContributionsOperation().Execute({}, { provider: this.provider }),
       this.loadPromotionSinks(),
-      this.loadRecipientCandidates(),
+      this.loadExistingUserGovernancePolicyID(),
+      this.loadInboxPromptOptions(),
     ]);
 
-    const rawChannelTypes = safeParseArray<RawRow>(channelsRes.Output?.ChannelTypesJSON);
+    if (!channelsRes.Success || !channelsRes.Output) {
+      throw new Error(
+        channelsRes.ErrorMessage ?? 'Failed to load Inbox channels and connected accounts.',
+      );
+    }
+    if (!threadsRes.Success || !threadsRes.Output) {
+      throw new Error(threadsRes.ErrorMessage ?? 'Failed to load Inbox threads.');
+    }
+    if (!govRes.Success || !govRes.Output) {
+      throw new Error(govRes.ErrorMessage ?? 'Failed to load Inbox governance policy.');
+    }
+    if (!rulesRes.Success) {
+      throw new Error(rulesRes.ErrorMessage ?? 'Failed to load Inbox rules.');
+    }
+
+    const rawChannelTypes = safeParseArray<InboxChannelTypeRow>(channelsRes.Output.ChannelTypesJSON);
     const channelTypes = rawChannelTypes.map((row) => this.mapChannelType(row));
     const channelById = new UUIDMap<InboxChannelTypeModel>();
     for (const ch of channelTypes) {
       channelById.Set(ch.ID, ch);
     }
 
-    const rawAccounts = safeParseArray<RawRow>(channelsRes.Output?.AccountsJSON);
+    const rawAccounts = safeParseArray<InboxAccountRow>(channelsRes.Output.AccountsJSON);
     const accounts = rawAccounts.map((row) => this.mapAccount(row, channelById));
     const accountById = new UUIDMap<InboxAccountModel>();
     for (const acct of accounts) {
       accountById.Set(acct.ID, acct);
     }
 
-    const rawThreads = safeParseArray<RawRow>(threadsRes.Output?.ThreadsJSON);
-    const threads = rawThreads.map((row) => this.mapThreadRow(row, accountById, channelById));
+    const summaryByThreadId = this.indexThreadSummaries(threadsRes.Output.ThreadSummariesJSON);
+    const rawThreads = safeParseArray<InboxThreadRow>(threadsRes.Output.ThreadsJSON);
+    const threads = rawThreads.map((row) =>
+      this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+    );
 
-    const rawRules = safeParseArray<RawRow>(rulesRes.Output?.RulesJSON);
-    const rules = rawRules.map((row) => this.mapRuleRow(row));
+    const rawRules = safeParseArray<InboxRuleRow>(rulesRes.Output?.RulesJSON);
+    const rules = rawRules.map((row) => ServerRuleRowToModel(row));
 
     const governance = this.mapGovernance(
-      govRes.Output?.EffectivePolicyJSON,
-      govRes.Output?.LockedByTierJSON,
-      govRes.Output?.AppliedPolicyIDsJSON,
+      govRes.Output.EffectivePolicyJSON,
+      govRes.Output.LockedByTierJSON,
+      govRes.Output.AppliedPolicyIDsJSON,
+      userPolicyID,
     );
 
-    const slotContributions = safeParseArray<InboxSlotContributionModel>(
-      slotsRes.Output?.ContributionsJSON,
-    );
+    const slotContributions = slotsRes.Success
+      ? ParseSlotContributionsJSON(slotsRes.Output?.ContributionsJSON)
+      : [];
+
+    const [candidates, promotionTargets] = await Promise.all([
+      this.loadRecipientCandidates(governance.EffectivePolicy.InternalDomains),
+      this.loadInitialPromotionTargets(),
+    ]);
 
     return {
       ChannelTypes: channelTypes,
       Accounts: accounts,
       Threads: threads,
+      TotalThreadCount: threadsRes.Output.TotalCount ?? threads.length,
       Rules: rules,
       Governance: governance,
       PromotionSinks: sinks,
-      PromotionTargets: [],
+      PromotionTargets: promotionTargets,
       RecipientCandidates: candidates,
-      TriagePromptOptions: [],
-      DraftPromptOptions: [],
+      TriagePromptOptions: promptOptions.Triage,
+      DraftPromptOptions: promptOptions.Draft,
       SlotContributions: slotContributions,
+      LoadError: null,
     };
   }
 
-  /** Hydrate full messages, RLS-verified entity links, and AudienceHash for a single thread. */
+  /** Fetch a page of threads for a specific view / channel filter via `Inbox.ListThreads`. */
+  public async ListThreadsForView(
+    view: InboxViewKey,
+    channelTypeID: string | null,
+    accounts: ReadonlyArray<InboxAccountModel>,
+    channelTypes: ReadonlyArray<InboxChannelTypeModel>,
+    startRow = 0,
+    limit = DEFAULT_INBOX_PAGE_SIZE,
+  ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number }> {
+    const res = await new InboxListThreadsOperation().Execute(
+      this.buildListThreadsInput(view, channelTypeID, startRow, limit),
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      throw new Error(res.ErrorMessage ?? 'Failed to load Inbox threads.');
+    }
+
+    const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
+    const summaryByThreadId = this.indexThreadSummaries(res.Output.ThreadSummariesJSON);
+    const rawThreads = safeParseArray<InboxThreadRow>(res.Output.ThreadsJSON);
+    return {
+      Threads: rawThreads.map((row) =>
+        this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+      ),
+      TotalCount: res.Output.TotalCount ?? rawThreads.length,
+    };
+  }
+
+  /**
+   * Fetch a single thread directly by ID via `Inbox.GetThread` (used for deep links and search hits
+   * outside the currently loaded page).
+   */
+  public async FetchThreadByID(
+    threadID: string,
+    accounts: ReadonlyArray<InboxAccountModel>,
+    channelTypes: ReadonlyArray<InboxChannelTypeModel>,
+    internalDomains: ReadonlyArray<string> = [],
+  ): Promise<InboxThreadModel | null> {
+    const res = await new InboxGetThreadOperation().Execute(
+      { ThreadID: threadID },
+      { provider: this.provider },
+    );
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage ?? 'Failed to load thread.');
+    }
+    if (!res.Output?.Found || !res.Output.ThreadJSON) {
+      return null;
+    }
+
+    const rawThread = safeParseRecord<InboxThreadRow | null>(res.Output.ThreadJSON, null);
+    if (!rawThread || !rawThread.ID) {
+      return null;
+    }
+    const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
+    const baseThread = this.mapThreadRow(rawThread, accountById, channelById, undefined);
+    return this.applyGetThreadPayload(baseThread, res.Output, accounts, internalDomains);
+  }
+
+  /**
+   * Hydrate full messages, server-reanchored RLS-verified entity links, participants/sender metadata,
+   * and AudienceHash for a single thread. Surfaces hydration errors explicitly instead of leaving an empty pane.
+   */
   public async HydrateThread(
     thread: InboxThreadModel,
+    accounts: ReadonlyArray<InboxAccountModel> = [],
+    internalDomains: ReadonlyArray<string> = [],
   ): Promise<InboxThreadModel> {
     const res = await new InboxGetThreadOperation().Execute(
       { ThreadID: thread.ID },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output?.Found) {
-      return thread;
+      return {
+        ...thread,
+        IsHydrated: false,
+        HydrationError: res.ErrorMessage ?? 'Unable to load thread messages from server.',
+      };
     }
 
-    const rawMessages = safeParseArray<RawRow>(res.Output.MessagesJSON);
-    const rawLinks = safeParseArray<RawRow>(res.Output.LinksJSON);
-    const tags = safeParseArray<string>(res.Output.TagsJSON);
+    return this.applyGetThreadPayload(thread, res.Output, accounts, internalDomains);
+  }
 
+  /** Reload agent slot contributions scoped to the currently selected thread (or global when null). */
+  public async LoadSlotContributions(
+    threadID?: string | null,
+  ): Promise<InboxSlotContributionModel[]> {
+    const res = await new InboxGetAgentSlotContributionsOperation().Execute(
+      { ThreadID: threadID ?? undefined },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return [];
+    }
+    return ParseSlotContributionsJSON(res.Output.ContributionsJSON);
+  }
+
+  /** Request server-authoritative recipient classification and HMAC-SHA-256 `AudienceHash`. */
+  public async PreviewAudience(
+    request: InboxAudiencePreviewRequest,
+  ): Promise<InboxAudiencePreviewResult> {
+    const res = await new InboxPreviewAudienceOperation().Execute(
+      {
+        AccountID: request.AccountID,
+        ThreadID: request.ThreadID ?? undefined,
+        MessageKind: request.MessageKind,
+        RecipientsJSON: JSON.stringify(request.Recipients),
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        Recipients: request.Recipients,
+        HasExternalRecipient: request.Recipients.some((r) => r.IsExternal),
+        AudienceHash: null,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to preview audience.',
+      };
+    }
+
+    const recipients = safeParseArray<InboxParticipantModel>(res.Output.RecipientsJSON);
     return {
-      ...thread,
-      Messages: rawMessages.map((m) => this.mapMessageRow(m)),
-      EntityLinks: rawLinks.map((l) => this.mapEntityLinkRow(l)),
-      Tags: tags.length > 0 ? tags : thread.Tags,
-      AudienceHash: res.Output.AudienceHash ?? thread.AudienceHash,
+      Success: res.Output.Success,
+      Recipients: recipients.length > 0 ? recipients : request.Recipients,
+      HasExternalRecipient: res.Output.HasExternalRecipient,
+      AudienceHash: res.Output.AudienceHash ?? null,
+      ErrorMessage: res.Output.ErrorMessage ?? null,
     };
   }
 
@@ -190,28 +1004,37 @@ export class InboxRemoteDataAdapter {
       { AccountID: accountID, ForceFullSync: false },
       { provider: this.provider },
     );
-    return Boolean(res.Success);
+    return Boolean(res.Success && res.Output?.Success);
   }
 
-  /** Execute server-side search via `Inbox.Search`. */
+  /** Execute server-side search via `Inbox.Search` using real `ThreadSummariesJSON` sender data. */
   public async SearchThreads(query: string): Promise<InboxSearchResultItem[]> {
     const res = await new InboxSearchOperation().Execute(
-      { Query: query, Limit: 20 },
+      { Query: query, Limit: DEFAULT_SEARCH_LIMIT },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) return [];
-    const rows = safeParseArray<RawRow>(res.Output.ThreadsJSON);
-    return rows.map((row) => ({
-      Kind: 'Thread' as const,
-      ID: `thread:${asString(row['ID'])}`,
-      Title: asString(row['Subject'], '(No subject)'),
-      Subtitle: `${asString(row['LastSenderName'] ?? row['SenderName'])} · ${asString(row['Snippet'])}`,
-      MetaLabel: 'Inbox',
-      ThreadID: asString(row['ID']),
-    }));
+    const rows = safeParseArray<InboxThreadRow>(res.Output.ThreadsJSON);
+    const summaries = this.indexThreadSummaries(res.Output.ThreadSummariesJSON);
+    return rows.map((row) => {
+      const summary = summaries.Get(row.ID);
+      const senderLabel = summary?.SenderName || summary?.SenderAddress || '';
+      const snippet = row.Snippet ?? '';
+      return {
+        Kind: 'Thread' as const,
+        ID: `thread:${row.ID}`,
+        Title: row.Subject || '(No subject)',
+        Subtitle: [senderLabel, snippet].filter(Boolean).join(' · '),
+        MetaLabel: 'Inbox',
+        ThreadID: row.ID,
+      };
+    });
   }
 
-  /** Execute Read / Unread / Archive / Reopen / Snooze actions via RO-3. */
+  /**
+   * Execute Read / Unread / Archive / Reopen / Snooze / Star / Unstar via RO-3.
+   * Fails closed (`false`) for any unrecognized action.
+   */
   public async ApplyThreadAction(
     threadID: string,
     action: InboxThreadActionKind,
@@ -226,7 +1049,7 @@ export class InboxRemoteDataAdapter {
     if (action === 'Archive' || action === 'Reopen' || action === 'Snooze') {
       const snoozedUntil =
         action === 'Snooze'
-          ? new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * 3_600_000).toISOString()
+          ? new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString()
           : undefined;
       const res = await new InboxArchiveOrSnoozeOperation().Execute(
         { ThreadID: threadID, Operation: action, SnoozedUntil: snoozedUntil },
@@ -234,39 +1057,56 @@ export class InboxRemoteDataAdapter {
       );
       return Boolean(res.Success && res.Output?.Success);
     }
-    return true;
+    if (action === 'Star' || action === 'Unstar') {
+      const res = await new InboxSetStarredOperation().Execute(
+        { ThreadID: threadID, IsStarred: action === 'Star' },
+        { provider: this.provider },
+      );
+      return Boolean(res.Success && res.Output?.Success);
+    }
+    return false;
   }
 
-  /** Queue a brand-new Compose message through `Inbox.SendMessage`. */
+  /** Queue a brand-new Compose message through `Inbox.SendMessage` with attachments & server AudienceHash only. */
   public async SendMessage(payload: InboxComposeSubmission): Promise<InboxSendResultModel> {
     const recipients = [...payload.To, ...payload.CC, ...payload.BCC];
+    const expectedHash = payload.ExpectedAudienceHash?.trim() || undefined;
+    const attachmentsJson = this.serializeOutboundAttachments(payload.Attachments);
     const res = await new InboxSendMessageOperation().Execute(
       {
         AccountID: payload.AccountID,
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
         RecipientsJSON: JSON.stringify(recipients),
-        ExpectedAudienceHash: payload.ExpectedAudienceHash,
+        AttachmentsJSON: attachmentsJson,
+        ExpectedAudienceHash: expectedHash,
         ExternalAcknowledged: payload.ExternalAcknowledged,
       },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
-      return { Success: false, OutboxState: 'None', ErrorMessage: res.ErrorMessage ?? 'Send failed.' };
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: res.ErrorMessage ?? 'Send failed.',
+      };
     }
     return {
       Success: res.Output.Success,
       ThreadID: res.Output.ThreadID,
       MessageID: res.Output.MessageID,
-      OutboxState: this.normalizeOutboxState(res.Output.OutboxState),
+      OutboxState: MapOutboxState(res.Output.OutboxState),
       OutboxSendsAt: res.Output.OutboxSendsAt,
       AudienceHash: res.Output.AudienceHash,
+      ApprovalRequestID: res.Output.ApprovalRequestID,
       ErrorMessage: res.Output.ErrorMessage,
     };
   }
 
-  /** Queue a Reply / Reply All / Forward through `Inbox.ReplyToThread`. */
+  /** Queue a Reply / Reply All / Forward through `Inbox.ReplyToThread` with attachments & server AudienceHash only. */
   public async ReplyToThread(payload: InboxReplySubmission): Promise<InboxSendResultModel> {
+    const expectedHash = payload.ExpectedAudienceHash?.trim() || undefined;
+    const attachmentsJson = this.serializeOutboundAttachments(payload.Attachments);
     const res = await new InboxReplyToThreadOperation().Execute(
       {
         ThreadID: payload.ThreadID,
@@ -274,21 +1114,27 @@ export class InboxRemoteDataAdapter {
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
         RecipientsJSON: JSON.stringify(payload.Recipients),
-        ExpectedAudienceHash: payload.ExpectedAudienceHash,
+        AttachmentsJSON: attachmentsJson,
+        ExpectedAudienceHash: expectedHash,
         ExternalAcknowledged: payload.ExternalAcknowledged,
       },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
-      return { Success: false, OutboxState: 'None', ErrorMessage: res.ErrorMessage ?? 'Reply failed.' };
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: res.ErrorMessage ?? 'Reply failed.',
+      };
     }
     return {
       Success: res.Output.Success,
       ThreadID: res.Output.ThreadID,
       MessageID: res.Output.MessageID,
-      OutboxState: this.normalizeOutboxState(res.Output.OutboxState),
+      OutboxState: MapOutboxState(res.Output.OutboxState),
       OutboxSendsAt: res.Output.OutboxSendsAt,
       AudienceHash: res.Output.AudienceHash,
+      ApprovalRequestID: res.Output.ApprovalRequestID,
       ErrorMessage: res.Output.ErrorMessage,
     };
   }
@@ -387,33 +1233,44 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Save a deterministic Inbox rule. */
-  public async SaveRule(rule: InboxRuleModel): Promise<boolean> {
+  /**
+   * Save a deterministic Inbox rule using the exact server `InboxRuleConditions` / `InboxRuleActions` JSON
+   * and return the server-persisted `RuleID`.
+   */
+  public async SaveRule(rule: InboxRuleModel): Promise<InboxRuleSaveResult> {
+    const { ConditionsJSON, ActionsJSON } = RuleModelToServerJson(rule);
     const res = await new InboxSaveRuleOperation().Execute(
       {
         RuleID: rule.ID.startsWith('rule-') ? undefined : rule.ID,
         Name: rule.Name,
         Scope: rule.Scope,
         Priority: rule.Priority,
-        ConditionsJSON: JSON.stringify({
-          Field: rule.ConditionField,
-          Value: rule.ConditionValue,
-        }),
-        ActionsJSON: JSON.stringify({
-          Type: rule.ActionType,
-          Value: rule.ActionValue,
-        }),
+        ConditionsJSON,
+        ActionsJSON,
         IsActive: rule.IsActive,
       },
       { provider: this.provider },
     );
-    return Boolean(res.Success && res.Output?.Success);
+    const ok = Boolean(res.Success && res.Output?.Success);
+    return {
+      Success: ok,
+      RuleID: ok ? (res.Output?.RuleID ?? (rule.ID.startsWith('rule-') ? null : rule.ID)) : null,
+      ErrorMessage: res.Output?.ErrorMessage ?? res.ErrorMessage ?? null,
+    };
   }
 
-  /** Save user-scope governance policy overrides (clamped monotonically server-side). */
-  public async SaveGovernance(patch: Partial<InboxGovernancePolicyModel>): Promise<boolean> {
+  /**
+   * Update (or create once) the user's `ScopeLevel = 'User'` governance policy row,
+   * returning the server-resolved effective policy + tier locks + persisted `UserPolicyID`.
+   */
+  public async SaveGovernance(
+    patch: Partial<InboxGovernancePolicyModel>,
+    existingUserPolicyID?: string | null,
+    existingAppliedPolicyIDs: ReadonlyArray<string> = [],
+  ): Promise<InboxGovernanceSaveResult> {
     const res = await new InboxSaveGovernancePolicyOperation().Execute(
       {
+        PolicyID: existingUserPolicyID ?? undefined,
         Name: 'User Inbox Governance Settings',
         ScopeLevel: 'User',
         AllowExternalAutoSend: patch.AllowExternalAutoSend,
@@ -429,10 +1286,37 @@ export class InboxRemoteDataAdapter {
       },
       { provider: this.provider },
     );
-    return Boolean(res.Success && res.Output?.Success);
+    if (!res.Success || !res.Output?.Success) {
+      return {
+        Success: false,
+        ErrorMessage: res.Output?.ErrorMessage ?? res.ErrorMessage ?? 'Failed to save governance settings.',
+      };
+    }
+
+    const persistedPolicyID = res.Output.PolicyID ?? existingUserPolicyID ?? null;
+    const appliedIds = persistedPolicyID && !existingAppliedPolicyIDs.some((id) => UUIDsEqual(id, persistedPolicyID))
+      ? [...existingAppliedPolicyIDs, persistedPolicyID]
+      : [...existingAppliedPolicyIDs];
+
+    const resolvedGovernance = res.Output.EffectivePolicyJSON
+      ? this.mapGovernance(
+          res.Output.EffectivePolicyJSON,
+          res.Output.LockedByTierJSON,
+          JSON.stringify(appliedIds),
+          persistedPolicyID,
+        )
+      : null;
+
+    return {
+      Success: true,
+      Governance: resolvedGovernance,
+    };
   }
 
-  /** Load redacted Shared Snapshots attached to an MJ business record for `<mj-inbox-record-timeline>`. */
+  /**
+   * Load redacted Shared Snapshots attached to an MJ business record for `<mj-inbox-record-timeline>`.
+   * Maps strictly from server `SharedSnapshotSummary` fields without inventing fallback values.
+   */
   public async ListSnapshotsForRecord(
     entityName: string,
     recordID: string,
@@ -446,21 +1330,467 @@ export class InboxRemoteDataAdapter {
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
-      return { Allowed: false, Items: [], Reason: res.ErrorMessage ?? 'Failed to load record timeline.' };
+      return {
+        Allowed: false,
+        Items: [],
+        Reason: res.ErrorMessage ?? 'Failed to load record timeline.',
+      };
     }
-    const rawItems = safeParseArray<RawRow>(res.Output.SnapshotsJSON);
-    const items: InboxRecordTimelineItem[] = rawItems.map((row) => ({
-      ID: asString(row['ID']),
-      ThreadID: asString(row['ThreadID']),
-      Subject: asString(row['Subject'], '(Redacted Snapshot)'),
-      RedactedSnippet: asString(row['RedactedText'] ?? row['RedactedSnippet'] ?? row['Snippet']),
-      ChannelDisplayName: asString(row['ChannelDisplayName'], 'Inbox'),
-      PromotedByName: asString(row['PromotedByName'], 'Team Member'),
-      PromotedAt: asString(row['PromotedAt'] ?? row['__mj_CreatedAt']),
-      SinkDriverClass: asString(row['SinkDriverClass'], 'CoreInboxSnapshot'),
-      RedactionCount: asNumber(row['RedactionCount'], 0),
-    }));
+    const rawItems = safeParseArray<SharedSnapshotSummaryRow>(res.Output.SnapshotsJSON);
+    const items: InboxRecordTimelineItem[] = rawItems
+      .filter((row) => Boolean(row.LinkID))
+      .map((row) => ({
+        ID: row.LinkID,
+        ThreadID: row.AccessibleThreadID ?? null,
+        RedactedSnapshotText: row.RedactedSnapshotText ?? '',
+        PromotedAt: row.PromotedAt ?? null,
+        SinkDriverClass: row.SinkDriverClass ?? null,
+        SinkDisplayName: row.SinkDisplayName ?? null,
+        SinkRecordID: row.SinkRecordID ?? null,
+        RedactionCount: typeof row.RedactionCount === 'number' ? row.RedactionCount : 0,
+        PreflightWarnings: safeParseArray<string>(row.PreflightWarningsJSON),
+      }));
     return { Allowed: res.Output.Allowed, Items: items, Reason: res.Output.Reason };
+  }
+
+  /** Search People, Employees, Users, and Organizations via `RunView.FromMetadataProvider` for To/CC/BCC type-ahead. */
+  public async SearchRecipientCandidates(
+    query: string,
+    internalDomains: ReadonlyArray<string>,
+  ): Promise<InboxRecipientCandidate[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const escaped = EscapeSQLString(trimmed);
+    const rv = RunView.FromMetadataProvider(this.provider);
+    const out: InboxRecipientCandidate[] = [];
+    const seen = new Set<string>();
+
+    const pushCandidate = (cand: InboxRecipientCandidate): void => {
+      const key = cand.Address.trim().toLowerCase();
+      if (!key || !key.includes('@') || seen.has(key)) return;
+      seen.add(key);
+      out.push(cand);
+    };
+
+    // 1. MJ: Users
+    if (this.provider.EntityByName('MJ: Users')) {
+      const users = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>(
+        {
+          EntityName: 'MJ: Users',
+          ExtraFilter: `IsActive = 1 AND (Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          Fields: ['ID', 'Name', 'Email'],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (users.Success) {
+        for (const u of users.Results) {
+          if (!u.Email) continue;
+          pushCandidate({
+            ID: `user:${u.ID}`,
+            Name: u.Name,
+            Address: u.Email,
+            Organization: 'MemberJunction Users',
+            EntityName: 'MJ: Users',
+            IsExternal: isExternalAddress(u.Email, internalDomains),
+          });
+        }
+      }
+    }
+
+    // 2. MJ: Employees
+    if (this.provider.EntityByName('MJ: Employees')) {
+      const emps = await rv.RunView<Pick<MJEmployeeEntity, 'ID' | 'FirstName' | 'LastName' | 'Email' | 'Title'>>(
+        {
+          EntityName: 'MJ: Employees',
+          ExtraFilter: `Active = 1 AND (FirstName LIKE '%${escaped}%' OR LastName LIKE '%${escaped}%' OR Email LIKE '%${escaped}%')`,
+          MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          Fields: ['ID', 'FirstName', 'LastName', 'Email', 'Title'],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (emps.Success) {
+        for (const e of emps.Results) {
+          if (!e.Email) continue;
+          const name = [e.FirstName, e.LastName].filter(Boolean).join(' ').trim() || e.Email;
+          pushCandidate({
+            ID: `emp:${e.ID}`,
+            Name: name,
+            Address: e.Email,
+            Organization: e.Title || 'Employee Directory',
+            EntityName: 'MJ: Employees',
+            IsExternal: isExternalAddress(e.Email, internalDomains),
+          });
+        }
+      }
+    }
+
+    // 3. Installed People / Members / Contacts entities (e.g. BizApps Common)
+    const peopleEntityNames = [
+      'MJ_BizApps_Common: People',
+      'People',
+      'Members',
+      'Contacts',
+    ];
+    for (const entityName of peopleEntityNames) {
+      const entity = this.provider.EntityByName(entityName);
+      if (!entity) continue;
+      const emailField = entity.Fields.find((f) => f.Name.toLowerCase() === 'email')?.Name;
+      if (!emailField) continue;
+      const nameField =
+        entity.Fields.find((f) => f.Name === 'FullName' || f.Name === 'Name')?.Name ??
+        entity.Fields.find((f) => f.Name === 'FirstName')?.Name;
+      const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
+      if (pkNames.length === 0) continue;
+      const filterParts = [`${emailField} LIKE '%${escaped}%'`];
+      if (nameField) filterParts.push(`${nameField} LIKE '%${escaped}%'`);
+      const rows = await rv.RunView<Record<string, string | null>>(
+        {
+          EntityName: entity.Name,
+          ExtraFilter: `(${filterParts.join(' OR ')})`,
+          MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          Fields: [...pkNames, emailField, ...(nameField ? [nameField] : [])],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (rows.Success) {
+        for (const row of rows.Results) {
+          const email = row[emailField];
+          const id = buildRowKeyString(pkNames, row);
+          if (!email || !id) continue;
+          pushCandidate({
+            ID: `${entity.Name}:${id}`,
+            Name: (nameField && row[nameField]) || email,
+            Address: email,
+            Organization: entity.DisplayNameOrName,
+            EntityName: entity.Name,
+            IsExternal: isExternalAddress(email, internalDomains),
+          });
+        }
+      }
+    }
+
+    // 4. Installed Organizations / MJ: Companies matching domain/name
+    const orgEntityNames = ['MJ_BizApps_Common: Organizations', 'Organizations', 'MJ: Companies'];
+    for (const entityName of orgEntityNames) {
+      const entity = this.provider.EntityByName(entityName);
+      if (!entity) continue;
+      const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
+      if (pkNames.length === 0) continue;
+      const emailField = entity.Fields.find((f) => f.Name.toLowerCase() === 'email')?.Name;
+      const domainField = entity.Fields.find((f) => f.Name.toLowerCase() === 'domain')?.Name;
+      if (!emailField && !domainField) continue;
+      const filterParts = [`Name LIKE '%${escaped}%'`];
+      if (emailField) filterParts.push(`${emailField} LIKE '%${escaped}%'`);
+      if (domainField) filterParts.push(`${domainField} LIKE '%${escaped}%'`);
+      const fields = [...pkNames, 'Name'];
+      if (emailField) fields.push(emailField);
+      if (domainField) fields.push(domainField);
+      const rows = await rv.RunView<Record<string, string | null>>(
+        {
+          EntityName: entity.Name,
+          ExtraFilter: `(${filterParts.join(' OR ')})`,
+          MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          Fields: fields,
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (rows.Success) {
+        for (const row of rows.Results) {
+          const id = buildRowKeyString(pkNames, row);
+          const name = row['Name'];
+          const addr = (emailField && row[emailField]) || (domainField && row[domainField] ? `info@${row[domainField]}` : '');
+          if (!id || !name || !addr) continue;
+          pushCandidate({
+            ID: `${entity.Name}:${id}`,
+            Name: name,
+            Address: addr,
+            Organization: entity.DisplayNameOrName,
+            EntityName: entity.Name,
+            IsExternal: isExternalAddress(addr, internalDomains),
+          });
+        }
+      }
+    }
+
+    return out;
+  }
+
+  /** Search eligible MJ business records via `RunView.FromMetadataProvider` for Attach-to-Record modal. */
+  public async SearchPromotionTargets(query: string): Promise<InboxPromotionTargetModel[]> {
+    const trimmed = query.trim();
+    const escaped = trimmed ? EscapeSQLString(trimmed) : '';
+    const rv = RunView.FromMetadataProvider(this.provider);
+    const candidateEntityNames = [
+      'MJ_BizApps_Common: Organizations',
+      'MJ_BizApps_Common: People',
+      'Organizations',
+      'People',
+      'Members',
+      'Contacts',
+      'Accounts',
+      'MJ: Companies',
+      'MJ: Employees',
+      'MJ: Users',
+    ];
+    const results: InboxPromotionTargetModel[] = [];
+    const seen = new Set<string>();
+
+    for (const name of candidateEntityNames) {
+      const entity = this.provider.EntityByName(name);
+      if (!entity) continue;
+      const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
+      if (pkNames.length === 0) continue;
+      const displayField =
+        entity.NameField?.Name ??
+        entity.Fields.find((f) => f.Name === 'Name' || f.Name === 'FullName' || f.Name === 'Email')?.Name;
+      if (!displayField) continue;
+
+      const res = await rv.RunView<Record<string, string | null>>(
+        {
+          EntityName: entity.Name,
+          ExtraFilter: escaped ? `${displayField} LIKE '%${escaped}%'` : undefined,
+          OrderBy: `${displayField} ASC`,
+          MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          Fields: [...pkNames, displayField],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (!res.Success) continue;
+      for (const row of res.Results) {
+        const recordID = buildRowKeyString(pkNames, row);
+        const displayName = row[displayField];
+        if (!recordID || !displayName) continue;
+        const key = `${entity.ID.toLowerCase()}:${recordID.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push({
+          EntityID: entity.ID,
+          EntityName: entity.Name,
+          RecordID: recordID,
+          DisplayName: displayName,
+        });
+      }
+    }
+
+    return results;
+  }
+
+  private buildListThreadsInput(
+    view: InboxViewKey,
+    channelTypeID: string | null,
+    startRow = 0,
+    limit = DEFAULT_INBOX_PAGE_SIZE,
+  ) {
+    return {
+      ChannelTypeID: channelTypeID ?? undefined,
+      Status:
+        view === 'archive'
+          ? 'Archived'
+          : view === 'snoozed'
+            ? 'Snoozed'
+            : view === 'inbox' || view === 'needsReply'
+              ? 'Open'
+              : undefined,
+      NeedsReplyOnly: view === 'needsReply' ? true : undefined,
+      StarredOnly: view === 'starred' ? true : undefined,
+      HasSentOnly: view === 'sent' ? true : undefined,
+      StartRow: startRow > 0 ? startRow : undefined,
+      Limit: limit,
+    };
+  }
+
+  private indexAccountsAndChannels(
+    accounts: ReadonlyArray<InboxAccountModel>,
+    channelTypes: ReadonlyArray<InboxChannelTypeModel>,
+  ): {
+    accountById: UUIDMap<InboxAccountModel>;
+    channelById: UUIDMap<InboxChannelTypeModel>;
+  } {
+    const channelById = new UUIDMap<InboxChannelTypeModel>();
+    for (const ch of channelTypes) {
+      channelById.Set(ch.ID, ch);
+    }
+    const accountById = new UUIDMap<InboxAccountModel>();
+    for (const acct of accounts) {
+      accountById.Set(acct.ID, acct);
+    }
+    return { accountById, channelById };
+  }
+
+  private indexThreadSummaries(json: string | undefined): UUIDMap<InboxThreadSummaryRow> {
+    const map = new UUIDMap<InboxThreadSummaryRow>();
+    for (const summary of safeParseArray<InboxThreadSummaryRow>(json)) {
+      if (summary.ThreadID) {
+        map.Set(summary.ThreadID, summary);
+      }
+    }
+    return map;
+  }
+
+  private applyGetThreadPayload(
+    thread: InboxThreadModel,
+    output: {
+      ThreadJSON?: string;
+      MessagesJSON?: string;
+      LinksJSON?: string;
+      ReanchoredLinksJSON?: string;
+      TagsJSON?: string;
+      AudienceHash?: string;
+    },
+    accounts: ReadonlyArray<InboxAccountModel>,
+    internalDomains: ReadonlyArray<string>,
+  ): InboxThreadModel {
+    const rawThread = safeParseRecord<InboxThreadRow | null>(output.ThreadJSON, null);
+    const rawMessages = safeParseArray<InboxMessageRow>(output.MessagesJSON);
+    const rawLinks = safeParseArray<InboxEntityLinkRow>(output.LinksJSON);
+    const reanchoredRows = safeParseArray<ReanchoredInboxLinkRow>(output.ReanchoredLinksJSON);
+    const tags = safeParseArray<string>(output.TagsJSON);
+
+    const reanchoredByLinkId = new UUIDMap<ReanchoredInboxLinkRow>();
+    for (const item of reanchoredRows) {
+      if (item.LinkID) {
+        reanchoredByLinkId.Set(item.LinkID, item);
+      }
+    }
+
+    const threadIsExternal = Boolean(rawThread?.IsExternalAudience ?? thread.IsExternalAudience);
+    const messages = rawMessages.map((m) => this.mapMessageRow(m, threadIsExternal));
+    const entityLinks = rawLinks.map((l) => this.mapEntityLinkRow(l, reanchoredByLinkId.Get(l.ID)));
+    const account = accounts.find((a) => UUIDsEqual(a.ID, thread.AccountID));
+    const selfAddress = (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
+      .trim()
+      .toLowerCase();
+
+    const derived = this.deriveThreadMetadataFromMessages(
+      messages,
+      selfAddress,
+      internalDomains,
+      thread,
+    );
+
+    return {
+      ...thread,
+      Subject: rawThread?.Subject ?? thread.Subject,
+      Snippet: rawThread?.Snippet ?? thread.Snippet,
+      Status: rawThread?.Status ? MapThreadStatus(rawThread.Status) : thread.Status,
+      IsRead: rawThread ? Boolean(rawThread.IsRead) : thread.IsRead,
+      IsStarred: rawThread ? Boolean(rawThread.IsStarred) : thread.IsStarred,
+      NeedsReply: rawThread ? Boolean(rawThread.NeedsReply) : thread.NeedsReply,
+      IsExternalAudience: rawThread ? Boolean(rawThread.IsExternalAudience) : thread.IsExternalAudience,
+      PromotionState: rawThread?.PromotionState ?? thread.PromotionState,
+      MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),
+      SenderName: derived.SenderName,
+      SenderAddress: derived.SenderAddress,
+      Participants: derived.Participants,
+      HasSentMessage: derived.HasSentMessage,
+      MessagesPerHour: derived.MessagesPerHour,
+      MentionsCurrentUser: derived.MentionsCurrentUser,
+      Messages: messages,
+      EntityLinks: entityLinks,
+      Tags: tags.length > 0 ? tags : thread.Tags,
+      AudienceHash: output.AudienceHash ?? thread.AudienceHash,
+      IsHydrated: true,
+      HydrationError: null,
+    };
+  }
+
+  private deriveThreadMetadataFromMessages(
+    messages: ReadonlyArray<InboxMessageModel>,
+    selfAddressLower: string,
+    internalDomains: ReadonlyArray<string>,
+    fallback: InboxThreadModel,
+  ): {
+    SenderName: string;
+    SenderAddress: string;
+    Participants: InboxParticipantModel[];
+    HasSentMessage: boolean;
+    MessagesPerHour: number;
+    MentionsCurrentUser: boolean;
+  } {
+    if (messages.length === 0) {
+      return {
+        SenderName: fallback.SenderName,
+        SenderAddress: fallback.SenderAddress,
+        Participants: fallback.Participants,
+        HasSentMessage: fallback.HasSentMessage,
+        MessagesPerHour: fallback.MessagesPerHour,
+        MentionsCurrentUser: fallback.MentionsCurrentUser,
+      };
+    }
+
+    const nonDrafts = messages.filter((m) => m.MessageKind !== 'Draft');
+    const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
+    const primaryMsg = latestInbound ?? nonDrafts[nonDrafts.length - 1] ?? messages[messages.length - 1]!;
+
+    const participantMap = new Map<string, InboxParticipantModel>();
+    const addParticipant = (p: InboxParticipantModel) => {
+      const key = p.Address.trim().toLowerCase();
+      if (!key) return;
+      if (!participantMap.has(key)) {
+        participantMap.set(key, p);
+      }
+    };
+
+    let hasSent = fallback.HasSentMessage;
+    let mentionsSelf = fallback.MentionsCurrentUser;
+    const nowMs = Date.now();
+    let recentCount = 0;
+
+    for (const msg of nonDrafts) {
+      if (msg.Direction === 'Outbound') hasSent = true;
+      const msgTs = Date.parse(msg.SentOrReceivedAt);
+      if (!Number.isNaN(msgTs) && nowMs - msgTs <= ONE_HOUR_MS) {
+        recentCount++;
+      }
+      if (msg.SenderAddress) {
+        const senderExt =
+          internalDomains.length > 0
+            ? isExternalAddress(msg.SenderAddress, internalDomains)
+            : msg.IsExternalAudience;
+        addParticipant({
+          Name: msg.SenderName || msg.SenderAddress,
+          Address: msg.SenderAddress,
+          Role: 'To',
+          IsExternal: senderExt,
+        });
+      }
+      for (const r of msg.Recipients) {
+        addParticipant(r);
+        if (selfAddressLower && r.Address.trim().toLowerCase() === selfAddressLower) {
+          mentionsSelf = true;
+        }
+      }
+    }
+
+    return {
+      SenderName: primaryMsg.SenderName || primaryMsg.SenderAddress || fallback.SenderName,
+      SenderAddress: primaryMsg.SenderAddress || fallback.SenderAddress,
+      Participants:
+        participantMap.size > 0 ? Array.from(participantMap.values()) : fallback.Participants,
+      HasSentMessage: hasSent,
+      MessagesPerHour: Math.max(fallback.MessagesPerHour, recentCount || 1),
+      MentionsCurrentUser: mentionsSelf,
+    };
+  }
+
+  private serializeOutboundAttachments(
+    attachments: ReadonlyArray<InboxAttachmentModel> | undefined,
+  ): string | undefined {
+    if (!attachments || attachments.length === 0) return undefined;
+    const payload = attachments
+      .filter((a) => Boolean(a.ContentBase64))
+      .map((a) => ({
+        FileName: a.FileName,
+        ContentType: a.ContentType,
+        ContentBase64: a.ContentBase64!,
+      }));
+    return payload.length > 0 ? JSON.stringify(payload) : undefined;
   }
 
   private async loadPromotionSinks(): Promise<InboxPromotionSinkModel[]> {
@@ -485,197 +1815,342 @@ export class InboxRemoteDataAdapter {
     }));
   }
 
-  private async loadRecipientCandidates(): Promise<InboxRecipientCandidate[]> {
+  private async loadExistingUserGovernancePolicyID(): Promise<string | null> {
+    const userId = this.provider.CurrentUser?.ID;
+    if (!userId || !this.provider.EntityByName('MJ: Inbox Governance Policies')) {
+      return null;
+    }
     const rv = RunView.FromMetadataProvider(this.provider);
-    const res = await rv.RunView<MJUserEntity>(
+    const res = await rv.RunView<Pick<MJInboxGovernancePolicyEntity, 'ID'>>(
       {
-        EntityName: 'MJ: Users',
-        ExtraFilter: 'IsActive = 1',
-        OrderBy: 'Name ASC',
-        MaxRows: DEFAULT_RECIPIENT_DIRECTORY_LIMIT,
-        Fields: ['ID', 'Name', 'Email'],
+        EntityName: 'MJ: Inbox Governance Policies',
+        ExtraFilter: `ScopeLevel = 'User' AND UserID = '${EscapeSQLString(userId)}' AND IsActive = 1`,
+        OrderBy: 'Priority ASC',
+        MaxRows: 1,
+        Fields: ['ID'],
         ResultType: 'simple',
       },
       this.provider.CurrentUser,
     );
-    if (!res.Success) return [];
-    return res.Results.filter((u) => Boolean(u.Email)).map((u) => ({
-      ID: u.ID,
-      Name: u.Name,
-      Address: u.Email,
-      Organization: 'MemberJunction Directory',
-      EntityName: 'MJ: Users',
-      IsExternal: false,
-    }));
+    if (!res.Success || res.Results.length === 0) return null;
+    return res.Results[0]?.ID ?? null;
   }
 
-  private mapChannelType(row: RawRow): InboxChannelTypeModel {
-    const caps = safeParseRecord<Record<string, unknown>>(asString(row['CapabilitiesJSON']), {});
-    const shapeRaw = asString(caps['Shape'], 'Mail');
-    const shape = shapeRaw === 'Conversation' || shapeRaw === 'Ticket' ? shapeRaw : 'Mail';
-    const catRaw = asString(row['Category'], 'FirstParty');
-    const category = catRaw === 'OpenApp' || catRaw === 'Custom' ? catRaw : 'FirstParty';
+  private async loadInboxPromptOptions(): Promise<{
+    Triage: InboxPromptOptionModel[];
+    Draft: InboxPromptOptionModel[];
+  }> {
+    if (!this.provider.EntityByName('MJ: AI Prompts')) {
+      return { Triage: [], Draft: [] };
+    }
+    const rv = RunView.FromMetadataProvider(this.provider);
+    const res = await rv.RunView<Pick<MJAIPromptEntity, 'ID' | 'Name' | 'Description'>>(
+      {
+        EntityName: 'MJ: AI Prompts',
+        ExtraFilter: `Status = 'Active' AND (Category = 'Inbox' OR Name LIKE 'Inbox:%')`,
+        OrderBy: 'Name ASC',
+        Fields: ['ID', 'Name', 'Description'],
+        ResultType: 'simple',
+      },
+      this.provider.CurrentUser,
+    );
+    if (!res.Success) return { Triage: [], Draft: [] };
+
+    const all: InboxPromptOptionModel[] = res.Results.map((p) => ({
+      ID: p.ID,
+      Name: p.Name,
+      Description: p.Description,
+    }));
+    const triage = all.filter((p) => /triage|categoriz|prioritiz/i.test(p.Name));
+    const draft = all.filter((p) => /draft|reply|compose/i.test(p.Name));
 
     return {
-      ID: asString(row['ID']),
-      Name: asString(row['Name']),
-      DisplayName: asString(row['DisplayName'] ?? row['Name']),
-      DriverClass: asString(row['DriverClass']),
-      Category: category,
-      AuthMode: asString(row['AuthMode'], 'OAuthDelegated'),
-      Icon: asString(row['Icon'], 'fa-solid fa-envelope'),
-      BrandToken: asString(row['BrandToken']) || null,
-      IsActive: asBool(row['IsActive'], true),
+      Triage: triage.length > 0 ? triage : all,
+      Draft: draft.length > 0 ? draft : all,
+    };
+  }
+
+  private async loadInitialPromotionTargets(): Promise<InboxPromotionTargetModel[]> {
+    return this.SearchPromotionTargets('');
+  }
+
+  private async loadRecipientCandidates(
+    internalDomains: ReadonlyArray<string>,
+  ): Promise<InboxRecipientCandidate[]> {
+    const rv = RunView.FromMetadataProvider(this.provider);
+    const out: InboxRecipientCandidate[] = [];
+    const seen = new Set<string>();
+    const add = (c: InboxRecipientCandidate) => {
+      const key = c.Address.trim().toLowerCase();
+      if (!key || !key.includes('@') || seen.has(key)) return;
+      seen.add(key);
+      out.push(c);
+    };
+
+    if (this.provider.EntityByName('MJ: Users')) {
+      const res = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>(
+        {
+          EntityName: 'MJ: Users',
+          ExtraFilter: 'IsActive = 1',
+          OrderBy: 'Name ASC',
+          MaxRows: DEFAULT_RECIPIENT_DIRECTORY_LIMIT,
+          Fields: ['ID', 'Name', 'Email'],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (res.Success) {
+        for (const u of res.Results) {
+          if (!u.Email) continue;
+          add({
+            ID: `user:${u.ID}`,
+            Name: u.Name,
+            Address: u.Email,
+            Organization: 'MemberJunction Users',
+            EntityName: 'MJ: Users',
+            IsExternal: isExternalAddress(u.Email, internalDomains),
+          });
+        }
+      }
+    }
+
+    if (this.provider.EntityByName('MJ: Employees')) {
+      const empRes = await rv.RunView<Pick<MJEmployeeEntity, 'ID' | 'FirstName' | 'LastName' | 'Email' | 'Title'>>(
+        {
+          EntityName: 'MJ: Employees',
+          ExtraFilter: 'Active = 1',
+          OrderBy: 'LastName ASC',
+          MaxRows: DEFAULT_RECIPIENT_DIRECTORY_LIMIT,
+          Fields: ['ID', 'FirstName', 'LastName', 'Email', 'Title'],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (empRes.Success) {
+        for (const e of empRes.Results) {
+          if (!e.Email) continue;
+          const fullName = [e.FirstName, e.LastName].filter(Boolean).join(' ').trim() || e.Email;
+          add({
+            ID: `emp:${e.ID}`,
+            Name: fullName,
+            Address: e.Email,
+            Organization: e.Title || 'Employee Directory',
+            EntityName: 'MJ: Employees',
+            IsExternal: isExternalAddress(e.Email, internalDomains),
+          });
+        }
+      }
+    }
+
+    if (this.provider.EntityByName('MJ: Companies')) {
+      const compRes = await rv.RunView<Pick<MJCompanyEntity, 'ID' | 'Name' | 'Domain'>>(
+        {
+          EntityName: 'MJ: Companies',
+          OrderBy: 'Name ASC',
+          MaxRows: DEFAULT_TYPEAHEAD_ENTITY_LIMIT,
+          Fields: ['ID', 'Name', 'Domain'],
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (compRes.Success) {
+        for (const c of compRes.Results) {
+          if (!c.Domain) continue;
+          const address = `info@${c.Domain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}`;
+          add({
+            ID: `company:${c.ID}`,
+            Name: c.Name,
+            Address: address,
+            Organization: c.Name,
+            EntityName: 'MJ: Companies',
+            IsExternal: isExternalAddress(address, internalDomains),
+          });
+        }
+      }
+    }
+
+    return out;
+  }
+
+  private mapChannelType(row: InboxChannelTypeRow): InboxChannelTypeModel {
+    const caps = safeParseRecord<ParsedCapabilities>(row.CapabilitiesJSON, {});
+    const shape =
+      caps.Shape === 'Conversation' || caps.Shape === 'Ticket' ? caps.Shape : 'Mail';
+    const readStateMode =
+      caps.ReadStateMode === 'SourceToMJ' || caps.ReadStateMode === 'LocalOnly'
+        ? caps.ReadStateMode
+        : 'Bidirectional';
+
+    return {
+      ID: row.ID,
+      Name: row.Name,
+      DisplayName: row.DisplayName || row.Name,
+      DriverClass: row.DriverClass,
+      Category: MapChannelCategory(row.Category),
+      AuthMode: row.AuthMode,
+      Icon: row.Icon || 'fa-solid fa-envelope',
+      BrandToken: row.BrandToken ?? null,
+      IsActive: Boolean(row.IsActive),
       Capabilities: {
         Shape: shape,
-        SupportsRichHtml: asBool(caps['SupportsRichHtml'], true),
-        SupportsThreads: asBool(caps['SupportsThreads'], true),
-        SupportsAttachments: asBool(caps['SupportsAttachments'], true),
-        ReadStateMode: 'Bidirectional',
-        CachePolicy: asString(caps['CachePolicy']) === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
-        ExternalAudienceAware: asBool(caps['ExternalAudienceAware'], true),
+        SupportsRichHtml: caps.SupportsRichHtml ?? true,
+        SupportsThreads: caps.SupportsThreads ?? true,
+        SupportsAttachments: caps.SupportsAttachments ?? true,
+        ReadStateMode: readStateMode,
+        CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
+        ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
       },
     };
   }
 
   private mapAccount(
-    row: RawRow,
+    row: InboxAccountRow,
     channelById: UUIDMap<InboxChannelTypeModel>,
   ): InboxAccountModel {
-    const chTypeId = asString(row['ChannelTypeID']);
-    const ch = channelById.Get(chTypeId);
-    const scopeRaw = asString(row['AccountScope'], 'Personal');
-    const scope =
-      scopeRaw === 'OrgShared' || scopeRaw === 'NativeVirtual' ? scopeRaw : 'Personal';
-    const healthRaw = asString(row['HealthStatus'], 'Healthy');
-    const health =
-      healthRaw === 'ReauthRequired' || healthRaw === 'Throttled' || healthRaw === 'Disconnected'
-        ? healthRaw
-        : 'Healthy';
-
+    const ch = channelById.Get(row.ChannelTypeID);
     return {
-      ID: asString(row['ID']),
-      ChannelTypeID: chTypeId,
-      ChannelTypeName: ch?.Name ?? asString(row['ChannelType'], 'Channel'),
+      ID: row.ID,
+      ChannelTypeID: row.ChannelTypeID,
+      ChannelTypeName: ch?.Name ?? row.ChannelType ?? 'Channel',
       DriverClass: ch?.DriverClass ?? 'Unknown',
-      Category: ch?.Category ?? 'FirstParty',
-      DisplayLabel: asString(row['DisplayLabel'], 'Connected Account'),
-      AddressOrHandle: asString(row['AddressOrHandle']),
-      AccountScope: scope,
-      HealthStatus: health,
-      LastSyncedAt: asString(row['LastSyncedAt']) || null,
-      IsActive: asBool(row['IsActive'], true),
+      Category: ch?.Category ?? 'Custom',
+      DisplayLabel: row.DisplayLabel || 'Connected Account',
+      AddressOrHandle: row.AddressOrHandle ?? '',
+      AccountScope: MapAccountScope(row.AccountScope),
+      HealthStatus: MapAccountHealth(row.HealthStatus),
+      LastSyncedAt: toIsoString(row.LastSyncedAt) || null,
+      IsActive: Boolean(row.IsActive),
     };
   }
 
   private mapThreadRow(
-    row: RawRow,
+    row: InboxThreadRow,
     accountById: UUIDMap<InboxAccountModel>,
     channelById: UUIDMap<InboxChannelTypeModel>,
+    summary: InboxThreadSummaryRow | undefined,
   ): InboxThreadModel {
-    const accountId = asString(row['AccountID']);
-    const acct = accountById.Get(accountId);
+    const acct = accountById.Get(row.AccountID);
     const ch = acct ? channelById.Get(acct.ChannelTypeID) : undefined;
-    const statusRaw = asString(row['Status'], 'Open');
-    const status =
-      statusRaw === 'Snoozed' || statusRaw === 'Archived' || statusRaw === 'Deleted'
-        ? statusRaw
-        : 'Open';
+    const participants: InboxParticipantModel[] = (summary?.Participants ?? []).map((p) => ({
+      Name: p.Name || p.Address,
+      Address: p.Address,
+      Role: p.Role ?? 'To',
+      IsExternal: Boolean(p.IsExternal),
+    }));
 
     return {
-      ID: asString(row['ID']),
-      AccountID: accountId,
+      ID: row.ID,
+      AccountID: row.AccountID,
       ChannelTypeID: acct?.ChannelTypeID ?? '',
       ChannelDisplayName: ch?.DisplayName ?? acct?.ChannelTypeName ?? 'Inbox',
       ChannelDriverClass: ch?.DriverClass ?? acct?.DriverClass ?? '',
-      ChannelCategory: ch?.Category ?? 'FirstParty',
+      ChannelCategory: ch?.Category ?? 'Custom',
       ChannelShape: ch?.Capabilities.Shape ?? 'Mail',
-      Subject: asString(row['Subject'], '(No subject)'),
-      Snippet: asString(row['Snippet']),
-      SenderName: asString(row['LastSenderName'] ?? row['SenderName'], 'Unknown Sender'),
-      SenderAddress: asString(row['LastSenderAddress'] ?? row['SenderAddress']),
-      Participants: safeParseArray<InboxParticipantModel>(asString(row['ParticipantsJSON'])),
-      LastActivityAt: asString(row['LastMessageAt'] ?? row['__mj_UpdatedAt'] ?? new Date().toISOString()),
-      Status: status,
-      IsRead: asBool(row['IsRead'], false),
-      IsStarred: asBool(row['IsStarred'], false),
-      NeedsReply: asBool(row['NeedsReply'], !asBool(row['IsRead'], false)),
-      IsExternalAudience: asBool(row['IsExternalAudience'], false),
-      HasSentMessage: asBool(row['HasSentMessage'], false),
-      MessageCount: asNumber(row['MessageCount'], 1),
-      MessagesPerHour: asNumber(row['MessagesPerHour'], 1),
-      MentionsCurrentUser: asBool(row['MentionsCurrentUser'], false),
-      SnoozedUntil: asString(row['SnoozedUntil']) || null,
-      AudienceHash: asString(row['AudienceHash']) || null,
-      Tags: [],
-      PromotionState: 'None',
+      Subject: row.Subject || '(No subject)',
+      Snippet: row.Snippet ?? '',
+      SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
+      SenderAddress: summary?.SenderAddress ?? '',
+      Participants: participants,
+      LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
+      Status: MapThreadStatus(row.Status),
+      IsRead: Boolean(row.IsRead),
+      IsStarred: Boolean(row.IsStarred),
+      NeedsReply: Boolean(row.NeedsReply),
+      IsExternalAudience: Boolean(row.IsExternalAudience),
+      HasSentMessage: Boolean(summary?.HasSentMessage),
+      MessageCount: typeof row.MessageCount === 'number' ? row.MessageCount : 1,
+      MessagesPerHour: typeof summary?.MessagesPerHour === 'number' ? summary.MessagesPerHour : 1,
+      MentionsCurrentUser: Boolean(summary?.MentionsCurrentUser),
+      SnoozedUntil: toIsoString(row.SnoozedUntil) || null,
+      AudienceHash: null,
+      Tags: summary?.Tags ? [...summary.Tags] : [],
+      PromotionState: row.PromotionState ?? 'None',
       EntityLinks: [],
       Messages: [],
+      IsHydrated: false,
+      HydrationError: null,
     };
   }
 
-  private mapMessageRow(row: RawRow): InboxMessageModel {
-    const kindRaw = asString(row['MessageKind'], 'Original');
-    const kind =
-      kindRaw === 'Reply' || kindRaw === 'Reply All' || kindRaw === 'Forward' || kindRaw === 'Draft'
-        ? kindRaw
-        : 'Original';
+  private mapMessageRow(row: InboxMessageRow, threadIsExternalAudience: boolean): InboxMessageModel {
+    const rawAttachments = safeParseArray<{
+      ID?: string;
+      FileName?: string;
+      ContentType?: string;
+      SizeBytes?: number;
+      ScanStatus?: 'Clean' | 'Pending' | 'Blocked';
+    }>(row.AttachmentsJSON);
+    const recipients = safeParseArray<InboxParticipantModel>(row.RecipientsJSON);
+    const hasExternalRecipient = recipients.some((r) => Boolean(r.IsExternal));
 
     return {
-      ID: asString(row['ID']),
-      ThreadID: asString(row['ThreadID']),
-      MessageKind: kind,
-      Direction: asString(row['Direction']) === 'Outbound' ? 'Outbound' : 'Inbound',
-      SenderName: asString(row['SenderName'], 'Unknown'),
-      SenderAddress: asString(row['SenderAddress']),
-      Recipients: safeParseArray<InboxParticipantModel>(asString(row['RecipientsJSON'])),
-      Subject: asString(row['Subject']),
-      BodyPlainText: asString(row['BodyPlainText']),
-      BodyHTML: asString(row['BodyHTML']) || null,
-      SentOrReceivedAt: asString(row['ReceivedAt'] ?? row['SentAt'] ?? row['__mj_CreatedAt']),
-      IsExternalAudience: asBool(row['IsExternalAudience'], false),
-      OutboxState: this.normalizeOutboxState(asString(row['OutboxState'])),
-      OutboxSendsAt: asString(row['OutboxSendsAt']) || null,
+      ID: row.ID,
+      ThreadID: row.ThreadID,
+      MessageKind: row.MessageKind,
+      Direction: row.Direction,
+      SenderName: row.SenderName || row.SenderAddress || 'Unknown',
+      SenderAddress: row.SenderAddress ?? '',
+      Recipients: recipients,
+      Subject: row.Subject ?? '',
+      BodyPlainText: row.BodyPlainText ?? '',
+      BodyHTML: row.BodyHTML ?? null,
+      SentOrReceivedAt: toIsoString(row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt),
+      IsExternalAudience: hasExternalRecipient || threadIsExternalAudience,
+      OutboxState: MapOutboxState(row.OutboxState),
+      OutboxSendsAt: toIsoString(row.OutboxSendsAt) || null,
+      Attachments: rawAttachments
+        .filter((a) => Boolean(a.FileName))
+        .map((a, idx) => ({
+          ID: a.ID ?? `${row.ID}-att-${idx}`,
+          FileName: a.FileName!,
+          ContentType: a.ContentType ?? 'application/octet-stream',
+          SizeBytes: typeof a.SizeBytes === 'number' ? a.SizeBytes : 0,
+          ScanStatus: a.ScanStatus,
+        })),
     };
   }
 
-  private mapEntityLinkRow(row: RawRow): InboxEntityLinkModel {
-    const stateRaw = asString(row['State'], 'Proposed');
-    const state =
-      stateRaw === 'Confirmed' || stateRaw === 'Dismissed' || stateRaw === 'Corrected'
-        ? stateRaw
-        : 'Proposed';
+  private mapEntityLinkRow(
+    row: InboxEntityLinkRow,
+    reanchored: ReanchoredInboxLinkRow | undefined,
+  ): InboxEntityLinkModel {
+    const parsedAnchor = safeParseRecord<ParsedTextQuoteAnchor>(row.TextQuoteAnchorJSON, {});
+    const matchedText =
+      (reanchored?.MatchedText && reanchored.MatchedText.trim()) ||
+      (parsedAnchor.Exact && parsedAnchor.Exact.trim()) ||
+      '';
+    const startOffset =
+      reanchored?.Anchor?.Matched === true
+        ? reanchored.Anchor.StartOffset
+        : typeof parsedAnchor.StartOffset === 'number'
+          ? parsedAnchor.StartOffset
+          : null;
+    const endOffset =
+      reanchored?.Anchor?.Matched === true
+        ? reanchored.Anchor.EndOffset
+        : typeof parsedAnchor.EndOffset === 'number'
+          ? parsedAnchor.EndOffset
+          : null;
+
+    const displayName =
+      (row.TargetDisplayName && row.TargetDisplayName.trim()) ||
+      matchedText ||
+      (row.TargetEntity && row.TargetEntity.trim()) ||
+      'Linked Record';
 
     return {
-      ID: asString(row['ID']),
-      ThreadID: asString(row['ThreadID']),
-      MessageID: asString(row['MessageID']) || null,
-      EntityID: asString(row['TargetEntityID']),
-      EntityName: asString(row['TargetEntity'] ?? row['EntityName'], 'Record'),
-      RecordID: asString(row['TargetRecordID']),
-      DisplayName: asString(row['DisplayName'] ?? row['MatchedText'], 'Linked Record'),
-      MatchedText: asString(row['MatchedText']),
-      State: state,
-      Confidence: typeof row['Confidence'] === 'number' ? row['Confidence'] : null,
-    };
-  }
-
-  private mapRuleRow(row: RawRow): InboxRuleModel {
-    const cond = safeParseRecord<Record<string, unknown>>(asString(row['ConditionsJSON']), {});
-    const act = safeParseRecord<Record<string, unknown>>(asString(row['ActionsJSON']), {});
-    const scopeRaw = asString(row['Scope'], 'User');
-    const scope = scopeRaw === 'Org Lock' || scopeRaw === 'Org Default' ? scopeRaw : 'User';
-
-    return {
-      ID: asString(row['ID']),
-      Name: asString(row['Name'], 'Untitled Rule'),
-      Scope: scope,
-      Priority: asNumber(row['Priority'], 100),
-      ConditionField: (asString(cond['Field'], 'SubjectContains') as InboxRuleModel['ConditionField']),
-      ConditionValue: asString(cond['Value']),
-      ActionType: (asString(act['Type'], 'ApplyTag') as InboxRuleModel['ActionType']),
-      ActionValue: asString(act['Value']),
-      IsActive: asBool(row['IsActive'], true),
+      ID: row.ID,
+      ThreadID: row.ThreadID,
+      MessageID: reanchored?.MessageID ?? row.MessageID ?? null,
+      EntityID: row.TargetEntityID,
+      EntityName: row.TargetEntity ?? 'Record',
+      RecordID: row.TargetRecordID,
+      DisplayName: displayName,
+      MatchedText: matchedText,
+      StartOffset: startOffset,
+      EndOffset: endOffset,
+      State: MapEntityLinkState(reanchored?.State ?? row.State),
+      Confidence: typeof row.Confidence === 'number' ? row.Confidence : null,
     };
   }
 
@@ -683,6 +2158,7 @@ export class InboxRemoteDataAdapter {
     effectiveJson: string | undefined,
     lockedJson: string | undefined,
     appliedJson: string | undefined,
+    userPolicyID: string | null,
   ): InboxEffectiveGovernanceState {
     const baseline = CreateFailClosedGovernancePolicy();
     const parsedPolicy = safeParseRecord<Partial<InboxGovernancePolicyModel>>(effectiveJson, {});
@@ -690,21 +2166,7 @@ export class InboxRemoteDataAdapter {
       EffectivePolicy: { ...baseline, ...parsedPolicy },
       LockedByTier: safeParseRecord<InboxEffectiveGovernanceState['LockedByTier']>(lockedJson, {}),
       AppliedPolicyIDs: safeParseArray<string>(appliedJson),
+      UserPolicyID: userPolicyID,
     };
-  }
-
-  private normalizeOutboxState(
-    raw: string | undefined,
-  ): InboxSendResultModel['OutboxState'] {
-    switch (raw) {
-      case 'Queued':
-      case 'Sending':
-      case 'Sent':
-      case 'Cancelled':
-      case 'Failed':
-        return raw;
-      default:
-        return 'None';
-    }
   }
 }

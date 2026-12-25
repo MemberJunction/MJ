@@ -11,6 +11,7 @@ export interface InboxSendMessageInput {
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string;
+  AttachmentsJSON?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
   ComposeTarget?: InboxComposeTargetInput;

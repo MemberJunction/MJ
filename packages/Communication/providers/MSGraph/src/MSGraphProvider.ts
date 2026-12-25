@@ -56,6 +56,7 @@ import {
     DownloadAttachmentResult,
     MessageFolder,
     MessageAttachment,
+    OutboundMessageAttachment,
     ProviderOperation,
     MessageResult,
     ProcessedMessage,
@@ -509,12 +510,27 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         }
     }
 
+    private buildGraphFileAttachments(
+        attachments: ReadonlyArray<OutboundMessageAttachment> | undefined
+    ): Array<Record<string, unknown>> {
+        if (!attachments || attachments.length === 0) {
+            return [];
+        }
+        return attachments.map((att) => ({
+            '@odata.type': '#microsoft.graph.fileAttachment',
+            name: att.FileName,
+            contentType: att.ContentType,
+            contentBytes: att.ContentBase64,
+        }));
+    }
+
     private async patchAndSendDraft(
         client: Client,
         userBaseUri: string,
         draft: { id?: string; conversationId?: string; internetMessageId?: string } | undefined,
         patchPayload: Record<string, unknown>,
-        useImmutableId: boolean
+        useImmutableId: boolean,
+        attachments?: ReadonlyArray<OutboundMessageAttachment>
     ): Promise<{ MessageID: string; ThreadID?: string; InternetMessageID?: string }> {
         const draftId = draft?.id?.trim();
         if (!draftId) {
@@ -530,6 +546,15 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             patched = (await patchReq.patch(patchPayload)) as
                 | { id?: string; conversationId?: string; internetMessageId?: string }
                 | undefined;
+
+            const graphAttachments = this.buildGraphFileAttachments(attachments);
+            for (const att of graphAttachments) {
+                let attReq = client.api(`${userBaseUri}/messages/${safeDraftId}/attachments`);
+                if (useImmutableId) {
+                    attReq = attReq.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+                }
+                await attReq.post(att);
+            }
         } catch (patchErr) {
             await this.cleanupUnsentDraft(client, userBaseUri, draftId, useImmutableId);
             throw patchErr;
@@ -762,6 +787,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     value: value
                 }));
             }
+            const graphAttachments = this.buildGraphFileAttachments(message.Attachments);
+            if (graphAttachments.length > 0) {
+                (sendMail.message as Record<string, unknown>).attachments = graphAttachments;
+            }
 
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
             const userBaseUri: string = this.getUserBaseUri(creds, senderEmail);
@@ -920,11 +949,23 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 if (explicitSubject) {
                     patchPayload.subject = explicitSubject;
                 }
-                const sent = await this.patchAndSendDraft(client, userBaseUri, draft, patchPayload, useImmutableId);
+                const sent = await this.patchAndSendDraft(
+                    client,
+                    userBaseUri,
+                    draft,
+                    patchPayload,
+                    useImmutableId,
+                    params.Message.Attachments
+                );
                 return {
                     Success: true,
                     Result: sent,
                 };
+            }
+
+            const replyAttachments = this.buildGraphFileAttachments(params.Message.Attachments);
+            if (replyAttachments.length > 0) {
+                (reply.message as Record<string, unknown>).attachments = replyAttachments;
             }
 
             const sendMessagePath: string = `${userBaseUri}/messages/${safeMessageId}/reply`;
@@ -1196,11 +1237,23 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 if (explicitSubject) {
                     patchPayload.subject = explicitSubject;
                 }
-                const sent = await this.patchAndSendDraft(client, userBaseUri, draft, patchPayload, useImmutableId);
+                const sent = await this.patchAndSendDraft(
+                    client,
+                    userBaseUri,
+                    draft,
+                    patchPayload,
+                    useImmutableId,
+                    params.Attachments
+                );
                 return {
                     Success: true,
                     Result: sent,
                 };
+            }
+
+            const fwdAttachments = this.buildGraphFileAttachments(params.Attachments);
+            if (fwdAttachments.length > 0) {
+                forward.message = { attachments: fwdAttachments };
             }
 
             const sendMessagePath: string = `${userBaseUri}/messages/${safeMessageId}/forward`;

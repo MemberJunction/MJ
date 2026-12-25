@@ -25,6 +25,17 @@ import type {
 import type { CommunicationStructuredError } from "./StructuredError";
 
 /**
+ * Attachment payload supplied when composing, replying to, or forwarding an outbound message.
+ */
+export type OutboundMessageAttachment = {
+    ID?: string;
+    FileName: string;
+    ContentType: string;
+    ContentBase64: string;
+    SizeBytes?: number;
+};
+
+/**
  * Information about a single recipient
  */
 export class MessageRecipient {
@@ -92,6 +103,11 @@ export class Message {
      * Recipients to send a copy of the message to without revealing their email addresses to the other recipients, typically an email address
      */
     public BCCRecipients?: string[];
+
+    /**
+     * Optional file attachments to include when dispatching the message.
+     */
+    public Attachments?: OutboundMessageAttachment[];
 
     /**
      * The date and time to send the message, if not provided the message will be sent immediately
@@ -737,6 +753,11 @@ export type ForwardMessageParams = {
     * The recipients to send a blind copy of the forwarded message to
     */
     BCCRecipients?: string[];
+
+    /**
+     * Optional file attachments to include on the forwarded message.
+     */
+    Attachments?: OutboundMessageAttachment[];
 
     /**
      * Provider-specific context data, as on the other message operations. MS Graph reads

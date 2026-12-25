@@ -38,6 +38,7 @@ import {
   ExtractInitials,
   FormatShortTime,
   InboxDomListenerBag,
+  InboxIdsEqual,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -47,6 +48,9 @@ export interface InboxThreadDetailControllerOptions {
   OnBeforeThreadAction?: (args: BeforeThreadActionEventArgs) => void;
   OnAfterThreadAction?: (args: AfterThreadActionEventArgs) => void;
   OnThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<boolean> | boolean;
+  /** Optional unified action dispatcher supplied by workspace controller so button & keyboard paths are identical. */
+  OnExecuteThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<void> | void;
+  OnRetryHydrateThread?: (threadID: string) => Promise<void> | void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
@@ -164,7 +168,7 @@ export class MJInboxThreadDetailController {
     }
 
     const entityStrip = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-    for (const link of thread.EntityLinks.filter((l) => l.State !== 'Dismissed')) {
+    for (const link of thread.EntityLinks.filter((l) => l.State !== 'Dismissed' && l.State !== 'Retracted')) {
       const pill = CreateBtn(
         doc,
         'mj-inbox-entity-pill',
@@ -198,17 +202,47 @@ export class MJInboxThreadDetailController {
   }
 
   private async triggerThreadAction(threadID: string, action: InboxThreadActionKind): Promise<void> {
+    if (this.options.OnExecuteThreadAction) {
+      await this.options.OnExecuteThreadAction(threadID, action);
+      return;
+    }
     const before = new BeforeThreadActionEventArgs(threadID, action);
     this.options.OnBeforeThreadAction?.(before);
     if (before.Cancel) {
       return;
     }
-    const ok = this.options.OnThreadAction ? await this.options.OnThreadAction(threadID, action) : true;
-    this.options.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, action, ok));
+    let ok = false;
+    let errorMessage: string | null = null;
+    try {
+      ok = this.options.OnThreadAction ? await this.options.OnThreadAction(threadID, action) : true;
+    } catch (err) {
+      ok = false;
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+    this.options.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, action, ok, errorMessage));
   }
 
   private buildMessagesSection(doc: Document, thread: InboxThreadModel): HTMLElement {
     const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+    if (thread.HydrationError) {
+      const errBox = CreateEl(doc, 'div', 'mj-inbox-preflight');
+      errBox.dataset['testid'] = 'inbox-hydration-error';
+      errBox.dataset['severity'] = 'Blocking';
+      const row = CreateEl(doc, 'div', 'mj-inbox-toast-row');
+      row.appendChild(CreateEl(doc, 'span', undefined, `Unable to load messages: ${thread.HydrationError}`));
+      if (this.options.OnRetryHydrateThread) {
+        const retryBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Retry', 'inbox-hydration-retry-btn');
+        this.listeners.Add(retryBtn, 'click', () => {
+          void this.options.OnRetryHydrateThread?.(thread.ID);
+        });
+        row.appendChild(retryBtn);
+      }
+      errBox.appendChild(row);
+      list.appendChild(errBox);
+      if (thread.Messages.length === 0) {
+        return list;
+      }
+    }
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const surface = DecideSurface(thread, threshold);
     const isExpanded = this.expandedCollapsedThreads.has(thread.ID);
@@ -259,7 +293,10 @@ export class MJInboxThreadDetailController {
     card.appendChild(head);
 
     const activeLinks = thread.EntityLinks.filter(
-      (l) => l.State !== 'Dismissed' && (!l.MessageID || l.MessageID === message.ID),
+      (l) =>
+        l.State !== 'Dismissed' &&
+        l.State !== 'Retracted' &&
+        (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
     );
 
     if (message.BodyHTML && message.BodyHTML.trim()) {
@@ -308,15 +345,23 @@ export class MJInboxThreadDetailController {
   ): void {
     const ranges = links
       .map((link) => {
-        const idx =
-          typeof link.StartOffset === 'number' && typeof link.EndOffset === 'number'
-            ? link.StartOffset
-            : text.indexOf(link.MatchedText);
+        if (
+          typeof link.StartOffset === 'number' &&
+          typeof link.EndOffset === 'number' &&
+          link.StartOffset >= 0 &&
+          link.EndOffset > link.StartOffset &&
+          link.EndOffset <= text.length
+        ) {
+          return { Start: link.StartOffset, End: link.EndOffset, Link: link };
+        }
+        const matched = link.MatchedText.trim();
+        if (!matched) {
+          return null;
+        }
+        const idx = text.indexOf(link.MatchedText);
         if (idx < 0) return null;
-        const end =
-          typeof link.EndOffset === 'number' && typeof link.StartOffset === 'number'
-            ? link.EndOffset
-            : idx + link.MatchedText.length;
+        const end = idx + link.MatchedText.length;
+        if (end <= idx || end > text.length) return null;
         return { Start: idx, End: end, Link: link };
       })
       .filter((r): r is { Start: number; End: number; Link: InboxEntityLinkModel } => r !== null)
@@ -324,14 +369,16 @@ export class MJInboxThreadDetailController {
 
     let cursor = 0;
     for (const range of ranges) {
-      if (range.Start < cursor || range.End > text.length) continue;
+      if (range.Start < cursor || range.End <= range.Start || range.End > text.length) continue;
+      const snippet = text.slice(range.Start, range.End);
+      if (!snippet.trim()) continue;
       if (range.Start > cursor) {
         container.appendChild(doc.createTextNode(text.slice(cursor, range.Start)));
       }
       const btn = CreateBtn(
         doc,
         'mj-inbox-inline-entity-btn',
-        text.slice(range.Start, range.End),
+        snippet,
         `inbox-inline-link-${range.Link.ID}`,
       );
       this.listeners.Add(btn, 'click', (evt) => {
@@ -462,10 +509,23 @@ export class MJInboxThreadDetailController {
     this.options.OnBeforeLinkFeedback?.(before);
     if (before.Cancel) return;
 
-    const ok = this.options.OnSubmitLinkFeedback
-      ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
-      : true;
+    let ok = false;
+    try {
+      ok = this.options.OnSubmitLinkFeedback
+        ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
+        : true;
+    } catch {
+      ok = false;
+    }
     this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
-    this.CloseHovercard();
+    if (ok) {
+      this.CloseHovercard();
+    } else {
+      this.hovercardState = {
+        ...this.hovercardState,
+        ErrorMessage: `Unable to ${feedback.toLowerCase()} entity link.`,
+      };
+      this.renderHovercard();
+    }
   }
 }

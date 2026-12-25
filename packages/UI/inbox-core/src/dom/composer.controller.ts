@@ -1,7 +1,10 @@
 /**
  * L1 Vanilla DOM Controller #3: `MJInboxComposerController`.
- * Inline Reply / Reply All / Forward composer with user-requested `Draft Reply`,
- * External-Audience Guardrail (AudienceHash + confirm checkbox), and 10s Server Undo Outbox trigger.
+ * Inline Reply / Reply All / Forward composer with:
+ * - Per-thread unsent draft preservation across refreshes and state updates
+ * - Server-authoritative HMAC AudienceHash preview (never client-made hashes) + two-step TOCTOU re-confirm
+ * - User-requested `Draft Reply` gated by monotonic governance
+ * - External-Audience Guardrail and 10s Server Undo Outbox / Pending Approval handling
  */
 
 import {
@@ -18,6 +21,8 @@ import {
   BeforeReplySendEventArgs,
 } from '../events/inbox-events.js';
 import type {
+  InboxAudiencePreviewRequest,
+  InboxAudiencePreviewResult,
   InboxDraftRequestModel,
   InboxDraftResultModel,
   InboxEffectiveGovernanceState,
@@ -30,6 +35,7 @@ import {
   CreateBtn,
   CreateEl,
   InboxDomListenerBag,
+  InboxIdsEqual,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxComposerController}. */
@@ -41,6 +47,7 @@ export interface InboxComposerControllerOptions {
   OnBeforeReplySend?: (args: BeforeReplySendEventArgs) => void;
   OnAfterReplySend?: (args: AfterReplySendEventArgs) => void;
   OnSendReply?: (payload: InboxReplySubmission) => Promise<InboxSendResultModel>;
+  OnPreviewAudience?: (request: InboxAudiencePreviewRequest) => Promise<InboxAudiencePreviewResult>;
   OnBeforeDraftReply?: (args: BeforeDraftReplyEventArgs) => void;
   OnAfterDraftReply?: (args: AfterDraftReplyEventArgs) => void;
   OnDraftReply?: (request: InboxDraftRequestModel) => Promise<InboxDraftResultModel>;
@@ -51,10 +58,13 @@ export class MJInboxComposerController {
   private container: HTMLElement | null = null;
   private options: InboxComposerControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
+  private readonly draftsByThread = new Map<string, InboxComposerDraftState>();
   private draft: InboxComposerDraftState | null = null;
   private lastThreadId: string | null = null;
   private statusNotice: string | null = null;
   private isSending = false;
+  private isPreviewingAudience = false;
+  private previewSeq = 0;
 
   constructor(options: InboxComposerControllerOptions) {
     this.options = { ...options };
@@ -67,24 +77,114 @@ export class MJInboxComposerController {
   }
 
   public Update(next: Partial<InboxComposerControllerOptions>): void {
+    const prevThread = this.options.Thread;
+    const prevGov = this.options.Governance;
     this.options = { ...this.options, ...next };
     const nextThread = next.Thread !== undefined ? next.Thread : this.options.Thread;
-    if ((nextThread?.ID ?? null) !== this.lastThreadId) {
+    const nextId = nextThread?.ID ?? null;
+    const prevKey = this.lastThreadId?.toLowerCase() ?? null;
+    const nextKey = nextId?.toLowerCase() ?? null;
+
+    if (nextKey !== prevKey) {
+      if (prevKey && this.draft) {
+        this.draftsByThread.set(prevKey, this.draft);
+      }
       this.syncThread(nextThread, next.InitialMode ?? this.options.InitialMode ?? 'reply');
+      this.Render();
+      return;
     }
-    this.Render();
+
+    // Same thread updated (e.g. Starred, Read, Hydrated, Governance updated):
+    // NEVER discard the user's in-progress reply draft!
+    if (nextThread && this.draft) {
+      const hydratedRecipients =
+        this.draft.To.length === 0 &&
+        this.draft.CC.length === 0 &&
+        this.draft.Mode !== 'forward' &&
+        !this.draft.BodyPlainText.trim();
+      if (hydratedRecipients) {
+        const fresh = CreateThreadReplyDraft(
+          nextThread,
+          this.draft.Mode === 'replyAll' ? 'replyAll' : 'reply',
+          this.options.CurrentUserAddress,
+        );
+        this.draft = {
+          ...this.draft,
+          To: fresh.To,
+          CC: fresh.CC,
+          ServerAudienceHash: fresh.ServerAudienceHash,
+        };
+        if (this.draft.Mode === 'replyAll' && this.draft.To.length + this.draft.CC.length > 0) {
+          void this.refreshAudiencePreview();
+        }
+        this.Render();
+        return;
+      }
+
+      // If user had not yet received a Reply hash and thread just hydrated one for unaltered reply mode, adopt it.
+      if (
+        this.draft.Mode === 'reply' &&
+        !this.draft.ServerAudienceHash &&
+        nextThread.AudienceHash
+      ) {
+        this.draft = { ...this.draft, ServerAudienceHash: nextThread.AudienceHash };
+      }
+
+      // Preserve focus & typing when only unrelated thread metadata changed (e.g. Star / MarkRead).
+      const textarea = this.container?.querySelector<HTMLTextAreaElement>(
+        '[data-testid="inbox-composer-textarea"]',
+      );
+      const isTyping = Boolean(textarea && this.container?.ownerDocument.activeElement === textarea);
+      const govChanged =
+        prevGov.EffectivePolicy.AllowAgentDrafting !==
+          this.options.Governance.EffectivePolicy.AllowAgentDrafting ||
+        prevGov.EffectivePolicy.UndoWindowSeconds !==
+          this.options.Governance.EffectivePolicy.UndoWindowSeconds;
+      if (isTyping && !govChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
+        this.updateSendButtonState();
+        return;
+      }
+      if (govChanged || prevThread?.AudienceHash !== nextThread.AudienceHash) {
+        this.Render();
+      }
+      return;
+    }
+
+    if (!nextThread && this.draft) {
+      this.draft = null;
+      this.Render();
+    }
   }
 
   public SetMode(mode: 'reply' | 'replyAll' | 'forward'): void {
     if (!this.options.Thread) return;
-    this.draft = CreateThreadReplyDraft(this.options.Thread, mode, this.options.CurrentUserAddress);
+    const prevBody = this.draft?.BodyPlainText ?? '';
+    const nextDraft = CreateThreadReplyDraft(
+      this.options.Thread,
+      mode,
+      this.options.CurrentUserAddress,
+    );
+    // Preserve typed user text when switching between reply and replyAll.
+    if (prevBody.trim() && mode !== 'forward') {
+      nextDraft.BodyPlainText = prevBody;
+    }
+    // Always clear stale audience hash when switching away from canonical Reply.
+    if (mode !== 'reply') {
+      nextDraft.ServerAudienceHash = null;
+    }
+    this.draft = nextDraft;
     this.statusNotice = null;
+    this.saveActiveDraft();
     this.Render();
+    if (mode === 'replyAll' && nextDraft.To.length + nextDraft.CC.length > 0) {
+      void this.refreshAudiencePreview();
+    }
   }
 
   public InsertDraftText(text: string): void {
     if (!this.draft) return;
     this.draft = { ...this.draft, BodyPlainText: text };
+    this.saveActiveDraft();
     this.Render();
   }
 
@@ -93,12 +193,23 @@ export class MJInboxComposerController {
     textarea?.focus();
   }
 
+  public GetDraftSnapshot(): InboxComposerDraftState | null {
+    return this.draft ? { ...this.draft } : null;
+  }
+
   public Render(): void {
     if (!this.container) return;
+    const doc = this.container.ownerDocument;
+    const prevTextarea = this.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="inbox-composer-textarea"]',
+    );
+    const hadFocus = Boolean(prevTextarea && doc.activeElement === prevTextarea);
+    const selStart = prevTextarea?.selectionStart ?? null;
+    const selEnd = prevTextarea?.selectionEnd ?? null;
+
     this.listeners.Clear();
     ClearEl(this.container);
 
-    const doc = this.container.ownerDocument;
     if (!this.options.Thread || !this.draft) {
       return;
     }
@@ -127,16 +238,26 @@ export class MJInboxComposerController {
     this.listeners.Add(textarea, 'input', () => {
       if (!this.draft) return;
       this.draft = { ...this.draft, BodyPlainText: textarea.value };
+      this.saveActiveDraft();
       this.updateSendButtonState();
     });
     card.appendChild(textarea);
 
     if (this.statusNotice) {
-      card.appendChild(CreateEl(doc, 'div', 'mj-inbox-composer-bar', this.statusNotice));
+      const notice = CreateEl(doc, 'div', 'mj-inbox-composer-bar', this.statusNotice);
+      notice.dataset['testid'] = 'inbox-composer-status';
+      card.appendChild(notice);
     }
 
     card.appendChild(this.buildFooter(doc, validation));
     this.container.appendChild(card);
+
+    if (hadFocus) {
+      textarea.focus();
+      if (selStart !== null && selEnd !== null) {
+        textarea.setSelectionRange(selStart, selEnd);
+      }
+    }
   }
 
   public Destroy(): void {
@@ -147,10 +268,69 @@ export class MJInboxComposerController {
     }
   }
 
+  private saveActiveDraft(): void {
+    if (this.lastThreadId && this.draft) {
+      this.draftsByThread.set(this.lastThreadId.toLowerCase(), this.draft);
+    }
+  }
+
   private syncThread(thread: InboxThreadModel | null, mode: 'reply' | 'replyAll' | 'forward'): void {
     this.lastThreadId = thread?.ID ?? null;
     this.statusNotice = null;
-    this.draft = thread ? CreateThreadReplyDraft(thread, mode, this.options.CurrentUserAddress) : null;
+    if (!thread) {
+      this.draft = null;
+      return;
+    }
+    const saved = this.draftsByThread.get(thread.ID.toLowerCase());
+    if (saved) {
+      this.draft = saved;
+      return;
+    }
+    this.draft = CreateThreadReplyDraft(thread, mode, this.options.CurrentUserAddress);
+    this.saveActiveDraft();
+  }
+
+  private async refreshAudiencePreview(): Promise<void> {
+    if (!this.draft || !this.options.OnPreviewAudience) return;
+    const allRecipients = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC];
+    if (allRecipients.length === 0) return;
+
+    const seq = ++this.previewSeq;
+    const targetThreadId = this.draft.ThreadID;
+    const targetMode = this.draft.Mode;
+    const messageKind =
+      targetMode === 'replyAll' ? 'Reply All' : targetMode === 'forward' ? 'Forward' : 'Reply';
+    this.isPreviewingAudience = true;
+    try {
+      const res = await this.options.OnPreviewAudience({
+        AccountID: this.draft.AccountID,
+        ThreadID: targetThreadId,
+        MessageKind: messageKind,
+        Recipients: allRecipients,
+      });
+      if (seq !== this.previewSeq || !this.draft) return;
+      if (this.draft.ThreadID !== targetThreadId || this.draft.Mode !== targetMode) return;
+      if (res.Success) {
+        const to = res.Recipients.filter((r) => (r.Role ?? 'To') === 'To');
+        const cc = res.Recipients.filter((r) => r.Role === 'CC');
+        const bcc = res.Recipients.filter((r) => r.Role === 'BCC');
+        this.draft = {
+          ...this.draft,
+          To: to.length > 0 ? to : this.draft.To,
+          CC: cc,
+          BCC: bcc,
+          ServerAudienceHash: res.AudienceHash ?? null,
+        };
+        this.saveActiveDraft();
+      }
+    } catch {
+      // Fall back cleanly to two-step server AudienceHash confirmation on send.
+    } finally {
+      if (seq === this.previewSeq) {
+        this.isPreviewingAudience = false;
+        this.Render();
+      }
+    }
   }
 
   private buildRouteBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
@@ -168,7 +348,9 @@ export class MJInboxComposerController {
       modeTabs.appendChild(btn);
     }
 
-    const recipientsLabel = [...draft.To, ...draft.CC].map((r) => r.Address).join(', ') || 'No recipients yet';
+    const recipientsLabel =
+      [...draft.To, ...draft.CC].map((r) => r.Address).filter(Boolean).join(', ') ||
+      'No recipients yet';
     const dest = CreateEl(doc, 'span', undefined, `To: ${recipientsLabel}`);
     bar.append(modeTabs, dest);
     return bar;
@@ -185,9 +367,22 @@ export class MJInboxComposerController {
     input.value = draft.To.map((r) => r.Address).join(', ');
     this.listeners.Add(input, 'change', () => {
       if (!this.draft) return;
-      const parsed = ParseRecipientInput(input.value, 'To', this.options.Governance.EffectivePolicy.InternalDomains);
-      this.draft = { ...this.draft, To: parsed, ExternalAcknowledged: false, ServerAudienceHash: null };
+      const parsed = ParseRecipientInput(
+        input.value,
+        'To',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+      );
+      this.draft = {
+        ...this.draft,
+        To: parsed,
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+      };
+      this.saveActiveDraft();
       this.Render();
+      if (parsed.length > 0) {
+        void this.refreshAudiencePreview();
+      }
     });
     bar.append(CreateEl(doc, 'span', undefined, 'Forward To:'), input);
     return bar;
@@ -217,6 +412,7 @@ export class MJInboxComposerController {
     this.listeners.Add(checkbox, 'change', () => {
       if (!this.draft) return;
       this.draft = { ...this.draft, ExternalAcknowledged: checkbox.checked };
+      this.saveActiveDraft();
       this.updateSendButtonState();
     });
     ackLabel.append(checkbox, doc.createTextNode('Confirm external send'));
@@ -260,12 +456,12 @@ export class MJInboxComposerController {
 
     leftGroup.append(sendBtn, draftBtn);
 
-    const hint = CreateEl(
-      doc,
-      'span',
-      'mj-inbox-mono-tag',
-      `AudienceHash: ${validation.EffectiveAudienceHash.slice(0, 12)}`,
-    );
+    const hashLabel = this.isPreviewingAudience
+      ? 'Verifying audience...'
+      : validation.EffectiveAudienceHash
+        ? `AudienceHash: ${validation.EffectiveAudienceHash.slice(0, 12)}`
+        : 'Audience: verified on send';
+    const hint = CreateEl(doc, 'span', 'mj-inbox-mono-tag', hashLabel);
 
     footer.append(leftGroup, hint);
     return footer;
@@ -273,7 +469,9 @@ export class MJInboxComposerController {
 
   private updateSendButtonState(): void {
     if (!this.container || !this.draft) return;
-    const sendBtn = this.container.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]');
+    const sendBtn = this.container.querySelector<HTMLButtonElement>(
+      '[data-testid="inbox-composer-send-btn"]',
+    );
     if (!sendBtn) return;
     const validation = ValidateComposerDraft(this.draft, this.options.Governance);
     sendBtn.disabled = this.isSending || !validation.CanSend;
@@ -303,19 +501,25 @@ export class MJInboxComposerController {
     this.statusNotice = 'Generating editable draft for your review...';
     this.Render();
 
-    const result: InboxDraftResultModel = this.options.OnDraftReply
-      ? await this.options.OnDraftReply(request)
-      : {
-          Success: true,
-          BodyPlainText: `Thanks for the update on "${this.options.Thread?.Subject ?? ''}". I have reviewed the details and will follow up shortly.`,
-          Cautions: ['Review recipient list before sending.'],
-        };
+    let result: InboxDraftResultModel;
+    try {
+      result = this.options.OnDraftReply
+        ? await this.options.OnDraftReply(request)
+        : {
+            Success: true,
+            BodyPlainText: `Thanks for the update on "${this.options.Thread?.Subject ?? ''}". I have reviewed the details and will follow up shortly.`,
+            Cautions: ['Review recipient list before sending.'],
+          };
+    } catch (err) {
+      result = { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
 
     this.draft = {
       ...this.draft,
       IsDraftingAI: false,
       BodyPlainText: result.Success && result.BodyPlainText ? result.BodyPlainText : this.draft.BodyPlainText,
     };
+    this.saveActiveDraft();
     this.statusNotice = result.Success
       ? 'Draft inserted for human review — edit freely before sending.'
       : (result.ErrorMessage ?? 'Unable to generate draft reply.');
@@ -325,11 +529,23 @@ export class MJInboxComposerController {
 
   private async handleSend(): Promise<void> {
     if (!this.draft || this.isSending) return;
-    const validation = ValidateComposerDraft(this.draft, this.options.Governance);
+    let validation = ValidateComposerDraft(this.draft, this.options.Governance);
     if (!validation.CanSend) {
       this.statusNotice = validation.BlockingReason;
       this.Render();
       return;
+    }
+
+    // Obtain a server HMAC AudienceHash before external sends when none is cached yet.
+    if (validation.HasExternalRecipients && !validation.EffectiveAudienceHash && this.options.OnPreviewAudience) {
+      await this.refreshAudiencePreview();
+      if (!this.draft) return;
+      validation = ValidateComposerDraft(this.draft, this.options.Governance);
+      if (!validation.CanSend) {
+        this.statusNotice = validation.BlockingReason;
+        this.Render();
+        return;
+      }
     }
 
     const payload = BuildReplySubmission(this.draft, validation);
@@ -340,25 +556,51 @@ export class MJInboxComposerController {
     this.isSending = true;
     this.Render();
 
-    const result: InboxSendResultModel = this.options.OnSendReply
-      ? await this.options.OnSendReply(payload)
-      : {
-          Success: true,
-          ThreadID: payload.ThreadID,
-          MessageID: `outbox-${Date.now()}`,
-          OutboxState: 'Queued',
-          OutboxSendsAt: new Date(
-            Date.now() + this.options.Governance.EffectivePolicy.UndoWindowSeconds * 1000,
-          ).toISOString(),
-          AudienceHash: payload.ExpectedAudienceHash,
-        };
+    let result: InboxSendResultModel;
+    try {
+      result = this.options.OnSendReply
+        ? await this.options.OnSendReply(payload)
+        : {
+            Success: true,
+            ThreadID: payload.ThreadID,
+            MessageID: `outbox-${Date.now()}`,
+            OutboxState: 'Queued',
+            OutboxSendsAt: new Date(
+              Date.now() + this.options.Governance.EffectivePolicy.UndoWindowSeconds * 1000,
+            ).toISOString(),
+            AudienceHash: payload.ExpectedAudienceHash ?? undefined,
+          };
+    } catch (err) {
+      result = {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
 
     this.isSending = false;
     if (result.Success && this.options.Thread) {
+      this.draftsByThread.delete(this.options.Thread.ID.toLowerCase());
       this.draft = CreateThreadReplyDraft(this.options.Thread, 'reply', this.options.CurrentUserAddress);
-      this.statusNotice = 'Queued in Server Undo Outbox.';
+      this.statusNotice =
+        result.OutboxState === 'Pending Approval'
+          ? 'Queued for human approval (pending review).'
+          : result.OutboxState === 'Sent'
+            ? 'Reply sent.'
+            : 'Queued in Server Undo Outbox.';
     } else if (!result.Success) {
-      this.statusNotice = result.ErrorMessage ?? 'Send failed.';
+      // Two-step server AudienceHash recovery: adopt returned HMAC hash and require re-confirmation.
+      if (result.AudienceHash && this.draft) {
+        this.draft = {
+          ...this.draft,
+          ServerAudienceHash: result.AudienceHash,
+          ExternalAcknowledged: false,
+        };
+        this.saveActiveDraft();
+        this.statusNotice = `${result.ErrorMessage ?? 'Please confirm the verified audience'} — check Confirm external send and click Send again.`;
+      } else {
+        this.statusNotice = result.ErrorMessage ?? 'Send failed.';
+      }
     }
     this.Render();
     this.options.OnAfterReplySend?.(new AfterReplySendEventArgs(payload, result));

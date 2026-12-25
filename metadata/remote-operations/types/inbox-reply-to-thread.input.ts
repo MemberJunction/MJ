@@ -9,6 +9,7 @@ export interface InboxReplyToThreadInput {
   Subject?: string;
   BodyPlainText: string;
   BodyHTML?: string;
+  AttachmentsJSON?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
   CalendarResponse?: InboxCalendarRsvpResponseInput;

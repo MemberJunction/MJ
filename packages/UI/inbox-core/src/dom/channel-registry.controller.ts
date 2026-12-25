@@ -24,7 +24,14 @@ export interface InboxChannelRegistryControllerOptions {
   OnClose?: () => void;
   OnSyncAccount?: (accountID: string) => Promise<void> | void;
   OnOpenConnectedAccounts?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
-  OnRegisterDownstreamPlugin?: (plugin: InboxChannelTypeModel) => void;
+  /**
+   * Optional host handler for registering a downstream channel plugin.
+   * When omitted, the "+ Register Downstream Plugin" tab is hidden so the UI never fakes
+   * an unpersisted registration that vanishes on refresh.
+   */
+  OnRegisterDownstreamPlugin?: (
+    plugin: InboxChannelTypeModel,
+  ) => Promise<{ Success: boolean; Plugin?: InboxChannelTypeModel; ErrorMessage?: string } | void> | void;
 }
 
 /** Standalone L1 Vanilla DOM Connected Accounts & Channel Plugin Registry modal controller. */
@@ -36,6 +43,7 @@ export class MJInboxChannelRegistryController {
   private draftDisplayName = '';
   private draftDriverClass = '';
   private draftAuthMode = 'NativeMJAuth';
+  private registerError: string | null = null;
 
   constructor(options: InboxChannelRegistryControllerOptions) {
     this.options = {
@@ -54,14 +62,19 @@ export class MJInboxChannelRegistryController {
     this.options = {
       ...this.options,
       ...next,
+      IsOpen: next.IsOpen !== undefined ? next.IsOpen : this.options.IsOpen,
       ChannelTypes: next.ChannelTypes ? [...next.ChannelTypes] : this.options.ChannelTypes,
       Accounts: next.Accounts ? [...next.Accounts] : this.options.Accounts,
     };
+    if (!this.options.OnRegisterDownstreamPlugin && this.activeTab === 'register') {
+      this.activeTab = 'active';
+    }
     this.Render();
   }
 
   public Open(tab: 'active' | 'register' = 'active'): void {
-    this.activeTab = tab;
+    this.activeTab = tab === 'register' && this.options.OnRegisterDownstreamPlugin ? 'register' : 'active';
+    this.registerError = null;
     this.Update({ IsOpen: true });
   }
 
@@ -132,18 +145,26 @@ export class MJInboxChannelRegistryController {
       this.Render();
     });
 
-    const registerTabBtn = CreateBtn(doc, 'mj-inbox-mode-tab', '+ Register Downstream Plugin', 'inbox-channels-tab-register');
-    registerTabBtn.setAttribute('role', 'tab');
-    registerTabBtn.setAttribute('aria-selected', String(this.activeTab === 'register'));
-    this.listeners.Add(registerTabBtn, 'click', () => {
-      this.activeTab = 'register';
-      this.Render();
-    });
-
-    tabs.append(activeTabBtn, registerTabBtn);
+    tabs.appendChild(activeTabBtn);
+    if (this.options.OnRegisterDownstreamPlugin) {
+      const registerTabBtn = CreateBtn(
+        doc,
+        'mj-inbox-mode-tab',
+        '+ Register Downstream Plugin',
+        'inbox-channels-tab-register',
+      );
+      registerTabBtn.setAttribute('role', 'tab');
+      registerTabBtn.setAttribute('aria-selected', String(this.activeTab === 'register'));
+      this.listeners.Add(registerTabBtn, 'click', () => {
+        this.activeTab = 'register';
+        this.registerError = null;
+        this.Render();
+      });
+      tabs.appendChild(registerTabBtn);
+    }
     body.appendChild(tabs);
 
-    if (this.activeTab === 'active') {
+    if (this.activeTab === 'active' || !this.options.OnRegisterDownstreamPlugin) {
       body.appendChild(this.buildActiveList(doc));
     } else {
       body.appendChild(this.buildRegisterPluginForm(doc));
@@ -238,39 +259,60 @@ export class MJInboxChannelRegistryController {
     grid.append(nameField, driverField);
     form.appendChild(grid);
 
+    if (this.registerError) {
+      form.appendChild(CreateEl(doc, 'div', 'mj-inbox-preflight', this.registerError));
+    }
+
     const registerBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Register Channel Plugin', 'inbox-plugin-register-btn');
     this.listeners.Add(registerBtn, 'click', () => {
-      const displayName = this.draftDisplayName.trim();
-      const driverClass = this.draftDriverClass.trim();
-      if (!displayName || !driverClass) return;
-      const nextPlugin: InboxChannelTypeModel = {
-        ID: `plugin-${driverClass.toLowerCase()}`,
-        Name: displayName,
-        DisplayName: displayName,
-        DriverClass: driverClass,
-        Category: 'OpenApp',
-        AuthMode: this.draftAuthMode,
-        Icon: 'fa-solid fa-plug',
-        IsActive: true,
-        Capabilities: {
-          Shape: 'Ticket',
-          SupportsRichHtml: true,
-          SupportsThreads: true,
-          SupportsAttachments: true,
-          ReadStateMode: 'Bidirectional',
-          CachePolicy: 'NoCache',
-          ExternalAudienceAware: true,
-        },
-      };
-      this.options.OnRegisterDownstreamPlugin?.(nextPlugin);
-      this.draftDisplayName = '';
-      this.draftDriverClass = '';
-      this.activeTab = 'active';
-      this.Render();
+      void this.handleRegisterPlugin();
     });
     form.appendChild(registerBtn);
 
     return form;
+  }
+
+  private async handleRegisterPlugin(): Promise<void> {
+    if (!this.options.OnRegisterDownstreamPlugin) return;
+    const displayName = this.draftDisplayName.trim();
+    const driverClass = this.draftDriverClass.trim();
+    if (!displayName || !driverClass) return;
+
+    const nextPlugin: InboxChannelTypeModel = {
+      ID: `plugin-${driverClass.toLowerCase()}`,
+      Name: displayName,
+      DisplayName: displayName,
+      DriverClass: driverClass,
+      Category: 'OpenApp',
+      AuthMode: this.draftAuthMode,
+      Icon: 'fa-solid fa-plug',
+      IsActive: true,
+      Capabilities: {
+        Shape: 'Ticket',
+        SupportsRichHtml: true,
+        SupportsThreads: true,
+        SupportsAttachments: true,
+        ReadStateMode: 'Bidirectional',
+        CachePolicy: 'NoCache',
+        ExternalAudienceAware: true,
+      },
+    };
+    try {
+      const res = await this.options.OnRegisterDownstreamPlugin(nextPlugin);
+      if (res && res.Success === false) {
+        this.registerError = res.ErrorMessage ?? 'Unable to register channel plugin.';
+        this.Render();
+        return;
+      }
+      this.registerError = null;
+      this.draftDisplayName = '';
+      this.draftDriverClass = '';
+      this.activeTab = 'active';
+      this.Render();
+    } catch (err) {
+      this.registerError = err instanceof Error ? err.message : String(err);
+      this.Render();
+    }
   }
 
   private buildFooter(doc: Document): HTMLElement {

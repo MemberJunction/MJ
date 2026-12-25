@@ -39,10 +39,32 @@ export interface InboxComposerValidation {
   HasExternalRecipients: boolean;
   ExternalRecipients: InboxParticipantModel[];
   RequiresExternalAck: boolean;
-  EffectiveAudienceHash: string;
+  /** Strictly a server-issued HMAC AudienceHash (or `null` when none has been issued for this exact audience). Never a client-computed hash. */
+  EffectiveAudienceHash: string | null;
+  /** Local UI fingerprint used solely to detect audience edits between server previews. */
+  PreviewFingerprint: string;
   CanRequestAIDraft: boolean;
   AIDraftDisabledReason: string | null;
   BlockingReason: string | null;
+}
+
+/** Check whether an email/recipient address is syntactically plausible (mirrors server validation). */
+export function IsPlausibleRecipientAddress(address: string): boolean {
+  const trimmed = address.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    return false;
+  }
+  const atIndex = trimmed.indexOf('@');
+  if (atIndex <= 0 || atIndex !== trimmed.lastIndexOf('@')) {
+    return false;
+  }
+  const domain = trimmed.slice(atIndex + 1);
+  return (
+    domain.length >= 3 &&
+    domain.includes('.') &&
+    !domain.startsWith('.') &&
+    !domain.endsWith('.')
+  );
 }
 
 /** Compute a deterministic, stable L0 preview fingerprint for an audience set. */
@@ -144,46 +166,71 @@ export function CreateThreadReplyDraft(
   let toList: InboxParticipantModel[] = [];
   let ccList: InboxParticipantModel[] = [];
 
-  if (mode === 'reply') {
-    toList = [
-      {
-        Name: thread.SenderName,
-        Address: thread.SenderAddress,
-        Role: 'To',
-        IsExternal: thread.IsExternalAudience,
-      },
-    ];
-  } else if (mode === 'replyAll') {
+  const nonDraftMessages = thread.Messages.filter(
+    (m) => m.MessageKind !== 'Draft' && m.OutboxState !== 'Cancelled',
+  );
+  const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
+  const latestAny = nonDraftMessages[nonDraftMessages.length - 1] ?? thread.Messages[thread.Messages.length - 1];
+  const anchorMsg = latestInbound ?? latestAny;
+
+  if (mode === 'reply' || mode === 'replyAll') {
     const unique = new Map<string, InboxParticipantModel>();
     const add = (p: InboxParticipantModel, role: 'To' | 'CC') => {
-      const key = p.Address.trim().toLowerCase();
-      if (!key || key === selfLower || unique.has(key)) return;
-      unique.set(key, { ...p, Role: role });
+      const addr = p.Address.trim();
+      const key = addr.toLowerCase();
+      if (!addr || key === selfLower || unique.has(key)) return;
+      unique.set(key, {
+        Name: p.Name.trim() || addr,
+        Address: addr,
+        Role: role,
+        IsExternal: p.IsExternal,
+      });
     };
-    add(
-      {
-        Name: thread.SenderName,
-        Address: thread.SenderAddress,
-        Role: 'To',
-        IsExternal: thread.IsExternalAudience,
-      },
-      'To',
-    );
-    for (const participant of thread.Participants) {
-      add(participant, participant.Role === 'CC' ? 'CC' : 'To');
+
+    if (anchorMsg && anchorMsg.Direction === 'Inbound' && anchorMsg.SenderAddress.trim()) {
+      add(
+        {
+          Name: anchorMsg.SenderName,
+          Address: anchorMsg.SenderAddress,
+          Role: 'To',
+          IsExternal: anchorMsg.IsExternalAudience || thread.IsExternalAudience,
+        },
+        'To',
+      );
+    } else if (thread.SenderAddress.trim()) {
+      add(
+        {
+          Name: thread.SenderName,
+          Address: thread.SenderAddress,
+          Role: 'To',
+          IsExternal: thread.IsExternalAudience,
+        },
+        'To',
+      );
     }
+
+    if (mode === 'replyAll' || unique.size === 0) {
+      const sourceRecipients = anchorMsg?.Recipients ?? [];
+      for (const rec of sourceRecipients) {
+        add(rec, rec.Role === 'CC' ? 'CC' : unique.size === 0 ? 'To' : 'CC');
+      }
+      for (const participant of thread.Participants) {
+        add(participant, participant.Role === 'CC' ? 'CC' : unique.size === 0 ? 'To' : 'CC');
+      }
+    }
+
     for (const participant of unique.values()) {
-      if (participant.Role === 'CC') {
+      if (participant.Role === 'CC' && mode === 'replyAll') {
         ccList.push(participant);
       } else {
-        toList.push(participant);
+        toList.push({ ...participant, Role: 'To' });
       }
     }
   }
 
-  const baseSubject = thread.Subject.replace(/^(re|fwd):\s*/i, '').trim();
+  const baseSubject = thread.Subject.replace(/^(re|fwd|fw):\s*/i, '').trim();
   const subjectPrefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
-  const latestMessage = thread.Messages[thread.Messages.length - 1];
+  const latestMessage = anchorMsg;
   const initialBody =
     mode === 'forward' && latestMessage
       ? `\n\n---------- Forwarded message ----------\nFrom: ${latestMessage.SenderName} <${latestMessage.SenderAddress}>\nSubject: ${thread.Subject}\n\n${latestMessage.BodyPlainText}`
@@ -201,7 +248,9 @@ export function CreateThreadReplyDraft(
     Attachments: [],
     ExternalAcknowledged: false,
     IsDraftingAI: false,
-    ServerAudienceHash: thread.AudienceHash ?? null,
+    // `Inbox.GetThread` computes `AudienceHash` strictly for the canonical `'Reply'` audience.
+    // Never reuse it for `replyAll` or `forward` — those obtain their own server HMAC hash.
+    ServerAudienceHash: mode === 'reply' ? (thread.AudienceHash ?? null) : null,
   };
 }
 
@@ -229,11 +278,15 @@ export function ValidateComposerDraft(
   governance: InboxEffectiveGovernanceState,
 ): InboxComposerValidation {
   const allRecipients = [...draft.To, ...draft.CC, ...draft.BCC];
+  const invalidRecipient = allRecipients.find((r) => !IsPlausibleRecipientAddress(r.Address));
   const externalRecipients = allRecipients.filter((r) => r.IsExternal);
   const hasExternal = externalRecipients.length > 0;
   const requiresExternalAck = hasExternal;
   const effectiveAudienceHash =
-    draft.ServerAudienceHash ?? ComputePreviewAudienceHash(allRecipients);
+    draft.ServerAudienceHash && draft.ServerAudienceHash.trim().length > 0
+      ? draft.ServerAudienceHash.trim()
+      : null;
+  const previewFingerprint = ComputePreviewAudienceHash(allRecipients);
 
   const canRequestAIDraft = governance.EffectivePolicy.AllowAgentDrafting;
   const aiDraftDisabledReason = canRequestAIDraft
@@ -245,6 +298,10 @@ export function ValidateComposerDraft(
     blockingReason = 'Select a connected account before sending.';
   } else if (allRecipients.length === 0) {
     blockingReason = 'Add at least one recipient before sending.';
+  } else if (invalidRecipient) {
+    blockingReason = invalidRecipient.Address.trim()
+      ? `Invalid recipient address "${invalidRecipient.Address.trim()}".`
+      : 'Recipient is missing a valid address.';
   } else if (draft.Mode === 'compose' && !draft.Subject.trim()) {
     blockingReason = 'Enter a subject before sending.';
   } else if (!draft.BodyPlainText.trim()) {
@@ -259,6 +316,7 @@ export function ValidateComposerDraft(
     ExternalRecipients: externalRecipients,
     RequiresExternalAck: requiresExternalAck,
     EffectiveAudienceHash: effectiveAudienceHash,
+    PreviewFingerprint: previewFingerprint,
     CanRequestAIDraft: canRequestAIDraft,
     AIDraftDisabledReason: aiDraftDisabledReason,
     BlockingReason: blockingReason,
@@ -278,7 +336,7 @@ export function BuildComposeSubmission(
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
     Attachments: [...draft.Attachments],
-    ExpectedAudienceHash: validation.EffectiveAudienceHash,
+    ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: draft.ExternalAcknowledged,
   };
 }
@@ -296,7 +354,8 @@ export function BuildReplySubmission(
     Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ExpectedAudienceHash: validation.EffectiveAudienceHash,
+    ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
+    ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: draft.ExternalAcknowledged,
   };
 }

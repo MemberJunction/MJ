@@ -1112,17 +1112,23 @@ export interface InboxListSnapshotsForRecordOutput {
 /** Input for `Inbox.ListThreads`. */
 export interface InboxListThreadsInput {
   AccountID?: string;
+  ChannelTypeID?: string;
   Status?: string;
   CategoryID?: string;
   Priority?: string;
   UnreadOnly?: boolean;
+  StarredOnly?: boolean;
+  NeedsReplyOnly?: boolean;
+  HasSentOnly?: boolean;
   TagName?: string;
+  StartRow?: number;
   Limit?: number;
 }
 
 /** Output of `Inbox.ListThreads` and `Inbox.Search`. */
 export interface InboxListThreadsOutput {
   ThreadsJSON: string;
+  ThreadSummariesJSON?: string;
   TotalCount: number;
 }
 
@@ -1130,6 +1136,30 @@ export interface InboxListThreadsOutput {
 export interface InboxMarkReadInput {
   ThreadID: string;
   IsRead: boolean;
+}
+
+/** Channel-specific compose target for multi-source `Inbox.PreviewAudience` calls. */
+export type InboxPreviewComposeTargetInput =
+  | { Source: 'Email' }
+  | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
+  | { Source: 'Teams'; ChatID: string };
+
+/** Input for `Inbox.PreviewAudience`. */
+export interface InboxPreviewAudienceInput {
+  AccountID?: string;
+  ThreadID?: string;
+  MessageKind: string;
+  RecipientsJSON?: string;
+  ComposeTarget?: InboxPreviewComposeTargetInput;
+}
+
+/** Output of `Inbox.PreviewAudience`. */
+export interface InboxPreviewAudienceOutput {
+  Success: boolean;
+  RecipientsJSON: string;
+  HasExternalRecipient: boolean;
+  AudienceHash?: string;
+  ErrorMessage?: string;
 }
 
 /** Input for `Inbox.PreviewPromotion`. */
@@ -1162,6 +1192,7 @@ export interface InboxReplyToThreadInput {
   Subject?: string;
   BodyPlainText: string;
   BodyHTML?: string;
+  AttachmentsJSON?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
   CalendarResponse?: InboxCalendarRsvpResponseInput;
@@ -1284,9 +1315,16 @@ export interface InboxSendMessageInput {
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string;
+  AttachmentsJSON?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
   ComposeTarget?: InboxComposeTargetInput;
+}
+
+/** Input for `Inbox.SetStarred`. */
+export interface InboxSetStarredInput {
+  ThreadID: string;
+  IsStarred: boolean;
 }
 
 /** Input for `Inbox.SubmitLinkFeedback`. */
@@ -4302,7 +4340,7 @@ export class InboxListThreadsOperation extends BaseRemotableOperation<InboxListT
     public readonly OperationKey = "Inbox.ListThreads";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_7d6b7d2338fdf5ce";
+    public readonly ContractFingerprint = "ro_fp_0444acb4a7ead768";
 }
 
 // ============================================================
@@ -4319,6 +4357,22 @@ export class InboxMarkReadOperation extends BaseRemotableOperation<InboxMarkRead
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_9921c6dfc664585f";
+}
+
+// ============================================================
+// Inbox.PreviewAudience — Inbox: Preview Audience
+// ============================================================
+/**
+ * Inbox: Preview Audience
+ * Resolves server-authoritative recipient classification and keyed HMAC-SHA-256 AudienceHash for Compose, Reply, Reply All, or Forward before sending.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.PreviewAudience'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxPreviewAudienceOperation extends BaseRemotableOperation<InboxPreviewAudienceInput, InboxPreviewAudienceOutput> {
+    public readonly OperationKey = "Inbox.PreviewAudience";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_89e9964c513fb8f7";
 }
 
 // ============================================================
@@ -4350,7 +4404,7 @@ export class InboxReplyToThreadOperation extends BaseRemotableOperation<InboxRep
     public readonly OperationKey = "Inbox.ReplyToThread";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_4154c7b46d5d0f1d";
+    public readonly ContractFingerprint = "ro_fp_2a2fb5f9af899501";
 }
 
 // ============================================================
@@ -4414,7 +4468,7 @@ export class InboxSearchOperation extends BaseRemotableOperation<InboxSearchInpu
     public readonly OperationKey = "Inbox.Search";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_ac53f0f9f2eaccf8";
+    public readonly ContractFingerprint = "ro_fp_66a5669839548e00";
 }
 
 // ============================================================
@@ -4446,7 +4500,23 @@ export class InboxSendMessageOperation extends BaseRemotableOperation<InboxSendM
     public readonly OperationKey = "Inbox.SendMessage";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_6720c5bbf07463d5";
+    public readonly ContractFingerprint = "ro_fp_61eec9825b506b39";
+}
+
+// ============================================================
+// Inbox.SetStarred — Inbox: Set Starred
+// ============================================================
+/**
+ * Inbox: Set Starred
+ * Stars or unstars an accessible Inbox thread and propagates the state to the channel provider.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SetStarred'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSetStarredOperation extends BaseRemotableOperation<InboxSetStarredInput, InboxSimpleActionOutput> {
+    public readonly OperationKey = "Inbox.SetStarred";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_3718dbec2d3f82f5";
 }
 
 // ============================================================

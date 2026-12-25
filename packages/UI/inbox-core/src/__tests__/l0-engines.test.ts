@@ -19,6 +19,7 @@ import {
   EvaluatePreflightWarnings,
   FilterRecipientCandidates,
   IsGovernanceFieldLocked,
+  IsPlausibleRecipientAddress,
   OpenHovercardLoading,
   ParseInboxViewKey,
   ParseRecipientInput,
@@ -63,6 +64,7 @@ function makeThread(overrides: Partial<InboxThreadModel> = {}): InboxThreadModel
     MessageCount: 1,
     MessagesPerHour: 1,
     MentionsCurrentUser: false,
+    AudienceHash: 'server-hmac-reply-hash-1234',
     Tags: [],
     PromotionState: 'None',
     EntityLinks: [
@@ -85,7 +87,10 @@ function makeThread(overrides: Partial<InboxThreadModel> = {}): InboxThreadModel
         Direction: 'Inbound',
         SenderName: 'Elena Vance',
         SenderAddress: 'elena@memberorg.org',
-        Recipients: [{ Name: 'Staff', Address: 'staff@acme.internal', Role: 'To', IsExternal: false }],
+        Recipients: [
+          { Name: 'Staff', Address: 'staff@acme.internal', Role: 'To', IsExternal: false },
+          { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'CC', IsExternal: false },
+        ],
         Subject: 'Annual Membership Renewal',
         BodyPlainText: 'Hi team, please confirm our $4,500.00 renewal invoice for Elena Vance.',
         SentOrReceivedAt: '2026-12-24T12:00:00.000Z',
@@ -97,11 +102,12 @@ function makeThread(overrides: Partial<InboxThreadModel> = {}): InboxThreadModel
 }
 
 describe('L0 Stream State Engine', () => {
-  it('filters views, channels, unread-only, and computes accurate view counts', () => {
+  it('filters views, excludes Trash from Inbox, and computes accurate view counts', () => {
     const threads = [
       makeThread({ ID: 't1', Status: 'Open', IsRead: false, NeedsReply: true, IsStarred: true }),
       makeThread({ ID: 't2', Status: 'Archived', IsRead: true, NeedsReply: false, HasSentMessage: true }),
       makeThread({ ID: 't3', Status: 'Snoozed', ChannelTypeID: 'ch-teams', IsRead: true, NeedsReply: false }),
+      makeThread({ ID: 't4', Status: 'Trash', IsRead: false, NeedsReply: true, IsStarred: true }),
     ];
 
     const counts = ComputeViewCounts(threads);
@@ -149,36 +155,54 @@ describe('L0 Stream State Engine', () => {
   });
 });
 
-describe('L0 Compose & Reply Engine', () => {
+describe('L0 Compose & Reply Engine (F-1 & F-2 invariants)', () => {
   const defaultGov: InboxEffectiveGovernanceState = {
     EffectivePolicy: { ...CreateFailClosedGovernancePolicy(), InternalDomains: ['acme.internal'] },
     LockedByTier: {},
     AppliedPolicyIDs: [],
   };
 
-  it('enforces External-Audience Guardrail, AudienceHash, and AI Draft gating', () => {
-    const thread = makeThread();
+  it('never submits a client FNV hash as ExpectedAudienceHash and only reuses thread AudienceHash for Reply', () => {
+    const thread = makeThread({ AudienceHash: 'hmac-server-reply-only' });
+
+    // Reply reuses the thread's server-issued Reply hash
+    const reply = CreateThreadReplyDraft(thread, 'reply', 'staff@acme.internal');
+    expect(reply.To.map((r) => r.Address)).toEqual(['elena@memberorg.org']);
+    expect(reply.ServerAudienceHash).toBe('hmac-server-reply-only');
+
+    // Reply All has a DIFFERENT audience -> MUST NOT reuse the Reply-only hash!
     const replyAll = CreateThreadReplyDraft(thread, 'replyAll', 'staff@acme.internal');
-    expect(replyAll.To.length).toBe(1);
-    expect(replyAll.CC.length).toBe(1);
+    expect(replyAll.To.map((r) => r.Address)).toEqual(['elena@memberorg.org']);
+    expect(replyAll.CC.map((r) => r.Address)).toEqual(['alex@acme.internal']);
+    expect(replyAll.ServerAudienceHash).toBeNull();
     replyAll.BodyPlainText = 'Renewal confirmed!';
 
     const unacked = ValidateComposerDraft(replyAll, defaultGov);
     expect(unacked.HasExternalRecipients).toBe(true);
     expect(unacked.CanSend).toBe(false);
-    expect(unacked.CanRequestAIDraft).toBe(true);
+    expect(unacked.EffectiveAudienceHash).toBeNull();
+    expect(unacked.PreviewFingerprint).toBe(ComputePreviewAudienceHash([...replyAll.To, ...replyAll.CC]));
 
     replyAll.ExternalAcknowledged = true;
     const acked = ValidateComposerDraft(replyAll, defaultGov);
     expect(acked.CanSend).toBe(true);
-    expect(acked.EffectiveAudienceHash).toBe(
-      ComputePreviewAudienceHash([...replyAll.To, ...replyAll.CC]),
-    );
+    expect(acked.EffectiveAudienceHash).toBeNull();
 
-    const submission = BuildReplySubmission(replyAll, acked);
-    expect(submission.MessageKind).toBe('Reply All');
-    expect(submission.ExternalAcknowledged).toBe(true);
+    const subWithoutServerHash = BuildReplySubmission(replyAll, acked);
+    expect(subWithoutServerHash.ExpectedAudienceHash).toBeUndefined();
 
+    // Once server supplies HMAC hash, it is submitted verbatim
+    replyAll.ServerAudienceHash = 'hmac-server-reply-all-verified';
+    const verified = ValidateComposerDraft(replyAll, defaultGov);
+    expect(verified.EffectiveAudienceHash).toBe('hmac-server-reply-all-verified');
+    expect(BuildReplySubmission(replyAll, verified).ExpectedAudienceHash).toBe('hmac-server-reply-all-verified');
+
+    // Forward clears recipients and ServerAudienceHash
+    const fwd = CreateThreadReplyDraft(thread, 'forward', 'staff@acme.internal');
+    expect(fwd.To).toEqual([]);
+    expect(fwd.ServerAudienceHash).toBeNull();
+
+    // AI Draft gating when locked by Organization
     const lockedDraftGov: InboxEffectiveGovernanceState = {
       EffectivePolicy: { ...defaultGov.EffectivePolicy, AllowAgentDrafting: false },
       LockedByTier: { AllowAgentDrafting: 'Organization' },
@@ -189,19 +213,84 @@ describe('L0 Compose & Reply Engine', () => {
     expect(gated.AIDraftDisabledReason).toContain('Organization');
   });
 
-  it('builds new Compose drafts with recipient parsing and autocomplete filtering', () => {
+  it('derives Reply/Reply All from latest inbound message excluding self and rejects blank/invalid addresses', () => {
+    const thread = makeThread({
+      SenderName: 'Unknown Sender',
+      SenderAddress: '',
+      Participants: [],
+      Messages: [
+        {
+          ID: 'msg-in',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Inbound',
+          SenderName: 'Partner Lead',
+          SenderAddress: 'lead@partner.org',
+          Recipients: [
+            { Name: 'Staff', Address: 'staff@acme.internal', Role: 'To', IsExternal: false },
+            { Name: 'Teammate', Address: 'teammate@acme.internal', Role: 'CC', IsExternal: false },
+          ],
+          Subject: 'Proposal',
+          BodyPlainText: 'Attached.',
+          SentOrReceivedAt: '2026-12-24T10:00:00.000Z',
+          IsExternalAudience: true,
+        },
+        {
+          ID: 'msg-out',
+          ThreadID: 'thread-1',
+          MessageKind: 'Reply',
+          Direction: 'Outbound',
+          SenderName: 'Staff',
+          SenderAddress: 'staff@acme.internal',
+          Recipients: [{ Name: 'Partner Lead', Address: 'lead@partner.org', Role: 'To', IsExternal: true }],
+          Subject: 'Re: Proposal',
+          BodyPlainText: 'Got it.',
+          SentOrReceivedAt: '2026-12-24T11:00:00.000Z',
+          IsExternalAudience: true,
+        },
+      ],
+    });
+
+    const reply = CreateThreadReplyDraft(thread, 'reply', 'staff@acme.internal');
+    expect(reply.To.map((r) => r.Address)).toEqual(['lead@partner.org']);
+
+    const replyAll = CreateThreadReplyDraft(thread, 'replyAll', 'staff@acme.internal');
+    expect(replyAll.To.map((r) => r.Address)).toEqual(['lead@partner.org']);
+    expect(replyAll.CC.map((r) => r.Address)).toEqual(['teammate@acme.internal']);
+
+    // Blank / invalid recipient addresses must be rejected by validation!
+    expect(IsPlausibleRecipientAddress('')).toBe(false);
+    expect(IsPlausibleRecipientAddress('not-an-email')).toBe(false);
+    expect(IsPlausibleRecipientAddress('valid@example.com')).toBe(true);
+
+    const invalidDraft = CreateNewComposeDraft('acct-1');
+    invalidDraft.To = [{ Name: 'Ghost', Address: '', Role: 'To', IsExternal: false }];
+    invalidDraft.Subject = 'Hello';
+    invalidDraft.BodyPlainText = 'Body';
+    const invalidValidation = ValidateComposerDraft(invalidDraft, defaultGov);
+    expect(invalidValidation.CanSend).toBe(false);
+    expect(invalidValidation.BlockingReason).toContain('valid address');
+  });
+
+  it('builds new Compose drafts with recipient parsing, attachments, and never client FNV hash', () => {
     const draft = CreateNewComposeDraft('acct-1');
     draft.To = ParseRecipientInput('Jordan <jordan@acme.internal>, client@external.io', 'To', ['acme.internal']);
     draft.Subject = 'Quarterly Review';
     draft.BodyPlainText = 'Agenda attached.';
     draft.ExternalAcknowledged = true;
+    draft.Attachments = [
+      { ID: 'a1', FileName: 'agenda.txt', ContentType: 'text/plain', SizeBytes: 12, ContentBase64: 'SGVsbG8=' },
+    ];
 
     const validation = ValidateComposerDraft(draft, defaultGov);
     expect(validation.CanSend).toBe(true);
+    expect(validation.EffectiveAudienceHash).toBeNull();
     const sub = BuildComposeSubmission(draft, validation);
     expect(sub.To).toHaveLength(2);
     expect(sub.To[0]?.IsExternal).toBe(false);
     expect(sub.To[1]?.IsExternal).toBe(true);
+    expect(sub.ExpectedAudienceHash).toBeUndefined();
+    expect(sub.Attachments).toHaveLength(1);
 
     const matches = FilterRecipientCandidates(
       [
@@ -301,8 +390,22 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
     expect(afterPf.HasBlockingWarnings).toBe(false);
   });
 
-  it('evaluates deterministic T0 rules, unified search, hovercard bounds, and shortcuts', () => {
-    const thread = makeThread();
+  it('evaluates server-aligned deterministic T0 rules, hides Retracted links in search, and handles shortcuts', () => {
+    const thread = makeThread({
+      EntityLinks: [
+        ...makeThread().EntityLinks,
+        {
+          ID: 'link-retracted',
+          ThreadID: 'thread-1',
+          EntityID: 'ent-member',
+          EntityName: 'Members',
+          RecordID: 'rec-99',
+          DisplayName: 'Retracted Secret',
+          MatchedText: 'Retracted Secret',
+          State: 'Retracted',
+        },
+      ],
+    });
     const rules: InboxRuleModel[] = [
       {
         ID: 'r1',
@@ -311,27 +414,27 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
         Priority: 10,
         ConditionField: 'SubjectContains',
         ConditionValue: 'renewal',
-        ActionType: 'ApplyTag',
-        ActionValue: 'Renewals',
+        ActionType: 'AddTags',
+        ActionValue: 'Renewals, Billing',
         IsActive: true,
       },
       {
         ID: 'r2',
-        Name: 'Star MemberOrg',
+        Name: 'Snooze MemberOrg',
         Scope: 'User',
         Priority: 50,
         ConditionField: 'SenderDomain',
         ConditionValue: 'memberorg.org',
-        ActionType: 'Star',
-        ActionValue: 'true',
+        ActionType: 'SnoozeMinutes',
+        ActionValue: '120',
         IsActive: true,
       },
     ];
 
     const evalRes = EvaluateInboxRules(rules, thread);
     expect(evalRes.MatchedRuleIDs).toEqual(['r1', 'r2']);
-    expect(evalRes.AppliedTags).toEqual(['Renewals']);
-    expect(evalRes.ShouldStar).toBe(true);
+    expect(evalRes.AppliedTags).toEqual(['Renewals', 'Billing']);
+    expect(evalRes.SnoozeMinutes).toBe(120);
 
     const channels: InboxChannelTypeModel[] = [
       {
@@ -357,6 +460,8 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
     const searchHits = SearchInboxWorkspace('Elena', [thread], channels);
     expect(searchHits.some((h) => h.Kind === 'Thread')).toBe(true);
     expect(searchHits.some((h) => h.Kind === 'EntityRecord')).toBe(true);
+    const retractedHits = SearchInboxWorkspace('Retracted Secret', [thread], channels);
+    expect(retractedHits).toHaveLength(0);
 
     let hc = CreateClosedHovercardState();
     hc = OpenHovercardLoading(thread.EntityLinks[0]!, 1200, 750);

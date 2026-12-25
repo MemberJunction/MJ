@@ -29,6 +29,7 @@ import {
 /** Configuration passed into {@link MJInboxThreadListController}. */
 export interface InboxThreadListControllerOptions {
   Threads: InboxThreadModel[];
+  TotalCount?: number;
   ActiveView: InboxViewKey;
   SelectedThreadID: string | null;
   UnreadOnly: boolean;
@@ -40,6 +41,7 @@ export interface InboxThreadListControllerOptions {
   OnToggleUnreadOnly?: (nextUnreadOnly: boolean) => void;
   OnToggleDensity?: (nextDensity: InboxDensity) => void;
   OnClearChannelFilter?: () => void;
+  OnLoadMoreThreads?: () => void;
 }
 
 /** Standalone L1 Vanilla DOM Thread List controller. */
@@ -157,6 +159,24 @@ export class MJInboxThreadListController {
     for (const thread of this.options.Threads) {
       list.appendChild(this.buildThreadRow(doc, thread, threshold));
     }
+    if (
+      typeof this.options.TotalCount === 'number' &&
+      this.options.TotalCount > this.options.Threads.length &&
+      this.options.OnLoadMoreThreads
+    ) {
+      const wrap = CreateEl(doc, 'div', 'mj-inbox-load-more-wrap');
+      const moreBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`,
+        'inbox-load-more-threads-btn',
+      );
+      this.listeners.Add(moreBtn, 'click', () => {
+        this.options.OnLoadMoreThreads?.();
+      });
+      wrap.appendChild(moreBtn);
+      list.appendChild(wrap);
+    }
     return list;
   }
 
@@ -216,7 +236,9 @@ export class MJInboxThreadListController {
       meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ext', 'External'));
     }
 
-    const activeLinks = thread.EntityLinks.filter((l) => l.State !== 'Dismissed');
+    const activeLinks = thread.EntityLinks.filter(
+      (l) => l.State !== 'Dismissed' && l.State !== 'Retracted',
+    );
     if (activeLinks.length > 0) {
       meta.appendChild(
         CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', `${activeLinks.length} linked`),

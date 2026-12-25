@@ -49,6 +49,7 @@ import {
   InboxMarkReadServerOperation,
   InboxArchiveOrSnoozeServerOperation,
   InboxOutboxDispatcher,
+  InboxPreviewAudienceServerOperation,
   InboxPreviewPromotionServerOperation,
   InboxPromotionSinkRegistry,
   InboxReplyToThreadServerOperation,
@@ -56,7 +57,9 @@ import {
   InboxSaveRuleServerOperation,
   InboxSearchServerOperation,
   InboxSendDraftServerOperation,
+  InboxSendMessageServerOperation,
   InboxService,
+  InboxSetStarredServerOperation,
   InboxSubmitLinkFeedbackServerOperation,
   InboxUpdateDraftServerOperation,
   CategorizeAndTagInboxThreadAction,
@@ -804,6 +807,49 @@ function createStrictInMemoryProvider(opts: {
         if (/IsArchived\s*=\s*0/i.test(f)) {
           recognized = true;
           filtered = filtered.filter((r) => !r.IsArchived);
+        }
+        if (/IsStarred\s*=\s*1/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => Boolean(r.IsStarred));
+        }
+        if (/NeedsReply\s*=\s*1/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => Boolean(r.NeedsReply));
+        }
+        if (/IsRead\s*=\s*0/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => !r.IsRead);
+        }
+        if (/IsDraft\s*=\s*0/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => !r.IsDraft);
+        }
+        if (/Direction\s*=\s*'Outbound'/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => r.Direction === 'Outbound');
+        }
+        const channelTypeEq = f.match(/\bChannelTypeID\s*=\s*'([^']+)'/i);
+        if (channelTypeEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.ChannelTypeID ?? '').toLowerCase() === channelTypeEq[1].toLowerCase());
+        }
+        const threadIdIn = f.match(/\bThreadID\s+IN\s*\(([^)]+)\)/i);
+        if (threadIdIn) {
+          recognized = true;
+          const allowed = new Set(threadIdIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
+          filtered = filtered.filter((r) => allowed.has(String(r.ThreadID ?? '').toLowerCase()));
+        }
+        const recordIdIn = f.match(/\bRecordID\s+IN\s*\(([^)]+)\)/i);
+        if (recordIdIn) {
+          recognized = true;
+          const allowed = new Set(recordIdIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
+          filtered = filtered.filter((r) => allowed.has(String(r.RecordID ?? '').toLowerCase()));
+        }
+        const outboxIn = f.match(/\bOutboxState\s+IN\s*\(([^)]+)\)/i);
+        if (outboxIn && !/SentAt\s*>=/i.test(f)) {
+          recognized = true;
+          const allowed = new Set(outboxIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')));
+          filtered = filtered.filter((r) => allowed.has(String(r.OutboxState ?? 'None')));
         }
         if (/HiddenToUser\s*=\s*0/i.test(f)) {
           recognized = true;
@@ -10262,6 +10308,460 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       expect(fwdRow.ProviderMessageID).toBe(fwdDelayedId);
       expect(JSON.parse(String(fwdRow.MetadataJSON))).toMatchObject({ internetMessageId: '<fwd-del@example.org>' });
       expect(tables['MJ: Inbox Threads'][0].MessageCount).toBe(3);
+    }
+  });
+
+  it('Cycle 2 contract: Inbox.PreviewAudience HMAC matches SendOrReply for Compose, Reply, Reply All & Forward (F-1), SetStarred persists & propagates (F-5), ListThreads returns ThreadSummaries + view paging (F-2/F-14), ListSnapshotsForRecord gates AccessibleThreadID (F-9), and Outbound Attachments work on Email & fail closed on unsupported channels (F-11)', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(
+      makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' }),
+    );
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-c2-contract-'));
+    process.env[MJ_MOCK_COMM_DIR_ENV] = tmpDir;
+
+    try {
+      const threadId = 'thr-c2-contract-1';
+      const archivedThreadId = 'thr-c2-contract-2';
+      const collabAccountId = '50000000-0000-4000-8000-000000000099';
+      const tagId = '88000000-0000-4000-8000-000000000001';
+      const linkId = '99000000-0000-4000-8000-000000000001';
+      const anchor = CreateTextQuoteAnchor(
+        'Please confirm Elena Vance renewal terms.',
+        15,
+        26,
+        TEST_SECRET,
+      );
+
+      const withGetAll = <T extends FakeRecord>(rec: T): T => ({
+        ...rec,
+        GetAll: () => {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rec)) {
+            if (typeof v !== 'function') out[k] = v;
+          }
+          return out;
+        },
+      });
+
+      const tables: Record<string, FakeRecord[]> = {
+        'MJ: Inbox Governance Policies': [
+          withGetAll(
+            makePolicy({
+              ID: ORG_POLICY_ID,
+              ScopeLevel: 'Organization',
+              UndoWindowSeconds: 10,
+              ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }),
+            }) as unknown as FakeRecord,
+          ),
+        ],
+        'MJ: Inbox Channel Types': [
+          withGetAll({
+            ID: CH_LOCAL,
+            Name: 'Local Fixture',
+            DisplayName: 'Local Mail',
+            DriverClass: 'LocalJsonMultiSource',
+            Category: 'First Party',
+            AuthMode: 'Local Fixture',
+            CapabilitiesJSON: JSON.stringify({
+              Shape: 'Mail',
+              SupportsRichHtml: true,
+              SupportsThreads: true,
+              SupportsAttachments: true,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'EncryptedBodyCache',
+              ExternalAudienceAware: true,
+            }),
+            IsActive: true,
+            Save: async () => true,
+          }),
+          withGetAll({
+            ID: CH_COLLAB,
+            Name: 'MJ Collaboration',
+            DisplayName: 'MJ Spaces',
+            DriverClass: 'MJCollaboration',
+            Category: 'First Party',
+            AuthMode: 'Native MJ Auth',
+            CapabilitiesJSON: JSON.stringify({
+              Shape: 'Conversation',
+              SupportsRichHtml: false,
+              SupportsThreads: true,
+              SupportsAttachments: false,
+              ReadStateMode: 'Bidirectional',
+              CachePolicy: 'NoCache',
+              ExternalAudienceAware: false,
+            }),
+            IsActive: true,
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Accounts': [
+          withGetAll({
+            ID: ACCOUNT_ID,
+            ChannelTypeID: CH_LOCAL,
+            OwnerUserID: USER_ALICE_ID,
+            AccountScope: 'Personal',
+            DisplayLabel: 'Alice Local',
+            AddressOrHandle: 'alice@example.org',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+            Save: async () => true,
+          }),
+          withGetAll({
+            ID: collabAccountId,
+            ChannelTypeID: CH_COLLAB,
+            OwnerUserID: USER_ALICE_ID,
+            AccountScope: 'Native Virtual',
+            DisplayLabel: 'Alice Spaces',
+            AddressOrHandle: '@alice',
+            HealthStatus: 'Healthy',
+            IsActive: true,
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Threads': [
+          withGetAll({
+            ID: threadId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderThreadID: 'local-thr-c2',
+            Subject: 'Elena Renewal',
+            Snippet: 'Please confirm Elena Vance renewal terms.',
+            LastMessageAt: new Date('2026-12-25T10:00:00.000Z'),
+            UnreadCount: 1,
+            MessageCount: 1,
+            IsRead: false,
+            IsArchived: false,
+            IsStarred: false,
+            NeedsReply: true,
+            IsExternalAudience: true,
+            PromotionState: 'Shared Snapshot',
+            DeletionState: 'Active',
+            Status: 'Open',
+            Save: async () => true,
+          }),
+          withGetAll({
+            ID: archivedThreadId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderThreadID: 'local-thr-c2-arch',
+            Subject: 'Archived Sent Thread',
+            Snippet: 'Already handled.',
+            LastMessageAt: new Date('2026-12-24T09:00:00.000Z'),
+            UnreadCount: 0,
+            MessageCount: 1,
+            IsRead: true,
+            IsArchived: true,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            PromotionState: 'None',
+            DeletionState: 'Active',
+            Status: 'Archived',
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Messages': [
+          withGetAll({
+            ID: 'msg-c2-in-1',
+            ThreadID: threadId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderMessageID: 'local-msg-c2-1',
+            Direction: 'Inbound',
+            MessageKind: 'Original',
+            AuthoredBy: 'External Sender',
+            SourceChannelKind: 'Email',
+            SenderName: 'Elena Vance',
+            SenderAddress: 'elena@outside.io',
+            RecipientsJSON: JSON.stringify([
+              { Name: 'Alice', Address: 'alice@example.org', Role: 'To', IsExternal: false },
+              { Name: 'Teammate', Address: 'team@example.org', Role: 'CC', IsExternal: false },
+            ]),
+            Subject: 'Elena Renewal',
+            BodyPlainText: 'Please confirm Elena Vance renewal terms.',
+            ReceivedAt: new Date(),
+            IsRead: false,
+            IsDraft: false,
+            OutboxState: 'None',
+            Save: async () => true,
+          }),
+          withGetAll({
+            ID: 'msg-c2-out-arch',
+            ThreadID: archivedThreadId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderMessageID: 'local-msg-c2-arch',
+            Direction: 'Outbound',
+            MessageKind: 'Original',
+            AuthoredBy: 'Human',
+            SourceChannelKind: 'Email',
+            SenderName: 'Alice',
+            SenderAddress: 'alice@example.org',
+            RecipientsJSON: JSON.stringify([
+              { Name: 'Peer', Address: 'peer@example.org', Role: 'To', IsExternal: false },
+            ]),
+            Subject: 'Archived Sent Thread',
+            BodyPlainText: 'Already handled.',
+            SentAt: new Date('2026-12-24T09:00:00.000Z'),
+            IsRead: true,
+            IsDraft: false,
+            OutboxState: 'Sent',
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Entity Links': [
+          withGetAll({
+            ID: linkId,
+            ThreadID: threadId,
+            MessageID: 'msg-c2-in-1',
+            ResolvedForUserID: USER_ALICE_ID,
+            TargetEntityID: ENTITY_MEMBERS_ID,
+            TargetRecordID: 'rec-elena',
+            TargetDisplayName: 'Elena Vance',
+            LinkKind: 'Shared Snapshot',
+            ResolverID: RESOLVER_T0_ID,
+            TextQuoteAnchorJSON: JSON.stringify(anchor),
+            Confidence: 0.98,
+            State: 'Confirmed',
+            PromotionSinkID: SINK_CORE_ID,
+            SinkRecordID: 'sink-rec-1',
+            RedactedSnapshotText: 'Please confirm [REDACTED: PII] renewal terms.',
+            RedactionsJSON: JSON.stringify([{ StartOffset: 15, EndOffset: 26 }]),
+            PreflightWarningsJSON: '[]',
+            PromotedAt: new Date('2026-12-25T10:30:00.000Z'),
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Promotion Sinks': [
+          withGetAll({
+            ID: SINK_CORE_ID,
+            Name: 'Core Snapshot',
+            DisplayName: 'Core Inbox Snapshot',
+            DriverClass: 'CoreInboxSnapshot',
+            SupportsRedaction: true,
+            SupportsWORM: false,
+            IsActive: true,
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Tags': [
+          withGetAll({ ID: tagId, Name: 'Renewals', DisplayName: 'Renewals', Save: async () => true }),
+        ],
+        'MJ: Tagged Items': [
+          withGetAll({
+            ID: 'ti-1',
+            EntityID: ENTITY_THREADS_ID,
+            RecordID: threadId,
+            TagID: tagId,
+            Tag: 'Renewals',
+            Save: async () => true,
+          }),
+        ],
+        Members: [withGetAll({ ID: 'rec-elena', Name: 'Elena Vance', Save: async () => true })],
+      };
+
+      const provider = createStrictInMemoryProvider({
+        tables,
+        entities: [
+          { ID: ENTITY_MEMBERS_ID, Name: 'Members', FirstPrimaryKey: { Name: 'ID' }, PrimaryKeys: [{ Name: 'ID' }], NameField: { Name: 'Name' }, Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }], CheckPermissions: () => true },
+          { ID: ENTITY_THREADS_ID, Name: 'MJ: Inbox Threads', FirstPrimaryKey: { Name: 'ID' }, PrimaryKeys: [{ Name: 'ID' }], NameField: { Name: 'Subject' }, Fields: [{ Name: 'ID' }, { Name: 'Subject', IsNameField: true }], CheckPermissions: () => true },
+        ],
+      });
+      const alice = makeUser(USER_ALICE_ID, [], { Email: 'alice@example.org' });
+      const bob = makeUser(USER_BOB_ID, [], { Email: 'bob@example.org' });
+
+      // F-2 + F-14: ListThreads returns real server ThreadSummariesJSON + view filters
+      const listInbox = await new InboxListThreadsServerOperation().ExecuteServer(
+        { Status: 'Open', NeedsReplyOnly: true },
+        { provider, user: alice },
+      );
+      expect(listInbox.ErrorMessage).toBeUndefined();
+      expect(listInbox.Success).toBe(true);
+      const summaries = JSON.parse(listInbox.Output!.ThreadSummariesJSON!) as Array<{
+        ThreadID: string;
+        SenderName: string;
+        SenderAddress: string;
+        Participants: Array<{ Address: string }>;
+        Tags: string[];
+      }>;
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toMatchObject({
+        ThreadID: threadId,
+        SenderName: 'Elena Vance',
+        SenderAddress: 'elena@outside.io',
+        Tags: ['Renewals'],
+      });
+      expect(summaries[0]!.Participants.map((p) => p.Address)).toContain('team@example.org');
+
+      const listSent = await new InboxListThreadsServerOperation().ExecuteServer(
+        { HasSentOnly: true },
+        { provider, user: alice },
+      );
+      expect(JSON.parse(listSent.Output!.ThreadsJSON)).toHaveLength(1);
+      expect(JSON.parse(listSent.Output!.ThreadsJSON)[0].ID).toBe(archivedThreadId);
+
+      // F-5: Inbox.SetStarred persists IsStarred and filters via StarredOnly
+      const starRes = await new InboxSetStarredServerOperation().ExecuteServer(
+        { ThreadID: threadId, IsStarred: true },
+        { provider, user: alice },
+      );
+      expect(starRes.Success).toBe(true);
+      expect(starRes.Output?.Success).toBe(true);
+      expect(tables['MJ: Inbox Threads'][0].IsStarred).toBe(true);
+
+      const listStarred = await new InboxListThreadsServerOperation().ExecuteServer(
+        { StarredOnly: true },
+        { provider, user: alice },
+      );
+      expect(JSON.parse(listStarred.Output!.ThreadsJSON)).toHaveLength(1);
+
+      // F-8: GetThread includes MatchedText on ReanchoredLinksJSON
+      const getRes = await new InboxGetThreadServerOperation().ExecuteServer(
+        { ThreadID: threadId },
+        { provider, user: alice },
+      );
+      const reanchored = JSON.parse(getRes.Output!.ReanchoredLinksJSON!) as Array<{
+        LinkID: string;
+        MatchedText: string | null;
+        Anchor: { Matched: boolean; StartOffset: number; EndOffset: number } | null;
+      }>;
+      expect(reanchored[0]).toMatchObject({
+        LinkID: linkId,
+        MatchedText: 'Elena Vance',
+        Anchor: expect.objectContaining({ Matched: true, StartOffset: 15, EndOffset: 26 }),
+      });
+
+      // F-9: ListSnapshotsForRecord returns LinkID, RedactedSnapshotText, RedactionCount, SinkDisplayName & access-gated AccessibleThreadID
+      const aliceSnaps = await new InboxListSnapshotsForRecordServerOperation().ExecuteServer(
+        { TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'rec-elena' },
+        { provider, user: alice },
+      );
+      const aliceItems = JSON.parse(aliceSnaps.Output!.SnapshotsJSON);
+      expect(aliceItems[0]).toMatchObject({
+        LinkID: linkId,
+        RedactedSnapshotText: 'Please confirm [REDACTED: PII] renewal terms.',
+        RedactionCount: 1,
+        SinkDriverClass: 'CoreInboxSnapshot',
+        SinkDisplayName: 'Core Inbox Snapshot',
+        AccessibleThreadID: threadId,
+      });
+
+      const bobSnaps = await new InboxListSnapshotsForRecordServerOperation().ExecuteServer(
+        { TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'rec-elena' },
+        { provider, user: bob },
+      );
+      const bobItems = JSON.parse(bobSnaps.Output!.SnapshotsJSON);
+      expect(bobItems[0].AccessibleThreadID).toBeNull();
+
+      // F-1: PreviewAudience produces real HMAC-SHA-256 AudienceHash accepted by SendMessage & ReplyToThread for Compose, Reply, Reply All & Forward!
+      // 1. Brand-new Compose with attachment (F-1 + F-11)
+      const composePreview = await new InboxPreviewAudienceServerOperation().ExecuteServer(
+        {
+          AccountID: ACCOUNT_ID,
+          MessageKind: 'Original',
+          RecipientsJSON: JSON.stringify([
+            { Name: 'Partner', Address: 'partner@outside.io', Role: 'To', IsExternal: true },
+          ]),
+        },
+        { provider, user: alice },
+      );
+      expect(composePreview.Output?.Success).toBe(true);
+      expect(composePreview.Output?.HasExternalRecipient).toBe(true);
+      expect(composePreview.Output?.AudienceHash).toHaveLength(64);
+      expect(
+        VerifyAudienceHash(
+          JSON.parse(composePreview.Output!.RecipientsJSON),
+          composePreview.Output!.AudienceHash!,
+          TEST_SECRET,
+        ),
+      ).toBe(true);
+
+      const composeSend = await new InboxSendMessageServerOperation().ExecuteServer(
+        {
+          AccountID: ACCOUNT_ID,
+          Subject: 'Contract With Attachment',
+          BodyPlainText: 'Please review the attached PDF.',
+          RecipientsJSON: composePreview.Output!.RecipientsJSON,
+          AttachmentsJSON: JSON.stringify([
+            {
+              FileName: 'contract.txt',
+              ContentType: 'text/plain',
+              ContentBase64: Buffer.from('Contract body').toString('base64'),
+            },
+          ]),
+          ExpectedAudienceHash: composePreview.Output!.AudienceHash,
+          ExternalAcknowledged: true,
+        },
+        { provider, user: alice },
+      );
+      expect(composeSend.Output?.Success).toBe(true);
+      expect(composeSend.Output?.OutboxState).toBe('Queued Undo');
+
+      // Flush due outbox -> dispatches attachment and strips temporary base64 payload from MetadataJSON
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+      const flushed = await svc.FlushDueOutboxMessages(provider, alice, new Date(Date.now() + 20_000));
+      expect(flushed).toBe(1);
+      const sentMsg = tables['MJ: Inbox Messages'].find((m) => m.ID === composeSend.Output!.MessageID)!;
+      expect(sentMsg.OutboxState).toBe('Sent');
+      expect(String(sentMsg.AttachmentsJSON)).toContain('contract.txt');
+      expect(String(sentMsg.MetadataJSON ?? '')).not.toContain('outboundAttachments');
+
+      // F-11: Attachments on unsupported channel (MJCollaboration) MUST fail closed with explicit error
+      const unsupportedAtt = await new InboxSendMessageServerOperation().ExecuteServer(
+        {
+          AccountID: collabAccountId,
+          Subject: 'No Attachments Here',
+          BodyPlainText: 'Trying to attach',
+          RecipientsJSON: JSON.stringify([{ Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          AttachmentsJSON: JSON.stringify([
+            {
+              FileName: 'nope.txt',
+              ContentType: 'text/plain',
+              ContentBase64: Buffer.from('x').toString('base64'),
+            },
+          ]),
+        },
+        { provider, user: alice },
+      );
+      expect(unsupportedAtt.Output?.Success).toBe(false);
+      expect(unsupportedAtt.Output?.ErrorMessage).toContain('does not support outbound file attachments');
+
+      // 2. Reply, 3. Reply All, 4. Forward all succeed using PreviewAudience HMAC!
+      for (const kind of ['Reply', 'Reply All', 'Forward'] as const) {
+        const recipients =
+          kind === 'Forward'
+            ? [{ Name: 'Legal', Address: 'legal@outside.io', Role: 'To', IsExternal: true }]
+            : kind === 'Reply All'
+              ? [
+                  { Name: 'Elena Vance', Address: 'elena@outside.io', Role: 'To', IsExternal: true },
+                  { Name: 'Teammate', Address: 'team@example.org', Role: 'CC', IsExternal: false },
+                ]
+              : [{ Name: 'Elena Vance', Address: 'elena@outside.io', Role: 'To', IsExternal: true }];
+        const prev = await new InboxPreviewAudienceServerOperation().ExecuteServer(
+          {
+            ThreadID: threadId,
+            MessageKind: kind,
+            RecipientsJSON: JSON.stringify(recipients),
+          },
+          { provider, user: alice },
+        );
+        expect(prev.Output?.Success).toBe(true);
+        const rep = await new InboxReplyToThreadServerOperation().ExecuteServer(
+          {
+            ThreadID: threadId,
+            MessageKind: kind,
+            Subject: `${kind}: Elena Renewal`,
+            BodyPlainText: `Body for ${kind}`,
+            RecipientsJSON: prev.Output!.RecipientsJSON,
+            ExpectedAudienceHash: prev.Output!.AudienceHash,
+            ExternalAcknowledged: true,
+          },
+          { provider, user: alice },
+        );
+        expect(rep.Output?.Success).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

@@ -34,6 +34,7 @@ import {
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
+  type InboxStreamFilterState,
   type InboxViewKey,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
@@ -107,6 +108,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Input()
   public set CurrentUserAddress(value: string | null | undefined) {
     this.currentUserAddress = value ?? null;
+    this.controller?.UpdateCurrentUserAddress(this.currentUserAddress);
   }
   public get CurrentUserAddress(): string | null {
     return this.currentUserAddress;
@@ -168,6 +170,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     SelectedThreadID?: string | null;
   }): void {
     this.controller?.ApplyNavigationState(state);
+  }
+
+  public GetStreamState(): InboxStreamFilterState | null {
+    return this.controller?.GetStreamState() ?? null;
   }
 
   public OpenComposeModal(): void {
