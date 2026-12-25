@@ -249,7 +249,7 @@
     "ws": "^8.23.0",
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.24",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@memberjunction/conversations-runtime": "6.3.0-edge.7",
