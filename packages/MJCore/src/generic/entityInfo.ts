@@ -36,6 +36,7 @@ import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentN
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
 import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
 import { DeclaredColumnGraph } from "./declaredColumns"
+import { RecordReadCheckGeneration } from "./dataHooks"
 import { ImpersonationEntityPolicy } from "./impersonationEntityPolicy"
 import type { IDeclaredColumnSource } from "./JSONType-interfaces/IEntityFieldConfiguration"
 
@@ -3289,11 +3290,12 @@ function advanceFieldSecurityGeneration(): void {
  * The current field-security generation. A memo of anything derived from field-security
  * configuration (denied sets, whether field security applies, a user's denial profile across a
  * catalog) is valid only while this returns the number the memo was filled under. It moves when an
- * `EntityInfo` is built, when an entity's `EnableFieldLevelSecurity` flag is assigned, and when
- * `EntityInfo.InvalidateFieldSecurityCache()` is called.
+ * `EntityInfo` is built, when an entity's `EnableFieldLevelSecurity` flag is assigned, when
+ * `EntityInfo.InvalidateFieldSecurityCache()` is called, and when a server-side record read check is
+ * registered, because a declared column that reads the entity is then hidden.
  */
 export function CurrentFieldSecurityGeneration(): number {
-    return _fieldSecurityGeneration;
+    return _fieldSecurityGeneration + RecordReadCheckGeneration();
 }
 
 /**
@@ -4792,6 +4794,15 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * {@link NameField}, or null when `user` may not read it. For a query that shows or sorts by the
+     * name: the server refuses one that names a hidden field.
+     */
+    public ReadableNameField(user: UserInfo | null | undefined): EntityFieldInfo | null {
+        const field = this.NameField;
+        return field && this.IsFieldReadableByUser(field.Name, user) ? field : null;
+    }
+
+    /**
      * Whether this user may UPDATE the named field. Companion to
      * {@link IsFieldReadableByUser}, for UI that needs to render a control read-only rather than
      * let a user type into something the server will reject on save. Fails open on the same
@@ -5024,7 +5035,7 @@ export class EntityInfo extends BaseInfo {
         if (record?.Kind !== 'Valid') {
             return null;
         }
-        for (const source of record.Sources) {
+        for (const source of record.Sources.filter((s) => s.OtherRows !== true)) {
             const key = this.foreignKeyBehind(source);
             if (key) {
                 return key;
@@ -5109,6 +5120,7 @@ export class EntityInfo extends BaseInfo {
             return this.computeWithheldColumns(user);
         }
         const rolesKey = userRolesKey(user);
+        const generation = CurrentFieldSecurityGeneration();
         const impersonated = ImpersonationEntityPolicy.Instance.IsImpersonated(user);
         let byUser = _entityDeclaredColumnWithheldCache.get(this);
         if (!byUser) {
@@ -5116,13 +5128,13 @@ export class EntityInfo extends BaseInfo {
             _entityDeclaredColumnWithheldCache.set(this, byUser);
         }
         const cached = byUser.get(user);
-        if (cached && cached.generation === _fieldSecurityGeneration && cached.columns === columns
+        if (cached && cached.generation === generation && cached.columns === columns
             && cached.apiKeyRowFilters === user.APIKeyRowFilters && cached.impersonated === impersonated && cached.rolesKey === rolesKey) {
             return cached.withheld;
         }
         const withheld = this.computeWithheldColumns(user);
         byUser.set(user, {
-            generation: _fieldSecurityGeneration,
+            generation,
             columns,
             apiKeyRowFilters: user.APIKeyRowFilters,
             impersonated,
@@ -5142,7 +5154,7 @@ export class EntityInfo extends BaseInfo {
         return withheld;
     }
 
-    /** The entities whose declared columns read this one, so a change here makes their cached rows stale. */
+    /** The entities whose declared columns read this one, itself among them when they read its other records: a change here makes their cached rows stale. */
     public get DeclaredColumnDependents(): EntityInfo[] {
         return DeclaredColumnGraph.DependentsOf(this);
     }

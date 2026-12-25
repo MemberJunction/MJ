@@ -12,7 +12,7 @@ vi.mock('graphql-request', async () => {
     return { gql: wire.FakeGql, GraphQLClient: wire.FakeGraphQLClient };
 });
 
-import { BaseEntity, BaseEntityEvent, CompositeKey, EntityInfo, IMetadataProvider, KeyValuePair } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, CompositeKey, EntityInfo, EntityRecordNameCache, IMetadataProvider, KeyValuePair } from '@memberjunction/core';
 import { MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLWire } from './support/graphQLWire';
 import { BuildTestConfig, ResetGraphQLProviderSingleton, WireTestGraphQLProvider } from './support/wireTestHarness';
@@ -483,12 +483,15 @@ describe('GraphQLDataProvider record-name cache coherence', () => {
 
         it('DisposeWebSocketResources releases the invalidation listener', async () => {
             await cachedPermissionName('Users.Email · Admin');
+            const names = (provider as unknown as { _recordNames: EntityRecordNameCache })._recordNames;
+            const invalidate = vi.spyOn(names, 'InvalidateEntities');
+            raiseSave('MJ: Roles');
+            expect(invalidate).toHaveBeenCalledTimes(1);
 
             provider.DisposeWebSocketResources();
             raiseSave('MJ: Roles');
 
-            expect(await provider.GetEntityRecordName(EFP, keyFor('p1'))).toBe('Users.Email · Admin');
-            expect(GraphQLWire.Requests).toHaveLength(1);
+            expect(invalidate).toHaveBeenCalledTimes(1);
         });
     });
 });

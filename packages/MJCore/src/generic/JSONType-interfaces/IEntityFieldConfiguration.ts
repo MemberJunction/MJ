@@ -38,6 +38,11 @@ export interface IDeclaredColumnRecord {
     Declaration?: IDeclaredColumnDeclaration;
     /** Where the entry came from. Only that place can remove the column. */
     DeclaredIn?: 'Metadata' | 'File';
+    /**
+     * True only while CodeGen adds this column to the table as a computed column. A run that stopped
+     * there leaves it, and it tells the next run that a computed column of this name is CodeGen's.
+     */
+    EnteringTable?: boolean;
     /** Every field the column reads directly, on this entity and on related ones. */
     Sources: IDeclaredColumnSource[];
 }
@@ -54,6 +59,11 @@ export interface IDeclaredColumnDeclaration {
 export interface IDeclaredColumnSource {
     Entity: string;
     Field: string;
+    /**
+     * True when the field may be read from other records of the column's own entity, as a subquery
+     * on its table does. Such a column needs a user who may read every record of the entity.
+     */
+    OtherRows?: boolean;
 }
 
 /**

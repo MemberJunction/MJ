@@ -12,7 +12,7 @@ import type { IDeclaredColumnSource } from './JSONType-interfaces/IEntityFieldCo
 export interface DeclaredColumnRead {
     readonly Entity: EntityInfo;
     readonly Field: EntityFieldInfo;
-    /** True when the value comes from another record, so the reader must be able to see every record of {@link Entity}. */
+    /** True when the value can come from another record, also of the same entity, so the reader must be able to see every record of {@link Entity}. */
     readonly Joined: boolean;
     /** What {@link Field} itself reads, when it is a declared column or a foreign-key name; null for a plain field. */
     readonly Through: DeclaredColumnNode | null;
@@ -108,7 +108,7 @@ class DeclaredColumnGraphBuilder {
     private sourceRead(entity: EntityInfo, source: IDeclaredColumnSource): DeclaredColumnRead | null {
         const from = this.provider?.EntityByName(source.Entity);
         const field = from?.FieldByName(source.Field);
-        return from && field ? this.read(from, field, !UUIDsEqual(from.ID, entity.ID)) : null;
+        return from && field ? this.read(from, field, source.OtherRows === true || !UUIDsEqual(from.ID, entity.ID)) : null;
     }
 
     private read(entity: EntityInfo, field: EntityFieldInfo, joined: boolean): DeclaredColumnRead {
@@ -131,11 +131,11 @@ class DeclaredColumnGraphBuilder {
         return onParentTable || !childsOwn ? { Entity: parent, Field: parentField } : null;
     }
 
-    /** The parent's node, plus the child's copy of each own-record field it reads, so the child's rules apply too. */
+    /** The parent's node, plus the child's copy of each field of the parent it reads, so the child's rules apply too. */
     private mirrorNode(child: EntityInfo, mirrored: FieldOfEntity): DeclaredColumnNode {
         const parentNode = this.Node(mirrored.Entity, mirrored.Field) ?? BROKEN;
         const childReads = parentNode.Reads
-            .filter((r) => !r.Joined && UUIDsEqual(r.Entity.ID, mirrored.Entity.ID))
+            .filter((r) => UUIDsEqual(r.Entity.ID, mirrored.Entity.ID))
             .flatMap((r) => {
                 const own = child.FieldByName(r.Field.Name);
                 return own ? [this.read(child, own, false)] : [];
@@ -279,16 +279,15 @@ export class DeclaredColumnGraph {
         return memo.byEntityID.get(NormalizeUUID(entity.ID)) ?? NO_DEPENDENTS;
     }
 
-    /** Source entity ID to the other entities whose declared columns read it. */
+    /** Source entity ID to the entities whose declared columns read it. An entity is its own reader when a column reads its other records. */
     private static indexDependents(entities: EntityInfo[]): Map<string, EntityInfo[]> {
         const byEntityID = new Map<string, EntityInfo[]>();
         for (const dependent of entities) {
             const sources = new Set<EntityInfo>();
             const visited = new Set<DeclaredColumnNode>();
             for (const node of DeclaredColumnGraph.For(dependent).values()) {
-                DeclaredColumnGraph.collectSources(node, sources, visited);
+                DeclaredColumnGraph.collectSources(dependent, node, sources, visited);
             }
-            sources.delete(dependent);
             for (const source of sources) {
                 const id = NormalizeUUID(source.ID);
                 byEntityID.set(id, [...(byEntityID.get(id) ?? []), dependent]);
@@ -297,16 +296,16 @@ export class DeclaredColumnGraph {
         return byEntityID;
     }
 
-    /** Adds every entity `node` reads, with its IS-A ancestors, whose tables hold the inherited values. */
-    private static collectSources(node: DeclaredColumnNode, sources: Set<EntityInfo>, visited: Set<DeclaredColumnNode>): void {
+    /** Adds every entity `node` reads, with its IS-A ancestors, whose tables hold the inherited values; `reader` itself only when its other records are read. */
+    private static collectSources(reader: EntityInfo, node: DeclaredColumnNode, sources: Set<EntityInfo>, visited: Set<DeclaredColumnNode>): void {
         if (visited.has(node)) {
             return;
         }
         visited.add(node);
         for (const read of node.Reads) {
-            [read.Entity, ...read.Entity.ParentChain].forEach((e) => sources.add(e));
+            [read.Entity, ...read.Entity.ParentChain].filter((e) => read.Joined || e !== reader).forEach((e) => sources.add(e));
             if (read.Through) {
-                DeclaredColumnGraph.collectSources(read.Through, sources, visited);
+                DeclaredColumnGraph.collectSources(reader, read.Through, sources, visited);
             }
         }
     }

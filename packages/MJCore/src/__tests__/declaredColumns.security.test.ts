@@ -4,10 +4,11 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClearPostRunViewProtectedEntities, RegisterEntitySingleRecordReadChecker, ClearEntitySingleRecordReadCheckers, RegisterPostRunViewProtectedEntity } from '../generic/dataHooks';
+import { FieldSecuritySQLGate } from '../generic/fieldSecuritySQLGate';
 import { ImpersonationEntityPolicy } from '../generic/impersonationEntityPolicy';
 import { GetIndexRestrictedFieldNames } from '../generic/indexRestrictedFields';
 import type { UserInfo } from '../generic/securityInfo';
-import { ADMIN_ROLE, SALES_ROLE, baseSpecs, buildUser, buildWorld, fieldOf, type Specs, type World } from './fixtures/declaredColumnFixtures';
+import { ADMIN_ROLE, FILTER_ID, SALES_ROLE, baseSpecs, buildUser, buildWorld, fieldOf, type Specs, type World } from './fixtures/declaredColumnFixtures';
 
 const admin = buildUser(ADMIN_ROLE);
 const sales = buildUser(SALES_ROLE);
@@ -117,6 +118,42 @@ describe('declared columns: each closed source, followed through three linked en
         expect(denied(w, 'Deals', admin)).toEqual([]);
     });
 
+    describe('other records of the own entity', () => {
+        const readsOtherRows = (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Sources = [{ Entity: 'Accounts', Field: 'Name' }, { Entity: 'Accounts', Field: 'City', OtherRows: true }]; };
+
+        it('need a user who may read every record', () => {
+            const w = world((s) => { readsOtherRows(s); s.Accounts.RowFilterForSales = true; });
+
+            expect(linked(w)).toEqual({ Accounts: ['label'], Contacts: ['account', 'card'], Deals: ['contact'] });
+            expect(linked(w, admin)).toEqual({ Accounts: [], Contacts: [], Deals: [] });
+        });
+
+        it('hide nothing from a user with no row filter, and a row filter hides nothing when only the own record is read', () => {
+            expect(denied(world(readsOtherRows), 'Accounts', sales)).toEqual([]);
+            expect(denied(world((s) => { s.Accounts.RowFilterForSales = true; }), 'Accounts', sales)).toEqual([]);
+        });
+
+        it('make the entity a reader of itself, so its cached rows are dropped when one record changes', () => {
+            expect(world(readsOtherRows).Entity('Accounts').DeclaredColumnDependents.map((e) => e.Name).sort()).toEqual(['Accounts', 'Contacts', 'Deals']);
+        });
+
+        it('are not a foreign key to the subject of the record', () => {
+            const w = world((s) => { fieldOf(s, 'Contacts', 'Card').Sources = [{ Entity: 'Contacts', Field: 'AccountID', OtherRows: true }, { Entity: 'Contacts', Field: 'Title' }]; });
+
+            expect(w.Entity('Contacts').RecordNameSubjectField).toBeNull();
+        });
+
+        it("follow the parent's rule and the child's in an IS-A child", () => {
+            const w = world((s) => {
+                fieldOf(s, 'Pets', 'Tag').Sources = [{ Entity: 'Pets', Field: 'OwnerPhone', OtherRows: true }];
+                fieldOf(s, 'Kittens', 'OwnerPhone').DeniedToSales = true;
+            });
+
+            expect(denied(w, 'Kittens', sales)).toEqual(['ownerphone', 'tag']);
+            expect(denied(w, 'Pets', sales)).toEqual([]);
+        });
+    });
+
     it('an ordinary foreign-key name a declared column reads counts as reading the related entity', () => {
         const w = world((s) => { s.Agents.RowFilterForSales = true; });
 
@@ -137,6 +174,42 @@ describe('declared columns: each closed source, followed through three linked en
         expect(denied(w, 'Deals', admin)).toEqual([]);
         expect(denied(w, 'Deals', sales)).toEqual(['contact']);
         expect(denied(w, 'Deals', admin)).toEqual([]);
+    });
+
+    it.each([
+        ['a post-view read hook', () => RegisterPostRunViewProtectedEntity('Accounts')],
+        ['a single-record read checker', () => RegisterEntitySingleRecordReadChecker('Accounts', async () => true)],
+    ])('notices %s registered after the first answer', (_label, register) => {
+        const w = world();
+        expect(denied(w, 'Contacts', admin)).toEqual([]);
+
+        register();
+
+        expect(denied(w, 'Contacts', admin)).toEqual(['account', 'card']);
+    });
+
+    it('notices a change of role, API-key row filter and impersonation on the same user object, here and in the catalog profile', () => {
+        const w = world((s) => { s.Accounts.RowFilterForSales = true; });
+        const catalog = w.Provider.Entities;
+        let role = ADMIN_ROLE;
+        let impersonated = false;
+        const user = buildUser(() => role);
+        ImpersonationEntityPolicy.Instance.Register({ IsImpersonated: (u) => u === user && impersonated, IsForbiddenEntity: (e) => e.Name === 'Accounts' });
+        const answers = () => [denied(w, 'Contacts', user).length > 0, FieldSecuritySQLGate.CatalogHasDenialsForUser(catalog, user), FieldSecuritySQLGate.CatalogDenialProfileKey(catalog, user) !== ''];
+        const open = [false, false, false];
+        const closed = [true, true, true];
+
+        expect(answers()).toEqual(open);
+        role = SALES_ROLE;
+        expect(answers()).toEqual(closed);
+        role = ADMIN_ROLE;
+        expect(answers()).toEqual(open);
+        user.APIKeyRowFilters = [{ EntityID: w.Entity('Accounts').ID, PermissionType: 'Read', FilterID: FILTER_ID }];
+        expect(answers()).toEqual(closed);
+        user.APIKeyRowFilters = undefined;
+        expect(answers()).toEqual(open);
+        impersonated = true;
+        expect(answers()).toEqual(closed);
     });
 
     it('answers the single-field question the same way', () => {
@@ -214,6 +287,17 @@ describe('declared columns: IS-A', () => {
 
         expect(denied(w, 'Pets', sales)).toContain('display');
         expect(denied(w, 'Cats', sales)).not.toContain('display');
+    });
+});
+
+describe('ReadableNameField', () => {
+    it('is the name field, or null for a user it is hidden from', () => {
+        const w = world((s) => { s.Accounts.RowFilterForSales = true; });
+
+        expect(w.Entity('Contacts').ReadableNameField(admin)?.Name).toBe('Card');
+        expect(w.Entity('Contacts').ReadableNameField(sales)).toBeNull();
+        expect(w.Entity('Accounts').ReadableNameField(sales)?.Name).toBe('Label');
+        expect(w.Entity('Deals').ReadableNameField(sales)).toBeNull();
     });
 });
 

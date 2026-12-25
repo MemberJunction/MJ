@@ -162,6 +162,23 @@ export function ClearAllDataHooks(): void {
     }
 }
 
+const RECORD_READ_CHECK_GENERATION_KEY = '___MJ_RECORD_READ_CHECK_GENERATION___';
+
+/**
+ * Moves each time a server-side check on reading an entity's records is registered or cleared.
+ * Whoever remembers an answer that depends on such checks compares this number.
+ */
+export function RecordReadCheckGeneration(): number {
+    return (globalStore()?.[RECORD_READ_CHECK_GENERATION_KEY] as number | undefined) ?? 0;
+}
+
+function advanceRecordReadCheckGeneration(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[RECORD_READ_CHECK_GENERATION_KEY] = RecordReadCheckGeneration() + 1;
+    }
+}
+
 function getOrCreateProtectedEntitySet(): Set<string> | null {
     const gos = globalStore();
     if (!gos) {
@@ -199,6 +216,7 @@ export function RegisterPostRunViewProtectedEntity(entityName: string): void {
         }
     }
     set.add(trimmed);
+    advanceRecordReadCheckGeneration();
 }
 
 /**
@@ -245,6 +263,7 @@ export function ClearPostRunViewProtectedEntities(): void {
     const gos = globalStore();
     if (gos) {
         gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
+        advanceRecordReadCheckGeneration();
     }
 }
 
@@ -383,6 +402,7 @@ export function RegisterEntitySingleRecordReadChecker(
     const map = getOrCreateSingleRecordReadCheckerMap();
     if (map) {
         map.set(normalized, checker);
+        advanceRecordReadCheckGeneration();
     }
 }
 
@@ -409,6 +429,7 @@ export function ClearEntitySingleRecordReadCheckers(): void {
     const gos = globalStore();
     if (gos) {
         gos[SINGLE_RECORD_READ_CHECKERS_KEY] = new Map<string, SingleRecordReadAuthorizationChecker>();
+        advanceRecordReadCheckGeneration();
     }
 }
 

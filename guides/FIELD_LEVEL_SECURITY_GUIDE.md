@@ -241,6 +241,7 @@ them, whether or not the declaring entity has field security on.
 | A source is closed to a user when it is | |
 |---|---|
 | A field of the own record | the field is denied |
+| Other records of the own entity (a subquery on its table, or a field of the entity the author lists in `Sources`) | the field is denied, or the user can read only some of the entity's records |
 | A related entity | the user has no read permission, can read only some of its records (row filter or server-side record check), or an impersonation session may not read it |
 | A field of a related entity | the field is denied |
 

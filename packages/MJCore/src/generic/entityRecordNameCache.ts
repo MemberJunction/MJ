@@ -199,6 +199,12 @@ export class EntityRecordNameCache {
         }
     }
 
+    /** Forgets every name and detaches every lookup on the wire, for a cache about to serve another user. */
+    public Clear(): void {
+        this._names.Clear();
+        this.InvalidateAll();
+    }
+
     /** Marks every cached name stale and detaches every lookup on the wire. */
     public InvalidateAll(): void {
         this._globalEpoch++;

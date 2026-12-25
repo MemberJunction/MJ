@@ -839,6 +839,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             this.isBuiltWithOtherCredentials(this._client, configData))) {
             this.cancelDatasetStatusChecks();
         }
+        // Other credentials can be another user, who may not be allowed the names this one was.
+        if (this._client && this.isBuiltWithOtherCredentials(this._client, configData)) {
+            this._recordNames.Clear();
+        }
 
         // CRITICAL: Always set this instance's _configData first
         // This ensures BuildDatasetFilterFromConfig() can access ConfigData.IncludeSchemas
@@ -4353,7 +4357,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     /**
      * Record names this connection has seen, for synchronous display code. Safe to keep here
-     * because every request on a connection is answered as the same user. Reach it through
+     * because every request on a connection is answered as the same user, and it is emptied when the
+     * provider connects with other credentials or is disposed. Reach it through
      * {@link recordNames}, which subscribes the listener that keeps it coherent.
      */
     private readonly _recordNames = new EntityRecordNameCache();
@@ -6229,6 +6234,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      */
     public DisposeWebSocketResources(): void {
         this.releaseRecordNameListener();
+        this._recordNames.Clear();
         this.ExecuteInBackgroundScope(() => {
             // Stop cleanup timer
             if (this._subscriptionCleanupTimer) {

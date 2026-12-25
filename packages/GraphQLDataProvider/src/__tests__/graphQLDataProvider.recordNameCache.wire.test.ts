@@ -6,6 +6,7 @@ vi.mock('graphql-request', async () => {
 });
 
 import { CompositeKey, EntityRecordNameResult, KeyValuePair } from '@memberjunction/core';
+import { GraphQLProviderConfigData } from '../graphQLDataProvider';
 import { GraphQLWire } from './support/graphQLWire';
 import {
     CreateWireTestProvider,
@@ -84,6 +85,23 @@ describe('GraphQLDataProvider record-name cache', () => {
 
         await expect(provider.GetEntityRecordName('Accounts', keyFor('1'))).rejects.toThrow(/could not be looked up/);
         expect(await provider.GetEntityRecordName('Accounts', keyFor('1'))).toBe('Acme Corp');
+    });
+
+    it('forgets every name when it connects with other credentials or is disposed, since the next user may not see them', async () => {
+        const connect = (Token: string) => (provider as unknown as { connectClient(data: GraphQLProviderConfigData): Promise<void> })
+            .connectClient(new GraphQLProviderConfigData(Token, 'http://localhost/x', '', async () => Token));
+        const cached = () => provider.GetCachedRecordNameOnlyIfCached('Accounts', keyFor('1'));
+        await connect('first');
+        provider.SetCachedRecordName('Accounts', keyFor('1'), 'Acme Corp');
+        await connect('first');
+        expect(cached()).toBe('Acme Corp');
+
+        await connect('second');
+        expect(cached()).toBeUndefined();
+
+        provider.SetCachedRecordName('Accounts', keyFor('1'), 'Acme Corp');
+        provider.DisposeWebSocketResources();
+        expect(cached()).toBeUndefined();
     });
 
     it('goes back over the wire when forceRefresh is set', async () => {

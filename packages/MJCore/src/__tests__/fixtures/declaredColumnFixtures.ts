@@ -14,9 +14,9 @@ import { RowLevelSecurityFilterInfo, UserInfo, UserRoleInfo } from '../../generi
 
 export const ADMIN_ROLE = 'b1000000-0000-0000-0000-000000000001';
 export const SALES_ROLE = 'b1000000-0000-0000-0000-000000000002';
-const FILTER_ID = 'f1000000-0000-0000-0000-000000000001';
+export const FILTER_ID = 'f1000000-0000-0000-0000-000000000001';
 
-export type Source = { Entity: string; Field: string };
+export type Source = { Entity: string; Field: string; OtherRows?: boolean };
 
 export interface FieldSpec {
     Name: string;
@@ -188,10 +188,12 @@ export function buildWorld(specs: Specs): World {
     };
 }
 
-export function buildUser(roleID: string): UserInfo {
+/** A user with one role, or with whatever role `roleID` gives when it is asked. */
+export function buildUser(roleID: string | (() => string)): UserInfo {
+    const current = typeof roleID === 'string' ? () => roleID : roleID;
     const user = new UserInfo();
-    user.ID = `user-${roleID}`;
-    user.Email = `${roleID}@example.com`;
-    Object.defineProperty(user, 'UserRoles', { get: () => [new UserRoleInfo({ UserID: user.ID, RoleID: roleID, Role: roleID })] });
+    user.ID = `user-${current()}`;
+    user.Email = `${current()}@example.com`;
+    Object.defineProperty(user, 'UserRoles', { get: () => [new UserRoleInfo({ UserID: user.ID, RoleID: current(), Role: current() })] });
     return user;
 }

@@ -335,11 +335,13 @@ describe('MetadataOverrideSecurityPolicy (Layers 1, 2, 3)', () => {
         const usersForcedOn = makeEntityInfo(USERS_ENTITY_ID, 'MJ: Users', true, []);
         const agentPermsForcedOn = makeEntityInfo('E-AP', 'MJ: AI Agent Permissions', true, []);
         const entitiesForcedOn = makeEntityInfo('E-ENT', 'MJ: Entities', true, []);
+        const fieldsForcedOn = makeEntityInfo('E-EF', 'MJ: Entity Fields', true, []);
         const selfForcedOn = makeEntityInfo(META_OVERRIDE_ENTITY_ID, 'MJ: Metadata Overrides', true, []);
 
         expect(ValidateEntityForMetadataOverride(usersForcedOn)).toMatch(/permanently excluded/i);
         expect(ValidateEntityForMetadataOverride(agentPermsForcedOn)).toMatch(/permanently excluded/i);
         expect(ValidateEntityForMetadataOverride(entitiesForcedOn)).toMatch(/permanently excluded/i);
+        expect(ValidateEntityForMetadataOverride(fieldsForcedOn)).toMatch(/permanently excluded/i);
         expect(ValidateEntityForMetadataOverride(selfForcedOn)).toMatch(/permanently excluded/i);
     });
 

@@ -1,6 +1,7 @@
 import { NormalizeUUID, ScanSQLForScreening, SQLScreeningDialect, SQLScreeningToken } from '@memberjunction/global';
 import { AutoQuoteLeavesWordBare, GetDialect, IdentifierMatches } from '@memberjunction/sql-dialect';
 import { CurrentFieldSecurityGeneration, EntityInfo, FieldSecurityError, FieldSecurityUserRolesKey } from './entityInfo';
+import { ImpersonationEntityPolicy } from './impersonationEntityPolicy';
 import { UserInfo } from './securityInfo';
 import { DeclaredQueryRelation, GetDeclaredQueryRelation } from './dataHooks';
 
@@ -153,6 +154,8 @@ interface CatalogDenialSummary {
     Length: number;
     Generation: number;
     RolesKey: string;
+    APIKeyRowFilters: UserInfo['APIKeyRowFilters'];
+    Impersonated: boolean;
     HasAnyDenial: boolean;
     ProfileKey?: string;
 }
@@ -413,8 +416,8 @@ export class FieldSecuritySQLGate {
      * Memoized per (catalog, user): after the first call it costs a few comparisons. The memo is
      * discarded when the catalog array changes length, when the field-security generation moves
      * (an entity rebuilt, a flag assigned, a cache invalidated; see
-     * `CurrentFieldSecurityGeneration`) or when the user's roles change, which are everything the
-     * answer depends on. A catalog swapped for a new array starts a new memo.
+     * `CurrentFieldSecurityGeneration`) or when the user's roles, API-key row filters or impersonation
+     * change, which are everything the answer depends on. A catalog swapped for a new array starts a new memo.
      */
     public static CatalogHasDenialsForUser(catalog: readonly EntityInfo[] | null | undefined, user: UserInfo): boolean {
         return FieldSecuritySQLGate.catalogDenialSummary(catalog, user).HasAnyDenial;
@@ -439,15 +442,19 @@ export class FieldSecuritySQLGate {
         const entities = catalog ?? [];
         const generation = CurrentFieldSecurityGeneration();
         const rolesKey = FieldSecurityUserRolesKey(user);
+        const impersonated = ImpersonationEntityPolicy.Instance.IsImpersonated(user);
         let byUser = catalogDenialCache.get(entities);
         const existing = byUser?.get(user);
-        if (existing && existing.Length === entities.length && existing.Generation === generation && existing.RolesKey === rolesKey) {
+        if (existing && existing.Length === entities.length && existing.Generation === generation && existing.RolesKey === rolesKey
+            && existing.APIKeyRowFilters === user.APIKeyRowFilters && existing.Impersonated === impersonated) {
             return existing;
         }
         const summary: CatalogDenialSummary = {
             Length: entities.length,
             Generation: generation,
             RolesKey: rolesKey,
+            APIKeyRowFilters: user.APIKeyRowFilters,
+            Impersonated: impersonated,
             HasAnyDenial: FieldSecuritySQLGate.UserCarriesDenials(entities, user),
         };
         if (!byUser) {
