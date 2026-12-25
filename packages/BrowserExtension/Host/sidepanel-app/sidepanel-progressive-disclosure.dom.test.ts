@@ -647,7 +647,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
                                     ],
                                 };
                             }
-                            if (inp.EntityName === 'Deals') {
+                            if (inp.EntityName === 'MJ_BizApps_Sales: Deals') {
                                 return {
                                     Success: true,
                                     TotalRowCount: 1,
@@ -656,8 +656,10 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
                                             Data: JSON.stringify({
                                                 ID: 'deal-1',
                                                 Name: 'Summit Pavilion Deal',
-                                                Stage: 'Proposal',
+                                                PipelineStage: 'Proposal',
                                                 Amount: '$28,000',
+                                                ExpectedCloseDate: '2027-02-15',
+                                                DealStatusType: 'Open',
                                             }),
                                         },
                                     ],
@@ -1297,6 +1299,8 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
 
         // 4. Undo removes the durable draft so reopening commits nothing
+        panel2.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/undo-durable-draft';
+        panel2.ActiveHostLabel = 'mail.google.com';
         expect(panel2.OnCaptureCurrentPageToInbox()).toBe(true);
         await vi.advanceTimersByTimeAsync(0);
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(1);
@@ -2263,12 +2267,12 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
                                         ],
                                     };
                                 }
-                                if (inp.EntityName === 'Deals') {
+                                if (inp.EntityName === 'MJ_BizApps_Sales: Deals') {
                                     return {
                                         Success: false,
                                         TotalRowCount: 0,
                                         Results: [],
-                                        ErrorMessage: 'Permission denied on Deals',
+                                        ErrorMessage: 'Permission denied on MJ_BizApps_Sales: Deals',
                                     };
                                 }
                                 return { Success: true, TotalRowCount: 0, Results: [] };
@@ -2885,12 +2889,12 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
                                         ],
                                     };
                                 }
-                                if (inp.EntityName === 'Deals') {
+                                if (inp.EntityName === 'MJ_BizApps_Sales: Deals') {
                                     return {
                                         Success: false,
                                         TotalRowCount: 0,
                                         Results: [],
-                                        ErrorMessage: 'Permission denied on Deals',
+                                        ErrorMessage: 'Permission denied on MJ_BizApps_Sales: Deals',
                                     };
                                 }
                                 return {
@@ -2907,7 +2911,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             })
         );
 
-        // Case A: Workspace with ONLY BizApps Common installed (Deals and Event Registrations absent from metadata)
+        // Case A: Workspace with ONLY BizApps Common installed (MJ_BizApps_Sales: Deals and MJ_BizApps_Orders: Event Order Lines absent from metadata)
         const commonOnlyProvider = {
             Entities: [{ ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' }],
             EntityByName: vi.fn((name: string) =>
@@ -2927,27 +2931,29 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         await compCommonOnly.ScanActiveTab();
         expect(compCommonOnly.PageDossier?.MatchedInMJ).toBe(true);
-        expect(queriedEntities).not.toContain('Deals');
-        expect(queriedEntities).not.toContain('Event Registrations');
+        expect(queriedEntities).not.toContain('MJ_BizApps_Sales: Deals');
+        expect(queriedEntities).not.toContain('MJ_BizApps_Orders: Event Order Lines');
         expect(compCommonOnly.VisibleDossierFacets).toEqual([]);
         expect(compCommonOnly.HeroSecondaryMetric.Value).not.toBe('Unavailable');
-        expect(compCommonOnly.IsFacetEntityInstalled('Deals')).toBe(false);
-        expect(compCommonOnly.IsFacetEntityInstalled('Event Registrations')).toBe(false);
+        expect(compCommonOnly.IsFacetEntityInstalled('MJ_BizApps_Sales: Deals')).toBe(false);
+        expect(compCommonOnly.IsFacetEntityInstalled('MJ_BizApps_Orders: Event Order Lines')).toBe(false);
+        expect(compCommonOnly.IsProviderFacetInstalled('bizapps-sales')).toBe(false);
+        expect(compCommonOnly.IsProviderFacetInstalled('bizapps-events')).toBe(false);
         compCommonOnly.ngOnDestroy();
 
-        // Case B: Workspace with Deals installed (real query failure -> Unavailable) and Event Registrations NOT installed (skipped)
+        // Case B: Workspace with real prefixed MJ_BizApps_Sales: Deals installed (real query failure -> Unavailable) and Events NOT installed (skipped)
         queriedEntities.length = 0;
         const withDealsProvider = {
             Entities: [
                 { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' },
-                { ID: '99999999-9999-4999-8999-999999999999', Name: 'Deals' },
+                { ID: '99999999-9999-4999-8999-999999999999', Name: 'MJ_BizApps_Sales: Deals' },
             ],
             EntityByName: vi.fn((name: string) => {
                 if (name === 'MJ_BizApps_Common: People') {
                     return { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' };
                 }
-                if (name === 'Deals') {
-                    return { ID: '99999999-9999-4999-8999-999999999999', Name: 'Deals' };
+                if (name === 'MJ_BizApps_Sales: Deals') {
+                    return { ID: '99999999-9999-4999-8999-999999999999', Name: 'MJ_BizApps_Sales: Deals' };
                 }
                 return undefined;
             }),
@@ -2962,12 +2968,330 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         Reflect.set(compWithDeals, 'installedAppNames', ['BizApps Common', 'BizApps Sales']);
 
         await compWithDeals.ScanActiveTab();
-        expect(queriedEntities).toContain('Deals');
-        expect(queriedEntities).not.toContain('Event Registrations');
+        expect(queriedEntities).toContain('MJ_BizApps_Sales: Deals');
+        expect(queriedEntities).not.toContain('MJ_BizApps_Orders: Event Order Lines');
+        expect(compWithDeals.IsProviderFacetInstalled('bizapps-sales')).toBe(true);
+        expect(compWithDeals.IsProviderFacetInstalled('bizapps-events')).toBe(false);
         expect(compWithDeals.VisibleDossierFacets.length).toBe(1);
         expect(compWithDeals.VisibleDossierFacets[0].Header).toBe('Deals');
         expect(compWithDeals.VisibleDossierFacets[0].Badge).toBe('Unavailable');
         expect(compWithDeals.HeroSecondaryMetric.Value).toBe('Unavailable');
         compWithDeals.ngOnDestroy();
+    });
+
+    it('Cycle 7 F-1: queries and renders Deals facet when metadata contains ONLY real prefixed BizApps entity names (MJ_BizApps_Sales: Deals)', async () => {
+        const liUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'Henri Dubois - Master Affineur | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 101, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(async () => liSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const capturedStage2: Array<{ EntityName?: string; ExtraFilter?: string; OrderBy?: string }> = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: {
+                        input?: Array<{ EntityName?: string; ExtraFilter?: string; OrderBy?: string }>;
+                    };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_A,
+                                                    DisplayName: 'Henri Dubois',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Sales: Deals') {
+                                    capturedStage2.push(inp);
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-real-1',
+                                                    Name: 'ICF Summit 2027 Pavilion',
+                                                    PipelineStage: 'Proposal',
+                                                    Amount: '$28,000',
+                                                    ExpectedCloseDate: '2027-02-15',
+                                                    DealStatusType: 'Open',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        // Metadata strictly has real prefixed names — NO unprefixed 'Deals' or 'Event Registrations'
+        const realMetadataProvider = {
+            Entities: [
+                { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' },
+                { ID: '77777777-7777-4777-8777-777777777771', Name: 'MJ_BizApps_Sales: Deals' },
+            ],
+            EntityByName: vi.fn((name: string) => {
+                if (name === 'MJ_BizApps_Common: People') {
+                    return { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' };
+                }
+                if (name === 'MJ_BizApps_Sales: Deals') {
+                    return { ID: '77777777-7777-4777-8777-777777777771', Name: 'MJ_BizApps_Sales: Deals' };
+                }
+                return undefined;
+            }),
+            CurrentUser: TEST_USER,
+        } as unknown as GraphQLDataProvider;
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        attachSignedInProvider(comp, realMetadataProvider);
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        Reflect.set(comp, 'installedAppNames', ['BizApps Common', 'BizApps Sales']);
+
+        await comp.ScanActiveTab();
+        expect(capturedStage2.length).toBe(1);
+        expect(capturedStage2[0].EntityName).toBe('MJ_BizApps_Sales: Deals');
+        expect(capturedStage2[0].ExtraFilter).toContain('PrimaryContactID');
+        expect(capturedStage2[0].ExtraFilter).toContain('ClosedAt IS NULL');
+        expect(capturedStage2[0].OrderBy).toBe('ExpectedCloseDate ASC');
+        expect(comp.IsProviderFacetInstalled('bizapps-sales')).toBe(true);
+        const dealsGroup = comp.VisibleDossierFacets.find((f) => f.Header === 'Deals');
+        expect(dealsGroup?.Items.length).toBe(1);
+        expect(dealsGroup?.Items[0].Title).toBe('ICF Summit 2027 Pavilion');
+        expect(dealsGroup?.Items[0].Subtitle).toBe('Proposal');
+        expect(dealsGroup?.Items[0].Badge).toBe('$28,000');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 7 F-2: blocks Inbox capture with zero created records when page access is paused, on a blocked domain, or mid-navigation with no readable URL (never persists workspace.local)', async () => {
+        vi.useFakeTimers();
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+
+        // 1. Mid-navigation / no page loaded (ActiveTabUrl='', PageSnapshot=null)
+        (comp as unknown as { clearPagePerceptionState: () => void }).clearPagePerceptionState();
+        expect(comp.HasCapturablePage).toBe(false);
+        expect(comp.CanCaptureToInbox).toBe(false);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+
+        // 2. Non-http(s) internal browser page
+        comp.ActiveTabUrl = 'chrome://extensions/';
+        expect(comp.HasCapturablePage).toBe(false);
+        expect(comp.CanCaptureToInbox).toBe(false);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+
+        // 3. Blocked domain (e.g. 1password.com)
+        comp.ActiveTabUrl = 'https://my.1password.com/vaults/all';
+        comp.ActiveHostLabel = 'my.1password.com';
+        expect(comp.HasCapturablePage).toBe(false);
+        expect(comp.CanCaptureToInbox).toBe(false);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+
+        // 4. Paused page access (ExposureMode = 'none') even if an https URL was set
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/paused-test';
+        comp.ActiveHostLabel = 'mail.google.com';
+        comp.OnExposureChange({ target: { value: 'none' } } as unknown as Event);
+        expect(comp.HasCapturablePage).toBe(false);
+        expect(comp.CanCaptureToInbox).toBe(false);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(11_000);
+        expect(mock.createdEntities.length).toBe(0);
+
+        // 5. Resuming page access with a real ActiveTabUrl (even without PageSnapshot) succeeds and saves the real URL!
+        comp.OnExposureChange({ target: { value: 'state' } } as unknown as Event);
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/resumed-real-url';
+        comp.ActiveHostLabel = 'mail.google.com';
+        expect(comp.HasCapturablePage).toBe(true);
+        expect(comp.CanCaptureToInbox).toBe(true);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(11_000);
+        expect(mock.createdEntities.length).toBe(1);
+        expect(mock.createdEntities[0].Entity.ResourceConfiguration).toContain(
+            'https://mail.google.com/mail/u/0/#inbox/resumed-real-url'
+        );
+        expect(mock.createdEntities[0].Entity.ResourceConfiguration).not.toContain('workspace.local');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 7 F-3: sends active rule DomCssSelector descriptors in MJ_CS_GET_PAGE_STATE payload during ScanActiveTab', async () => {
+        const sentPayloads: Array<{ Type: string; Payload?: Record<string, unknown> }> = [];
+        const crmUrl = 'https://crm.acme.example.com/accounts/42';
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 202, active: true, windowId: 1, url: crmUrl }]),
+                sendMessage: vi.fn(
+                    async (_tabId: number, msg: { Type: string; Payload?: Record<string, unknown> }) => {
+                        sentPayloads.push(msg);
+                        return {
+                            Url: crmUrl,
+                            Title: 'Acme Account 42',
+                            Hostname: 'crm.acme.example.com',
+                            ViewportWidth: 1280,
+                            ViewportHeight: 800,
+                            InteractiveElements: [],
+                            VisibleTextExcerpt: 'Acme Account 42',
+                            OpenGraph: {},
+                            SchemaOrgEntities: [],
+                            MetaTags: {},
+                            CapturedSignals: {
+                                'h1.account-name': 'Acme Corp',
+                                'a.account-id@data-id': 'ACCT-42',
+                            },
+                            IsAuthOrMfaScreen: false,
+                            ActiveBackend: 'content-script',
+                            CapturedAtIso: new Date().toISOString(),
+                        };
+                    }
+                ),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        BrowserContextEngine.Instance.Configure({
+            ContextRules: [
+                {
+                    Name: 'CRM Custom CSS Rule',
+                    UrlPattern: '*://crm.acme.example.com/accounts/*',
+                    Signals: [
+                        { Key: 'name', Source: 'DomCssSelector', SelectorOrPattern: 'h1.account-name' },
+                        {
+                            Key: 'acctId',
+                            Source: 'DomCssSelector',
+                            SelectorOrPattern: 'a.account-id',
+                            Attribute: 'data-id',
+                        },
+                    ],
+                    TargetEntityName: 'MJ_BizApps_Common: Organizations',
+                    LookupFilterTemplate: "Name = '{{name}}' AND ExternalID = '{{acctId}}'",
+                },
+            ],
+            EntityFacets: [],
+        });
+
+        sentPayloads.length = 0;
+        await comp.ScanActiveTab();
+        const pageStateMsg = sentPayloads.find((m) => m.Type === 'MJ_CS_GET_PAGE_STATE');
+        expect(pageStateMsg).toBeDefined();
+        const rawJson = String(pageStateMsg?.Payload?.['SignalSelectorsJson'] ?? '[]');
+        const parsed = JSON.parse(rawJson) as Array<{
+            Source: string;
+            Selector: string;
+            Attribute?: string;
+            Key?: string;
+        }>;
+        expect(parsed).toEqual([
+            { Source: 'DomCssSelector', Selector: 'h1.account-name', Key: 'name' },
+            { Source: 'DomCssSelector', Selector: 'a.account-id', Attribute: 'data-id', Key: 'acctId' },
+        ]);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 7 F-4: scopes Overview Recent Notes to the active matched record (UUIDsEqual) and falls back to normalized PageUrl on unmatched pages', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+
+        const makePersonDossier = (id: string, name: string) => ({
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: '',
+            SearchQuery: name,
+            DisplayName: name,
+            Subtitle: 'Executive',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: id,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            Fields: {},
+            FieldEntries: [],
+            Facets: [],
+        });
+
+        // 1. Log a note on Person A
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/person-a';
+        comp.PageDossier = makePersonDossier(TEST_RECORD_ID_A.toLowerCase(), 'Alice Record');
+        comp.InlineNoteDraft = 'Note strictly for Person A';
+        expect(await comp.OnSubmitInlineNote(new Event('submit'))).toBe(true);
+        expect(comp.CurrentContextRecentNotes.length).toBe(1);
+        expect(comp.CurrentContextRecentNotes[0].Text).toBe('Note strictly for Person A');
+
+        // 2. Switch to Person B -> MUST NOT show Person A's note!
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/person-b';
+        comp.PageDossier = makePersonDossier(TEST_RECORD_ID_B, 'Bob Record');
+        expect(comp.CurrentContextRecentNotes).toEqual([]);
+
+        // 3. Log a note on Person B -> shows ONLY Person B's note
+        comp.InlineNoteDraft = 'Note strictly for Person B';
+        expect(await comp.OnSubmitInlineNote(new Event('submit'))).toBe(true);
+        expect(comp.CurrentContextRecentNotes.length).toBe(1);
+        expect(comp.CurrentContextRecentNotes[0].Text).toBe('Note strictly for Person B');
+
+        // 4. Switch back to Person A with UPPERCASE UUID -> UUIDsEqual matches ONLY Person A's note
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/person-a';
+        comp.PageDossier = makePersonDossier(TEST_RECORD_ID_A.toUpperCase(), 'Alice Record');
+        expect(comp.CurrentContextRecentNotes.length).toBe(1);
+        expect(comp.CurrentContextRecentNotes[0].Text).toBe('Note strictly for Person A');
+
+        // 5. Unmatched pages scope by normalized PageUrl and exclude matched-record notes
+        comp.PageDossier = null;
+        comp.ActiveTabUrl = 'https://acme.example.com/pricing/';
+        comp.InlineNoteDraft = 'Pricing page observation';
+        expect(await comp.OnSubmitInlineNote(new Event('submit'))).toBe(true);
+        expect(comp.CurrentContextRecentNotes.length).toBe(1);
+        expect(comp.CurrentContextRecentNotes[0].Text).toBe('Pricing page observation');
+
+        comp.ActiveTabUrl = 'https://other.example.com/about';
+        expect(comp.CurrentContextRecentNotes).toEqual([]);
+        comp.ngOnDestroy();
     });
 });

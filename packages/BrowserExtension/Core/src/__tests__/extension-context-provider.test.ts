@@ -126,13 +126,23 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                     Success: true,
                     TotalRowCount: 1,
                     Results: [
-                        {
-                            ID: `facet-${p.EntityName}-1`,
-                            Name: 'ICF Summit 2027 Tasting Pavilion',
-                            EventName: 'ICF Summit 2027 — Lyon',
-                            Stage: 'Proposal',
-                            Amount: '$28,000',
-                        },
+                        p.EntityName === 'MJ_BizApps_Sales: Deals'
+                            ? {
+                                  ID: `facet-${p.EntityName}-1`,
+                                  Name: 'ICF Summit 2027 Tasting Pavilion',
+                                  PipelineStage: 'Proposal',
+                                  Amount: '$28,000',
+                                  ExpectedCloseDate: '2027-02-15',
+                                  DealStatusType: 'Open',
+                              }
+                            : {
+                                  ID: `facet-${p.EntityName}-1`,
+                                  Description: 'ICF Summit 2027 — Lyon',
+                                  TicketTier: 'VIP Speaker',
+                                  AttendanceStatus: 'Registered',
+                                  ServicePeriodStart: '2027-05-10',
+                                  BadgeName: 'Henri Dubois',
+                              },
                     ],
                 }));
             },
@@ -1573,12 +1583,12 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                         });
                     }
                     return params.map((p) => {
-                        if (p.EntityName === 'Deals') {
+                        if (p.EntityName === 'MJ_BizApps_Sales: Deals') {
                             return {
                                 Success: false,
                                 TotalRowCount: 0,
                                 Results: [],
-                                ErrorMessage: 'Read permission denied on Deals',
+                                ErrorMessage: 'Read permission denied on MJ_BizApps_Sales: Deals',
                             };
                         }
                         return { Success: true, TotalRowCount: 0, Results: [] };
@@ -1591,7 +1601,7 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(payload.Matches.length).toBe(1);
         const dealsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Deals');
         const eventsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Upcoming Events');
-        expect(dealsFacet?.ErrorMessage).toBe('Read permission denied on Deals');
+        expect(dealsFacet?.ErrorMessage).toBe('Read permission denied on MJ_BizApps_Sales: Deals');
         expect(dealsFacet?.Items).toEqual([]);
         expect(dealsFacet?.TotalCount).toBe(0);
         expect(eventsFacet?.ErrorMessage).toBeUndefined();
@@ -1756,12 +1766,12 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                         }
                     }
                     return params.map((p) =>
-                        p.EntityName === 'Deals'
+                        p.EntityName === 'MJ_BizApps_Sales: Deals'
                             ? {
                                   Success: false,
                                   TotalRowCount: 0,
                                   Results: [],
-                                  ErrorMessage: 'Query timeout on Deals',
+                                  ErrorMessage: 'Query timeout on MJ_BizApps_Sales: Deals',
                               }
                             : { Success: true, TotalRowCount: 0, Results: [] }
                     );
@@ -1770,11 +1780,49 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         });
 
         const payload = await engine.ResolveBraidedContext(createPageSnapshot({}), {
-            ShouldQueryFacet: (facet) => facet.FacetEntityName === 'Deals',
+            ShouldQueryFacet: (facet) => facet.FacetEntityName === 'MJ_BizApps_Sales: Deals',
         });
-        expect(stage2Entities).toEqual(['Deals']);
+        expect(stage2Entities).toEqual(['MJ_BizApps_Sales: Deals']);
         expect(payload.Matches[0].Facets.length).toBe(1);
         expect(payload.Matches[0].Facets[0].HeaderTitle).toBe('Deals');
-        expect(payload.Matches[0].Facets[0].ErrorMessage).toBe('Query timeout on Deals');
+        expect(payload.Matches[0].Facets[0].ErrorMessage).toBe('Query timeout on MJ_BizApps_Sales: Deals');
+    });
+
+    it('Cycle 7 F-1: reference facet providers target real prefixed BizApps entities and columns (MJ_BizApps_Sales: Deals, MJ_BizApps_Orders: Event Order Lines, MJ_BizApps_Orders: Subscriptions)', async () => {
+        const salesProvider = new SalesDealsFacetProvider();
+        const salesFacets = salesProvider.GetEntityFacets();
+        expect(salesFacets.length).toBe(2);
+        const personDealFacet = salesFacets.find((f) => f.AnchorEntityName === 'MJ_BizApps_Common: People');
+        const orgDealFacet = salesFacets.find((f) => f.AnchorEntityName === 'MJ_BizApps_Common: Organizations');
+        expect(personDealFacet?.FacetEntityName).toBe('MJ_BizApps_Sales: Deals');
+        expect(personDealFacet?.ForeignKeyField).toBe('PrimaryContactID');
+        expect(personDealFacet?.ExtraFilter).toBe('ClosedAt IS NULL');
+        expect(personDealFacet?.OrderBy).toBe('ExpectedCloseDate ASC');
+        expect(personDealFacet?.CardTemplate.SubtitleField).toBe('PipelineStage');
+        expect(personDealFacet?.CardTemplate.SummaryFields).toEqual(['ExpectedCloseDate', 'DealStatusType']);
+
+        expect(orgDealFacet?.FacetEntityName).toBe('MJ_BizApps_Sales: Deals');
+        expect(orgDealFacet?.ForeignKeyField).toBe('AccountID');
+        expect(orgDealFacet?.ExtraFilter).toBe('ClosedAt IS NULL');
+        expect(orgDealFacet?.OrderBy).toBe('ExpectedCloseDate ASC');
+
+        const eventsProvider = new EventsRegistrationsFacetProvider();
+        const eventFacets = eventsProvider.GetEntityFacets();
+        expect(eventFacets.length).toBe(1);
+        expect(eventFacets[0].FacetEntityName).toBe('MJ_BizApps_Orders: Event Order Lines');
+        expect(eventFacets[0].ForeignKeyField).toBe('PersonID');
+        expect(eventFacets[0].CardTemplate.TitleField).toBe('Description');
+        expect(eventFacets[0].CardTemplate.SubtitleField).toBe('TicketTier');
+        expect(eventFacets[0].CardTemplate.BadgeField).toBe('AttendanceStatus');
+
+        const orgProvider = new CompanyWebsiteOrgProvider();
+        const subsFacet = orgProvider
+            .GetEntityFacets()
+            .find((f) => f.CardTemplate.HeaderTitle === 'Subscriptions & Renewal Health');
+        expect(subsFacet?.FacetEntityName).toBe('MJ_BizApps_Orders: Subscriptions');
+        expect(subsFacet?.ForeignKeyField).toBe('HolderOrganizationID');
+        expect(subsFacet?.CardTemplate.TitleField).toBe('Product');
+        expect(subsFacet?.CardTemplate.SubtitleField).toBe('EndDate');
+        expect(subsFacet?.CardTemplate.BadgeField).toBe('Status');
     });
 });

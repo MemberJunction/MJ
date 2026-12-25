@@ -1882,7 +1882,7 @@ ${this.buildExternallyConnectableMatcherSource()}
     return results;
   }
 
-  function extractPageState() {
+  function extractPageState(payload) {
     const currentUrl = window.location ? window.location.href : '';
     if (isDomainBlocked(currentUrl)) {
       return {
@@ -1997,6 +1997,120 @@ ${this.buildExternallyConnectableMatcherSource()}
     }
 
     const rawVisibleText = isAuthOrMfa ? '' : collectSafeVisibleText();
+    const capturedSignals = isAuthOrMfa
+      ? {}
+      : {
+          FullUrl: currentUrl,
+          HostnameRoot: hostnameRoot,
+          PrimaryHeading: h1Text,
+          Headline: headlineText,
+          Location: locationText
+        };
+
+    if (!isAuthOrMfa && payload) {
+      let requestedSignals = [];
+      if (Array.isArray(payload.SignalSelectors)) {
+        requestedSignals = payload.SignalSelectors;
+      } else if (typeof payload.SignalSelectorsJson === 'string' && payload.SignalSelectorsJson.trim()) {
+        try {
+          const parsedSignals = JSON.parse(payload.SignalSelectorsJson);
+          if (Array.isArray(parsedSignals)) {
+            requestedSignals = parsedSignals;
+          }
+        } catch {}
+      }
+      const maxSignals = Math.min(requestedSignals.length, 32);
+      const secretValues = [];
+      if (maxSignals > 0 && typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('input, textarea').forEach((fieldEl) => {
+          if (!isSensitiveInput(fieldEl)) return;
+          const secretVal = String(fieldEl.value || '').trim();
+          if (secretVal.length >= 4) {
+            secretValues.push(secretVal);
+          }
+        });
+      }
+      const sortedSecrets = Array.from(new Set(secretValues)).sort((a, b) => b.length - a.length);
+      for (let idx = 0; idx < maxSignals; idx++) {
+        const desc = requestedSignals[idx];
+        if (!desc || typeof desc.Selector !== 'string' || !desc.Selector.trim()) continue;
+        const selector = desc.Selector.trim();
+        const source = desc.Source || 'DomCssSelector';
+        const attr = typeof desc.Attribute === 'string' ? desc.Attribute.trim() : '';
+        const logicalKey = typeof desc.Key === 'string' ? desc.Key.trim() : '';
+        let matchedEl = null;
+        try {
+          if (source === 'DomXPath') {
+            matchedEl = resolveSelector(
+              selector.startsWith('xpath=') || selector.startsWith('/') ? selector : 'xpath=' + selector
+            );
+          } else {
+            matchedEl = document.querySelector(selector);
+          }
+        } catch {
+          matchedEl = null;
+        }
+        if (!matchedEl) continue;
+        const closestInput = typeof matchedEl.closest === 'function' ? matchedEl.closest('input, textarea') : null;
+        if (isSensitiveInput(matchedEl) || (closestInput && isSensitiveInput(closestInput))) {
+          continue;
+        }
+        let extractedVal = '';
+        if (attr) {
+          extractedVal = typeof matchedEl.getAttribute === 'function'
+            ? String(matchedEl.getAttribute(attr) || '').trim()
+            : '';
+        } else {
+          const tagLower = (matchedEl.tagName || '').toLowerCase();
+          if (tagLower === 'input' || tagLower === 'textarea' || tagLower === 'select') {
+            extractedVal = String(matchedEl.value || '').trim();
+          } else {
+            let hasSensitiveChild = false;
+            if (typeof matchedEl.querySelectorAll === 'function') {
+              const fields = matchedEl.querySelectorAll('input, textarea');
+              for (let f = 0; f < fields.length; f++) {
+                if (isSensitiveInput(fields[f])) {
+                  hasSensitiveChild = true;
+                  break;
+                }
+              }
+            }
+            if (hasSensitiveChild && typeof document.createTreeWalker === 'function') {
+              const parts = [];
+              const walker = document.createTreeWalker(matchedEl, 4);
+              let tNode = walker.nextNode();
+              while (tNode) {
+                const pEl = tNode.parentElement;
+                const pField = pEl && typeof pEl.closest === 'function' ? pEl.closest('input, textarea') : null;
+                if (pEl && !isSensitiveInput(pEl) && !(pField && isSensitiveInput(pField))) {
+                  const chunk = String(tNode.nodeValue || '').trim();
+                  if (chunk) parts.push(chunk);
+                }
+                tNode = walker.nextNode();
+              }
+              extractedVal = parts.join(' ').trim();
+            } else {
+              extractedVal = String(matchedEl.innerText || matchedEl.textContent || '').trim();
+            }
+          }
+        }
+        if (!extractedVal) continue;
+        for (let s = 0; s < sortedSecrets.length; s++) {
+          if (extractedVal.includes(sortedSecrets[s])) {
+            extractedVal = extractedVal.split(sortedSecrets[s]).join(REDACTED_SENTINEL);
+          }
+        }
+        const clipped = extractedVal.slice(0, 500);
+        if (attr) {
+          capturedSignals[selector + '@' + attr] = clipped;
+        } else {
+          capturedSignals[selector] = clipped;
+        }
+        if (logicalKey && !(logicalKey in capturedSignals)) {
+          capturedSignals[logicalKey] = clipped;
+        }
+      }
+    }
 
     return {
       Url: currentUrl,
@@ -2009,15 +2123,7 @@ ${this.buildExternallyConnectableMatcherSource()}
       OpenGraph: isAuthOrMfa ? {} : openGraph,
       SchemaOrgEntities: isAuthOrMfa ? [] : schemaOrg,
       MetaTags: isAuthOrMfa ? {} : metaTags,
-      CapturedSignals: isAuthOrMfa
-        ? {}
-        : {
-            FullUrl: currentUrl,
-            HostnameRoot: hostnameRoot,
-            PrimaryHeading: h1Text,
-            Headline: headlineText,
-            Location: locationText
-          },
+      CapturedSignals: isAuthOrMfa ? {} : capturedSignals,
       IsAuthOrMfaScreen: isAuthOrMfa,
       ActiveBackend: 'content-script',
       BrandSlug: BRAND_SLUG,
@@ -2467,7 +2573,7 @@ ${this.buildExternallyConnectableMatcherSource()}
     const p = cmd.Payload || {};
     switch (cmd.Type) {
       case 'MJ_CS_GET_PAGE_STATE':
-        return extractPageState();
+        return extractPageState(p);
       case 'MJ_CS_HIGHLIGHT_ELEMENT':
         return highlightElement(p);
       case 'MJ_CS_CLEAR_HIGHLIGHTS':

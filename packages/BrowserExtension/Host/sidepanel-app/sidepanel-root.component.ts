@@ -1223,7 +1223,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
                 } @else {
-                  @if (IsConnectedAppEnabled('bizapps-sales') && IsFacetEntityInstalled('Deals')) {
+                  @if (IsConnectedAppEnabled('bizapps-sales') && IsProviderFacetInstalled('bizapps-sales')) {
                     <details class="mj-sp-disclosure" data-disclosure="deals">
                       <summary>
                         <span class="mj-disc-title">
@@ -1243,7 +1243,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
 
-                  @if (IsConnectedAppEnabled('bizapps-events') && IsFacetEntityInstalled('Event Registrations')) {
+                  @if (IsConnectedAppEnabled('bizapps-events') && IsProviderFacetInstalled('bizapps-events')) {
                     <details class="mj-sp-disclosure" data-disclosure="events">
                       <summary>
                         <span class="mj-disc-title">
@@ -1263,7 +1263,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
 
-                  @if (IsConnectedAppEnabled('bizapps-common') && IsFacetEntityInstalled('MJ_BizApps_Common: People')) {
+                  @if (IsConnectedAppEnabled('bizapps-common') && IsProviderFacetInstalled('bizapps-common', 'Key Contacts')) {
                     <details class="mj-sp-disclosure" data-disclosure="contacts">
                       <summary>
                         <span class="mj-disc-title">
@@ -1292,17 +1292,17 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   <summary>
                     <span class="mj-disc-title">
                       <span>Recent Notes</span>
-                      <span class="mj-disc-count">({{ RecentNotes.length }})</span>
+                      <span class="mj-disc-count">({{ CurrentContextRecentNotes.length }})</span>
                     </span>
-                    <span class="mj-disc-preview">{{ RecentNotes[0]?.CreatedAtLabel || 'Add a note' }}</span>
+                    <span class="mj-disc-preview">{{ CurrentContextRecentNotes[0]?.CreatedAtLabel || 'Add a note' }}</span>
                   </summary>
                   <div class="mj-disc-body">
-                    @if (RecentNotes.length === 0) {
+                    @if (CurrentContextRecentNotes.length === 0) {
                       <p class="mj-card-body-copy">
-                        No notes logged yet. Click <strong>Log Note</strong> above to capture a quick takeaway.
+                        No notes logged for this record yet. Click <strong>Log Note</strong> above to capture a quick takeaway.
                       </p>
                     } @else {
-                      @for (note of RecentNotes; track note.Id) {
+                      @for (note of CurrentContextRecentNotes; track note.Id) {
                         <div class="mj-disc-item">
                           <div class="mj-note-meta">{{ note.CreatedAtLabel }} · {{ note.EntityLabel }}</div>
                           <div class="mj-note-text">{{ note.Text }}</div>
@@ -1589,6 +1589,10 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                 } @else if (InboxCaptureMode === 'shared') {
                   <p id="mj-inbox-shared-hint" class="mj-card-body-copy mj-top-gap">
                     Team sharing is not yet enabled on this workspace. Switch to <strong>Only Me</strong> to save to your Inbox.
+                  </p>
+                } @else if (!HasCapturablePage) {
+                  <p id="mj-inbox-no-page-hint" class="mj-card-body-copy mj-top-gap">
+                    {{ InboxNoPageHint }}
                   </p>
                 }
               </section>
@@ -3631,8 +3635,101 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return key !== null && this.savedFavoriteIdsByRecordKey.has(key);
   }
 
+  private getCapturablePageUrl(): string | null {
+    const candidate = (this.PageSnapshot?.Url || this.ActiveTabUrl || '').trim();
+    if (!candidate) {
+      return null;
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return null;
+      }
+      if (!parsed.hostname) {
+        return null;
+      }
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  public get HasCapturablePage(): boolean {
+    if (this.isPerceptionSuppressed()) {
+      return false;
+    }
+    const url = this.getCapturablePageUrl();
+    if (!url) {
+      return false;
+    }
+    if (this.sensitivePageGuard.IsDomainBlocked(url)) {
+      return false;
+    }
+    return true;
+  }
+
+  public get InboxNoPageHint(): string {
+    if (this.isPerceptionSuppressed()) {
+      return 'Page access is paused. Turn page reading back on in Connected Apps to save this page.';
+    }
+    const url = this.getCapturablePageUrl();
+    if (url && this.sensitivePageGuard.IsDomainBlocked(url)) {
+      return 'This site is restricted by privacy policy and cannot be saved to your Inbox.';
+    }
+    return 'Open a webpage to save it to your Unified Inbox.';
+  }
+
   public get CanCaptureToInbox(): boolean {
-    return this.CanPersistWorkspaceActions && this.InboxCaptureMode === 'private';
+    return (
+      this.CanPersistWorkspaceActions &&
+      this.InboxCaptureMode === 'private' &&
+      this.HasCapturablePage
+    );
+  }
+
+  private normalizePageUrlForNoteScope(rawUrl: string | null | undefined): string {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    try {
+      const parsed = new URL(trimmed);
+      const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+      return `${parsed.origin.toLowerCase()}${cleanPath}`;
+    } catch {
+      return trimmed.toLowerCase().replace(/\/+$/, '');
+    }
+  }
+
+  public get CurrentContextRecentNotes(): SidePanelRecentNote[] {
+    const matchedRecordId = this.PageDossier?.MatchedInMJ ? this.PageDossier.MatchedRecordID : null;
+    const matchedEntityName = this.PageDossier?.MatchedInMJ
+      ? (this.PageDossier.MatchedEntityName || this.PageDossier.TargetEntityName || '').trim().toLowerCase()
+      : '';
+
+    if (matchedRecordId) {
+      return this.RecentNotes.filter((note) => {
+        if (!note.RecordID || !UUIDsEqual(note.RecordID, matchedRecordId)) {
+          return false;
+        }
+        if (matchedEntityName && note.EntityName) {
+          return note.EntityName.trim().toLowerCase() === matchedEntityName;
+        }
+        return true;
+      });
+    }
+
+    const currentUrlKey = this.normalizePageUrlForNoteScope(
+      this.PageSnapshot?.Url || this.ActiveTabUrl
+    );
+    if (!currentUrlKey) {
+      return [];
+    }
+    return this.RecentNotes.filter(
+      (note) =>
+        !note.RecordID &&
+        this.normalizePageUrlForNoteScope(note.PageUrl) === currentUrlKey
+    );
   }
 
   public get HasAnyEnabledContextMatchingProvider(): boolean {
@@ -4431,7 +4528,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       EntityLabel: entityLabel,
       EntityName: this.PageDossier?.MatchedEntityName ?? null,
       RecordID: this.PageDossier?.MatchedRecordID ?? null,
-      PageUrl: this.ActiveTabUrl || undefined,
+      PageUrl: this.PageSnapshot?.Url || this.ActiveTabUrl || undefined,
     };
 
     this.IsSavingNote = true;
@@ -4710,11 +4807,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return this.activeUndoCaptureHandle?.Undo() ?? false;
   }
 
-  private buildFallbackPageSnapshot(): BrowserPageStateSnapshot {
+  private buildFallbackPageSnapshot(capturableUrl?: string): BrowserPageStateSnapshot {
+    const resolvedUrl = (capturableUrl ?? this.getCapturablePageUrl() ?? '').trim();
+    let hostname = this.ActiveHostLabel || '';
+    if (resolvedUrl) {
+      try {
+        hostname = new URL(resolvedUrl).hostname || hostname;
+      } catch {
+        // keep existing hostname label
+      }
+    }
     return {
-      Url: this.ActiveTabUrl || 'https://workspace.local/',
+      Url: resolvedUrl,
       Title: this.InboxCaptureSubject,
-      Hostname: this.ActiveHostLabel || 'workspace',
+      Hostname: hostname || '',
       ViewportWidth: 420,
       ViewportHeight: 840,
       InteractiveElements: [],
@@ -4747,6 +4853,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.cdr.markForCheck();
       return false;
     }
+    const capturableUrl = this.getCapturablePageUrl();
+    if (!this.HasCapturablePage || !capturableUrl) {
+      this.showToast(this.InboxNoPageHint);
+      this.cdr.markForCheck();
+      return false;
+    }
 
     // Flush any pending prior capture so rapid second captures commit instead of being silently dropped
     if (this.activeUndoCaptureHandle) {
@@ -4754,7 +4866,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.activeUndoCaptureHandle = null;
     }
 
-    const snapshot: BrowserPageStateSnapshot = this.PageSnapshot ?? this.buildFallbackPageSnapshot();
+    const snapshot: BrowserPageStateSnapshot =
+      this.PageSnapshot && this.PageSnapshot.Url?.trim()
+        ? this.PageSnapshot
+        : this.buildFallbackPageSnapshot(capturableUrl);
     const requestedTarget = this.PendingInboxCaptureTarget;
     this.PendingInboxCaptureTarget = null;
     const matchForDraft: BraidedEntityContextMatch | null = requestedTarget
@@ -7652,7 +7767,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       tabTarget.TabId,
       tabTarget.TabUrl,
       'MJ_CS_GET_PAGE_STATE',
-      {}
+      this.buildGetPageStatePayload(tabTarget.TabUrl)
     );
     if (scanSeq !== this.activeScanSeq) {
       return { Status: 'superseded' };
@@ -8832,7 +8947,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private createContentScriptDomBridge(): IContentScriptDomBridge {
     return {
       GetPageState: async () => {
-        const res = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+        const res = await this.sendToActiveTab<BrowserPageStateSnapshot>(
+          'MJ_CS_GET_PAGE_STATE',
+          this.buildGetPageStatePayload(this.ActiveTabUrl)
+        );
         if (!res || !res.Url) {
           throw new Error('No active tab content script response for GetPageState.');
         }
@@ -9444,7 +9562,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         try {
           const liveState = await this.sendToActiveTab<BrowserPageStateSnapshot>(
             'MJ_CS_GET_PAGE_STATE',
-            {}
+            this.buildGetPageStatePayload(currentUrl ?? undefined)
           );
           if (!liveState || !liveState.Url) {
             return {
@@ -13389,6 +13507,69 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     } catch {
       return true;
     }
+  }
+
+  public IsProviderFacetInstalled(providerKeyOrSlug: string, headerTitle?: string): boolean {
+    const targetLower = (providerKeyOrSlug || '').trim().toLowerCase();
+    if (!targetLower) {
+      return false;
+    }
+    const headerLower = (headerTitle || '').trim().toLowerCase();
+    const providers = ExtensionContextProviderRegistry.Instance.DiscoverRegisteredProviders();
+    const matchingFacets = providers
+      .filter(
+        (p) =>
+          p.ProviderKey.toLowerCase() === targetLower || p.OpenAppSlug.toLowerCase() === targetLower
+      )
+      .flatMap((p) => p.GetEntityFacets())
+      .filter((f) => !headerLower || f.CardTemplate.HeaderTitle.toLowerCase() === headerLower);
+    if (matchingFacets.length === 0) {
+      return false;
+    }
+    return matchingFacets.some((f) => this.IsFacetEntityInstalled(f.FacetEntityName));
+  }
+
+  private buildGetPageStatePayload(
+    tabUrl?: string
+  ): Record<string, string | number | boolean | undefined> {
+    const activeRules = BrowserContextEngine.Instance.GetContextRules();
+    const descriptors: Array<{
+      Source: 'DomCssSelector' | 'DomXPath';
+      Selector: string;
+      Attribute?: string;
+      Key?: string;
+    }> = [];
+    const seen = new Set<string>();
+    for (const rule of activeRules) {
+      if (tabUrl && !MatchesBrowserContextRuleUrl(tabUrl, rule)) {
+        continue;
+      }
+      for (const sig of rule.Signals) {
+        if (
+          (sig.Source === 'DomCssSelector' || sig.Source === 'DomXPath') &&
+          sig.SelectorOrPattern?.trim()
+        ) {
+          const selector = sig.SelectorOrPattern.trim();
+          const attr = sig.Attribute?.trim() || undefined;
+          const key = sig.Key?.trim() || undefined;
+          const dedupeKey = `${sig.Source}|${selector}|${attr ?? ''}|${key ?? ''}`;
+          if (seen.has(dedupeKey)) {
+            continue;
+          }
+          seen.add(dedupeKey);
+          descriptors.push({
+            Source: sig.Source,
+            Selector: selector,
+            ...(attr ? { Attribute: attr } : {}),
+            ...(key ? { Key: key } : {}),
+          });
+        }
+      }
+    }
+    if (descriptors.length === 0) {
+      return {};
+    }
+    return { SignalSelectorsJson: JSON.stringify(descriptors) };
   }
 
   private showToast(

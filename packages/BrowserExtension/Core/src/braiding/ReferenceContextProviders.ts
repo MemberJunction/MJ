@@ -367,6 +367,8 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                 ForeignKeyField: 'CurrentOrganizationID',
                 OrderBy: 'DisplayName ASC',
                 MaxRecords: 5,
+                ProviderKey: this.ProviderKey,
+                OpenAppSlug: this.OpenAppSlug,
                 CardTemplate: {
                     HeaderTitle: 'Key Contacts',
                     Icon: 'fa-solid fa-address-book',
@@ -378,17 +380,19 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
             },
             {
                 AnchorEntityName: 'MJ_BizApps_Common: Organizations',
-                FacetEntityName: 'Memberships',
-                ForeignKeyField: 'OrganizationID',
-                OrderBy: 'RenewalDate DESC',
+                FacetEntityName: 'MJ_BizApps_Orders: Subscriptions',
+                ForeignKeyField: 'HolderOrganizationID',
+                OrderBy: 'StartDate DESC',
                 MaxRecords: 3,
+                ProviderKey: this.ProviderKey,
+                OpenAppSlug: this.OpenAppSlug,
                 CardTemplate: {
                     HeaderTitle: 'Subscriptions & Renewal Health',
                     Icon: 'fa-solid fa-heart-pulse',
-                    TitleField: 'MembershipTier',
-                    SubtitleField: 'RenewalDate',
+                    TitleField: 'Product',
+                    SubtitleField: 'EndDate',
                     BadgeField: 'Status',
-                    SummaryFields: ['HealthScore', 'AnnualDues'],
+                    SummaryFields: ['SubscriptionType', 'AutoRenew'],
                 },
             },
         ];
@@ -800,10 +804,11 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
         return [
             {
                 AnchorEntityName: 'MJ_BizApps_Common: People',
-                FacetEntityName: 'Deals',
+                FacetEntityName: 'MJ_BizApps_Sales: Deals',
+                // MJ_BizApps_Sales: Sales Contacts shares its primary key 1:1 with MJ_BizApps_Common: People (vwPeople.ID)
                 ForeignKeyField: 'PrimaryContactID',
-                ExtraFilter: "Stage NOT IN ('Closed Won', 'Closed Lost')",
-                OrderBy: 'CloseDate ASC',
+                ExtraFilter: 'ClosedAt IS NULL',
+                OrderBy: 'ExpectedCloseDate ASC',
                 MaxRecords: 5,
                 ProviderKey: this.ProviderKey,
                 OpenAppSlug: this.OpenAppSlug,
@@ -811,17 +816,18 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
                     HeaderTitle: 'Deals',
                     Icon: 'fa-solid fa-handshake',
                     TitleField: 'Name',
-                    SubtitleField: 'Stage',
+                    SubtitleField: 'PipelineStage',
                     BadgeField: 'Amount',
-                    SummaryFields: ['CloseDate'],
+                    SummaryFields: ['ExpectedCloseDate', 'DealStatusType'],
                 },
             },
             {
                 AnchorEntityName: 'MJ_BizApps_Common: Organizations',
-                FacetEntityName: 'Deals',
-                ForeignKeyField: 'OrganizationID',
-                ExtraFilter: "Stage NOT IN ('Closed Won', 'Closed Lost')",
-                OrderBy: 'CloseDate ASC',
+                FacetEntityName: 'MJ_BizApps_Sales: Deals',
+                // MJ_BizApps_Sales: Sales Accounts shares its primary key 1:1 with MJ_BizApps_Common: Organizations (vwOrganizations.ID)
+                ForeignKeyField: 'AccountID',
+                ExtraFilter: 'ClosedAt IS NULL',
+                OrderBy: 'ExpectedCloseDate ASC',
                 MaxRecords: 5,
                 ProviderKey: this.ProviderKey,
                 OpenAppSlug: this.OpenAppSlug,
@@ -829,9 +835,9 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
                     HeaderTitle: 'Deals',
                     Icon: 'fa-solid fa-handshake',
                     TitleField: 'Name',
-                    SubtitleField: 'Stage',
+                    SubtitleField: 'PipelineStage',
                     BadgeField: 'Amount',
-                    SummaryFields: ['CloseDate'],
+                    SummaryFields: ['ExpectedCloseDate', 'DealStatusType'],
                 },
             },
         ];
@@ -839,7 +845,7 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
 }
 
 /**
- * Stage 2 Facet Provider: Braids upcoming Event Registrations and badge statuses onto matched People.
+ * Stage 2 Facet Provider: Braids upcoming Event Order Lines and badge statuses onto matched People.
  */
 @RegisterClass(BaseExtensionContextProvider, 'EventsRegistrationsFacetProvider')
 export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvider {
@@ -860,19 +866,19 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
         return [
             {
                 AnchorEntityName: 'MJ_BizApps_Common: People',
-                FacetEntityName: 'Event Registrations',
-                ForeignKeyField: 'AttendeeID',
-                OrderBy: 'EventDate DESC',
+                FacetEntityName: 'MJ_BizApps_Orders: Event Order Lines',
+                ForeignKeyField: 'PersonID',
+                OrderBy: '__mj_CreatedAt DESC',
                 MaxRecords: 5,
                 ProviderKey: this.ProviderKey,
                 OpenAppSlug: this.OpenAppSlug,
                 CardTemplate: {
                     HeaderTitle: 'Upcoming Events',
                     Icon: 'fa-solid fa-calendar-check',
-                    TitleField: 'EventName',
-                    SubtitleField: 'RegistrationType',
+                    TitleField: 'Description',
+                    SubtitleField: 'TicketTier',
                     BadgeField: 'AttendanceStatus',
-                    SummaryFields: ['EventDate'],
+                    SummaryFields: ['ServicePeriodStart', 'BadgeName'],
                 },
             },
         ];
