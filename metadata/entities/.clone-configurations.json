@@ -1107,8 +1107,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Action Execution Logs"
     },
     "sync": {
-      "lastModified": "2026-12-24T17:30:00.166Z",
-      "checksum": "ed10bbae206a6a69310962b86236a33758c4a42012ab2bc7e6fc58284bd23f8b"
+      "lastModified": "2026-10-20T23:17:42.611Z",
+      "checksum": "5d684de95d0537b5dd75984a4695eda41126fafa576d3d09931e2eac45a0fdde"
     }
   },
   {
@@ -2096,8 +2096,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: User Roles"
     },
     "sync": {
-      "lastModified": "2026-12-24T17:30:00.467Z",
-      "checksum": "78b946885218afdc33291ddabde6e45b41589609893d330f157b9d0cef80ee69"
+      "lastModified": "2026-10-02T21:42:43.535Z",
+      "checksum": "9411cadc7504f1c867df411b79b65ac2ba5e6850097ec263c3ea1aab396bd3f6"
     }
   },
   {
@@ -2427,8 +2427,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Task Dependencies"
     },
     "sync": {
-      "lastModified": "2026-12-24T17:30:00.758Z",
-      "checksum": "a8ad2ba794965b7d9be05582c2c444166061fa684fac0ec34fc947623308b4ee"
+      "lastModified": "2026-10-02T21:42:44.125Z",
+      "checksum": "4393bd97b907c55f07b5c1501f673d75b37a219f6001e6a9f90e4b1ad9939aac"
     }
   },
   {

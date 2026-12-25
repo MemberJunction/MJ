@@ -29,7 +29,9 @@
 "@memberjunction/ng-base-forms": minor
 "@memberjunction/ng-clustering": minor
 "@memberjunction/ng-core-entity-forms": minor
+"@memberjunction/ng-dashboard-viewer": minor
 "@memberjunction/ng-dashboards": minor
+"@memberjunction/ng-data-viewer": minor
 "@memberjunction/ng-entity-viewer": minor
 "@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-link-directives": minor
@@ -44,6 +46,8 @@
 "@memberjunction/testing-engine": minor
 "@memberjunction/viewing-core": minor
 "@memberjunction/entity-forms-core": minor
+"@memberjunction/record-cloning": minor
+"@memberjunction/record-set-processor": minor
 ---
 
 Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.

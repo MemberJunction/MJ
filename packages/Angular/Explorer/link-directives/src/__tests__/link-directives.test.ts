@@ -15,6 +15,7 @@ vi.mock('@angular/core', () => ({
   ElementRef: class {},
   Renderer2: class {},
   OnInit: class {},
+  OnDestroy: class {},
   HostListener: () => () => {},
   // Ivy compiler internals referenced by compiled @memberjunction/ng-base-types dist
   ɵɵdefineDirective: () => ({}),
@@ -97,7 +98,7 @@ const fakeRenderer = {
     const siblings = node.parentNode?.Children ?? [];
     return siblings[siblings.indexOf(node) + 1] ?? null;
   },
-  listen: (node: FakeNode, name: string, handler: (event: Event) => void) => { node.Listeners[name] = handler; return () => undefined; },
+  listen: (node: FakeNode, name: string, handler: (event: Event) => void) => { node.Listeners[name] = handler; return () => { delete node.Listeners[name]; }; },
 };
 
 describe('FieldLink name lookup', () => {
@@ -163,6 +164,43 @@ describe('FieldLink name lookup', () => {
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(element.Text).toBe('Acme Corp');
     expect(host.Children.some((c) => c.Tag === 'button')).toBe(false);
+  });
+
+  it.each(['shown before', 'still pending when'])('leaves no retry behind when the lookup failure is %s the link is destroyed', async (timing) => {
+    const { FieldLink } = await import('../lib/ng-field-link');
+    let fail: (reason: Error) => void = () => undefined;
+    const lookup = vi.fn(() => new Promise<string>((_resolve, reject) => { fail = reject; }));
+    const host = fakeNode('div');
+    const element = fakeNode('span');
+    fakeRenderer.appendChild(host, element);
+    const link = new FieldLink(
+      { nativeElement: element } as ElementRef,
+      fakeRenderer as unknown as Renderer2,
+      { OpenEntityRecord: vi.fn() } as unknown as NavigationService,
+    );
+    link.Provider = { Entities: [{ Name: 'Accounts', FirstPrimaryKey: { Name: 'ID' } }], GetEntityRecordName: lookup } as unknown as IMetadataProvider;
+    link.record = {
+      EntityInfo: { Name: 'Orders' },
+      Fields: [{ Name: 'AccountID', Value: 'acc-1', EntityFieldInfo: { RelatedEntity: 'Accounts' } }],
+    } as unknown as BaseEntity;
+    link.fieldName = 'AccountID';
+    link.ngOnInit();
+
+    let button: FakeNode | undefined;
+    if (timing === 'shown before') {
+      fail(new Error('offline'));
+      await settle();
+      button = host.Children.find((c) => c.Tag === 'button');
+      expect(button).toBeDefined();
+      link.ngOnDestroy();
+    } else {
+      link.ngOnDestroy();
+      fail(new Error('offline'));
+      await settle();
+    }
+
+    expect(host.Children.some((c) => c.Tag === 'button')).toBe(false);
+    expect(button?.Listeners ?? {}).toEqual({});
   });
 });
 

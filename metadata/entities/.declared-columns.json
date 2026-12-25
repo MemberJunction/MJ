@@ -27,10 +27,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Application Roles"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:01.784Z",
-      "checksum": "cb0a7b1479f7e6c6fdaccca3ceafb373c6f6917254753bb570a92f5ebc51ebc5"
     }
   },
   {
@@ -61,10 +57,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Skills"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:01.848Z",
-      "checksum": "c54df53c3998177612fde3e619a92392e7c3e955d8950668279cd907c0715e09"
     }
   },
   {
@@ -95,10 +87,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Personas"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:01.918Z",
-      "checksum": "95153b511e5ac548db4cb581a50dc77ff62c14890fc16193c01a90effce781d9"
     }
   },
   {
@@ -129,10 +117,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Model Personas"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:01.985Z",
-      "checksum": "461d5679e9b66af0865b50f68a9824984a297b7167487b66593370a51f7bdbce"
     }
   },
   {
@@ -163,10 +147,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Skill Actions"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.052Z",
-      "checksum": "c9126ffb60012b64faee069df203720943523531752572572b8d1a38bdad3f06"
     }
   },
   {
@@ -197,10 +177,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Test Suite Tests"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.122Z",
-      "checksum": "0a19b2719cc4a2fb50f0890efada0a9f94c1fccb5b7ebc979729d5fe008eddc5"
     }
   },
   {
@@ -231,10 +207,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Entity Actions"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.194Z",
-      "checksum": "686c2324682347ca09bcfc9d59de7507fdc2c1ce85a3762bae58dcbbfabf3234"
     }
   },
   {
@@ -281,10 +253,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Entity Field Permissions"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.261Z",
-      "checksum": "8d221a1e3fbc6ce3ea41218b5a55e5b7e6fbedd965430899e3b8c73da9253fa8"
     }
   },
   {
@@ -323,10 +291,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Invocations"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.341Z",
-      "checksum": "1ba85735dedade323338d343460e51cfc959bab893ad70d1c98f25b722375371"
     }
   },
   {
@@ -350,10 +314,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Filters"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.410Z",
-      "checksum": "e1d03cb95dcf087b947786a965b8d441cf8014758c2806e1db3719802b54c3e7"
     }
   },
   {
@@ -377,10 +337,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Params"
-    },
-    "sync": {
-      "lastModified": "2026-12-24T17:30:02.481Z",
-      "checksum": "52617557dd14b819dfa51a1e1a8e55bf306af68b79b46fec11f4fb1b61b8a089"
     }
   }
 ]

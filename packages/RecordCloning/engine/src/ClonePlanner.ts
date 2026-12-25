@@ -59,12 +59,13 @@ interface CompositeKeyLike {
 }
 
 /**
- * Fields the user may not read or may not supply on create, for entities with field-level security.
+ * Fields the user may not read or may not supply on create, for entities with field-level security
+ * or declared columns.
  * The mapper leaves them out, so a clone never copies a value its user couldn't see or set.
  */
 function fieldLevelDenials(entity: EntityInfo, user: UserInfo): { DeniedReadFields: string[]; DeniedCreateFields: string[] } | undefined {
-    if (!entity.FieldLevelSecurityApplies) return undefined;
-    const deniedRead = entity.GetDeniedReadFields(user);
+    if (!entity.EffectiveReadFieldSecurityApplies) return undefined;
+    const deniedRead = entity.GetEffectiveDeniedReadFields(user);
     const deniedCreate = entity.GetDeniedCreateFields(user);
     const names = (denied: Set<string>) => entity.Fields.filter((f) => denied.has(f.Name.toLowerCase())).map((f) => f.Name);
     return { DeniedReadFields: names(deniedRead), DeniedCreateFields: names(deniedCreate) };
