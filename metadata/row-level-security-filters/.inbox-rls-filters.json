@@ -12,6 +12,17 @@
   },
   {
     "fields": {
+      "Name": "UI: Own Non-Shared Inbox Rows",
+      "Description": "Restricts raw UI reads, updates, and deletes on Inbox threads and messages strictly to the owning user while excluding Org Shared accounts (which are served only through grant-checked server operations).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' AND NOT EXISTS (SELECT 1 FROM [__mj].[InboxAccount] [a] WHERE [a].[ID] = [AccountID] AND [a].[AccountScope] = N'Org Shared'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND NOT EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"InboxAccount\\\" a WHERE a.\\\"ID\\\" = \\\"AccountID\\\" AND a.\\\"AccountScope\\\" = 'Org Shared'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "AD7F9CD1-A591-432E-B083-E9B66F0772FD"
+    }
+  },
+  {
+    "fields": {
       "Name": "UI: Own or Shared Inbox Accounts",
       "Description": "Restricts raw UI reads of Inbox accounts to the caller's own accounts (shared accounts are served strictly through grant-checked server operations).",
       "FilterText": "[OwnerUserID] = '{{UserID}}'",

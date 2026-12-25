@@ -118,10 +118,10 @@
       "CanCreate": true,
       "CanUpdate": true,
       "CanDelete": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID"
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
@@ -178,10 +178,10 @@
       "CanCreate": true,
       "CanUpdate": true,
       "CanDelete": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID"
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"

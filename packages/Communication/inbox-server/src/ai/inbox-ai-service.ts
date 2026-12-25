@@ -92,6 +92,8 @@ export class InboxAIService {
       SenderAddress?: string | null;
       Subject?: string | null;
       BodyText: string;
+      /** When true (e.g. `Org Shared` accounts), offer only org-wide categories (`OwnerUserID IS NULL`). */
+      OrgOnly?: boolean;
     },
   ): Promise<InboxTriageResult> {
     if (!resolvedPolicy.EffectivePolicy.EnableAITriage) {
@@ -102,7 +104,7 @@ export class InboxAIService {
       };
     }
 
-    const categories = await this.loadActiveCategories(provider, user);
+    const categories = await this.loadActiveCategories(provider, user, input.OrgOnly === true);
     const prompt = await this.resolvePrompt(
       provider,
       user,
@@ -240,18 +242,25 @@ export class InboxAIService {
   private async loadActiveCategories(
     provider: IMetadataProvider,
     user: UserInfo,
+    orgOnly: boolean = false,
   ): Promise<MJInboxCategoryEntity[]> {
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<MJInboxCategoryEntity>(
       {
         EntityName: 'MJ: Inbox Categories',
-        ExtraFilter: `(OwnerUserID IS NULL OR OwnerUserID = '${EscapeSQLString(user.ID)}')`,
+        ExtraFilter: orgOnly
+          ? 'OwnerUserID IS NULL'
+          : `(OwnerUserID IS NULL OR OwnerUserID = '${EscapeSQLString(user.ID)}')`,
         OrderBy: 'SortOrder ASC, Name ASC',
         ResultType: 'entity_object',
       },
       user,
     );
-    return res.Success ? res.Results : [];
+    if (!res.Success) {
+      return [];
+    }
+    // Defense-in-depth: never return personal categories during Org Shared triage even if a provider ignores the filter.
+    return orgOnly ? res.Results.filter((c) => !c.OwnerUserID) : res.Results;
   }
 
   private async resolvePrompt(

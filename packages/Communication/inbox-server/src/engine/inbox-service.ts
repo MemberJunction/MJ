@@ -1366,7 +1366,7 @@ export class InboxService {
     messageId: string,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     return withMessageLock(messageId, async () => {
-      const msg = await this.loadOwnedMessage(provider, user, messageId, true);
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
       if (!msg) {
         return { Success: false, ErrorMessage: 'Message not found.' };
       }
@@ -1406,7 +1406,7 @@ export class InboxService {
     },
   ): Promise<InboxSendOutcome> {
     return withMessageLock(messageId, async () => {
-      const msg = await this.loadOwnedMessage(provider, user, messageId);
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId);
       if (!msg) {
         return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft message not found.' };
       }
@@ -1564,7 +1564,7 @@ export class InboxService {
     messageId: string,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     return withMessageLock(messageId, async () => {
-      const msg = await this.loadOwnedMessage(provider, user, messageId, true);
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
       if (!msg) {
         return { Success: false, ErrorMessage: 'Message not found.' };
       }
@@ -1840,6 +1840,16 @@ export class InboxService {
     HasBlockingWarnings: boolean;
     ErrorMessage?: string;
   }> {
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Messages')) {
+      return {
+        Success: false,
+        RedactedSubject: '',
+        RedactedText: '',
+        Warnings: [],
+        HasBlockingWarnings: false,
+        ErrorMessage: 'Caller lacks read permission on Inbox Messages.',
+      };
+    }
     const access = await this.LoadAccessibleThread(provider, user, threadId);
     if (!access) {
       return {
@@ -1851,28 +1861,34 @@ export class InboxService {
         ErrorMessage: 'Thread not found.',
       };
     }
-    const { Thread: thread, IsSharedGrant } = access;
-    const messages = await this.loadThreadMessages(provider, user, thread.ID, IsSharedGrant);
-    const targetMsg = resolveThreadMessage(messages, messageId);
-    if (messageId && !targetMsg) {
+    const { Thread: rawThread, IsSharedGrant } = access;
+    const rawMessages = await this.loadThreadMessages(provider, user, rawThread.ID, IsSharedGrant);
+    const source = await this.resolvePromotionSourceContent(
+      provider,
+      user,
+      rawThread,
+      rawMessages,
+      messageId,
+      threadId,
+      IsSharedGrant,
+    );
+    if (source.Ok === false) {
       return {
         Success: false,
         RedactedSubject: '',
         RedactedText: '',
         Warnings: [],
         HasBlockingWarnings: false,
-        ErrorMessage: `Message '${messageId}' does not belong to thread '${threadId}'.`,
+        ErrorMessage: source.ErrorMessage,
       };
     }
-    const sourceSubject = thread.Subject ?? '';
-    const sourceText = targetMsg?.BodyPlainText ?? thread.Snippet ?? '';
 
     try {
       // Raw DB text passed with OffsetsAreNormalized: false so CRLF offsets ALWAYS map accurately (F-4).
-      const redactedSubject = ApplyRedactions(sourceSubject, subjectRedactionSpans, this.hmacSecret, { OffsetsAreNormalized: false });
-      const redactedBody = ApplyRedactions(sourceText, redactionSpans, this.hmacSecret, { OffsetsAreNormalized: false });
-      const subjectWarnings = RunPromotionPreflight(redactedSubject.RedactedText, thread.IsExternalAudience);
-      const bodyWarnings = RunPromotionPreflight(redactedBody.RedactedText, thread.IsExternalAudience);
+      const redactedSubject = ApplyRedactions(source.SourceSubject, subjectRedactionSpans, this.hmacSecret, { OffsetsAreNormalized: false });
+      const redactedBody = ApplyRedactions(source.SourceText, redactionSpans, this.hmacSecret, { OffsetsAreNormalized: false });
+      const subjectWarnings = RunPromotionPreflight(redactedSubject.RedactedText, rawThread.IsExternalAudience);
+      const bodyWarnings = RunPromotionPreflight(redactedBody.RedactedText, rawThread.IsExternalAudience);
       const warnings = mergePreflightWarnings(subjectWarnings, bodyWarnings);
       return {
         Success: true,
@@ -1897,7 +1913,60 @@ export class InboxService {
   }
 
   /**
+   * Project thread & target message for the caller before deriving `sourceSubject` / `sourceText`
+   * for promotion preview or snapshot creation. Fails closed when any source field is FLS-denied
+   * instead of falling back to `Snippet` or an empty string.
+   */
+  private async resolvePromotionSourceContent(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    rawThread: MJInboxThreadEntity,
+    rawMessages: ReadonlyArray<MJInboxMessageEntity>,
+    messageId: string | undefined,
+    threadId: string,
+    isSharedGrant: boolean,
+  ): Promise<{ Ok: true; SourceSubject: string; SourceText: string } | { Ok: false; ErrorMessage: string }> {
+    const rawTargetMsg = resolveThreadMessage(rawMessages, messageId);
+    if (messageId && !rawTargetMsg) {
+      return {
+        Ok: false,
+        ErrorMessage: `Message '${messageId}' does not belong to thread '${threadId}'.`,
+      };
+    }
+
+    const deniedThreadFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Threads');
+    const deniedMsgFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
+    if (deniedThreadFields.has('subject')) {
+      return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Thread Subject.' };
+    }
+    if (rawTargetMsg) {
+      if (deniedMsgFields.has('bodyplaintext')) {
+        return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Message BodyPlainText.' };
+      }
+    } else if (deniedThreadFields.has('snippet')) {
+      return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Thread Snippet.' };
+    }
+
+    const projectedThread = isSharedGrant
+      ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
+      : rawThread;
+    const projectedTargetMsg =
+      rawTargetMsg && isSharedGrant
+        ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', rawTargetMsg)
+        : rawTargetMsg;
+
+    return {
+      Ok: true,
+      SourceSubject: projectedThread.Subject ?? '',
+      // Never fall back to Snippet when a target message exists.
+      SourceText: projectedTargetMsg ? (projectedTargetMsg.BodyPlainText ?? '') : (projectedThread.Snippet ?? ''),
+    };
+  }
+
+  /**
    * Attach a thread/message to an MJ record as either `Private Link` or redacted `Shared Snapshot`.
+   * - Requires entity Read permission on `MJ: Inbox Messages` for both modes.
+   * - Projects thread/message for the caller and fails closed if any snapshot source field is FLS-denied.
    * - Verifies LIVE caller RLS/FLS access to the target record BEFORE creating the link.
    * - Validates `MessageID` belongs to the thread.
    * - Redacts & preflights BOTH subject and body; `Blocking` warnings are non-bypassable!
@@ -1917,6 +1986,9 @@ export class InboxService {
       AcknowledgeWarnings?: boolean;
     },
   ): Promise<{ Success: boolean; LinkID?: string; LinkKind?: string; SinkRecordID?: string; ErrorMessage?: string }> {
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Messages')) {
+      return { Success: false, ErrorMessage: 'Caller lacks read permission on Inbox Messages.' };
+    }
     const threadAccess = await this.LoadAccessibleThread(provider, user, input.ThreadID);
     if (!threadAccess) {
       return { Success: false, ErrorMessage: 'Thread not found.' };
@@ -1928,6 +2000,27 @@ export class InboxService {
     const targetMsg = resolveThreadMessage(messages, input.MessageID);
     if (input.MessageID && !targetMsg) {
       return { Success: false, ErrorMessage: `Message '${input.MessageID}' does not belong to thread '${input.ThreadID}'.` };
+    }
+
+    // Resolve and FLS-project source content BEFORE creating any link row for Shared Snapshot mode.
+    let sourceContent: { SourceSubject: string; SourceText: string } | null = null;
+    if (input.Mode === 'Shared Snapshot') {
+      const resolvedSource = await this.resolvePromotionSourceContent(
+        provider,
+        user,
+        thread,
+        messages,
+        input.MessageID,
+        input.ThreadID,
+        IsSharedGrant,
+      );
+      if (resolvedSource.Ok === false) {
+        return { Success: false, ErrorMessage: resolvedSource.ErrorMessage };
+      }
+      sourceContent = {
+        SourceSubject: resolvedSource.SourceSubject,
+        SourceText: resolvedSource.SourceText,
+      };
     }
 
     // Enforce LIVE principal RLS/FLS check on the target record before linking.
@@ -1956,8 +2049,8 @@ export class InboxService {
     link.State = 'Confirmed';
 
     if (input.Mode === 'Shared Snapshot') {
-      const sourceSubject = thread.Subject ?? '';
-      const sourceText = targetMsg?.BodyPlainText ?? thread.Snippet ?? '';
+      const sourceSubject = sourceContent?.SourceSubject ?? '';
+      const sourceText = sourceContent?.SourceText ?? '';
       let redactedSubject;
       let redactedBody;
       try {
@@ -2360,8 +2453,11 @@ export class InboxService {
 
   /**
    * Apply state or triage updates to an accessible thread (owned OR granted `Org Shared`).
-   * Validates entity Update permission and grant membership via {@link LoadAccessibleThread},
-   * persisting shared non-owner edits through {@link StampRecordAsSystem}.
+   * Validates entity Update permission, field-level update permissions
+   * (`EntityInfo.GetDeniedUpdateFields` when `FieldLevelSecurityApplies`), and grant membership
+   * via {@link LoadAccessibleThread}. Shared non-owner edits run through the dedicated
+   * {@link writeGrantAuthorizedSharedThreadUpdate} path — never {@link StampRecordAsSystem},
+   * which is reserved strictly for server-produced bookkeeping.
    */
   public async UpdateAccessibleThread(
     provider: IMetadataProvider,
@@ -2381,6 +2477,25 @@ export class InboxService {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
       return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
     }
+    const deniedUpdateFields = this.getDeniedUpdateFields(provider, user, 'MJ: Inbox Threads');
+    const patchedFields: string[] = [];
+    if (patch.IsRead !== undefined) patchedFields.push('IsRead');
+    if (patch.UnreadCount !== undefined || patch.IsRead !== undefined) patchedFields.push('UnreadCount');
+    if (patch.Status !== undefined) patchedFields.push('Status');
+    if (patch.IsArchived !== undefined) patchedFields.push('IsArchived');
+    if (patch.SnoozedUntil !== undefined) patchedFields.push('SnoozedUntil');
+    if (patch.TriageCategoryID !== undefined) patchedFields.push('TriageCategoryID');
+    if (patch.TriagePriority !== undefined) patchedFields.push('TriagePriority');
+    if (patch.TriageSummary !== undefined) patchedFields.push('TriageSummary');
+    for (const fieldName of patchedFields) {
+      if (deniedUpdateFields.has(fieldName.toLowerCase())) {
+        return {
+          Success: false,
+          ErrorMessage: `Caller lacks update permission on field '${fieldName}' of MJ: Inbox Threads.`,
+        };
+      }
+    }
+
     const access = await this.LoadAccessibleThread(provider, user, threadId);
     if (!access) {
       return { Success: false, ErrorMessage: 'Thread not found.' };
@@ -2404,22 +2519,55 @@ export class InboxService {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
-    if (isNonOwner) {
-      const outcome = await StampRecordAsSystem<MJInboxThreadEntity>({
-        EntityName: 'MJ: Inbox Threads',
-        Key: thread.PrimaryKey,
-        Provider: provider,
-        Caller: user,
-        Apply: applyPatch,
-      });
-      return outcome === 'Stamped'
-        ? { Success: true }
-        : { Success: false, ErrorMessage: `Failed to update shared thread ('${outcome}').` };
+    if (isNonOwner || IsSharedGrant) {
+      return this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
     }
     applyPatch(thread);
     return (await thread.Save())
       ? { Success: true }
       : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
+  }
+
+  /**
+   * Dedicated server write path for grant-authorized updates to `Org Shared` `MJ: Inbox Threads`
+   * rows. Deliberately separated from {@link StampRecordAsSystem} (which is strictly for
+   * server-generated bookkeeping): callers reach this method ONLY after `UpdateAccessibleThread`
+   * has verified entity Update permission, field-level update access (`GetDeniedUpdateFields`),
+   * and live account grant membership (`LoadAccessibleThread` with `IsSharedGrant = true`).
+   */
+  private async writeGrantAuthorizedSharedThreadUpdate(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    isSharedGrant: boolean,
+    applyPatch: (record: MJInboxThreadEntity) => void,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!isSharedGrant) {
+      return { Success: false, ErrorMessage: 'Shared thread update requires an active Org Shared account grant.' };
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+      LogError('InboxService.writeGrantAuthorizedSharedThreadUpdate: MJ system user unavailable.');
+      return { Success: false, ErrorMessage: 'System authorization context unavailable for shared thread update.' };
+    }
+    const record = await provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', systemUser);
+    if (
+      !record.CheckPermissions(EntityPermissionType.Read, false) ||
+      !record.CheckPermissions(EntityPermissionType.Update, false)
+    ) {
+      LogError('InboxService.writeGrantAuthorizedSharedThreadUpdate: system user lacks read/update permission on MJ: Inbox Threads.');
+      return { Success: false, ErrorMessage: 'Server lacks permission to update shared thread.' };
+    }
+    if (!(await record.InnerLoad(thread.PrimaryKey))) {
+      return { Success: false, ErrorMessage: 'Shared thread no longer exists.' };
+    }
+    applyPatch(record);
+    if (!(await record.Save())) {
+      const msg = record.LatestResult?.CompleteMessage ?? 'Failed to save shared thread update.';
+      LogError(`InboxService.writeGrantAuthorizedSharedThreadUpdate failed on thread '${thread.ID}': ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+    return { Success: true };
   }
 
   /**
@@ -2570,6 +2718,7 @@ export class InboxService {
 
       // 3. Optional swappable AI Triage ($0 bypass when EnableAITriage = false)
       // Respect Org Lock rule values so AI triage never overwrites locked category or priority (F-12).
+      // For Org Shared accounts, restrict triage categories strictly to org-wide rows (OwnerUserID IS NULL).
       const triage = await this.AIService.TriageMessage(provider, user, resolvedPolicy, {
         ChannelKind: channelKind,
         IsExternalAudience: thread.IsExternalAudience,
@@ -2577,6 +2726,7 @@ export class InboxService {
         SenderAddress: msg.SenderAddress,
         Subject: msg.Subject ?? thread.Subject,
         BodyText: bodyText,
+        OrgOnly: isOrgShared,
       });
       if (!triage.Skipped && !triage.ErrorMessage) {
         if (triage.CategoryID && !categoryLockedByOrgRule) thread.TriageCategoryID = triage.CategoryID;
@@ -2712,7 +2862,7 @@ export class InboxService {
     approvedByHuman: boolean,
     beforeDispatch?: () => Promise<{ Ok: boolean; ErrorMessage?: string }>,
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
-    const msg = await this.loadOwnedMessage(provider, user, messageId, true);
+    const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
     if (!msg) {
       return { Dispatched: false, OutboxState: 'None', ErrorMessage: 'Message not found.' };
     }
@@ -3352,6 +3502,14 @@ export class InboxService {
     return entityInfo.GetDeniedReadFields(user);
   }
 
+  private getDeniedUpdateFields(provider: IMetadataProvider, user: UserInfo, entityName: string): Set<string> {
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo || !entityInfo.FieldLevelSecurityApplies) {
+      return new Set<string>();
+    }
+    return entityInfo.GetDeniedUpdateFields(user);
+  }
+
   private async projectEntityForCaller<T extends BaseEntity>(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -3506,7 +3664,7 @@ export class InboxService {
     reason: string,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     return withMessageLock(messageId, async () => {
-      const fresh = await this.loadOwnedMessage(provider, user, messageId, true);
+      const fresh = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
       if (!fresh || fresh.OutboxState !== 'Pending Approval') {
         return { Success: false };
       }
@@ -3815,6 +3973,23 @@ export class InboxService {
       user,
     );
     return res.Success && res.Results.length > 0 ? res.Results[0] : null;
+  }
+
+  /**
+   * Load a message owned by `user` across both personal accounts (under UI RLS) and
+   * `Org Shared` accounts (excluded from UI RLS and served only after active grant verification).
+   */
+  private async loadAccessibleOwnedMessage(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    bypassCache: boolean = false,
+  ): Promise<MJInboxMessageEntity | null> {
+    const msg = await this.loadAccessibleMessage(provider, user, messageId, bypassCache);
+    if (!msg || !msg.OwnerUserID || !UUIDsEqual(msg.OwnerUserID, user.ID)) {
+      return null;
+    }
+    return msg;
   }
 
   private async loadThreadMessages(
