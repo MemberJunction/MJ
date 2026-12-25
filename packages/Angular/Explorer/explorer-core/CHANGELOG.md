@@ -1,5 +1,75 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [01d8960]
+- Updated dependencies [7eff16b]
+- Updated dependencies [a541110]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/communication-types@6.2.8
+  - @memberjunction/ng-record-changes@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ng-mj-livekit-room@6.2.8
+  - @memberjunction/ai-core-plus@6.2.8
+  - @memberjunction/ng-markdown@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-engine-base@6.2.8
+  - @memberjunction/ng-auth-services@6.2.8
+  - @memberjunction/ng-base-application@6.2.8
+  - @memberjunction/ng-dashboards@6.2.8
+  - @memberjunction/ng-entity-form-dialog@6.2.8
+  - @memberjunction/ng-entity-permissions@6.2.8
+  - @memberjunction/ng-explorer-settings@6.2.8
+  - @memberjunction/ng-list-detail-grid@6.2.8
+  - @memberjunction/ng-shared@6.2.8
+  - @memberjunction/ng-ai-test-harness@6.2.8
+  - @memberjunction/ng-artifacts@6.2.8
+  - @memberjunction/ng-base-forms@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+  - @memberjunction/ng-composer@6.2.8
+  - @memberjunction/ng-container-directives@6.2.8
+  - @memberjunction/ng-conversation-offers@6.2.8
+  - @memberjunction/ng-conversations@6.2.8
+  - @memberjunction/ng-dashboard-viewer@6.2.8
+  - @memberjunction/ng-diagnostics@6.2.8
+  - @memberjunction/ng-entity-viewer@6.2.8
+  - @memberjunction/ng-export-service@6.2.8
+  - @memberjunction/ng-feedback@6.2.8
+  - @memberjunction/ng-file-storage@6.2.8
+  - @memberjunction/ng-list-management@6.2.8
+  - @memberjunction/ng-notifications@6.2.8
+  - @memberjunction/ng-query-viewer@6.2.8
+  - @memberjunction/ng-react@6.2.8
+  - @memberjunction/ng-record-selector@6.2.8
+  - @memberjunction/ng-record-tags@6.2.8
+  - @memberjunction/ng-resource-permissions@6.2.8
+  - @memberjunction/ng-search@6.2.8
+  - @memberjunction/ng-shared-generic@6.2.8
+  - @memberjunction/ng-user-avatar@6.2.8
+  - @memberjunction/entity-communications-client@6.2.8
+  - @memberjunction/conversations-runtime@6.2.8
+  - @memberjunction/interactive-component-types@6.2.8
+  - @memberjunction/excel-addin@6.2.8
+  - @memberjunction/templates-base-types@6.2.8
+  - @memberjunction/ng-generic-dialog@6.2.8
+  - @memberjunction/ng-realtime-media@6.2.8
+  - @memberjunction/ng-ui-components@6.2.8
+  - @memberjunction/ng-word-cloud@6.2.8
+  - @memberjunction/ng-pagination@6.2.8
+  - @memberjunction/lists-base@6.2.8
+  - @memberjunction/export-engine@6.2.8
+  - @memberjunction/theme-engine@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

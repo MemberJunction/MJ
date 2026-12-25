@@ -1,5 +1,14 @@
 # @memberjunction/sql-converter
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/sqlglot-ts@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

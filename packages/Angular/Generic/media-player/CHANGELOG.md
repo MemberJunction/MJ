@@ -1,5 +1,19 @@
 # @memberjunction/ng-media-player
 
+## 6.2.8
+
+### Patch Changes
+
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [617aee3]
+- Updated dependencies [961ff20]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/ng-base-types@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

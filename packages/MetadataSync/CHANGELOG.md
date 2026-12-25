@@ -1,5 +1,41 @@
 # @memberjunction/metadata-sync
 
+## 6.2.8
+
+### Patch Changes
+
+- cd88beb: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [98215ef]
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [6032be7]
+- Updated dependencies [617aee3]
+- Updated dependencies [dd26c35]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [01d8960]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [6dad81f]
+- Updated dependencies [7eff16b]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core-entities-server@6.2.8
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sqlserver-dataprovider@6.2.8
+  - @memberjunction/core-entities@6.2.8
+  - @memberjunction/postgresql-dataprovider@6.2.8
+  - @memberjunction/graphql-dataprovider@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/server-bootstrap-lite@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/record-graph@6.2.8
+  - @memberjunction/cli-core@6.2.8
+  - @memberjunction/config@6.2.8
+  - @memberjunction/network-utils@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes

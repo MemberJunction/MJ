@@ -1,5 +1,30 @@
 # @memberjunction/postgresql-dataprovider
 
+## 6.2.8
+
+### Patch Changes
+
+- 6032be7: Security fix in PostgreSQL filter handling (#6787).
+  - The PostgreSQL provider rewrites client filter and order clauses (field-name quoting, bracket identifiers, date functions, boolean literals) in code only. String literals, `E''` and dollar-quoted strings, quoted identifiers and comments stay as written.
+  - It refuses a clause that PostgreSQL cannot read, or whose rewritten code words are not the original code words in the same order (apart from the words the rewrites add). A filter or order clause that only worked by accident before may now be refused.
+
+- 01d8960: Security fix in conversation access (counts), ported from `next`: scope conversation counts and pages in SQL so a grid can page through every readable conversation, with counts that name only readable conversations, report a conversation count that cannot be checked as failed, and check the linked records of comment threads in bulk. Limits: a counted read checks at most 500,000 rows of comment threads and folder conversations, and names at most 100,000 readable ones (as one JSON array); past either limit, counts and pages agree but leave the rest out, and the server logs a warning. The PostgreSQL provider prepares filters with many string literals in linear time.
+- Updated dependencies [5888d4d]
+- Updated dependencies [a4802f5]
+- Updated dependencies [961ff20]
+- Updated dependencies [d794db2]
+- Updated dependencies [5868ca9]
+- Updated dependencies [5868ca9]
+- Updated dependencies [b2a23cf]
+- Updated dependencies [cd88beb]
+- Updated dependencies [8598bc6]
+  - @memberjunction/core@6.2.8
+  - @memberjunction/generic-database-provider@6.2.8
+  - @memberjunction/sql-dialect@6.2.8
+  - @memberjunction/global@6.2.8
+  - @memberjunction/ai-vectordb@6.2.8
+  - @memberjunction/query-processor@6.2.8
+
 ## 6.2.7
 
 ### Patch Changes
