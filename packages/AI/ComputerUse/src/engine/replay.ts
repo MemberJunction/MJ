@@ -318,6 +318,31 @@ function nameSimilarity(a: string, b: string): number {
 /** Lowest name similarity at which a changed name still counts as the same element. */
 const SIMILAR_NAME_THRESHOLD = 0.5;
 
+/** True when two symbol lists contain genuinely opposing/differing symbols after cancelling shared punctuation (so "Zoom +" vs "Zoom -" is opposing, while "Save & Close" vs "Save & Close *" and "E-mail" vs "E-mail ↑" are one-sided). */
+function hasOpposingOperatorSymbols(liveOps: readonly string[], targetOps: readonly string[]): boolean {
+    if (liveOps.length === 0 || targetOps.length === 0) {
+        return false;
+    }
+    const remainingTarget = new Map<string, number>();
+    for (const op of targetOps) {
+        remainingTarget.set(op, (remainingTarget.get(op) ?? 0) + 1);
+    }
+    let liveOnlyCount = 0;
+    for (const op of liveOps) {
+        const count = remainingTarget.get(op) ?? 0;
+        if (count > 0) {
+            remainingTarget.set(op, count - 1);
+        } else {
+            liveOnlyCount++;
+        }
+    }
+    let targetOnlyCount = 0;
+    for (const count of remainingTarget.values()) {
+        targetOnlyCount += count;
+    }
+    return liveOnlyCount > 0 && targetOnlyCount > 0;
+}
+
 /**
  * Compares the live element at the recorded selector with the recorded role and name.
  *  - confirmed: same role and name.
@@ -341,12 +366,13 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     if (!target.Name || fold(live.Name) === fold(target.Name)) {
         return 'confirmed';
     }
-    // Preserve semantic operator/directional symbol agreement when BOTH labels carry symbols (H5/M2):
+    // Preserve semantic operator/directional symbol agreement after cancelling shared punctuation:
     // "Zoom +" vs "Zoom -" or "Sort ⬆" vs "Sort ⬇" are opposite controls, while one-sided
-    // sort/dirty markers ("Name" -> "Name ↑", "Save" -> "Save *") and numeric signs ("5%" -> "-3%") stay similar.
+    // sort/dirty markers ("Name" -> "Name ↑", "Save & Close" -> "Save & Close *", "E-mail" -> "E-mail ↑")
+    // and numeric signs ("5%" -> "-3%") stay similar.
     const liveOps = extractIdentityOperatorSymbols(live.Name ?? '');
     const targetOps = extractIdentityOperatorSymbols(target.Name);
-    if (liveOps.length > 0 && targetOps.length > 0 && (liveOps.length !== targetOps.length || liveOps.some((op, i) => op !== targetOps[i]))) {
+    if (hasOpposingOperatorSymbols(liveOps, targetOps)) {
         return 'different';
     }
     return nameSimilarity(live.Name ?? '', target.Name) >= SIMILAR_NAME_THRESHOLD ? 'similar' : 'different';

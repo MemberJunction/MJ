@@ -219,14 +219,44 @@ function horizontalGap(a: BoundingBox, b: BoundingBox): number {
     return 0;
 }
 
+/** Strip English possessive "'s" before anchor tokenization so "Women's Health" tokenizes cleanly as ["women", "health"]. */
+function stripPossessiveSuffix(text: string): string {
+    return text.replace(/['’]s\b/gi, '');
+}
+
+/**
+ * Filter a token stream for row-anchor matching: drops UI/glue stop-words while preserving
+ * numeric qualifiers ("Order 7") and distinguishing single-letter identifiers ("John Q Smith",
+ * "Team A" vs "Team B"). Drops standalone article "a" ONLY when not following a kept identifier.
+ */
+function filterRowAnchorTokens(rawTokens: readonly string[], excluded: ReadonlySet<string>): string[] {
+    const kept: string[] = [];
+    let prevKept = false;
+    for (const token of rawTokens) {
+        const canonical = SYNONYM_LOOKUP.get(token) ?? token;
+        if (excluded.has(token) || excluded.has(canonical)) {
+            prevKept = false;
+            continue;
+        }
+        if (token === 'a' && !prevKept) {
+            prevKept = false;
+            continue;
+        }
+        kept.push(token);
+        prevKept = true;
+    }
+    return kept;
+}
+
 /**
  * Extract discriminating anchor tokens from an instruction / explicit anchor
- * text by excluding the target's own tokens and generic action stop-words.
+ * text by excluding the target's own tokens and generic action stop-words,
+ * while preserving numeric qualifiers and distinguishing single-letter initials/identifiers.
  */
 export function ExtractAnchorTokens(anchorContext: string, targetName?: string, targetRole?: string): string[] {
     const excluded = new Set<string>(ANCHOR_STOP_WORDS);
     if (targetName) {
-        for (const token of TokenizeControlText(targetName)) {
+        for (const token of TokenizeControlText(stripPossessiveSuffix(targetName))) {
             excluded.add(token);
         }
         for (const canonical of CanonicalizeControlName(targetName)) {
@@ -238,17 +268,11 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
             excluded.add(token);
         }
     }
+    const filtered = filterRowAnchorTokens(TokenizeControlText(stripPossessiveSuffix(anchorContext)), excluded);
     const seen = new Set<string>();
     const result: string[] = [];
-    for (const token of TokenizeControlText(anchorContext)) {
-        const canonical = SYNONYM_LOOKUP.get(token) ?? token;
-        const isNumericQualifier = /^\p{N}+$/u.test(token);
-        if (
-            (token.length >= MIN_MEANINGFUL_TOKEN_LENGTH || isNumericQualifier) &&
-            !excluded.has(token) &&
-            !excluded.has(canonical) &&
-            !seen.has(token)
-        ) {
+    for (const token of filtered) {
+        if (!seen.has(token)) {
             seen.add(token);
             result.push(token);
         }
@@ -256,14 +280,12 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
     return result;
 }
 
-/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's filtered token stream (matching `ExtractAnchorTokens` stop-word/length filtering so "Bank of America", "Women's Health", and "John Q Smith" match while "Alice Wong and Bob Chen" is still rejected for "Alice Chen"). */
+/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's filtered token stream (preserving initials/identifiers like "John Q Smith" vs "John R Smith" and "Team A" vs "Team B"). */
 function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
     if (!fieldText?.trim() || anchorTokens.length === 0) {
         return false;
     }
-    const fieldTokens = TokenizeControlText(fieldText).filter(
-        token => (token.length >= MIN_MEANINGFUL_TOKEN_LENGTH || /^\p{N}+$/u.test(token)) && !ANCHOR_STOP_WORDS.has(token)
-    );
+    const fieldTokens = filterRowAnchorTokens(TokenizeControlText(stripPossessiveSuffix(fieldText)), ANCHOR_STOP_WORDS);
     if (fieldTokens.length < anchorTokens.length) {
         return false;
     }

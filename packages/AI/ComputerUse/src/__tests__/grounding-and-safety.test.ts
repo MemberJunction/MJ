@@ -1394,8 +1394,16 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             const matched = SettleTwinByRowProximity(orderEdits, [rowAnchor, ...orderEdits], instr, 'Edit');
             expect(matched?.Element.Selector, label).toBe('#edit-8');
         }
+        // Distinguishing single-letter initials/identifiers MUST NOT collide across rows ("John Q Smith" != "John R Smith", "Team B" != "Team A")
+        const johnR = makeEl({ Index: 0, Role: 'link', Name: 'John R Smith', Selector: '#john-r', BoundingBox: makeBox(10, 10, 200, 30) });
+        expect(SettleTwinByRowProximity(orderEdits, [johnR, ...orderEdits], 'Click Edit for John Q Smith', 'Edit')).toBeUndefined();
+        const teamA = makeEl({ Index: 0, Role: 'link', Name: 'Team A', Selector: '#team-a', BoundingBox: makeBox(10, 10, 200, 30) });
+        const teamB = makeEl({ Index: 3, Role: 'link', Name: 'Team B', Selector: '#team-b', BoundingBox: makeBox(10, 60, 200, 80) });
+        expect(SettleTwinByRowProximity(orderEdits, [teamA, ...orderEdits], 'Click Edit for Team B', 'Edit')).toBeUndefined();
+        expect(SettleTwinByRowProximity(orderEdits, [teamA, teamB, ...orderEdits], 'Click Edit for Team A', 'Edit')?.Element.Selector).toBe('#edit-7');
+        expect(SettleTwinByRowProximity(orderEdits, [teamA, teamB, ...orderEdits], 'Click Edit for Team B', 'Edit')?.Element.Selector).toBe('#edit-8');
 
-        // H5 / Opus M2: opposing operators on both sides => 'different'; one-sided markers & numeric signs => 'similar'
+        // H5 / Opus M2 / Astra M: opposing operators on both sides => 'different'; one-sided markers even with shared punctuation => 'similar'
         expect(AreControlNamesSynonymous('Add ⬆', 'Insert ⬇')).toBe(false);
         expect(AreControlNamesSynonymous('Add ⬆', 'Insert ⬆')).toBe(true);
         const zoomTarget = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Zoom +', Selector: '#zoom' });
@@ -1407,6 +1415,14 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(ClassifyTargetIdentity(
             Object.assign(new TraceTarget(), { Role: 'button', Name: 'Save', Selector: '#save' }),
             [makeEl({ Index: 0, Role: 'button', Name: 'Save *', Selector: '#save' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Save & Close', Selector: '#sc' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Save & Close *', Selector: '#sc' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'E-mail', Selector: '#em' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'E-mail ↑', Selector: '#em' })]
         )).toBe('similar');
         expect(ClassifyTargetIdentity(
             Object.assign(new TraceTarget(), { Role: 'button', Name: 'Revenue 5%', Selector: '#rev' }),
@@ -1535,6 +1551,26 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         mixedStep.Precondition.WaitForTarget = true;
         await mixedEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'H2-mixed', Steps: [mixedStep] }), makeFastParams(1700));
         expect(mixedAdapter.Clicked).toEqual(['#row60']);
+
+        // Conflicting middle initials across visible/offscreen rows: John R Smith visible, John Q Smith offscreen => clicks #row60 (John Q)
+        const initialsAdapter = new OffscreenSortAdapter();
+        const initialsWhole = [
+            makeEl({ Index: 1, Role: 'link', Name: 'John R Smith', Selector: '#john-r', BoundingBox: makeBox(10, 1200, 150, 1220) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(300, 1200, 380, 1220) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'John Q Smith', Selector: '#john-q', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        initialsAdapter.Visible = initialsWhole.slice(0, 2);
+        initialsAdapter.WholePage = initialsWhole;
+        const initialsEngine = new ComputerUseEngine();
+        initialsEngine.SetBrowserAdapter(initialsAdapter);
+        const initialsStep = new TraceStep();
+        initialsStep.Instruction = 'Click Delete for John Q Smith';
+        initialsStep.Action.Method = 'click';
+        initialsStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#row40' });
+        initialsStep.Precondition.WaitForTarget = true;
+        await initialsEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'H2-initials', Steps: [initialsStep] }), makeFastParams(1700));
+        expect(initialsAdapter.Clicked).toEqual(['#row60']);
 
         // Astra H1: Stop() during Navigate CustomCallback auth prevents Navigate ExecuteAction dispatch
         const navAdapter = new OffscreenSortAdapter();
