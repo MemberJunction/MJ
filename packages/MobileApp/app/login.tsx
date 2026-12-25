@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
@@ -28,6 +28,12 @@ import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
+import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
+import {
+    BuildExpoRouterHrefForPluginMatch,
+    PluginDeepLinkCoordinator,
+} from '@/navigation/plugin-deep-link-matcher';
+import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -107,9 +113,28 @@ export default function LoginScreen() {
         setServerUrlDraft(activeServerUrl);
     }, [activeServerUrl]);
 
+    const postLoginRoute = useMemo(() => {
+        const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
+        const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
+        const tabPlan = ResolveShellTabPlan({
+            BrandTabs: stampedBrand.Capabilities.Tabs,
+            EnabledModules: enabledModules,
+            ContributedTabs: contributedTabs,
+        });
+        return ResolveInitialTabRoute(tabPlan);
+    }, [stampedBrand.Capabilities.Tabs, stampedBrand.Capabilities.EnabledModules]);
+
     useEffect(() => {
-        if (status === 'ready') router.replace('/conversations');
-    }, [status]);
+        if (status !== 'ready') return;
+        const coordinator = PluginDeepLinkCoordinator.Instance;
+        coordinator.SetSessionStatus('ready');
+        const pendingDeepLink = coordinator.ConsumePendingAuthReplay();
+        if (pendingDeepLink) {
+            router.replace(BuildExpoRouterHrefForPluginMatch(pendingDeepLink) as Href);
+            return;
+        }
+        router.replace(postLoginRoute as Href);
+    }, [status, postLoginRoute]);
 
     const handleProviderSignIn = async (option: LoginAuthButtonOption) => {
         setLocalError(null);

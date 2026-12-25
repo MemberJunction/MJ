@@ -9,6 +9,7 @@ import { AppLockGate } from '@/auth/AppLockGate';
 import { BootGate } from '@/boot/BootGate';
 import { OfflineQueueBoot } from '@/hooks/useOfflineQueue';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
+import { InboxLifecycleBoot } from '@/inbox/inbox-store';
 import { PluginDeepLinksBoot } from '@/navigation/plugin-deep-link-dispatcher';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
@@ -49,6 +50,7 @@ function RootShell() {
                     <StatusBar style={IsDark ? 'light' : 'dark'} />
                     <PushNotificationsBoot />
                     <PluginDeepLinksBoot />
+                    <InboxLifecycleBoot />
                     <OfflineQueueBoot />
                     <AppLockGate>
                         {/*

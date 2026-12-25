@@ -26,7 +26,9 @@ import {
 /** Canonical MJ entity backing mobile Unified Inbox items. */
 export const MJ_INBOX_ENTITY_NAME = 'MJ: User Notifications';
 
-const MAX_INBOX_NOTIFICATION_ROWS = 50; // Bounds mobile inbox list page size
+const TARGET_VISIBLE_INBOX_ROWS = 50; // Bounds visible untriaged mobile inbox threads returned per load
+const INBOX_FETCH_PAGE_SIZE = 50; // RunView batch size per page when scanning past snoozed/archived rows
+const MAX_INBOX_SCAN_PAGES = 20; // Bounds pagination scan against unbounded notification histories
 const MS_PER_HOUR = 60 * 60 * 1000; // Standard 1-hour millisecond conversion
 
 /** Narrow `RunView` simple-row projection of `MJ: User Notifications`. */
@@ -160,11 +162,29 @@ export function MapUserNotificationToInboxThread(
 }
 
 /**
+ * Builds the `RunView` `ExtraFilter` for Unified Inbox notifications, excluding already-archived
+ * rows in SQL so archived notifications never crowd out older untriaged items.
+ */
+export function BuildInboxExtraFilter(userId: string): string {
+    const clauses: string[] = [];
+    if (userId) {
+        clauses.push(`UserID='${EscapeSQLString(userId)}'`);
+    }
+    clauses.push(
+        `(ResourceConfiguration IS NULL OR ResourceConfiguration NOT LIKE '%"triageState":"archived"%')`,
+    );
+    return clauses.join(' AND ');
+}
+
+/**
  * Loads live Unified Inbox threads for the current user from `'MJ: User Notifications'`.
+ * Excludes archived rows in SQL and paginates across pages if a batch is filled with
+ * snoozed/archived rows so older untriaged notifications remain reachable.
  */
 export async function LoadInboxThreadsFromMJ(
     provider?: IMetadataProvider,
     contextUser?: UserInfo,
+    nowMs: number = Date.now(),
 ): Promise<LoadInboxThreadsResult> {
     const md = provider ?? Metadata.Provider;
     const entityInfo = md?.EntityByName(MJ_INBOX_ENTITY_NAME);
@@ -174,49 +194,71 @@ export async function LoadInboxThreadsFromMJ(
 
     const user = contextUser ?? md.CurrentUser;
     const userId = user?.ID?.trim() || '';
-    const extraFilter = userId ? `UserID='${EscapeSQLString(userId)}'` : '';
-
+    const extraFilter = BuildInboxExtraFilter(userId);
     const rv = new RunView(provider as IRunViewProvider | undefined);
-    const result = await rv.RunView<UserNotificationInboxRow>(
-        {
-            EntityName: MJ_INBOX_ENTITY_NAME,
-            Fields: [
-                'ID',
-                'UserID',
-                'Title',
-                'Message',
-                'Unread',
-                'ReadAt',
-                'ResourceType',
-                'ResourceRecordID',
-                'ResourceConfiguration',
-                'NotificationType',
-                '__mj_CreatedAt',
-            ],
-            ...(extraFilter ? { ExtraFilter: extraFilter } : {}),
-            OrderBy: '__mj_CreatedAt DESC',
-            MaxRows: MAX_INBOX_NOTIFICATION_ROWS,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
 
-    if (!result.Success) {
-        return {
-            Available: false,
-            Threads: [],
-            Error: result.ErrorMessage?.trim() || 'Could not load inbox items.',
-        };
+    const visibleThreads: InboxThreadItem[] = [];
+    const seenKeys = new Set<string>();
+    let startRow = 0;
+
+    for (
+        let page = 0;
+        page < MAX_INBOX_SCAN_PAGES && visibleThreads.length < TARGET_VISIBLE_INBOX_ROWS;
+        page += 1
+    ) {
+        const result = await rv.RunView<UserNotificationInboxRow>(
+            {
+                EntityName: MJ_INBOX_ENTITY_NAME,
+                Fields: [
+                    'ID',
+                    'UserID',
+                    'Title',
+                    'Message',
+                    'Unread',
+                    'ReadAt',
+                    'ResourceType',
+                    'ResourceRecordID',
+                    'ResourceConfiguration',
+                    'NotificationType',
+                    '__mj_CreatedAt',
+                ],
+                ExtraFilter: extraFilter,
+                OrderBy: '__mj_CreatedAt DESC',
+                StartRow: startRow,
+                MaxRows: INBOX_FETCH_PAGE_SIZE,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+
+        if (!result.Success) {
+            const errMsg = result.ErrorMessage?.trim() || 'Could not load inbox items.';
+            if (page === 0) {
+                return { Available: false, Threads: [], Error: errMsg };
+            }
+            return { Available: true, Threads: visibleThreads, Error: errMsg };
+        }
+
+        const batch = result.Results ?? [];
+        for (const row of batch) {
+            const mapped = MapUserNotificationToInboxThread(row, nowMs);
+            if (!mapped || seenKeys.has(mapped.ThreadKey)) continue;
+            seenKeys.add(mapped.ThreadKey);
+            visibleThreads.push(mapped);
+            if (visibleThreads.length >= TARGET_VISIBLE_INBOX_ROWS) {
+                break;
+            }
+        }
+
+        if (batch.length < INBOX_FETCH_PAGE_SIZE) {
+            break;
+        }
+        startRow += batch.length;
     }
-
-    const nowMs = Date.now();
-    const threads = (result.Results ?? [])
-        .map((row) => MapUserNotificationToInboxThread(row, nowMs))
-        .filter((item): item is InboxThreadItem => item !== null);
 
     return {
         Available: true,
-        Threads: threads,
+        Threads: visibleThreads,
         Error: null,
     };
 }

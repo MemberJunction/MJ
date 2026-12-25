@@ -192,15 +192,81 @@ const ROUTE_GROUP_TO_SLUG: Readonly<Record<string, string>> = {
     '(you)': 'you',
 };
 
+const BUILT_IN_SLUG_TO_ROUTE_PATH: Readonly<Record<BuiltInTabKey, string>> = {
+    home: '/',
+    chats: '/conversations',
+    apps: '/apps',
+    you: '/profile',
+};
+
+/** Returns the Expo Router path string for one resolved tab item. */
+export function ResolveTabRoutePath(item: ResolvedShellTabItem): string {
+    if (item.Kind === 'built-in' && isBuiltInTab(item.Slug)) {
+        return BUILT_IN_SLUG_TO_ROUTE_PATH[item.Slug];
+    }
+    if (item.Slug === 'inbox') {
+        return '/inbox';
+    }
+    return `/plugin/${encodeURIComponent(item.Slug)}`;
+}
+
+/**
+ * Resolves the initial / post-login route from the FIRST visible entry in
+ * {@link ResolvedShellTabPlan.OrderedTabs}, so branded tab lists control where the app lands
+ * and never drop the user onto a hidden tab.
+ */
+export function ResolveInitialTabRoute(plan: ResolvedShellTabPlan): string {
+    const first = plan.OrderedTabs[0];
+    if (!first) {
+        return '/';
+    }
+    return ResolveTabRoutePath(first);
+}
+
+/**
+ * Resolves the initial Expo Router `<Tabs initialRouteName>` group from
+ * {@link ResolvedShellTabPlan.OrderedTabs}[0].
+ */
+export function ResolveInitialTabGroupName(plan: ResolvedShellTabPlan): string {
+    const first = plan.OrderedTabs[0];
+    if (!first) {
+        return '(home)';
+    }
+    if (first.Kind === 'built-in' && first.BuiltInGroupName) {
+        return first.BuiltInGroupName;
+    }
+    if (first.Slug === 'inbox') {
+        return '(inbox)';
+    }
+    return '(plugins)';
+}
+
+function inferBuiltInSlugFromPathname(pathname: string): string | null {
+    if (pathname === '/' || pathname.startsWith('/explorer') || pathname.startsWith('/artifact')) {
+        return 'home';
+    }
+    if (pathname === '/conversations' || pathname.startsWith('/chat/')) {
+        return 'chats';
+    }
+    if (pathname === '/apps' || pathname.startsWith('/app/')) {
+        return 'apps';
+    }
+    if (pathname === '/profile' || pathname.startsWith('/settings')) {
+        return 'you';
+    }
+    return null;
+}
+
 /**
  * Determines which tab slug should display as active given the current React Navigation
  * focused tab group name and Expo Router pathname (including `/plugin/[slug]` routes).
+ * Returns `null` (highlighting NO tab) whenever the focused route belongs to no visible tab.
  */
 export function ResolveActiveTabSlug(params: {
     readonly FocusedRouteName?: string | null;
     readonly Pathname?: string | null;
     readonly OrderedTabs: readonly ResolvedShellTabItem[];
-}): string {
+}): string | null {
     const allowedSlugs = new Set(params.OrderedTabs.map((t) => t.Slug));
     const pathname = (params.Pathname ?? '').trim().toLowerCase();
 
@@ -212,19 +278,21 @@ export function ResolveActiveTabSlug(params: {
         } catch {
             // Keep raw slug on malformed percent-encoding
         }
-        if (allowedSlugs.has(decodedSlug)) {
-            return decodedSlug;
+        return allowedSlugs.has(decodedSlug) ? decodedSlug : null;
+    }
+
+    if (pathname === '/inbox' || pathname.startsWith('/inbox/')) {
+        return allowedSlugs.has('inbox') ? 'inbox' : null;
+    }
+
+    if (params.FocusedRouteName) {
+        if (params.FocusedRouteName === '(plugins)') {
+            return null;
         }
+        const fromGroup = ROUTE_GROUP_TO_SLUG[params.FocusedRouteName];
+        return fromGroup && allowedSlugs.has(fromGroup) ? fromGroup : null;
     }
 
-    if ((pathname === '/inbox' || pathname.startsWith('/inbox/')) && allowedSlugs.has('inbox')) {
-        return 'inbox';
-    }
-
-    const fromGroup = params.FocusedRouteName ? ROUTE_GROUP_TO_SLUG[params.FocusedRouteName] : undefined;
-    if (fromGroup && allowedSlugs.has(fromGroup)) {
-        return fromGroup;
-    }
-
-    return params.OrderedTabs[0]?.Slug ?? 'home';
+    const fromPath = inferBuiltInSlugFromPathname(pathname);
+    return fromPath && allowedSlugs.has(fromPath) ? fromPath : null;
 }

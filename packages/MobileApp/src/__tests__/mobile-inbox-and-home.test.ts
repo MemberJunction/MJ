@@ -1,13 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { AppState, type AppStateStatus } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider } from '@memberjunction/core';
+import type { IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import {
     ApplyOptimisticApprovalDecision,
+    CanUserDecideAgentRequest,
     CountPendingApprovals,
+    HasStructuredResponseSchema,
+    IsAgentRequestExpired,
+    IsEligiblePendingApprovalRow,
     MJ_APPROVALS_ENTITY_NAME,
     MapAgentRequestToApprovalItem,
     RollbackApprovalDecision,
+    SupportsOneTapApprovalDecision,
     type MobileApprovalItem,
 } from '@/components/home/approvals-state';
 import { MobileApprovalsStore } from '@/components/home/approvals-store';
@@ -17,12 +23,22 @@ import {
     FormatKpiMetricValue,
     MAX_HOME_KPI_PULSE_CARDS,
 } from '@/components/home/kpi-pulse-model';
-import { SubmitApprovalDecisionToMJ } from '@/data/services/approvals';
 import {
+    BuildPendingApprovalsExtraFilter,
+    LoadPendingApprovalsFromMJ,
+    SubmitApprovalDecisionToMJ,
+} from '@/data/services/approvals';
+import {
+    BuildInboxExtraFilter,
     CommitInboxTriageActionToMJ,
+    LoadInboxThreadsFromMJ,
     MapUserNotificationToInboxThread,
+    type UserNotificationInboxRow,
 } from '@/data/services/inbox';
-import { MobileInboxStore } from '@/inbox/inbox-store';
+import {
+    MobileInboxStore,
+    SubscribeInboxBackgroundFlush,
+} from '@/inbox/inbox-store';
 import {
     ApplyInboxTriageAction,
     CommitPendingInboxUndo,
@@ -255,6 +271,138 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         ).rejects.toThrow('Permission denied');
     });
 
+    it('flushes pending 10s Undo archive/snooze on Refresh, sign-out FlushPendingCommit, and AppState background (F-5)', async () => {
+        const store = MobileInboxStore.Instance;
+        const callOrder: string[] = [];
+        const commitSpy = vi.fn(async (key: string, kind: 'archive' | 'snooze') => {
+            callOrder.push(`commit:${key}:${kind}`);
+        });
+        store.SetCommitHandler(commitSpy);
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: TEST_INBOX_THREADS }),
+        });
+
+        // 1. Pull-to-refresh inside the 10-second undo window commits BEFORE querying MJ
+        store.ApplyTriage('notif-sponsor-1', 'archive');
+        expect(store.GetSnapshot().State.PendingUndo?.Thread.ThreadKey).toBe('notif-sponsor-1');
+
+        const mockProvider = {
+            CurrentUser: { ID: 'user-1' },
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            RunView: vi.fn(async () => {
+                callOrder.push('reload');
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'notif-ops-2',
+                            Title: '#ops-triage: Registration webhook latency',
+                            Message: 'Still pending',
+                            Unread: true,
+                            ResourceConfiguration: '{"channel":"slack"}',
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        await store.Refresh(mockProvider);
+        expect(callOrder).toEqual(['commit:notif-sponsor-1:archive', 'reload']);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual(['notif-ops-2']);
+        expect(store.GetSnapshot().State.PendingUndo).toBeNull();
+
+        // 2. Sign-out flush persists pending snooze while credentials are still valid before Reset()
+        commitSpy.mockClear();
+        store.ApplyTriage('notif-ops-2', 'snooze');
+        await store.FlushPendingCommit();
+        store.Reset();
+        expect(commitSpy).toHaveBeenCalledWith('notif-ops-2', 'snooze');
+
+        // 3. AppState background transition flushes pending archive immediately
+        const appStateListeners: Array<(status: AppStateStatus) => void> = [];
+        vi.mocked(AppState.addEventListener).mockImplementationOnce(((_type: string, cb: (s: AppStateStatus) => void) => {
+            appStateListeners.push(cb);
+            return { remove: vi.fn() };
+        }) as typeof AppState.addEventListener);
+
+        const bgCommitSpy = vi.fn(async () => undefined);
+        store.SetCommitHandler(bgCommitSpy);
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: TEST_INBOX_THREADS }),
+        });
+        const unsubscribe = SubscribeInboxBackgroundFlush();
+        store.ApplyTriage('notif-member-4', 'archive');
+        appStateListeners[0]?.('background');
+        await Promise.resolve();
+        expect(bgCommitSpy).toHaveBeenCalledWith('notif-member-4', 'archive');
+        unsubscribe();
+    });
+
+    it('excludes archived rows in SQL ExtraFilter and paginates past an entire page of archived/snoozed rows (F-6)', async () => {
+        const nowMs = Date.parse('2026-12-25T10:00:00.000Z');
+        const extraFilter = BuildInboxExtraFilter('user-42');
+        expect(extraFilter).toContain("UserID='user-42'");
+        expect(extraFilter).toContain('NOT LIKE');
+        expect(extraFilter).toContain('"triageState":"archived"');
+
+        // Simulate 50 archived/snoozed rows on page 1 (StartRow=0) and 3 older unread rows on page 2 (StartRow=50)
+        const page1Rows: UserNotificationInboxRow[] = Array.from({ length: 50 }, (_, idx) => ({
+            ID: `archived-${idx}`,
+            UserID: 'user-42',
+            Title: `Archived ${idx}`,
+            Message: 'Already triaged',
+            Unread: false,
+            ResourceConfiguration: JSON.stringify(
+                idx % 2 === 0
+                    ? { triageState: 'archived' }
+                    : { triageState: 'snoozed', snoozedUntil: '2026-12-25T15:00:00.000Z' },
+            ),
+        }));
+        const page2Rows: UserNotificationInboxRow[] = [
+            {
+                ID: 'older-unread-1',
+                UserID: 'user-42',
+                Title: 'Older Unread Item 1',
+                Message: 'Still needs triage',
+                Unread: true,
+                ResourceConfiguration: '{"channel":"email"}',
+            },
+            {
+                ID: 'older-unread-2',
+                UserID: 'user-42',
+                Title: 'Older Unread Item 2',
+                Message: 'Still needs triage',
+                Unread: true,
+                ResourceConfiguration: '{"channel":"slack"}',
+            },
+        ];
+
+        const runViewCalls: Array<{ StartRow?: number; MaxRows?: number; ExtraFilter?: string }> = [];
+        const paginatedProvider = {
+            CurrentUser: { ID: 'user-42' },
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            RunView: vi.fn(async (params: { StartRow?: number; MaxRows?: number; ExtraFilter?: string }) => {
+                runViewCalls.push(params);
+                const start = params.StartRow ?? 0;
+                return {
+                    Success: true,
+                    Results: start === 0 ? page1Rows : page2Rows,
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const loaded = await LoadInboxThreadsFromMJ(paginatedProvider, undefined, nowMs);
+        expect(loaded.Available).toBe(true);
+        expect(loaded.Error).toBeNull();
+        expect(runViewCalls.map((c) => c.StartRow)).toEqual([0, 50]);
+        expect(loaded.Threads.map((t) => t.ThreadKey)).toEqual(['older-unread-1', 'older-unread-2']);
+        expect(ComputeInboxUnreadCount(loaded.Threads)).toBe(2);
+    });
+
     it('enforces Zero-Agent-Coupling: 0px AI chrome when no optional agent extension is enabled', () => {
         const defaultState = CreateInitialInboxState();
         expect(defaultState.AiExtensionEnabled).toBe(false);
@@ -323,6 +471,10 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
         // Real BaseEntity.Save() check on MJ: AI Agent Requests
         const fakeEntity = {
             Status: 'Requested' as string,
+            RequestType: 'Approval' as string | null,
+            RequestForUserID: 'user-99' as string | null,
+            ResponseSchema: null as string | null,
+            ExpiresAt: null as Date | string | null,
             Response: null as string | null,
             RespondedAt: null as Date | null,
             ResponseSource: null as string | null,
@@ -332,7 +484,7 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
             Save: vi.fn(async () => true),
         };
         const fakeProvider = {
-            CurrentUser: { ID: 'user-99' },
+            CurrentUser: { ID: 'user-99', Type: 'User' },
             EntityByName: vi.fn((name: string) =>
                 name === MJ_APPROVALS_ENTITY_NAME ? { Name: name } : undefined,
             ),
@@ -345,6 +497,7 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
         expect(fakeEntity.Save).toHaveBeenCalledOnce();
 
         // Save() returning false throws with CompleteMessage and rolls back store state
+        fakeEntity.Status = 'Requested';
         fakeEntity.Save.mockResolvedValueOnce(false);
         store.SetSnapshotForTesting({
             Available: true,
@@ -365,11 +518,208 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
             Agent: 'Finance Agent',
             Request: 'Approve Vendor Invoice\nTotal $2,400 due Friday',
             Status: 'Requested',
+            RequestType: 'Approval',
             Priority: 80,
         });
         expect(mapped.Title).toBe('Approve Vendor Invoice');
         expect(mapped.AmountLabel).toBe('Critical');
         expect(mapped.EntityName).toBe('MJ: AI Agent Requests');
+        expect(mapped.SupportsOneTap).toBe(true);
+    });
+
+    it('excludes Information, expired, and unauthorized unassigned rows, routes Choice/Custom/ResponseSchema to detail, and re-validates on SubmitApprovalDecisionToMJ (F-1)', async () => {
+        const nowMs = Date.parse('2026-12-25T10:00:00.000Z');
+        const regularUser = { ID: 'user-1', Type: 'User' } as UserInfo;
+        const ownerUser = { ID: 'owner-1', Type: 'Owner' } as UserInfo;
+
+        // ExtraFilter matches Chief of Staff scope + expiration + ownership
+        const userFilter = BuildPendingApprovalsExtraFilter('user-1', false, nowMs);
+        expect(userFilter).toContain("Status='Requested'");
+        expect(userFilter).toContain("RequestForUserID='user-1'");
+        expect(userFilter).not.toContain('RequestForUserID IS NULL');
+        expect(userFilter).toContain("(RequestType IS NULL OR RequestType <> 'Information')");
+        expect(userFilter).toContain('ExpiresAt IS NULL OR ExpiresAt >');
+
+        const ownerFilter = BuildPendingApprovalsExtraFilter('owner-1', true, nowMs);
+        expect(ownerFilter).toContain("(RequestForUserID='owner-1' OR RequestForUserID IS NULL)");
+
+        // Pure helper assertions
+        expect(IsAgentRequestExpired('2026-12-25T09:59:59.000Z', nowMs)).toBe(true);
+        expect(IsAgentRequestExpired('2026-12-25T10:05:00.000Z', nowMs)).toBe(false);
+        expect(CanUserDecideAgentRequest(null, regularUser)).toBe(false);
+        expect(CanUserDecideAgentRequest(null, ownerUser)).toBe(true);
+        expect(CanUserDecideAgentRequest('user-2', regularUser)).toBe(false);
+        expect(CanUserDecideAgentRequest('USER-1', regularUser)).toBe(true);
+        expect(HasStructuredResponseSchema('{"questions":[{"id":"q1"}]}')).toBe(true);
+        expect(HasStructuredResponseSchema('not-json')).toBe(true);
+        expect(HasStructuredResponseSchema('')).toBe(false);
+
+        expect(SupportsOneTapApprovalDecision({ RequestType: 'Approval', ResponseSchema: null })).toBe(true);
+        expect(SupportsOneTapApprovalDecision({ RequestType: 'Information', ResponseSchema: null })).toBe(false);
+        expect(SupportsOneTapApprovalDecision({ RequestType: 'Choice', ResponseSchema: null })).toBe(false);
+        expect(SupportsOneTapApprovalDecision({ RequestType: 'Custom', ResponseSchema: null })).toBe(false);
+        expect(
+            SupportsOneTapApprovalDecision({
+                RequestType: 'Approval',
+                ResponseSchema: '{"questions":[{"id":"reason","label":"Reason"}]}',
+            }),
+        ).toBe(false);
+
+        // LoadPendingApprovalsFromMJ filters Information, expired, and unassigned rows and flags Choice/Custom/ResponseSchema as detail-only
+        const serverRows = [
+            {
+                ID: 'req-info',
+                Agent: 'Sage',
+                Request: 'Which quarter should I use?',
+                Status: 'Requested' as const,
+                RequestType: 'Information',
+                RequestForUserID: 'user-1',
+                ExpiresAt: null,
+                ResponseSchema: null,
+            },
+            {
+                ID: 'req-expired',
+                Agent: 'Ops Agent',
+                Request: 'Approve expired deploy',
+                Status: 'Requested' as const,
+                RequestType: 'Approval',
+                RequestForUserID: 'user-1',
+                ExpiresAt: '2026-12-25T08:00:00.000Z',
+                ResponseSchema: null,
+            },
+            {
+                ID: 'req-unassigned',
+                Agent: 'Ops Agent',
+                Request: 'Unassigned system approval',
+                Status: 'Requested' as const,
+                RequestType: 'Approval',
+                RequestForUserID: null,
+                ExpiresAt: null,
+                ResponseSchema: null,
+            },
+            {
+                ID: 'req-choice',
+                Agent: 'Research Agent',
+                Request: 'Pick target region',
+                Status: 'Requested' as const,
+                RequestType: 'Choice',
+                RequestForUserID: 'user-1',
+                ExpiresAt: '2026-12-26T00:00:00.000Z',
+                ResponseSchema: '{"questions":[{"id":"region","type":{"type":"radio","options":[]}}]}',
+            },
+            {
+                ID: 'req-schema-approval',
+                Agent: 'Finance Agent',
+                Request: 'Approve with cost center code',
+                Status: 'Requested' as const,
+                RequestType: 'Approval',
+                RequestForUserID: 'user-1',
+                ExpiresAt: null,
+                ResponseSchema: '{"questions":[{"id":"costCenter","required":true}]}',
+            },
+            {
+                ID: 'req-bare-approval',
+                Agent: 'Finance Agent',
+                Request: 'Approve $500 travel stipend',
+                Status: 'Requested' as const,
+                RequestType: 'Approval',
+                RequestForUserID: 'user-1',
+                ExpiresAt: '2026-12-26T00:00:00.000Z',
+                ResponseSchema: null,
+            },
+        ];
+
+        let capturedFields: string[] | undefined;
+        let capturedFilter: string | undefined;
+        const mockProvider = {
+            CurrentUser: regularUser,
+            EntityByName: vi.fn((name: string) =>
+                name === MJ_APPROVALS_ENTITY_NAME ? { Name: name } : undefined,
+            ),
+            RunView: vi.fn(async (params: { Fields?: string[]; ExtraFilter?: string }) => {
+                capturedFields = params.Fields;
+                capturedFilter = params.ExtraFilter;
+                return { Success: true, Results: serverRows };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const loaded = await LoadPendingApprovalsFromMJ(mockProvider, regularUser, nowMs);
+        expect(loaded.Available).toBe(true);
+        expect(capturedFields).toEqual(
+            expect.arrayContaining(['RequestType', 'RequestForUserID', 'ResponseSchema', 'ExpiresAt']),
+        );
+        expect(capturedFilter).toContain("RequestType <> 'Information'");
+
+        // Information, expired, and unassigned rows MUST be excluded for regularUser
+        expect(loaded.Items.map((i) => ({ ID: i.ID, SupportsOneTap: i.SupportsOneTap }))).toEqual([
+            { ID: 'req-choice', SupportsOneTap: false },
+            { ID: 'req-schema-approval', SupportsOneTap: false },
+            { ID: 'req-bare-approval', SupportsOneTap: true },
+        ]);
+
+        // Unassigned row IS eligible when checked for an Owner user
+        expect(IsEligiblePendingApprovalRow(serverRows[2]!, ownerUser, nowMs)).toBe(true);
+        expect(IsEligiblePendingApprovalRow(serverRows[0]!, ownerUser, nowMs)).toBe(false);
+
+        // SubmitApprovalDecisionToMJ re-checks Status, ExpiresAt, ownership, RequestType, and ResponseSchema after Load
+        const makeEntityProvider = (overrides: Record<string, unknown>, user: UserInfo = regularUser) => {
+            const entity = {
+                Status: 'Requested',
+                RequestType: 'Approval',
+                RequestForUserID: 'user-1',
+                ResponseSchema: null,
+                ExpiresAt: null,
+                Response: null,
+                RespondedAt: null,
+                ResponseSource: null,
+                ResponseByUserID: null,
+                LatestResult: { CompleteMessage: '' },
+                Load: vi.fn(async () => true),
+                Save: vi.fn(async () => true),
+                ...overrides,
+            };
+            const provider = {
+                CurrentUser: user,
+                EntityByName: vi.fn(() => ({ Name: MJ_APPROVALS_ENTITY_NAME })),
+                GetEntityObject: vi.fn(async () => entity),
+            } as unknown as IMetadataProvider;
+            return { entity, provider };
+        };
+
+        // Information request refused without calling Save()
+        const infoCase = makeEntityProvider({ RequestType: 'Information' });
+        await expect(
+            SubmitApprovalDecisionToMJ('req-info', 'approved', infoCase.provider, regularUser, nowMs),
+        ).rejects.toThrow(/Information requests/i);
+        expect(infoCase.entity.Save).not.toHaveBeenCalled();
+
+        // Choice request refused without calling Save()
+        const choiceCase = makeEntityProvider({ RequestType: 'Choice' });
+        await expect(
+            SubmitApprovalDecisionToMJ('req-choice', 'approved', choiceCase.provider, regularUser, nowMs),
+        ).rejects.toThrow(/structured input/i);
+        expect(choiceCase.entity.Save).not.toHaveBeenCalled();
+
+        // Expired request refused without calling Save()
+        const expiredCase = makeEntityProvider({ ExpiresAt: '2026-12-25T09:00:00.000Z' });
+        await expect(
+            SubmitApprovalDecisionToMJ('req-exp', 'approved', expiredCase.provider, regularUser, nowMs),
+        ).rejects.toThrow(/expired/i);
+        expect(expiredCase.entity.Save).not.toHaveBeenCalled();
+
+        // Already-responded request refused without calling Save()
+        const resolvedCase = makeEntityProvider({ Status: 'Approved' });
+        await expect(
+            SubmitApprovalDecisionToMJ('req-done', 'rejected', resolvedCase.provider, regularUser, nowMs),
+        ).rejects.toThrow(/already approved/i);
+        expect(resolvedCase.entity.Save).not.toHaveBeenCalled();
+
+        // Unassigned request refused for non-Owner without calling Save()
+        const unassignedCase = makeEntityProvider({ RequestForUserID: null });
+        await expect(
+            SubmitApprovalDecisionToMJ('req-unassigned', 'approved', unassignedCase.provider, regularUser, nowMs),
+        ).rejects.toThrow(/not authorized/i);
+        expect(unassignedCase.entity.Save).not.toHaveBeenCalled();
     });
 
     it('resolves Continue on Desktop Explorer URLs safely and never leaks Brand A Explorer after Tier 1 switch to Workspace B (F-12)', () => {

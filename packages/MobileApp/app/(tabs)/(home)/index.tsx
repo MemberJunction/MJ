@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Metadata } from '@memberjunction/core';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router, type Href } from 'expo-router';
+import { Redirect, router, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { DesktopHandoffBanner } from '@/components/home/DesktopHandoffBanner';
 import { HomeKpiPulseStrip } from '@/components/home/HomeKpiPulseStrip';
@@ -19,6 +19,7 @@ import { useMJ } from '@/providers/mj-provider';
 import { LoadUserApplications, type MobileApplication } from '@/host/applications';
 import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { Greeting } from '@/navigation/greeting';
+import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -45,6 +46,32 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
  */
 
 export default function HomeScreen() {
+    const { stampedBrand } = useMJ();
+    const initialRedirect = useMemo(() => {
+        const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
+        const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
+        const tabPlan = ResolveShellTabPlan({
+            BrandTabs: stampedBrand.Capabilities.Tabs,
+            EnabledModules: enabledModules,
+            ContributedTabs: contributedTabs,
+        });
+        if (!tabPlan.VisibleBuiltInTabs.has('home')) {
+            const firstRoute = ResolveInitialTabRoute(tabPlan);
+            if (firstRoute !== '/') {
+                return firstRoute;
+            }
+        }
+        return null;
+    }, [stampedBrand.Capabilities.Tabs, stampedBrand.Capabilities.EnabledModules]);
+
+    if (initialRedirect) {
+        return <Redirect href={initialRedirect as Href} />;
+    }
+
+    return <HomeScreenContent />;
+}
+
+function HomeScreenContent() {
     const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const {

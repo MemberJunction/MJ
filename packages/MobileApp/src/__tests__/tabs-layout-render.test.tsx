@@ -5,6 +5,7 @@
  * while omitted built-in tabs are hidden and taps route cleanly to `/plugin/[slug]`.
  */
 
+import { createRequire } from 'node:module';
 import { Fragment, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -100,11 +101,19 @@ import {
     BaseMobileModulePlugin,
     type MobileTabContribution,
 } from '@/host/BaseMobileModulePlugin';
+import { PendingApprovalsHomeCard } from '@/host/plugins/MJApprovalsMobilePlugin';
 import { LoadMJInboxMobilePlugin } from '@/host/plugins/MJInboxMobilePlugin';
 import {
     BIZAPPS_EVENTS_MODULE_KEY,
     LoadReferenceEventsMobilePlugin,
 } from '@/host/plugins/ReferenceEventsMobilePlugin';
+import {
+    ResolveActiveTabSlug,
+    ResolveInitialTabGroupName,
+    ResolveInitialTabRoute,
+    ResolveShellTabPlan,
+} from '@/navigation/tab-resolver';
+import { MobileShellTabBar } from '@/navigation/MobileShellTabBar';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { CreateInitialInboxState } from '@/inbox/inbox-triage-state';
 import TabsLayout from '../../app/(tabs)/_layout';
@@ -255,12 +264,12 @@ describe('app/(tabs)/_layout.tsx + MobileShellTabBar render tests (F-1)', () => 
             { TestID: 'tab-you', Label: 'You' },
         ]);
 
-        // Built-in tabs omitted from manifest (chats, apps, inbox) are hidden from both bar & href
+        // Built-in tabs omitted from manifest (chats, apps, inbox) + hidden plugin slot are hidden from href
         const hiddenScreens = screens
             .filter((s) => s.options?.href === null)
             .map((s) => s.name)
             .sort();
-        expect(hiddenScreens).toEqual(['(apps)', '(chats)', '(inbox)']);
+        expect(hiddenScreens).toEqual(['(apps)', '(chats)', '(inbox)', '(plugins)']);
 
         // Tapping Agenda plugin tab navigates cleanly to /plugin/[slug] with slug='events-agenda'
         const agendaTab = tabButtons.find((b) => b.props.testID === 'tab-events-agenda')!;
@@ -353,5 +362,263 @@ describe('app/(tabs)/_layout.tsx + MobileShellTabBar render tests (F-1)', () => 
         const inboxBadge = findAllNodes(tabBarTree, (n) => n.props.testID === 'tab-inbox-badge');
         expect(inboxBadge).toHaveLength(1);
         expect(collectText(inboxBadge[0]!)).toBe('2');
+    });
+
+    it('uses real @react-navigation TabRouter + StackRouter: tapping Agenda -> You -> Home lands on Home index with Home highlighted (F-3)', () => {
+        const localReq = createRequire(import.meta.url);
+        const expoRouterReq = createRequire(localReq.resolve('expo-router/package.json'));
+        const { TabRouter, StackRouter, CommonActions } = expoRouterReq('@react-navigation/routers') as {
+            TabRouter: (opts: { initialRouteName?: string }) => {
+                getInitialState: (opts: { routeNames: string[]; routeParamList: Record<string, undefined>; routeGetIdList: Record<string, undefined> }) => {
+                    type: string;
+                    index: number;
+                    routes: Array<{ key: string; name: string; params?: Record<string, unknown>; state?: { index: number; routes: Array<{ key: string; name: string; params?: Record<string, unknown> }> } }>;
+                };
+                getStateForAction: (state: unknown, action: unknown, opts: { routeNames: string[]; routeParamList: Record<string, undefined>; routeGetIdList: Record<string, undefined> }) => {
+                    type: string;
+                    index: number;
+                    routes: Array<{ key: string; name: string; params?: Record<string, unknown>; state?: { index: number; routes: Array<{ key: string; name: string; params?: Record<string, unknown> }> } }>;
+                } | null;
+            };
+            StackRouter: (opts: { initialRouteName?: string }) => {
+                getInitialState: (opts: { routeNames: string[]; routeParamList: Record<string, undefined>; routeGetIdList: Record<string, undefined> }) => {
+                    index: number;
+                    routes: Array<{ key: string; name: string; params?: Record<string, unknown> }>;
+                };
+                getStateForAction: (state: unknown, action: unknown, opts: { routeNames: string[]; routeParamList: Record<string, undefined>; routeGetIdList: Record<string, undefined> }) => {
+                    index: number;
+                    routes: Array<{ key: string; name: string; params?: Record<string, unknown> }>;
+                } | null;
+            };
+            CommonActions: {
+                navigate: (name: string, params?: Record<string, unknown>) => unknown;
+            };
+        };
+
+        const routeNames = ['(home)', '(inbox)', '(plugins)', '(chats)', '(apps)', '(you)'];
+        const routerOpts = { routeNames, routeParamList: {}, routeGetIdList: {} };
+        const tabRouter = TabRouter({ initialRouteName: '(home)' });
+        const homeStackRouter = StackRouter({ initialRouteName: 'index' });
+        const pluginsStackRouter = StackRouter({ initialRouteName: 'plugin/[slug]' });
+        const youStackRouter = StackRouter({ initialRouteName: 'profile' });
+
+        let navState = tabRouter.getInitialState(routerOpts);
+        navState = {
+            ...navState,
+            routes: navState.routes.map((r) => {
+                if (r.name === '(home)') {
+                    return { ...r, state: homeStackRouter.getInitialState({ routeNames: ['index', 'explorer/index'], routeParamList: {}, routeGetIdList: {} }) };
+                }
+                if (r.name === '(plugins)') {
+                    return { ...r, state: pluginsStackRouter.getInitialState({ routeNames: ['plugin/[slug]'], routeParamList: {}, routeGetIdList: {} }) };
+                }
+                if (r.name === '(you)') {
+                    return { ...r, state: youStackRouter.getInitialState({ routeNames: ['profile'], routeParamList: {}, routeGetIdList: {} }) };
+                }
+                return r;
+            }),
+        };
+
+        const derivePathname = () => {
+            const focusedTab = navState.routes[navState.index]!;
+            const nested = focusedTab.state;
+            const top = nested?.routes[nested.index ?? 0];
+            if (focusedTab.name === '(plugins)' && top?.name === 'plugin/[slug]') {
+                return `/plugin/${String(top.params?.slug ?? '')}`;
+            }
+            if (focusedTab.name === '(you)') return '/profile';
+            return '/';
+        };
+
+        const dispatchNavigate = (name: string, params?: Record<string, unknown>) => {
+            const next = tabRouter.getStateForAction(navState, CommonActions.navigate(name, params), routerOpts);
+            if (next) {
+                navState = {
+                    ...next,
+                    routes: next.routes.map((r) => {
+                        if (r.name === name && params && typeof params.screen === 'string' && r.state) {
+                            const stack = name === '(plugins)' ? pluginsStackRouter : homeStackRouter;
+                            const stackRouteNames = name === '(plugins)' ? ['plugin/[slug]'] : ['index', 'explorer/index'];
+                            const updatedStack = stack.getStateForAction(
+                                r.state,
+                                CommonActions.navigate(params.screen, params.params as Record<string, unknown> | undefined),
+                                { routeNames: stackRouteNames, routeParamList: {}, routeGetIdList: {} },
+                            );
+                            return updatedStack ? { ...r, state: updatedStack } : r;
+                        }
+                        return r;
+                    }),
+                };
+            }
+            routerMocks.pathname = derivePathname();
+        };
+
+        // Wire router.navigate to the real TabRouter + StackRouter for /plugin/[slug]
+        routerMocks.navigate.mockImplementation((href: { pathname?: string; params?: { slug?: string } }) => {
+            if (href?.pathname === '/plugin/[slug]') {
+                dispatchNavigate('(plugins)', { screen: 'plugin/[slug]', params: { slug: href.params?.slug } });
+            }
+        });
+        routerMocks.replace.mockImplementation((href: string) => {
+            if (href === '/') {
+                dispatchNavigate('(home)', { screen: 'index' });
+            }
+        });
+
+        const plan = ResolveShellTabPlan({
+            BrandTabs: ['home', 'events-agenda', 'events-badge', 'events-checkin', 'you'],
+            EnabledModules: [BIZAPPS_EVENTS_MODULE_KEY],
+            ContributedTabs: [
+                { RouteSlug: 'events-agenda', Label: 'Agenda', Icon: 'Calendar', Order: 10, ResourceDriverClass: 'EventsAgendaResource' },
+                { RouteSlug: 'events-badge', Label: 'Badge', Icon: 'QrCode', Order: 20, ResourceDriverClass: 'EventsBadgeResource' },
+                { RouteSlug: 'events-checkin', Label: 'Check-In', Icon: 'CheckCircle', Order: 30, ResourceDriverClass: 'EventsCheckInResource' },
+            ],
+        });
+
+        const renderBar = () => {
+            routerMocks.pathname = derivePathname();
+            const tree = expandElement(
+                MobileShellTabBar({
+                    Plan: plan,
+                    State: navState,
+                    Navigation: {
+                        emit: () => ({ defaultPrevented: false }),
+                        navigate: dispatchNavigate,
+                    },
+                }),
+            );
+            return findAllNodes(tree, (n) => n.type === 'Pressable' && n.props.accessibilityRole === 'tab');
+        };
+
+        // Step 1: Tap Agenda -> lands on (plugins)/plugin/[slug] with Agenda selected
+        let buttons = renderBar();
+        (buttons.find((b) => b.props.testID === 'tab-events-agenda')!.props.onPress as () => void)();
+        expect(navState.routes[navState.index]?.name).toBe('(plugins)');
+        expect(derivePathname()).toBe('/plugin/events-agenda');
+        buttons = renderBar();
+        expect(buttons.find((b) => b.props.testID === 'tab-events-agenda')!.props.accessibilityState).toEqual({ selected: true });
+
+        // Step 2: Tap You -> lands on (you)/profile with You selected
+        (buttons.find((b) => b.props.testID === 'tab-you')!.props.onPress as () => void)();
+        expect(navState.routes[navState.index]?.name).toBe('(you)');
+        expect(derivePathname()).toBe('/profile');
+        buttons = renderBar();
+        expect(buttons.find((b) => b.props.testID === 'tab-you')!.props.accessibilityState).toEqual({ selected: true });
+
+        // Step 3: Tap Home -> lands cleanly on (home)/index with Home selected (NOT Agenda!)
+        (buttons.find((b) => b.props.testID === 'tab-home')!.props.onPress as () => void)();
+        expect(navState.routes[navState.index]?.name).toBe('(home)');
+        expect(navState.routes[navState.index]?.state?.routes[navState.routes[navState.index]!.state!.index]?.name).toBe('index');
+        expect(derivePathname()).toBe('/');
+        buttons = renderBar();
+        expect(buttons.find((b) => b.props.testID === 'tab-home')!.props.accessibilityState).toEqual({ selected: true });
+        expect(buttons.find((b) => b.props.testID === 'tab-events-agenda')!.props.accessibilityState).toEqual({ selected: false });
+    });
+
+    it('derives initial/post-login route from OrderedTabs[0] and highlights NOTHING when focused route belongs to no visible tab (F-4)', () => {
+        const eventsNoHomePlan = ResolveShellTabPlan({
+            BrandTabs: ['events-agenda', 'you'],
+            EnabledModules: [BIZAPPS_EVENTS_MODULE_KEY],
+            ContributedTabs: [
+                { RouteSlug: 'events-agenda', Label: 'Agenda', Icon: 'Calendar', Order: 10, ResourceDriverClass: 'EventsAgendaResource' },
+            ],
+        });
+        expect(ResolveInitialTabRoute(eventsNoHomePlan)).toBe('/plugin/events-agenda');
+        expect(ResolveInitialTabGroupName(eventsNoHomePlan)).toBe('(plugins)');
+
+        // Case 1: Focused on hidden '(chats)' while BizAppsEvents tabs are ['home','events-agenda','you'] -> highlight NOTHING
+        const eventsWithHomePlan = ResolveShellTabPlan({
+            BrandTabs: ['home', 'events-agenda', 'you'],
+            EnabledModules: [BIZAPPS_EVENTS_MODULE_KEY],
+            ContributedTabs: [
+                { RouteSlug: 'events-agenda', Label: 'Agenda', Icon: 'Calendar', Order: 10, ResourceDriverClass: 'EventsAgendaResource' },
+            ],
+        });
+        expect(ResolveInitialTabRoute(eventsWithHomePlan)).toBe('/');
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(chats)',
+                Pathname: '/conversations',
+                OrderedTabs: eventsWithHomePlan.OrderedTabs,
+            }),
+        ).toBeNull();
+
+        // Case 2: Focused on hidden '(home)' when manifest omits 'home' -> highlight NOTHING (not Agenda!)
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(home)',
+                Pathname: '/',
+                OrderedTabs: eventsNoHomePlan.OrderedTabs,
+            }),
+        ).toBeNull();
+
+        // Verify MobileShellTabBar actually renders zero selected tabs when focused route is hidden
+        routerMocks.pathname = '/conversations';
+        const tree = expandElement(
+            MobileShellTabBar({
+                Plan: eventsWithHomePlan,
+                State: {
+                    index: 2,
+                    routes: [
+                        { key: 'h', name: '(home)' },
+                        { key: 'p', name: '(plugins)' },
+                        { key: 'c', name: '(chats)' },
+                        { key: 'y', name: '(you)' },
+                    ],
+                },
+                Navigation: {
+                    emit: () => ({ defaultPrevented: false }),
+                    navigate: vi.fn(),
+                },
+            }),
+        );
+        const tabButtons = findAllNodes(tree, (n) => n.type === 'Pressable' && n.props.accessibilityRole === 'tab');
+        expect(tabButtons.every((b) => (b.props.accessibilityState as { selected: boolean }).selected === false)).toBe(true);
+    });
+
+    it('renders 1-tap Approve/Reject ONLY for SupportsOneTap items and routes Choice/Custom/ResponseSchema items to detail screen (F-1)', () => {
+        const navigated: string[] = [];
+        const cardTree = expandElement(
+            PendingApprovalsHomeCard({
+                BrandDisplayName: 'MemberJunction',
+                ActiveServerUrl: 'http://localhost:4000/graphql',
+                OnNavigate: (route) => navigated.push(route),
+                InitialItems: [
+                    {
+                        ID: 'req-approve-1',
+                        Title: 'Approve $500 Travel Stipend',
+                        Requester: 'Finance Agent',
+                        Summary: 'Conference airfare reimbursement',
+                        RequestType: 'Approval',
+                        SupportsOneTap: true,
+                        EntityName: 'MJ: AI Agent Requests',
+                        Status: 'pending',
+                    },
+                    {
+                        ID: 'req-choice-2',
+                        Title: 'Select Target Region',
+                        Requester: 'Ops Agent',
+                        Summary: 'Pick US-East or EU-West',
+                        RequestType: 'Choice',
+                        SupportsOneTap: false,
+                        EntityName: 'MJ: AI Agent Requests',
+                        Status: 'pending',
+                    },
+                ],
+            }),
+        );
+
+        // Bare Approval gets 1-tap Approve + Reject buttons
+        expect(findAllNodes(cardTree, (n) => n.props.testID === 'approval-approve-req-approve-1')).toHaveLength(1);
+        expect(findAllNodes(cardTree, (n) => n.props.testID === 'approval-reject-req-approve-1')).toHaveLength(1);
+        expect(findAllNodes(cardTree, (n) => n.props.testID === 'approval-review-req-approve-1')).toHaveLength(0);
+
+        // Choice / ResponseSchema item gets ONLY Review & Respond (zero 1-tap Approve/Reject)
+        expect(findAllNodes(cardTree, (n) => n.props.testID === 'approval-approve-req-choice-2')).toHaveLength(0);
+        expect(findAllNodes(cardTree, (n) => n.props.testID === 'approval-reject-req-choice-2')).toHaveLength(0);
+        const reviewBtn = findAllNodes(cardTree, (n) => n.props.testID === 'approval-review-req-choice-2');
+        expect(reviewBtn).toHaveLength(1);
+        (reviewBtn[0]!.props.onPress as () => void)();
+        expect(navigated).toEqual(['/explorer/record/req-choice-2?entity=MJ%3A%20AI%20Agent%20Requests']);
     });
 });

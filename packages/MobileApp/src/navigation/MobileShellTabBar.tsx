@@ -16,7 +16,14 @@ export interface MobileShellTabBarNavigationState {
     // case-violation-ok-legacy-back-compat: React Navigation BottomTabBarProps state contract
     readonly index: number;
     // case-violation-ok-legacy-back-compat: React Navigation BottomTabBarProps state contract
-    readonly routes: ReadonlyArray<{ readonly key: string; readonly name: string }>;
+    readonly routes: ReadonlyArray<{
+        readonly key: string;
+        readonly name: string;
+        readonly state?: {
+            readonly index?: number;
+            readonly routes?: ReadonlyArray<{ readonly name: string }>;
+        };
+    }>;
 }
 
 /** Minimal React Navigation BottomTabBar navigation subset consumed by {@link MobileShellTabBar}. */
@@ -28,7 +35,7 @@ export interface MobileShellTabBarNavigation {
         canPreventDefault: true;
     }) => { defaultPrevented?: boolean };
     // case-violation-ok-legacy-back-compat: React Navigation BottomTabBarProps navigation contract
-    navigate: (name: string) => void;
+    navigate: (name: string, params?: Record<string, unknown>) => void;
 }
 
 /** Props for {@link MobileShellTabBar}. */
@@ -107,8 +114,19 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
                     canPreventDefault: true,
                 });
                 if (!event.defaultPrevented) {
-                    if (item.Slug === 'home' && pathname.startsWith('/plugin/')) {
+                    const nestedRoutes = targetRoute?.state?.routes;
+                    const nestedIndex = targetRoute?.state?.index ?? (nestedRoutes ? nestedRoutes.length - 1 : -1);
+                    const topNestedRouteName =
+                        nestedRoutes && nestedIndex >= 0 ? nestedRoutes[nestedIndex]?.name : undefined;
+                    const homeHasPluginOnTop =
+                        item.Slug === 'home' &&
+                        (pathname.startsWith('/plugin/') ||
+                            (typeof topNestedRouteName === 'string' && topNestedRouteName.startsWith('plugin/')));
+
+                    if (homeHasPluginOnTop) {
                         router.replace('/' as Href);
+                    } else if (item.Slug === 'home') {
+                        navigation.navigate(item.BuiltInGroupName, { screen: 'index' });
                     } else {
                         navigation.navigate(item.BuiltInGroupName);
                     }
@@ -159,7 +177,7 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
             style={[styles.bar, { paddingBottom: bottomPadding }]}
         >
             {Plan.OrderedTabs.map((item) => {
-                const focused = activeSlug === item.Slug;
+                const focused = activeSlug !== null && activeSlug === item.Slug;
                 const tint = focused ? Colors.brand : Colors.ink3;
                 const IconComponent = Icons[item.Icon] ?? Icons.Grid;
                 const badgeHook = item.PluginContribution?.UseBadgeCount;

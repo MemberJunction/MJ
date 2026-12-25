@@ -135,6 +135,7 @@ export function PendingApprovalsHomeCard({
                                     </Text>
                                     <Text style={styles.itemMeta} numberOfLines={1}>
                                         {item.Requester}
+                                        {item.RequestType ? ` · ${item.RequestType}` : ''}
                                         {item.AmountLabel ? ` · ${item.AmountLabel}` : ''}
                                     </Text>
                                     <Text style={styles.itemSummary} numberOfLines={1}>
@@ -143,7 +144,20 @@ export function PendingApprovalsHomeCard({
                                 </View>
                             </Pressable>
 
-                            {isPending ? (
+                            {isPending && item.SupportsOneTap === false ? (
+                                <View style={styles.actionRow}>
+                                    <Pressable
+                                        testID={`approval-review-${item.ID}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Review ${item.Title}`}
+                                        onPress={() => OnNavigate(recordRoute)}
+                                        style={[styles.btn, styles.btnReview]}
+                                    >
+                                        <Text style={styles.btnReviewText}>Review & Respond</Text>
+                                        <Icons.ChevronRight size={13} color={Colors.brand} strokeWidth={2.3} />
+                                    </Pressable>
+                                </View>
+                            ) : isPending ? (
                                 <View style={styles.actionRow}>
                                     <Pressable
                                         testID={`approval-approve-${item.ID}`}
@@ -314,6 +328,12 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.line2,
         },
         btnRejectText: { fontSize: 12.5, fontWeight: Type.bold, color: Colors.danger },
+        btnReview: {
+            backgroundColor: Colors.brandSoft,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        btnReviewText: { fontSize: 12.5, fontWeight: Type.bold, color: Colors.brand },
         statusBadge: {
             alignSelf: 'flex-start',
             paddingHorizontal: 10,

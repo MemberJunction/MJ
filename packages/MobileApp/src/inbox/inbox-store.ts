@@ -7,7 +7,8 @@
  * {@link CommitInboxTriageActionToMJ}, and rolls back cleanly on persistence errors.
  */
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseSingleton } from '@memberjunction/global';
 import {
@@ -63,6 +64,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     private readonly listeners = new Set<StoreListener>();
     private refreshSeq = 0;
     private commitTimer: ReturnType<typeof setTimeout> | null = null;
+    private inFlightCommit: Promise<boolean> | null = null;
     private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
         CommitInboxTriageActionToMJ(threadKey, kind);
 
@@ -99,20 +101,40 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             handler ?? ((threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind));
     }
 
-    /** Loads live notifications from `'MJ: User Notifications'`, discarding stale responses. */
+    /**
+     * Loads live notifications from `'MJ: User Notifications'`, flushing any pending
+     * 10-second Undo commit BEFORE reloading so an Archive/Snooze in the undo window is
+     * never silently discarded, and preserving any new undo armed while the refresh is in flight.
+     */
     public async Refresh(provider?: IMetadataProvider, contextUser?: UserInfo): Promise<void> {
         const seq = ++this.refreshSeq;
+        const commitOk = await this.FlushPendingCommit();
+        if (seq !== this.refreshSeq) return;
+        const commitError = commitOk ? null : this.snapshot.State.LastError;
+
         this.setSnapshot({ ...this.snapshot, Loading: true, Error: null });
         try {
             const loaded = await LoadInboxThreadsFromMJ(provider, contextUser);
             if (seq !== this.refreshSeq) return;
-            this.clearCommitTimer();
+
+            const inFlightUndo = this.snapshot.State.PendingUndo;
+            const filteredThreads = inFlightUndo
+                ? loaded.Threads.filter((t) => t.ThreadKey !== inFlightUndo.Thread.ThreadKey)
+                : loaded.Threads;
+            const baseState = CreateInitialInboxState({
+                Threads: filteredThreads,
+                AiExtensionEnabled: this.snapshot.State.AiExtensionEnabled,
+                SelectedThreadKey: this.snapshot.State.SelectedThreadKey,
+            });
             this.setSnapshot({
-                State: CreateInitialInboxState({
-                    Threads: loaded.Threads,
-                    AiExtensionEnabled: this.snapshot.State.AiExtensionEnabled,
-                    SelectedThreadKey: this.snapshot.State.SelectedThreadKey,
-                }),
+                State: {
+                    ...baseState,
+                    ActiveFilter: this.snapshot.State.ActiveFilter,
+                    PendingUndo: inFlightUndo,
+                    ArchivedThreadKeys: inFlightUndo?.Kind === 'archive' ? [inFlightUndo.Thread.ThreadKey] : [],
+                    SnoozedThreadKeys: inFlightUndo?.Kind === 'snooze' ? [inFlightUndo.Thread.ThreadKey] : [],
+                    LastError: commitError ?? this.snapshot.State.LastError,
+                },
                 Loading: false,
                 Loaded: true,
                 Available: loaded.Available,
@@ -176,6 +198,21 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     }
 
     /**
+     * Immediately flushes any armed 10-second Undo triage action (or awaits an in-flight
+     * persistence call). Used before pull-to-refresh, sign-out (while credentials are still
+     * valid), and when the app transitions to background/inactive.
+     */
+    public async FlushPendingCommit(): Promise<boolean> {
+        if (this.snapshot.State.PendingUndo) {
+            return this.CommitPendingNow();
+        }
+        if (this.inFlightCommit) {
+            return this.inFlightCommit;
+        }
+        return true;
+    }
+
+    /**
      * Finalizes the active pending undo action and persists it through the configured
      * commit handler (`CommitInboxTriageActionToMJ` by default). Rolls back the thread
      * into `State.Threads` with an error message if persistence fails.
@@ -183,26 +220,39 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     public async CommitPendingNow(): Promise<boolean> {
         this.clearCommitTimer();
         const pending: InboxUndoAction | null = this.snapshot.State.PendingUndo;
-        if (!pending) return true;
+        if (!pending) {
+            return this.inFlightCommit ? this.inFlightCommit : true;
+        }
 
         this.setSnapshot({
             ...this.snapshot,
             State: CommitPendingInboxUndo(this.snapshot.State),
         });
 
+        const work = (async (): Promise<boolean> => {
+            try {
+                await this.commitHandler(pending.Thread.ThreadKey, pending.Kind);
+                return true;
+            } catch (err) {
+                const message =
+                    err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not save inbox triage change.';
+                this.setSnapshot({
+                    ...this.snapshot,
+                    State: RollbackInboxTriageAction(this.snapshot.State, pending, message),
+                });
+                return false;
+            }
+        })();
+
+        this.inFlightCommit = work;
         try {
-            await this.commitHandler(pending.Thread.ThreadKey, pending.Kind);
-            return true;
-        } catch (err) {
-            const message =
-                err instanceof Error && err.message.trim()
-                    ? err.message.trim()
-                    : 'Could not save inbox triage change.';
-            this.setSnapshot({
-                ...this.snapshot,
-                State: RollbackInboxTriageAction(this.snapshot.State, pending, message),
-            });
-            return false;
+            return await work;
+        } finally {
+            if (this.inFlightCommit === work) {
+                this.inFlightCommit = null;
+            }
         }
     }
 
@@ -210,6 +260,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     public SetSnapshotForTesting(next: Partial<MobileInboxStoreSnapshot>): void {
         this.refreshSeq += 1;
         this.clearCommitTimer();
+        this.inFlightCommit = null;
         this.setSnapshot({ ...this.snapshot, ...next });
     }
 
@@ -217,6 +268,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     public Reset(): void {
         this.refreshSeq += 1;
         this.clearCommitTimer();
+        this.inFlightCommit = null;
         this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
         this.setSnapshot(createInitialSnapshot());
     }
@@ -258,4 +310,28 @@ export function UseMobileInboxStore(): MobileInboxStoreSnapshot {
 export function UseMobileInboxUnreadCount(): number {
     const snapshot = UseMobileInboxStore();
     return ComputeInboxUnreadCount(snapshot.State.Threads);
+}
+
+/**
+ * Registers an `AppState` listener that flushes any armed 10-second Inbox Undo triage
+ * commit when the app moves to `background` or `inactive`, preventing lost edits on app close.
+ */
+export function SubscribeInboxBackgroundFlush(): () => void {
+    if (typeof AppState?.addEventListener !== 'function') {
+        return () => undefined;
+    }
+    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+        if (nextState === 'background' || nextState === 'inactive') {
+            void MobileInboxStore.Instance.FlushPendingCommit();
+        }
+    });
+    return () => {
+        sub?.remove?.();
+    };
+}
+
+/** Zero-render boot component flushing pending inbox triage commits when app backgrounds. */
+export function InboxLifecycleBoot(): null {
+    useEffect(() => SubscribeInboxBackgroundFlush(), []);
+    return null;
 }

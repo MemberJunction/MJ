@@ -17,9 +17,13 @@ import {
 import type { MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import {
+    CanUserDecideAgentRequest,
+    IsAgentRequestExpired,
+    IsEligiblePendingApprovalRow,
     MJ_APPROVALS_ENTITY_NAME,
     MapAgentRequestToApprovalItem,
     MapDecisionToAgentRequestStatus,
+    SupportsOneTapApprovalDecision,
     type AgentRequestApprovalRow,
     type ApprovalDecision,
     type MobileApprovalItem,
@@ -35,13 +39,38 @@ export interface LoadPendingApprovalsResult {
 }
 
 /**
+ * Builds the `RunView` `ExtraFilter` for pending mobile approval requests:
+ * - Excludes `'Information'` requests (matching Explorer's Chief of Staff queue)
+ * - Excludes expired rows (`ExpiresAt <= now`)
+ * - Excludes unassigned rows unless the signed-in user is an `Owner`
+ */
+export function BuildPendingApprovalsExtraFilter(
+    userId: string,
+    isOwner: boolean,
+    nowMs: number = Date.now(),
+): string {
+    const escapedUserId = EscapeSQLString(userId);
+    const ownerClause = isOwner
+        ? `(RequestForUserID='${escapedUserId}' OR RequestForUserID IS NULL)`
+        : `RequestForUserID='${escapedUserId}'`;
+    const nowIso = EscapeSQLString(new Date(nowMs).toISOString());
+    return [
+        "Status='Requested'",
+        ownerClause,
+        "(RequestType IS NULL OR RequestType <> 'Information')",
+        `(ExpiresAt IS NULL OR ExpiresAt > '${nowIso}')`,
+    ].join(' AND ');
+}
+
+/**
  * Loads pending (`Status = 'Requested'`) rows from `'MJ: AI Agent Requests'` scoped to the
- * signed-in user (or unassigned general requests). Returns `Available: false` when the entity
- * is absent from metadata or the query fails.
+ * signed-in user, excluding `'Information'` and expired rows, and tagging non-binary or
+ * `ResponseSchema`-driven requests with `SupportsOneTap: false` so they open the detail screen.
  */
 export async function LoadPendingApprovalsFromMJ(
     provider?: IMetadataProvider,
     contextUser?: UserInfo,
+    nowMs: number = Date.now(),
 ): Promise<LoadPendingApprovalsResult> {
     const md = provider ?? Metadata.Provider;
     const entityInfo = md?.EntityByName(MJ_APPROVALS_ENTITY_NAME);
@@ -51,15 +80,30 @@ export async function LoadPendingApprovalsFromMJ(
 
     const user = contextUser ?? md.CurrentUser;
     const userId = user?.ID?.trim() || '';
-    const extraFilter = userId
-        ? `Status='Requested' AND (RequestForUserID IS NULL OR RequestForUserID='${EscapeSQLString(userId)}')`
-        : "Status='Requested'";
+    if (!userId) {
+        return { Available: true, Items: [], Error: null };
+    }
+
+    const isOwner = user?.Type?.trim().toLowerCase() === 'owner';
+    const extraFilter = BuildPendingApprovalsExtraFilter(userId, isOwner, nowMs);
 
     const rv = new RunView(provider as IRunViewProvider | undefined);
     const result = await rv.RunView<AgentRequestApprovalRow>(
         {
             EntityName: MJ_APPROVALS_ENTITY_NAME,
-            Fields: ['ID', 'Agent', 'Request', 'Status', 'Priority', 'RequestedAt', 'RequestForUser'],
+            Fields: [
+                'ID',
+                'Agent',
+                'Request',
+                'Status',
+                'Priority',
+                'RequestedAt',
+                'RequestForUser',
+                'RequestForUserID',
+                'RequestType',
+                'ResponseSchema',
+                'ExpiresAt',
+            ],
             ExtraFilter: extraFilter,
             OrderBy: 'Priority DESC, RequestedAt DESC',
             MaxRows: MAX_PENDING_APPROVAL_ROWS,
@@ -76,7 +120,9 @@ export async function LoadPendingApprovalsFromMJ(
         };
     }
 
-    const rows = result.Results ?? [];
+    const rows = (result.Results ?? []).filter((row) =>
+        IsEligiblePendingApprovalRow(row, user, nowMs),
+    );
     return {
         Available: true,
         Items: rows.map(MapAgentRequestToApprovalItem),
@@ -85,14 +131,17 @@ export async function LoadPendingApprovalsFromMJ(
 }
 
 /**
- * Persists an Approve or Reject decision to `'MJ: AI Agent Requests'` via `BaseEntity.Save()`.
- * Throws with `entity.LatestResult?.CompleteMessage` whenever Load or Save returns `false`.
+ * Persists a 1-tap Approve or Reject decision to `'MJ: AI Agent Requests'` via `BaseEntity.Save()`.
+ * Re-validates `Status`, `ExpiresAt`, ownership, `RequestType`, and `ResponseSchema` after `Load()`
+ * so expired, already-resolved, unassigned, Information, Choice, or schema-driven requests are
+ * never silently approved with canned text.
  */
 export async function SubmitApprovalDecisionToMJ(
     approvalId: string,
     decision: ApprovalDecision,
     provider?: IMetadataProvider,
     contextUser?: UserInfo,
+    nowMs: number = Date.now(),
 ): Promise<void> {
     const cleanId = approvalId.trim();
     if (!cleanId) {
@@ -112,10 +161,43 @@ export async function SubmitApprovalDecisionToMJ(
         );
     }
 
+    if (entity.Status !== 'Requested') {
+        throw new Error(
+            `This approval request is already ${(entity.Status || 'resolved').toLowerCase()}.`,
+        );
+    }
+
+    if (IsAgentRequestExpired(entity.ExpiresAt, nowMs)) {
+        throw new Error(
+            'This approval request has expired and can no longer be approved or rejected.',
+        );
+    }
+
     const user = contextUser ?? md.CurrentUser;
+    if (!CanUserDecideAgentRequest(entity.RequestForUserID, user)) {
+        throw new Error('You are not authorized to decide this approval request.');
+    }
+
+    if ((entity.RequestType ?? '').trim().toLowerCase() === 'information') {
+        throw new Error(
+            'Information requests cannot be approved or rejected with 1-tap; open the request details to respond.',
+        );
+    }
+
+    if (
+        !SupportsOneTapApprovalDecision({
+            RequestType: entity.RequestType,
+            ResponseSchema: entity.ResponseSchema,
+        })
+    ) {
+        throw new Error(
+            'This request requires structured input; open the request details screen to respond.',
+        );
+    }
+
     entity.Status = MapDecisionToAgentRequestStatus(decision);
     entity.Response = decision === 'approved' ? 'Approved via mobile' : 'Rejected via mobile';
-    entity.RespondedAt = new Date();
+    entity.RespondedAt = new Date(nowMs);
     entity.ResponseSource = 'API';
     if (user?.ID) {
         entity.ResponseByUserID = user.ID;

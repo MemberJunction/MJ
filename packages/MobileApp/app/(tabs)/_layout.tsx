@@ -3,7 +3,11 @@ import { Tabs } from 'expo-router';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { MobileShellTabBar } from '@/navigation/MobileShellTabBar';
-import { BUILT_IN_TAB_TEST_IDS, ResolveShellTabPlan } from '@/navigation/tab-resolver';
+import {
+    BUILT_IN_TAB_TEST_IDS,
+    ResolveInitialTabGroupName,
+    ResolveShellTabPlan,
+} from '@/navigation/tab-resolver';
 
 /**
  * The tab bar — the app's navigation backbone.
@@ -36,12 +40,21 @@ export default function TabsLayout() {
                 TestID: 'tab-inbox',
                 Title: 'Inbox',
             },
+            {
+                GroupName: '(plugins)',
+                Visible: false,
+                TestID: 'tab-plugins',
+                Title: 'Module',
+            },
         ],
         [tabPlan.ShowInboxTab],
     );
 
+    const initialRouteName = useMemo(() => ResolveInitialTabGroupName(tabPlan), [tabPlan]);
+
     return (
         <Tabs
+            initialRouteName={initialRouteName}
             screenOptions={{ headerShown: false }}
             tabBar={(props) => (
                 <MobileShellTabBar

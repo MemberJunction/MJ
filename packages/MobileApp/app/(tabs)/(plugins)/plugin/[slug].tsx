@@ -1,18 +1,19 @@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { ResolveMobileResource, type MobileNavItem } from '@/host/BaseMobileResource';
+import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
- * Generic hosted plugin route (`/plugin/[slug]`) rendering any `BaseMobileResource`
- * contributed by an active `BaseMobileModulePlugin` — zero edits to shell chrome required
- * when new OpenApp plugins (e.g. `BizAppsEvents`) register tabs and routes.
+ * Generic hosted plugin route (`/plugin/[slug]`) inside `app/(tabs)/(plugins)/`,
+ * rendering any `BaseMobileResource` contributed by an active `BaseMobileModulePlugin`
+ * without polluting the `(home)` stack or requiring edits to shell chrome.
  */
 export default function PluginSurfaceRouteScreen() {
     const { Colors, BrandDisplayName } = UseTheme();
@@ -22,14 +23,21 @@ export default function PluginSurfaceRouteScreen() {
     const routeSlug = typeof slug === 'string' ? slug : '';
 
     const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
+    const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
     const tabContribution = useMemo(
-        () =>
-            MobileModulePluginRegistry.Instance.ResolveTabBySlug(
-                routeSlug,
-                stampedBrand.Capabilities.EnabledModules ?? null,
-            ),
-        [routeSlug, stampedBrand.Capabilities.EnabledModules],
+        () => MobileModulePluginRegistry.Instance.ResolveTabBySlug(routeSlug, enabledModules),
+        [routeSlug, enabledModules],
     );
+    const fallbackRoute = useMemo(() => {
+        const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
+        const plan = ResolveShellTabPlan({
+            BrandTabs: stampedBrand.Capabilities.Tabs,
+            EnabledModules: enabledModules,
+            ContributedTabs: contributedTabs,
+        });
+        return ResolveInitialTabRoute(plan);
+    }, [stampedBrand.Capabilities.Tabs, enabledModules]);
+
     const resource = useMemo(
         () => ResolveMobileResource(tabContribution?.ResourceDriverClass),
         [tabContribution?.ResourceDriverClass],
@@ -46,12 +54,19 @@ export default function PluginSurfaceRouteScreen() {
     );
 
     const Body = resource?.Component ?? null;
+    const handleBack = () => {
+        if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace(fallbackRoute as Href);
+        }
+    };
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <View style={styles.header}>
                 <Pressable
-                    onPress={() => router.back()}
+                    onPress={handleBack}
                     accessibilityRole="button"
                     accessibilityLabel="Back"
                     style={styles.backBtn}

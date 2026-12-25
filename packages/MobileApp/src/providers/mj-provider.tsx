@@ -612,7 +612,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * screen takes over. Does not itself tear down the GraphQL client.
      */
     const signOut = useCallback(async () => {
-        // Best-effort deactivation of this device's push registration while credentials are still valid.
+        // Flush any armed 10-second Inbox Undo commit and deactivate this device's push
+        // registration while credentials are still valid so pending triage actions are never lost.
+        await MobileInboxStore.Instance.FlushPendingCommit().catch(() => undefined);
         await UnregisterDeviceToken().catch(() => undefined);
 
         await ClearAuth0Tokens();
