@@ -700,10 +700,100 @@ describe('ui-layers True Lift-and-Shift consumer adoption (requireConsumerIn / r
         });
         expect(result.Violations).toHaveLength(1);
         expect(result.Violations[0].Message).toContain('MJParallelController');
-        expect(result.Violations[0].Message).toContain('zero non-test consumers');
+        expect(result.Violations[0].Message).toContain('zero non-test runtime consumers');
     });
 
-    it('passes when the L1 Controller class is imported by an Angular consumer or explicitly excused', async () => {
+    it('detects abstract, deferred-export, and const-assigned L1 controllers and rejects type-only/re-export/facade-alias bypasses', async () => {
+        writeMultiEntryPackage(
+            'UI/tricky-core',
+            {
+                name: '@memberjunction/tricky-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': 'export * from "./controllers.js";',
+                'src/dom/controllers.ts': [
+                    'export abstract class BaseWidgetController {}',
+                    'export class ConcreteWidgetController extends BaseWidgetController {}',
+                    'export abstract class OrphanAbstractController {}',
+                    'class DeferredExportController {}',
+                    'export { DeferredExportController };',
+                    'export const AssignedClassController = class {};',
+                ].join('\n'),
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/tricky-ng',
+            {
+                name: '@memberjunction/ng-tricky',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/tricky-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': [
+                    `import type { OrphanAbstractController } from '@memberjunction/tricky-core/dom';`,
+                    `import { type DeferredExportController } from '@memberjunction/tricky-core/dom';`,
+                    `export { AssignedClassController } from '@memberjunction/tricky-core/dom';`,
+                    `import { ConcreteWidgetController as CoreConcrete } from '@memberjunction/tricky-core/dom';`,
+                    `export const ConcreteWidgetController = CoreConcrete;`,
+                    `export type KeepUnused = OrphanAbstractController | DeferredExportController;`,
+                ].join('\n'),
+            },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        const flagged = result.Violations.map((v) => v.Message);
+        // BaseWidgetController is an abstract base extended by ConcreteWidgetController in the same package -> NOT flagged
+        expect(flagged.some((m) => m.includes('BaseWidgetController'))).toBe(false);
+        // All 4 bypass attempts MUST be flagged
+        expect(flagged.some((m) => m.includes('ConcreteWidgetController'))).toBe(true);
+        expect(flagged.some((m) => m.includes('OrphanAbstractController'))).toBe(true);
+        expect(flagged.some((m) => m.includes('DeferredExportController'))).toBe(true);
+        expect(flagged.some((m) => m.includes('AssignedClassController'))).toBe(true);
+    });
+
+    it('flags a manifest-only package dependency with zero source imports and honors requireControllerConsumerIn without requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/manifest-only-core',
+            {
+                name: '@memberjunction/manifest-only-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: { '.': './dist/index.js', './dom': './dist/dom/index.js' },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': 'export class MJGhostController {}',
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/manifest-only-ng',
+            {
+                name: '@memberjunction/ng-manifest-only',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/manifest-only-core': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const unused = 1;' },
+        );
+
+        const pkgResult = await run({ requireConsumerIn: ['packages/UI'] });
+        expect(pkgResult.Violations).toHaveLength(1);
+        expect(pkgResult.Violations[0].Message).toContain('zero non-test source files');
+
+        const ctrlOnlyResult = await run({ requireControllerConsumerIn: ['packages/Angular'] });
+        expect(ctrlOnlyResult.Violations).toHaveLength(1);
+        expect(ctrlOnlyResult.Violations[0].Message).toContain('MJGhostController');
+    });
+
+    it('passes when the L1 Controller class is instantiated by an Angular consumer or explicitly excused', async () => {
         writeMultiEntryPackage(
             'UI/mounted-core',
             {
@@ -733,7 +823,7 @@ describe('ui-layers True Lift-and-Shift consumer adoption (requireConsumerIn / r
                 dependencies: { '@memberjunction/mounted-core': 'workspace:*' },
             },
             {
-                'src/index.ts': `import { MJMountedController } from '@memberjunction/mounted-core/dom';\nexport const ctrl = MJMountedController;`,
+                'src/index.ts': `import { MJMountedController } from '@memberjunction/mounted-core/dom';\nexport function mount() { return new MJMountedController(); }`,
             },
         );
         const result = await run({

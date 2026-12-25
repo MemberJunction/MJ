@@ -111,8 +111,8 @@ error.
 ## Dependencies
 
 - Peers: `@angular/common`, `@angular/core`, `@angular/forms` (^21.2.22)
+- `@memberjunction/html-editor-core` — lifted L0/L1 editing engine, sanitization boundary, and toolbar metadata
 - `@memberjunction/ng-ui-components` — `mjButton` for the link editor's actions
-- `dompurify` — the sanitize boundary
 - `tslib`
 
 ## Related Packages
@@ -157,24 +157,17 @@ one.
 
 ## Architecture
 
+The framework-agnostic editing engine, sanitization pipeline, link detection, and toolbar
+descriptors live in [`@memberjunction/html-editor-core`](../../../UI/html-editor-core)
+(`L0` root + `./dom` `L1` engine). This package provides the Angular component layer and
+thin backward-compatibility facades:
+
 ```
 src/lib/
-├── engine/          zero Angular imports — pure TypeScript over DOM APIs
-│   ├── constants          tag tables, sentinel characters
-│   ├── node/              category, tree-iterator, whitespace, merge-split, block
-│   ├── range/             boundaries, block-range, containment, contents
-│   ├── clean/             the boundary-only sanitize/normalize pipeline
-│   ├── format/            inline (bold/italic/…/links) and block (quotes/lists/headings) engines
-│   ├── keyboard/          enter, backspace, delete, tab, space, key + beforeinput dispatch
-│   ├── html               SetHTML / GetHTML
-│   ├── selection, path    reading the caret; index-path serialization for undo
-│   ├── undo, zws, events  snapshot history, ballast sweep, typed emitter
-│   ├── split-block        what Enter does
-│   ├── editor             HtmlEditorEngine — state, listeners, the command surface
-│   └── clipboard/         cut/copy/paste/drop handlers; plain text in both directions
-├── html-editor.types.ts     public config + event contract
-├── html-editor.component    Angular wrapper, ControlValueAccessor, placeholder, a11y
-└── toolbar/                      toolbar, inline link editor, command descriptors
+├── html-editor-core.facade.ts   thin facade forwarding core engine exports
+├── html-editor.types.ts         thin facade forwarding config + event contract
+├── html-editor.component        Angular wrapper, ControlValueAccessor, placeholder, a11y
+└── toolbar/                     Angular toolbar, inline link editor, toolbar-config facade
 ```
 
 ### Using the engine directly

@@ -129,12 +129,8 @@ export class WhiteboardState extends Core_WhiteboardState {
     wrapStreamAsObservable(this.widgetStateChanged);
 
   public static override FromJSON(json: string): WhiteboardState {
-    // Validate JSON syntax identically to Core_WhiteboardState.FromJSON before loading
-    JSON.parse(json);
     const state = new WhiteboardState();
-    if (!state.LoadFromJSON(json)) {
-      throw new Error('WhiteboardState.FromJSON: malformed payload');
-    }
+    state.hydrateFromJSON(json);
     return state;
   }
 }

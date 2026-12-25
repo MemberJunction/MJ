@@ -5,7 +5,7 @@ import {
     AriaKeyShortcuts,
     DescribeCommand,
     NormalizeHref,
-} from './toolbar-config';
+} from '../toolbar-config.js';
 
 describe('toolbar-config', () => {
     it('has a descriptor for every command the default toolbar uses', () => {

@@ -759,8 +759,13 @@ function checkPackage(
     return violations;
 }
 
-/** The registered UI layering standard. */
-const EXPORTED_CONTROLLER_CLASS_RE = /\bexport\s+(?:default\s+)?class\s+([A-Za-z_$][\w$]*Controller)\b/g;
+const DIRECT_EXPORT_CONTROLLER_RE =
+    /\bexport\s+(?:default\s+)?(abstract\s+)?class\s+([A-Za-z_$][\w$]*Controller)\b/g;
+const CONST_CLASS_CONTROLLER_RE =
+    /\bexport\s+const\s+([A-Za-z_$][\w$]*Controller)\s*(?::[^=]+)?=\s*(abstract\s+)?class\b/g;
+const LOCAL_CLASS_CONTROLLER_RE =
+    /(?:^|[;{}]\s*)(abstract\s+)?class\s+([A-Za-z_$][\w$]*Controller)\b/g;
+const EXTENDS_CONTROLLER_RE = /\bextends\s+([A-Za-z_$][\w$]*Controller)\b/g;
 
 function matchesAnyPrefix(repoRoot: string, packageDir: string, prefixes: readonly string[]): boolean {
     if (prefixes.length === 0) return false;
@@ -794,6 +799,26 @@ interface DeclaredL1Controller {
     ClassName: string;
     FileRel: string;
     Line: number;
+    IsAbstract: boolean;
+}
+
+function collectLocalExportedNames(strippedSource: string): Set<string> {
+    const exported = new Set<string>();
+    const namedExportRe = /(?:^|\n)[ \t]*export\s*\{([^}]+)\}(?!\s*from\b)/g;
+    let match: RegExpExecArray | null;
+    while ((match = namedExportRe.exec(strippedSource)) !== null) {
+        for (const raw of match[1].split(',')) {
+            const trimmed = raw.trim();
+            if (!trimmed || /^type\s+/.test(trimmed)) continue;
+            const localName = trimmed.split(/\s+as\s+/)[0].trim();
+            if (localName) exported.add(localName);
+        }
+    }
+    const defaultExportRe = /(?:^|\n)[ \t]*export\s+default\s+([A-Za-z_$][\w$]*)\b/g;
+    while ((match = defaultExportRe.exec(strippedSource)) !== null) {
+        exported.add(match[1]);
+    }
+    return exported;
 }
 
 function findExportedL1Controllers(
@@ -802,27 +827,177 @@ function findExportedL1Controllers(
     exportBindings: ExportLayerBinding[],
     repoRoot: string,
 ): DeclaredL1Controller[] {
-    const controllers: DeclaredL1Controller[] = [];
+    const candidates: DeclaredL1Controller[] = [];
+    const extendedBases = new Set<string>();
+
     for (const file of findSourceFiles(packageDir)) {
         if (isTestSourceFile(file)) continue;
         const resolved = resolveFileLayer(file, defaultLayer, exportBindings);
         if (!resolved || resolved.Layer !== 'L1') continue;
         const raw = readFileSync(file, 'utf8');
         const rawLines = raw.split('\n');
-        const strippedLines = StripComments(raw).split('\n');
+        const stripped = StripComments(raw);
+        const strippedLines = stripped.split('\n');
         const fileRel = relative(repoRoot, file);
+        const localExports = collectLocalExportedNames(stripped);
+        const seenInFile = new Set<string>();
+
+        EXTENDS_CONTROLLER_RE.lastIndex = 0;
+        let extMatch: RegExpExecArray | null;
+        while ((extMatch = EXTENDS_CONTROLLER_RE.exec(stripped)) !== null) {
+            extendedBases.add(extMatch[1]);
+        }
+
+        const record = (className: string, lineNum: number, isAbstract: boolean): void => {
+            if (seenInFile.has(className)) return;
+            if (IsAllowed(rawLines, lineNum)) return;
+            seenInFile.add(className);
+            candidates.push({ ClassName: className, FileRel: fileRel, Line: lineNum, IsAbstract: isAbstract });
+        };
+
         for (let i = 0; i < strippedLines.length; i++) {
             const lineText = strippedLines[i];
-            EXPORTED_CONTROLLER_CLASS_RE.lastIndex = 0;
+            const lineNum = i + 1;
+
+            DIRECT_EXPORT_CONTROLLER_RE.lastIndex = 0;
             let match: RegExpExecArray | null;
-            while ((match = EXPORTED_CONTROLLER_CLASS_RE.exec(lineText)) !== null) {
-                const lineNum = i + 1;
-                if (IsAllowed(rawLines, lineNum)) continue;
-                controllers.push({ ClassName: match[1], FileRel: fileRel, Line: lineNum });
+            while ((match = DIRECT_EXPORT_CONTROLLER_RE.exec(lineText)) !== null) {
+                record(match[2], lineNum, Boolean(match[1]));
+            }
+
+            CONST_CLASS_CONTROLLER_RE.lastIndex = 0;
+            while ((match = CONST_CLASS_CONTROLLER_RE.exec(lineText)) !== null) {
+                record(match[1], lineNum, Boolean(match[2]));
+            }
+
+            LOCAL_CLASS_CONTROLLER_RE.lastIndex = 0;
+            while ((match = LOCAL_CLASS_CONTROLLER_RE.exec(lineText)) !== null) {
+                const className = match[2];
+                if (localExports.has(className)) {
+                    record(className, lineNum, Boolean(match[1]));
+                }
             }
         }
     }
-    return controllers;
+
+    // Abstract base controllers extended by concrete L1 controllers in the same package are
+    // internal base classes (their concrete subclasses are still checked for consumer adoption).
+    return candidates.filter((c) => !(c.IsAbstract && extendedBases.has(c.ClassName)));
+}
+
+interface ValueImportBinding {
+    Specifier: string;
+    NamedBindings: Array<{ Imported: string; Local: string }>;
+    NamespaceLocal: string | null;
+    StatementText: string;
+}
+
+const VALUE_IMPORT_RE =
+    /(?:^|\n)[ \t]*import\b(?!\s+type\b)(?:\s*([A-Za-z_$][\w$]*(?:\s*,\s*(?:\*\s*as\s+[A-Za-z_$][\w$]*|\{[^};]*\}))?|\*\s*as\s+[A-Za-z_$][\w$]*|\{[^};]*\})\s*from\s*)['"]([^'"]+)['"][ \t]*;?/g;
+
+function parseValueImports(strippedSource: string): ValueImportBinding[] {
+    const results: ValueImportBinding[] = [];
+    VALUE_IMPORT_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = VALUE_IMPORT_RE.exec(strippedSource)) !== null) {
+        const clause = match[1] ?? '';
+        const specifier = match[2];
+        const namedBindings: Array<{ Imported: string; Local: string }> = [];
+        let namespaceLocal: string | null = null;
+
+        const openBrace = clause.indexOf('{');
+        const closeBrace = openBrace >= 0 ? clause.indexOf('}', openBrace + 1) : -1;
+        if (openBrace >= 0 && closeBrace > openBrace) {
+            for (const raw of clause.slice(openBrace + 1, closeBrace).split(',')) {
+                const trimmed = raw.trim();
+                if (!trimmed || /^type\s+/.test(trimmed)) continue;
+                const parts = trimmed.split(/\s+as\s+/);
+                const imported = parts[0].trim();
+                const local = (parts[1] ?? parts[0]).trim();
+                if (imported && local) {
+                    namedBindings.push({ Imported: imported, Local: local });
+                }
+            }
+        }
+
+        const nsMatch = /\*\s*as\s+([A-Za-z_$][\w$]*)/.exec(clause);
+        if (nsMatch) {
+            namespaceLocal = nsMatch[1];
+        }
+
+        results.push({
+            Specifier: specifier,
+            NamedBindings: namedBindings,
+            NamespaceLocal: namespaceLocal,
+            StatementText: match[0],
+        });
+    }
+    return results;
+}
+
+function escapeRegExp(literal: string): string {
+    return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripFacadeAliasesForLocal(sourceWithoutImports: string, localName: string): string {
+    const escaped = escapeRegExp(localName);
+    return sourceWithoutImports
+        .replace(
+            new RegExp(
+                `(?:^|\\n)[ \\t]*export\\s+(?:const|let|var)\\s+[A-Za-z_$][\\w$]*\\s*(?::[^=]+)?=\\s*${escaped}\\s*;?`,
+                'g',
+            ),
+            '\n',
+        )
+        .replace(
+            new RegExp(`(?:^|\\n)[ \\t]*export\\s+type\\s+[A-Za-z_$][\\w$]*\\s*=\\s*${escaped}\\s*;?`, 'g'),
+            '\n',
+        )
+        .replace(
+            new RegExp(`(?:^|\\n)[ \\t]*export\\s*\\{[^}]*\\b${escaped}\\b[^}]*\\}\\s*;?`, 'g'),
+            '\n',
+        )
+        .replace(new RegExp(`(?:^|\\n)[ \\t]*export\\s+default\\s+${escaped}\\s*;?`, 'g'), '\n');
+}
+
+function fileUsesControllerAtRuntime(
+    strippedSource: string,
+    targetPackageName: string,
+    className: string,
+): boolean {
+    const valueImports = parseValueImports(strippedSource).filter(
+        (imp) => imp.Specifier === targetPackageName || imp.Specifier.startsWith(`${targetPackageName}/`),
+    );
+    if (valueImports.length === 0) return false;
+
+    let body = strippedSource;
+    for (const imp of valueImports) {
+        body = body.replace(imp.StatementText, '\n');
+    }
+
+    for (const imp of valueImports) {
+        for (const binding of imp.NamedBindings) {
+            if (binding.Imported !== className) continue;
+            const remaining = stripFacadeAliasesForLocal(body, binding.Local);
+            if (new RegExp(`\\b${escapeRegExp(binding.Local)}\\b`).test(remaining)) {
+                return true;
+            }
+        }
+        if (imp.NamespaceLocal) {
+            const memberExpr = `${escapeRegExp(imp.NamespaceLocal)}\\.${escapeRegExp(className)}\\b`;
+            const remaining = body.replace(
+                new RegExp(
+                    `(?:^|\\n)[ \\t]*export\\s+(?:const|let|var)\\s+[A-Za-z_$][\\w$]*\\s*(?::[^=]+)?=\\s*${memberExpr}\\s*;?`,
+                    'g',
+                ),
+                '\n',
+            );
+            if (new RegExp(`\\b${memberExpr}`).test(remaining)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function checkConsumerAdoption(
@@ -831,7 +1006,7 @@ function checkConsumerAdoption(
     controllerConsumerPrefixes: readonly string[],
     repoRoot: string,
 ): Violation[] {
-    if (consumerRequiredPrefixes.length === 0) return [];
+    if (consumerRequiredPrefixes.length === 0 && controllerConsumerPrefixes.length === 0) return [];
     const violations: Violation[] = [];
 
     // Build reverse dependency index: packageName -> consuming package directories
@@ -848,24 +1023,54 @@ function checkConsumerAdoption(
         }
     }
 
+    // Cache stripped non-test source texts per consumer package dir so each file is read once
+    const consumerSourceCache = new Map<string, string[]>();
+    const getConsumerSources = (consumerDir: string): string[] => {
+        let cached = consumerSourceCache.get(consumerDir);
+        if (!cached) {
+            cached = [];
+            for (const file of findSourceFiles(consumerDir)) {
+                if (isTestSourceFile(file)) continue;
+                cached.push(StripComments(readFileSync(file, 'utf8')));
+            }
+            consumerSourceCache.set(consumerDir, cached);
+        }
+        return cached;
+    };
+
     for (const { Dir: packageDir, Info: info } of discoveredPackages) {
-        if (!matchesAnyPrefix(repoRoot, packageDir, consumerRequiredPrefixes)) continue;
+        const inConsumerTree =
+            consumerRequiredPrefixes.length > 0 && matchesAnyPrefix(repoRoot, packageDir, consumerRequiredPrefixes);
+        const checkControllersHere =
+            controllerConsumerPrefixes.length > 0 &&
+            (consumerRequiredPrefixes.length === 0 || inConsumerTree);
+        if (!inConsumerTree && !checkControllersHere) continue;
         if (!hasBareCoreLayer(info)) continue;
 
         const consumers = consumersByPackage.get(info.Name) ?? [];
-        if (consumers.length === 0) {
-            violations.push({
-                File: relative(repoRoot, join(packageDir, 'package.json')),
-                Line: 0,
-                Message:
-                    `${info.Name} declares an L0/L1 core layer under a consumer-adoption subtree, but has zero workspace consumers. ` +
-                    `True Lift-and-Shift rule: do not ship unconsumed L0/L1 packages or parallel clones.`,
-                Package: info.Name,
-            });
-            continue;
+        if (inConsumerTree) {
+            const hasSourceImport = consumers.some((consumer) =>
+                getConsumerSources(consumer.Dir).some((stripped) =>
+                    ParseImports(stripped).some(
+                        (rec) => rec.Specifier === info.Name || rec.Specifier.startsWith(`${info.Name}/`),
+                    ),
+                ),
+            );
+            if (consumers.length === 0 || !hasSourceImport) {
+                violations.push({
+                    File: relative(repoRoot, join(packageDir, 'package.json')),
+                    Line: 0,
+                    Message:
+                        consumers.length === 0
+                            ? `${info.Name} declares an L0/L1 core layer under a consumer-adoption subtree, but has zero workspace consumers. True Lift-and-Shift rule: do not ship unconsumed L0/L1 packages or parallel clones.`
+                            : `${info.Name} is declared in package.json dependencies, but zero non-test source files in consuming workspace packages import it. True Lift-and-Shift rule: do not ship unconsumed L0/L1 packages or parallel clones.`,
+                    Package: info.Name,
+                });
+                continue;
+            }
         }
 
-        if (controllerConsumerPrefixes.length === 0) continue;
+        if (!checkControllersHere) continue;
         const validDefault = info.Layer === null ? undefined : info.Layer;
         const controllers = findExportedL1Controllers(packageDir, validDefault, info.ExportBindings, repoRoot);
         if (controllers.length === 0) continue;
@@ -874,40 +1079,21 @@ function checkConsumerAdoption(
             .filter((c) => matchesAnyPrefix(repoRoot, c.Dir, controllerConsumerPrefixes))
             .map((c) => c.Dir);
 
-        const importedSymbols = new Set<string>();
-        const namespaceConsumerSources: string[] = [];
+        const consumerSources: string[] = [];
         for (const consumerDir of matchingConsumerDirs) {
-            for (const file of findSourceFiles(consumerDir)) {
-                if (isTestSourceFile(file)) continue;
-                const stripped = StripComments(readFileSync(file, 'utf8'));
-                let usesNamespace = false;
-                for (const rec of ParseImports(stripped)) {
-                    if (rec.Specifier === info.Name || rec.Specifier.startsWith(`${info.Name}/`)) {
-                        if (rec.Names.length === 0) {
-                            usesNamespace = true;
-                        } else {
-                            for (const sym of rec.Names) {
-                                importedSymbols.add(sym);
-                            }
-                        }
-                    }
-                }
-                if (usesNamespace) {
-                    namespaceConsumerSources.push(stripped);
-                }
-            }
+            consumerSources.push(...getConsumerSources(consumerDir));
         }
 
         for (const ctrl of controllers) {
-            const isImported =
-                importedSymbols.has(ctrl.ClassName) ||
-                namespaceConsumerSources.some((src) => new RegExp(`\\b${ctrl.ClassName}\\b`).test(src));
-            if (!isImported) {
+            const isMounted = consumerSources.some((stripped) =>
+                fileUsesControllerAtRuntime(stripped, info.Name, ctrl.ClassName),
+            );
+            if (!isMounted) {
                 violations.push({
                     File: ctrl.FileRel,
                     Line: ctrl.Line,
                     Message:
-                        `L1 controller "${ctrl.ClassName}" in ${info.Name} has zero non-test consumers in [${controllerConsumerPrefixes.join(', ')}]. ` +
+                        `L1 controller "${ctrl.ClassName}" in ${info.Name} has zero non-test runtime consumers in [${controllerConsumerPrefixes.join(', ')}]. ` +
                         `True Lift-and-Shift rule: mount L1 controllers from existing host consumers and delete the duplicated code in the same PR (or justify with // mj-ui-layers-allow: <reason>).`,
                     Package: info.Name,
                 });
@@ -918,6 +1104,7 @@ function checkConsumerAdoption(
     return violations;
 }
 
+/** The registered UI layering standard. */
 export const UILayersCheck: StandardCheck = {
     Id: 'ui-layers',
     Title: 'Widgets must not import Router or MJ Explorer, and must read through ProviderToUse',

@@ -2113,20 +2113,30 @@ export class WhiteboardState {
   }
 
   /**
+   * Shared persistence rehydration helper used by {@link FromJSON} and framework subclasses
+   * (e.g. `@memberjunction/ng-whiteboard`). Restores the normalized snapshot directly without
+   * recording a `'replace'` change or incrementing {@link CurrentSeq}, so `ToJSON()` round-trips
+   * identically and `BuildSceneDelta(savedSeq)` reports zero changes.
+   */
+  protected hydrateFromJSON(json: string): void {
+    const normalized = WhiteboardState.normalizePersisted(JSON.parse(json));
+    if (!normalized) {
+      throw new Error('WhiteboardState.FromJSON: malformed payload');
+    }
+    this.restore(normalized);
+    this.seq = normalized.seq;
+    this.journalTrimmedBeforeSeq = this.seq; // older tokens force reset deltas
+  }
+
+  /**
    * Rehydrate a board from {@link ToJSON} output — BOTH shapes accepted: the current
    * paged shape (version 2) and the legacy flat shape (version 1, `items` at the root),
    * which migrates to one page named "Page 1". Throws on malformed input (use
    * {@link LoadFromJSON} or `ParseBoardStateJson` for the tolerant variants).
    */
   public static FromJSON(json: string): WhiteboardState {
-    const normalized = WhiteboardState.normalizePersisted(JSON.parse(json));
-    if (!normalized) {
-      throw new Error('WhiteboardState.FromJSON: malformed payload');
-    }
     const state = new WhiteboardState();
-    state.restore(normalized);
-    state.seq = normalized.seq;
-    state.journalTrimmedBeforeSeq = state.seq; // older tokens force reset deltas
+    state.hydrateFromJSON(json);
     return state;
   }
 

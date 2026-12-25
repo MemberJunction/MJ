@@ -31,16 +31,31 @@ export interface WhiteboardSubscribable<T> {
     subscribe(observerOrNext: ((value: T) => void) | Partial<WhiteboardObserver<T>>): WhiteboardUnsubscribable;
 }
 
+interface ListenerEntry<T> {
+    Listener: (value: T) => void;
+    Active: boolean;
+}
+
 /**
  * Minimal synchronous multicast emitter replacing `rxjs.Subject` inside pure L0 whiteboard core.
+ * Matches RxJS `Subject` semantics for duplicate listener registrations (each subscription is
+ * independent) and mid-emit unsubscribes (a listener unsubscribed during emit is not invoked).
  */
 export class WhiteboardEventStream<T> implements WhiteboardSubscribable<T> {
-    private readonly listeners = new Set<(value: T) => void>();
+    private readonly entries: ListenerEntry<T>[] = [];
 
     public Subscribe(listener: (value: T) => void): () => void {
-        this.listeners.add(listener);
+        const entry: ListenerEntry<T> = { Listener: listener, Active: true };
+        this.entries.push(entry);
         return () => {
-            this.listeners.delete(listener);
+            if (!entry.Active) {
+                return;
+            }
+            entry.Active = false;
+            const idx = this.entries.indexOf(entry);
+            if (idx >= 0) {
+                this.entries.splice(idx, 1);
+            }
         };
     }
 
@@ -59,12 +74,16 @@ export class WhiteboardEventStream<T> implements WhiteboardSubscribable<T> {
     }
 
     public Emit(value: T): void {
-        if (this.listeners.size === 0) {
+        if (this.entries.length === 0) {
             return;
         }
-        for (const listener of Array.from(this.listeners)) {
+        const snapshot = this.entries.slice();
+        for (const entry of snapshot) {
+            if (!entry.Active) {
+                continue;
+            }
             try {
-                listener(value);
+                entry.Listener(value);
             } catch (err) {
                 // Isolate throwing subscribers (matching RxJS) so one bad listener never aborts
                 // a state mutation or starves downstream listeners such as persistence channels.
@@ -83,6 +102,9 @@ export class WhiteboardEventStream<T> implements WhiteboardSubscribable<T> {
     }
 
     public Clear(): void {
-        this.listeners.clear();
+        for (const entry of this.entries) {
+            entry.Active = false;
+        }
+        this.entries.length = 0;
     }
 }
