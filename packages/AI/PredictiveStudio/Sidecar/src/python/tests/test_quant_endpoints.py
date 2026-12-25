@@ -1620,6 +1620,133 @@ qo._run_milp_presolve_disabled(
                 except ProcessLookupError:
                     pass
 
+    def test_cycle17_f1_unconfirmed_presolve_never_reports_infeasible_and_large_time_limits_work(
+        self, monkeypatch
+    ) -> None:
+        import errno
+        import os
+        import subprocess
+        import sys
+        import threading
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        big_m_payload = {
+            "sense": "minimize",
+            "objective": [6.7859, 9.7942, 400.0, 400.0],
+            "integrality": ["integer", "integer", "integer", "integer"],
+            "bounds": [[0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0]],
+            "A_ub": [
+                [1.0, 0.0, -1e7, 0.0],
+                [-1.0, 0.0, 5.0, 0.0],
+                [0.0, 1.0, 0.0, -1e7],
+                [0.0, -1.0, 0.0, 2.0],
+                [-1.0, -1.0, 0.0, 0.0],
+            ],
+            "b_ub": [0.0, 0.0, 0.0, 0.0, -6.0],
+        }
+
+        # (a) Large finite time limits must solve cleanly to optimal 440.7154.
+        for time_limit in (3e9, 9007199254740991):
+            res = client.post("/quant/optimize", json={**big_m_payload, "time_limit": time_limit})
+            assert res.status_code == 200, f"time_limit={time_limit}: {res.text}"
+            body = res.json()
+            assert body["status"] == "optimal", f"time_limit={time_limit}: {body}"
+            assert body["feasible"] is True
+            assert abs(body["objective_value"] - 440.7154) < 1e-6
+            assert np.allclose(body["solution"], [6.0, 0.0, 1.0, 0.0], atol=1e-6)
+
+        # (b) Worker spawn failure (EAGAIN) must return 'error', never 'infeasible'.
+        qo._shutdown_nopre_workers()
+
+        def fail_spawn(*args, **kwargs):
+            raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(subprocess, "Popen", fail_spawn)
+            res = client.post("/quant/optimize", json=big_m_payload)
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "error", body
+            assert body["feasible"] is False
+            assert body["solution"] is None
+            assert "confirmation failed" in body["message"].lower()
+
+        # (c) Worker dying before replying must return 'error', never 'infeasible'.
+        qo._shutdown_nopre_workers()
+        orig_popen = subprocess.Popen
+
+        def dying_worker_popen(*args, **kwargs):
+            return orig_popen(
+                [sys.executable, "-c", "import os; os._exit(137)"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(subprocess, "Popen", dying_worker_popen)
+            res = client.post("/quant/optimize", json=big_m_payload)
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "error", body
+            assert body["feasible"] is False
+            assert body["solution"] is None
+            assert "confirmation failed" in body["message"].lower()
+
+        # (d) LP path: unconfirmed status=2 with zero-objective status=4 must return 'error'.
+        lp_calls = [0]
+
+        def fake_linprog(*args, **kwargs):
+            lp_calls[0] += 1
+            if lp_calls[0] == 1:
+                return SimpleNamespace(
+                    status=2, success=False, x=None, fun=None, message="presolve infeasible"
+                )
+            return SimpleNamespace(
+                status=4, success=False, x=None, fun=None, message="feasibility check failed"
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(qo, "linprog", fake_linprog)
+            lp_status, lp_res, lp_msg = qo._solve_lp_with_disambiguation(
+                np.array([1.0], dtype=np.float64),
+                None,
+                None,
+                None,
+                None,
+                np.array([0.0], dtype=np.float64),
+                np.array([1.0], dtype=np.float64),
+                time.monotonic() + 5.0,
+            )
+            assert lp_status == "error"
+            assert lp_res is None
+            assert "confirmation failed" in lp_msg.lower()
+
+        # (e) Chunked select loop waits across multiple intervals until hard_deadline.
+        if os.name == "posix":
+            r_fd, w_fd = os.pipe()
+            try:
+                os.set_blocking(r_fd, False)
+                payload = b"ok12"
+
+                def delayed_write() -> None:
+                    time.sleep(0.14)
+                    os.write(w_fd, payload)
+
+                writer = threading.Thread(target=delayed_write)
+                writer.start()
+                with monkeypatch.context() as mp:
+                    mp.setattr(qo, "MAX_SELECT_TIMEOUT_SECONDS", 0.04)
+                    got = qo._read_exact_with_deadline(r_fd, len(payload), time.monotonic() + 1.0)
+                writer.join(timeout=2.0)
+                assert got == payload
+            finally:
+                os.close(r_fd)
+                os.close(w_fd)
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

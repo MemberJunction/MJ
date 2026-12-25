@@ -59,6 +59,10 @@ DIRECT_SUM_NZ_LIMIT = 64
 MAX_NOPRE_WORKERS = 4
 WORKER_KILL_WAIT_SECONDS = 2.0
 WORKER_ALARM_GRACE_SECONDS = 2
+# POSIX alarm(2) takes an unsigned int and macOS clamps values above 1e8 s (~3.17 years).
+MAX_WORKER_ALARM_SECONDS = 100_000_000
+# Well below macOS select(2) and Linux epoll(2) (~2.1e6 s) timeout limits.
+MAX_SELECT_TIMEOUT_SECONDS = 3600.0
 WORKER_HEADER_STRUCT = struct.Struct(">Q")
 
 _SCIPY_MILP = milp
@@ -72,6 +76,7 @@ import struct
 import sys
 
 _ALARM_GRACE_SECONDS = __ALARM_GRACE_SECONDS__
+_MAX_ALARM_SECONDS = __MAX_ALARM_SECONDS__
 _HAS_SIGALRM = os.name == "posix" and hasattr(signal, "SIGALRM") and hasattr(signal, "alarm")
 if _HAS_SIGALRM:
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -121,7 +126,14 @@ while True:
             if raw_limit is not None:
                 limit_val = float(raw_limit)
                 if math.isfinite(limit_val) and limit_val > 0.0:
-                    signal.alarm(max(1, math.ceil(limit_val) + _ALARM_GRACE_SECONDS))
+                    if limit_val >= _MAX_ALARM_SECONDS:
+                        alarm_seconds = _MAX_ALARM_SECONDS
+                    else:
+                        alarm_seconds = min(
+                            max(1, math.ceil(limit_val) + _ALARM_GRACE_SECONDS),
+                            _MAX_ALARM_SECONDS,
+                        )
+                    signal.alarm(alarm_seconds)
                     alarm_set = True
         try:
             res = milp(
@@ -160,7 +172,9 @@ while True:
     body = pickle.dumps(resp, protocol=5)
     _proto_out.write(_HEADER.pack(len(body)))
     _proto_out.write(body)
-""".replace("__ALARM_GRACE_SECONDS__", str(WORKER_ALARM_GRACE_SECONDS))
+""".replace("__ALARM_GRACE_SECONDS__", str(WORKER_ALARM_GRACE_SECONDS)).replace(
+    "__MAX_ALARM_SECONDS__", str(MAX_WORKER_ALARM_SECONDS)
+)
 
 
 class _NopreWorker:
@@ -258,9 +272,11 @@ def _write_with_deadline(fd: int, data: bytes, hard_deadline: float) -> bool:
             rem = hard_deadline - time.monotonic()
             if rem <= 0.0:
                 return False
-            events = sel.select(timeout=rem)
+            events = sel.select(timeout=min(rem, MAX_SELECT_TIMEOUT_SECONDS))
             if not events:
-                return False
+                if hard_deadline - time.monotonic() <= 0.0:
+                    return False
+                continue
             try:
                 n = os.write(fd, view[written:])
             except BlockingIOError:
@@ -280,9 +296,11 @@ def _read_exact_with_deadline(fd: int, n_bytes: int, hard_deadline: float) -> Op
             rem = hard_deadline - time.monotonic()
             if rem <= 0.0:
                 return None
-            events = sel.select(timeout=rem)
+            events = sel.select(timeout=min(rem, MAX_SELECT_TIMEOUT_SECONDS))
             if not events:
-                return None
+                if hard_deadline - time.monotonic() <= 0.0:
+                    return None
+                continue
             try:
                 chunk = os.read(fd, remaining)
             except BlockingIOError:
@@ -1094,7 +1112,16 @@ def _solve_lp_with_disambiguation(
     if feas_status == 2:
         return "infeasible", None, "Problem is infeasible (confirmed infeasible with zero objective)."
     if not (bool(feas_res.success) or feas_status == 0):
-        return mapped_status, res, message
+        feas_msg = str(getattr(feas_res, "message", "unknown error"))
+        return (
+            "error",
+            None,
+            (
+                f"Presolve-disabled LP feasibility confirmation failed "
+                f"(status={feas_status}: {feas_msg}); "
+                f"initial solver status was '{mapped_status}' ({message})."
+            ),
+        )
 
     rem = _remaining_time(deadline)
     if rem is None:
@@ -1315,7 +1342,16 @@ def _solve_milp_with_disambiguation(
                 )
         return nopre_mapped, nopre_res, nopre_msg
 
-    return mapped_status, res, message
+    feas_msg = str(getattr(feas_res, "message", "unknown error"))
+    return (
+        "error",
+        None,
+        (
+            f"Presolve-disabled MILP feasibility confirmation failed "
+            f"(status={feas_code}: {feas_msg}); "
+            f"initial solver status was '{mapped_status}' ({message})."
+        ),
+    )
 
 
 def _row_feasibility_tol(rhs: float, row_dot: float) -> float:
