@@ -861,4 +861,128 @@ describe('ScrubStructuredPayload', () => {
         expect(typeof res.ScrubbedData.referenceCode).toBe('number');
         expect(res.RedactionCount).toBe(4);
     });
+
+    it('scrubs glued-extension and +1( phone forms in structured payloads while preserving semver/IPv4/UUID (Cycle 4 F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            officePhone: '703-555-0199x12',
+            parenExt: '(703) 555-0199x5',
+            extWord: '703-555-0199ext5',
+            e164Ext: '+17035550199x2',
+            noSepCc: '+1(703)555-0199',
+            noSepCcExt: '+1(703)555-0199x42',
+            barePhoneExt: '7035550199x12',
+            notes: 'Reach support at Phone: 703-555-0199x12 or +1(703)555-0199',
+            version: 'v1.703.555.0199',
+            recordId: '123e4567-e89b-12d3-a456-426614174000',
+        };
+
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData).toEqual({
+            officePhone: '[REDACTED_PHONE_NUMBER]',
+            parenExt: '[REDACTED_PHONE_NUMBER]',
+            extWord: '[REDACTED_PHONE_NUMBER]',
+            e164Ext: '[REDACTED_PHONE_NUMBER]',
+            noSepCc: '[REDACTED_PHONE_NUMBER]',
+            noSepCcExt: '[REDACTED_PHONE_NUMBER]',
+            barePhoneExt: '[REDACTED_PHONE_NUMBER]',
+            notes: 'Reach support at Phone: [REDACTED_PHONE_NUMBER] or [REDACTED_PHONE_NUMBER]',
+            version: 'v1.703.555.0199',
+            recordId: '123e4567-e89b-12d3-a456-426614174000',
+        });
+        expect(res.RedactionCount).toBe(9);
+    });
+
+    it('preserves numeric CRM contact/call/cell IDs and counts while redacting phone, homePhone, and cell_phone (Cycle 4 F-2)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            contactId: 7035550199,
+            hs_contact_id: 9876543210,
+            callId: 9876543210,
+            cellCount: 2345678901,
+            phoneId: 7035550199,
+            phoneId1: 7035550199,
+            phoneCount: 2345678901,
+            cellCount2: 2345678901,
+            syncMessage: 'HubSpot contact 7035550199 synced',
+            phone: 7035550199,
+            homePhone: 7035550199,
+            cell_phone: '7035550199',
+            contactNumber: 7035550199,
+            fax: 7035550199,
+            sms: 7035550199,
+        };
+
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData.contactId).toBe(7035550199);
+        expect(typeof res.ScrubbedData.contactId).toBe('number');
+        expect(res.ScrubbedData.hs_contact_id).toBe(9876543210);
+        expect(typeof res.ScrubbedData.hs_contact_id).toBe('number');
+        expect(res.ScrubbedData.callId).toBe(9876543210);
+        expect(typeof res.ScrubbedData.callId).toBe('number');
+        expect(res.ScrubbedData.cellCount).toBe(2345678901);
+        expect(typeof res.ScrubbedData.cellCount).toBe('number');
+        expect(res.ScrubbedData.phoneId).toBe(7035550199);
+        expect(typeof res.ScrubbedData.phoneId).toBe('number');
+        expect(res.ScrubbedData.phoneId1).toBe(7035550199);
+        expect(typeof res.ScrubbedData.phoneId1).toBe('number');
+        expect(res.ScrubbedData.phoneCount).toBe(2345678901);
+        expect(typeof res.ScrubbedData.phoneCount).toBe('number');
+        expect(res.ScrubbedData.cellCount2).toBe(2345678901);
+        expect(typeof res.ScrubbedData.cellCount2).toBe('number');
+        expect(res.ScrubbedData.syncMessage).toBe('HubSpot contact 7035550199 synced');
+
+        expect(res.ScrubbedData.phone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.homePhone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.cell_phone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.contactNumber).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.fax).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.sms).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.RedactionCount).toBe(6);
+    });
+
+    it('detects bare 9-digit EINs in string and numeric structured fields including lost leading zeros while rejecting negatives (Cycle 4 F-3)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            ein: 123456789,
+            fein: '123456789',
+            employerIdentificationNumber: 123456789,
+            einLeadingZero: 12345678, // 01-2345678 (lost leading zero)
+            feinBigInt: 123456789n,
+            taxId: 123456789,
+            invalidPrefixEin: 73456789, // 07-3456789 -> invalid IRS campus prefix 07 -> stays numeric
+            orderId: 123456789,
+            invoiceNumber: 123456789,
+            referenceId: 123456789,
+            einCount: 123456789,
+        };
+
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData.ein).toBe('[REDACTED_US_EIN]');
+        expect(res.ScrubbedData.fein).toBe('[REDACTED_US_EIN]');
+        expect(res.ScrubbedData.employerIdentificationNumber).toBe('[REDACTED_US_EIN]');
+        expect(res.ScrubbedData.einLeadingZero).toBe('[REDACTED_US_EIN]');
+        expect(res.ScrubbedData.feinBigInt).toBe('[REDACTED_US_EIN]');
+        expect(res.ScrubbedData.taxId).toBe('[REDACTED_US_EIN]');
+
+        expect(res.ScrubbedData.invalidPrefixEin).toBe(73456789);
+        expect(typeof res.ScrubbedData.invalidPrefixEin).toBe('number');
+        expect(res.ScrubbedData.orderId).toBe(123456789);
+        expect(typeof res.ScrubbedData.orderId).toBe('number');
+        expect(res.ScrubbedData.invoiceNumber).toBe(123456789);
+        expect(typeof res.ScrubbedData.invoiceNumber).toBe('number');
+        expect(res.ScrubbedData.referenceId).toBe(123456789);
+        expect(typeof res.ScrubbedData.referenceId).toBe('number');
+        expect(res.ScrubbedData.einCount).toBe(123456789);
+        expect(typeof res.ScrubbedData.einCount).toBe('number');
+        expect(res.RedactionCount).toBe(6);
+
+        // Pseudonymization coreferences numeric bare EIN with formatted NN-NNNNNNN string EIN
+        const corefRes = await engine.ScrubStructured(
+            { ein: 123456789, formattedEin: '12-3456789' },
+            { Mode: 'pseudonymize' }
+        );
+        expect(corefRes.ScrubbedData.ein).toBe('[[PII:US_EIN_1]]');
+        expect(corefRes.ScrubbedData.formattedEin).toBe('[[PII:US_EIN_1]]');
+    });
 });

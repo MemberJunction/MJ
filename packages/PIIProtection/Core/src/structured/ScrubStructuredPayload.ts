@@ -45,10 +45,24 @@ const PADDED_NINE_DIGIT_CONTEXT_WORDS: ReadonlySet<string> = new Set([
     'tin',
     'taxpayer',
     'itin',
+    'ein',
+    'fein',
     'routing',
     'aba',
     'ach',
     'transit',
+]);
+
+const TELEPHONY_FK_PREFIX_WORDS: ReadonlySet<string> = new Set([
+    'phone',
+    'telephone',
+    'tel',
+    'mobile',
+    'fax',
+    'sms',
+    'contact',
+    'call',
+    'cell',
 ]);
 
 /** Batched detection callback invoked once per `ScrubStructuredPayload` execution. */
@@ -764,7 +778,7 @@ function applySpansToLeaf(
     return { Scrubbed: out, Count: spans.length };
 }
 
-/** Returns true when derived field-name context words indicate a 9-digit SSN, ITIN, or ABA routing identifier. */
+/** Returns true when derived field-name context words indicate a 9-digit SSN, ITIN, EIN, or ABA routing identifier. */
 function hasNineDigitIdContext(derivedWords: readonly string[]): boolean {
     for (let i = 0; i < derivedWords.length; i++) {
         const word = derivedWords[i];
@@ -773,12 +787,47 @@ function hasNineDigitIdContext(derivedWords: readonly string[]): boolean {
         }
         if (i + 1 < derivedWords.length) {
             const next = derivedWords[i + 1];
-            if ((word === 'tax' && next === 'id') || (word === 'direct' && next === 'deposit')) {
+            if (
+                (word === 'tax' && next === 'id') ||
+                (word === 'direct' && next === 'deposit') ||
+                (word === 'employer' && next === 'identification')
+            ) {
                 return true;
             }
         }
     }
     return false;
+}
+
+/**
+ * Returns derived field-name context words for a leaf, suppressing positive field-name hints for
+ * count metrics (`*Count`, `*Counts`) and telephony relational foreign-key IDs (`phoneId`, `mobileId`,
+ * `contactId`, `callId`) so CRM counts and record IDs never boost bare numeric candidates.
+ */
+function deriveEffectiveFieldContextWords(fieldName: string, useHints: boolean): string[] {
+    if (!useHints) {
+        return [];
+    }
+    const words = SplitIdentifierToContextWords(fieldName);
+    if (words.length === 0) {
+        return words;
+    }
+    let tailIdx = words.length - 1;
+    if (
+        tailIdx >= 1 &&
+        words[tailIdx].startsWith(words[tailIdx - 1]) &&
+        /^\d+$/.test(words[tailIdx].slice(words[tailIdx - 1].length))
+    ) {
+        tailIdx--;
+    }
+    const tail = words[tailIdx];
+    if (tail === 'count' || tail === 'counts') {
+        return [];
+    }
+    if (tail === 'id' && tailIdx >= 1 && TELEPHONY_FK_PREFIX_WORDS.has(words[tailIdx - 1])) {
+        return [];
+    }
+    return words;
 }
 
 /** Converts an eligible integer `number` or `bigint` leaf to its decimal string representation for scanning. */
@@ -840,7 +889,7 @@ function recordLeafIfNew(
     }
     const derivedWords =
         precomputedDerivedWords ??
-        ((ctx.Options.UseFieldNameContextHints ?? true) ? SplitIdentifierToContextWords(fieldName) : []);
+        deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
     ctx.Leaves.push({
         Owner: owner,
         LeafKey: leafKey,
@@ -883,8 +932,7 @@ function collectLeaves(
     }
     const rawDigits = extractRawNumericDigits(value, ctx.Options.ScanNumericLeaves ?? true);
     if (rawDigits !== null) {
-        const derivedWords =
-            (ctx.Options.UseFieldNameContextHints ?? true) ? SplitIdentifierToContextWords(fieldName) : [];
+        const derivedWords = deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
         const scannableDigits = maybePadNineDigitNumericLeaf(rawDigits, derivedWords);
         recordLeafIfNew(owner, leafKey, currentPath, fieldName, scannableDigits, ctx, derivedWords);
         return { HitMaxDepth: false, HitMaxNodes: false };

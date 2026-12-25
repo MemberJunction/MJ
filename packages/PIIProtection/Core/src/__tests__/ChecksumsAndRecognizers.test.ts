@@ -988,7 +988,11 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
             { Input: 'phone 17035550199', Expected: 'phone [REDACTED_PHONE_NUMBER]' },
             { Input: 'Phone# 7035550199', Expected: 'Phone# [REDACTED_PHONE_NUMBER]' },
             { Input: 'Mobile: 7035550199', Expected: 'Mobile: [REDACTED_PHONE_NUMBER]' },
-            { Input: 'Call 17035550199 today', Expected: 'Call [REDACTED_PHONE_NUMBER] today' },
+            { Input: 'Callback 17035550199 today', Expected: 'Callback [REDACTED_PHONE_NUMBER] today' },
+            { Input: 'Cell phone: 7035550199', Expected: 'Cell phone: [REDACTED_PHONE_NUMBER]' },
+            { Input: 'Contact number: 7035550199', Expected: 'Contact number: [REDACTED_PHONE_NUMBER]' },
+            { Input: 'Fax: 7035550199', Expected: 'Fax: [REDACTED_PHONE_NUMBER]' },
+            { Input: 'SMS 7035550199', Expected: 'SMS [REDACTED_PHONE_NUMBER]' },
             { Input: 'Tel 2125550144 ext 4', Expected: 'Tel [REDACTED_PHONE_NUMBER] ext 4' },
         ];
         for (const tc of positiveCases) {
@@ -1013,8 +1017,12 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(phoneOnly.Spans).toHaveLength(1);
         expect(phoneOnly.Spans[0].EntityType).toBe('PHONE_NUMBER');
 
-        // Negative cases: no context, order/invoice negative context, invalid NPA/NXX, invalid 11-digit prefix, dotted continuation
+        // Negative cases: CRM contact/call/cell IDs, no context, order/invoice/ticket context, invalid NPA/NXX, dotted
         const negativeCases = [
+            'HubSpot contact 7035550199 synced',
+            'Logged call 9876543210 completed',
+            'Call ID 9876543210 recorded',
+            'Cell count 2345678901 reached',
             'Reference 7035550199 logged',
             'Order 7035550199 confirmed',
             'Invoice 17035550199 paid',
@@ -1033,5 +1041,107 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         const e164Res = await engine.Redact('Number +17035550199', { Stage2FailureMode: 'FailClosed' });
         expect(e164Res.RedactedText).toBe('Number [REDACTED_PHONE_NUMBER]');
         expect(e164Res.Stage2Degraded).toBe(false);
+    });
+
+    it('detects phone numbers with glued x/ext extensions and +1( without separator while preserving negatives (Cycle 4 F-1)', async () => {
+        const positiveCases: Array<{ Input: string; Expected: string; Raw: string }> = [
+            { Input: 'Phone: 703-555-0199x12', Expected: 'Phone: [REDACTED_PHONE_NUMBER]', Raw: '703-555-0199x12' },
+            { Input: '(703) 555-0199x5', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '(703) 555-0199x5' },
+            { Input: '703-555-0199ext5', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '703-555-0199ext5' },
+            { Input: '+17035550199x2', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '+17035550199x2' },
+            { Input: '+1(703)555-0199', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '+1(703)555-0199' },
+            { Input: '+1(703) 555-0199', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '+1(703) 555-0199' },
+            { Input: '1(703)555-0199', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '1(703)555-0199' },
+            { Input: 'tel:+1(703)555-0199x42', Expected: 'tel:[REDACTED_PHONE_NUMBER]', Raw: '+1(703)555-0199x42' },
+            { Input: '703-555-0199ext.12', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '703-555-0199ext.12' },
+            { Input: '703-555-0199X123456', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '703-555-0199X123456' },
+            { Input: '703-555-0199EXT99', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '703-555-0199EXT99' },
+            { Input: '+442079460958x42', Expected: '[REDACTED_PHONE_NUMBER]', Raw: '+442079460958x42' },
+            { Input: 'Phone: 7035550199x12', Expected: 'Phone: [REDACTED_PHONE_NUMBER]', Raw: '7035550199x12' },
+            { Input: 'Phone: 703-555-0199x12.', Expected: 'Phone: [REDACTED_PHONE_NUMBER].', Raw: '703-555-0199x12' },
+        ];
+        for (const tc of positiveCases) {
+            const det = engine.DetectSync(tc.Input, { IncludeRawValue: true });
+            expect(det.HasPII, `Missed phone form: ${tc.Input}`).toBe(true);
+            expect(det.Spans).toHaveLength(1);
+            expect(det.Spans[0].EntityType).toBe('PHONE_NUMBER');
+            expect(det.Spans[0].RawValue).toBe(tc.Raw);
+            expect(engine.RedactSync(tc.Input).RedactedText).toBe(tc.Expected);
+        }
+
+        // Pseudonymization + rehydration round-trip preserves exact glued extensions and +1( formatting
+        const pseudo = engine.RedactSync('Direct +1(703)555-0199 and desk 703-555-0199x12', {
+            Mode: 'pseudonymize',
+        });
+        expect(pseudo.RedactedText).toBe('Direct [[PII:PHONE_NUMBER_1]] and desk [[PII:PHONE_NUMBER_2]]');
+        expect(engine.Rehydrate(pseudo.RedactedText, pseudo.Vault!).Text).toBe(
+            'Direct +1(703)555-0199 and desk 703-555-0199x12'
+        );
+
+        // E.164 with glued extension stays single-span with zero ambiguous fallback under FailClosed
+        const e164Ext = await engine.Redact('+17035550199x2', { Stage2FailureMode: 'FailClosed' });
+        expect(e164Ext.RedactedText).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(e164Ext.Stage2Degraded).toBe(false);
+
+        // Semver, IPv4, UUID, overlong/non-digit extensions, and alnum-glued left prefixes remain rejected
+        const negatives = [
+            'v1.703.555.0199',
+            'v1.703.555.0199x2',
+            '1.703.555.0199.1',
+            '123e4567-e89b-12d3-a456-426614174000',
+            '703-555-0199x1234567', // 7 extension digits (> 6)
+            '703-555-0199x12a',
+            '703-555-0199ext',
+            '703-555-0199extra',
+            '703-555-0199a5',
+            'foo1(703)555-0199',
+            '1001(703)555-0199',
+        ];
+        for (const neg of negatives) {
+            expect(engine.DetectSync(neg).HasPII, `False positive on: ${neg}`).toBe(false);
+        }
+        expect(engine.DetectSync('Host 203.0.113.42').Spans.map((s) => s.EntityType)).toEqual(['IP_ADDRESS']);
+    });
+
+    it('detects context-gated bare 9-digit EINs while preserving SSN/ITIN/ABA precedence and rejecting negatives (Cycle 4 F-3)', () => {
+        const positiveCases: Array<{ Input: string; Expected: string }> = [
+            { Input: 'EIN: 123456789', Expected: 'EIN: [REDACTED_US_EIN]' },
+            { Input: 'EIN# 123456789', Expected: 'EIN# [REDACTED_US_EIN]' },
+            { Input: 'FEIN: 123456789', Expected: 'FEIN: [REDACTED_US_EIN]' },
+            { Input: 'Employer Identification Number 123456789', Expected: 'Employer Identification Number [REDACTED_US_EIN]' },
+            { Input: 'Federal tax ID: 123456789', Expected: 'Federal tax ID: [REDACTED_US_EIN]' },
+            { Input: 'W-9 123456789', Expected: 'W-9 [REDACTED_US_EIN]' },
+            { Input: 'IRS W9: 012345678', Expected: 'IRS W9: [REDACTED_US_EIN]' },
+        ];
+        for (const tc of positiveCases) {
+            const det = engine.DetectSync(tc.Input);
+            expect(det.HasPII, `Missed bare EIN in: ${tc.Input}`).toBe(true);
+            expect(det.Spans).toHaveLength(1);
+            expect(det.Spans[0].EntityType).toBe('US_EIN');
+            expect(engine.RedactSync(tc.Input).RedactedText).toBe(tc.Expected);
+        }
+
+        // Priority precedence: SSN (45), ITIN (44), and ABA routing (64) retain priority over bare EIN (43)
+        expect(engine.DetectSync('SSN: 123456789').Spans[0].EntityType).toBe('US_SSN');
+        expect(engine.DetectSync('IRS tax id 912881234').Spans[0].EntityType).toBe('US_ITIN');
+        expect(engine.DetectSync('Routing: 021000021').Spans[0].EntityType).toBe('US_ABA_ROUTING');
+
+        // Pseudonymization coreferences bare EIN with formatted NN-NNNNNNN EIN
+        const coref = engine.RedactSync('EIN: 123456789 matches FEIN 12-3456789', { Mode: 'pseudonymize' });
+        expect(coref.RedactedText).toBe('EIN: [[PII:US_EIN_1]] matches FEIN [[PII:US_EIN_1]]');
+
+        // Negatives: unlabelled, order/invoice/ticket, broad 'employer' ID, and invalid IRS campus prefix
+        const negativeCases = [
+            'Reference 123456789 logged',
+            'Order 123456789 confirmed',
+            'Invoice 123456789 paid',
+            'Ticket 123456789 closed',
+            'Employer 123456789 synced',
+            'EIN: 073456789', // Invalid IRS campus prefix 07
+            'EIN: 003456789', // Invalid IRS campus prefix 00
+        ];
+        for (const neg of negativeCases) {
+            expect(engine.DetectSync(neg).HasPII, `False positive on: ${neg}`).toBe(false);
+        }
     });
 });

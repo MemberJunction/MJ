@@ -89,26 +89,25 @@ function needsNormalization(input: string): boolean {
     return false;
 }
 
-/** Maps a single non-stripped code unit to its normalized character. */
-function normalizeSingleChar(input: string, index: number, code: number): { Char: string; Consumed: number } {
+/** Maps a single non-stripped normalizable code unit to its replacement char (`null` if unchanged). */
+function mapNormalizedChar(code: number): string | null {
     if (code === CHAR_CR) {
-        const nextIsLf = index + 1 < input.length && input.charCodeAt(index + 1) === CHAR_LF;
-        return { Char: '\n', Consumed: nextIsLf ? 2 : 1 };
+        return '\n';
     }
     if (code === CHAR_NBSP || code === CHAR_FIGURE_SPACE || code === CHAR_NNBSP) {
-        return { Char: ' ', Consumed: 1 };
+        return ' ';
     }
     if (code >= CHAR_FULLWIDTH_ZERO && code <= CHAR_FULLWIDTH_NINE) {
-        return { Char: String.fromCharCode(CHAR_ASCII_ZERO + (code - CHAR_FULLWIDTH_ZERO)), Consumed: 1 };
+        return String.fromCharCode(CHAR_ASCII_ZERO + (code - CHAR_FULLWIDTH_ZERO));
     }
     if (
         (code >= CHAR_UNICODE_DASH_START && code <= CHAR_UNICODE_DASH_END) ||
         code === CHAR_MINUS_SIGN ||
         code === CHAR_FULLWIDTH_HYPHEN
     ) {
-        return { Char: '-', Consumed: 1 };
+        return '-';
     }
-    return { Char: input[index], Consumed: 1 };
+    return null;
 }
 
 /**
@@ -130,34 +129,52 @@ export function NormalizeWithOffsetMap(input: string): NormalizedTextMapping {
         };
     }
 
-    const outChars: string[] = [];
-    const origStarts: number[] = [];
-    const origEnds: number[] = [];
+    const inputLen = input.length;
+    const rawStarts = new Uint32Array(inputLen + 1);
+    const rawEnds = new Uint32Array(inputLen);
+    const chunks: string[] = [];
 
+    let outLen = 0;
+    let copyRunStart = 0;
     let i = 0;
-    while (i < input.length) {
+    while (i < inputLen) {
         const code = input.charCodeAt(i);
         if (isStrippedCodeUnit(code)) {
+            if (i > copyRunStart) {
+                chunks.push(input.slice(copyRunStart, i));
+            }
             i++;
+            copyRunStart = i;
             continue;
         }
-        const mapped = normalizeSingleChar(input, i, code);
-        outChars.push(mapped.Char);
-        origStarts.push(i);
-        origEnds.push(i + mapped.Consumed);
-        i += mapped.Consumed;
+        const replacement = mapNormalizedChar(code);
+        if (replacement !== null) {
+            if (i > copyRunStart) {
+                chunks.push(input.slice(copyRunStart, i));
+            }
+            const consumed = code === CHAR_CR && i + 1 < inputLen && input.charCodeAt(i + 1) === CHAR_LF ? 2 : 1;
+            chunks.push(replacement);
+            rawStarts[outLen] = i;
+            rawEnds[outLen] = i + consumed;
+            outLen++;
+            i += consumed;
+            copyRunStart = i;
+            continue;
+        }
+        rawStarts[outLen] = i;
+        rawEnds[outLen] = i + 1;
+        outLen++;
+        i++;
+    }
+    if (copyRunStart < inputLen) {
+        chunks.push(input.slice(copyRunStart, inputLen));
     }
 
-    const normalizedText = outChars.join('');
-    const normLen = normalizedText.length;
-    const originalIndexMap = new Uint32Array(normLen + 1);
-    const originalCharEndMap = new Uint32Array(normLen);
-
-    for (let k = 0; k < normLen; k++) {
-        originalIndexMap[k] = origStarts[k];
-        originalCharEndMap[k] = origEnds[k];
-    }
-    originalIndexMap[normLen] = input.length;
+    const normalizedText = chunks.length === 1 ? chunks[0] : chunks.join('');
+    const normLen = outLen;
+    rawStarts[normLen] = inputLen;
+    const originalIndexMap = rawStarts.subarray(0, normLen + 1);
+    const originalCharEndMap = rawEnds.subarray(0, normLen);
 
     return {
         OriginalText: input,

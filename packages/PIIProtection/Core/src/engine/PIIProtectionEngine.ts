@@ -483,17 +483,14 @@ export class PIIProtectionEngine {
                 if (rawCandidates.length === 0) {
                     continue;
                 }
-                const docContextIndex =
-                    mapping.IsIdentity &&
+                const allowDocIndex =
                     rawCandidates.length >= DOCUMENT_CONTEXT_INDEX_MIN_CANDIDATES &&
-                    markerIntervals.length === 0
-                        ? new DocumentContextIndex(
-                              mapping.NormalizedText,
-                              recognizer.PositiveContextWords,
-                              recognizer.NegativeContextWords,
-                              contextOptions
-                          )
-                        : null;
+                    markerIntervals.length === 0;
+                let docIndexCache: Map<readonly string[], Map<readonly string[], DocumentContextIndex>> | null = null;
+                let lastPosWords: readonly string[] | null = null;
+                let lastNegWords: readonly string[] | null = null;
+                let lastDocIndex: DocumentContextIndex | null = null;
+
                 for (const raw of rawCandidates) {
                     if (!raw.SupersedesImmunity && OverlapsImmuneInterval(immunity, raw.Start, raw.End)) {
                         continue;
@@ -502,20 +499,33 @@ export class PIIProtectionEngine {
                     const negWords = raw.NegativeContextWords ?? recognizer.NegativeContextWords;
                     const boostDelta = raw.ContextBoostDelta ?? recognizer.ContextBoostDelta;
                     const negPenalty = raw.NegativeContextPenalty ?? recognizer.NegativeContextPenalty;
-                    const canUseDocIndex =
-                        docContextIndex !== null &&
-                        posWords === recognizer.PositiveContextWords &&
-                        negWords === recognizer.NegativeContextWords &&
-                        !this.splitsAsciiAlnumToken(mapping.NormalizedText, raw.Start, raw.End);
+                    let docContextIndex: DocumentContextIndex | null = null;
+                    if (allowDocIndex && !this.splitsAsciiAlnumToken(mapping.NormalizedText, raw.Start, raw.End)) {
+                        if (posWords === lastPosWords && negWords === lastNegWords) {
+                            docContextIndex = lastDocIndex;
+                        } else {
+                            docIndexCache ??= new Map();
+                            docContextIndex = this.getOrCreateDocumentContextIndex(
+                                docIndexCache,
+                                mapping.NormalizedText,
+                                posWords,
+                                negWords,
+                                contextOptions
+                            );
+                            lastPosWords = posWords;
+                            lastNegWords = negWords;
+                            lastDocIndex = docContextIndex;
+                        }
+                    }
                     let finalScore: number;
                     let contextBoostDelta: number;
                     let matchedPositiveWords: string[];
-                    if (canUseDocIndex && !docContextIndex.HasAnySignal) {
+                    if (docContextIndex !== null && !docContextIndex.HasAnySignal) {
                         finalScore = Math.max(0, Math.min(1, Math.round(raw.BaseScore * 10_000) / 10_000));
                         contextBoostDelta = 0;
                         matchedPositiveWords = [];
                     } else {
-                        const boost = canUseDocIndex
+                        const boost = docContextIndex !== null
                             ? docContextIndex.Evaluate(raw.Start, raw.End, raw.BaseScore, boostDelta, negPenalty)
                             : ApplyContextBoost(
                                   mapping.NormalizedText,
@@ -532,12 +542,19 @@ export class PIIProtectionEngine {
                         contextBoostDelta = boost.ContextBoost;
                         matchedPositiveWords = boost.MatchedPositiveWords;
                     }
-                    const origRange = mapping.IsIdentity
-                        ? { Start: raw.Start, End: raw.End }
-                        : mapping.MapRangeToOriginal(raw.Start, raw.End);
+                    let origStart: number;
+                    let origEnd: number;
+                    if (mapping.IsIdentity) {
+                        origStart = raw.Start;
+                        origEnd = raw.End;
+                    } else {
+                        const origRange = mapping.MapRangeToOriginal(raw.Start, raw.End);
+                        origStart = origRange.Start;
+                        origEnd = origRange.End;
+                    }
                     candidates.push({
-                        Start: origRange.Start,
-                        End: origRange.End,
+                        Start: origStart,
+                        End: origEnd,
                         EntityType: raw.EntityType,
                         Score: finalScore,
                         Priority: raw.Priority,
@@ -562,6 +579,31 @@ export class PIIProtectionEngine {
             Policy: policy,
             Candidates: candidates,
         };
+    }
+
+    /** Returns a cached single-pass `DocumentContextIndex` for a `(posWords, negWords)` pair within one scan. */
+    private getOrCreateDocumentContextIndex(
+        cache: Map<readonly string[], Map<readonly string[], DocumentContextIndex>>,
+        normalizedText: string,
+        posWords: readonly string[],
+        negWords: readonly string[],
+        contextOptions: {
+            LookbehindChars: number;
+            LookaheadChars: number;
+            CallerContextWords: readonly string[];
+        }
+    ): DocumentContextIndex {
+        let byNeg = cache.get(posWords);
+        if (!byNeg) {
+            byNeg = new Map<readonly string[], DocumentContextIndex>();
+            cache.set(posWords, byNeg);
+        }
+        let existing = byNeg.get(negWords);
+        if (!existing) {
+            existing = new DocumentContextIndex(normalizedText, posWords, negWords, contextOptions);
+            byNeg.set(negWords, existing);
+        }
+        return existing;
     }
 
     /** Returns true when a span boundary falls inside a contiguous ASCII alphanumeric word. */
@@ -591,6 +633,42 @@ export class PIIProtectionEngine {
         );
     }
 
+    /**
+     * Returns true when `span` is completely covered by a strictly higher-priority Stage-1 span
+     * that is already accepted (`>= threshold`) and exempt from Stage-2 veto, so `span` can never
+     * affect `ResolveSpanConflicts` output regardless of any Stage-2 verification verdict.
+     */
+    private isShadowedByAcceptedExemptSpan(
+        span: PIISpan,
+        acceptedExemptByStart: readonly PIISpan[],
+        maxAcceptedLen: number
+    ): boolean {
+        if (acceptedExemptByStart.length === 0) {
+            return false;
+        }
+        const minStart = span.Start - maxAcceptedLen;
+        let lo = 0;
+        let hi = acceptedExemptByStart.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (acceptedExemptByStart[mid].Start < minStart) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        for (let i = lo; i < acceptedExemptByStart.length; i++) {
+            const cov = acceptedExemptByStart[i];
+            if (cov.Start > span.Start) {
+                break;
+            }
+            if (cov.End >= span.End && cov.Priority > span.Priority) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private collectVerificationTickets(docs: readonly Stage1DocState[]): VerificationTicket[] {
         const tickets: VerificationTicket[] = [];
         let candidateIndex = 0;
@@ -600,17 +678,37 @@ export class PIIProtectionEngine {
             if (doc.Policy.Stage2Mode === 'Off') {
                 continue;
             }
+            const thresholdOptions = {
+                ScoreThreshold: doc.Policy.ScoreThreshold,
+                EntityScoreThresholds: doc.Policy.EntityScoreThresholds,
+            };
+            const acceptedExempt: PIISpan[] = [];
+            let maxAcceptedLen = 0;
+            for (const cand of doc.Candidates) {
+                const candThreshold = GetEffectiveThreshold(cand.EntityType, thresholdOptions);
+                if (this.isExemptFromStage2Veto(cand) && cand.Score >= candThreshold) {
+                    acceptedExempt.push(cand);
+                    const len = cand.End - cand.Start;
+                    if (len > maxAcceptedLen) {
+                        maxAcceptedLen = len;
+                    }
+                }
+            }
+            if (acceptedExempt.length > 1) {
+                acceptedExempt.sort((a, b) => a.Start - b.Start);
+            }
+
             for (let spanIdx = 0; spanIdx < doc.Candidates.length; spanIdx++) {
                 const span = doc.Candidates[spanIdx];
-                const threshold = GetEffectiveThreshold(span.EntityType, {
-                    ScoreThreshold: doc.Policy.ScoreThreshold,
-                    EntityScoreThresholds: doc.Policy.EntityScoreThresholds,
-                });
+                const threshold = GetEffectiveThreshold(span.EntityType, thresholdOptions);
                 // Asymmetric safety invariant: exempt Stage-1 hits already at/above threshold can never
                 // be vetoed and need no confirmation. Below-threshold exempt spans (e.g., a checksummed
                 // payment card penalized below a raised ScoreThreshold) ARE submitted for confirmation,
                 // while `applyVerificationVerdicts` ignores any `IsPII: false` downgrade on them.
                 if (this.isExemptFromStage2Veto(span) && span.Score >= threshold) {
+                    continue;
+                }
+                if (this.isShadowedByAcceptedExemptSpan(span, acceptedExempt, maxAcceptedLen)) {
                     continue;
                 }
                 const isAmbiguous = span.Score >= this.ambiguousMinScore && span.Score < threshold;
@@ -1085,31 +1183,29 @@ export class PIIProtectionEngine {
 
         const entityCounts: Partial<Record<PIIEntityType, number>> = {};
         let highestRiskScore = 0;
+        const includeRawValue = doc.Policy.IncludeRawValue;
+        const includeTrace = doc.Policy.IncludeTrace;
 
-        const finalizedSpans: PIISpan[] = resolved.map((span) => {
+        // `ResolveSpanConflicts` returns freshly cloned span objects, so we can enrich/strip them in-place.
+        for (let i = 0; i < resolved.length; i++) {
+            const span = resolved[i];
             entityCounts[span.EntityType] = (entityCounts[span.EntityType] ?? 0) + 1;
             if (span.Score > highestRiskScore) {
                 highestRiskScore = span.Score;
             }
-            const outputSpan: PIISpan = {
-                Start: span.Start,
-                End: span.End,
-                EntityType: span.EntityType,
-                Score: span.Score,
-                Priority: span.Priority,
-            };
-            if (doc.Policy.IncludeRawValue) {
-                outputSpan.RawValue = doc.OriginalText.slice(span.Start, span.End);
+            if (includeRawValue) {
+                span.RawValue = doc.OriginalText.slice(span.Start, span.End);
+            } else if (span.RawValue !== undefined) {
+                delete span.RawValue;
             }
-            if (doc.Policy.IncludeTrace && span.Trace) {
-                outputSpan.Trace = span.Trace;
+            if (!includeTrace && span.Trace !== undefined) {
+                delete span.Trace;
             }
-            return outputSpan;
-        });
+        }
 
         return {
-            Spans: finalizedSpans,
-            HasPII: finalizedSpans.length > 0,
+            Spans: resolved,
+            HasPII: resolved.length > 0,
             EntityCounts: entityCounts,
             HighestRiskScore: highestRiskScore,
             Stage2Used: stage2Used,

@@ -389,7 +389,7 @@ export class USITINRecognizer implements IPIIRecognizer {
     }
 }
 
-/** 3. US Employer Identification Number (EIN) recognizer. */
+/** 3. US Employer Identification Number (EIN) recognizer (formatted + context-gated bare 9-digit). */
 export class USEINRecognizer implements IPIIRecognizer {
     public readonly Name = 'USEINRecognizer';
     public readonly EntityType: PIIEntityType = 'US_EIN';
@@ -403,6 +403,13 @@ export class USEINRecognizer implements IPIIRecognizer {
 
     private static readonly EIN_REGEX = /(\d{2})-(\d{7})/g;
     private static readonly BASE_SCORE = 0.50; // Context-boosted to 0.88 to prevent numeric ID collisions
+    private static readonly BARE_BASE_SCORE = 0.40; // Context/Stage-2 gated for unformatted 9-digit EIN numbers
+    private static readonly BARE_CONTEXT_BOOST_DELTA = 0.45; // Boosts labeled bare EINs to 0.85 matching bare SSN/ITIN
+    private static readonly BARE_NEGATIVE_CONTEXT_PENALTY = 0.35; // Suppresses bare 9-digit order/invoice/ticket IDs below ambiguity floor
+    private static readonly BARE_PRIORITY = 43; // Lower priority than bare SSN (45), bare ITIN (44), and ABA routing (64)
+    private static readonly BARE_POSITIVE_CONTEXT_WORDS: readonly string[] = [
+        'ein', 'fein', 'tax id', 'employer identification', 'employer tax', 'federal tax', 'irs', 'w9', 'w-9',
+    ];
 
     public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
@@ -415,6 +422,24 @@ export class USEINRecognizer implements IPIIRecognizer {
                 candidates.push(makeCandidate(this, start, end, USEINRecognizer.BASE_SCORE, true));
             }
             match = USEINRecognizer.EIN_REGEX.exec(normalizedText);
+        }
+
+        for (const run of scanDigitRuns(normalizedText, 9)) {
+            if (hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true, context) && ValidateUSEIN(run.Value)) {
+                candidates.push({
+                    ...makeCandidate(
+                        this,
+                        run.Start,
+                        run.End,
+                        USEINRecognizer.BARE_BASE_SCORE,
+                        true,
+                        USEINRecognizer.BARE_PRIORITY
+                    ),
+                    PositiveContextWords: USEINRecognizer.BARE_POSITIVE_CONTEXT_WORDS,
+                    ContextBoostDelta: USEINRecognizer.BARE_CONTEXT_BOOST_DELTA,
+                    NegativeContextPenalty: USEINRecognizer.BARE_NEGATIVE_CONTEXT_PENALTY,
+                });
+            }
         }
         return candidates;
     }
@@ -1168,13 +1193,33 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
     public readonly NegativeContextPenalty = 0;
 
     private static readonly E164_REGEX = /\+[1-9]\d{6,14}/g;
-    private static readonly NANP_REGEX = /(\+?1[-. \t])?(?:\([2-9]\d{2}\)[-. \t]?\n?|[2-9]\d{2}[-. \t]\n?)[2-9]\d{2}[-. \t]\n?\d{4}/g;
+    private static readonly NANP_REGEX =
+        /(\+?1(?:[-. \t]|(?=\()))?(?:\([2-9]\d{2}\)[-. \t]?\n?|[2-9]\d{2}[-. \t]\n?)[2-9]\d{2}[-. \t]\n?\d{4}/g;
     private static readonly ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
     private static readonly BASE_SCORE = 0.78; // Formatted E.164 / NANP phone number
     private static readonly BARE_BASE_SCORE = 0.40; // Context/Stage-2 gated for unformatted 10-digit / 1+10-digit NANP phone numbers
     private static readonly BARE_CONTEXT_BOOST_DELTA = 0.42; // Boosts labeled bare phone numbers to 0.82 while staying below high-confidence floor
     private static readonly BARE_NEGATIVE_CONTEXT_PENALTY = 0.35; // Suppresses bare 10/11-digit order/invoice/ticket IDs below ambiguity floor
     private static readonly BARE_PRIORITY = 46; // Lower priority than US_NPI (65) and formatted IDs so valid NPIs win on overlap
+    private static readonly MAX_EXTENSION_DIGITS = 6; // Standard PBX/telephone extension digit upper bound (1-6 digits)
+    private static readonly BARE_POSITIVE_CONTEXT_WORDS: readonly string[] = [
+        'phone',
+        'tel',
+        'telephone',
+        'mobile',
+        'fax',
+        'sms',
+        'cell phone',
+        'cellphone',
+        'cell number',
+        'cell no',
+        'cell#',
+        'contact number',
+        'contact no',
+        'contact#',
+        'callback',
+        'call back',
+    ];
 
     public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
@@ -1200,59 +1245,60 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
                 i++;
             }
             const len = i - start;
-            if ((len === 10 || len === 11) && this.isValidBareNANPRun(text, start, i, context)) {
-                out.push({
-                    ...makeCandidate(
-                        this,
-                        start,
-                        i,
-                        PhoneNumberRecognizer.BARE_BASE_SCORE,
-                        false,
-                        PhoneNumberRecognizer.BARE_PRIORITY
-                    ),
-                    ContextBoostDelta: PhoneNumberRecognizer.BARE_CONTEXT_BOOST_DELTA,
-                    NegativeContextPenalty: PhoneNumberRecognizer.BARE_NEGATIVE_CONTEXT_PENALTY,
-                });
+            if (len === 10 || len === 11) {
+                const resolvedEnd = this.resolveBareNANPEnd(text, start, i, context);
+                if (resolvedEnd >= 0) {
+                    out.push({
+                        ...makeCandidate(
+                            this,
+                            start,
+                            resolvedEnd,
+                            PhoneNumberRecognizer.BARE_BASE_SCORE,
+                            false,
+                            PhoneNumberRecognizer.BARE_PRIORITY
+                        ),
+                        PositiveContextWords: PhoneNumberRecognizer.BARE_POSITIVE_CONTEXT_WORDS,
+                        ContextBoostDelta: PhoneNumberRecognizer.BARE_CONTEXT_BOOST_DELTA,
+                        NegativeContextPenalty: PhoneNumberRecognizer.BARE_NEGATIVE_CONTEXT_PENALTY,
+                    });
+                    if (resolvedEnd > i) {
+                        i = resolvedEnd;
+                    }
+                }
             }
         }
     }
 
-    private isValidBareNANPRun(
+    private resolveBareNANPEnd(
         text: string,
         start: number,
         end: number,
         context?: PIIRecognizerContext
-    ): boolean {
+    ): number {
         const len = end - start;
         let npaStart = start;
         if (len === 11) {
             if (text.charCodeAt(start) !== 0x31) {
-                return false;
+                return -1;
             }
             npaStart = start + 1;
         }
         const npaFirst = text.charCodeAt(npaStart);
         const nxxFirst = text.charCodeAt(npaStart + 3);
         if (npaFirst < 0x32 || npaFirst > 0x39 || nxxFirst < 0x32 || nxxFirst > 0x39) {
-            return false;
-        }
-        if (!hasCleanTokenBoundaries(text, start, end, true, context)) {
-            return false;
+            return -1;
         }
         if (start > 0 && !hasStrippedZeroWidthBefore(start, context)) {
             const prev = text.charCodeAt(start - 1);
-            // Skip `+`-prefixed E.164 runs (already handled by E164_REGEX) and dotted numeric tokens
-            if (prev === 0x2b || prev === 0x2e) {
-                return false;
+            // Skip alnum/hyphenated tokens, `+`-prefixed E.164 runs (already handled by E164_REGEX), and dotted numeric tokens
+            if (isAsciiAlnum(prev) || prev === 0x2b || prev === 0x2e || isLeftNumericHyphen(text, start, context)) {
+                return -1;
             }
         }
-        if (end < text.length && !hasStrippedZeroWidthBefore(end, context)) {
-            const next = text.charCodeAt(end);
-            if (next === 0x2e && end + 1 < text.length && isAsciiAlnum(text.charCodeAt(end + 1))) {
-                return false;
-            }
+        if (this.hasCleanPhoneRightBoundary(text, end, context)) {
+            return end;
         }
-        return true;
+        return this.matchGluedExtensionEnd(text, end, context);
     }
 
     private scanPattern(
@@ -1266,11 +1312,15 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (this.isValidPhoneMatch(text, start, end, match[0], context)) {
+            const resolvedEnd = this.resolvePhoneMatchEnd(text, start, end, match[0], context);
+            if (resolvedEnd >= 0) {
                 out.push({
-                    ...makeCandidate(this, start, end, PhoneNumberRecognizer.BASE_SCORE, false),
+                    ...makeCandidate(this, start, resolvedEnd, PhoneNumberRecognizer.BASE_SCORE, false),
                     NegativeContextPenalty: 0,
                 });
+                if (resolvedEnd > end) {
+                    regex.lastIndex = resolvedEnd;
+                }
             } else if (match[1] !== undefined) {
                 // Retry immediately after the optional country-code prefix so a preceding token ending in '1'
                 // (e.g. '12/21/2021 703-555-0199' or '1001\t703-555-0199') cannot swallow the phone number.
@@ -1280,35 +1330,92 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
         }
     }
 
-    private isValidPhoneMatch(
+    private resolvePhoneMatchEnd(
         text: string,
         start: number,
         end: number,
         raw: string,
         context?: PIIRecognizerContext
-    ): boolean {
+    ): number {
         if (PhoneNumberRecognizer.ISO_DATE_REGEX.test(raw)) {
-            return false;
+            return -1;
         }
         if (start > 0 && !hasStrippedZeroWidthBefore(start, context)) {
             const prev = text.charCodeAt(start - 1);
             if (isAsciiAlnum(prev) || prev === 0x2e || isLeftNumericHyphen(text, start, context)) {
-                return false;
-            }
-        }
-        if (end < text.length && !hasStrippedZeroWidthBefore(end, context)) {
-            const next = text.charCodeAt(end);
-            const trailingDotContinuesToken =
-                next === 0x2e && end + 1 < text.length && isAsciiAlnum(text.charCodeAt(end + 1));
-            if (isAsciiAlnum(next) || trailingDotContinuesToken || isRightNumericHyphen(text, end, context)) {
-                return false;
+                return -1;
             }
         }
         // Reject valid IPv4 literals while permitting dotted NANP forms like `1.703.555.0199` and `+1.703.555.0199`
         if (ValidateIPv4(raw).Valid) {
-            return false;
+            return -1;
         }
-        return true;
+        if (this.hasCleanPhoneRightBoundary(text, end, context)) {
+            return end;
+        }
+        return this.matchGluedExtensionEnd(text, end, context);
+    }
+
+    private hasCleanPhoneRightBoundary(
+        text: string,
+        end: number,
+        context?: PIIRecognizerContext
+    ): boolean {
+        if (end >= text.length || hasStrippedZeroWidthBefore(end, context)) {
+            return true;
+        }
+        const next = text.charCodeAt(end);
+        const trailingDotContinuesToken =
+            next === 0x2e && end + 1 < text.length && isAsciiAlnum(text.charCodeAt(end + 1));
+        return !isAsciiAlnum(next) && !trailingDotContinuesToken && !isRightNumericHyphen(text, end, context);
+    }
+
+    /** Matches a glued extension suffix (`x12`, `ext5`, `ext.5`) with 1-6 digits and a clean right boundary. */
+    private matchGluedExtensionEnd(
+        text: string,
+        end: number,
+        context?: PIIRecognizerContext
+    ): number {
+        if (end >= text.length || hasStrippedZeroWidthBefore(end, context)) {
+            return -1;
+        }
+        let cursor = -1;
+        const first = text.charCodeAt(end);
+        if (first === 0x78 || first === 0x58) {
+            cursor = end + 1;
+        } else if (
+            (first === 0x65 || first === 0x45) &&
+            end + 2 < text.length &&
+            !hasStrippedZeroWidthBefore(end + 1, context) &&
+            !hasStrippedZeroWidthBefore(end + 2, context)
+        ) {
+            const second = text.charCodeAt(end + 1);
+            const third = text.charCodeAt(end + 2);
+            if ((second === 0x78 || second === 0x58) && (third === 0x74 || third === 0x54)) {
+                cursor = end + 3;
+            }
+        }
+        if (cursor < 0 || cursor >= text.length) {
+            return -1;
+        }
+        if (text.charCodeAt(cursor) === 0x2e) {
+            cursor++;
+        }
+        if (cursor < text.length && text.charCodeAt(cursor) === 0x20) {
+            cursor++;
+        }
+        const digitsStart = cursor;
+        while (
+            cursor < text.length &&
+            cursor - digitsStart < PhoneNumberRecognizer.MAX_EXTENSION_DIGITS &&
+            isAsciiDigit(text.charCodeAt(cursor))
+        ) {
+            cursor++;
+        }
+        if (cursor === digitsStart) {
+            return -1;
+        }
+        return this.hasCleanPhoneRightBoundary(text, cursor, context) ? cursor : -1;
     }
 }
 
