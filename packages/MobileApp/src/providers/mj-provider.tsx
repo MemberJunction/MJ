@@ -114,9 +114,19 @@ interface CompletedBootIdentity {
  */
 let lastCompletedBootIdentity: CompletedBootIdentity | null = null;
 
+/**
+ * Tracks the most recent boot attempt and whether process-wide singletons (`GraphQLDataProvider`,
+ * `StartupManager`, `BaseEngine` instances) may hold dirty state from an aborted, timed-out, or
+ * failed boot so the next boot always forces a clean metadata + engine reload.
+ */
+let lastAttemptedBootIdentity: CompletedBootIdentity | null = null;
+let processStateDirty = false;
+
 /** Resets process-level boot identity and provider singleton state (for deterministic unit/integration tests). */
 export function ResetLastCompletedBootIdentityForTesting(): void {
     lastCompletedBootIdentity = null;
+    lastAttemptedBootIdentity = null;
+    processStateDirty = false;
     mobileGraphQLProviderSingleton = null;
 }
 
@@ -132,8 +142,27 @@ function areSameBootUserIds(a: string | null | undefined, b: string | null | und
     return UUIDsEqual(cleanA, cleanB);
 }
 
+interface EnginePropertyConfigLike {
+    readonly Type?: string;
+    readonly EntityName?: string;
+    readonly Entities?: readonly string[];
+    readonly PropertyName?: string;
+}
+
+interface EngineDataMapEntryLike {
+    readonly data?: unknown[];
+    readonly loadedSuccessfully?: boolean;
+    readonly permissionDenied?: boolean;
+    readonly readDenied?: boolean;
+}
+
 interface RefreshableEngineLike {
     readonly Loaded?: boolean;
+    readonly ReadonlyConfigs?: ReadonlyArray<EnginePropertyConfigLike>;
+    readonly Configs?: ReadonlyArray<EnginePropertyConfigLike>;
+    readonly DataMapEntries?: ReadonlyMap<string, EngineDataMapEntryLike>;
+    IsPropertyLoaded?: (propertyName: string) => boolean;
+    IsPropertyPermissionConstrained?: (propertyName: string) => boolean;
     Config?: (
         forceRefresh?: boolean,
         contextUser?: UserInfo,
@@ -142,41 +171,82 @@ interface RefreshableEngineLike {
     RefreshAllItems?: () => Promise<void>;
 }
 
+function getEngineConfigs(engine: RefreshableEngineLike): ReadonlyArray<EnginePropertyConfigLike> {
+    if (Array.isArray(engine.ReadonlyConfigs)) {
+        return engine.ReadonlyConfigs;
+    }
+    if (Array.isArray(engine.Configs)) {
+        return engine.Configs;
+    }
+    return [];
+}
+
+function hasLoadedOrCachedEngineState(engine: RefreshableEngineLike): boolean {
+    if (engine.Loaded === true) {
+        return true;
+    }
+    if (engine.DataMapEntries) {
+        for (const entry of engine.DataMapEntries.values()) {
+            if (entry.loadedSuccessfully || (Array.isArray(entry.data) && entry.data.length > 0)) {
+                return true;
+            }
+        }
+    }
+    const configs = getEngineConfigs(engine);
+    const record = engine as unknown as Record<string, unknown>;
+    for (const cfg of configs) {
+        const propName = cfg.PropertyName?.trim();
+        if (propName && Array.isArray(record[propName]) && (record[propName] as unknown[]).length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function clearStaleEngineProperties(engine: RefreshableEngineLike): void {
+    const configs = getEngineConfigs(engine);
+    const record = engine as unknown as Record<string, unknown>;
+    for (const cfg of configs) {
+        const propName = cfg.PropertyName?.trim();
+        if (!propName || !(propName in record)) {
+            continue;
+        }
+        const currentVal = record[propName];
+        if (Array.isArray(currentVal)) {
+            record[propName] = [];
+        } else if (currentVal !== null && typeof currentVal === 'object') {
+            record[propName] = null;
+        }
+    }
+}
+
 /**
- * Forces every engine currently registered in {@link BaseEngineRegistry} (plus core mobile
- * engines if already loaded) to reload with `forceRefresh = true` against the new user and
- * GraphQL provider. `StartupManager.Startup(true)` alone is insufficient because
- * `BaseEngine.HandleStartup` calls `Config(false)`, which is a no-op on already-loaded engines.
+ * Forces every engine currently holding loaded/cached state in {@link BaseEngineRegistry}
+ * (plus core mobile engines) to reload with `forceRefresh = true` against the new user and
+ * GraphQL provider, and verifies via `DataMapEntries` reference replacement + `IsPropertyLoaded`
+ * that every non-permission-denied config actually reloaded (catching both `Success: false`
+ * results and exceptions swallowed inside `BaseEngine.Load`). Clears stale property arrays
+ * up-front and fails closed on any reload failure so prior workspace/user rows can never leak.
  */
 async function reloadLoadedEnginesForSwitch(
     currentUser: UserInfo | undefined,
     mobileProvider: MobileGraphQLDataProvider,
+    sessionGraphqlUrl: string,
 ): Promise<void> {
-    const refreshed = new Set<unknown>();
-    const tasks: Promise<unknown>[] = [];
+    const enginesToReload: RefreshableEngineLike[] = [];
+    const seen = new Set<unknown>();
 
-    const scheduleEngineReload = (rawEngine: unknown): void => {
+    const collectEngine = (rawEngine: unknown): void => {
         const engine = rawEngine as RefreshableEngineLike | null | undefined;
-        if (!engine || typeof engine !== 'object' || refreshed.has(engine)) {
+        if (!engine || typeof engine !== 'object' || seen.has(engine)) {
             return;
         }
-        refreshed.add(engine);
-        if (typeof engine.Config === 'function') {
-            tasks.push(
-                Promise.resolve()
-                    .then(() => engine.Config!(true, currentUser, mobileProvider))
-                    .catch((err) => {
-                        console.warn('[MJProvider] Failed to reload engine on workspace/user switch:', err);
-                    }),
-            );
-        } else if (typeof engine.RefreshAllItems === 'function') {
-            tasks.push(
-                Promise.resolve()
-                    .then(() => engine.RefreshAllItems!())
-                    .catch((err) => {
-                        console.warn('[MJProvider] Failed to refresh engine on workspace/user switch:', err);
-                    }),
-            );
+        seen.add(engine);
+        if (!hasLoadedOrCachedEngineState(engine)) {
+            return;
+        }
+        if (typeof engine.Config === 'function' || typeof engine.RefreshAllItems === 'function') {
+            enginesToReload.push(engine);
         }
     };
 
@@ -185,20 +255,127 @@ async function reloadLoadedEnginesForSwitch(
             ? BaseEngineRegistry.Instance.GetAllEngines()
             : [];
     for (const rawEngine of registeredEngines) {
-        scheduleEngineReload(rawEngine);
+        collectEngine(rawEngine);
     }
 
     // Also cover core mobile engines (`QueryEngine`, `UserInfoEngine`) if loaded outside
     // registry tracking.
     for (const directEngine of [QueryEngine?.Instance, UserInfoEngine?.Instance]) {
-        const typed = directEngine as RefreshableEngineLike | null | undefined;
-        if (typed?.Loaded) {
-            scheduleEngineReload(typed);
-        }
+        collectEngine(directEngine);
     }
 
-    if (tasks.length > 0) {
-        await Promise.all(tasks);
+    if (enginesToReload.length === 0) {
+        return;
+    }
+
+    const failures: string[] = [];
+    const failedEngines: RefreshableEngineLike[] = [];
+
+    await Promise.all(
+        enginesToReload.map(async (engine) => {
+            const engineName = engine.constructor?.name || 'BaseEngine';
+            // Snapshot pre-reload DataMapEntry references so we can detect when BaseEngine.Load
+            // catches an exception and exits without replacing the prior workspace's entry.
+            const priorEntries = new Map<string, EngineDataMapEntryLike>(engine.DataMapEntries ?? []);
+            // Wipe prior workspace/user arrays BEFORE invoking Config(true) so stale rows can
+            // never survive in memory if BaseEngine.Load fails or throws.
+            clearStaleEngineProperties(engine);
+
+            let threw = false;
+            try {
+                if (typeof engine.Config === 'function') {
+                    await engine.Config(true, currentUser, mobileProvider);
+                } else if (typeof engine.RefreshAllItems === 'function') {
+                    await engine.RefreshAllItems();
+                }
+            } catch (err) {
+                threw = true;
+                const detail = err instanceof Error ? err.message : String(err);
+                failures.push(`${engineName} (${detail})`);
+                failedEngines.push(engine);
+            }
+
+            if (threw) {
+                return;
+            }
+
+            const configs = getEngineConfigs(engine);
+            if (configs.length === 0 || typeof engine.IsPropertyLoaded !== 'function') {
+                return;
+            }
+
+            // BaseEngine.filterConfigsByReadPermission skips the entire engine batch with
+            // empty arrays when any configured entity (entity config or dataset constituent entity)
+            // is absent from the target workspace's metadata.
+            const hasMissingEntity = configs.some((cfg) => {
+                if (typeof mobileProvider.EntityByName !== 'function') {
+                    return false;
+                }
+                if (
+                    cfg.Type === 'entity' &&
+                    typeof cfg.EntityName === 'string' &&
+                    cfg.EntityName.trim().length > 0
+                ) {
+                    return !mobileProvider.EntityByName(cfg.EntityName);
+                }
+                if (cfg.Type === 'dataset' && Array.isArray(cfg.Entities)) {
+                    return cfg.Entities.some(
+                        (entityName) =>
+                            typeof entityName === 'string' &&
+                            entityName.trim().length > 0 &&
+                            !mobileProvider.EntityByName(entityName),
+                    );
+                }
+                return false;
+            });
+            if (hasMissingEntity) {
+                return;
+            }
+
+            const unloadedProps: string[] = [];
+            for (const cfg of configs) {
+                const propName = cfg.PropertyName?.trim();
+                if (!propName) {
+                    continue;
+                }
+                const prevEntry = priorEntries.get(propName);
+                const nextEntry = engine.DataMapEntries?.get(propName);
+                // If BaseEngine.Load caught a thrown error before writing a new entry, the exact
+                // pre-reload DataMapEntry object reference survives untouched.
+                if (prevEntry !== undefined && nextEntry === prevEntry) {
+                    unloadedProps.push(propName);
+                    continue;
+                }
+                if (engine.IsPropertyLoaded(propName)) {
+                    continue;
+                }
+                const isPermissionConstrained =
+                    typeof engine.IsPropertyPermissionConstrained === 'function' &&
+                    engine.IsPropertyPermissionConstrained(propName);
+                if (isPermissionConstrained) {
+                    continue;
+                }
+                unloadedProps.push(propName);
+            }
+
+            if (unloadedProps.length > 0) {
+                failures.push(`${engineName} [${unloadedProps.join(', ')}]`);
+                failedEngines.push(engine);
+            }
+        }),
+    );
+
+    if (failures.length > 0) {
+        for (const failedEngine of failedEngines) {
+            clearStaleEngineProperties(failedEngine);
+        }
+        ResetMentionCaches();
+        if (LocalCacheManager.Instance.IsInitialized) {
+            await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
+        }
+        throw new Error(
+            `Failed to reload workspace data (${failures.join('; ')}) from ${sessionGraphqlUrl}. Please sign in again.`,
+        );
     }
 }
 
@@ -557,10 +734,36 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             }
             const mobileProvider = getMobileGraphQLProvider();
 
+            // Snapshot prior dirty/attempted state BEFORE setupGraphQLClient mutates process-wide
+            // provider metadata, StartupManager, or BaseEngine singletons. Marking the process
+            // dirty here guarantees that any aborted, timed-out, or failed boot forces a full
+            // metadata + engine reload on the next workspace/user boot.
+            const priorProcessStateDirty = processStateDirty;
+            const priorAttemptedIdentity = lastAttemptedBootIdentity;
+            processStateDirty = true;
+            lastAttemptedBootIdentity = {
+                ServerUrl: sessionGraphqlUrl,
+                UserId: null,
+            };
+
             // Hard timeout so a hung MJAPI / bad token doesn't lock us in 'loading' forever.
             const SETUP_TIMEOUT_MS = 15_000;
+            const setupPromise = setupGraphQLClient(config, mobileProvider).then((p) => {
+                console.log('[MJProvider] setupGraphQLClient ok');
+                if (!isCurrentBoot()) {
+                    // Late-resolving aborted/timed-out setup mutated process singletons in the background.
+                    processStateDirty = true;
+                }
+                return p;
+            });
+            // Prevent unhandled rejection if the 15s timeout wins the race before setupGraphQLClient settles.
+            setupPromise.catch(() => {
+                if (!isCurrentBoot()) {
+                    processStateDirty = true;
+                }
+            });
             await Promise.race([
-                setupGraphQLClient(config, mobileProvider).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
+                setupPromise,
                 new Promise<never>((_, reject) => {
                     setupTimeoutId = setTimeout(
                         () => reject(new Error(`Connection to ${activeEndpoints.GraphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)),
@@ -571,18 +774,29 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (!isCurrentBoot()) {
                 return;
             }
-            // Detect workspace or user switches relative to the last completed boot in this process.
-            // Because GraphQLDataProvider and BaseEngine singletons persist across sign-out / Tier 1
-            // server switches without an app relaunch, we must bypass the 30s metadata refresh
-            // throttle and force-reload every loaded engine for the new workspace and user.
+            // Detect workspace/user switches or prior aborted/timed-out boots relative to this
+            // process's singleton state. Because GraphQLDataProvider and BaseEngine singletons
+            // persist across sign-out / Tier 1 server switches without an app relaunch, we must
+            // bypass the 30s metadata refresh throttle and force-reload every loaded engine.
             const previousOwnerId = GetLastPreferenceOwnerUserId();
             let currentUser = mobileProvider.CurrentUser;
+            lastAttemptedBootIdentity = {
+                ServerUrl: sessionGraphqlUrl,
+                UserId: currentUser?.ID ?? null,
+            };
             const hasServerChanged =
                 lastCompletedBootIdentity !== null &&
                 !AreSameMobileServerEndpoints(lastCompletedBootIdentity.ServerUrl, sessionGraphqlUrl);
             const hasUserChanged =
                 lastCompletedBootIdentity !== null &&
                 !areSameBootUserIds(lastCompletedBootIdentity.UserId, currentUser?.ID ?? null);
+            const hasAttemptedServerChanged =
+                priorAttemptedIdentity !== null &&
+                !AreSameMobileServerEndpoints(priorAttemptedIdentity.ServerUrl, sessionGraphqlUrl);
+            const hasAttemptedUserChanged =
+                priorAttemptedIdentity !== null &&
+                priorAttemptedIdentity.UserId !== null &&
+                !areSameBootUserIds(priorAttemptedIdentity.UserId, currentUser?.ID ?? null);
             const isSilentOwnerSwitch = Boolean(
                 previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID),
             );
@@ -594,7 +808,15 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 }
             }
 
-            if (hasServerChanged || hasUserChanged || isSilentOwnerSwitch) {
+            const needsForcedReload =
+                priorProcessStateDirty ||
+                hasServerChanged ||
+                hasUserChanged ||
+                hasAttemptedServerChanged ||
+                hasAttemptedUserChanged ||
+                isSilentOwnerSwitch;
+
+            if (needsForcedReload) {
                 if (LocalCacheManager.Instance.IsInitialized) {
                     await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
                     if (!isCurrentBoot()) {
@@ -611,6 +833,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     }
                 }
                 currentUser = mobileProvider.CurrentUser;
+                lastAttemptedBootIdentity = {
+                    ServerUrl: sessionGraphqlUrl,
+                    UserId: currentUser?.ID ?? null,
+                };
                 // Re-check owner preference cache after refreshing CurrentUser in case the
                 // pre-refresh provider still held the prior workspace's user identity.
                 const refreshedOwnerId = GetLastPreferenceOwnerUserId();
@@ -620,7 +846,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                         return;
                     }
                 }
-                await reloadLoadedEnginesForSwitch(currentUser, mobileProvider);
+                await reloadLoadedEnginesForSwitch(currentUser, mobileProvider, sessionGraphqlUrl);
                 ResetMentionCaches();
                 if (!isCurrentBoot()) {
                     return;
@@ -631,6 +857,8 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 ServerUrl: sessionGraphqlUrl,
                 UserId: currentUser?.ID ?? null,
             };
+            lastAttemptedBootIdentity = lastCompletedBootIdentity;
+            processStateDirty = false;
             sessionEstablished = true;
 
             const activeAuthTokenGetter = async (): Promise<string | null> => {

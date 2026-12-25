@@ -794,4 +794,453 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
             renderer.unmount();
         });
     });
+
+    it('F-1a: forces full reload on Workspace B after first boot on A is cancelled by signOut and A resolves late in the background', async () => {
+        // Hold A's first GetCurrentUser inside setupGraphQLClient until after signOut() cancels the boot.
+        let releaseFirstBootA!: () => void;
+        let heldOnce = false;
+        const originalGetCurrentUser = getCurrentUserSpy.getMockImplementation()!;
+        getCurrentUserSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+            const fixture = resolveFixtureForProvider(this);
+            if (fixture === WORKSPACE_A && !heldOnce) {
+                heldOnce = true;
+                await new Promise<void>((resolve) => {
+                    releaseFirstBootA = resolve;
+                });
+            }
+            return originalGetCurrentUser.call(this);
+        });
+
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'no-token');
+
+        // Start cold-start boot on Workspace A (blocks inside GetAllMetadata).
+        let bootAPromise!: Promise<void>;
+        await TestRenderer.act(async () => {
+            bootAPromise = stateRef.current!.setDevToken('token-a');
+            await flushAsyncWork();
+        });
+        expect(stateRef.current?.status).toBe('loading');
+
+        // User taps "Clear tokens & sign in again" (signOut) before A finishes.
+        await TestRenderer.act(async () => {
+            await stateRef.current!.signOut();
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'no-token');
+
+        // Now A's abandoned setupGraphQLClient completes in the background and populates A's metadata & engines!
+        await TestRenderer.act(async () => {
+            releaseFirstBootA();
+            await bootAPromise;
+            await flushAsyncWork();
+        });
+        await QueryEngine.Instance.Config(false, Metadata.Provider.CurrentUser, Metadata.Provider);
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_A.QueryName]);
+        expect(stateRef.current?.status).toBe('no-token');
+
+        // Switch to Workspace B and sign in -> dirty flag MUST force Refresh + engine reload even though lastCompletedBootIdentity is null!
+        await TestRenderer.act(async () => {
+            await stateRef.current!.refreshRuntimeBrandAndPolicy(`https://${WORKSPACE_B.ServerHost}`);
+            await flushAsyncWork();
+        });
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-b');
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'ready');
+
+        expect(LoadEntities().map((e) => e.name)).toContain(WORKSPACE_B.DomainEntityName);
+        expect(LoadEntities().map((e) => e.name)).not.toContain(WORKSPACE_A.DomainEntityName);
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_B.QueryName]);
+        expect((await LoadAgents()).map((a) => a.name)).toEqual([WORKSPACE_B.AgentName]);
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('F-1b: forces full reload on Workspace B after Workspace A setupGraphQLClient times out', async () => {
+        try {
+            let releaseTimedOutA!: () => void;
+            let notifyReachedHook!: () => void;
+            const reachedHook = new Promise<void>((resolve) => {
+                notifyReachedHook = resolve;
+            });
+            let timedOutOnce = false;
+            const originalGetCurrentUser = getCurrentUserSpy.getMockImplementation()!;
+            getCurrentUserSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+                const fixture = resolveFixtureForProvider(this);
+                if (fixture === WORKSPACE_A && !timedOutOnce) {
+                    timedOutOnce = true;
+                    notifyReachedHook();
+                    await new Promise<void>((resolve) => {
+                        releaseTimedOutA = resolve;
+                    });
+                }
+                return originalGetCurrentUser.call(this);
+            });
+
+            const stateRef: { current: MJContextSnapshot | null } = { current: null };
+            function Probe() {
+                stateRef.current = UseMJ();
+                return null;
+            }
+
+            let renderer!: TestRendererInstance;
+            await TestRenderer.act(async () => {
+                renderer = TestRenderer.create(
+                    <MJProviderRoot>
+                        <Probe />
+                    </MJProviderRoot>,
+                );
+                await flushAsyncWork();
+            });
+            await waitForStatus(stateRef, 'no-token');
+
+            // Enable fake timers only around the 15s setupGraphQLClient timeout window.
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            let bootAPromise!: Promise<void>;
+            await TestRenderer.act(async () => {
+                bootAPromise = stateRef.current!.setDevToken('token-a');
+                await Promise.race([
+                    reachedHook,
+                    (async () => {
+                        while (!timedOutOnce) {
+                            await vi.advanceTimersByTimeAsync(25);
+                        }
+                    })(),
+                ]);
+            });
+            expect(timedOutOnce).toBe(true);
+
+            await TestRenderer.act(async () => {
+                await vi.advanceTimersByTimeAsync(15_500);
+                await bootAPromise;
+            });
+            vi.useRealTimers();
+
+            expect(stateRef.current?.status).toBe('error');
+            expect(stateRef.current?.error?.message).toContain('timed out');
+
+            // A's abandoned promise eventually resolves in the background and populates A's engines.
+            await TestRenderer.act(async () => {
+                releaseTimedOutA();
+                await flushAsyncWork();
+            });
+            await QueryEngine.Instance.Config(false, Metadata.Provider.CurrentUser, Metadata.Provider);
+            expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_A.QueryName]);
+
+            // Sign out, switch to Workspace B, and sign in cleanly.
+            await TestRenderer.act(async () => {
+                await stateRef.current!.signOut();
+                await stateRef.current!.refreshRuntimeBrandAndPolicy(`https://${WORKSPACE_B.ServerHost}`);
+                await stateRef.current!.setDevToken('token-b');
+                await flushAsyncWork();
+            });
+            await waitForStatus(stateRef, 'ready');
+
+            expect(LoadEntities().map((e) => e.name)).toContain(WORKSPACE_B.DomainEntityName);
+            expect(LoadEntities().map((e) => e.name)).not.toContain(WORKSPACE_A.DomainEntityName);
+            expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_B.QueryName]);
+            expect((await LoadAgents()).map((a) => a.name)).toEqual([WORKSPACE_B.AgentName]);
+
+            await TestRenderer.act(async () => {
+                renderer.unmount();
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('F-1c: A ready -> B cancelled during engine reload -> return to A forces reload so A never shows B engine data', async () => {
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'no-token');
+
+        // 1. Complete boot on Workspace A and populate QueryEngine + AIEngineBase
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-a');
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'ready');
+        await QueryEngine.Instance.Config(false, Metadata.Provider.CurrentUser, Metadata.Provider);
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_A.QueryName]);
+        expect((await LoadAgents()).map((a) => a.name)).toEqual([WORKSPACE_A.AgentName]);
+
+        // 2. Sign out and switch to Workspace B, pausing B mid-way through engine reload!
+        await TestRenderer.act(async () => {
+            await stateRef.current!.signOut();
+            await stateRef.current!.refreshRuntimeBrandAndPolicy(`https://${WORKSPACE_B.ServerHost}`);
+            await flushAsyncWork();
+        });
+
+        let releaseMidReloadB!: () => void;
+        let pausedBReload = false;
+        const origInternalRunViews = internalRunViewsSpy.getMockImplementation()!;
+        const origRunViewsCache = runViewsWithCacheCheckSpy.getMockImplementation()!;
+        const pauseOnBAgent = async () => {
+            if (!pausedBReload) {
+                pausedBReload = true;
+                await new Promise<void>((resolve) => {
+                    releaseMidReloadB = resolve;
+                });
+            }
+        };
+        internalRunViewsSpy.mockImplementation(async function (this: GraphQLDataProvider, params: RunViewParams[]) {
+            const fixture = resolveFixtureForProvider(this);
+            if (fixture === WORKSPACE_B && params.some((p) => p.EntityName === 'MJ: AI Agents')) {
+                await pauseOnBAgent();
+            }
+            return origInternalRunViews.call(this, params);
+        });
+        runViewsWithCacheCheckSpy.mockImplementation(async function (
+            this: GraphQLDataProvider,
+            params: RunViewWithCacheCheckParams[],
+        ) {
+            const fixture = resolveFixtureForProvider(this);
+            if (fixture === WORKSPACE_B && params.some((p) => p.params.EntityName === 'MJ: AI Agents')) {
+                await pauseOnBAgent();
+            }
+            return origRunViewsCache.call(this, params);
+        });
+
+        let bootBPromise!: Promise<void>;
+        await TestRenderer.act(async () => {
+            bootBPromise = stateRef.current!.setDevToken('token-b');
+            await flushAsyncWork(20);
+        });
+        expect(pausedBReload).toBe(true);
+
+        // Cancel B mid-reload via signOut (leaving QueryEngine already populated with B's queries!)
+        await TestRenderer.act(async () => {
+            await stateRef.current!.signOut();
+            releaseMidReloadB();
+            await bootBPromise;
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'no-token');
+        // Verify B's partial reload actually polluted QueryEngine before returning to A
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_B.QueryName]);
+
+        // 3. Return to Workspace A (same identity as lastCompletedBootIdentity!) -> dirty flag MUST force reload back to A!
+        await TestRenderer.act(async () => {
+            await stateRef.current!.refreshRuntimeBrandAndPolicy(`https://${WORKSPACE_A.ServerHost}`);
+            await stateRef.current!.setDevToken('token-a');
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'ready');
+
+        expect(LoadEntities().map((e) => e.name)).toContain(WORKSPACE_A.DomainEntityName);
+        expect(LoadEntities().map((e) => e.name)).not.toContain(WORKSPACE_B.DomainEntityName);
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_A.QueryName]);
+        expect((await LoadAgents()).map((a) => a.name)).toEqual([WORKSPACE_A.AgentName]);
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('F-2a: fails closed without leaking Workspace A rows when post-switch RunViews returns Success: false, then recovers on retry', async () => {
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'no-token');
+
+        // 1. Boot Workspace A and populate QueryEngine
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-a');
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'ready');
+        await QueryEngine.Instance.Config(false, Metadata.Provider.CurrentUser, Metadata.Provider);
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_A.QueryName]);
+
+        // 2. Sign out and switch to Workspace B, injecting Success: false on MJ: Queries reload
+        await TestRenderer.act(async () => {
+            await stateRef.current!.signOut();
+            await stateRef.current!.refreshRuntimeBrandAndPolicy(`https://${WORKSPACE_B.ServerHost}`);
+            await flushAsyncWork();
+        });
+
+        let failQueriesOnB = true;
+        const origInternalRunViews = internalRunViewsSpy.getMockImplementation()!;
+        const origRunViewsCache = runViewsWithCacheCheckSpy.getMockImplementation()!;
+        internalRunViewsSpy.mockImplementation(async function (this: GraphQLDataProvider, params: RunViewParams[]) {
+            const fixture = resolveFixtureForProvider(this);
+            if (fixture === WORKSPACE_B && failQueriesOnB) {
+                return params.map((p) =>
+                    p.EntityName === 'MJ: Queries'
+                        ? {
+                              Success: false,
+                              Results: [],
+                              RowCount: 0,
+                              TotalRowCount: 0,
+                              ExecutionTime: 1,
+                              ErrorMessage: 'Transient RunViews failure on B',
+                              UserViewRunID: '',
+                          }
+                        : runViewForFixture(fixture, p),
+                );
+            }
+            return origInternalRunViews.call(this, params);
+        });
+        runViewsWithCacheCheckSpy.mockImplementation(async function (
+            this: GraphQLDataProvider,
+            params: RunViewWithCacheCheckParams[],
+        ) {
+            const fixture = resolveFixtureForProvider(this);
+            if (fixture === WORKSPACE_B && failQueriesOnB) {
+                return {
+                    success: true,
+                    results: params.map((item, viewIndex) => {
+                        if (item.params.EntityName === 'MJ: Queries') {
+                            return {
+                                viewIndex,
+                                status: 'error' as const,
+                                errorMessage: 'Transient RunViews failure on B',
+                            };
+                        }
+                        const res = runViewForFixture(fixture, item.params);
+                        return {
+                            viewIndex,
+                            status: 'stale' as const,
+                            results: res.Results,
+                            maxUpdatedAt: new Date().toISOString(),
+                            rowCount: res.RowCount,
+                        };
+                    }),
+                };
+            }
+            return origRunViewsCache.call(this, params);
+        });
+
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-b');
+            await flushAsyncWork();
+        });
+
+        // Must fail closed to 'error' (NEVER 'ready') and MUST NOT retain Workspace A's queries!
+        expect(stateRef.current?.status).toBe('error');
+        expect(stateRef.current?.error?.message).toContain('Failed to reload workspace data');
+        expect(LoadQueries().map((q) => q.name)).not.toContain(WORKSPACE_A.QueryName);
+        expect(LoadQueries()).toEqual([]);
+
+        // 3. Network recovers -> retrying sign-in on Workspace B succeeds cleanly with B's queries & agents
+        failQueriesOnB = false;
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-b');
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'ready');
+
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_B.QueryName]);
+        expect((await LoadAgents()).map((a) => a.name)).toEqual([WORKSPACE_B.AgentName]);
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('F-2b: fails closed without leaking Workspace A rows when post-switch RunViews throws an exception', async () => {
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'no-token');
+
+        // 1. Boot Workspace A and populate QueryEngine + MentionAutocomplete
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-a');
+            await flushAsyncWork();
+        });
+        await waitForStatus(stateRef, 'ready');
+        await QueryEngine.Instance.Config(false, Metadata.Provider.CurrentUser, Metadata.Provider);
+        expect(LoadQueries().map((q) => q.name)).toEqual([WORKSPACE_A.QueryName]);
+
+        // 2. Sign out and switch to Workspace B, throwing inside RunViews during engine reload
+        await TestRenderer.act(async () => {
+            await stateRef.current!.signOut();
+            await stateRef.current!.refreshRuntimeBrandAndPolicy(`https://${WORKSPACE_B.ServerHost}`);
+            await flushAsyncWork();
+        });
+
+        internalRunViewsSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+            if (resolveFixtureForProvider(this) === WORKSPACE_B) {
+                throw new Error('ECONNRESET during Workspace B RunViews');
+            }
+            return [];
+        });
+        runViewsWithCacheCheckSpy.mockImplementation(async function (this: GraphQLDataProvider) {
+            if (resolveFixtureForProvider(this) === WORKSPACE_B) {
+                throw new Error('ECONNRESET during Workspace B RunViewsWithCacheCheck');
+            }
+            return { success: true, results: [] };
+        });
+
+        await TestRenderer.act(async () => {
+            await stateRef.current!.setDevToken('token-b');
+            await flushAsyncWork();
+        });
+
+        // Must fail closed to 'error' (NEVER 'ready') and expose ZERO Workspace A rows!
+        expect(stateRef.current?.status).toBe('error');
+        expect(stateRef.current?.error?.message).toContain('Failed to reload workspace data');
+        expect(LoadQueries().map((q) => q.name)).not.toContain(WORKSPACE_A.QueryName);
+        expect(LoadQueries()).toEqual([]);
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
 });
