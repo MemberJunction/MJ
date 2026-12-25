@@ -259,10 +259,12 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         });
     }
     const mountedRef = useRef<boolean>(true);
+    const bootGenerationRef = useRef<number>(0);
     useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
+            bootGenerationRef.current += 1;
             brandCoordinatorRef.current?.InvalidatePending();
         };
     }, []);
@@ -356,9 +358,11 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * @param method Which auth source produced `token` (drives token refresh).
      */
     const bootWith = useCallback(async (token: string, method: AuthMethod) => {
+        const bootGen = ++bootGenerationRef.current;
         console.log(`[MJProvider] bootWith method=${method} tokenLen=${token.length}`);
         setStatus('loading');
         setError(null);
+        let setupTimeoutId: ReturnType<typeof setTimeout> | null = null;
         try {
             const activeEndpoints = brandCoordinatorRef.current?.GetActiveGraphqlEndpoints() ?? {
                 GraphqlUrl: Env.graphqlUrl,
@@ -387,25 +391,34 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (!LocalCacheManager.Instance.IsInitialized) {
                 await LocalCacheManager.Instance.Initialize(mmkvStorage);
             }
+            if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+                return;
+            }
             const mobileProvider = getMobileGraphQLProvider();
 
             // Hard timeout so a hung MJAPI / bad token doesn't lock us in 'loading' forever.
             const SETUP_TIMEOUT_MS = 15_000;
             await Promise.race([
                 setupGraphQLClient(config, mobileProvider).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
-                new Promise<never>((_, reject) =>
-                    setTimeout(
+                new Promise<never>((_, reject) => {
+                    setupTimeoutId = setTimeout(
                         () => reject(new Error(`Connection to ${activeEndpoints.GraphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)),
                         SETUP_TIMEOUT_MS,
-                    ),
-                ),
+                    );
+                }),
             ]);
+            if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+                return;
+            }
             // Detect silent account switches (e.g., refresh token expired and a different user
             // signed in without going through signOut()) and wipe prior-user caches before hydrating.
             const previousOwnerId = GetLastPreferenceOwnerUserId();
             const currentUser = mobileProvider.CurrentUser;
             if (previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID)) {
                 await clearUserSessionState(false);
+                if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+                    return;
+                }
             }
 
             const activeAuthTokenGetter = async (): Promise<string | null> => {
@@ -455,11 +468,18 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 EnabledModules: stampedBrand.Capabilities.EnabledModules,
             });
         } catch (e) {
+            if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+                return;
+            }
             console.warn('[MJProvider] bootWith failed:', e);
             setError(e instanceof Error ? e : new Error(String(e)));
             setStatus('error');
+        } finally {
+            if (setupTimeoutId !== null) {
+                clearTimeout(setupTimeoutId);
+            }
         }
-    }, [refreshRuntimeBrandAndPolicy]);
+    }, [refreshRuntimeBrandAndPolicy, stampedBrand.Capabilities.EnabledModules, stampedBrand.DisplayName, stampedBrand.Slug]);
 
     /**
      * Boot the GraphQL client from a freshly-obtained Auth0 token bundle
@@ -615,6 +635,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * screen takes over. Does not itself tear down the GraphQL client.
      */
     const signOut = useCallback(async () => {
+        // Cancel any in-flight `bootWith` immediately so stale metadata loads cannot re-enter 'ready'.
+        bootGenerationRef.current += 1;
+
         // Flush any armed 10-second Inbox Undo commit and deactivate this device's push
         // registration while credentials are still valid so pending triage actions are never lost.
         await MobileInboxStore.Instance.FlushPendingCommit().catch(() => undefined);
@@ -630,6 +653,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         SetTelemetryAuthTokenProvider(null);
         CrashTelemetry.Instance.SetUser(null);
 
+        if (!mountedRef.current) {
+            return;
+        }
         setAuthMethod(null);
         setError(null);
         setStatus('no-token');
@@ -644,6 +670,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         if (!stampedBrand.AllowServerSwitching) {
             return;
         }
+        // Invalidate any in-flight boot and switch status to 'loading' before clearing credentials
+        // so the hard-update gate stays up and the old workspace shell never flashes during signOut.
+        bootGenerationRef.current += 1;
+        setStatus('loading');
         ClearPersistedTier1ServerOverride();
         const coordinator = brandCoordinatorRef.current;
         if (coordinator) {
@@ -656,8 +686,6 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             setWorkspaceExplorerUrl(null);
             setDiscoveredProviders([]);
             setLoginScreen(null);
-            setVersionPolicy(null);
-            setForceUpdateRequired(false);
             SetBrandIdentity({
                 DisplayName: resetSnapshot.Brand.DisplayName,
                 Slug: resetSnapshot.Brand.Slug,
@@ -666,10 +694,13 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             });
         } else {
             setHasSwitchedServer(false);
-            setVersionPolicy(null);
-            setForceUpdateRequired(false);
         }
         await signOut();
+        if (!mountedRef.current) {
+            return;
+        }
+        setVersionPolicy(null);
+        setForceUpdateRequired(false);
         void refreshRuntimeBrandAndPolicy();
     }, [SetBrandIdentity, refreshRuntimeBrandAndPolicy, signOut, stampedBrand.AllowServerSwitching]);
 

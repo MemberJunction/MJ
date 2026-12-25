@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Redirect, router, usePathname, type Href } from 'expo-router';
+import { Redirect, router, useGlobalSearchParams, usePathname, type Href } from 'expo-router';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import {
@@ -20,17 +20,42 @@ import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
  * rewriting, resolves enabled plugin deep links cleanly via {@link MatchPluginDeepLinkUrl}
  * and redirects to the concrete Expo Router target instead of showing Expo's raw Sitemap page.
  */
+function buildPathWithQuery(
+    pathname: string,
+    params: Record<string, string | string[] | undefined>,
+): string {
+    const queryEntries: Array<[string, string]> = [];
+    for (const [key, rawValue] of Object.entries(params)) {
+        if (key === 'not-found' || key === '...not-found') continue;
+        const values = Array.isArray(rawValue) ? rawValue : rawValue !== undefined ? [rawValue] : [];
+        for (const v of values) {
+            if (typeof v === 'string' && v.trim().length > 0) {
+                queryEntries.push([key, v]);
+            }
+        }
+    }
+    if (queryEntries.length === 0) {
+        return pathname;
+    }
+    const qs = queryEntries
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join('&');
+    return `${pathname}?${qs}`;
+}
+
 export default function NotFoundScreen() {
     const pathname = usePathname();
+    const searchParams = useGlobalSearchParams();
     const { BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
     const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
 
     const pluginHref = useMemo(() => {
-        const match = MatchPluginDeepLinkUrl(pathname, enabledModules);
+        const fullPath = buildPathWithQuery(pathname, searchParams);
+        const match = MatchPluginDeepLinkUrl(fullPath, enabledModules);
         return match ? BuildExpoRouterHrefForPluginMatch(match) : null;
-    }, [pathname, enabledModules]);
+    }, [pathname, searchParams, enabledModules]);
 
     const fallbackRoute = useMemo(() => {
         const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
