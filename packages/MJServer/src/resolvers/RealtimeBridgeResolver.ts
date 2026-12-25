@@ -3,16 +3,13 @@ import { randomUUID } from 'crypto';
 import { LogError, LogStatusEx, UserInfo, IMetadataProvider, RunView } from '@memberjunction/core';
 import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { AgentParticipantIdentity, type ChatMessage, type RealtimeToolDefinition } from '@memberjunction/ai';
-import {
-  IsValidCallControlAction,
-  LIVEKIT_CALL_CONTROL_TOPIC,
-  type LiveKitCallControlAction,
-} from '@memberjunction/livekit-room-core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { TurnAddressingMode } from '@memberjunction/ai-bridge-base';
 import {
   E2EERecordingUnsupportedError,
   E2EE_RECORDING_UNSUPPORTED,
+  IsValidCallControlAction,
+  LIVEKIT_CALL_CONTROL_TOPIC,
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
   LiveKitEgressService,
@@ -23,6 +20,7 @@ import {
   RoomHandoffEngine,
   type AgentRoomHostOptions,
   type AgentRoomSession,
+  type LiveKitCallControlAction,
   type MeetingRecordingMode,
   type ParticipantUpdateResult,
   type StartAgentRoomSessionParams,

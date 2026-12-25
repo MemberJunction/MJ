@@ -180,6 +180,15 @@ export {
   type StopCaptionsScribeResult,
 } from './livekit-captions-scribe';
 
+export {
+  LIVEKIT_CALL_CONTROL_TOPIC,
+  LIVEKIT_CALL_CONTROL_ACTIONS,
+  IsValidCallControlAction,
+  SerializeCallControlMessage,
+  type LiveKitCallControlAction,
+  type LiveKitCallControlMessage,
+} from './call-control';
+
 export { DEFAULT_LIVEKIT_NATIVE_MODULE, ResolveLiveKitNativeModuleSpecifier } from './livekit-native-module';
 
 // Room audio player (contact-center hold music + ducked announcements).

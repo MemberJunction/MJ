@@ -15,7 +15,7 @@ import {
   LIVEKIT_CALL_CONTROL_TOPIC,
   SerializeCallControlMessage,
   type LiveKitCallControlAction,
-} from '@memberjunction/livekit-room-core';
+} from './call-control';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
 import { LIVEKIT_PARTICIPANT_KIND_SIP } from './livekit-sip-service';
