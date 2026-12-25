@@ -209,7 +209,18 @@ export function IsGovernanceFieldLocked(
   return tier !== undefined && tier !== 'User';
 }
 
-/** Clamp a proposed user-tier settings edit so it respects upper-tier monotonic bounds. */
+/**
+ * Sanitize a proposed user-tier settings edit before submission.
+ *
+ * Boolean fields locked to their terminal values by an upper tier (`Organization`,
+ * `Department`, `Role`) are omitted. Numeric fields (`MaxAutoSendsPerHour`,
+ * `UndoWindowSeconds`) are normalized to non-negative integers without clamping against
+ * `state.EffectivePolicy`: `EffectivePolicy` already incorporates the user's own saved
+ * row, so clamping against it creates a one-way ratchet that prevents users from raising
+ * their own cap or lowering their own undo window within upper-tier limits. Upper-tier
+ * monotonic bounds are enforced authoritatively by `ResolveMonotonicGovernancePolicy` and
+ * the server resolver.
+ */
 export function ClampUserGovernancePatch(
   state: InboxEffectiveGovernanceState,
   proposed: Partial<InboxGovernancePolicyModel>,
@@ -231,19 +242,13 @@ export function ClampUserGovernancePatch(
   if (proposed.EnableAITriage !== undefined && !IsGovernanceFieldLocked(state, 'EnableAITriage')) {
     result.EnableAITriage = proposed.EnableAITriage;
   }
-  if (typeof proposed.MaxAutoSendsPerHour === 'number') {
-    const cap = state.EffectivePolicy.MaxAutoSendsPerHour;
-    result.MaxAutoSendsPerHour = IsGovernanceFieldLocked(state, 'MaxAutoSendsPerHour')
-      ? Math.min(Math.max(0, proposed.MaxAutoSendsPerHour), cap)
-      : Math.max(0, proposed.MaxAutoSendsPerHour);
+  if (typeof proposed.MaxAutoSendsPerHour === 'number' && Number.isFinite(proposed.MaxAutoSendsPerHour)) {
+    result.MaxAutoSendsPerHour = Math.max(0, Math.floor(proposed.MaxAutoSendsPerHour));
   }
-  if (typeof proposed.UndoWindowSeconds === 'number') {
-    const floor = state.EffectivePolicy.UndoWindowSeconds;
-    result.UndoWindowSeconds = IsGovernanceFieldLocked(state, 'UndoWindowSeconds')
-      ? Math.max(floor, proposed.UndoWindowSeconds)
-      : Math.max(0, proposed.UndoWindowSeconds);
+  if (typeof proposed.UndoWindowSeconds === 'number' && Number.isFinite(proposed.UndoWindowSeconds)) {
+    result.UndoWindowSeconds = Math.max(0, Math.floor(proposed.UndoWindowSeconds));
   }
-  if (typeof proposed.BusyChatCollapseThreshold === 'number') {
+  if (typeof proposed.BusyChatCollapseThreshold === 'number' && Number.isFinite(proposed.BusyChatCollapseThreshold)) {
     result.BusyChatCollapseThreshold = Math.max(1, Math.floor(proposed.BusyChatCollapseThreshold));
   }
   if (proposed.DefaultTriagePromptID !== undefined) {

@@ -22,6 +22,7 @@ import {
   InboxSetStarredOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
+  type InboxSaveGovernancePolicyInput,
   type MJAIPromptEntity,
   type MJCompanyEntity,
   type MJEmployeeEntity,
@@ -1273,24 +1274,22 @@ export class InboxRemoteDataAdapter {
     existingUserPolicyID?: string | null,
     existingAppliedPolicyIDs: ReadonlyArray<string> = [],
   ): Promise<InboxGovernanceSaveResult> {
-    const res = await new InboxSaveGovernancePolicyOperation().Execute(
-      {
-        PolicyID: existingUserPolicyID ?? undefined,
-        Name: 'User Inbox Governance Settings',
-        ScopeLevel: 'User',
-        AllowExternalAutoSend: patch.AllowExternalAutoSend,
-        AllowInternalAutoSend: patch.AllowInternalAutoSend,
-        AllowAgentDrafting: patch.AllowAgentDrafting,
-        RequireApprovalForExternal: patch.RequireApprovalForExternal,
-        MaxAutoSendsPerHour: patch.MaxAutoSendsPerHour,
-        UndoWindowSeconds: patch.UndoWindowSeconds,
-        BusyChatCollapseThreshold: patch.BusyChatCollapseThreshold,
-        EnableAITriage: patch.EnableAITriage,
-        DefaultTriagePromptID: patch.DefaultTriagePromptID,
-        DefaultDraftPromptID: patch.DefaultDraftPromptID,
-      },
-      { provider: this.provider },
-    );
+    const opInput: InboxSaveGovernancePolicyInput = {
+      ...(existingUserPolicyID ? { PolicyID: existingUserPolicyID } : {}),
+      Name: 'User Inbox Governance Settings',
+      ScopeLevel: 'User',
+      ...(patch.AllowExternalAutoSend !== undefined ? { AllowExternalAutoSend: patch.AllowExternalAutoSend } : {}),
+      ...(patch.AllowInternalAutoSend !== undefined ? { AllowInternalAutoSend: patch.AllowInternalAutoSend } : {}),
+      ...(patch.AllowAgentDrafting !== undefined ? { AllowAgentDrafting: patch.AllowAgentDrafting } : {}),
+      ...(patch.RequireApprovalForExternal !== undefined ? { RequireApprovalForExternal: patch.RequireApprovalForExternal } : {}),
+      ...(patch.MaxAutoSendsPerHour !== undefined ? { MaxAutoSendsPerHour: patch.MaxAutoSendsPerHour } : {}),
+      ...(patch.UndoWindowSeconds !== undefined ? { UndoWindowSeconds: patch.UndoWindowSeconds } : {}),
+      ...(patch.BusyChatCollapseThreshold !== undefined ? { BusyChatCollapseThreshold: patch.BusyChatCollapseThreshold } : {}),
+      ...(patch.EnableAITriage !== undefined ? { EnableAITriage: patch.EnableAITriage } : {}),
+      ...(patch.DefaultTriagePromptID !== undefined ? { DefaultTriagePromptID: patch.DefaultTriagePromptID } : {}),
+      ...(patch.DefaultDraftPromptID !== undefined ? { DefaultDraftPromptID: patch.DefaultDraftPromptID } : {}),
+    };
+    const res = await new InboxSaveGovernancePolicyOperation().Execute(opInput, { provider: this.provider });
     if (!res.Success || !res.Output?.Success) {
       return {
         Success: false,

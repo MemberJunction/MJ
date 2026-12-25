@@ -2472,4 +2472,132 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('21. Cycle 7 F-1 & F-2: MJInboxRulesController submits only edited governance fields, preserves null on prompt clear, resets tracking on reseed/cancel, and allows relaxing user bounds within org limits', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData({
+      Governance: {
+        EffectivePolicy: {
+          ...CreateFailClosedGovernancePolicy(),
+          MaxAutoSendsPerHour: 5,
+          UndoWindowSeconds: 30,
+          AllowAgentDrafting: true,
+          EnableAITriage: true,
+          DefaultTriagePromptID: 'p-triage',
+          DefaultDraftPromptID: 'p-draft',
+          InternalDomains: ['acme.internal'],
+        },
+        LockedByTier: {
+          AllowExternalAutoSend: 'Organization',
+          RequireApprovalForExternal: 'Organization',
+          MaxAutoSendsPerHour: 'Organization',
+          UndoWindowSeconds: 'Organization',
+        },
+        AppliedPolicyIDs: ['org-policy-1', 'user-policy-1'],
+        UserPolicyID: 'user-policy-1',
+      },
+    });
+
+    let currentGovernance = data.Governance;
+    const saveGovSpy = vi.fn().mockImplementation(async (patch: Record<string, unknown>) => {
+      currentGovernance = {
+        ...currentGovernance,
+        EffectivePolicy: {
+          ...currentGovernance.EffectivePolicy,
+          ...patch,
+        },
+      };
+      return {
+        Success: true,
+        Governance: currentGovernance,
+      };
+    });
+
+    const ctrl = new MJInboxRulesController({
+      IsOpen: false,
+      Mode: 'governance',
+      Rules: data.Rules,
+      Governance: data.Governance,
+      TriagePromptOptions: data.TriagePromptOptions,
+      DraftPromptOptions: data.DraftPromptOptions,
+      Threads: data.Threads,
+      ChannelTypes: data.ChannelTypes,
+      OnSaveGovernance: saveGovSpy,
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Changing ONLY UndoWindowSeconds (30 -> 15) sends a patch containing ONLY UndoWindowSeconds
+      //    (no DefaultTriagePromptID, DefaultDraftPromptID, MaxAutoSendsPerHour, or booleans) and does NOT ratchet back to 30!
+      ctrl.Open('governance');
+      const undoInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-UndoWindowSeconds"]')!;
+      undoInput.value = '15';
+      undoInput.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(saveGovSpy).toHaveBeenCalledTimes(1);
+      expect(saveGovSpy.mock.calls[0]![0]).toEqual({ UndoWindowSeconds: 15 });
+      expect(Object.keys(saveGovSpy.mock.calls[0]![0])).toEqual(['UndoWindowSeconds']);
+
+      // 2. Re-opening after save reseeds dirty tracking; raising MaxAutoSendsPerHour (5 -> 20) sends ONLY MaxAutoSendsPerHour
+      ctrl.Open('governance');
+      const capInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-MaxAutoSendsPerHour"]')!;
+      capInput.value = '20';
+      capInput.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(saveGovSpy).toHaveBeenCalledTimes(2);
+      expect(saveGovSpy.mock.calls[1]![0]).toEqual({ MaxAutoSendsPerHour: 20 });
+      expect(Object.keys(saveGovSpy.mock.calls[1]![0])).toEqual(['MaxAutoSendsPerHour']);
+
+      // 3. Clearing a prompt override sends explicit `null` for ONLY that prompt field
+      ctrl.Open('governance');
+      const triageSelect = host.querySelector<HTMLSelectElement>('[data-testid="inbox-gov-select-DefaultTriagePromptID"]')!;
+      triageSelect.value = '';
+      triageSelect.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(saveGovSpy).toHaveBeenCalledTimes(3);
+      expect(saveGovSpy.mock.calls[2]![0]).toEqual({ DefaultTriagePromptID: null });
+      expect(Object.keys(saveGovSpy.mock.calls[2]![0])).toEqual(['DefaultTriagePromptID']);
+
+      // 4. Editing a field then reverting it back to its opened baseline before Save omits it
+      ctrl.Open('governance');
+      const undoInputRevert = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-UndoWindowSeconds"]')!;
+      undoInputRevert.value = '45';
+      undoInputRevert.dispatchEvent(new Event('input'));
+      undoInputRevert.value = '15';
+      undoInputRevert.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(saveGovSpy).toHaveBeenCalledTimes(4);
+      expect(saveGovSpy.mock.calls[3]![0]).toEqual({});
+
+      // 5. Cancelling edits and re-opening via Update({ IsOpen: true, Mode: 'governance' }) resets dirty tracking
+      ctrl.Open('governance');
+      const capCancelInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-MaxAutoSendsPerHour"]')!;
+      capCancelInput.value = '1';
+      capCancelInput.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-cancel-btn"]')!.click();
+
+      ctrl.Update({ IsOpen: true, Mode: 'governance' });
+      const triageToggle = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-EnableAITriage"]')!;
+      triageToggle.checked = false;
+      triageToggle.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(saveGovSpy).toHaveBeenCalledTimes(5);
+      expect(saveGovSpy.mock.calls[4]![0]).toEqual({ EnableAITriage: false });
+      expect(Object.keys(saveGovSpy.mock.calls[4]![0])).toEqual(['EnableAITriage']);
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

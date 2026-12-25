@@ -129,6 +129,9 @@ const MAX_OUTBOUND_ATTACHMENT_BYTES = 3 * 1024 * 1024; // Microsoft Graph inline
 /** Total byte ceiling across all attachments on a single outbound message. */
 const MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024; // prevents oversized GraphQL / DB outbox payloads
 
+/** Signed 32-bit INT max used as the non-tightening MIN identity for untouched User policy ceilings. */
+const UNBOUNDED_USER_POLICY_CEILING = 2_147_483_647; // SQL Server INT / PostgreSQL INTEGER max so untouched User rows inherit upper-tier ceilings
+
 /**
  * In-process per-key mutex preventing cancel/flush races, concurrent dispatch races,
  * and per-user agent-send cap (`agent-send:<userId>`) check-then-act races.
@@ -3823,11 +3826,14 @@ export class InboxService {
         };
       }
       const saveActor = requestedScope !== 'User' ? await this.resolveSystemUser(provider, user) : user;
-      policy = await provider.GetEntityObject<MJInboxGovernancePolicyEntity>('MJ: Inbox Governance Policies', saveActor);
-      policy.ScopeLevel = requestedScope;
-      policy.UserID = requestedScope === 'User' ? user.ID : null;
-      policy.RoleID = requestedScope === 'Role' ? (input.RoleID ?? null) : null;
-      policy.DepartmentKey = requestedScope === 'Department' ? (input.DepartmentKey ?? null) : null;
+      policy = await this.loadOrCreateNewGovernancePolicy(
+        provider,
+        user,
+        saveActor,
+        requestedScope,
+        input.RoleID,
+        input.DepartmentKey,
+      );
     }
 
     policy.Name = input.Name;
@@ -3856,6 +3862,68 @@ export class InboxService {
     // Always resolve using server-derived department (never client-supplied DepartmentKey).
     const resolved = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     return { Success: true, PolicyID: policy.ID, Resolved: resolved };
+  }
+
+  /**
+   * Load an existing active User policy row (preventing duplicate active rows per user) or
+   * initialize a new policy row. New `ScopeLevel = 'User'` rows are seeded with monotonic-identity
+   * defaults so saving a single-field user edit never tightens or freezes upper-tier settings.
+   */
+  private async loadOrCreateNewGovernancePolicy(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    saveActor: UserInfo,
+    scopeLevel: MJInboxGovernancePolicyEntity['ScopeLevel'],
+    roleID?: string,
+    departmentKey?: string,
+  ): Promise<MJInboxGovernancePolicyEntity> {
+    if (scopeLevel === 'User') {
+      const rv = RunView.FromMetadataProvider(provider);
+      const existing = await rv.RunView<MJInboxGovernancePolicyEntity>(
+        {
+          EntityName: 'MJ: Inbox Governance Policies',
+          ExtraFilter: `ScopeLevel = 'User' AND UserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
+          OrderBy: 'Priority ASC',
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (existing.Success && existing.Results.length > 0) {
+        const matchedUserPolicy = existing.Results.find(
+          (row) => row.ScopeLevel === 'User' && UUIDsEqual(row.UserID, user.ID),
+        );
+        if (matchedUserPolicy) {
+          return matchedUserPolicy;
+        }
+      }
+    }
+
+    const policy = await provider.GetEntityObject<MJInboxGovernancePolicyEntity>('MJ: Inbox Governance Policies', saveActor);
+    policy.ScopeLevel = scopeLevel;
+    policy.UserID = scopeLevel === 'User' ? user.ID : null;
+    policy.RoleID = scopeLevel === 'Role' ? (roleID ?? null) : null;
+    policy.DepartmentKey = scopeLevel === 'Department' ? (departmentKey ?? null) : null;
+
+    if (scopeLevel === 'User') {
+      const currentEffective = (await LoadAndResolveEffectiveInboxPolicy(provider, user)).EffectivePolicy;
+      policy.AllowExternalAutoSend = true;
+      policy.AllowInternalAutoSend = true;
+      policy.AllowAgentDrafting = true;
+      policy.RequireApprovalForExternal = false;
+      policy.MaxAutoSendsPerHour = UNBOUNDED_USER_POLICY_CEILING;
+      policy.UndoWindowSeconds = 0;
+      policy.ReadDwellMs = currentEffective.ReadDwellMs;
+      policy.BusyChatCollapseThreshold = currentEffective.BusyChatCollapseThreshold;
+      policy.BodyRetentionDays = UNBOUNDED_USER_POLICY_CEILING;
+      policy.EnableAITriage = true;
+      policy.DefaultTriagePromptID = null;
+      policy.DefaultDraftPromptID = null;
+      policy.DefaultEntityLinkPromptID = null;
+      policy.IsActive = true;
+    }
+
+    return policy;
   }
 
   /**

@@ -49,6 +49,17 @@ import {
 /** Active panel displayed inside {@link MJInboxRulesController}. */
 export type InboxUtilityModalMode = 'rules' | 'governance' | 'search' | 'shortcuts';
 
+/** Governance fields editable in the Governance Policy modal. */
+type EditableGovernanceField =
+  | 'AllowExternalAutoSend'
+  | 'RequireApprovalForExternal'
+  | 'AllowAgentDrafting'
+  | 'EnableAITriage'
+  | 'MaxAutoSendsPerHour'
+  | 'UndoWindowSeconds'
+  | 'DefaultTriagePromptID'
+  | 'DefaultDraftPromptID';
+
 /** Configuration passed into {@link MJInboxRulesController}. */
 export interface InboxRulesControllerOptions {
   IsOpen: boolean;
@@ -91,8 +102,10 @@ export class MJInboxRulesController {
   private newRuleActionValue = '';
   private ruleError: string | null = null;
 
-  // Governance draft edits
+  // Governance draft edits (baseline + dirty field tracking prevent untouched inherited fields from being written as user overrides)
+  private govBaseline: InboxGovernancePolicyModel;
   private govDraft: InboxGovernancePolicyModel;
+  private readonly govDirtyFields = new Set<EditableGovernanceField>();
   private govError: string | null = null;
 
   // Unified search state
@@ -109,6 +122,7 @@ export class MJInboxRulesController {
       Threads: [...options.Threads],
       ChannelTypes: [...options.ChannelTypes],
     };
+    this.govBaseline = { ...options.Governance.EffectivePolicy };
     this.govDraft = { ...options.Governance.EffectivePolicy };
   }
 
@@ -119,6 +133,7 @@ export class MJInboxRulesController {
 
   public Update(next: Partial<InboxRulesControllerOptions>): void {
     const wasOpen = this.options.IsOpen;
+    const prevMode = this.options.Mode;
     this.options = {
       ...this.options,
       ...next,
@@ -134,8 +149,12 @@ export class MJInboxRulesController {
       Threads: next.Threads ? [...next.Threads] : this.options.Threads,
       ChannelTypes: next.ChannelTypes ? [...next.ChannelTypes] : this.options.ChannelTypes,
     };
-    if (next.Governance && (!wasOpen || this.options.Mode !== 'governance')) {
-      this.govDraft = { ...next.Governance.EffectivePolicy };
+    const enteringGovernance =
+      this.options.IsOpen &&
+      this.options.Mode === 'governance' &&
+      (!wasOpen || prevMode !== 'governance');
+    if (enteringGovernance || (next.Governance && (!wasOpen || this.options.Mode !== 'governance'))) {
+      this.resetGovernanceDraft(this.options.Governance.EffectivePolicy);
     }
     // Avoid clobbering user input while rules/governance/search modal is actively open.
     if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && next.Mode === undefined) {
@@ -149,7 +168,7 @@ export class MJInboxRulesController {
     this.options.IsOpen = true;
     this.ruleError = null;
     this.govError = null;
-    this.govDraft = { ...this.options.Governance.EffectivePolicy };
+    this.resetGovernanceDraft(this.options.Governance.EffectivePolicy);
     if (mode === 'search') {
       this.searchQuery = '';
       this.searchResults = SearchInboxWorkspace('', this.options.Threads, this.options.ChannelTypes);
@@ -472,6 +491,7 @@ export class MJInboxRulesController {
     checkbox.dataset['testid'] = `inbox-gov-input-${field}`;
     this.listeners.Add(checkbox, 'change', () => {
       this.govDraft = { ...this.govDraft, [field]: checkbox.checked };
+      this.updateGovDirtyField(field);
     });
 
     row.append(left, checkbox);
@@ -509,9 +529,12 @@ export class MJInboxRulesController {
     input.value = String(value);
     input.dataset['testid'] = `inbox-gov-input-${field}`;
     this.listeners.Add(input, 'input', () => {
-      const parsed = Number(input.value);
+      const raw = input.value.trim();
+      if (raw === '') return;
+      const parsed = Number(raw);
       if (Number.isFinite(parsed)) {
         this.govDraft = { ...this.govDraft, [field]: parsed };
+        this.updateGovDirtyField(field);
       }
     });
 
@@ -549,6 +572,7 @@ export class MJInboxRulesController {
 
     this.listeners.Add(select, 'change', () => {
       this.govDraft = { ...this.govDraft, [field]: select.value || null };
+      this.updateGovDirtyField(field);
     });
 
     row.appendChild(select);
@@ -729,8 +753,67 @@ export class MJInboxRulesController {
     }
   }
 
+  private resetGovernanceDraft(policy: InboxGovernancePolicyModel): void {
+    this.govBaseline = { ...policy };
+    this.govDraft = { ...policy };
+    this.govDirtyFields.clear();
+  }
+
+  private isGovFieldChanged(field: EditableGovernanceField): boolean {
+    if (field === 'DefaultTriagePromptID' || field === 'DefaultDraftPromptID') {
+      const draftVal = this.govDraft[field];
+      const baseVal = this.govBaseline[field];
+      if (draftVal === null && baseVal === null) return false;
+      return !InboxIdsEqual(draftVal, baseVal);
+    }
+    return this.govDraft[field] !== this.govBaseline[field];
+  }
+
+  private updateGovDirtyField(field: EditableGovernanceField): void {
+    if (this.isGovFieldChanged(field)) {
+      this.govDirtyFields.add(field);
+    } else {
+      this.govDirtyFields.delete(field);
+    }
+  }
+
+  private buildChangedGovernancePatch(): Partial<InboxGovernancePolicyModel> {
+    const patch: Partial<InboxGovernancePolicyModel> = {};
+    for (const field of this.govDirtyFields) {
+      if (!this.isGovFieldChanged(field)) continue;
+      switch (field) {
+        case 'AllowExternalAutoSend':
+          patch.AllowExternalAutoSend = this.govDraft.AllowExternalAutoSend;
+          break;
+        case 'RequireApprovalForExternal':
+          patch.RequireApprovalForExternal = this.govDraft.RequireApprovalForExternal;
+          break;
+        case 'AllowAgentDrafting':
+          patch.AllowAgentDrafting = this.govDraft.AllowAgentDrafting;
+          break;
+        case 'EnableAITriage':
+          patch.EnableAITriage = this.govDraft.EnableAITriage;
+          break;
+        case 'MaxAutoSendsPerHour':
+          patch.MaxAutoSendsPerHour = this.govDraft.MaxAutoSendsPerHour;
+          break;
+        case 'UndoWindowSeconds':
+          patch.UndoWindowSeconds = this.govDraft.UndoWindowSeconds;
+          break;
+        case 'DefaultTriagePromptID':
+          patch.DefaultTriagePromptID = this.govDraft.DefaultTriagePromptID;
+          break;
+        case 'DefaultDraftPromptID':
+          patch.DefaultDraftPromptID = this.govDraft.DefaultDraftPromptID;
+          break;
+      }
+    }
+    return patch;
+  }
+
   private async saveGovernance(): Promise<void> {
-    const clamped = ClampUserGovernancePatch(this.options.Governance, this.govDraft);
+    const proposed = this.buildChangedGovernancePatch();
+    const clamped = ClampUserGovernancePatch(this.options.Governance, proposed);
     const before = new BeforeGovernanceSaveEventArgs(clamped);
     this.options.OnBeforeGovernanceSave?.(before);
     if (before.Cancel) return;
@@ -745,8 +828,10 @@ export class MJInboxRulesController {
 
     if (normalized.Success && normalized.Governance) {
       this.options.Governance = normalized.Governance;
-      this.govDraft = { ...normalized.Governance.EffectivePolicy };
+      this.resetGovernanceDraft(normalized.Governance.EffectivePolicy);
       this.options.OnGovernanceResolved?.(normalized.Governance);
+    } else if (normalized.Success) {
+      this.resetGovernanceDraft({ ...this.govBaseline, ...clamped });
     }
 
     this.options.OnAfterGovernanceSave?.(new AfterGovernanceSaveEventArgs(clamped, normalized.Success));

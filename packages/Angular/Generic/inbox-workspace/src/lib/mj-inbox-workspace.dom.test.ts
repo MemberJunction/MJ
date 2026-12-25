@@ -2886,4 +2886,140 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       fixture.destroy();
     }
   });
+
+  it('Cycle 7 F-1 & F-2 (UI modal -> adapter): editing UndoWindowSeconds and MaxAutoSendsPerHour omits untouched inherited fields and does not ratchet against prior user limits', async () => {
+    const saveGovInputs: Array<Record<string, unknown>> = [];
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ThreadsJSON: '[]', ThreadSummariesJSON: '[]', TotalCount: 0 } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              EffectivePolicyJSON: JSON.stringify({
+                UndoWindowSeconds: 30,
+                MaxAutoSendsPerHour: 5,
+                DefaultTriagePromptID: 'ORG-A',
+                DefaultDraftPromptID: 'ORG-DRAFT-A',
+              }),
+              LockedByTierJSON: JSON.stringify({
+                AllowExternalAutoSend: 'Organization',
+                RequireApprovalForExternal: 'Organization',
+                UndoWindowSeconds: 'Organization',
+                MaxAutoSendsPerHour: 'Organization',
+              }),
+              AppliedPolicyIDsJSON: '["org-1","user-policy-existing-1"]',
+            },
+          };
+        case 'Inbox.SaveGovernancePolicy': {
+          saveGovInputs.push({ ...input });
+          const nextUndo = Math.max(10, Number(input['UndoWindowSeconds'] ?? 30));
+          const nextCap = Math.min(50, Number(input['MaxAutoSendsPerHour'] ?? 5));
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              PolicyID: 'user-policy-existing-1',
+              EffectivePolicyJSON: JSON.stringify({
+                UndoWindowSeconds: nextUndo,
+                MaxAutoSendsPerHour: nextCap,
+                DefaultTriagePromptID: 'ORG-A',
+                DefaultDraftPromptID: 'ORG-DRAFT-A',
+              }),
+              LockedByTierJSON: JSON.stringify({
+                AllowExternalAutoSend: 'Organization',
+                RequireApprovalForExternal: 'Organization',
+                UndoWindowSeconds: 'Organization',
+                MaxAutoSendsPerHour: 'Organization',
+              }),
+            },
+          };
+        }
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+
+    try {
+      await comp.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      fixture.detectChanges();
+
+      const undoInput = el.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-UndoWindowSeconds"]')!;
+      undoInput.value = '15';
+      undoInput.dispatchEvent(new Event('input'));
+
+      const capInput = el.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-MaxAutoSendsPerHour"]')!;
+      capInput.value = '20';
+      capInput.dispatchEvent(new Event('input'));
+
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(saveGovInputs).toHaveLength(1);
+      expect(saveGovInputs[0]!['UndoWindowSeconds']).toBe(15);
+      expect(saveGovInputs[0]!['MaxAutoSendsPerHour']).toBe(20);
+      // Untouched inherited prompts & toggles MUST NOT be copied into the SaveGovernancePolicy call
+      expect(Object.prototype.hasOwnProperty.call(saveGovInputs[0], 'DefaultTriagePromptID')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(saveGovInputs[0], 'DefaultDraftPromptID')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(saveGovInputs[0], 'EnableAITriage')).toBe(false);
+      expect(comp.WorkspaceData.Governance.EffectivePolicy.UndoWindowSeconds).toBe(15);
+      expect(comp.WorkspaceData.Governance.EffectivePolicy.MaxAutoSendsPerHour).toBe(20);
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

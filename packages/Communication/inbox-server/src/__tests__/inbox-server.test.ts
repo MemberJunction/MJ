@@ -11343,4 +11343,126 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     };
     expect(platformEffective.DefaultTriagePromptID).toBeNull();
   });
+
+  it('Slice I3 Cycle 7 F-1 & F-2: new User governance row uses monotonic-identity defaults so partial user saves inherit org updates and allow relaxing user bounds within org limits', async () => {
+    const alice = makeUser(USER_ALICE_ID);
+    const orgPolicyRow: FakeRecord = {
+      ...makePolicy({
+        ID: ORG_POLICY_ID,
+        ScopeLevel: 'Organization',
+        AllowExternalAutoSend: false,
+        AllowInternalAutoSend: true,
+        AllowAgentDrafting: true,
+        RequireApprovalForExternal: true,
+        MaxAutoSendsPerHour: 50,
+        UndoWindowSeconds: 10,
+        BodyRetentionDays: 365,
+        EnableAITriage: true,
+        DefaultTriagePromptID: 'ORG-A',
+        DefaultDraftPromptID: 'ORG-DRAFT-A',
+      }),
+      Save: async () => true,
+    };
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [orgPolicyRow],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+
+    // 1. First save creates Alice's User row changing ONLY UndoWindowSeconds (30) and MaxAutoSendsPerHour (5)
+    const firstSave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 30,
+        MaxAutoSendsPerHour: 5,
+      },
+      { provider, user: alice },
+    );
+    expect(firstSave.Success).toBe(true);
+    expect(firstSave.Output?.Success).toBe(true);
+    const userPolicyId = firstSave.Output!.PolicyID!;
+    const firstEffective = JSON.parse(firstSave.Output!.EffectivePolicyJSON!) as {
+      UndoWindowSeconds: number;
+      MaxAutoSendsPerHour: number;
+      EnableAITriage: boolean;
+      AllowInternalAutoSend: boolean;
+      BodyRetentionDays: number;
+      DefaultTriagePromptID: string | null;
+    };
+    expect(firstEffective.UndoWindowSeconds).toBe(30);
+    expect(firstEffective.MaxAutoSendsPerHour).toBe(5);
+    expect(firstEffective.EnableAITriage).toBe(true);
+    expect(firstEffective.AllowInternalAutoSend).toBe(true);
+    expect(firstEffective.BodyRetentionDays).toBe(365);
+    expect(firstEffective.DefaultTriagePromptID).toBe('ORG-A');
+
+    // Stored User row did NOT copy ORG-A into DefaultTriagePromptID!
+    const storedUserRow = tables['MJ: Inbox Governance Policies']!.find((r) => r.ID === userPolicyId)!;
+    expect(storedUserRow['DefaultTriagePromptID']).toBeNull();
+
+    // 2. When Organization switches DefaultTriagePromptID from ORG-A -> ORG-B, Alice inherits ORG-B!
+    orgPolicyRow['DefaultTriagePromptID'] = 'ORG-B';
+    const afterOrgSwitch = await LoadAndResolveEffectiveInboxPolicy(provider, alice);
+    expect(afterOrgSwitch.EffectivePolicy.DefaultTriagePromptID).toBe('ORG-B');
+
+    // 3. Relaxing user limits within org bounds (undo 30 -> 15, cap 5 -> 20) succeeds and resolves to 15 / 20
+    const relaxSave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: userPolicyId,
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 15,
+        MaxAutoSendsPerHour: 20,
+      },
+      { provider, user: alice },
+    );
+    expect(relaxSave.Success).toBe(true);
+    const relaxedEffective = JSON.parse(relaxSave.Output!.EffectivePolicyJSON!) as {
+      UndoWindowSeconds: number;
+      MaxAutoSendsPerHour: number;
+      DefaultTriagePromptID: string | null;
+    };
+    expect(relaxedEffective.UndoWindowSeconds).toBe(15);
+    expect(relaxedEffective.MaxAutoSendsPerHour).toBe(20);
+    expect(relaxedEffective.DefaultTriagePromptID).toBe('ORG-B');
+
+    // 4. Editing outside org bounds (undo 3 < 10, cap 99 > 50) still resolves to org bounds (10 / 50)
+    const outsideSave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: userPolicyId,
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 3,
+        MaxAutoSendsPerHour: 99,
+      },
+      { provider, user: alice },
+    );
+    expect(outsideSave.Success).toBe(true);
+    const outsideEffective = JSON.parse(outsideSave.Output!.EffectivePolicyJSON!) as {
+      UndoWindowSeconds: number;
+      MaxAutoSendsPerHour: number;
+    };
+    expect(outsideEffective.UndoWindowSeconds).toBe(10);
+    expect(outsideEffective.MaxAutoSendsPerHour).toBe(50);
+
+    // 5. A user who only saves UndoWindowSeconds (never touching MaxAutoSendsPerHour) automatically
+    //    receives later Organization increases to MaxAutoSendsPerHour (50 -> 120)
+    const bob = makeUser(USER_BOB_ID);
+    const bobSave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 15,
+      },
+      { provider, user: bob },
+    );
+    expect(bobSave.Success).toBe(true);
+    const bobInitial = JSON.parse(bobSave.Output!.EffectivePolicyJSON!) as { MaxAutoSendsPerHour: number };
+    expect(bobInitial.MaxAutoSendsPerHour).toBe(50);
+
+    orgPolicyRow['MaxAutoSendsPerHour'] = 120;
+    const bobAfterOrgIncrease = await LoadAndResolveEffectiveInboxPolicy(provider, bob);
+    expect(bobAfterOrgIncrease.EffectivePolicy.MaxAutoSendsPerHour).toBe(120);
+    expect(bobAfterOrgIncrease.EffectivePolicy.UndoWindowSeconds).toBe(15);
+  });
 });

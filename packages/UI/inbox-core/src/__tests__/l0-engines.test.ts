@@ -469,9 +469,130 @@ describe('L0 3-Tier Monotonic Governance Engine', () => {
       DefaultDraftPromptID: 'prompt-custom',
     });
     expect(clamped.AllowExternalAutoSend).toBeUndefined();
-    expect(clamped.MaxAutoSendsPerHour).toBe(2);
-    expect(clamped.UndoWindowSeconds).toBe(15);
+    // Numeric values are sanitized without clamping against EffectivePolicy so the server /
+    // monotonic resolver enforces upper-tier bounds without ratcheting against the user's own row.
+    expect(clamped.MaxAutoSendsPerHour).toBe(99);
+    expect(clamped.UndoWindowSeconds).toBe(3);
     expect(clamped.DefaultDraftPromptID).toBe('prompt-custom');
+
+    const reResolvedOutOfBounds = ResolveMonotonicGovernancePolicy([
+      {
+        ID: 'org',
+        Name: 'Org Default',
+        ScopeLevel: 'Organization',
+        Priority: 10,
+        IsActive: true,
+        Policy: {
+          AllowExternalAutoSend: false,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 10,
+          AllowAgentDrafting: true,
+          EnableAITriage: true,
+        },
+      },
+      {
+        ID: 'dept',
+        Name: 'Legal Dept',
+        ScopeLevel: 'Department',
+        Priority: 20,
+        IsActive: true,
+        Policy: {
+          MaxAutoSendsPerHour: 2,
+          UndoWindowSeconds: 15,
+          AllowAgentDrafting: false,
+        },
+      },
+      {
+        ID: 'user',
+        Name: 'User Prefs',
+        ScopeLevel: 'User',
+        Priority: 100,
+        IsActive: true,
+        Policy: clamped,
+      },
+    ]);
+    expect(reResolvedOutOfBounds.EffectivePolicy.MaxAutoSendsPerHour).toBe(2);
+    expect(reResolvedOutOfBounds.EffectivePolicy.UndoWindowSeconds).toBe(15);
+    expect(reResolvedOutOfBounds.EffectivePolicy.DefaultDraftPromptID).toBe('prompt-custom');
+  });
+
+  it('Cycle 7 F-1: does not ratchet MaxAutoSendsPerHour or UndoWindowSeconds against the user own row while preserving org bounds', () => {
+    const orgRow = {
+      ID: 'org',
+      Name: 'Org Default',
+      ScopeLevel: 'Organization' as const,
+      Priority: 10,
+      IsActive: true,
+      Policy: {
+        MaxAutoSendsPerHour: 50,
+        UndoWindowSeconds: 10,
+        AllowExternalAutoSend: false,
+        RequireApprovalForExternal: true,
+      },
+    };
+    const initialUserRow = {
+      ID: 'user',
+      Name: 'User Prefs',
+      ScopeLevel: 'User' as const,
+      Priority: 100,
+      IsActive: true,
+      Policy: {
+        MaxAutoSendsPerHour: 5,
+        UndoWindowSeconds: 30,
+      },
+    };
+
+    const initialResolved = ResolveMonotonicGovernancePolicy([orgRow, initialUserRow]);
+    expect(initialResolved.EffectivePolicy.UndoWindowSeconds).toBe(30);
+    expect(initialResolved.EffectivePolicy.MaxAutoSendsPerHour).toBe(5);
+    expect(initialResolved.LockedByTier.UndoWindowSeconds).toBe('Organization');
+    expect(initialResolved.LockedByTier.MaxAutoSendsPerHour).toBe('Organization');
+
+    // Editing within org bounds (undo 30 -> 15, cap 5 -> 20) MUST NOT be ratcheted back to 30 / 5!
+    const relaxedWithinOrgPatch = ClampUserGovernancePatch(initialResolved, {
+      UndoWindowSeconds: 15,
+      MaxAutoSendsPerHour: 20,
+    });
+    expect(relaxedWithinOrgPatch).toEqual({
+      UndoWindowSeconds: 15,
+      MaxAutoSendsPerHour: 20,
+    });
+
+    const resolvedAfterRelax = ResolveMonotonicGovernancePolicy([
+      orgRow,
+      { ...initialUserRow, Policy: { ...initialUserRow.Policy, ...relaxedWithinOrgPatch } },
+    ]);
+    expect(resolvedAfterRelax.EffectivePolicy.UndoWindowSeconds).toBe(15);
+    expect(resolvedAfterRelax.EffectivePolicy.MaxAutoSendsPerHour).toBe(20);
+
+    // Editing outside org bounds (undo 3 < org 10, cap 99 > org 50) still resolves to org bounds (10 / 50)
+    const outsideOrgPatch = ClampUserGovernancePatch(resolvedAfterRelax, {
+      UndoWindowSeconds: 3,
+      MaxAutoSendsPerHour: 99,
+    });
+    expect(outsideOrgPatch).toEqual({
+      UndoWindowSeconds: 3,
+      MaxAutoSendsPerHour: 99,
+    });
+
+    const resolvedOutsideOrg = ResolveMonotonicGovernancePolicy([
+      orgRow,
+      { ...initialUserRow, Policy: { ...initialUserRow.Policy, ...outsideOrgPatch } },
+    ]);
+    expect(resolvedOutsideOrg.EffectivePolicy.UndoWindowSeconds).toBe(10);
+    expect(resolvedOutsideOrg.EffectivePolicy.MaxAutoSendsPerHour).toBe(50);
+
+    // Negative values clamp to 0 and fractional numbers floor cleanly; non-finite values are omitted
+    const sanitizedInvalid = ClampUserGovernancePatch(initialResolved, {
+      UndoWindowSeconds: -5,
+      MaxAutoSendsPerHour: 12.9,
+      BusyChatCollapseThreshold: Number.NaN,
+    });
+    expect(sanitizedInvalid).toEqual({
+      UndoWindowSeconds: 0,
+      MaxAutoSendsPerHour: 12,
+    });
   });
 });
 
