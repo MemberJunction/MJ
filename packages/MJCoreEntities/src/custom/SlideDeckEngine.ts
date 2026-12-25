@@ -50,7 +50,13 @@ export type OrganizationBrandThemeSeeds = CoreOrganizationBrandThemeSeeds;
 export type SlideMasterSpec = CoreSlideMasterSpec;
 export type SlideDeckBrandKitBindingOptions = CoreSlideDeckBrandKitBindingOptions;
 export type SlideDeckBrandEditorialGuidance = CoreSlideDeckBrandEditorialGuidance;
-export type StandaloneHtmlDeckOptions = CoreStandaloneHtmlDeckOptions;
+export type StandaloneHtmlDeckOptions = Omit<
+    CoreStandaloneHtmlDeckOptions,
+    'ContextUser' | 'Provider'
+> & {
+    ContextUser?: UserInfo | null;
+    Provider?: IMetadataProvider | null;
+};
 export type StandaloneHtmlDeckResult = CoreStandaloneHtmlDeckResult;
 export type SlideRegionSpec = CoreSlideRegionSpec;
 export type SlideSpec = CoreSlideSpec;
@@ -58,8 +64,20 @@ export type SlideDeckSpec = CoreSlideDeckSpec;
 export type SlideDeckOutlineSummary = CoreSlideDeckOutlineSummary;
 export type SlideLayoutMetadata = CoreSlideLayoutMetadata;
 export type FrozenBlockExportVerificationResult = CoreFrozenBlockExportVerificationResult;
-export type FrozenBlockExportVerificationOptions = CoreFrozenBlockExportVerificationOptions;
-export type SlideDeckPptxExportOptions = CoreSlideDeckPptxExportOptions;
+export type FrozenBlockExportVerificationOptions = Omit<
+    CoreFrozenBlockExportVerificationOptions,
+    'ContextUser' | 'Provider'
+> & {
+    ContextUser?: UserInfo | null;
+    Provider?: IMetadataProvider | null;
+};
+export type SlideDeckPptxExportOptions = Omit<
+    CoreSlideDeckPptxExportOptions,
+    'ContextUser' | 'Provider'
+> & {
+    ContextUser?: UserInfo | null;
+    Provider?: IMetadataProvider | null;
+};
 
 export const SLIDE_LAYOUT_CATALOG = CORE_SLIDE_LAYOUT_CATALOG;
 export const SLIDE_DECK_THEME_PRESETS = CORE_SLIDE_DECK_THEME_PRESETS;

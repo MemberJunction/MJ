@@ -154,13 +154,25 @@ export type SpreadsheetNamedRangeSpec = CoreSpreadsheetNamedRangeSpec;
 export type WorksheetSpec = CoreWorksheetSpec;
 export type WorkbookSpec = CoreWorkbookSpec;
 export type ParsedMjCustomFunctionCall = CoreParsedMjCustomFunctionCall;
-export type SpreadsheetImportRangeRequest = CoreSpreadsheetImportRangeRequest;
+export type SpreadsheetImportRangeRequest = Omit<
+    CoreSpreadsheetImportRangeRequest,
+    'ContextUser' | 'Provider'
+> & {
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider | null;
+};
 export type ParsedMjAiFormulaCall = CoreParsedMjAiFormulaCall;
 export type SpreadsheetMjEvaluationOptions = CoreSpreadsheetMjEvaluationOptions;
 export type SpreadsheetAiEvaluationOptions = CoreSpreadsheetAiEvaluationOptions;
 export type SpreadsheetAiEvaluationResult = CoreSpreadsheetAiEvaluationResult;
 export type RefreshLiveTablesOptions = CoreRefreshLiveTablesOptions;
-export type SpreadsheetXlsxExportOptions = CoreSpreadsheetXlsxExportOptions;
+export type SpreadsheetXlsxExportOptions = Omit<
+    CoreSpreadsheetXlsxExportOptions,
+    'ContextUser' | 'Provider'
+> & {
+    ContextUser?: UserInfo | null;
+    Provider?: IMetadataProvider | null;
+};
 export type SpreadsheetWorkerIsolationRunner = CoreSpreadsheetWorkerIsolationRunner;
 export type ParsedSparklineValue = CoreParsedSparklineValue;
 
