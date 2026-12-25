@@ -1163,6 +1163,136 @@ export interface TestRunOutputItem {
   metadata?: Record<string, unknown>;
 }
 
+// ============================================================================
+// WORLD FIXTURE CLAIMING SYSTEM
+// ============================================================================
+
+/** Lifecycle state of a claimable world fixture record. */
+export type WorldClaimStatus = 'available' | 'claimed' | 'mutated' | 'released';
+
+/** Allowed scalar predicate/field value types for world fixture claiming. */
+export type WorldClaimScalarValue = string | number | boolean | null;
+
+/** Field map stored on a claimable world fixture record. */
+export type WorldClaimFieldMap = Record<string, WorldClaimScalarValue>;
+
+/** Read-only predicate/update map passed into world fixture claim operations. */
+export type WorldClaimPredicates = Readonly<Record<string, WorldClaimScalarValue>>;
+
+/**
+ * Snapshot of a single fixture record tracked in a world claim pool.
+ * Canonical read-only records (`CanonicalReadOnly: true`, corresponding to
+ * manifest `Scratch: false`) are immutable and must never be handed out for mutation.
+ */
+export interface WorldClaimRecord {
+  /** MemberJunction entity name (e.g., `'MJ: Queries'`, `'Common: People'`). */
+  EntityName: string;
+
+  /** Record primary key value (UUID or composite string key). */
+  PrimaryKeyID: string;
+
+  /** Scalar fields indexed for predicate matching and updated on mutation/release. */
+  Fields: WorldClaimFieldMap;
+
+  /** Current claim lifecycle status. */
+  Status: WorldClaimStatus;
+
+  /** True when the record is canonical read-only world state (`Scratch: false`). */
+  CanonicalReadOnly: boolean;
+
+  /** Identifier of the test/worker that currently holds the claim lease. */
+  ClaimedBy?: string;
+
+  /** Opaque per-claim fencing token required for `MarkMutated` / `Release`. */
+  ClaimToken?: string;
+
+  /** ISO-8601 timestamp when the current claim was acquired. */
+  ClaimedAt?: string;
+
+  /** ISO-8601 timestamp when the current claim lease expires and may be reclaimed. */
+  LeaseExpiresAt?: string;
+}
+
+/** Options controlling a single `Claim` or atomic `ClaimGraph` operation. */
+export interface WorldClaimOptions {
+  /** Logical owner identifier (e.g., worker ID, test run ID) stored on the lease. */
+  OwnerId?: string;
+
+  /** Lease duration in milliseconds before an un-mutated `'claimed'` record can be reclaimed. */
+  LeaseMs?: number;
+
+  /**
+   * Optional factory invoked when no eligible pool record matches `predicates`.
+   * The returned record is registered as a claimed mutable pool entry and wrapped in a handle.
+   */
+  Mint?: () => Promise<WorldClaimRecord>;
+}
+
+/** Specification for one node inside an atomic {@link WorldClaimClient.ClaimGraph} request. */
+export interface WorldClaimGraphNodeSpec {
+  /** Unique alias naming this node in the returned handle map. */
+  Alias: string;
+
+  /** MemberJunction entity name to claim from. */
+  EntityName: string;
+
+  /** Field predicates that the claimed record must satisfy. */
+  Predicates: WorldClaimPredicates;
+
+  /** Optional alias of a parent node that must be claimed before this node. */
+  ParentAlias?: string;
+
+  /**
+   * Field on this entity whose value must match the claimed parent node's `PrimaryKeyID`.
+   * Required when `ParentAlias` is specified.
+   */
+  ForeignKeyField?: string;
+}
+
+/** Lease handle returned when a mutable world fixture record is successfully claimed. */
+export interface WorldClaimHandle {
+  /** Snapshot of the claimed fixture record at the moment of acquisition. */
+  Record: WorldClaimRecord;
+
+  /** Opaque fencing token bound to this lease acquisition. */
+  ClaimToken: string;
+
+  /**
+   * Marks the record as `'mutated'` so it is excluded from expired-lease reclamation
+   * and merges optional `updatedFields` for future predicate evaluation.
+   */
+  MarkMutated(updatedFields?: WorldClaimPredicates): Promise<void>;
+
+  /**
+   * Releases the lease back to `'released'` (eligible for future claims matching its
+   * updated fields) and merges optional `updatedFields`.
+   */
+  Release(updatedFields?: WorldClaimPredicates): Promise<void>;
+}
+
+/**
+ * Client facade exposed on {@link SuiteFixtureContext.World} for mutex-style
+ * atomic claiming of mutable world fixture records.
+ */
+export interface WorldClaimClient {
+  /** Atomically claims a single mutable record matching `entityName` and `predicates`. */
+  Claim(
+    entityName: string,
+    predicates: WorldClaimPredicates,
+    options?: WorldClaimOptions
+  ): Promise<WorldClaimHandle>;
+
+  /**
+   * Atomically claims an interconnected graph of records. If any node fails to
+   * match or cannot be claimed, all earlier node claims acquired during this call
+   * are rolled back before the error propagates.
+   */
+  ClaimGraph(
+    nodes: ReadonlyArray<WorldClaimGraphNodeSpec>,
+    options?: WorldClaimOptions
+  ): Promise<Readonly<Record<string, WorldClaimHandle>>>;
+}
+
 /**
  * Per-suite-run fixture state established by a driver's `SetupSuite` and torn down
  * (guaranteed, via a `finally` in `TestEngine.RunSuite`) by `TeardownSuite`. Threaded
@@ -1192,4 +1322,10 @@ export interface SuiteFixtureContext {
    * A version published after the suite starts does not replace these.
    */
   PinnedRubricVersions?: Record<string, { id: string; label: string }>;
+
+  /**
+   * Optional mutex-style fixture claim client allowing parallel mutating tests to
+   * claim exclusive leases on pool records without tearing down the shared world.
+   */
+  World?: WorldClaimClient;
 }
