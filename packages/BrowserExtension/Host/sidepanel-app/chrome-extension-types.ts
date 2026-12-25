@@ -73,6 +73,8 @@ export interface LivePageContextDossier {
   MatchedInMJ: boolean;
   MatchedRecordID: string | null;
   MatchedEntityName: string | null;
+  /** Non-null when Stage 1 entity lookup failed (`Success === false`), distinct from unmatched. */
+  LookupError?: string | null;
   Fields: Record<string, string>;
   FieldEntries: Array<{ Key: string; Value: string }>;
   Facets: LiveBraidedFacetGroup[];
@@ -129,6 +131,8 @@ export interface ConnectedAppProviderItem {
   Key: string;
   ProviderKeys: string[];
   AllowedProviderKeys?: string[];
+  /** False when the brand's `EnabledContextProviders` allowlist excludes this app. */
+  AllowedByPolicy: boolean;
   OpenAppSlug: string;
   FriendlyName: string;
   FriendlyDescription: string;

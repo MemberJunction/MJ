@@ -38,20 +38,29 @@ export class LinkedInPageExtractor extends BaseBrowserPageExtractor {
             signalsByKey['FullUrl'] = canonicalLinkedInUrl;
             signalsByKey['signal_0'] = canonicalLinkedInUrl;
             candidateEntityFields['LinkedInURL'] = canonicalLinkedInUrl;
+            const handle = this.ExtractLinkedInHandle(canonicalLinkedInUrl);
+            if (handle) {
+                signalsByKey['LinkedInHandle'] = handle;
+            }
         }
 
         rule.Signals.forEach((sig, index) => {
             const val = this.ExtractSingleSignal(snapshot, sig);
             if (val !== null && val.length > 0) {
-                signalsByKey[`signal_${index}`] = sig.Source === 'FullUrl' && canonicalLinkedInUrl
+                const resolved = sig.Source === 'FullUrl' && canonicalLinkedInUrl
                     ? canonicalLinkedInUrl
                     : val;
-                signalsByKey[sig.Source] = signalsByKey[`signal_${index}`];
+                signalsByKey[`signal_${index}`] = resolved;
+                signalsByKey[sig.Source] = resolved;
+                if (sig.Key) {
+                    signalsByKey[sig.Key] = resolved;
+                }
             }
         });
 
         // Parse LinkedIn title format: "Jane Doe - VP of Engineering - Acme Corp | LinkedIn"
         const rawTitle =
+            snapshot.CapturedSignals['PrimaryHeading'] ??
             snapshot.CapturedSignals['h1'] ??
             snapshot.OpenGraph['og:title'] ??
             snapshot.OpenGraph['title'] ??
@@ -61,15 +70,21 @@ export class LinkedInPageExtractor extends BaseBrowserPageExtractor {
             const parsed = this.ParseLinkedInTitle(rawTitle);
             if (parsed.FullName) {
                 candidateEntityFields['Name'] = parsed.FullName;
+                candidateEntityFields['DisplayName'] = parsed.FullName;
+                signalsByKey['DisplayName'] = parsed.FullName;
+                signalsByKey['FullName'] = parsed.FullName;
                 if (parsed.FirstName) {
                     candidateEntityFields['FirstName'] = parsed.FirstName;
+                    signalsByKey['FirstName'] = parsed.FirstName;
                 }
                 if (parsed.LastName) {
                     candidateEntityFields['LastName'] = parsed.LastName;
+                    signalsByKey['LastName'] = parsed.LastName;
                 }
             }
             if (parsed.HeadlineOrTitle) {
                 candidateEntityFields['Title'] = parsed.HeadlineOrTitle;
+                signalsByKey['Headline'] = parsed.HeadlineOrTitle;
             }
             if (parsed.Company) {
                 candidateEntityFields['Organization'] = parsed.Company;
@@ -78,19 +93,45 @@ export class LinkedInPageExtractor extends BaseBrowserPageExtractor {
 
         // Allow explicit DOM signal overrides when captured
         if (snapshot.CapturedSignals['headline']) {
-            candidateEntityFields['Title'] = snapshot.CapturedSignals['headline'].trim();
+            const trimmedHeadline = snapshot.CapturedSignals['headline'].trim();
+            candidateEntityFields['Title'] = trimmedHeadline;
+            signalsByKey['Headline'] = trimmedHeadline;
         }
         if (snapshot.CapturedSignals['company']) {
             candidateEntityFields['Organization'] = snapshot.CapturedSignals['company'].trim();
         }
         if (snapshot.CapturedSignals['location']) {
-            candidateEntityFields['Location'] = snapshot.CapturedSignals['location'].trim();
+            const trimmedLoc = snapshot.CapturedSignals['location'].trim();
+            candidateEntityFields['Location'] = trimmedLoc;
+            signalsByKey['Location'] = trimmedLoc;
         }
 
         return {
             SignalsByKey: signalsByKey,
             CandidateEntityFields: candidateEntityFields,
         };
+    }
+
+    /**
+     * Extracts the profile or company slug from a canonicalized LinkedIn `/in/<slug>` or `/company/<slug>` URL.
+     */
+    public ExtractLinkedInHandle(url: string): string {
+        if (!url) {
+            return '';
+        }
+        try {
+            const parsed = new URL(url);
+            const pathSegments = parsed.pathname.split('/').filter((s) => s.length > 0);
+            if (
+                pathSegments.length >= 2 &&
+                (pathSegments[0].toLowerCase() === 'in' || pathSegments[0].toLowerCase() === 'company')
+            ) {
+                return StripTrailingSlashes(decodeURIComponent(pathSegments[1]).toLowerCase());
+            }
+        } catch {
+            // ignore invalid URL
+        }
+        return '';
     }
 
     /**

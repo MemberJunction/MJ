@@ -481,6 +481,22 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(BrowserContextEngine.Instance.GetActiveContextProviders().map((p) => p.ProviderKey)).toEqual([
             'inbox-capture',
         ]);
+
+        // Cycle 2 F-4: clicking disallowed toggles or "Turn On" CTA MUST be rejected and NEVER enable excluded providers!
+        comp.OnToggleConnectedApp('bizapps-common');
+        comp.OnEnableConnectedApp('bizapps-common');
+        comp.OnToggleConnectedApp('bizapps-sales');
+        comp.OnEnableConnectedApp('bizapps-events');
+        comp.OnToggleConnectedApp('mj-coach-marks');
+        expect(comp.IsConnectedAppEnabled('bizapps-common')).toBe(false);
+        expect(comp.IsConnectedAppAllowedByPolicy('bizapps-common')).toBe(false);
+        expect(comp.IsConnectedAppEnabled('bizapps-sales')).toBe(false);
+        expect(comp.IsConnectedAppEnabled('bizapps-events')).toBe(false);
+        expect(comp.IsConnectedAppEnabled('mj-coach-marks')).toBe(false);
+        expect(comp.ActiveConnectedAppCount).toBe(1);
+        expect(BrowserContextEngine.Instance.GetActiveContextProviders().map((p) => p.ProviderKey)).toEqual([
+            'inbox-capture',
+        ]);
         comp.ngOnDestroy();
 
         // Builder fixture shorthand aliases ['linkedin', 'hubspot'] resolve cleanly instead of disabling everything
@@ -810,5 +826,551 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         });
         expect(capturedJustification.length).toBeGreaterThan(10);
         expect(capturedJustification.toLowerCase()).not.toContain('memberjunction');
+    });
+
+    it('Cycle 2 F-1 & F-6: shows Lookup Error (not Not in platform) on Stage 1 query failure, and shows friendly entity labels in Level 1 while keeping raw entity names for Level 3', async () => {
+        let shouldFailQuery = true;
+        const tabUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const makeSnap = (): BrowserPageStateSnapshot => ({
+            Url: tabUrl,
+            Title: 'Henri Dubois - Master Affineur | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, active: true, windowId: 1, url: tabUrl }]),
+                sendMessage: vi.fn(async () => makeSnap()),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (shouldFailQuery) {
+                                    return {
+                                        Success: false,
+                                        TotalRowCount: 0,
+                                        Results: [],
+                                        ErrorMessage: `Simulated SQL failure on ${inp.EntityName}`,
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_A,
+                                                    DisplayName: 'Henri Dubois',
+                                                    Title: 'Master Affineur',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        Reflect.set(comp, 'installedAppNames', ['BizApps']);
+
+        // 1. Stage 1 query failure -> LookupError populated, NOT treated as unmatched
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.LookupError).toContain('Simulated SQL failure');
+        expect(comp.HeroSyncStatusLabel).toBe('Could not check workspace records');
+        expect(comp.HeroPrimaryMetric.Value).toBe('Check failed');
+
+        // 2. Stage 1 succeeds -> Hero uses friendly label 'Person' (ZERO 'MJ_BizApps_Common:' leak in Level 1!)
+        shouldFailQuery = false;
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.PageDossier?.MatchedEntityName).toBe('MJ_BizApps_Common: People');
+        expect(comp.HeroMatchedEntityLabel).toBe('Person');
+        expect(comp.HeroPrimaryMetric.Sub).toBe('Person');
+        expect(comp.HeroMatchedEntityLabel).not.toContain('MJ_BizApps_Common');
+        expect(comp.HeroPrimaryMetric.Sub).not.toContain('MJ_BizApps_Common');
+        expect(comp.GetFriendlyEntityLabel('MJ_BizApps_Common: Organizations')).toBe('Organization');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 2 F-2: honors installed Open App ContextRules from MJ: Applications targeting a custom entity with default providers enabled', async () => {
+        const tabUrl = 'https://fromageriesaintclair.fr/about';
+        const makeSnap = (): BrowserPageStateSnapshot => ({
+            Url: tabUrl,
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Fromagerie Saint-Clair',
+            OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 9, active: true, windowId: 1, url: tabUrl }]),
+                sendMessage: vi.fn(async () => makeSnap()),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const queriedEntities: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                queriedEntities.push(inp.EntityName);
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-custom-crm',
+                                                    Name: 'Custom CRM',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            ContextRules: [
+                                                                {
+                                                                    Key: 'common.organization.by-domain',
+                                                                    SourceApp: 'custom-crm',
+                                                                    Name: 'Custom CRM Account by Domain',
+                                                                    Priority: 15,
+                                                                    IsActive: true,
+                                                                    UrlMatch: {
+                                                                        IncludePatterns: ['*://*/*'],
+                                                                        ExcludePatterns: ['*://*.linkedin.com/in/*'],
+                                                                    },
+                                                                    Extractor: {
+                                                                        DriverClass: 'StandardPageExtractor',
+                                                                    },
+                                                                    EntityResolution: {
+                                                                        EntityName: 'CustomCRM: Accounts',
+                                                                        FilterTemplate: "AccountDomain = '{{HostnameRoot}}'",
+                                                                        MaxRows: 5,
+                                                                    },
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'CustomCRM: Accounts') {
+                                    expect(inp.ExtraFilter).toContain('fromageriesaintclair.fr');
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'acct-custom-42',
+                                                    Name: 'Fromagerie Saint-Clair SAS',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        // Default providers are ALL enabled; installed ContextRule redirects lookup to CustomCRM: Accounts!
+        expect(comp.IsConnectedAppEnabled('bizapps-common')).toBe(true);
+        await comp.ScanActiveTab();
+
+        expect(queriedEntities).toContain('MJ: Applications');
+        expect(queriedEntities).toContain('CustomCRM: Accounts');
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedEntityName).toBe('CustomCRM: Accounts');
+        expect(comp.PageDossier?.MatchedRecordID).toBe('acct-custom-42');
+        expect(comp.PageDossier?.DisplayName).toBe('Fromagerie Saint-Clair SAS');
+        expect(comp.HeroMatchedEntityLabel).toBe('Account');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 2 F-3: renders custom provider GetQuickActions(), executes them with working host callbacks, and handles rejected Execute promises cleanly', async () => {
+        const openedTabs: string[] = [];
+        const tabUrl = 'https://partners.example.org/accounts/saint-clair';
+        const snap: BrowserPageStateSnapshot = {
+            Url: tabUrl,
+            Title: 'Saint-Clair Partner Account',
+            Hostname: 'partners.example.org',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Saint-Clair Partner Account',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 12, active: true, windowId: 1, url: tabUrl }]),
+                sendMessage: vi.fn(async () => snap),
+                create: vi.fn(async (opts: { url: string }) => {
+                    openedTabs.push(opts.url);
+                    return { id: 99, url: opts.url };
+                }),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const executeSpy = vi.fn(async (ctx) => {
+            await ctx.OpenPortalUrl('/resource/record/PartnerAccounts/partner-77');
+            await ctx.OpenInboxCapture({ Mode: 'shared' });
+        });
+        const launchSpy = vi.fn(async (ctx) => {
+            await ctx.LaunchPlaybook('hubspot-oauth-setup', 1);
+        });
+        const rejectSpy = vi.fn(async () => {
+            throw new Error('Partner API unreachable');
+        });
+
+        class CustomActionProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'custom-partner-actions';
+            public readonly OpenAppSlug = 'partner-ops';
+            public readonly FriendlyName = 'Partner Ops';
+            public readonly FriendlyDescription = 'Quick partner actions';
+            public readonly DisplayName = 'Partner Ops Provider';
+            public readonly Priority = 14;
+
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: 'Partner Account Rule',
+                        UrlPattern: '*://partners.example.org/*',
+                        Signals: [{ Source: 'FullUrl', Normalize: 'StripTrailingSlash' }],
+                        TargetEntityName: 'PartnerAccounts',
+                        LookupFilterTemplate: "Url = '{{FullUrl}}'",
+                    },
+                ];
+            }
+
+            public override GetQuickActions(): ExtensionQuickAction[] {
+                return [
+                    {
+                        ActionKey: 'partner-sync-ticket',
+                        Label: 'Open Partner Ticket',
+                        Icon: 'fa-solid fa-ticket',
+                        Tone: 'Primary',
+                        Execute: executeSpy,
+                    },
+                    {
+                        ActionKey: 'partner-launch-guide',
+                        Label: 'Partner Walkthrough',
+                        Icon: 'fa-solid fa-compass',
+                        Tone: 'Secondary',
+                        Execute: launchSpy,
+                    },
+                    {
+                        ActionKey: 'partner-failing-action',
+                        Label: 'Failing Sync',
+                        Icon: 'fa-solid fa-bolt',
+                        Tone: 'Destructive',
+                        Execute: rejectSpy,
+                    },
+                ];
+            }
+        }
+
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(new CustomActionProvider());
+
+        const comp = createComponent();
+        comp.ExplorerOrigin = 'https://portal.example.org';
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        await comp.ScanActiveTab();
+
+        const visibleKeys = comp.VisibleProviderQuickActions.map((a) => a.ActionKey);
+        expect(visibleKeys).toContain('partner-sync-ticket');
+        expect(visibleKeys).toContain('partner-launch-guide');
+        expect(visibleKeys).toContain('partner-failing-action');
+
+        // 1. Execute primary custom action -> invokes OpenPortalUrl & OpenInboxCapture with working context
+        const primaryAction = comp.VisibleProviderQuickActions.find(
+            (a) => a.ActionKey === 'partner-sync-ticket'
+        )!;
+        expect(await comp.OnExecuteProviderQuickAction(primaryAction)).toBe(true);
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        expect(openedTabs).toContain('https://portal.example.org/resource/record/PartnerAccounts/partner-77');
+        expect(comp.ActiveTab).toBe('inbox');
+        expect(comp.InboxCaptureMode).toBe('shared');
+
+        // 2. Execute LaunchPlaybook callback -> switches to Guide tab at requested step index
+        const guideAction = comp.VisibleProviderQuickActions.find(
+            (a) => a.ActionKey === 'partner-launch-guide'
+        )!;
+        expect(await comp.OnExecuteProviderQuickAction(guideAction)).toBe(true);
+        expect(launchSpy).toHaveBeenCalledTimes(1);
+        expect(comp.ActiveTab).toBe('guide');
+        expect(comp.SelectedPlaybook?.Id).toBe('hubspot-oauth-setup');
+        expect(comp.ActivePlaybookStepIndex).toBe(1);
+
+        // 3. Rejected Execute promise is caught cleanly and surfaces toast error (no unhandled rejection)
+        const failingAction = comp.VisibleProviderQuickActions.find(
+            (a) => a.ActionKey === 'partner-failing-action'
+        )!;
+        expect(await comp.OnExecuteProviderQuickAction(failingAction)).toBe(false);
+        expect(rejectSpy).toHaveBeenCalledTimes(1);
+        expect(comp.ToastMessage).toContain('Partner API unreachable');
+        expect(comp.ExecutingProviderActionKey).toBeNull();
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 2 F-5: persists pending Inbox capture durably before starting 10s timer so abrupt panel close commits on next boot, while Undo and other users never commit it', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = sessionStore[k];
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        Object.assign(sessionStore, items);
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        // 1. Panel 1 queues a capture and is abandoned abruptly (NO ngOnDestroy, timer never fires!)
+        const panel1 = createComponent();
+        const mock1 = createMockAuthenticatedProvider();
+        attachSignedInProvider(panel1, mock1.provider);
+        panel1.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/survives-close';
+        panel1.ActiveHostLabel = 'mail.google.com';
+        expect(panel1.OnCaptureCurrentPageToInbox()).toBe(true);
+        expect(mock1.createdEntities.length).toBe(0);
+        expect(Array.isArray(sessionStore['mj_ext_pending_inbox_captures'])).toBe(true);
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(1);
+
+        // Cancel timers from panel1 to simulate the browser document closing mid-10s window
+        vi.clearAllTimers();
+
+        // 2. Different user (User B) opens Panel 2 -> MUST NOT commit User A's pending draft!
+        const userB = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'Bob Other',
+            Email: 'bob@example.com',
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const panelUserB = createComponent();
+        const mockB = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelUserB, mockB.provider);
+        panelUserB.CurrentUser = userB;
+        await (panelUserB as unknown as {
+            hydrateUserExtensionWorkspaceData: (
+                p: GraphQLDataProvider,
+                u: UserInfo,
+                seq: number
+            ) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockB.provider, userB, 0);
+        expect(mockB.createdEntities.length).toBe(0);
+
+        // 3. Same user (User A) reopens Panel 2 -> pending draft from storage commits automatically!
+        const panel2 = createComponent();
+        const mock2 = createMockAuthenticatedProvider();
+        attachSignedInProvider(panel2, mock2.provider);
+        await (panel2 as unknown as {
+            hydrateUserExtensionWorkspaceData: (
+                p: GraphQLDataProvider,
+                u: UserInfo,
+                seq: number
+            ) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mock2.provider, TEST_USER, 0);
+
+        expect(mock2.createdEntities.length).toBe(1);
+        expect(mock2.createdEntities[0].EntityName).toBe('MJ: User Notifications');
+        expect(mock2.createdEntities[0].Entity.Save).toHaveBeenCalledTimes(1);
+        expect(panel2.CapturedInboxItems.length).toBe(1);
+        expect(panel2.CapturedInboxItems[0].Status).toBe('saved');
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+
+        // 4. Undo removes the durable draft so reopening commits nothing
+        expect(panel2.OnCaptureCurrentPageToInbox()).toBe(true);
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(1);
+        panel2.OnToastUndo();
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+        panel2.ngOnDestroy();
+    });
+
+    it('Cycle 2 F-8: persists Connected Apps toggles across component recreation (chrome.storage.local pre-auth and MJ: User Settings signed-in) and intersects with brand allowlist', async () => {
+        const localStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                local: {
+                    get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in localStore) {
+                                out[k] = localStore[k];
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        Object.assign(localStore, items);
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete localStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        // 1. User turns OFF Contacts & Organizations and Sales & Deals in Instance 1
+        const comp1 = createComponent();
+        comp1.ngOnInit();
+        await vi.waitFor(() => expect(comp1.IsBootstrapped).toBe(true));
+        comp1.OnToggleConnectedApp('bizapps-common');
+        comp1.OnToggleConnectedApp('bizapps-sales');
+        expect(comp1.IsConnectedAppEnabled('bizapps-common')).toBe(false);
+        expect(comp1.IsConnectedAppEnabled('bizapps-sales')).toBe(false);
+        comp1.ngOnDestroy();
+
+        // 2. Recreate component (Instance 2) -> restores disabled toggles BEFORE first scan!
+        const comp2 = createComponent();
+        comp2.ngOnInit();
+        await vi.waitFor(() => expect(comp2.IsBootstrapped).toBe(true));
+        expect(comp2.IsConnectedAppEnabled('bizapps-common')).toBe(false);
+        expect(comp2.IsConnectedAppEnabled('bizapps-sales')).toBe(false);
+        expect(comp2.IsConnectedAppEnabled('mj-inbox')).toBe(true);
+        const restoredKeys = BrowserContextEngine.Instance.GetActiveContextProviders().map(
+            (p) => p.ProviderKey
+        );
+        expect(restoredKeys).not.toContain('linkedin-person');
+        expect(restoredKeys).not.toContain('company-website-org');
+        expect(restoredKeys).not.toContain('bizapps-sales');
+        comp2.ngOnDestroy();
+
+        // 3. Brand allowlist (F-4) intersects persisted prefs: even if storage has mj-inbox=true,
+        //    an allowlist excluding mj-inbox forces it OFF!
+        localStore['mj_ext_connected_apps_prefs'] = {
+            'bizapps-common': true,
+            'mj-inbox': true,
+            'bizapps-sales': true,
+        };
+        const compAllowlist = createComponent();
+        (window as unknown as SidePanelWindowGlobals).__MJ_EXTENSION_BRAND_PROFILE__ = {
+            ...compAllowlist.BrandProfile,
+            BrandSlug: 'restricted-brand',
+            EnabledContextProviders: ['linkedin-person'],
+        };
+        compAllowlist.ngOnInit();
+        await vi.waitFor(() => expect(compAllowlist.IsBootstrapped).toBe(true));
+        expect(compAllowlist.IsConnectedAppEnabled('bizapps-common')).toBe(true);
+        expect(compAllowlist.IsConnectedAppEnabled('mj-inbox')).toBe(false);
+        expect(compAllowlist.IsConnectedAppEnabled('bizapps-sales')).toBe(false);
+        compAllowlist.ngOnDestroy();
+
+        // 4. Signed-in toggle persists to MJ: User Settings via BaseEntity.Save()
+        delete (window as unknown as SidePanelWindowGlobals).__MJ_EXTENSION_BRAND_PROFILE__;
+        delete localStore['mj_ext_connected_apps_prefs'];
+        const compSignedIn = createComponent();
+        const mockSignedIn = createMockAuthenticatedProvider();
+        compSignedIn.ngOnInit();
+        await vi.waitFor(() => expect(compSignedIn.IsBootstrapped).toBe(true));
+        attachSignedInProvider(compSignedIn, mockSignedIn.provider);
+        compSignedIn.OnToggleConnectedApp('bizapps-events');
+        await vi.waitFor(() =>
+            expect(
+                mockSignedIn.createdEntities.some(
+                    (e) =>
+                        e.EntityName === 'MJ: User Settings' &&
+                        e.Entity.Setting === 'mj.browserExtension.connectedApps.v1'
+                )
+            ).toBe(true)
+        );
+        compSignedIn.ngOnDestroy();
     });
 });

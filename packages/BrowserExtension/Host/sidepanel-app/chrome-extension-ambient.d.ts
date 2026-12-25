@@ -11,6 +11,7 @@ import type {
   ExtensionBrandProfile,
   ExtensionRunPrivacyMode,
   ExtensionSessionHandoffPayload,
+  InboxCaptureDraft,
   PreActSupervisorHook,
 } from '@memberjunction/browser-extension-core';
 import type { PersistedAuthSession } from './chrome-extension-types';
@@ -154,12 +155,23 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
 }
 
 /**
- * Typed key-value map persisted in `chrome.storage.local` by the extension host.
+ * Pending Unified Inbox capture persisted durably before starting the 10-second undo timer
+ * so closing the Side Panel mid-window never loses the capture.
+ */
+export interface PersistedPendingInboxCapture {
+  UserID: string;
+  Draft: InboxCaptureDraft;
+}
+
+/**
+ * Typed key-value map persisted in `chrome.storage.local` / `chrome.storage.session` by the extension host.
  */
 export interface ChromeStorageItems {
   mj_ext_auth_session?: PersistedAuthSession;
   mj_ext_handoff_session?: PersistedHandoffSession;
   mj_ext_theme_preference?: 'dark' | 'light';
+  mj_ext_connected_apps_prefs?: Record<string, boolean>;
+  mj_ext_pending_inbox_captures?: PersistedPendingInboxCapture[];
 }
 
 /**

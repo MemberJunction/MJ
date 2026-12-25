@@ -559,4 +559,269 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(handle.Undo()).toBe(false);
         expect(onUndo).not.toHaveBeenCalled();
     });
+
+    it('Cycle 2 F-1: validates every MJ_BizApps_Common provider filter, related lookup, facet FK, OrderBy, and CardTemplate field against the real BizApps Common entity schema', () => {
+        // Real BizApps Common entity field lists from bizapps-common generated ORM (__mj_BizAppsCommon.ts)
+        const BIZAPPS_COMMON_ENTITY_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
+            'MJ_BizApps_Common: Organizations': new Set([
+                'ID', 'Name', 'LegalName', 'OrganizationTypeID', 'ParentID', 'Website', 'LogoURL',
+                'Description', 'Email', 'Phone', 'FoundedDate', 'TaxID', 'Status', '__mj_CreatedAt',
+                '__mj_UpdatedAt', 'WebsiteDomain', 'Acronym', 'LinkedCompanyID', 'OrganizationType',
+                'Parent', 'LinkedCompany', 'PrimaryEmail', 'PrimaryPhone', 'ActivePersonCount', 'ChildOrgCount',
+            ]),
+            'MJ_BizApps_Common: People': new Set([
+                'ID', 'FirstName', 'LastName', 'MiddleName', 'Prefix', 'Suffix', 'PreferredName',
+                'Title', 'Email', 'Phone', 'DateOfBirth', 'Gender', 'PhotoURL', 'Bio', 'LinkedUserID',
+                'Status', '__mj_CreatedAt', '__mj_UpdatedAt', 'SeniorityLevelID', 'DisplayName',
+                'EmailDomain', 'SupervisorPersonID', 'LinkedUser', 'SeniorityLevel', 'SupervisorPerson',
+                'PrimaryEmail', 'PrimaryPhone', 'CurrentOrganizationID', 'CurrentOrganizationName',
+                'CurrentJobTitle', 'PrimaryJobFunctionID', 'PrimaryJobFunction',
+            ]),
+            'MJ_BizApps_Common: Contact Methods': new Set([
+                'ID', 'PersonID', 'OrganizationID', 'ContactTypeID', 'Value', 'Label', 'IsPrimary',
+                '__mj_CreatedAt', '__mj_UpdatedAt', 'Person', 'Organization', 'ContactType',
+            ]),
+            'MJ_BizApps_Common: Relationships': new Set([
+                'ID', 'RelationshipTypeID', 'FromPersonID', 'FromOrganizationID', 'ToPersonID',
+                'ToOrganizationID', 'Title', 'StartDate', 'EndDate', 'Status', 'Notes',
+                '__mj_CreatedAt', '__mj_UpdatedAt', 'JobFunctionID', 'SeniorityLevelID',
+                'RelationshipType', 'FromPerson', 'FromOrganization', 'ToPerson', 'ToOrganization',
+                'JobFunction', 'SeniorityLevel', 'DisplayName',
+            ]),
+        };
+
+        const SQL_KEYWORDS = new Set([
+            'AND', 'OR', 'NOT', 'IN', 'LIKE', 'IS', 'NULL', 'ESCAPE', 'ASC', 'DESC', 'TRUE', 'FALSE',
+        ]);
+
+        const extractSqlColumns = (sqlFragment: string): string[] => {
+            // Strip string literals ('...') and template placeholders ({{...}}) before extracting identifiers
+            const stripped = sqlFragment
+                .replace(/'(?:[^']|'')*'/g, ' ')
+                .replace(/\{\{[^}]+\}\}/g, ' ');
+            const tokens = stripped.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) ?? [];
+            return tokens.filter((t) => !SQL_KEYWORDS.has(t.toUpperCase()));
+        };
+
+        const providers = [
+            new LinkedInPersonContextProvider(),
+            new CompanyWebsiteOrgProvider(),
+            new SalesDealsFacetProvider(),
+            new EventsRegistrationsFacetProvider(),
+        ];
+
+        let checkedRuleCount = 0;
+        let checkedFacetCount = 0;
+
+        for (const provider of providers) {
+            for (const rule of provider.GetContextRules()) {
+                const targetFields = BIZAPPS_COMMON_ENTITY_FIELDS[rule.TargetEntityName];
+                if (targetFields) {
+                    checkedRuleCount += 1;
+                    for (const col of extractSqlColumns(rule.LookupFilterTemplate)) {
+                        expect(
+                            targetFields.has(col),
+                            `Rule "${rule.Name}" references non-existent column "${col}" on "${rule.TargetEntityName}"`
+                        ).toBe(true);
+                    }
+                    if (rule.FallbackLookupFilterTemplate) {
+                        for (const col of extractSqlColumns(rule.FallbackLookupFilterTemplate)) {
+                            expect(
+                                targetFields.has(col),
+                                `Rule "${rule.Name}" fallback references non-existent column "${col}" on "${rule.TargetEntityName}"`
+                            ).toBe(true);
+                        }
+                    }
+                }
+                if (rule.RelatedLookup) {
+                    const relFields = BIZAPPS_COMMON_ENTITY_FIELDS[rule.RelatedLookup.EntityName];
+                    expect(relFields, `Unknown related lookup entity "${rule.RelatedLookup.EntityName}"`).toBeDefined();
+                    if (relFields) {
+                        expect(relFields.has(rule.RelatedLookup.AnchorIdField)).toBe(true);
+                        if (rule.RelatedLookup.DisplayNameField) {
+                            expect(relFields.has(rule.RelatedLookup.DisplayNameField)).toBe(true);
+                        }
+                        for (const col of extractSqlColumns(rule.RelatedLookup.FilterTemplate)) {
+                            expect(
+                                relFields.has(col),
+                                `RelatedLookup "${rule.RelatedLookup.EntityName}" references non-existent column "${col}"`
+                            ).toBe(true);
+                        }
+                    }
+                }
+            }
+
+            for (const facet of provider.GetEntityFacets()) {
+                const facetFields = BIZAPPS_COMMON_ENTITY_FIELDS[facet.FacetEntityName];
+                if (!facetFields) {
+                    continue;
+                }
+                checkedFacetCount += 1;
+                expect(
+                    facetFields.has(facet.ForeignKeyField),
+                    `Facet "${facet.CardTemplate.HeaderTitle}" FK "${facet.ForeignKeyField}" not found on "${facet.FacetEntityName}"`
+                ).toBe(true);
+                if (facet.OrderBy) {
+                    for (const col of extractSqlColumns(facet.OrderBy)) {
+                        expect(
+                            facetFields.has(col),
+                            `Facet "${facet.CardTemplate.HeaderTitle}" OrderBy "${col}" not found on "${facet.FacetEntityName}"`
+                        ).toBe(true);
+                    }
+                }
+                if (facet.ExtraFilter) {
+                    for (const col of extractSqlColumns(facet.ExtraFilter)) {
+                        expect(facetFields.has(col)).toBe(true);
+                    }
+                }
+                const templateFields = [
+                    facet.CardTemplate.TitleField,
+                    facet.CardTemplate.SubtitleField,
+                    facet.CardTemplate.BadgeField,
+                    ...(facet.CardTemplate.SummaryFields ?? []),
+                ].filter((f): f is string => Boolean(f));
+                for (const field of templateFields) {
+                    expect(
+                        facetFields.has(field),
+                        `Facet "${facet.CardTemplate.HeaderTitle}" CardTemplate field "${field}" not found on "${facet.FacetEntityName}"`
+                    ).toBe(true);
+                }
+            }
+        }
+
+        expect(checkedRuleCount).toBe(2);
+        expect(checkedFacetCount).toBeGreaterThanOrEqual(1);
+    });
+
+    it('Cycle 2 F-1: reports Stage 1 query failures as LookupErrors instead of UnmatchedCandidates, and resolves LinkedIn via Contact Methods', async () => {
+        const engine = BrowserContextEngine.Instance;
+
+        // 1. Failed Stage 1 query must populate LookupErrors and NEVER emit UnmatchedCandidates
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => ({
+                        Success: false,
+                        TotalRowCount: 0,
+                        Results: [],
+                        ErrorMessage: `Invalid column or SQL error on ${p.EntityName}`,
+                    })),
+            },
+        });
+        const errorPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://fromageriesaintclair.fr/about',
+                Hostname: 'fromageriesaintclair.fr',
+                Title: 'Fromagerie Saint-Clair',
+            })
+        );
+        expect(errorPayload.Matches).toEqual([]);
+        expect(errorPayload.UnmatchedCandidates).toEqual([]);
+        expect(errorPayload.LookupErrors?.length).toBe(1);
+        expect(errorPayload.LookupErrors?.[0].EntityName).toBe('MJ_BizApps_Common: Organizations');
+        expect(errorPayload.LookupErrors?.[0].ErrorMessage).toContain('SQL error');
+
+        // 2. LinkedIn profile resolves via MJ_BizApps_Common: Contact Methods when People DisplayName differs
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            expect(p.ExtraFilter).toContain("ContactType = 'LinkedIn'");
+                            expect(p.ExtraFilter).toContain('/in/henri-dubois');
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'cm-1',
+                                        PersonID: 'person-contact-method-1',
+                                        Person: 'Henri J. Dubois',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/henri-dubois',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const cmPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/henri-dubois/',
+                Title: 'H. Dubois | LinkedIn',
+            })
+        );
+        expect(cmPayload.LookupErrors).toEqual([]);
+        expect(cmPayload.Matches.length).toBe(1);
+        expect(cmPayload.Matches[0].Anchor.EntityName).toBe('MJ_BizApps_Common: People');
+        expect(cmPayload.Matches[0].Anchor.RecordID).toBe('person-contact-method-1');
+        expect(cmPayload.Matches[0].Anchor.RecordDisplayName).toBe('Henri J. Dubois');
+    });
+
+    it('Cycle 2 F-7: excludes LinkedIn profiles and webmail hosts from CompanyWebsiteOrgProvider so unmatched profiles never falsely match linkedin.com or google.com', async () => {
+        const queriedEntities: string[] = [];
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    for (const p of params) {
+                        queriedEntities.push(p.EntityName ?? '');
+                    }
+                    return params.map((p) => {
+                        // Even if a linkedin.com or google.com Organization exists in the database!
+                        if (p.EntityName === 'MJ_BizApps_Common: Organizations') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'org-linkedin-1',
+                                        Name: 'LinkedIn Corporation',
+                                        WebsiteDomain: 'linkedin.com',
+                                        Website: 'https://www.linkedin.com',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    });
+                },
+            },
+        });
+
+        // 1. Unmatched LinkedIn profile stays unmatched and NEVER queries Organizations
+        const liPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/brand-new-prospect',
+                Hostname: 'www.linkedin.com',
+                Title: 'Alex Rivera - CTO | LinkedIn',
+            })
+        );
+        expect(queriedEntities).not.toContain('MJ_BizApps_Common: Organizations');
+        expect(liPayload.Matches).toEqual([]);
+
+        // 2. Gmail & Outlook webmail tabs NEVER query Organizations
+        const orgProvider = new CompanyWebsiteOrgProvider();
+        expect(orgProvider.MatchesUrl('https://www.linkedin.com/in/brand-new-prospect')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://mail.google.com/mail/u/0/#inbox/123')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://outlook.office.com/mail/inbox')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://outlook.live.com/mail/0/inbox')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://fromageriesaintclair.fr/')).toBe(true);
+
+        queriedEntities.length = 0;
+        const gmailPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://mail.google.com/mail/u/0/#inbox/FMfcgz',
+                Hostname: 'mail.google.com',
+                Title: 'Inbox - Gmail',
+            })
+        );
+        expect(queriedEntities).toEqual([]);
+        expect(gmailPayload.Matches).toEqual([]);
+    });
 });

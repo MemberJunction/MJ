@@ -473,6 +473,8 @@ export interface IChromeDebuggerTransport {
  * Signal extraction specification inside a {@link BrowserContextRuleSpec}.
  */
 export interface BrowserContextSignalSpec {
+    /** Optional logical signal key mapped into `SignalsByKey[Key]` for filter interpolation. */
+    Key?: string;
     Source:
         | 'FullUrl'
         | 'HostnameRoot'
@@ -487,15 +489,41 @@ export interface BrowserContextSignalSpec {
 }
 
 /**
+ * Optional secondary/junction lookup evaluated in Stage 1 alongside a {@link BrowserContextRuleSpec}
+ * (for example, matching a LinkedIn profile URL in `MJ_BizApps_Common: Contact Methods` and resolving
+ * its `PersonID` to a `MJ_BizApps_Common: People` anchor).
+ */
+export interface BrowserContextRelatedLookupSpec {
+    /** Entity to query (e.g. `'MJ_BizApps_Common: Contact Methods'`). */
+    EntityName: string;
+    /** Field on the related entity row holding the target anchor record ID (e.g. `'PersonID'`). */
+    AnchorIdField: string;
+    /** Optional field on the related entity row holding a human display name for the anchor (e.g. `'Person'`). */
+    DisplayNameField?: string;
+    /** Parameterized SQL filter template using extracted signal placeholders. */
+    FilterTemplate: string;
+    /** Maximum rows to fetch (defaults to 5). */
+    MaxRows?: number;
+}
+
+/**
  * Declarative Anchor Entity lookup rule (`BrowserContextRuleSpec`) mapping a web page's URL & DOM signals
  * to a MemberJunction Entity record.
  */
 export interface BrowserContextRuleSpec {
     Name: string;
     UrlPattern: string;
+    /** Optional wildcard URL patterns excluded from matching this rule (e.g. LinkedIn profiles, webmail). */
+    ExcludeUrlPatterns?: string[];
     Signals: BrowserContextSignalSpec[];
     TargetEntityName: string;
     LookupFilterTemplate: string;
+    /** Optional fallback SQL filter template executed when `LookupFilterTemplate` succeeds with zero rows. */
+    FallbackLookupFilterTemplate?: string;
+    /** Optional related/junction entity lookup evaluated in Stage 1 to resolve the target anchor record ID. */
+    RelatedLookup?: BrowserContextRelatedLookupSpec;
+    /** Maximum rows to fetch in Stage 1 (defaults to 5). */
+    MaxRows?: number;
     CustomExtractorClass?: string;
     AllowCreateIfUnmatched?: boolean;
     Priority?: number;
@@ -595,12 +623,25 @@ export interface UnmatchedPageEntityCandidate {
 }
 
 /**
+ * Error recorded when a Stage 1 Anchor Entity lookup fails (`Success === false`), kept distinct
+ * from genuine zero-row unmatched results so callers show an error state rather than prompting
+ * duplicate record creation.
+ */
+export interface BrowserContextLookupError {
+    RuleName: string;
+    EntityName: string;
+    ErrorMessage: string;
+}
+
+/**
  * Complete Multi-App Braided Context payload resolved for the active browser tab.
  */
 export interface BraidedPageContextPayload {
     PageSnapshot: BrowserPageStateSnapshot;
     Matches: BraidedEntityContextMatch[];
     UnmatchedCandidates: UnmatchedPageEntityCandidate[];
+    /** Non-empty when one or more Stage 1 lookups failed (`Success === false`). */
+    LookupErrors?: BrowserContextLookupError[];
     ResolvedAtIso: string;
 }
 

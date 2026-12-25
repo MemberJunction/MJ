@@ -97,6 +97,40 @@ export const CONTEXT_PROVIDER_KEY_ALIASES: Readonly<Record<string, readonly stri
 const VALID_PROVIDER_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 
 /**
+ * Evaluates whether a URL matches a {@link BrowserContextRuleSpec}'s `UrlPattern`
+ * and is not excluded by any entry in `ExcludeUrlPatterns`.
+ */
+export function MatchesBrowserContextRuleUrl(
+    url: string,
+    rule: Pick<BrowserContextRuleSpec, 'UrlPattern' | 'ExcludeUrlPatterns'>
+): boolean {
+    if (!url) {
+        return false;
+    }
+    const matchesSingle = (pattern: string): boolean => {
+        const trimmed = pattern.trim();
+        if (!trimmed) {
+            return false;
+        }
+        if (trimmed === '*://*/*' || trimmed === '*') {
+            return true;
+        }
+        return MatchWildcardPattern(trimmed, url);
+    };
+    if (!matchesSingle(rule.UrlPattern)) {
+        return false;
+    }
+    if (rule.ExcludeUrlPatterns && rule.ExcludeUrlPatterns.length > 0) {
+        for (const excl of rule.ExcludeUrlPatterns) {
+            if (matchesSingle(excl)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
  * Validates that an entry in `EnabledContextProviders` is a well-formed provider key,
  * Open App slug, or supported shorthand alias (no whitespace, wildcards, or control chars).
  */
@@ -256,11 +290,16 @@ export abstract class BaseExtensionContextProvider {
     }
 
     /**
-     * Checks whether a tab URL matches any URL pattern declared by this provider.
+     * Checks whether a tab URL matches any URL pattern declared by this provider
+     * (honoring `ExcludeUrlPatterns` on context rules when rules are defined).
      */
     public MatchesUrl(url: string): boolean {
         if (!url) {
             return false;
+        }
+        const rules = this.GetContextRules();
+        if (rules.length > 0) {
+            return rules.some((rule) => MatchesBrowserContextRuleUrl(url, rule));
         }
         const patterns = this.GetUrlPatterns();
         if (patterns.length === 0) {

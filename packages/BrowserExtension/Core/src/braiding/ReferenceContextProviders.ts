@@ -40,6 +40,26 @@ LoadLinkedInPageExtractor();
 LoadStandardPageExtractor();
 
 /**
+ * LinkedIn person profile URL patterns matched by {@link LinkedInPersonContextProvider}
+ * and excluded from {@link CompanyWebsiteOrgProvider}.
+ */
+export const LINKEDIN_PROFILE_URL_PATTERNS: readonly string[] = [
+    '*://*.linkedin.com/in/*',
+    '*://linkedin.com/in/*',
+];
+
+/**
+ * Supported webmail host URL patterns handled by {@link InboxCaptureProvider}
+ * and excluded from {@link CompanyWebsiteOrgProvider} so webmail pages never
+ * falsely match the webmail vendor's organization record.
+ */
+export const WEBMAIL_HOST_URL_PATTERNS: readonly string[] = [
+    '*://mail.google.com/*',
+    '*://outlook.office.com/*',
+    '*://outlook.live.com/*',
+];
+
+/**
  * Visibility mode for Unified Inbox v3 captures (`'private'` = Only Me, `'shared'` = Share With Team).
  */
 export type InboxCaptureVisibilityMode = 'private' | 'shared';
@@ -129,7 +149,15 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
                     },
                 ],
                 TargetEntityName: 'MJ_BizApps_Common: People',
-                LookupFilterTemplate: "LinkedInURL = '{{signal_0}}' OR LinkedInURL = '{{FullUrl}}'",
+                LookupFilterTemplate: "DisplayName = '{{DisplayName}}'",
+                RelatedLookup: {
+                    EntityName: 'MJ_BizApps_Common: Contact Methods',
+                    AnchorIdField: 'PersonID',
+                    DisplayNameField: 'Person',
+                    FilterTemplate:
+                        "ContactType = 'LinkedIn' AND Value LIKE '%/in/{{LinkedInHandle}}%'",
+                    MaxRows: 5,
+                },
                 CustomExtractorClass: 'LinkedInPageExtractor',
                 AllowCreateIfUnmatched: true,
                 Priority: this.Priority,
@@ -233,6 +261,10 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
             {
                 Name: 'Company Website -> MJ_BizApps_Common: Organizations',
                 UrlPattern: '*://*/*',
+                ExcludeUrlPatterns: [
+                    ...LINKEDIN_PROFILE_URL_PATTERNS,
+                    ...WEBMAIL_HOST_URL_PATTERNS,
+                ],
                 Signals: [
                     {
                         Source: 'HostnameRoot',
@@ -240,7 +272,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                     },
                 ],
                 TargetEntityName: 'MJ_BizApps_Common: Organizations',
-                LookupFilterTemplate: "Domain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
+                LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
                 CustomExtractorClass: 'StandardPageExtractor',
                 AllowCreateIfUnmatched: true,
                 Priority: this.Priority,
@@ -253,16 +285,16 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
             {
                 AnchorEntityName: 'MJ_BizApps_Common: Organizations',
                 FacetEntityName: 'MJ_BizApps_Common: People',
-                ForeignKeyField: 'OrganizationID',
-                OrderBy: 'Name ASC',
+                ForeignKeyField: 'CurrentOrganizationID',
+                OrderBy: 'DisplayName ASC',
                 MaxRecords: 5,
                 CardTemplate: {
                     HeaderTitle: 'Key Contacts',
                     Icon: 'fa-solid fa-address-book',
-                    TitleField: 'Name',
+                    TitleField: 'DisplayName',
                     SubtitleField: 'Title',
-                    BadgeField: 'Role',
-                    SummaryFields: ['Email', 'Phone'],
+                    BadgeField: 'PrimaryJobFunction',
+                    SummaryFields: ['PrimaryEmail', 'PrimaryPhone'],
                 },
             },
             {
@@ -514,12 +546,7 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     }
 
     public override GetUrlPatterns(): string[] {
-        return [
-            '*://mail.google.com/*',
-            '*://outlook.office.com/*',
-            '*://outlook.live.com/*',
-            '*://*/*',
-        ];
+        return [...WEBMAIL_HOST_URL_PATTERNS, '*://*/*'];
     }
 
     /**
