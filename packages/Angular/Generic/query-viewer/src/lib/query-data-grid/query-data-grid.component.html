@@ -1,13 +1,12 @@
-<!-- Query Data Grid Component -->
+<!-- Query Data Grid Component (Thin L3A wrapper over <mj-data-grid>) -->
 <div class="query-data-grid-container" [ngClass]="GetContainerClasses()" [style.height]="Height">
   <!-- Toolbar -->
   @if (ShowToolbar) {
     <div class="grid-toolbar">
       <div class="toolbar-left">
-        <!-- Row count -->
         @if (ShowRowCount) {
           <span class="row-count">
-            <i class="fa-solid fa-table-list"></i>
+            <i class="fa-solid fa-table-list" aria-hidden="true"></i>
             @if (TotalRowCount > RowCount) {
               {{ RowCount | number }} of {{ TotalRowCount | number }} {{ TotalRowCount === 1 ? 'row' : 'rows' }}
             } @else {
@@ -15,26 +14,25 @@
             }
           </span>
         }
-        <!-- Selection count -->
         @if (ShowSelectionCount && SelectionCount > 0) {
           <span class="selection-count">
-            <i class="fa-solid fa-check-square"></i>
+            <i class="fa-solid fa-check-square" aria-hidden="true"></i>
             {{ SelectionCount }} selected
-            <button class="clear-selection-btn" (click)="ClearSelection()" title="Clear selection">
-              <i class="fa-solid fa-times"></i>
+            <button type="button" class="clear-selection-btn" (click)="ClearSelection()" title="Clear selection">
+              <i class="fa-solid fa-times" aria-hidden="true"></i>
             </button>
           </span>
         }
       </div>
       <div class="toolbar-right">
-        <!-- Refresh button -->
         @if (ShowRefresh) {
           <button
+            type="button"
             (click)="Refresh()"
             [disabled]="IsLoading"
             title="Refresh data"
             class="toolbar-btn icon-only">
-            <i class="fa-solid fa-sync-alt" [class.fa-spin]="IsLoading"></i>
+            <i class="fa-solid fa-sync-alt" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
           </button>
         }
         <!-- Unified Excel / Export Toolbar Control -->
@@ -57,9 +55,10 @@
                 class="fa-solid"
                 [class.fa-file-excel]="!IsPreparingExport && !IsOpeningInExcel"
                 [class.fa-spinner]="IsPreparingExport || IsOpeningInExcel"
-                [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"></i>
+                [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"
+                aria-hidden="true"></i>
               <span class="button-text">Export</span>
-              <i class="fa-solid fa-chevron-down excel-menu-caret" [class.rotated]="ShowExcelMenu"></i>
+              <i class="fa-solid fa-chevron-down excel-menu-caret" [class.rotated]="ShowExcelMenu" aria-hidden="true"></i>
             </button>
             @if (ShowExcelMenu) {
               <div class="excel-action-menu" [id]="ExcelMenuId">
@@ -70,7 +69,7 @@
                   [title]="OpenInExcelTooltip"
                   (click)="OnOpenInExcelFromMenu()">
                   <span class="excel-action-icon excel-action-icon-live">
-                    <i class="fa-solid fa-table-cells"></i>
+                    <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
                   </span>
                   <span class="excel-action-copy">
                     <span class="excel-action-title">
@@ -87,7 +86,7 @@
                   title="Download a static Excel, CSV, or JSON file"
                   (click)="OnExportSnapshotFromMenu()">
                   <span class="excel-action-icon">
-                    <i class="fa-solid fa-file-arrow-down"></i>
+                    <i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i>
                   </span>
                   <span class="excel-action-copy">
                     <span class="excel-action-title">Export Snapshot…</span>
@@ -104,8 +103,8 @@
             title="Export data"
             class="toolbar-btn export-snapshot-btn"
             (click)="OpenExportDialog()">
-            <i class="fa-solid" [class.fa-file-excel]="!IsPreparingExport" [class.fa-spinner]="IsPreparingExport" [class.fa-spin]="IsPreparingExport"></i>
-            <span class="button-text">Export</span>
+            <i class="fa-solid" [class.fa-file-excel]="!IsPreparingExport" [class.fa-spinner]="IsPreparingExport" [class.fa-spin]="IsPreparingExport" aria-hidden="true"></i>
+            <span class="button-text">{{ IsPreparingExport ? 'Preparing…' : 'Export' }}</span>
           </button>
         } @else if (CanOpenInExcel) {
           <button
@@ -114,80 +113,104 @@
             [title]="OpenInExcelTooltip"
             class="toolbar-btn open-in-excel-btn"
             (click)="OpenInExcel()">
-            <i class="fa-solid" [class.fa-file-excel]="!IsOpeningInExcel" [class.fa-spinner]="IsOpeningInExcel" [class.fa-spin]="IsOpeningInExcel"></i>
-            <span class="button-text">Open in Excel</span>
+            <i class="fa-solid" [class.fa-table-cells]="!IsOpeningInExcel" [class.fa-spinner]="IsOpeningInExcel" [class.fa-spin]="IsOpeningInExcel" aria-hidden="true"></i>
+            <span class="button-text">{{ IsOpeningInExcel ? 'Opening…' : 'Open in Excel' }}</span>
           </button>
         }
       </div>
     </div>
   }
 
-  <!-- Loading overlay -->
-  @if (IsLoading) {
-    <div class="loading-overlay" @fadeIn>
-      <mj-loading text="Loading query results..."></mj-loading>
+  <!-- Pure L1A Grid Container -->
+  <div class="grid-wrapper" [class.loading]="IsLoading">
+    <mj-data-grid
+      #dataGrid
+      class="query-grid"
+      [Rows]="DisplayRows"
+      [Columns]="DataGridColumns"
+      [RowKeyField]="ResolvedRowKeyField"
+      [SelectionMode]="SelectionMode"
+      [Density]="ResolvedDensity"
+      [RowHeight]="ResolvedRowHeight"
+      [ShowToolbar]="false"
+      [SortState]="DataGridSortState"
+      [ReadOnly]="true"
+      [Loading]="false"
+      [AriaLabel]="QueryInfo?.Name || 'Query results'"
+      [CellTemplate]="HasEntityLinkColumns ? entityLinkCellTpl : null"
+      (AfterRowClick)="OnDataGridRowClick($event)"
+      (AfterRowDoubleClick)="OnDataGridRowDoubleClick($event)"
+      (SelectionChanged)="OnDataGridSelectionChanged($event)"
+      (AfterSortChange)="OnDataGridSortChanged($event)"
+      (StateChanged)="OnDataGridStateChanged($event)">
+    </mj-data-grid>
+
+    <!-- Custom entity-link cell template (mounted only when at least one column is entity-linked) -->
+    <ng-template #entityLinkCellTpl let-value let-row="Row" let-field="Field">
+      @if (GetEntityLinkColumn(field); as linkCol) {
+        @if (value !== null && value !== undefined && value !== '') {
+          <span class="entity-link-cell">
+            <button
+              type="button"
+              class="entity-link"
+              [title]="'Open ' + linkCol.targetEntityName + ' record'"
+              (click)="OnEntityLinkCellClick(linkCol, value, row, $event)">
+              {{ FormatCellValue(value, linkCol) }}
+            </button>
+            <i class="fa-solid fa-arrow-up-right-from-square entity-link-icon" aria-hidden="true"></i>
+          </span>
+        }
+      } @else {
+        <span>{{ FormatFieldValue(value, field) }}</span>
+      }
+    </ng-template>
+
+    <!-- Loading overlay -->
+    @if (IsLoading) {
+      <div class="loading-overlay" @fadeIn>
+        <mj-loading text="Running query..." size="medium"></mj-loading>
+      </div>
+    }
+
+    <!-- Empty state -->
+    @if (!IsLoading && RowCount === 0) {
+      <mj-empty-state class="empty-state" Size="compact"
+        Icon="fa-solid fa-table"
+        Title="No data to display"
+        Message="Run the query to see results" />
+    }
+  </div>
+
+  <!-- Server-side pagination footer -->
+  @if (TotalRowCount > 0) {
+    <div class="grid-footer">
+      <mj-pagination
+        [TotalRowCount]="TotalRowCount"
+        [PageNumber]="PageNumber"
+        [PageSize]="PageSize"
+        [IsLoading]="IsLoading"
+        (PageChange)="OnPageChange($event)">
+      </mj-pagination>
     </div>
   }
 
-  <!-- AG Grid -->
-  <div class="grid-wrapper" [class.loading]="IsLoading">
-    <ag-grid-angular
-      class="query-grid"
-      [theme]="Theme"
-      [rowData]="Data"
-      [columnDefs]="ColumnDefs"
-      [defaultColDef]="DefaultColDef"
-      [gridOptions]="GridOptions"
-      [rowSelection]="GetRowSelectionConfig()"
-      [getRowId]="GetRowId"
-      (gridReady)="OnGridReady($event)"
-      (rowClicked)="OnRowClicked($event)"
-      (rowDoubleClicked)="OnRowDoubleClicked($event)"
-      (selectionChanged)="OnSelectionChanged($event)"
-      (sortChanged)="OnSortChanged($event)"
-      (columnResized)="OnColumnResized($event)"
-      (columnMoved)="OnColumnMoved($event)">
-    </ag-grid-angular>
-  </div>
+  <!-- Export Dialog -->
+  <mj-export-dialog
+    [visible]="ShowExportDialog"
+    [config]="ExportDialogConfig"
+    (closed)="OnExportDialogClosed($event)">
+  </mj-export-dialog>
 
-  <!-- Pagination (only shown when server-side paging is active) -->
-  @if (TotalRowCount > 0) {
-    <mj-pagination
-      [TotalRowCount]="TotalRowCount"
-      [PageNumber]="PageNumber"
-      [PageSize]="PageSize"
-      [IsLoading]="IsLoading"
-      (PageChange)="PageChange.emit($event)">
-    </mj-pagination>
-  }
-
-  <!-- Empty state -->
-  @if (!IsLoading && RowCount === 0) {
-    <mj-empty-state
-      class="empty-state"
-      @fadeIn
-      Icon="fa-solid fa-database"
-      Title="No results"
-      Message="Run the query to see results" />
-  }
+  <!-- Row Detail Side Panel -->
+  <mj-query-row-detail
+    [RowData]="RowDetailData"
+    [Columns]="Columns"
+    [QueryInfo]="QueryInfo"
+    [Visible]="ShowRowDetailPanel"
+    [RowIndex]="RowDetailIndex"
+    [TotalRows]="RowCount"
+    (Close)="CloseRowDetailPanel()"
+    (EntityLinkClick)="OnRowDetailEntityLinkClick($event)"
+    (NavigateRow)="NavigateRowDetail($event)">
+  </mj-query-row-detail>
 </div>
-
-<!-- Export Dialog -->
-<mj-export-dialog
-  [visible]="ShowExportDialog"
-  [config]="ExportDialogConfig"
-  (closed)="OnExportDialogClosed($event)">
-</mj-export-dialog>
-
-<!-- Row Detail Panel -->
-<mj-query-row-detail
-  [RowData]="RowDetailData"
-  [Columns]="Columns"
-  [QueryInfo]="QueryInfo"
-  [Visible]="ShowRowDetailPanel"
-  [RowIndex]="RowDetailIndex"
-  [TotalRows]="RowCount"
-  (Close)="CloseRowDetailPanel()"
-  (EntityLinkClick)="OnRowDetailEntityLinkClick($event)"
-  (NavigateRow)="NavigateRowDetail($event)">
-</mj-query-row-detail>

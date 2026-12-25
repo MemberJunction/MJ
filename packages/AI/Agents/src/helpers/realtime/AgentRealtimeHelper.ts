@@ -496,6 +496,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
                 SearchScopeIDs: params.SearchScopeIDs,
                 data: params.data,
                 TrustReservedRunData: params.TrustReservedRunData,
+                ...(params.clientToolOwnerUser ? { clientToolOwnerUser: params.clientToolOwnerUser } : {}),
                 verbose: params.verbose,
                 boundActionParams: params.boundActionParams,
                 treeBudget: ctx.Hooks.EnsureTreeBudget(params),

@@ -60,6 +60,7 @@ import {
         sectionKey: AGENT_SECTION_KEYS.Overview,
         inclusion: 'Primary',
         count: false,
+        detailEligible: false,
     },
 })
 @Component({

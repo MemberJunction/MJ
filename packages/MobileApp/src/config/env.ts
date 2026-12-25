@@ -65,6 +65,20 @@ export interface MobileEnvConfig {
     readonly devAuth0AccessToken: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
     /** Optional dev-only Auth0 expiry epoch-ms sourced from `EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS`. */
     readonly devAuth0ExpiresAtMs: number; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Optional explicit HTTP telemetry sink endpoint (`EXPO_PUBLIC_TELEMETRY_ENDPOINT`). */
+    readonly TelemetryEndpoint: string;
+    /** Optional telemetry wire format (`EXPO_PUBLIC_TELEMETRY_FORMAT`: `'json'` or `'otlp'`). */
+    readonly TelemetryFormat: 'json' | 'otlp';
+    /** Optional explicit MJAPI base URL (`EXPO_PUBLIC_MJ_API_BASE_URL`, never derived by stripping `/graphql`). */
+    readonly MjApiBaseUrl: string;
+    /**
+     * Explicit opt-in flag for {@link MjApiTelemetrySink} (`EXPO_PUBLIC_MJ_TELEMETRY_ENABLED`).
+     * `'true'` enables posting to `<MjApiBaseUrl><TelemetryPath>`; `'false'` forces it off;
+     * `''` leaves it disabled unless `EXPO_PUBLIC_MJ_TELEMETRY_PATH` is explicitly set.
+     */
+    readonly TelemetryMjApiEnabled: 'true' | 'false' | '';
+    /** Optional relative path for MJAPI client-error telemetry (`EXPO_PUBLIC_MJ_TELEMETRY_PATH`). */
+    readonly TelemetryPath: string;
 }
 
 function readTrimmed(env: MobileEnvInput, key: string): string {
@@ -94,6 +108,17 @@ function deriveWsUrl(httpUrl: string): string {
         return httpUrl.replace(/^http:\/\//i, 'ws://');
     }
     return httpUrl;
+}
+
+function parseOptionalTriStateBool(raw: string): 'true' | 'false' | '' {
+    const lower = raw.toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes' || lower === 'on') {
+        return 'true';
+    }
+    if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') {
+        return 'false';
+    }
+    return '';
 }
 
 function parseOptionalEpochMs(raw: string): number {
@@ -154,6 +179,11 @@ export function ResolveMobileEnv(
         devAuth0RefreshToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN'),
         devAuth0AccessToken: readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN'),
         devAuth0ExpiresAtMs: parseOptionalEpochMs(readTrimmed(env, 'EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS')),
+        TelemetryEndpoint: readTrimmed(env, 'EXPO_PUBLIC_TELEMETRY_ENDPOINT'),
+        TelemetryFormat: readTrimmed(env, 'EXPO_PUBLIC_TELEMETRY_FORMAT').toLowerCase() === 'otlp' ? 'otlp' : 'json',
+        MjApiBaseUrl: readTrimmed(env, 'EXPO_PUBLIC_MJ_API_BASE_URL'),
+        TelemetryMjApiEnabled: parseOptionalTriStateBool(readTrimmed(env, 'EXPO_PUBLIC_MJ_TELEMETRY_ENABLED')),
+        TelemetryPath: readTrimmed(env, 'EXPO_PUBLIC_MJ_TELEMETRY_PATH'),
     };
 }
 
@@ -218,4 +248,9 @@ export const Env: MobileEnvConfig = ResolveMobileEnv({
     EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_REFRESH_TOKEN,
     EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_ACCESS_TOKEN,
     EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS: process.env.EXPO_PUBLIC_MJ_DEV_AUTH0_EXPIRES_AT_MS,
+    EXPO_PUBLIC_TELEMETRY_ENDPOINT: process.env.EXPO_PUBLIC_TELEMETRY_ENDPOINT,
+    EXPO_PUBLIC_TELEMETRY_FORMAT: process.env.EXPO_PUBLIC_TELEMETRY_FORMAT,
+    EXPO_PUBLIC_MJ_API_BASE_URL: process.env.EXPO_PUBLIC_MJ_API_BASE_URL,
+    EXPO_PUBLIC_MJ_TELEMETRY_ENABLED: process.env.EXPO_PUBLIC_MJ_TELEMETRY_ENABLED,
+    EXPO_PUBLIC_MJ_TELEMETRY_PATH: process.env.EXPO_PUBLIC_MJ_TELEMETRY_PATH,
 });

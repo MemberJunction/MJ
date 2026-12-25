@@ -1,18 +1,17 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EntityInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import { ExportService } from '@memberjunction/ng-export-service';
 import type { ListManagementDialogConfig } from '@memberjunction/ng-list-management';
 import { RecordComparisonService } from '@memberjunction/ng-record-merge';
 import { CreateFakeProvider, RenderComponentFixture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
-import type { ViewingRecord } from '@memberjunction/viewing-core';
+import { BuildPkString, type ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../entity-data-grid/entity-data-grid.component';
-import { GridBulkEditDialogComponent } from '../entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridBulkEditStudioComponent } from '../entity-data-grid/grid-bulk-edit-studio/grid-bulk-edit-studio.component';
 import { GridContextMenuComponent } from '../entity-data-grid/grid-context-menu/grid-context-menu.component';
-import { GridViewType } from '../view-types/descriptors/grid-view-type';
-import { GridViewRendererComponent } from '../view-types/renderers/grid-view-renderer.component';
+import { BaseViewTypeDescriptor, type IViewRenderer } from '../view-types/view-type.contracts';
 import { EntityViewerComponent } from './entity-viewer.component';
 
 vi.mock('@memberjunction/communication-types', () => ({
@@ -44,6 +43,9 @@ class ListDialogStub {
 })
 class GridCanvasStub {}
 
+@Component({ standalone: true, selector: 'mj-data-viewer', template: '' })
+class DataViewerNoopStub {}
+
 @Component({ standalone: true, selector: 'mj-view-type-switcher', template: '', inputs: ['Provider', 'Entity', 'ActiveViewTypeID'] })
 class ViewSwitcherStub {}
 
@@ -58,6 +60,98 @@ class ExportDialogStub {}
 
 @Component({ standalone: true, selector: 'mj-ev-confirm-dialog', template: '', inputs: ['IsOpen', 'Message'] })
 class ConfirmDialogStub {}
+
+
+@Component({
+  standalone: false,
+  selector: 'test-grid-list-harness',
+  template: `
+    <mj-entity-data-grid
+      [Provider]="Provider ?? provider"
+      [Params]="effectiveParams"
+      [AllowLoad]="false"
+      [Data]="records"
+      [ExportDataProvider]="exportDataProvider"
+      [ListDataProvider]="ListDataProvider"
+      [ShowToolbar]="true"
+      [ShowAddToListButton]="true"
+      (ListDialogRequested)="OpenListDialog($event.Entity, $event.Records, $event.Projected)">
+    </mj-entity-data-grid>
+    @if (listManagementConfig) {
+      <mj-list-management-dialog
+        [Provider]="Provider ?? provider"
+        [visible]="showListManagementDialog"
+        [config]="listManagementConfig"
+        (cancel)="OnListManagementCancel()">
+      </mj-list-management-dialog>
+    }
+  `,
+})
+class GridListHarnessRenderer implements IViewRenderer<Record<string, unknown>> {
+  constructor(private cdr: ChangeDetectorRef) {}
+  @Input() entity: EntityInfo | null = null;
+  @Input() provider: IMetadataProvider | null = null;
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input() records: Record<string, unknown>[] = [];
+  @Input() selectedRecordId: string | null = null;
+  @Input() filterText: string | null = null;
+  @Input() config: Record<string, unknown> = {};
+  @Input() exportDataProvider: (() => Promise<ViewingRecord[]>) | null = null;
+  @Input() ListDataProvider: ((projected: boolean) => Promise<ViewingRecord[]>) | null = null;
+  @Output() recordSelected = new EventEmitter<unknown>();
+  @Output() recordOpened = new EventEmitter<unknown>();
+  @Output() configChanged = new EventEmitter<Record<string, unknown>>();
+
+  get effectiveParams(): RunViewParams | null {
+    return this.entity ? { EntityName: this.entity.Name } : null;
+  }
+
+  public listManagementConfig: ListManagementDialogConfig | null = null;
+  public showListManagementDialog = false;
+
+  public OpenListDialog(entity: EntityInfo | null, records: ViewingRecord[], projected: boolean): void {
+    if (!entity || !records?.length) return;
+    const recordIds = entity.PrimaryKeys.length
+      ? records.map((record) => CompositeKey.FromEntityRecord(entity, record).ToCompactURLSegment()).filter((id) => id !== '')
+      : [];
+    if (recordIds.length === 0) return;
+    const activeProvider = this.Provider ?? this.provider;
+    const name = entity.NameField;
+    const label = name && !name.IsBinaryFieldType && entity.IsFieldReadableByUser(name.Name, activeProvider?.CurrentUser)
+      ? name.Name : null;
+    const recordDisplayNames = projected && records.length > 1 ? undefined : records.map((record, index) => {
+      if (label && record[label] != null) return String(record[label]);
+      return projected ? recordIds[index] : BuildPkString(record, entity) || 'Unknown';
+    });
+    const recordCount = records.length;
+    this.listManagementConfig = {
+      mode: 'manage',
+      entityId: entity.ID,
+      entityName: entity.Name,
+      recordIds,
+      recordDisplayNames,
+      allowCreate: true,
+      allowRemove: recordCount === 1,
+      showMembership: recordCount === 1,
+      dialogTitle: recordCount === 1 ? `Manage Lists for "${recordDisplayNames?.[0]}"` : `Add ${recordCount} Records to List`,
+    };
+    this.showListManagementDialog = true;
+    this.cdr.detectChanges();
+  }
+
+  public OnListManagementCancel(): void {
+    this.showListManagementDialog = false;
+    this.listManagementConfig = null;
+    this.cdr.detectChanges();
+  }
+}
+
+class GridListHarnessDescriptor extends BaseViewTypeDescriptor {
+  readonly Name = 'GridListHarnessViewType';
+  readonly DisplayName = 'Grid Harness';
+  readonly Icon = 'fa-solid fa-table';
+  readonly RendererComponent = GridListHarnessRenderer;
+}
 
 function orders(composite = false, extraColumns = 0): EntityInfo {
   return new EntityInfo({
@@ -109,10 +203,10 @@ function mount(entity = orders(), source: ViewingRecord[] = rows, view?: typeof 
   });
   TestBed.configureTestingModule({
     imports: [
-      ListDialogStub, GridCanvasStub, ViewSwitcherStub, RecycleChipStub, PaginationStub, ExportDialogStub, ConfirmDialogStub,
-      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditDialogComponent,
+      ListDialogStub, GridCanvasStub, ViewSwitcherStub, DataViewerNoopStub, RecycleChipStub, PaginationStub, ExportDialogStub, ConfirmDialogStub,
+      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditStudioComponent,
     ],
-    declarations: [EntityViewerComponent, GridViewRendererComponent, EntityDataGridComponent],
+    declarations: [EntityViewerComponent, GridListHarnessRenderer, EntityDataGridComponent],
     providers: [{ provide: ExportService, useValue: {} }, { provide: RecordComparisonService, useValue: {} }],
     errorOnUnknownElements: true,
     errorOnUnknownProperties: true,
@@ -126,7 +220,7 @@ function mount(entity = orders(), source: ViewingRecord[] = rows, view?: typeof 
       ...(view ? { ViewEntity: { ...view, EntityID: entity.ID, ViewEntityInfo: entity }, Properties: { Keyword: 'abc' } } : {}),
     },
     setup: viewer => {
-      const descriptor = new GridViewType();
+      const descriptor = new GridListHarnessDescriptor();
       viewer.ActiveDynamicOption = {
         descriptor, key: descriptor.Name, mode: null, label: 'Grid', icon: descriptor.Icon,
         isDynamic: true, viewTypeId: 'ed32696f-b169-46af-a053-2be86e06e999',
@@ -366,7 +460,7 @@ describe('Add all matching rows to a list', () => {
 
   it.each(['provider', 'user', 'destroy'])('discards a pending result after a %s change', async kind => {
     const { f, grid, viewer, provider } = mount();
-    const open = vi.spyOn(GridViewRendererComponent.prototype, 'OpenListDialog');
+    const open = vi.spyOn(GridListHarnessRenderer.prototype, 'OpenListDialog');
     const pending = grid.OnAddToListClick();
     if (kind === 'provider') viewer.Provider = CreateFakeProvider();
     else if (kind === 'user') Object.assign(provider, { CurrentUser: { ...provider.CurrentUser, ID: 'another-user' } });

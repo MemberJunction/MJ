@@ -41,11 +41,40 @@
           "configSlug": { "type": "string" },
           "aiConfigurationId": { "type": "string" },
           "aiConfigurationName": { "type": "string" },
+          "configKind": {
+            "type": "string",
+            "enum": ["single-model", "model-family", "blended-config"]
+          },
+          "vendor": { "type": "string" },
+          "modelFamily": { "type": "string" },
+          "modelsUsed": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
           "mjVersion": { "type": "string" },
           "gitSha": { "type": "string" },
           "runDate": { "type": "string" },
           "runPath": { "type": "string" },
           "status": { "type": "string", "enum": ["complete", "partial"] },
+          "verdict": {
+            "type": "string",
+            "enum": ["pass", "regression", "inconclusive"]
+          },
+          "inconclusiveReason": {
+            "type": "string",
+            "enum": [
+              "provider-auth-401",
+              "provider-rate-limit-429",
+              "provider-server-5xx",
+              "network-timeout",
+              "missing-credentials",
+              "model-substitution",
+              "judge-error",
+              "malformed-judge-output",
+              "unknown"
+            ]
+          },
+          "inconclusiveDetail": { "type": "string" },
           "coverageRatio": { "type": "number", "minimum": 0, "maximum": 1 },
           "configMatchVerified": { "type": "boolean" },
           "intelligenceIndex": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -94,7 +123,11 @@
                 "totalCostUsd": { "type": "number" },
                 "trialsExecuted": { "type": "integer" },
                 "trialsPassed": { "type": "integer" },
-                "incomplete": { "type": "boolean" }
+                "incomplete": { "type": "boolean" },
+                "testRunIds": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
               }
             }
           }

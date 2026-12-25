@@ -44,6 +44,7 @@ import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
 import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
+import { BuildFailedPromptErrorOutput } from './PromptStepErrorOutput';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -593,7 +594,7 @@ export class AgentPromptExecutionHelper {
                             : null) ?? ctx.Hooks.SerializePayloadAtEnd(payload);
                 }
 
-                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage);
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, promptResult.errorMessage, BuildFailedPromptErrorOutput(promptResult));
 
                 const isFatal = ctx.Hooks.IsFatalPromptError(promptResult);
                 const isContextOverflow = isFatal && promptResult.chatResult?.errorInfo?.errorType === 'ContextLengthExceeded';

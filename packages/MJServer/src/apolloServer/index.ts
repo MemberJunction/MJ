@@ -9,6 +9,7 @@ import { Metadata } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
 import { StripSQLFromGraphQLError } from './formatError.js';
+import { CreateGraphQLDosTelemetryPlugin, IsGraphQLDosTelemetryEnabled } from './graphqlDosTelemetryPlugin.js';
 
 /**
  * Creates and configures an Apollo Server instance with built-in plugins
@@ -84,6 +85,7 @@ const buildApolloServer = (
     ApolloServerPluginDrainHttpServer({ httpServer }),
     CreateImpersonationApolloPlugin(),
     integrationOperationTracer,
+    ...(IsGraphQLDosTelemetryEnabled() ? [CreateGraphQLDosTelemetryPlugin({ Enabled: true })] : []),
     {
       async serverWillStart() {
         return {

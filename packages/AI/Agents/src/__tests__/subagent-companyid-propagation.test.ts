@@ -190,4 +190,54 @@ describe("BaseAgent.ExecuteSubAgent - companyId propagation (§4.2)", () => {
         const passedParams = mockRunAgent.mock.calls[0][0];
         expect(passedParams.companyId).toBeUndefined();
     });
+
+    it("propagates clientToolOwnerUser to the sub-agent RunAgent parameters and omits it when unset", async () => {
+        const caller = new TestableSubAgentCaller();
+        const ownerUser = {
+            ID: "anon-shared-id",
+            Email: "anonymous@magic-link.local",
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: "visitor-subagent-1",
+            MagicLinkScope: { ResourceID: "visitor-subagent-1" },
+        } as unknown as ExecuteAgentParams["clientToolOwnerUser"];
+        const systemUser = {
+            ID: "system-user-id",
+            Email: "system@example.com",
+        } as unknown as ExecuteAgentParams["contextUser"];
+        const subAgent = { ID: "child-agent-id", Name: "ChildAgent", Status: "Active" } as unknown as MJAIAgentEntityExtended;
+        const stepEntity = { ID: "step-uuid-owner", TargetLogID: null } as unknown as MJAIAgentRunStepEntityExtended;
+
+        await caller.invokeExecuteSubAgent(
+            {
+                agent: { ID: "parent-agent-id", Name: "ParentAgent" } as unknown as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser: systemUser,
+                clientToolOwnerUser: ownerUser,
+            },
+            { name: "ChildAgent", message: "Run with guest owner" },
+            subAgent,
+            stepEntity
+        );
+
+        expect(mockRunAgent).toHaveBeenCalledTimes(1);
+        const withOwner = mockRunAgent.mock.calls[0][0] as ExecuteAgentParams;
+        expect(withOwner.contextUser).toBe(systemUser);
+        expect(withOwner.clientToolOwnerUser).toBe(ownerUser);
+
+        mockRunAgent.mockClear();
+        await caller.invokeExecuteSubAgent(
+            {
+                agent: { ID: "parent-agent-id", Name: "ParentAgent" } as unknown as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser: systemUser,
+            },
+            { name: "ChildAgent", message: "Run without explicit owner" },
+            subAgent,
+            stepEntity
+        );
+
+        expect(mockRunAgent).toHaveBeenCalledTimes(1);
+        const withoutOwner = mockRunAgent.mock.calls[0][0] as ExecuteAgentParams;
+        expect(withoutOwner).not.toHaveProperty("clientToolOwnerUser");
+    });
 });

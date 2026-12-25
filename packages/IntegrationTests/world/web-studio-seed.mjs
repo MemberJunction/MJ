@@ -1,3 +1,4 @@
+// @world-module core-mj/web-studio-seed
 /**
  * Web Studio world seed — a synthetic, non-PII, two-brand world for the Web Studio app
  * (Pages · Brand Kits · Split Tests · Visitors), written to a REAL SQL Server database so every

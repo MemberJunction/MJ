@@ -15,3 +15,4 @@ export * from './ExactMatchOracle';
 export * from './SQLValidatorOracle';
 export * from './RubricOracle';
 export * from './rubric-resolution';
+export * from './judge-diagnostics';

@@ -431,4 +431,162 @@ describe('BenchmarkCommand.Execute', () => {
         const history = PerfBaselineStore.ReadHistory(historyFile);
         expect(history[0].Rows).toHaveLength(1);
     });
+
+    it('F-5: --calibrate exits 1 when any iteration fails, even if later iterations hit 429 or pass, and excludes broken runs from scores', async () => {
+        const { baselineFile, historyFile } = createTmpPaths();
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        mockEngine.RunTest
+            .mockResolvedValueOnce(
+                makeTestResult({ testRunId: 'tr-1', status: 'Failed', score: 0, passedChecks: 0, failedChecks: 1 })
+            )
+            .mockResolvedValueOnce(
+                makeTestResult({
+                    testRunId: 'tr-2',
+                    status: 'Error',
+                    score: 0.1,
+                    passedChecks: 0,
+                    failedChecks: 1,
+                    diagnostics: { HttpStatusCode: 429, AIErrorType: 'RateLimit', IsExecutionError: true },
+                })
+            )
+            .mockResolvedValueOnce(
+                makeTestResult({ testRunId: 'tr-3', status: 'Passed', score: 0.95 })
+            );
+
+        try {
+            await new BenchmarkCommand().Execute(undefined, {
+                Test: 'Perf Test',
+                Calibrate: 3,
+                UpdateBaseline: true,
+                BaselineFile: baselineFile,
+                HistoryFile: historyFile,
+                format: 'json',
+            });
+
+            expect(mockFlushAndExit).toHaveBeenCalledWith(1);
+            expect(fs.existsSync(baselineFile)).toBe(false);
+
+            const output = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as {
+                Execution: {
+                    Verdict: string;
+                    BaselineUpdated: boolean;
+                    Calibration: {
+                        SampleCount: number;
+                        Mean: number;
+                        ExcludedFailedRuns: number;
+                        ExcludedInconclusiveRuns: number;
+                    };
+                };
+            };
+            expect(output.Execution.BaselineUpdated).toBe(false);
+            expect(output.Execution.Verdict).toBe('regression');
+            expect(output.Execution.Calibration.SampleCount).toBe(1);
+            expect(output.Execution.Calibration.Mean).toBe(95);
+            expect(output.Execution.Calibration.ExcludedFailedRuns).toBe(1);
+            expect(output.Execution.Calibration.ExcludedInconclusiveRuns).toBe(1);
+        } finally {
+            logSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('F-5: --calibrate exits 2 when an iteration is inconclusive (429) and others pass, excluding it from variance scores', async () => {
+        const { baselineFile, historyFile } = createTmpPaths();
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        mockEngine.RunTest
+            .mockResolvedValueOnce(
+                makeTestResult({
+                    testRunId: 'tr-1',
+                    status: 'Error',
+                    score: 0,
+                    passedChecks: 0,
+                    failedChecks: 1,
+                    diagnostics: { HttpStatusCode: 429, AIErrorType: 'RateLimit', IsExecutionError: true },
+                })
+            )
+            .mockResolvedValueOnce(makeTestResult({ testRunId: 'tr-2', status: 'Passed', score: 0.9 }))
+            .mockResolvedValueOnce(makeTestResult({ testRunId: 'tr-3', status: 'Passed', score: 0.92 }));
+
+        try {
+            await new BenchmarkCommand().Execute(undefined, {
+                Test: 'Perf Test',
+                Calibrate: 3,
+                UpdateBaseline: true,
+                BaselineFile: baselineFile,
+                HistoryFile: historyFile,
+                format: 'json',
+            });
+
+            expect(mockFlushAndExit).toHaveBeenCalledWith(2);
+            expect(fs.existsSync(baselineFile)).toBe(false);
+
+            const output = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as {
+                Execution: {
+                    Verdict: string;
+                    BaselineUpdated: boolean;
+                    InconclusiveReason?: string;
+                    Calibration: {
+                        SampleCount: number;
+                        Mean: number;
+                        ExcludedFailedRuns: number;
+                        ExcludedInconclusiveRuns: number;
+                    };
+                };
+            };
+            expect(output.Execution.BaselineUpdated).toBe(false);
+            expect(output.Execution.Verdict).toBe('inconclusive');
+            expect(output.Execution.InconclusiveReason).toBe('provider-rate-limit-429');
+            expect(output.Execution.Calibration.SampleCount).toBe(2);
+            expect(output.Execution.Calibration.Mean).toBeCloseTo(91, 6);
+            expect(output.Execution.Calibration.ExcludedFailedRuns).toBe(0);
+            expect(output.Execution.Calibration.ExcludedInconclusiveRuns).toBe(1);
+        } finally {
+            logSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('F-5: --calibrate exits 0 and validates stable passing iterations with zero exclusions', async () => {
+        const { baselineFile, historyFile } = createTmpPaths();
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+        mockEngine.RunTest
+            .mockResolvedValueOnce(makeTestResult({ testRunId: 'tr-1', status: 'Passed', score: 0.9 }))
+            .mockResolvedValueOnce(makeTestResult({ testRunId: 'tr-2', status: 'Passed', score: 0.91 }))
+            .mockResolvedValueOnce(makeTestResult({ testRunId: 'tr-3', status: 'Passed', score: 0.9 }));
+
+        try {
+            await new BenchmarkCommand().Execute(undefined, {
+                Test: 'Perf Test',
+                Calibrate: 3,
+                BaselineFile: baselineFile,
+                HistoryFile: historyFile,
+                format: 'json',
+            });
+
+            expect(mockFlushAndExit).toHaveBeenCalledWith(0);
+            const output = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as {
+                Execution: {
+                    Verdict: string;
+                    Calibration: {
+                        SampleCount: number;
+                        ThresholdValidated: boolean;
+                        ExcludedFailedRuns: number;
+                        ExcludedInconclusiveRuns: number;
+                    };
+                };
+            };
+            expect(output.Execution.Verdict).toBe('pass');
+            expect(output.Execution.Calibration.SampleCount).toBe(3);
+            expect(output.Execution.Calibration.ThresholdValidated).toBe(true);
+            expect(output.Execution.Calibration.ExcludedFailedRuns).toBe(0);
+            expect(output.Execution.Calibration.ExcludedInconclusiveRuns).toBe(0);
+        } finally {
+            logSpy.mockRestore();
+        }
+    });
 });

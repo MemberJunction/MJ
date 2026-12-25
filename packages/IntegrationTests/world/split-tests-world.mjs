@@ -1,3 +1,4 @@
+// @world-module core-mj/split-tests
 /**
  * Realistic multi-entity domain world fixture for Split Tests cross-stack integration checks.
  *

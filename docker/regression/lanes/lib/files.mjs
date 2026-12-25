@@ -3,6 +3,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isRegressionTestFile } from '../../scripts/lib/test-names.cjs';
 import { AppsOfTags } from './plan.mjs';
 
 const TESTS_ROOT = 'metadata-optional/regression-test/tests';
@@ -53,7 +54,7 @@ export function ReadTests(repoRoot) {
     const dir = join(repoRoot, TESTS_DIR);
     const membership = readSuiteMembershipStatus(repoRoot);
     return readdirSync(dir)
-        .filter((file) => /^\.T\d+.*\.json$/.test(file))
+        .filter(isRegressionTestFile)
         .sort()
         .map((file) => {
             const fields = readJson(join(dir, file)).fields;

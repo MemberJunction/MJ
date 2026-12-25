@@ -2799,6 +2799,347 @@
         "primaryKey": {
           "ID": "6F4D3D2F-63E2-438D-8A05-B82FCEBAC39D"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0194 - Rubrics App Catalog Navigation",
+          "Sequence": 194,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1D9659DE-B7E1-4E60-8C0C-3D672A0DAF09"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0195 - Notetaker App Studio Entry",
+          "Sequence": 195,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "49F24692-081C-42E9-AFF2-3E667F74C8B3"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0196 - Web Studio App Navigation",
+          "Sequence": 196,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8A95BEE4-7D84-489E-96A3-40F619025DAB"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0197 - Appearance Studio Theme Workspace",
+          "Sequence": 197,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "9F1D2C29-EC1C-43CC-BCD4-FB302C637AA2"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0198 - Tour Studio Dashboard Load",
+          "Sequence": 198,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "2F6CA302-C2BB-481E-95C7-DEA3407479A2"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0199 - Work Queue Operations Dashboard",
+          "Sequence": 199,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "6A5A0957-E9DD-4DB2-A3F1-3128B967CEEE"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0200 - Scheduling App Navigation Smoke",
+          "Sequence": 200,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F92F9652-7C69-4F9D-97DA-837F1B3410DC"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0201 - Realtime Recordings App Load",
+          "Sequence": 201,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "7539D841-213D-4E5B-9F16-C9C0EAA83CF5"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0202 - Login Studio Designer Load",
+          "Sequence": 202,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "92D34233-0DE7-4A1E-B00D-4153387D186A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0203 - My Connected Accounts App Load",
+          "Sequence": 203,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "3C8DE7B9-5758-42FB-B865-D9F4E1CBB450"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0204 - Agent Feedback App Load",
+          "Sequence": 204,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1B9F3E8F-612A-43BA-AB3F-E426A3398E86"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0205 - Field Notes Sample Disabled Guard",
+          "Sequence": 205,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "79076C3E-BD83-4729-8894-A89961A67577"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0206 - API Keys Dashboard Load",
+          "Sequence": 206,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "9EFBB658-6039-4D70-A4A8-ED4DC5A98B1F"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0207 - Admin Egress Governance Load",
+          "Sequence": 207,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "D36C4DA3-9D6A-4391-B746-FA655A547404"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0208 - Admin Limits Dashboard Load",
+          "Sequence": 208,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "B703C5B8-003E-4D5C-BF3A-910B52809F2E"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0209 - Admin Metadata Overrides Load",
+          "Sequence": 209,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8EAA4AE8-89D2-4721-AD3D-3F1B3FA2AEC6"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0210 - Dashboard Editor Load",
+          "Sequence": 210,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "DA8A7B99-04C6-4EFC-B59F-C96BC805A558"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0211 - Health Observatory Dashboard Load",
+          "Sequence": 211,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "AB8E949E-9230-4865-A404-7F9760DD248F"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0213 - Video Studio Productions Load",
+          "Sequence": 212,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "824087B1-FBA5-4F64-949D-F134E4B91546"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0214 - Video Studio Archetypes Load",
+          "Sequence": 213,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "78741427-5ABC-49CB-9D92-8EA65A80DDCE"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0215 - Video Studio Brand Kits Load",
+          "Sequence": 214,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "36339527-FE32-49B8-A508-323C218BDAC6"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0216 - Rubrics Scales Dashboard Load",
+          "Sequence": 215,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "205E3FF4-8EFD-4E9E-8B9B-77A582936B82"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0217 - Rubrics Drift Dashboard Load",
+          "Sequence": 216,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8DD4C6F3-3D6F-461A-9101-4748D4D2DDDC"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0218 - Appearance Studio Theme Manager Load",
+          "Sequence": 217,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "C67101A5-C303-4634-ADFE-309E4DAC9B0F"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0219 - Web Studio Brand Kits Load",
+          "Sequence": 218,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4906FA21-C309-4212-987F-A5C161E3A63A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0220 - Web Studio Split Tests Load",
+          "Sequence": 219,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "5D35369C-2FAA-4DBD-B413-FC08DCC567BC"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0221 - Web Studio Visitors Load",
+          "Sequence": 220,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "A82EB7E0-AC51-409B-B2CA-9DA04751E534"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0222 - Web Studio Pages Composer Load",
+          "Sequence": 221,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "03F5E91C-13C0-4078-9945-140A7BDEECE1"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0223 - Admin Authorizations Load",
+          "Sequence": 222,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F4100F88-635D-40DF-9278-A9C6F6DF477E"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0224 - Admin Developer Tools Load",
+          "Sequence": 223,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "B28BF37D-B967-4429-B2D4-B44179D96B03"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0225 - User Routines Dashboard Load",
+          "Sequence": 224,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "72E1A14B-9BD8-4EBD-9398-9BDABCCF3B80"
+        }
       }
     ]
   },

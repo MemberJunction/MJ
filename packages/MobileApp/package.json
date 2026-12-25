@@ -81,6 +81,7 @@
     "@types/react": "^19.2.13",
     "marked": "^17.0.1",
     "typescript": "~5.9.0",
-    "vitest": "^4.0.18"
+    "vitest": "^4.0.18",
+    "yaml": "^2.8.2"
   }
 }

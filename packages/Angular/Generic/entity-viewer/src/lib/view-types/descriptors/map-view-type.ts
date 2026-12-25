@@ -2,7 +2,7 @@ import { Type } from '@angular/core';
 import { EntityHasMapCoordinates, EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { MapViewRendererComponent } from '../renderers/map-view-renderer.component';
+import { MapDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { MapViewPropSheetComponent } from '../renderers/map-view-prop-sheet.component';
 
 /**
@@ -19,7 +19,7 @@ export class MapViewType extends BaseViewTypeDescriptor {
   readonly Name = 'MapViewType';
   readonly DisplayName = 'Map';
   readonly Icon = 'fa-solid fa-map-location-dot';
-  readonly RendererComponent: Type<unknown> = MapViewRendererComponent;
+  readonly RendererComponent: Type<unknown> = MapDataRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> =
     MapViewPropSheetComponent;
 

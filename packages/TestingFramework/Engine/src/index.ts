@@ -19,11 +19,15 @@ export * from './drivers/DecisionEvalDriver';
 export * from './drivers/PinnedDecisionRunner';
 export * from './drivers/RubricCalibrationTestDriver';
 export * from './drivers/RecordedReplayDriver';
+export * from './drivers/PlaywrightTestDriver';
 export * from './drivers/HarborTaskDriver';
 export * from './drivers/calibration';
 
 // Replay & Run Tape
 export * from './replay';
+
+// World Manifest (pure, browser-safe contract; Node IO is in @memberjunction/testing-engine/world-manifest/io)
+export * from './world-manifest';
 
 // Eval Architect, .mjdiag adapter, held-out enforcement, and atomic BoundApprovalRequest
 export * from './eval-architect';
@@ -57,6 +61,7 @@ export * from './oracles/ExactMatchOracle';
 export * from './oracles/SQLValidatorOracle';
 export * from './oracles/RubricOracle';
 export * from './oracles/rubric-resolution';
+export * from './oracles/judge-diagnostics';
 
 // Types and interfaces
 export * from './types';

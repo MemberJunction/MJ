@@ -16,7 +16,7 @@ import type {
   RelatedFilterDescriptor,
   RelatedFilterQuantifier,
   RelatedFilterReference,
-} from '@memberjunction/core';
+} from './filter-protocol';
 
 /**
  * Field types supported by the filter builder

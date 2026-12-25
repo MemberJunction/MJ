@@ -178,7 +178,7 @@ export class BaseAgentPromptHelper {
         throw new Error('BaseAgentPromptHelper.RunDecisionDiscovery must be implemented by a registered subclass.');
     }
 
-    public async BoundDecisionDiscovery(_ctx: AgentRunContext, _discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, _step?: MJAIAgentRunStepEntityExtended): Promise<DecisionDiscoveryOutcome> {
+    public async BoundDecisionDiscovery(_ctx: AgentRunContext, _discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, _step?: MJAIAgentRunStepEntityExtended, _timeoutMS?: number): Promise<DecisionDiscoveryOutcome> {
         throw new Error('BaseAgentPromptHelper.BoundDecisionDiscovery must be implemented by a registered subclass.');
     }
 
@@ -190,7 +190,7 @@ export class BaseAgentPromptHelper {
         throw new Error('BaseAgentPromptHelper.DecisionDiscoveryOptionSet must be implemented by a registered subclass.');
     }
 
-    public async StartDecisionDiscoveryStep(_ctx: AgentRunContext, _contextUser: UserInfo, _promptName: string): Promise<MJAIAgentRunStepEntityExtended | undefined> {
+    public async StartDecisionDiscoveryStep(_ctx: AgentRunContext, _contextUser: UserInfo, _promptName: string, _timeoutMS?: number): Promise<MJAIAgentRunStepEntityExtended | undefined> {
         throw new Error('BaseAgentPromptHelper.StartDecisionDiscoveryStep must be implemented by a registered subclass.');
     }
 

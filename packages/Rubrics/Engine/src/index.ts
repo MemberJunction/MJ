@@ -22,7 +22,7 @@ export {
     BUILT_IN_RUBRIC_EVALUATORS, CreateRubricEvaluator, DEFAULT_RUBRIC_EVALUATOR, ListRubricEvaluators, NormalizeRubricEvaluatorName, ResolveRubricEvaluatorSelection,
     type RubricEvaluatorChoice, type RubricEvaluatorInfo,
 } from './evaluatorRegistry.js';
-export { DEFAULT_DECISION_CONFIDENCE_THRESHOLD, RUBRIC_DECISION_USE } from './evaluatorServices.js';
+export { DEFAULT_DECISION_CONFIDENCE_THRESHOLD, RUBRIC_DECISION_USE, RubricPromptExecutionError } from './evaluatorServices.js';
 export type {
     RubricDecisionOutput, RubricDecisionService, RubricEvaluatorContext, RubricEvaluatorRun, RubricModelSelection, RubricPromptRequest, RubricEvaluatorServices, RubricEvaluatorSettings,
     RubricEvaluatorType, RubricJsonValue, RubricPromptMode, RubricPromptOutput, RubricPromptRef, RubricPromptService,

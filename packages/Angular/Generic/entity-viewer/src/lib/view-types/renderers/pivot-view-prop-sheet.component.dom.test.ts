@@ -79,4 +79,36 @@ describe('PivotViewPropSheetComponent (DOM)', () => {
     expect(emitted[0].cellVisualization).toBe('heatmap');
     expect(emitted[0].heatmapMode).toBeUndefined();
   });
+
+  it('renders conditional formatting controls and emits colorScale, colorByColumn, iconSet, columnRules, and valueRanges', () => {
+    const fixture = renderComponentFixture(PivotViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makePivotEntity();
+        c.config = { rowFields: ['Region'], columnFields: ['Quarter'], cellVisualization: 'heatmap' };
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = capture(comp.configChange);
+
+    expect(query(fixture, '[data-testid="pivot-conditional-formatting"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="pivot-color-scale-select"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="pivot-color-by-column-toggle"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="pivot-icon-set-select"]')).not.toBeNull();
+
+    comp.UpdateColorScale('traffic-light');
+    comp.UpdateIconSet('medals');
+    comp.AddColumnRule();
+    comp.UpdateColumnRuleAt(0, { columnKey: 'Gold', tone: 'warning' });
+    comp.AddValueRangeRule();
+    comp.UpdateValueRangeAt(0, { min: 10, max: 50, basis: 'value', tone: 'success', icon: 'fa-solid fa-trophy', applyTo: 'both' });
+
+    const latest = emitted[emitted.length - 1];
+    expect(latest.colorScale).toBe('traffic-light');
+    expect(latest.iconSet).toBe('medals');
+    expect(latest.columnRules).toEqual([{ columnKey: 'Gold', tone: 'warning' }]);
+    expect(latest.valueRanges).toEqual([
+      { min: 10, max: 50, basis: 'value', tone: 'success', icon: 'fa-solid fa-trophy', label: 'High', applyTo: 'both' },
+    ]);
+  });
 });

@@ -7,7 +7,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { BaseSingleton, MJLruCache } from '@memberjunction/global';
+import { BaseSingleton, MJLruCache, UUIDsEqual } from '@memberjunction/global';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogStatus, LogError } from '@memberjunction/core';
 import { ClientToolMetadata, ClientToolResponse } from '@memberjunction/ai-core-plus';
 
@@ -15,6 +15,8 @@ import { ClientToolMetadata, ClientToolResponse } from '@memberjunction/ai-core-
 interface PendingRequest {
     Resolve: (response: ClientToolResponse) => void;
     Timer: ReturnType<typeof setTimeout>;
+    SessionID: string;
+    OwnerUserID?: string;
 }
 
 /** Payload published to the CLIENT_TOOL_REQUEST PubSub topic */
@@ -27,10 +29,82 @@ export interface ClientToolRequestNotificationPayload {
     Params: string;
     TimeoutMs: number;
     Description: string;
+    /** Authenticated user ID that owns the session/request. Server-side filter key only; never returned to clients. */
+    OwnerUserID?: string;
 }
 
 /** The PubSub topic used for client tool requests */
 export const CLIENT_TOOL_REQUEST_TOPIC = 'CLIENT_TOOL_REQUEST';
+
+const ANONYMOUS_OWNER_KEY_PREFIX = 'anon:';
+
+/** Minimal principal shape needed to derive a client-tool ownership key. */
+export interface ClientToolOwnerPrincipal {
+    ID?: string | null;
+    IsMagicLinkAnonymous?: boolean;
+    AnonymousVisitorID?: string;
+    MagicLinkScope?: { ResourceID?: string } | undefined;
+}
+
+function nonEmptyTrimmed(value: string | null | undefined): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Derives a single canonical ownership key for client-tool sessions and requests, shared by
+ * `AgentActionExecutionHelper` and `ClientToolRequestResolver`.
+ *
+ * - Missing/empty `ID` → `null` (unauthenticated — fail closed).
+ * - Named user (`!IsMagicLinkAnonymous`) → normalized lowercase `ID` string (preserves full
+ *   backward compatibility with callers passing plain UUIDs).
+ * - Anonymous magic-link / widget guest (`IsMagicLinkAnonymous === true`) with a scope
+ *   (`MagicLinkScope.ResourceID` first, else `AnonymousVisitorID`, matching
+ *   `ResolveRLSScopeResourceID` / `ResolveSessionScopeIdentity`) → `anon:<lower-user-id>:<scope>`
+ *   where `<scope>` preserves case (opaque base64url token).
+ * - Anonymous guest carrying neither `MagicLinkScope.ResourceID` nor `AnonymousVisitorID` →
+ *   `null` (fail closed, matching `AuthorizeSessionAccess` / `IsUnscopedAnonymousMagicLinkUser`,
+ *   because unscoped guests share a single database user ID and cannot be isolated).
+ */
+export function ResolveClientToolOwnerKey(principal: ClientToolOwnerPrincipal | null | undefined): string | null {
+    const userID = nonEmptyTrimmed(principal?.ID);
+    if (!userID) {
+        return null;
+    }
+    const normalizedUserID = userID.toLowerCase();
+    if (!principal?.IsMagicLinkAnonymous) {
+        return normalizedUserID;
+    }
+    const scope = nonEmptyTrimmed(principal.MagicLinkScope?.ResourceID) ?? nonEmptyTrimmed(principal.AnonymousVisitorID);
+    if (!scope) {
+        return null;
+    }
+    return `${ANONYMOUS_OWNER_KEY_PREFIX}${normalizedUserID}:${scope}`;
+}
+
+/**
+ * Compares two client-tool owner keys produced by {@link ResolveClientToolOwnerKey} (or legacy
+ * plain user UUIDs). Anonymous keys compare strictly (`===`) because opaque base64url visitor
+ * scopes are case-significant; named-user UUID keys compare case-insensitively via `UUIDsEqual`.
+ */
+export function ClientToolOwnersMatch(expectedOwner: string | null | undefined, callerOwner: string | null | undefined): boolean {
+    if (!expectedOwner || !callerOwner) {
+        return false;
+    }
+    if (expectedOwner.startsWith(ANONYMOUS_OWNER_KEY_PREFIX) || callerOwner.startsWith(ANONYMOUS_OWNER_KEY_PREFIX)) {
+        return expectedOwner === callerOwner;
+    }
+    return UUIDsEqual(expectedOwner, callerOwner);
+}
+
+/** Internal combined session record so owner and tools share LRU recency, TTL, and eviction. */
+interface SessionEntry {
+    OwnerKey: string;
+    Tools: ClientToolMetadata[];
+}
 
 /**
  * Singleton that manages pending client tool requests.
@@ -48,11 +122,12 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     public static readonly MAX_TOOLS_PER_SESSION = CODE_FALLBACK_LIMITS.Tuning.MaxToolsPerSession;
 
     /**
-     * Enriched tool definitions per session (from client decoration). Keyed by a caller-supplied
-     * session ID and written from a GraphQL mutation, so it is bounded by size and age rather than
-     * relying on `ClearSession`.
+     * Authenticated owner key and enriched tool definitions per session (from client decoration).
+     * Keyed by a caller-supplied session ID and written from a GraphQL mutation, so it is stored
+     * in a single bounded LRU+TTL cache. Keeping owner and tools in one entry guarantees they
+     * share recency, TTL, and eviction, preventing an ownerless-but-existing session.
      */
-    private sessionTools = new MJLruCache<string, ClientToolMetadata[]>({
+    private sessions = new MJLruCache<string, SessionEntry>({
         maxSize: LimitsConfigResolver.Resolve().Limits.Tuning.MaxClientToolSessions,
         ttlMs: ClientToolRequestManager.SESSION_TTL_MS,
     });
@@ -88,7 +163,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
         sessionID: string,
         agentRunID: string,
         timeoutMs: number,
-        description?: string
+        description?: string,
+        ownerUserID?: string
     ): Promise<ClientToolResponse> {
         if (!this.publishFn) {
             return {
@@ -96,6 +172,20 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 Success: false,
                 ErrorMessage: 'PubSub not configured — cannot send client tool requests'
             };
+        }
+
+        const existingEntry = this.sessions.Get(sessionID);
+        if (existingEntry && (!ownerUserID || !ClientToolOwnersMatch(existingEntry.OwnerKey, ownerUserID))) {
+            LogError(`ClientToolRequestManager: rejected RequestClientTool "${toolName}" for session ${sessionID} — owned by another user`);
+            return {
+                RequestID: requestID,
+                Success: false,
+                ErrorMessage: `Client tool "${toolName}" rejected: session is owned by another user`,
+            };
+        }
+        const effectiveOwner = existingEntry?.OwnerKey ?? ownerUserID;
+        if (ownerUserID && !existingEntry) {
+            this.sessions.Set(sessionID, { OwnerKey: ownerUserID, Tools: [] });
         }
 
         return new Promise<ClientToolResponse>((resolve) => {
@@ -109,7 +199,12 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 });
             }, timeoutMs);
 
-            this.pendingRequests.set(requestID, { Resolve: resolve, Timer: timer });
+            this.pendingRequests.set(requestID, {
+                Resolve: resolve,
+                Timer: timer,
+                SessionID: sessionID,
+                OwnerUserID: effectiveOwner,
+            });
 
             const notification: ClientToolRequestNotificationPayload = {
                 AgentRunID: agentRunID,
@@ -118,7 +213,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 ToolName: toolName,
                 Params: JSON.stringify(params),
                 TimeoutMs: timeoutMs,
-                Description: description ?? ''
+                Description: description ?? '',
+                OwnerUserID: effectiveOwner,
             };
 
             this.publishFn!(CLIENT_TOOL_REQUEST_TOPIC, notification as unknown as Record<string, unknown>);
@@ -129,11 +225,17 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     /**
      * Called by the RespondToClientToolRequest GraphQL mutation.
      * Resolves the pending Promise so the agent loop continues.
+     * Fails closed unless the pending request has a registered owner AND `callerUserID` matches;
+     * unauthorized or unowned responses are rejected without disturbing the pending request.
      */
-    public ReceiveResponse(response: ClientToolResponse): boolean {
+    public ReceiveResponse(response: ClientToolResponse, callerUserID?: string): boolean {
         const pending = this.pendingRequests.get(response.RequestID);
         if (!pending) {
             LogError(`ClientToolRequestManager: no pending request for ${response.RequestID}`);
+            return false;
+        }
+        if (!pending.OwnerUserID || !ClientToolOwnersMatch(pending.OwnerUserID, callerUserID)) {
+            LogError(`ClientToolRequestManager: rejected unauthorized or unowned response for ${response.RequestID}`);
             return false;
         }
         clearTimeout(pending.Timer);
@@ -143,19 +245,46 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
         return true;
     }
 
-    /** Store enriched tool definitions for a session */
-    public SetSessionTools(sessionID: string, tools: ClientToolMetadata[]): void {
-        this.sessionTools.Set(sessionID, tools.slice(0, ClientToolRequestManager.MAX_TOOLS_PER_SESSION));
+    /** Return the owner user ID bound to a pending request, if known. */
+    public GetRequestOwner(requestID: string): string | undefined {
+        return this.pendingRequests.get(requestID)?.OwnerUserID;
+    }
+
+    /** Return the owner user ID bound to a session, if known. */
+    public GetSessionOwner(sessionID: string): string | undefined {
+        return this.sessions.Get(sessionID)?.OwnerKey;
+    }
+
+    /**
+     * Store enriched tool definitions for a session.
+     * Requires a non-empty `ownerUserID` (fails closed otherwise), binds the session owner on
+     * first write for a brand-new session, and rejects conflicting writes from a different user.
+     */
+    public SetSessionTools(sessionID: string, tools: ClientToolMetadata[], ownerUserID?: string): boolean {
+        if (!ownerUserID || !ownerUserID.trim()) {
+            LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — missing ownerUserID`);
+            return false;
+        }
+        const existingEntry = this.sessions.Get(sessionID);
+        if (existingEntry && !ClientToolOwnersMatch(existingEntry.OwnerKey, ownerUserID)) {
+            LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — owned by another user`);
+            return false;
+        }
+        this.sessions.Set(sessionID, {
+            OwnerKey: existingEntry?.OwnerKey ?? ownerUserID,
+            Tools: tools.slice(0, ClientToolRequestManager.MAX_TOOLS_PER_SESSION),
+        });
+        return true;
     }
 
     /** Get enriched tool definitions for prompt injection */
     public GetSessionTools(sessionID: string): ClientToolMetadata[] {
-        return this.sessionTools.Get(sessionID) ?? [];
+        return this.sessions.Get(sessionID)?.Tools ?? [];
     }
 
     /** Clean up when session ends */
     public ClearSession(sessionID: string): void {
-        this.sessionTools.Delete(sessionID);
+        this.sessions.Delete(sessionID);
     }
 
     /** Get the number of pending requests (useful for testing/monitoring) */

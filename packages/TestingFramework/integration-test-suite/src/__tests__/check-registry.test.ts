@@ -186,6 +186,9 @@ import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.ch
 import { EvalTrialsParetoCalibrationChecks } from '../checks/eval-trials-pareto-calibration.checks';
 import { EvalArchitectChecks } from '../checks/eval-architect.checks';
 import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.checks';
+import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
+import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
+import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -438,6 +441,9 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-trials-pareto-calibration', EvalTrialsParetoCalibrationChecks, 6], // TPC1-TPC6 bounded TrialScheduler, budget/abort guard, ParallelParent cost projection, 2D/3D Pareto frontier, DecisionJudge calibration, and TestRun ConfigurationObject round-trip (IT247)
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
+        ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
+        ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
+        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -625,6 +631,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-live-jobtitle': 1,
         'gemini-decisions': 9,
         'graph-runtime': 9,
+        'graphql-fls-sqli-xss-pen-it': 4,
+        'graphql-resolver-pen-it': 4,
+        'graphql-wire-auth-ws-pen-it': 4,
         'guided-tours': 6,
         'ai-canary-scoring': 4,
         'harbor-substrate-driver': 6,
@@ -877,7 +886,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(361);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(364);
     });
 });
 
