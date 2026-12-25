@@ -51,6 +51,34 @@ describe('declared columns: open sources', () => {
     });
 });
 
+describe('IsReadRestrictable', () => {
+    const restrictable = (w: World, entity: string): string[] =>
+        w.Entity(entity).Fields.filter((f) => w.Entity(entity).IsReadRestrictable(f)).map((f) => f.Name);
+
+    it('is true for declared columns, foreign-key names that copy one and IS-A copies, with field security off', () => {
+        const w = world();
+
+        expect(restrictable(w, 'Accounts')).toEqual(['Label']);
+        expect(restrictable(w, 'Contacts')).toEqual(['Account', 'Card']);
+        expect(restrictable(w, 'Skills')).toEqual(['Summary']);
+        expect(restrictable(w, 'Cats')).toEqual(['Tag', 'Display', 'Greeting']);
+        expect(restrictable(w, 'Kittens')).toEqual(['Tag']);
+        expect(restrictable(w, 'Agents')).toEqual([]);
+    });
+
+    it('is true for a foreign-key name that copies a declared column but has no record of its own', () => {
+        const w = world((s) => { delete fieldOf(s, 'Contacts', 'Account').Sources; });
+
+        expect(restrictable(w, 'Contacts')).toContain('Account');
+    });
+
+    it('is true for a field with field permissions', () => {
+        const w = world((s) => { fieldOf(s, 'Agents', 'Name').DeniedToSales = true; });
+
+        expect(w.Entity('Agents').IsReadRestrictable(w.Entity('Agents').FieldByName('Name')!)).toBe(true);
+    });
+});
+
 describe('declared columns: each closed source, followed through three linked entities', () => {
     it('a denied field on the own entity, with field security off on every entity that links to it', () => {
         const w = world((s) => { fieldOf(s, 'Accounts', 'City').DeniedToSales = true; });

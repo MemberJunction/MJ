@@ -5050,6 +5050,19 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * True when reading `field`, one of this entity's fields, can be restricted for some user: it has
+     * field permissions, or it is a declared column or a copy of one (a foreign-key name, or an IS-A
+     * child's copy of its parent's column). It says nothing about any one user;
+     * {@link GetEffectiveDeniedReadFields} does.
+     *
+     * Code that stores or shares something derived from a field's value asks this to decide whether
+     * the result needs protecting. {@link EntityFieldInfo.HasFieldPermissions} misses declared columns.
+     */
+    public IsReadRestrictable(field: EntityFieldInfo): boolean {
+        return field.HasFieldPermissions || DeclaredColumnGraph.For(this).has(field);
+    }
+
+    /**
      * Every field `user` may not read on this entity: {@link GetDeniedReadFields} together with
      * {@link GetDeclaredColumnWithheldFields}. Lowercased (Name and CodeName), as both sets are.
      *

@@ -31,6 +31,7 @@ function buildEntityWithFLS(deniedFieldsForUser: Map<string, Set<string>>): Enti
         DisplayNameOrName: 'Employees',
         FieldLevelSecurityApplies: true,
         EffectiveReadFieldSecurityApplies: true,
+        IsReadRestrictable: (f: { HasFieldPermissions: boolean }) => f.HasFieldPermissions,
         FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true, TSType: 'string' },
         PrimaryKeys: [{ Name: 'ID', NeedsQuotes: true, TSType: 'string' }],
         Fields: [

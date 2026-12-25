@@ -58,15 +58,14 @@ async function findDefinerRightsDrift(context: QueryRefreshContext, reports: rea
 }
 
 /**
- * The IDs of fields that have field permissions, that belong to an entity field-level security
- * applies to, or that are declared columns (read security follows what they read).
+ * The IDs of fields whose reading can be restricted (`EntityInfo.IsReadRestrictable`), and of every
+ * field of an entity field-level security applies to, where a field with no permissions is denied.
  */
 function restrictedFieldIDs(entities: readonly EntityInfo[]): Set<string> {
     const ids = new Set<string>();
     for (const entity of entities) {
         for (const field of entity.Fields) {
-            const declared = entity.HasDeclaredColumns && (field.DeclaredColumnRecord.Kind !== 'None' || entity.DeclaresColumn(field.Name));
-            if (field.HasFieldPermissions || entity.FieldLevelSecurityApplies || declared) ids.add(NormalizeUUID(field.ID));
+            if (entity.FieldLevelSecurityApplies || entity.IsReadRestrictable(field)) ids.add(NormalizeUUID(field.ID));
         }
     }
     return ids;

@@ -81,7 +81,7 @@ function asMetadataProvider(
  * 1. Automatically tracks when the original message content has been modified (`OriginalMessageChanged`).
  * 2. Checks the fork (`BranchID`) of each new message on create.
  * 3. Inspects comments posted on anchored conversations (`LinkedEntityID` + `LinkedRecordID`)
- *    when the target entity has `FieldLevelSecurityApplies === true`:
+ *    when the target entity has `EffectiveReadFieldSecurityApplies === true`:
  *    - Runs two-stage restricted-field detection (deterministic field/label/value matching + semantic LLM classifier).
  *    - Refuses the save if the authoring user is denied Read access on a restricted field referenced by their comment.
  *    - Stamps any detected restricted field names into the parent conversation's
@@ -460,7 +460,7 @@ export class MJConversationDetailEntityServer extends MJConversationDetailEntity
 
     /**
      * When saving a message in an anchored conversation (`LinkedEntityID` + `LinkedRecordID`) whose
-     * target entity has `FieldLevelSecurityApplies === true`, runs {@link InspectAndStampRestrictedFieldsForComment}
+     * target entity has `EffectiveReadFieldSecurityApplies === true`, runs {@link InspectAndStampRestrictedFieldsForComment}
      * to block restricted-field probing by unauthorized authors and stamp `restrictedFields` onto the
      * parent conversation's `AnchorMetadataObject`.
      */
@@ -509,7 +509,7 @@ export class MJConversationDetailEntityServer extends MJConversationDetailEntity
                 }
             }
 
-            if (!entityInfo.FieldLevelSecurityApplies) {
+            if (!entityInfo.EffectiveReadFieldSecurityApplies) {
                 return null;
             }
 

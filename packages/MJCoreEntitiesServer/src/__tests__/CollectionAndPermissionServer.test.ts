@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
     CompositeKey,
+    type EntityFieldInfo,
     EntityInfo,
     IMetadataProvider,
     IRunViewProvider,
@@ -858,6 +859,9 @@ describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCoun
             value: () => new Set<string>(),
             configurable: true
         });
+        Object.defineProperty(mockEntityInfo, 'EffectiveReadFieldSecurityApplies', { value: true, configurable: true });
+        Object.defineProperty(mockEntityInfo, 'GetEffectiveDeniedReadFields', { value: () => new Set<string>(), configurable: true });
+        Object.defineProperty(mockEntityInfo, 'IsReadRestrictable', { value: (f: EntityFieldInfo) => f.HasFieldPermissions, configurable: true });
 
         const fakeConv = {
             ID: 'conv-1',

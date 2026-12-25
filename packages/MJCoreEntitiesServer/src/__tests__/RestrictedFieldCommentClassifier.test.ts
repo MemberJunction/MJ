@@ -79,7 +79,8 @@ function makeEntityWithFLS(deniedByUserId: Record<string, string[]>): EntityInfo
         GetDeniedReadFields: deniedRead,
         // No declared column here, so the effective read set is the FLS set, as on EntityInfo.
         EffectiveReadFieldSecurityApplies: true,
-        GetEffectiveDeniedReadFields: deniedRead
+        GetEffectiveDeniedReadFields: deniedRead,
+        IsReadRestrictable: (f: EntityFieldInfo) => f.HasFieldPermissions
     } as unknown as EntityInfo;
 }
 

@@ -66,7 +66,7 @@ import {
  *    - Verifies the saving user can read the linked record (`UserCanReadLinkedRecord`).
  *    - Verifies the saving user is not denied Read access on the anchored field or `restrictedFields`
  *      (`IsConversationHiddenByFieldSecurity`).
- *    - When `AnchorType === 'Field'` targets an FLS-governed field (`HasFieldPermissions === true`),
+ *    - When `AnchorType === 'Field'` targets a field whose reading can be restricted (`EntityInfo.IsReadRestrictable`),
  *      automatically stamps that canonical field name into `AnchorMetadataObject.restrictedFields`.
  * 5. Enforces who may delete a conversation for everyone: the owner, an Owner-level grantee, or a user in the
  *    Developer or Integration role ({@link UserMayDeleteConversation}). The entity permission lets any UI user
@@ -319,14 +319,14 @@ export class MJConversationEntityServer extends MJConversationEntity {
             return `Record commenting is disabled for ${entityInfo.DisplayNameOrName}.`;
         }
 
-        // Security invariant: never persist quotedValue snapshots for restricted (FLS) or encrypted fields,
+        // Security invariant: never persist quotedValue snapshots for restricted or encrypted fields,
         // so protected field values cannot escape into plain AnchorMetadata JSON, Record Changes, or indexes.
         if (entityInfo && this.AnchorType === 'Field' && this.AnchorKey) {
             const targetLower = this.AnchorKey.trim().toLowerCase();
             const targetField = entityInfo.Fields.find(
                 (f) => f.Name.toLowerCase() === targetLower
             );
-            if (targetField && (targetField.HasFieldPermissions || targetField.Encrypt)) {
+            if (targetField && (entityInfo.IsReadRestrictable(targetField) || targetField.Encrypt)) {
                 const existingMeta = ParseConversationAnchorMetadata(
                     this.AnchorMetadataObject ?? this.AnchorMetadata
                 );
@@ -338,18 +338,18 @@ export class MJConversationEntityServer extends MJConversationEntity {
             }
         }
 
-        // Auto-stamp restrictedFields when anchored directly to an FLS-governed field
-        if (entityInfo?.FieldLevelSecurityApplies && this.AnchorType === 'Field' && this.AnchorKey) {
+        // Auto-stamp restrictedFields when anchored directly to a restricted field
+        if (entityInfo?.EffectiveReadFieldSecurityApplies && this.AnchorType === 'Field' && this.AnchorKey) {
             const targetLower = this.AnchorKey.trim().toLowerCase();
-            const flsField = entityInfo.Fields.find(
-                (f) => f.HasFieldPermissions && f.Name.toLowerCase() === targetLower
+            const restrictedField = entityInfo.Fields.find(
+                (f) => entityInfo.IsReadRestrictable(f) && f.Name.toLowerCase() === targetLower
             );
-            if (flsField) {
+            if (restrictedField) {
                 const existingMeta = ParseConversationAnchorMetadata(
                     this.AnchorMetadataObject ?? this.AnchorMetadata
                 );
                 const { Metadata, Changed } = MergeRestrictedFieldsIntoAnchorMetadata(existingMeta, [
-                    flsField.Name
+                    restrictedField.Name
                 ]);
                 if (Changed) {
                     this.AnchorMetadataObject = Metadata;
