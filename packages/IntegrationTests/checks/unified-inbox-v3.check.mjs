@@ -1,0 +1,1748 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+
+import {
+    BaseEntity,
+    CompositeKey,
+    RunView,
+    SetProvider,
+} from '../../MJCore/dist/index.js';
+import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
+import {
+    PostgreSQLDataProvider,
+    PostgreSQLProviderConfigData,
+} from '../../PostgreSQLDataProvider/dist/index.js';
+import {
+    SQLServerDataProvider,
+    SQLServerProviderConfigData,
+    setupSQLServerClient,
+} from '../../SQLServerDataProvider/dist/index.js';
+import '../../ServerBootstrapLite/dist/index.js';
+import {
+    EscapeSQLString,
+    MJGlobal,
+    RegisterClass,
+    UUIDsEqual,
+} from '../../MJGlobal/dist/index.js';
+import { BaseAction } from '../../Actions/Engine/dist/index.js';
+import {
+    AppendLocalJsonItems,
+    LocalJsonCommunicationProvider,
+    MJ_MOCK_COMM_DIR_ENV,
+} from '../../Communication/engine/dist/index.js';
+import {
+    BaseInboxAgentExtension,
+    ComputeAudienceHash,
+    CreateTextQuoteAnchor,
+    DeterministicT0Resolver,
+    INBOX_HMAC_SECRET_ENV,
+    InboxAIService,
+    InboxChannelRegistry,
+    InboxService,
+    LoadAndResolveEffectiveInboxPolicy,
+    LoadInboxServer,
+} from '../../Communication/inbox-server/dist/index.js';
+import {
+    buildLoomAppendItems,
+    loadUnifiedInboxFixture,
+    UNIFIED_INBOX_FIXTURE_PATH,
+    UNIFIED_INBOX_WORLD,
+} from '../world/unified-inbox-world.mjs';
+
+LoadInboxServer();
+
+const DETERMINISTIC_TEST_HMAC_SECRET = 'it-unified-inbox-v3-deterministic-hmac-secret';
+const TIMELINE_EXTENSION_DRIVER_CLASS = 'ITUnifiedInboxTimelineExtension';
+
+const extensionEventTimeline = [];
+
+class ITUnifiedInboxTimelineExtension extends BaseInboxAgentExtension {
+    get DriverClass() {
+        return TIMELINE_EXTENSION_DRIVER_CLASS;
+    }
+    get UISlots() {
+        return ['TopBannerSlot'];
+    }
+    get SubscribedEvents() {
+        return ['MessageArrived'];
+    }
+    async GetSlotContribution() {
+        return null;
+    }
+    async OnInboxEvent(_principal, event) {
+        extensionEventTimeline.push({
+            stage: 'agent-extension',
+            eventName: event.EventName,
+            messageId: event.MessageID ?? null,
+        });
+    }
+}
+RegisterClass(BaseInboxAgentExtension, TIMELINE_EXTENSION_DRIVER_CLASS)(ITUnifiedInboxTimelineExtension);
+
+async function createRealPlatformProvider() {
+    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+    const coreSchema = (process.env.MJ_CORE_SCHEMA ?? '__mj').trim() || '__mj';
+
+    if (platform === 'postgresql') {
+        const host = process.env.PG_HOST || process.env.DB_HOST || '127.0.0.1';
+        const port = Number(process.env.PG_PORT || process.env.DB_PORT || 5432);
+        const database = process.env.PG_DATABASE || process.env.DB_DATABASE;
+        const user = process.env.PG_USERNAME || process.env.DB_USERNAME || 'postgres';
+        const password = process.env.PG_PASSWORD || process.env.DB_PASSWORD;
+        assert.ok(database, 'PG_DATABASE or DB_DATABASE must be configured');
+
+        const { Pool } = require('../../PostgreSQLDataProvider/node_modules/pg');
+        const pool = new Pool({ host, port, database, user, password });
+        const cfg = new PostgreSQLProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
+        cfg.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
+        const provider = new PostgreSQLDataProvider();
+        const ok = await provider.Config(cfg);
+        assert.equal(ok, true, 'PostgreSQLDataProvider.Config must succeed');
+        return {
+            platform,
+            provider,
+            async close() {
+                if (typeof provider.Dispose === 'function') {
+                    await provider.Dispose();
+                } else {
+                    await pool.end();
+                }
+            },
+        };
+    }
+
+    const host = process.env.DB_HOST || '127.0.0.1';
+    const port = Number(process.env.DB_PORT || 1433);
+    const database = process.env.DB_DATABASE;
+    const user = process.env.DB_USERNAME;
+    const password = process.env.DB_PASSWORD;
+    assert.ok(database, 'DB_DATABASE must be configured');
+
+    const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
+    const pool = await new mssql.ConnectionPool({
+        server: host,
+        port,
+        database,
+        user,
+        password,
+        options: { encrypt: false, trustServerCertificate: true },
+    }).connect();
+    const cfg = new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
+    cfg.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
+    const provider = await setupSQLServerClient(cfg, { awaitDeferred: true });
+    return {
+        platform: 'sqlserver',
+        provider,
+        async close() {
+            await pool.close();
+        },
+    };
+}
+
+async function saveTrackedEntity(provider, user, entityName, fields, tracker) {
+    const ent = await provider.GetEntityObject(entityName, user);
+    ent.NewRecord();
+    for (const [k, v] of Object.entries(fields)) {
+        ent[k] = v;
+    }
+    const ok = await ent.Save();
+    assert.equal(ok, true, `Failed to save ${entityName}: ${ent.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    tracker(entityName, ent.ID);
+    return ent;
+}
+
+async function upsertById(provider, user, entityName, id, fields, tracker) {
+    const ent = await provider.GetEntityObject(entityName, user);
+    const loaded = await ent.Load(id);
+    if (!loaded) {
+        ent.NewRecord();
+        ent.ID = id;
+    }
+    for (const [k, v] of Object.entries(fields)) {
+        ent[k] = v;
+    }
+    const ok = await ent.Save();
+    assert.equal(ok, true, `Failed to upsert ${entityName} (${id}): ${ent.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    if (!loaded) {
+        tracker(entityName, ent.ID);
+    }
+    return ent;
+}
+
+async function routeOp(provider, user, operationKey, input) {
+    const result = await provider.RouteOperation(operationKey, input, { user });
+    assert.equal(
+        result.Success,
+        true,
+        `RO-3 ${operationKey} transport failed: ${result.ErrorMessage ?? result.ResultCode ?? 'unknown'}`,
+    );
+    return result.Output;
+}
+
+/**
+ * Optional live MJAPI GraphQL RO-3 wire probe against `http://127.0.0.1:${GRAPHQL_PORT}/`.
+ * Verifies real HTTP GraphQL `ExecuteRemoteOperation` round-trip when MJAPI is running.
+ */
+export async function probeLiveMjApiGraphQL(options = {}) {
+    const port = Number(options.port ?? process.env.GRAPHQL_PORT ?? 4135);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const apiKey = options.apiKey ?? process.env.MJ_API_KEY ?? '';
+
+    let healthOk = false;
+    try {
+        const res = await fetch(`${baseUrl}/healthcheck`, { signal: AbortSignal.timeout(2000) });
+        healthOk = res.ok;
+    } catch {
+        healthOk = false;
+    }
+    if (!healthOk) {
+        return { reached: false, checked: [] };
+    }
+
+    const headers = { 'content-type': 'application/json' };
+    if (apiKey) {
+        headers['x-mj-api-key'] = apiKey;
+    }
+
+    const checked = [];
+    const callGraphQlRo = async (operationKey, inputObj) => {
+        const query = `
+            mutation RunInboxRO($input: ExecuteRemoteOperationInput!) {
+                ExecuteRemoteOperation(input: $input) {
+                    success
+                    resultCode
+                    outputJSON
+                    errorMessage
+                }
+            }
+        `;
+        const resp = await fetch(`${baseUrl}/`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                query,
+                variables: {
+                    input: {
+                        operationKey,
+                        inputJSON: JSON.stringify(inputObj),
+                        invokeMode: 'Sync',
+                    },
+                },
+            }),
+            signal: AbortSignal.timeout(10_000),
+        });
+        assert.equal(resp.ok, true, `MJAPI HTTP status ${resp.status} for ${operationKey}`);
+        const body = await resp.json();
+        return body;
+    };
+
+    if (apiKey) {
+        const channelsResp = await callGraphQlRo('Inbox.ListChannels', { IncludeInactive: true });
+        assert.ok(!channelsResp.errors?.length, `GraphQL errors: ${JSON.stringify(channelsResp.errors)}`);
+        assert.equal(channelsResp.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(channelsResp.data));
+        checked.push('graphql-ro3-Inbox.ListChannels');
+
+        const threadsResp = await callGraphQlRo('Inbox.ListThreads', { Limit: 25 });
+        assert.ok(!threadsResp.errors?.length, `GraphQL errors: ${JSON.stringify(threadsResp.errors)}`);
+        assert.equal(threadsResp.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(threadsResp.data));
+        checked.push('graphql-ro3-Inbox.ListThreads');
+
+        const policyResp = await callGraphQlRo('Inbox.GetEffectiveGovernancePolicy', {});
+        assert.ok(!policyResp.errors?.length, `GraphQL errors: ${JSON.stringify(policyResp.errors)}`);
+        assert.equal(policyResp.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(policyResp.data));
+        checked.push('graphql-ro3-Inbox.GetEffectiveGovernancePolicy');
+    } else {
+        // Without an API key, verify the live GraphQL endpoint rejects unauthenticated requests cleanly (fail-closed)
+        const unauth = await callGraphQlRo('Inbox.ListChannels', {});
+        assert.ok(
+            Array.isArray(unauth.errors) && unauth.errors.length > 0,
+            'Unauthenticated GraphQL call must be rejected fail-closed',
+        );
+        checked.push('graphql-ro3-fail-closed-unauthenticated');
+    }
+
+    return { reached: true, checked };
+}
+
+/**
+ * Full end-to-end deterministic integration check for MemberJunction Unified Inbox v3
+ * against the live isolated database (`MJ_SWF_UnifiedInbox_20261224` or PostgreSQL).
+ *
+ * Exercises all 7 required domains + Loom Continuous Append-Sync with 0 skips and
+ * complete FK-safe teardown in `finally`.
+ */
+export async function runUnifiedInboxV3LiveCheck(options = {}) {
+    const prevMockDir = process.env[MJ_MOCK_COMM_DIR_ENV];
+    const prevHmac = process.env[INBOX_HMAC_SECRET_ENV];
+    const prevEncKey = process.env.MJ_BASE_ENCRYPTION_KEY;
+    const tempMockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-uibx-it-'));
+    const fixtureFileCopy = path.join(
+        tempMockDir,
+        LocalJsonCommunicationProvider.SanitizeMailboxFilename(UNIFIED_INBOX_WORLD.principals.exec.Email),
+    );
+    fs.copyFileSync(UNIFIED_INBOX_FIXTURE_PATH, fixtureFileCopy);
+
+    process.env[MJ_MOCK_COMM_DIR_ENV] = tempMockDir;
+    process.env[INBOX_HMAC_SECRET_ENV] = prevHmac || DETERMINISTIC_TEST_HMAC_SECRET;
+    if (!prevEncKey) {
+        process.env.MJ_BASE_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+    }
+
+    const conn = await createRealPlatformProvider();
+    const { provider, platform } = conn;
+    const assertions = [];
+    const record = (name) => assertions.push(name);
+
+    const createdRecords = [];
+    const trackedKeys = new Set();
+    const track = (entityName, id) => {
+        if (!id) return;
+        const key = `${entityName}::${String(id).toLowerCase()}`;
+        if (trackedKeys.has(key)) return;
+        trackedKeys.add(key);
+        createdRecords.push({ entityName, id: String(id) });
+    };
+
+    const restoreActions = [];
+    let systemUser = null;
+    let collabConvEntity = null;
+
+    try {
+        SetProvider(provider);
+        await UserCache.Instance.Refresh(provider);
+
+        systemUser =
+            UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+            UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+            provider.CurrentUser;
+        assert.ok(systemUser, 'Active Owner/System user is required in DB');
+
+        const rv = RunView.FromMetadataProvider(provider);
+
+        // =====================================================================
+        // 0. VERIFY METADATA & SEED ISOLATED WORLD RECORDS
+        // =====================================================================
+        const [rolesRes, ucaTypeRes, chLocalRes, chCollabRes, resolverRes, promptTypeRes, promptCatRes, defaultOrgPolRes, actionRes] =
+            await rv.RunViews(
+                [
+                    { EntityName: 'MJ: Roles', ExtraFilter: "Name IN ('UI', 'Developer')", ResultType: 'simple' },
+                    { EntityName: 'MJ: User Connected Account Types', ExtraFilter: "Code = 'microsoft365'", MaxRows: 1, ResultType: 'simple' },
+                    {
+                        EntityName: 'MJ: Inbox Channel Types',
+                        ExtraFilter: "DriverClass = 'LocalJsonMultiSource'",
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    {
+                        EntityName: 'MJ: Inbox Channel Types',
+                        ExtraFilter: "DriverClass = 'MJCollaboration'",
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    {
+                        EntityName: 'MJ: Inbox Entity Resolvers',
+                        ExtraFilter: "DriverClass = 'DeterministicT0'",
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    { EntityName: 'MJ: AI Prompt Types', MaxRows: 1, ResultType: 'simple' },
+                    { EntityName: 'MJ: AI Prompt Categories', MaxRows: 1, ResultType: 'simple' },
+                    {
+                        EntityName: 'MJ: Inbox Governance Policies',
+                        ExtraFilter: "ScopeLevel = 'Organization' AND IsActive = 1",
+                        ResultType: 'entity_object',
+                    },
+                    {
+                        EntityName: 'MJ: Actions',
+                        ExtraFilter: "Name = 'Send Inbox Message'",
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                ],
+                systemUser,
+            );
+
+        assert.equal(chLocalRes.Success && chLocalRes.Results.length === 1, true, 'LocalJsonMultiSource channel type must exist in DB');
+        assert.equal(chCollabRes.Success && chCollabRes.Results.length === 1, true, 'MJCollaboration channel type must exist in DB');
+        assert.equal(resolverRes.Success && resolverRes.Results.length === 1, true, 'DeterministicT0 entity resolver must exist in DB');
+        assert.equal(ucaTypeRes.Success && ucaTypeRes.Results.length === 1, true, 'microsoft365 UCA type must exist in DB');
+        assert.equal(actionRes.Success && actionRes.Results.length === 1, true, 'Send Inbox Message action must exist in DB');
+
+        const uiRole = rolesRes.Results.find((r) => r.Name === 'UI');
+        assert.ok(uiRole, 'UI role must exist');
+        const m365UcaTypeId = ucaTypeRes.Results[0].ID;
+        const chLocal = chLocalRes.Results[0];
+        const t0Resolver = resolverRes.Results[0];
+        const sendInboxActionId = actionRes.Results[0].ID;
+
+        // Temporarily activate LocalJsonMultiSource and bind microsoft365 UCA type for auto-discovery proof
+        const origChLocalActive = chLocal.IsActive;
+        const origChLocalUcaTypeId = chLocal.UserConnectedAccountTypeID;
+        chLocal.IsActive = true;
+        chLocal.UserConnectedAccountTypeID = m365UcaTypeId;
+        assert.equal(await chLocal.Save(), true, chLocal.LatestResult?.CompleteMessage);
+        restoreActions.push(async () => {
+            chLocal.IsActive = origChLocalActive;
+            chLocal.UserConnectedAccountTypeID = origChLocalUcaTypeId;
+            await chLocal.Save();
+        });
+
+        // Temporarily disable stock org policies so our deterministic 3-tier world policy governs cleanly
+        for (const existingOrg of defaultOrgPolRes.Results) {
+            if (UUIDsEqual(existingOrg.ID, UNIFIED_INBOX_WORLD.governancePolicies.OrgPolicyID)) continue;
+            const prevActive = existingOrg.IsActive;
+            existingOrg.IsActive = false;
+            assert.equal(await existingOrg.Save(), true, existingOrg.LatestResult?.CompleteMessage);
+            restoreActions.push(async () => {
+                existingOrg.IsActive = prevActive;
+                await existingOrg.Save();
+            });
+        }
+
+        // Temporarily add MJ: Companies to DeterministicT0 resolver targets
+        const origT0Config = t0Resolver.ConfigurationJSON;
+        t0Resolver.ConfigurationJSON = JSON.stringify({
+            RequireLiveReadAccess: true,
+            DefaultConfidence: 0.9,
+            MinTokenLength: 3,
+            Targets: [
+                { EntityName: 'MJ: Companies', DisplayField: 'Name', CodeField: 'Domain' },
+                { EntityName: 'MJ: Users', DisplayField: 'Name', CodeField: 'Email' },
+            ],
+        });
+        assert.equal(await t0Resolver.Save(), true, t0Resolver.LatestResult?.CompleteMessage);
+        restoreActions.push(async () => {
+            t0Resolver.ConfigurationJSON = origT0Config;
+            await t0Resolver.Save();
+        });
+
+        // Seed Roles: Principal A governance role & Principal B restricted role
+        const execRole = await upsertById(
+            provider,
+            systemUser,
+            'MJ: Roles',
+            UNIFIED_INBOX_WORLD.roles.execGovernanceRole.ID,
+            {
+                Name: UNIFIED_INBOX_WORLD.roles.execGovernanceRole.Name,
+                Description: UNIFIED_INBOX_WORLD.roles.execGovernanceRole.Description,
+            },
+            track,
+        );
+        const restrictedRole = await upsertById(
+            provider,
+            systemUser,
+            'MJ: Roles',
+            UNIFIED_INBOX_WORLD.roles.restrictedAnalystRole.ID,
+            {
+                Name: UNIFIED_INBOX_WORLD.roles.restrictedAnalystRole.Name,
+                Description: UNIFIED_INBOX_WORLD.roles.restrictedAnalystRole.Description,
+            },
+            track,
+        );
+
+        // Grant Restricted Analyst role Inbox read/access (mirroring UI RLS) while deliberately giving
+        // ZERO read permission on MJ: Companies so Principal B fails live entity/RLS/FLS checks!
+        const uiInboxPerms = await rv.RunView(
+            {
+                EntityName: 'MJ: Entity Permissions',
+                ExtraFilter: `RoleID = '${EscapeSQLString(uiRole.ID)}'`,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        const inboxEntityNames = new Set([
+            'MJ: Inbox Channel Types',
+            'MJ: Inbox Accounts',
+            'MJ: Inbox Threads',
+            'MJ: Inbox Messages',
+            'MJ: Inbox Entity Links',
+            'MJ: Inbox Governance Policies',
+            'MJ: Inbox Rules',
+            'MJ: Inbox Categories',
+            'MJ: Inbox Entity Resolvers',
+            'MJ: Inbox Promotion Sinks',
+            'MJ: Inbox Agent Extensions',
+            'MJ: Users',
+        ]);
+        const allowedEntityIds = new Set(
+            [...inboxEntityNames]
+                .map((n) => provider.EntityByName(n)?.ID?.toLowerCase())
+                .filter(Boolean),
+        );
+        for (const permRow of uiInboxPerms.Results ?? []) {
+            if (!allowedEntityIds.has(String(permRow.EntityID).toLowerCase())) continue;
+            const existingPerm = await rv.RunView(
+                {
+                    EntityName: 'MJ: Entity Permissions',
+                    ExtraFilter: `EntityID = '${EscapeSQLString(permRow.EntityID)}' AND RoleID = '${EscapeSQLString(restrictedRole.ID)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser,
+            );
+            if (existingPerm.Results?.length) continue;
+            await saveTrackedEntity(
+                provider,
+                systemUser,
+                'MJ: Entity Permissions',
+                {
+                    EntityID: permRow.EntityID,
+                    RoleID: restrictedRole.ID,
+                    CanRead: permRow.CanRead,
+                    CanCreate: permRow.CanCreate,
+                    CanUpdate: permRow.CanUpdate,
+                    CanDelete: permRow.CanDelete,
+                    ReadRLSFilterID: permRow.ReadRLSFilterID ?? null,
+                    CreateRLSFilterID: permRow.CreateRLSFilterID ?? null,
+                    UpdateRLSFilterID: permRow.UpdateRLSFilterID ?? null,
+                    DeleteRLSFilterID: permRow.DeleteRLSFilterID ?? null,
+                },
+                track,
+            );
+        }
+
+        // Seed Principals A (Exec), B (Restricted Analyst), and Collaborator
+        const seedUserWithRoles = async (spec, roleIds) => {
+            const u = await upsertById(
+                provider,
+                systemUser,
+                'MJ: Users',
+                spec.ID,
+                {
+                    Name: spec.Name,
+                    FirstName: spec.FirstName,
+                    LastName: spec.LastName,
+                    Email: spec.Email,
+                    Type: spec.Type,
+                    IsActive: true,
+                },
+                track,
+            );
+            for (const rid of roleIds) {
+                const existingUr = await rv.RunView(
+                    {
+                        EntityName: 'MJ: User Roles',
+                        ExtraFilter: `UserID = '${EscapeSQLString(u.ID)}' AND RoleID = '${EscapeSQLString(rid)}'`,
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                    systemUser,
+                );
+                if (!existingUr.Results?.length) {
+                    await saveTrackedEntity(
+                        provider,
+                        systemUser,
+                        'MJ: User Roles',
+                        { UserID: u.ID, RoleID: rid },
+                        track,
+                    );
+                }
+            }
+            return u;
+        };
+
+        await seedUserWithRoles(UNIFIED_INBOX_WORLD.principals.exec, [uiRole.ID, execRole.ID]);
+        await seedUserWithRoles(UNIFIED_INBOX_WORLD.principals.restricted, [restrictedRole.ID]);
+        await seedUserWithRoles(UNIFIED_INBOX_WORLD.principals.collaborator, [uiRole.ID]);
+
+        // Refresh metadata & user cache so live EntityPermissions and UserRoles apply immediately
+        await provider.Refresh();
+        await UserCache.Instance.Refresh(provider);
+
+        const execUser = await UserCache.Instance.FindUser({ ID: UNIFIED_INBOX_WORLD.principals.exec.ID });
+        const restrictedUser = await UserCache.Instance.FindUser({ ID: UNIFIED_INBOX_WORLD.principals.restricted.ID });
+        const collabUser = await UserCache.Instance.FindUser({ ID: UNIFIED_INBOX_WORLD.principals.collaborator.ID });
+        assert.ok(execUser && restrictedUser && collabUser, 'Seeded principals must resolve from UserCache');
+
+        // Seed confidential target record in MJ: Companies
+        const companyEntity = provider.EntityByName(UNIFIED_INBOX_WORLD.confidentialTarget.EntityName);
+        assert.ok(companyEntity, 'MJ: Companies entity metadata must exist');
+        const targetCompany = await upsertById(
+            provider,
+            systemUser,
+            UNIFIED_INBOX_WORLD.confidentialTarget.EntityName,
+            UNIFIED_INBOX_WORLD.confidentialTarget.ID,
+            {
+                Name: UNIFIED_INBOX_WORLD.confidentialTarget.Name,
+                Description: UNIFIED_INBOX_WORLD.confidentialTarget.Description,
+                Domain: UNIFIED_INBOX_WORLD.confidentialTarget.Domain,
+            },
+            track,
+        );
+
+        // Seed custom Org & User triage prompt override records in MJ: AI Prompts
+        const defaultTriagePromptRes = await rv.RunView(
+            {
+                EntityName: 'MJ: AI Prompts',
+                ExtraFilter: "Name = 'Inbox: Categorize & Prioritize Message'",
+                Fields: ['ID', 'TemplateID', 'TypeID', 'CategoryID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        const baseTemplateId = defaultTriagePromptRes.Results?.[0]?.TemplateID;
+        assert.ok(baseTemplateId, 'Default Inbox triage prompt TemplateID must exist in DB');
+        const promptTypeId = defaultTriagePromptRes.Results?.[0]?.TypeID ?? promptTypeRes.Results[0].ID;
+        const promptCatId = defaultTriagePromptRes.Results?.[0]?.CategoryID ?? promptCatRes.Results[0]?.ID ?? null;
+        await upsertById(
+            provider,
+            systemUser,
+            'MJ: AI Prompts',
+            UNIFIED_INBOX_WORLD.prompts.OrgTriagePromptID,
+            {
+                Name: UNIFIED_INBOX_WORLD.prompts.OrgTriagePromptName,
+                Description: 'Org-level swappable triage prompt override for Unified Inbox IT.',
+                TemplateID: baseTemplateId,
+                TypeID: promptTypeId,
+                CategoryID: promptCatId,
+                Status: 'Active',
+            },
+            track,
+        );
+        await upsertById(
+            provider,
+            systemUser,
+            'MJ: AI Prompts',
+            UNIFIED_INBOX_WORLD.prompts.UserTriagePromptID,
+            {
+                Name: UNIFIED_INBOX_WORLD.prompts.UserTriagePromptName,
+                Description: 'User-level swappable triage prompt override for Unified Inbox IT.',
+                TemplateID: baseTemplateId,
+                TypeID: promptTypeId,
+                CategoryID: promptCatId,
+                Status: 'Active',
+            },
+            track,
+        );
+
+        // Seed 3-tier monotonic governance policies: Org -> Role -> User
+        // Org sets AllowExternalAutoSend=false, RequireApprovalForExternal=true, UndoWindowSeconds=10, EnableAITriage=false
+        const orgPolicyEntity = await upsertById(
+            provider,
+            systemUser,
+            'MJ: Inbox Governance Policies',
+            UNIFIED_INBOX_WORLD.governancePolicies.OrgPolicyID,
+            {
+                Name: 'IT Org Governance Ceiling',
+                ScopeLevel: 'Organization',
+                Priority: 1,
+                AllowExternalAutoSend: false,
+                AllowInternalAutoSend: false,
+                AllowAgentDrafting: true,
+                RequireApprovalForExternal: true,
+                MaxAutoSendsPerHour: 0,
+                UndoWindowSeconds: 10,
+                ReadDwellMs: 1500,
+                BusyChatCollapseThreshold: 5,
+                BodyRetentionDays: 90,
+                EnableAITriage: false,
+                DefaultTriagePromptID: UNIFIED_INBOX_WORLD.prompts.OrgTriagePromptID,
+                ConfigJSON: JSON.stringify({ InternalDomains: UNIFIED_INBOX_WORLD.internalDomains }),
+                IsActive: true,
+            },
+            track,
+        );
+        await upsertById(
+            provider,
+            systemUser,
+            'MJ: Inbox Governance Policies',
+            UNIFIED_INBOX_WORLD.governancePolicies.RolePolicyID,
+            {
+                Name: 'IT Exec Role Policy',
+                ScopeLevel: 'Role',
+                RoleID: execRole.ID,
+                Priority: 10,
+                AllowExternalAutoSend: true, // MUST be clamped to false by Org ceiling!
+                AllowInternalAutoSend: true,
+                AllowAgentDrafting: true,
+                RequireApprovalForExternal: false, // MUST stay true by Org OR floor!
+                MaxAutoSendsPerHour: 25, // MUST be clamped to 0 by Org MIN!
+                UndoWindowSeconds: 5, // MUST stay >= 10 by Org MAX!
+                ReadDwellMs: 1200,
+                BusyChatCollapseThreshold: 5,
+                BodyRetentionDays: 90,
+                EnableAITriage: true,
+                IsActive: true,
+            },
+            track,
+        );
+        await upsertById(
+            provider,
+            systemUser,
+            'MJ: Inbox Governance Policies',
+            UNIFIED_INBOX_WORLD.governancePolicies.UserPolicyID,
+            {
+                Name: 'IT Exec User Override Attempt',
+                ScopeLevel: 'User',
+                UserID: execUser.ID,
+                Priority: 20,
+                AllowExternalAutoSend: true, // MUST remain false!
+                AllowInternalAutoSend: true,
+                AllowAgentDrafting: true,
+                RequireApprovalForExternal: false, // MUST remain true!
+                MaxAutoSendsPerHour: 50, // MUST remain 0!
+                UndoWindowSeconds: 0, // MUST remain >= 10!
+                ReadDwellMs: 1000,
+                BusyChatCollapseThreshold: 5,
+                BodyRetentionDays: 90,
+                EnableAITriage: true,
+                DefaultTriagePromptID: UNIFIED_INBOX_WORLD.prompts.UserTriagePromptID,
+                IsActive: true,
+            },
+            track,
+        );
+
+        // Seed deterministic rule ($0) matching [P0 Security]
+        await upsertById(
+            provider,
+            systemUser,
+            'MJ: Inbox Rules',
+            UNIFIED_INBOX_WORLD.rules.SecurityRuleID,
+            {
+                Name: UNIFIED_INBOX_WORLD.rules.SecurityRuleName,
+                Scope: 'Org Lock',
+                OwnerUserID: null,
+                Priority: 10,
+                ConditionsJSON: JSON.stringify({ SubjectContains: '[P0 Security]' }),
+                ActionsJSON: JSON.stringify({
+                    CategoryName: 'Security / Compliance',
+                    Priority: 'Urgent',
+                    AddTags: ['p0-security', 'deterministic-rule'],
+                }),
+                IsActive: true,
+            },
+            track,
+        );
+
+        // Seed native MJ Collaboration conversation + approved share permission + completed messages.
+        // MJ: Conversations uses DeleteType='Soft', so use a fresh per-run UUID to stay 100%
+        // repeatable across consecutive runs on the same DB without colliding on soft-deleted PKs.
+        const runConversationId = randomUUID();
+        collabConvEntity = await saveTrackedEntity(
+            provider,
+            execUser,
+            'MJ: Conversations',
+            {
+                ID: runConversationId,
+                UserID: execUser.ID,
+                Name: UNIFIED_INBOX_WORLD.collaboration.ConversationName,
+                IsArchived: false,
+            },
+            track,
+        );
+        await saveTrackedEntity(
+            provider,
+            execUser,
+            'MJ: Resource Permissions',
+            {
+                ResourceTypeID: UNIFIED_INBOX_WORLD.collaboration.ConversationsResourceTypeID,
+                ResourceRecordID: runConversationId,
+                Type: 'User',
+                UserID: collabUser.ID,
+                PermissionLevel: 'Edit',
+                Status: 'Approved',
+                SharedByUserID: execUser.ID,
+            },
+            track,
+        );
+        await saveTrackedEntity(
+            provider,
+            collabUser,
+            'MJ: Conversation Details',
+            {
+                ConversationID: runConversationId,
+                UserID: collabUser.ID,
+                Role: 'User',
+                Message: UNIFIED_INBOX_WORLD.collaboration.Details[0].Message,
+                HiddenToUser: false,
+                Status: 'Complete',
+            },
+            track,
+        );
+        await saveTrackedEntity(
+            provider,
+            execUser,
+            'MJ: Conversation Details',
+            {
+                ConversationID: runConversationId,
+                UserID: execUser.ID,
+                Role: 'User',
+                Message: UNIFIED_INBOX_WORLD.collaboration.Details[1].Message,
+                HiddenToUser: false,
+                Status: 'Complete',
+            },
+            track,
+        );
+
+        // Seed UserConnectedAccount for Principal A so DiscoverConnectedAccounts auto-binds LocalJsonMultiSource
+        await upsertById(
+            provider,
+            systemUser,
+            'MJ: User Connected Accounts',
+            UNIFIED_INBOX_WORLD.connectedAccount.UserConnectedAccountID,
+            {
+                UserID: execUser.ID,
+                TypeID: m365UcaTypeId,
+                Label: UNIFIED_INBOX_WORLD.connectedAccount.Label,
+                DisplayName: UNIFIED_INBOX_WORLD.connectedAccount.DisplayName,
+                ExternalEmail: UNIFIED_INBOX_WORLD.connectedAccount.ExternalEmail,
+                Status: 'Connected',
+            },
+            track,
+        );
+
+        // Seed test Agent + AgentRun + ActionExecutionLog for Check 4 full audit trail FK proof
+        const agentTypeRes = await rv.RunView({ EntityName: 'MJ: AI Agent Types', MaxRows: 1, ResultType: 'simple' }, systemUser);
+        const testAgent = await upsertById(
+            provider,
+            systemUser,
+            'MJ: AI Agents',
+            UNIFIED_INBOX_WORLD.agent.AgentID,
+            {
+                Name: UNIFIED_INBOX_WORLD.agent.AgentName,
+                Description: 'Deterministic integration test agent for Send Inbox Message governance.',
+                TypeID: agentTypeRes.Results[0].ID,
+                Status: 'Active',
+            },
+            track,
+        );
+        const testAgentRun = await upsertById(
+            provider,
+            systemUser,
+            'MJ: AI Agent Runs',
+            UNIFIED_INBOX_WORLD.agent.AgentRunID,
+            {
+                AgentID: testAgent.ID,
+                UserID: execUser.ID,
+                Status: 'Running',
+                StartedAt: new Date(),
+            },
+            track,
+        );
+        const testActionLog = await upsertById(
+            provider,
+            systemUser,
+            'MJ: Action Execution Logs',
+            UNIFIED_INBOX_WORLD.agent.ActionExecutionLogID,
+            {
+                ActionID: sendInboxActionId,
+                UserID: execUser.ID,
+                StartedAt: new Date(),
+                Params: '[]',
+            },
+            track,
+        );
+
+        // Instrumented deterministic prompt executor proving $0 zero-call mode AND prompt override order
+        const promptCalls = [];
+        const deterministicPromptExecutor = {
+            async ExecutePrompt(params) {
+                promptCalls.push({
+                    promptId: params.prompt?.ID,
+                    promptName: params.prompt?.Name,
+                    data: params.data,
+                });
+                if (params.prompt?.Name === 'Inbox: Draft Reply') {
+                    return {
+                        success: true,
+                        result: {
+                            subject: `Re: ${params.data?.subject ?? ''}`,
+                            bodyPlainText: 'Thank you for the update — reviewing the schedule and will confirm shortly.',
+                            cautions: ['External recipient detected; review carefully before sending.'],
+                        },
+                    };
+                }
+                extensionEventTimeline.push({
+                    stage: 'triage',
+                    promptId: params.prompt?.ID,
+                });
+                return {
+                    success: true,
+                    result: {
+                        categoryName: 'Deal / Renewal',
+                        priority: 'High',
+                        summary: 'Swappable AI triage hook summary for Meridian Apex Holdings.',
+                        needsReply: true,
+                        suggestedTags: ['ai-triage-hook'],
+                    },
+                };
+            },
+        };
+
+        const inboxService = new InboxService({
+            HmacSecret: process.env[INBOX_HMAC_SECRET_ENV],
+            AIService: new InboxAIService(() => deterministicPromptExecutor),
+        });
+
+        // =====================================================================
+        // CHECK 1: MULTI-SOURCE SYNC, UNIFIED THREAD ASSEMBLY & UCA AUTO-DISCOVERY
+        //          + LOOM CONTINUOUS-APPEND SYNC STATE PRESERVATION
+        // =====================================================================
+        const discovered = await inboxService.DiscoverConnectedAccounts(provider, execUser);
+        assert.equal(discovered.Errors.length, 0, `DiscoverConnectedAccounts errors: ${discovered.Errors.join('; ')}`);
+        const localAccount = discovered.Accounts.find((a) => UUIDsEqual(a.ChannelTypeID, chLocal.ID));
+        const collabAccount = discovered.Accounts.find((a) => UUIDsEqual(a.ChannelTypeID, chCollabRes.Results[0].ID));
+        assert.ok(localAccount, 'LocalJsonMultiSource account must be auto-discovered from UserConnectedAccount');
+        assert.ok(collabAccount, 'MJCollaboration native virtual account must be auto-provisioned');
+        assert.equal(
+            UUIDsEqual(localAccount.UserConnectedAccountID, UNIFIED_INBOX_WORLD.connectedAccount.UserConnectedAccountID),
+            true,
+            'Local account must bind to UserConnectedAccountID',
+        );
+        track('MJ: Inbox Accounts', localAccount.ID);
+        track('MJ: Inbox Accounts', collabAccount.ID);
+
+        // Verify InboxChannelRegistry resolves both drivers
+        const reg = new InboxChannelRegistry();
+        assert.equal(reg.ResolveDriver('LocalJsonMultiSource').DriverClass, 'LocalJsonMultiSource');
+        assert.equal(reg.ResolveDriver('MJCollaboration').DriverClass, 'MJCollaboration');
+
+        // Sync both accounts
+        const localSync = await inboxService.SyncAccount(provider, execUser, localAccount.ID, true);
+        assert.equal(localSync.Success, true, `Local sync failed: ${localSync.ErrorMessage}`);
+        assert.equal(localSync.SyncedMessages, 13, 'Expected 3 Email + 2 Calendar + 7 Slack + 1 Teams = 13 synced messages');
+
+        const collabSync = await inboxService.SyncAccount(provider, execUser, collabAccount.ID, true);
+        assert.equal(collabSync.Success, true, `Collaboration sync failed: ${collabSync.ErrorMessage}`);
+        assert.equal(collabSync.SyncedMessages, 2, 'Expected 2 synced MJ Collaboration messages');
+
+        // Verify all 5 sources exist in unified stream for Principal A
+        const execMessagesRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `OwnerUserID = '${EscapeSQLString(execUser.ID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        const sourceKinds = new Set((execMessagesRes.Results ?? []).map((m) => m.SourceChannelKind));
+        for (const expectedKind of ['Email', 'Calendar', 'Slack', 'Teams', 'Collaboration']) {
+            assert.equal(sourceKinds.has(expectedKind), true, `Missing synced SourceChannelKind '${expectedKind}'`);
+        }
+
+        // Verify Calendar conflict & Slack busy channel metadata survived sync
+        const calConflictMsg = execMessagesRes.Results.find((m) => m.ProviderMessageID === 'cal-uibx-cal-002');
+        assert.ok(calConflictMsg, 'Calendar conflict event must be synced');
+        assert.ok(
+            JSON.parse(calConflictMsg.MetadataJSON || '{}').conflictsWithEventIds?.includes('uibx-cal-001'),
+            'Calendar conflict metadata must be preserved',
+        );
+        const busySlackMsg = execMessagesRes.Results.find((m) => m.ProviderMessageID === 'slack-uibx-sl-msg-001');
+        assert.ok(busySlackMsg, 'Busy Slack channel message must be synced');
+        assert.equal(JSON.parse(busySlackMsg.MetadataJSON || '{}').isBusy, true, 'Slack busy channel flag must be preserved');
+        record('check-1a-multi-source-sync-and-uca-binding');
+
+        // Verify Check 7a early: deterministic rule ran at $0 AND EnableAITriage=false made 0 prompt calls!
+        assert.equal(promptCalls.length, 0, 'EnableAITriage=false MUST make 0 AI prompt calls during sync');
+        const execThreadsAfterSync = await inboxService.ListThreads(provider, execUser, { Limit: 50 });
+        const rulesThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'thr-uibx-em-rules');
+        assert.ok(rulesThread, 'Security rule email thread must exist');
+        assert.equal(rulesThread.TriagePriority, 'Urgent', 'Deterministic rule must set Urgent priority');
+        const rulesThreadDetail = await inboxService.GetThread(provider, execUser, rulesThread.ID);
+        assert.ok(rulesThreadDetail.Tags.includes('p0-security'), 'Deterministic rule must apply native tag p0-security');
+        assert.ok(rulesThreadDetail.Tags.includes('deterministic-rule'), 'Deterministic rule must apply native tag deterministic-rule');
+        record('check-7a-deterministic-rules-zero-ai-calls');
+
+        // Check 1b: Loom continuous-append sync preserves existing state while ingesting only new items
+        const renewalThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'thr-uibx-em-renewal');
+        const slackExecThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID?.startsWith('slack-uibx-sl-exec'));
+        const teamsThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'teams-uibx-tm-1on1');
+        const promoThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'thr-uibx-em-promotion');
+        assert.ok(renewalThread && slackExecThread && teamsThread && promoThread, 'Core fixture threads must exist');
+
+        // Mutate renewalThread state before Loom append
+        const snoozeDate = new Date(Date.now() + 4 * 3_600_000);
+        const beforeLinksRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Entity Links',
+                ExtraFilter: `ThreadID = '${EscapeSQLString(renewalThread.ID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        const beforeLinkCount = beforeLinksRes.Results.length;
+        assert.ok(beforeLinkCount >= 1, 'T0 deterministic self-linking must create entity link on renewal thread');
+
+        const mutateRes = await inboxService.UpdateAccessibleThread(provider, execUser, renewalThread.ID, {
+            IsRead: true,
+            Status: 'Snoozed',
+            SnoozedUntil: snoozeDate,
+            TriagePriority: 'High',
+            TriageSummary: 'Loom preservation sentinel summary',
+        });
+        assert.equal(mutateRes.Success, true, mutateRes.ErrorMessage);
+
+        // Append 4 fresh Loom items (Email + Calendar via chunk, Slack + Teams via NDJSON)
+        const loom = buildLoomAppendItems();
+        AppendLocalJsonItems(tempMockDir, UNIFIED_INBOX_WORLD.principals.exec.Email, loom.chunkBundle, { Format: 'chunk' });
+        AppendLocalJsonItems(tempMockDir, UNIFIED_INBOX_WORLD.principals.exec.Email, loom.ndjsonBundle, { Format: 'ndjson' });
+
+        const incrementalSync = await inboxService.SyncAccount(provider, execUser, localAccount.ID, false);
+        assert.equal(incrementalSync.Success, true, incrementalSync.ErrorMessage);
+        assert.equal(incrementalSync.SyncedMessages, 4, 'Incremental Loom sync MUST ingest ONLY the 4 newly appended items');
+
+        // Reload mutated thread directly from DB and verify zero clobbering
+        const preservedRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Threads',
+                ExtraFilter: `ID = '${EscapeSQLString(renewalThread.ID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        const preserved = preservedRes.Results[0];
+        assert.equal(preserved.IsRead, true, 'Existing IsRead must not be clobbered by Loom append sync');
+        assert.equal(preserved.Status, 'Snoozed', 'Existing Snoozed status must not be clobbered');
+        assert.equal(preserved.TriagePriority, 'High', 'Existing TriagePriority must not be clobbered');
+        assert.equal(preserved.TriageSummary, 'Loom preservation sentinel summary', 'Existing TriageSummary must not be clobbered');
+        const afterLinksRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Entity Links',
+                ExtraFilter: `ThreadID = '${EscapeSQLString(renewalThread.ID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(afterLinksRes.Results.length, beforeLinkCount, 'Existing InboxEntityLink rows must be preserved');
+
+        // Reopen renewal thread for downstream checks
+        await routeOp(provider, execUser, 'Inbox.ArchiveOrSnooze', {
+            ThreadID: renewalThread.ID,
+            Operation: 'Reopen',
+        });
+        record('check-1b-loom-continuous-append-preserves-state');
+
+        // =====================================================================
+        // CHECK 2: RO-3 FULL ROUND-TRIP (ListThreads, GetThread, SendMessage,
+        //          ReplyToThread [Reply/ReplyAll/Forward], MarkRead [Bidirectional],
+        //          ArchiveOrSnooze, DraftReply)
+        // =====================================================================
+        const listOut = await routeOp(provider, execUser, 'Inbox.ListThreads', { Limit: 50 });
+        const listedThreads = JSON.parse(listOut.ThreadsJSON);
+        assert.ok(listedThreads.length >= 9, `Expected >= 9 unified threads, got ${listedThreads.length}`);
+
+        const getOut = await routeOp(provider, execUser, 'Inbox.GetThread', { ThreadID: renewalThread.ID });
+        assert.equal(getOut.Found, true);
+        assert.ok(getOut.AudienceHash && getOut.AudienceHash.length === 64, 'GetThread must return 64-hex AudienceHash');
+
+        // RO-3 Inbox.SendMessage (new internal compose)
+        const internalCompose = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'RO-3 Brand New Compose Test',
+            BodyPlainText: 'Composed via RO-3 Inbox.SendMessage.',
+        });
+        assert.equal(internalCompose.Success, true, internalCompose.ErrorMessage);
+        assert.equal(internalCompose.OutboxState, 'Queued Undo', '10s Org UndoWindowSeconds must queue compose in Outbox');
+
+        // Flush internal compose immediately with future clock and confirm disk delivery
+        const flushedCompose = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(flushedCompose, 1, 'Internal compose must flush to LocalJson driver');
+
+        // RO-3 Inbox.ReplyToThread: Reply (internal Teams), Reply All (external w/ AudienceHash), Forward (internal)
+        const teamsReplyOut = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: teamsThread.ID,
+            MessageKind: 'Reply',
+            Subject: 'Claire & Marcus 1:1',
+            BodyPlainText: 'RO-3 Teams reply confirmed.',
+        });
+        assert.equal(teamsReplyOut.Success, true, teamsReplyOut.ErrorMessage);
+        assert.equal(teamsReplyOut.OutboxState, 'Queued Undo');
+
+        const replyAllRecipients = [
+            { Address: 'elena.vance@northstar-partner.example', Role: 'To', IsExternal: true },
+            { Address: 'marcus.hale@meridian.example', Role: 'CC', IsExternal: false },
+        ];
+        const replyAllHash = ComputeAudienceHash(replyAllRecipients, process.env[INBOX_HMAC_SECRET_ENV]);
+        const replyAllOut = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: renewalThread.ID,
+            MessageKind: 'Reply All',
+            RecipientsJSON: JSON.stringify(replyAllRecipients),
+            Subject: 'Re: Meridian Apex Holdings — Q1 Enterprise Renewal Terms',
+            BodyPlainText: 'RO-3 Reply All to external + CC internal.',
+            ExpectedAudienceHash: replyAllHash,
+            ExternalAcknowledged: true,
+        });
+        assert.equal(replyAllOut.Success, true, replyAllOut.ErrorMessage);
+        assert.equal(replyAllOut.OutboxState, 'Queued Undo');
+
+        const forwardOut = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: renewalThread.ID,
+            MessageKind: 'Forward',
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'Fwd: Meridian Apex Holdings — Q1 Enterprise Renewal Terms',
+            BodyPlainText: 'Forwarding renewal schedule internally via RO-3.',
+        });
+        assert.equal(forwardOut.Success, true, forwardOut.ErrorMessage);
+        assert.equal(forwardOut.OutboxState, 'Queued Undo');
+
+        // Flush Reply / Reply All / Forward so they write back to source JSON driver
+        const flushedReplies = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(flushedReplies, 3, 'Reply, Reply All, and Forward must flush cleanly');
+
+        // RO-3 Inbox.MarkRead (bidirectional write-back across Email, Slack, Teams!)
+        assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: promoThread.ID, IsRead: true })).Success, true);
+        assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: slackExecThread.ID, IsRead: true })).Success, true);
+        assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: teamsThread.ID, IsRead: true })).Success, true);
+
+        const diskCheckDriver = new LocalJsonCommunicationProvider(tempMockDir);
+        const diskStateAfterMarkRead = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email);
+        assert.equal(
+            diskStateAfterMarkRead.Messages.find((m) => m.ID === 'uibx-em-002')?.IsRead,
+            true,
+            'Inbox.MarkRead must write back IsRead=true to Email JSON',
+        );
+        assert.ok(
+            diskStateAfterMarkRead.SlackChannels?.find((c) => c.ID === 'uibx-sl-exec')?.LastReadTs,
+            'Inbox.MarkRead must advance Slack LastReadTs cursor in JSON',
+        );
+        assert.ok(
+            diskStateAfterMarkRead.TeamsChats?.find((c) => c.ID === 'uibx-tm-1on1')?.LastReadAt,
+            'Inbox.MarkRead must advance Teams LastReadAt watermark in JSON',
+        );
+
+        // RO-3 Inbox.ArchiveOrSnooze (Archive -> Reopen -> Snooze -> Reopen)
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.ArchiveOrSnooze', { ThreadID: rulesThread.ID, Operation: 'Archive' })).Success,
+            true,
+        );
+        const diskAfterArchive = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email);
+        assert.equal(
+            diskAfterArchive.Messages.find((m) => m.ID === 'uibx-em-003')?.IsArchived,
+            true,
+            'ArchiveOrSnooze must propagate Archive to Email JSON',
+        );
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.ArchiveOrSnooze', { ThreadID: rulesThread.ID, Operation: 'Reopen' })).Success,
+            true,
+        );
+
+        // DraftReply (deterministic via InboxService with mock prompt executor)
+        const draftOut = await inboxService.DraftReply(provider, execUser, {
+            ThreadID: renewalThread.ID,
+            MessageKind: 'Reply',
+            Instructions: 'Keep it concise.',
+            PersistDraft: true,
+        });
+        assert.equal(draftOut.Success, true, draftOut.ErrorMessage);
+        assert.ok(draftOut.DraftMessageID, 'DraftReply must persist a draft message ID');
+        record('check-2-ro3-full-round-trip-and-bidirectional-writeback');
+
+        // =====================================================================
+        // CHECK 3: EXTERNAL-AUDIENCE GUARDRAIL (AudienceHash) + 10s UNDO OUTBOX
+        // =====================================================================
+        const externalRecipients = [{ Address: 'elena.vance@northstar-partner.example', Role: 'To', IsExternal: true }];
+        const validExternalHash = ComputeAudienceHash(externalRecipients, process.env[INBOX_HMAC_SECRET_ENV]);
+        const staleHash = ComputeAudienceHash(
+            [{ Address: 'wrong.person@northstar-partner.example', Role: 'To', IsExternal: true }],
+            process.env[INBOX_HMAC_SECRET_ENV],
+        );
+
+        // 3a. Missing ExternalAcknowledged -> REJECTED
+        const rejectNoAck = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify(externalRecipients),
+            Subject: 'External Without Ack',
+            BodyPlainText: 'Must be rejected.',
+            ExpectedAudienceHash: validExternalHash,
+            ExternalAcknowledged: false,
+        });
+        assert.equal(rejectNoAck.Success, false, 'External send without ExternalAcknowledged MUST be rejected');
+
+        // 3b. Stale AudienceHash -> REJECTED
+        const rejectStaleHash = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify(externalRecipients),
+            Subject: 'External With Stale Hash',
+            BodyPlainText: 'Must be rejected.',
+            ExpectedAudienceHash: staleHash,
+            ExternalAcknowledged: true,
+        });
+        assert.equal(rejectStaleHash.Success, false, 'External send with stale AudienceHash MUST be rejected');
+
+        // 3c. Valid external send -> Queued Undo -> CancelUndoOutbox -> 0 writes to source driver!
+        const beforeCancelMsgCount = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email).Messages.length;
+        const queuedExternal = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify(externalRecipients),
+            Subject: 'External To Cancel During Undo Window',
+            BodyPlainText: 'This send will be undone within 10s.',
+            ExpectedAudienceHash: validExternalHash,
+            ExternalAcknowledged: true,
+        });
+        assert.equal(queuedExternal.Success, true, queuedExternal.ErrorMessage);
+        assert.equal(queuedExternal.OutboxState, 'Queued Undo');
+        assert.ok(queuedExternal.MessageID);
+
+        const cancelOut = await routeOp(provider, execUser, 'Inbox.CancelUndoOutbox', {
+            MessageID: queuedExternal.MessageID,
+        });
+        assert.equal(cancelOut.Success, true, cancelOut.ErrorMessage);
+        const afterCancelMsgCount = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email).Messages.length;
+        assert.equal(afterCancelMsgCount, beforeCancelMsgCount, 'Cancelled outbox send MUST write 0 messages to source driver');
+
+        // 3d. Valid external send flushed AFTER 10s undo window -> delivers to source JSON driver!
+        const deliverableExternal = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify(externalRecipients),
+            Subject: 'External Delivered After Undo Window',
+            BodyPlainText: 'Delivered after 10s undo window elapsed.',
+            ExpectedAudienceHash: validExternalHash,
+            ExternalAcknowledged: true,
+        });
+        assert.equal(deliverableExternal.Success, true, deliverableExternal.ErrorMessage);
+        assert.equal(deliverableExternal.OutboxState, 'Queued Undo');
+
+        // Immediate flush (now) must NOT deliver yet while inside 10s window
+        const earlyFlush = await inboxService.FlushDueOutboxMessages(provider, execUser, new Date());
+        assert.equal(earlyFlush, 0, 'Message inside 10s undo window must not flush early');
+
+        // Flush after window -> delivers to source JSON driver
+        const lateFlush = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 15_000),
+        );
+        assert.equal(lateFlush, 1, 'Elapsed Queued Undo message must flush cleanly');
+        const diskAfterDeliver = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email);
+        assert.equal(
+            diskAfterDeliver.Messages.some((m) => m.Subject === 'External Delivered After Undo Window'),
+            true,
+            'Delivered external email must be persisted in source JSON driver',
+        );
+        record('check-3-external-audience-guardrail-and-10s-undo-outbox');
+
+        // =====================================================================
+        // CHECK 4: 3-TIER MONOTONIC GOVERNANCE + MJ ACTIONS (Send Inbox Message)
+        // =====================================================================
+        const policyOut = await routeOp(provider, execUser, 'Inbox.GetEffectiveGovernancePolicy', {});
+        const effectivePolicy = JSON.parse(policyOut.EffectivePolicyJSON);
+        const lockedByTier = JSON.parse(policyOut.LockedByTierJSON);
+        assert.equal(effectivePolicy.AllowExternalAutoSend, false, 'Org ceiling MUST lock AllowExternalAutoSend=false');
+        assert.equal(effectivePolicy.RequireApprovalForExternal, true, 'Org floor MUST keep RequireApprovalForExternal=true');
+        assert.ok(effectivePolicy.UndoWindowSeconds >= 10, `Org floor MUST keep UndoWindowSeconds >= 10, got ${effectivePolicy.UndoWindowSeconds}`);
+        assert.equal(lockedByTier.AllowExternalAutoSend, 'Organization');
+        assert.equal(lockedByTier.UndoWindowSeconds, 'Organization');
+
+        // Invoke registered 'Send Inbox Message' Action as an agent run
+        const beforeAgentMsgCount = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email).Messages.length;
+        const sendAction = MJGlobal.Instance.ClassFactory.CreateInstance(BaseAction, 'Send Inbox Message');
+        assert.ok(sendAction, 'Send Inbox Message action must be registered in ClassFactory');
+        const actionParams = [
+            { Name: 'AccountID', Value: localAccount.ID, Type: 'Input' },
+            { Name: 'RecipientsJSON', Value: JSON.stringify(externalRecipients), Type: 'Input' },
+            { Name: 'Subject', Value: 'Agent Proposed External Follow-Up', Type: 'Input' },
+            { Name: 'BodyPlainText', Value: 'Agent draft awaiting human approval.', Type: 'Input' },
+        ];
+        const actionResult = await sendAction.Run({
+            Action: { ID: sendInboxActionId, Name: 'Send Inbox Message' },
+            ContextUser: execUser,
+            Provider: provider,
+            Params: actionParams,
+            Context: { AgentID: testAgent.ID, AgentRunID: testAgentRun.ID },
+            ActionExecutionLogID: testActionLog.ID,
+        });
+        assert.equal(actionResult.Success, true, actionResult.Message);
+        assert.equal(actionResult.ResultCode, 'PENDING_APPROVAL', 'Agent external send MUST route to PENDING_APPROVAL');
+
+        const outcomeParam = actionParams.find((p) => p.Name === 'Outcome')?.Value;
+        const approvalReqId = actionParams.find((p) => p.Name === 'ApprovalRequestID')?.Value;
+        const agentMsgId = actionParams.find((p) => p.Name === 'MessageID')?.Value;
+        assert.equal(outcomeParam, 'Pending Approval');
+        assert.ok(approvalReqId, 'ApprovalRequestID must be created in MJ: AI Agent Requests');
+        assert.ok(agentMsgId, 'Draft MessageID must be persisted');
+        track('MJ: AI Agent Requests', approvalReqId);
+
+        // Verify full audit trail on persisted MJ: Inbox Messages row AND zero delivery to source driver
+        const agentMsgRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `ID = '${EscapeSQLString(agentMsgId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        const persistedAgentMsg = agentMsgRes.Results[0];
+        assert.equal(persistedAgentMsg.OutboxState, 'Pending Approval');
+        assert.equal(persistedAgentMsg.IsDraft, true);
+        assert.equal(UUIDsEqual(persistedAgentMsg.InitiatedByAgentRunID, testAgentRun.ID), true);
+        assert.equal(UUIDsEqual(persistedAgentMsg.ActionExecutionLogID, testActionLog.ID), true);
+        assert.equal(UUIDsEqual(persistedAgentMsg.ApprovalRequestID, approvalReqId), true);
+        const govDecision = JSON.parse(persistedAgentMsg.GovernanceDecisionJSON);
+        assert.equal(govDecision.AllowedToSend, false);
+        assert.equal(govDecision.RequiresApproval, true);
+        assert.equal(
+            diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email).Messages.length,
+            beforeAgentMsgCount,
+            'Agent external send MUST NOT write to source JSON driver before approval',
+        );
+        record('check-4-3tier-monotonic-governance-and-agent-action-approval');
+
+        // =====================================================================
+        // CHECK 5: T0 DETERMINISTIC ENTITY SELF-LINKING + LIVE FLS/RLS ENFORCEMENT
+        // =====================================================================
+        const execThreadLinks = JSON.parse(getOut.LinksJSON);
+        const execReanchored = JSON.parse(getOut.ReanchoredLinksJSON);
+        const companyLink = execThreadLinks.find(
+            (l) => UUIDsEqual(l.TargetEntityID, companyEntity.ID) && UUIDsEqual(l.TargetRecordID, targetCompany.ID),
+        );
+        assert.ok(companyLink, 'Principal A MUST see T0 inline link to Meridian Apex Holdings');
+        assert.ok(companyLink.TextQuoteAnchorJSON, 'T0 link MUST carry keyed HMAC-SHA-256 TextQuoteAnchorJSON');
+        const anchorObj = JSON.parse(companyLink.TextQuoteAnchorJSON);
+        assert.equal(anchorObj.Exact, 'Meridian Apex Holdings');
+        assert.equal(anchorObj.CanonicalDigest.length, 64);
+        const matchedReanchor = execReanchored.find((r) => UUIDsEqual(r.LinkID, companyLink.LinkID ?? companyLink.ID));
+        assert.equal(matchedReanchor?.Anchor?.Matched, true, 'Reanchored T0 quote must match');
+
+        // Principal A hovercard succeeds
+        const execHover = await routeOp(provider, execUser, 'Inbox.ResolveEntityHovercard', {
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+        });
+        assert.equal(execHover.Allowed, true, 'Principal A MUST be allowed to view company hovercard');
+        assert.equal(execHover.DisplayName, 'Meridian Apex Holdings');
+        assert.ok(JSON.parse(execHover.FieldsJSON || '{}').Name === 'Meridian Apex Holdings');
+
+        // Principal B (Restricted Analyst) MUST NEVER see unauthorized company links, hovercards, or Principal A's threads!
+        const restrictedHover = await routeOp(provider, restrictedUser, 'Inbox.ResolveEntityHovercard', {
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+        });
+        assert.equal(restrictedHover.Allowed, false, 'Principal B MUST be denied company hovercard');
+        assert.equal(restrictedHover.FieldsJSON, undefined, 'Principal B MUST receive zero hovercard fields');
+
+        const restrictedT0Candidates = await new DeterministicT0Resolver().ResolveCandidates(
+            provider,
+            { UserID: restrictedUser.ID, ContextUser: restrictedUser, IsSystem: false },
+            'Please review Meridian Apex Holdings (meridian-apex.example).',
+            process.env[INBOX_HMAC_SECRET_ENV],
+            [],
+            [{ EntityName: 'MJ: Companies', DisplayField: 'Name', CodeField: 'Domain' }],
+        );
+        assert.equal(
+            restrictedT0Candidates.length,
+            0,
+            'Principal B MUST receive 0 T0 links to unauthorized MJ: Companies records',
+        );
+
+        const restrictedGetThread = await routeOp(provider, restrictedUser, 'Inbox.GetThread', {
+            ThreadID: renewalThread.ID,
+        });
+        assert.equal(restrictedGetThread.Found, false, 'Principal B MUST NOT read Principal A threads (RLS)');
+        record('check-5-t0-self-linking-and-live-fls-rls-isolation');
+
+        // =====================================================================
+        // CHECK 6: PrivateLink vs. Click-to-Redact SharedSnapshot PROMOTION
+        // =====================================================================
+        // 6a. PrivateLink on renewal thread -> visible to Principal A, invisible to Principal B & ListSnapshotsForRecord
+        const privAttach = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+            ThreadID: renewalThread.ID,
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+            Mode: 'Private Link',
+        });
+        assert.equal(privAttach.Success, true, privAttach.ErrorMessage);
+        assert.equal(privAttach.LinkKind, 'Private Link');
+
+        const execSnapsBefore = await routeOp(provider, execUser, 'Inbox.ListSnapshotsForRecord', {
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+        });
+        assert.equal(execSnapsBefore.Allowed, true);
+        assert.equal(JSON.parse(execSnapsBefore.SnapshotsJSON).length, 0, 'PrivateLink MUST NOT appear in shared snapshots');
+
+        const restrictedPrivLinksRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Entity Links',
+                ExtraFilter: `ID = '${EscapeSQLString(privAttach.LinkID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            restrictedUser,
+        );
+        assert.equal(restrictedPrivLinksRes.Results.length, 0, 'PrivateLink MUST be invisible to Principal B');
+
+        // 6b. SharedSnapshot on promoThread (contains blocking SSN 123-45-6789 + warning 'strictly confidential')
+        const promoDetail = await inboxService.GetThread(provider, execUser, promoThread.ID);
+        const promoMsg = promoDetail.Messages[0];
+        const ssnToken = '123-45-6789';
+        const ssnStart = promoMsg.BodyPlainText.indexOf(ssnToken);
+        assert.ok(ssnStart >= 0, 'Promotion fixture message must contain synthetic SSN');
+        const ssnAnchor = CreateTextQuoteAnchor(
+            promoMsg.BodyPlainText,
+            ssnStart,
+            ssnStart + ssnToken.length,
+            process.env[INBOX_HMAC_SECRET_ENV],
+        );
+
+        // Unredacted SharedSnapshot MUST be blocked by Pre-Flight (SSN_PATTERN)
+        const blockedPromo = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+            ThreadID: promoThread.ID,
+            MessageID: promoMsg.ID,
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+            Mode: 'Shared Snapshot',
+            SinkDriverClass: 'CoreInboxSnapshot',
+            AcknowledgeWarnings: true,
+        });
+        assert.equal(blockedPromo.Success, false, 'Unredacted SSN MUST block SharedSnapshot even with AcknowledgeWarnings=true');
+
+        // PreviewPromotion with click-to-redact TextQuoteAnchor removes blocking finding
+        const redactionSpans = [{ Anchor: ssnAnchor, ReplacementLabel: '[SSN-REDACTED]' }];
+        const previewOut = await routeOp(provider, execUser, 'Inbox.PreviewPromotion', {
+            ThreadID: promoThread.ID,
+            MessageID: promoMsg.ID,
+            RedactionSpansJSON: JSON.stringify(redactionSpans),
+        });
+        assert.equal(previewOut.Success, true, previewOut.ErrorMessage);
+        assert.equal(previewOut.HasBlockingWarnings, false, 'Redacting SSN must clear blocking pre-flight warning');
+        assert.equal(previewOut.RedactedText.includes(ssnToken), false);
+        assert.equal(previewOut.RedactedText.includes('[SSN-REDACTED]'), true);
+
+        // Non-blocking warning without AcknowledgeWarnings MUST be refused
+        const unackedWarn = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+            ThreadID: promoThread.ID,
+            MessageID: promoMsg.ID,
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+            Mode: 'Shared Snapshot',
+            SinkDriverClass: 'CoreInboxSnapshot',
+            RedactionSpansJSON: JSON.stringify(redactionSpans),
+            AcknowledgeWarnings: false,
+        });
+        assert.equal(unackedWarn.Success, false, 'Non-blocking warnings must require AcknowledgeWarnings=true');
+
+        // Redacted + acknowledged SharedSnapshot succeeds via CoreInboxSnapshot sink!
+        const sharedSnapOut = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+            ThreadID: promoThread.ID,
+            MessageID: promoMsg.ID,
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+            Mode: 'Shared Snapshot',
+            SinkDriverClass: 'CoreInboxSnapshot',
+            RedactionSpansJSON: JSON.stringify(redactionSpans),
+            AcknowledgeWarnings: true,
+        });
+        assert.equal(sharedSnapOut.Success, true, sharedSnapOut.ErrorMessage);
+        assert.equal(sharedSnapOut.LinkKind, 'Shared Snapshot');
+        assert.ok(sharedSnapOut.SinkRecordID, 'CoreInboxSnapshot sink must return SinkRecordID');
+
+        // Principal A sees redacted snapshot; Principal B is denied access to target record!
+        const execSnapsAfter = await routeOp(provider, execUser, 'Inbox.ListSnapshotsForRecord', {
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+        });
+        assert.equal(execSnapsAfter.Allowed, true);
+        const snaps = JSON.parse(execSnapsAfter.SnapshotsJSON);
+        assert.equal(snaps.length, 1);
+        assert.equal(snaps[0].RedactedSnapshotText.includes('[SSN-REDACTED]'), true);
+        assert.equal(snaps[0].RedactedSnapshotText.includes(ssnToken), false);
+
+        const restrictedSnaps = await routeOp(provider, restrictedUser, 'Inbox.ListSnapshotsForRecord', {
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+        });
+        assert.equal(restrictedSnaps.Allowed, false, 'Principal B MUST be denied SharedSnapshots for unauthorized records');
+        assert.equal(JSON.parse(restrictedSnaps.SnapshotsJSON).length, 0);
+        record('check-6-private-link-vs-click-to-redact-shared-snapshot');
+
+        // =====================================================================
+        // CHECK 7b: EnableAITriage=true (Org -> User prompt override) RUNS
+        //           SWAPPABLE TRIAGE HOOK BEFORE OPTIONAL AGENT EXTENSIONS
+        // =====================================================================
+        orgPolicyEntity.EnableAITriage = true;
+        assert.equal(await orgPolicyEntity.Save(), true, orgPolicyEntity.LatestResult?.CompleteMessage);
+
+        // Register temporary enabled Axis-4 agent extension in DB to prove ordering
+        const extRow = await saveTrackedEntity(
+            provider,
+            systemUser,
+            'MJ: Inbox Agent Extensions',
+            {
+                Name: 'IT Timeline Agent Extension',
+                DisplayName: 'IT Timeline Extension',
+                DriverClass: TIMELINE_EXTENSION_DRIVER_CLASS,
+                UISlotsJSON: JSON.stringify(['TopBannerSlot']),
+                SubscribedEventsJSON: JSON.stringify(['MessageArrived']),
+                RequiredScopesJSON: JSON.stringify(['inbox.read']),
+                Priority: 10,
+                IsEnabled: true,
+            },
+            track,
+        );
+
+        const resolvedForTriage = await LoadAndResolveEffectiveInboxPolicy(provider, execUser);
+        assert.equal(resolvedForTriage.EffectivePolicy.EnableAITriage, true);
+        assert.equal(
+            UUIDsEqual(
+                resolvedForTriage.EffectivePolicy.DefaultTriagePromptID,
+                UNIFIED_INBOX_WORLD.prompts.UserTriagePromptID,
+            ),
+            true,
+            'User-tier DefaultTriagePromptID must override Org-tier prompt when EnableAITriage=true',
+        );
+
+        extensionEventTimeline.length = 0;
+        const priorPromptCalls = promptCalls.length;
+        AppendLocalJsonItems(
+            tempMockDir,
+            UNIFIED_INBOX_WORLD.principals.exec.Email,
+            {
+                Messages: [
+                    {
+                        ID: 'uibx-em-triage-001',
+                        ThreadID: 'thr-uibx-em-triage-001',
+                        Folder: 'Inbox',
+                        Direction: 'Inbound',
+                        From: 'elena.vance@northstar-partner.example',
+                        FromName: 'Elena Vance',
+                        To: UNIFIED_INBOX_WORLD.principals.exec.Email,
+                        ToRecipients: [UNIFIED_INBOX_WORLD.principals.exec.Email],
+                        CCRecipients: [],
+                        BCCRecipients: [],
+                        Subject: 'AI Triage Hook Ordering Proof',
+                        Body: 'Verify swappable triage prompt runs before optional agent extension.',
+                        IsRead: false,
+                        CreatedAt: '2026-12-25T11:30:00.000Z',
+                        ReceivedAt: '2026-12-25T11:30:00.000Z',
+                    },
+                ],
+            },
+            { Format: 'chunk' },
+        );
+
+        const triageSync = await inboxService.SyncAccount(provider, execUser, localAccount.ID, false);
+        assert.equal(triageSync.Success, true, triageSync.ErrorMessage);
+        assert.equal(triageSync.SyncedMessages, 1);
+
+        // Verify User-override prompt executed and ran STRICTLY BEFORE the optional agent extension!
+        assert.equal(promptCalls.length, priorPromptCalls + 1, 'Swappable AI triage prompt must be called once');
+        assert.equal(
+            UUIDsEqual(promptCalls[promptCalls.length - 1].promptId, UNIFIED_INBOX_WORLD.prompts.UserTriagePromptID),
+            true,
+            'Swappable triage hook MUST invoke User override prompt',
+        );
+        assert.deepEqual(
+            extensionEventTimeline.map((e) => e.stage),
+            ['triage', 'agent-extension'],
+            'Swappable AI triage hook MUST execute BEFORE optional BaseInboxAgentExtension hooks',
+        );
+
+        // Verify triage results landed on the thread
+        const triagedThreadRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Threads',
+                ExtraFilter: `AccountID = '${EscapeSQLString(localAccount.ID)}' AND ProviderThreadID = 'thr-uibx-em-triage-001'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(triagedThreadRes.Results[0]?.TriagePriority, 'High');
+        assert.equal(
+            triagedThreadRes.Results[0]?.TriageSummary,
+            'Swappable AI triage hook summary for Meridian Apex Holdings.',
+        );
+        assert.ok(extRow.ID);
+        record('check-7b-swappable-ai-triage-hook-before-agent-extensions');
+
+        // =====================================================================
+        // CHECK 8 (BONUS / WIRE): LIVE MJAPI GRAPHQL RO-3 ROUND-TRIP ON 4135
+        // =====================================================================
+        const apiProbe = await probeLiveMjApiGraphQL({ port: options.graphqlPort });
+        if (options.requireLiveApi) {
+            assert.equal(apiProbe.reached, true, `Expected live MJAPI on GRAPHQL_PORT=${options.graphqlPort ?? process.env.GRAPHQL_PORT ?? 4135}`);
+        }
+        if (apiProbe.reached) {
+            for (const c of apiProbe.checked) {
+                record(c);
+            }
+        }
+
+        return {
+            check: 'unified-inbox-v3',
+            platform,
+            passed: true,
+            assertionsPassed: assertions.length,
+            assertions,
+            liveMjApiReached: apiProbe.reached,
+        };
+    } finally {
+        // Delete all test-created rows in strict FK-safe child-before-parent order FIRST
+        // (so unique constraints like UQ_InboxGovernancePolicy_ActiveOrg don't collide on restore!)
+        if (systemUser) {
+            try {
+                const cleanupRv = RunView.FromMetadataProvider(provider);
+                const principalIds = [
+                    UNIFIED_INBOX_WORLD.principals.exec.ID,
+                    UNIFIED_INBOX_WORLD.principals.restricted.ID,
+                    UNIFIED_INBOX_WORLD.principals.collaborator.ID,
+                ];
+                const inUsers = principalIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                const cleanupExecUser = await UserCache.Instance.FindUser({ ID: UNIFIED_INBOX_WORLD.principals.exec.ID });
+                const cleanupCollabUser = await UserCache.Instance.FindUser({ ID: UNIFIED_INBOX_WORLD.principals.collaborator.ID });
+
+                // Discover dynamically created Inbox child rows, prompt runs & notifications owned by test principals
+                const [dynLinks, dynMsgs, dynThreads, dynAccts, dynTags, dynNotifs, dynPromptRuns] = await cleanupRv.RunViews(
+                    [
+                        { EntityName: 'MJ: Inbox Entity Links', ExtraFilter: `ResolvedForUserID IN (${inUsers})`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: Inbox Messages', ExtraFilter: `OwnerUserID IN (${inUsers})`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: Inbox Threads', ExtraFilter: `OwnerUserID IN (${inUsers})`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `OwnerUserID IN (${inUsers})`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: Tags', ExtraFilter: "Name IN ('p0-security', 'deterministic-rule', 'ai-triage-hook')", Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: User Notifications', ExtraFilter: `UserID IN (${inUsers})`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: AI Prompt Runs', ExtraFilter: `UserID IN (${inUsers})`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                    ],
+                    systemUser,
+                );
+                for (const row of dynLinks.Results ?? []) track('MJ: Inbox Entity Links', row.ID);
+                for (const row of dynMsgs.Results ?? []) track('MJ: Inbox Messages', row.ID);
+                for (const row of dynThreads.Results ?? []) track('MJ: Inbox Threads', row.ID);
+                for (const row of dynAccts.Results ?? []) track('MJ: Inbox Accounts', row.ID);
+                for (const row of dynNotifs.Results ?? []) track('MJ: User Notifications', row.ID);
+                for (const row of dynPromptRuns.Results ?? []) track('MJ: AI Prompt Runs', row.ID);
+
+                // Discover Tagged Items referencing test threads
+                const threadIds = (dynThreads.Results ?? []).map((r) => r.ID).filter(Boolean);
+                if (threadIds.length > 0) {
+                    const inThreads = threadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                    const tiRes = await cleanupRv.RunView(
+                        {
+                            EntityName: 'MJ: Tagged Items',
+                            ExtraFilter: `RecordID IN (${inThreads})`,
+                            Fields: ['ID'],
+                            ResultType: 'simple',
+                            BypassCache: true,
+                        },
+                        systemUser,
+                    );
+                    for (const row of tiRes.Results ?? []) track('MJ: Tagged Items', row.ID);
+                }
+                for (const row of dynTags.Results ?? []) track('MJ: Tags', row.ID);
+
+                const deleteOrder = [
+                    'MJ: Tagged Items',
+                    'MJ: Tags',
+                    'MJ: User Notifications',
+                    'MJ: Inbox Entity Links',
+                    'MJ: Inbox Messages',
+                    'MJ: Inbox Threads',
+                    'MJ: Inbox Accounts',
+                    'MJ: Inbox Agent Extensions',
+                    'MJ: Inbox Rules',
+                    'MJ: Inbox Governance Policies',
+                    'MJ: AI Agent Requests',
+                    'MJ: AI Prompt Runs',
+                    'MJ: Action Execution Logs',
+                    'MJ: AI Agent Runs',
+                    'MJ: AI Agents',
+                    'MJ: AI Prompts',
+                    'MJ: User Connected Accounts',
+                    'MJ: Conversation Details',
+                    'MJ: Conversations',
+                    'MJ: Resource Permissions',
+                    'MJ: Companies',
+                    'MJ: User Roles',
+                    'MJ: Entity Permissions',
+                    'MJ: Users',
+                    'MJ: Roles',
+                ];
+                const rank = (name) => {
+                    const idx = deleteOrder.indexOf(name);
+                    return idx === -1 ? deleteOrder.length : idx;
+                };
+                const ordered = [...createdRecords].sort((a, b) => rank(a.entityName) - rank(b.entityName));
+                const ownerScopedEntities = new Set(['MJ: Conversations', 'MJ: Conversation Details', 'MJ: Resource Permissions']);
+                for (const rec of ordered) {
+                    if (rec.entityName === 'MJ: Conversations' && collabConvEntity && UUIDsEqual(rec.id, collabConvEntity.ID)) {
+                        const directOk = await collabConvEntity.Delete();
+                        if (directOk) {
+                            continue;
+                        }
+                    }
+                    const actors = ownerScopedEntities.has(rec.entityName)
+                        ? [cleanupExecUser, cleanupCollabUser, systemUser].filter(Boolean)
+                        : [systemUser, cleanupExecUser].filter(Boolean);
+                    for (const actor of actors) {
+                        try {
+                            const ent = await provider.GetEntityObject(rec.entityName, actor);
+                            if (await ent.Load(rec.id)) {
+                                if (await ent.Delete()) {
+                                    break;
+                                }
+                            }
+                        } catch {
+                            // try next actor
+                        }
+                    }
+                }
+            } catch {
+                // best-effort teardown
+            }
+        }
+
+        // Restore any temporarily toggled metadata rows in reverse order
+        for (let i = restoreActions.length - 1; i >= 0; i--) {
+            try {
+                await restoreActions[i]();
+            } catch {
+                // best-effort restore
+            }
+        }
+
+        await conn.close();
+
+        if (prevMockDir === undefined) {
+            delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        } else {
+            process.env[MJ_MOCK_COMM_DIR_ENV] = prevMockDir;
+        }
+        if (prevHmac === undefined) {
+            delete process.env[INBOX_HMAC_SECRET_ENV];
+        } else {
+            process.env[INBOX_HMAC_SECRET_ENV] = prevHmac;
+        }
+        if (prevEncKey === undefined) {
+            delete process.env.MJ_BASE_ENCRYPTION_KEY;
+        } else {
+            process.env.MJ_BASE_ENCRYPTION_KEY = prevEncKey;
+        }
+        fs.rmSync(tempMockDir, { recursive: true, force: true });
+    }
+}
+
+// Allow direct standalone execution: `node packages/IntegrationTests/checks/unified-inbox-v3.check.mjs`
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+    runUnifiedInboxV3LiveCheck()
+        .then((report) => {
+            console.log(JSON.stringify(report, null, 2));
+        })
+        .catch((err) => {
+            console.error(err);
+            process.exit(1);
+        });
+}

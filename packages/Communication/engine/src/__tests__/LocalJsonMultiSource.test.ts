@@ -1,0 +1,408 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { ProcessedMessage } from '@memberjunction/communication-types';
+import {
+    AppendLocalJsonItems,
+    LocalJsonCommunicationProvider,
+    type LocalJsonMailboxState,
+} from '../index';
+
+class SimpleProcessedMessage extends ProcessedMessage {
+    public async Process(): Promise<{ Success: boolean; Message?: string }> {
+        this.ProcessedSubject = this.Subject ?? '';
+        this.ProcessedBody = this.Body ?? '';
+        this.ProcessedHTMLBody = this.HTMLBody ?? '';
+        return { Success: true };
+    }
+}
+
+function makeProcessedMessage(fields: {
+    From: string;
+    To: string;
+    Subject: string;
+    Body: string;
+}): ProcessedMessage {
+    const msg = new SimpleProcessedMessage();
+    msg.From = fields.From;
+    msg.To = fields.To;
+    msg.Subject = fields.Subject;
+    msg.ProcessedSubject = fields.Subject;
+    msg.Body = fields.Body;
+    msg.ProcessedBody = fields.Body;
+    msg.ProcessedHTMLBody = '';
+    return msg;
+}
+
+function createFixtureBundle(mailbox: string): LocalJsonMailboxState {
+    return {
+        Mailbox: mailbox,
+        SeededAt: '2026-12-25T10:00:00.000Z',
+        Folders: ['Inbox', 'Sent', 'Archive', 'Drafts', 'Trash'],
+        Messages: [
+            {
+                ID: 'em-001',
+                ThreadID: 'thr-em-001',
+                Folder: 'Inbox',
+                Direction: 'Inbound',
+                From: 'partner@external.example',
+                FromName: 'External Partner',
+                To: mailbox,
+                ToRecipients: [mailbox],
+                CCRecipients: ['ops@meridian.example'],
+                BCCRecipients: [],
+                Subject: 'Renewal Terms Review',
+                Body: 'Please review the attached renewal schedule.',
+                HTMLBody: '<p>Please review the attached renewal schedule.</p>',
+                Attachments: [
+                    {
+                        ID: 'att-001',
+                        FileName: 'renewal-schedule.pdf',
+                        ContentType: 'application/pdf',
+                        SizeBytes: 12480,
+                    },
+                ],
+                IsRead: false,
+                IsArchived: false,
+                IsStarred: false,
+                CreatedAt: '2026-12-25T09:00:00.000Z',
+                ReceivedAt: '2026-12-25T09:00:00.000Z',
+            },
+        ],
+        Events: [
+            {
+                ID: 'cal-001',
+                SeriesID: null,
+                ICalUID: 'ical-cal-001@meridian.example',
+                Subject: 'Executive Forecast Review',
+                Body: 'Quarterly ARR forecast walkthrough.',
+                StartTime: '2026-12-26T14:00:00.000Z',
+                EndTime: '2026-12-26T15:00:00.000Z',
+                TimeZone: 'UTC',
+                IsAllDay: false,
+                Location: 'Boardroom A',
+                Organizer: 'cfo@meridian.example',
+                Attendees: [{ Email: mailbox, Name: 'Exec', Required: true, Response: 'Accepted' }],
+                IsCancelled: false,
+                OnlineMeetingUrl: null,
+                ShowAs: 'Busy',
+                LastModified: '2026-12-25T09:05:00.000Z',
+                ConflictsWithEventIDs: ['cal-002'],
+                IsRead: false,
+            },
+        ],
+        SlackChannels: [
+            {
+                ID: 'sl-ch-exec',
+                Name: 'exec-ops',
+                Kind: 'Channel',
+                IsPrivate: true,
+                IsBusy: false,
+                Participants: [
+                    { Email: mailbox, Name: 'Exec', Handle: '@exec' },
+                    { Email: 'ops@meridian.example', Name: 'Ops Lead', Handle: '@ops' },
+                ],
+                LastReadTs: null,
+            },
+        ],
+        SlackMessages: [
+            {
+                ID: 'sl-msg-001',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: null,
+                Ts: '1766653200.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                SenderHandle: '@ops',
+                Body: 'Deployment checklist is ready for sign-off.',
+                Reactions: [{ Name: 'white_check_mark', Users: ['ops@meridian.example'] }],
+                CreatedAt: '2026-12-25T09:10:00.000Z',
+                IsRead: false,
+            },
+        ],
+        TeamsChats: [
+            {
+                ID: 'tm-chat-1on1',
+                Topic: '1:1 with Finance Lead',
+                ChatType: 'OneOnOne',
+                Participants: [
+                    { Email: mailbox, Name: 'Exec' },
+                    { Email: 'cfo@meridian.example', Name: 'Finance Lead' },
+                ],
+                LastReadAt: null,
+            },
+        ],
+        TeamsMessages: [
+            {
+                ID: 'tm-msg-001',
+                ChatID: 'tm-chat-1on1',
+                ReplyToMessageID: null,
+                SenderEmail: 'cfo@meridian.example',
+                SenderName: 'Finance Lead',
+                Body: 'Can we lock Q4 board deck numbers before noon?',
+                CreatedAt: '2026-12-25T09:15:00.000Z',
+                IsRead: false,
+            },
+        ],
+    };
+}
+
+describe('LocalJsonCommunicationProvider — Multi-Source, Overlay vs Disk, and Loom Continuous Append', () => {
+    let tempDir: string;
+    const mailbox = 'inbox.exec@meridian.example';
+
+    beforeEach(() => {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-local-multisource-'));
+    });
+
+    afterEach(() => {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('keeps checked-in fixtures 100% immutable in in-memory overlay mode (PersistWrites: false)', async () => {
+        const fixturePath = path.join(tempDir, 'world-fixture.json');
+        const initialJson = JSON.stringify(createFixtureBundle(mailbox), null, 2);
+        fs.writeFileSync(fixturePath, initialJson, 'utf8');
+
+        const provider = new LocalJsonCommunicationProvider(tempDir, {
+            PersistWrites: false,
+            FixtureFilePath: fixturePath,
+        });
+
+        await provider.MarkAsRead({ MessageIDs: ['em-001'], IsRead: true, ContextData: { Email: mailbox } });
+        provider.SetMessageStarred({ MessageIDs: ['em-001'], IsStarred: true, ContextData: { Email: mailbox } });
+        provider.SnoozeMessages({
+            MessageIDs: ['em-001'],
+            SnoozedUntil: '2026-12-27T12:00:00.000Z',
+            ContextData: { Email: mailbox },
+        });
+        await provider.ArchiveMessage({ MessageID: 'em-001', ContextData: { Email: mailbox } });
+        await provider.SendSingleMessage(
+            makeProcessedMessage({
+                From: mailbox,
+                To: 'ops@meridian.example',
+                Subject: 'Overlay Compose',
+                Body: 'Should live only in memory.',
+            })
+        );
+
+        const slackReply = provider.PostSlackMessage({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            ThreadTs: '1766653200.000100',
+            Body: 'Signed off on Slack.',
+        });
+        expect(slackReply.ID).toContain('mock-slack-');
+        const slackRead = provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            LastReadTs: slackReply.Ts,
+        });
+        expect(slackRead.LastReadTs).toBe(slackReply.Ts);
+
+        const teamsReply = provider.PostTeamsMessage({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            ReplyToMessageID: 'tm-msg-001',
+            Body: 'Locked for noon.',
+        });
+        expect(teamsReply.ID).toContain('mock-teams-');
+        const teamsRead = provider.MarkTeamsChatRead({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            LastReadAt: '2026-12-25T10:30:00.000Z',
+        });
+        expect(teamsRead.LastReadAt).toBe('2026-12-25T10:30:00.000Z');
+
+        // Overlay reflects all mutations
+        const overlayState = provider.LoadOrSeedMailbox(mailbox);
+        const em1 = overlayState.Messages.find((m) => m.ID === 'em-001');
+        expect(em1?.IsRead).toBe(true);
+        expect(em1?.IsStarred).toBe(true);
+        expect(em1?.IsArchived).toBe(true);
+        expect(em1?.SnoozedUntil).toBe('2026-12-27T12:00:00.000Z');
+        expect(overlayState.Messages.some((m) => m.Subject === 'Overlay Compose')).toBe(true);
+        expect(overlayState.SlackMessages).toHaveLength(2);
+        expect(overlayState.TeamsMessages).toHaveLength(2);
+
+        // Disk fixture file is byte-for-byte untouched!
+        expect(fs.readFileSync(fixturePath, 'utf8')).toBe(initialJson);
+
+        // ResetOverlay restores the clean disk fixture
+        provider.ResetOverlay(mailbox);
+        const resetState = provider.LoadOrSeedMailbox(mailbox);
+        expect(resetState.Messages).toHaveLength(1);
+        expect(resetState.Messages[0].IsRead).toBe(false);
+        expect(resetState.SlackMessages).toHaveLength(1);
+        expect(resetState.TeamsMessages).toHaveLength(1);
+    });
+
+    it('persists multi-source mutations across provider restarts in disk write-back mode (PersistWrites: true)', async () => {
+        const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+        fs.writeFileSync(filePath, JSON.stringify(createFixtureBundle(mailbox), null, 2), 'utf8');
+
+        const firstInstance = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: true });
+        await firstInstance.MarkAsRead({ MessageIDs: ['em-001'], IsRead: true, ContextData: { Email: mailbox } });
+        firstInstance.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            LastReadTs: '1766653200.000100',
+        });
+        firstInstance.MarkTeamsChatRead({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            LastReadAt: '2026-12-25T11:00:00.000Z',
+        });
+        firstInstance.PostTeamsMessage({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            Body: 'Persisted across restart.',
+        });
+
+        // Fresh provider instance simulates server restart
+        const restarted = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: true });
+        const state = restarted.LoadOrSeedMailbox(mailbox);
+        expect(state.Messages.find((m) => m.ID === 'em-001')?.IsRead).toBe(true);
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766653200.000100');
+        expect(state.TeamsChats?.find((c) => c.ID === 'tm-chat-1on1')?.LastReadAt).toBe('2026-12-25T11:00:00.000Z');
+        expect(state.TeamsMessages?.some((m) => m.Body === 'Persisted across restart.')).toBe(true);
+    });
+
+    it('ingests Loom continuous-append chunks & NDJSON across all 4 sources without clobbering mutated state', async () => {
+        const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+        fs.writeFileSync(filePath, JSON.stringify(createFixtureBundle(mailbox), null, 2), 'utf8');
+
+        // Test in overlay mode AND verify disk mode parity
+        const provider = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: false });
+        await provider.MarkAsRead({ MessageIDs: ['em-001'], IsRead: true, ContextData: { Email: mailbox } });
+        provider.SnoozeMessages({
+            MessageIDs: ['em-001'],
+            SnoozedUntil: '2026-12-28T09:00:00.000Z',
+            ContextData: { Email: mailbox },
+        });
+        provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            LastReadTs: '1766653200.000100',
+        });
+        provider.MarkTeamsChatRead({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            LastReadAt: '2026-12-25T09:20:00.000Z',
+        });
+
+        // Loom drops an atomic chunk with a duplicate em-001 (stale IsRead:false!) + new Email + new Calendar
+        const chunkRes = AppendLocalJsonItems(
+            tempDir,
+            mailbox,
+            {
+                Messages: [
+                    {
+                        ID: 'em-001',
+                        ThreadID: 'thr-em-001',
+                        Folder: 'Inbox',
+                        Direction: 'Inbound',
+                        From: 'partner@external.example',
+                        To: mailbox,
+                        ToRecipients: [mailbox],
+                        CCRecipients: [],
+                        BCCRecipients: [],
+                        Subject: 'Stale Duplicate Must Be Ignored',
+                        Body: 'Must never overwrite existing em-001',
+                        IsRead: false,
+                        CreatedAt: '2026-12-25T09:00:00.000Z',
+                    },
+                    {
+                        ID: 'em-002',
+                        ThreadID: 'thr-em-002',
+                        Folder: 'Inbox',
+                        Direction: 'Inbound',
+                        From: 'legal@meridian.example',
+                        To: mailbox,
+                        ToRecipients: [mailbox],
+                        CCRecipients: [],
+                        BCCRecipients: [],
+                        Subject: 'Appended Email From Loom Chunk',
+                        Body: 'Fresh chunk email.',
+                        IsRead: false,
+                        CreatedAt: '2026-12-25T10:01:00.000Z',
+                        ReceivedAt: '2026-12-25T10:01:00.000Z',
+                    },
+                ],
+                Events: [
+                    {
+                        ID: 'cal-002',
+                        SeriesID: null,
+                        ICalUID: 'ical-cal-002@meridian.example',
+                        Subject: 'Appended Calendar Conflict',
+                        Body: 'Overlaps Executive Forecast Review.',
+                        StartTime: '2026-12-26T14:15:00.000Z',
+                        EndTime: '2026-12-26T14:45:00.000Z',
+                        TimeZone: 'UTC',
+                        IsAllDay: false,
+                        Location: 'Zoom',
+                        Organizer: 'sales@meridian.example',
+                        Attendees: [{ Email: mailbox, Required: true, Response: 'Tentative' }],
+                        IsCancelled: false,
+                        OnlineMeetingUrl: null,
+                        ShowAs: 'Busy',
+                        LastModified: '2026-12-25T10:02:00.000Z',
+                    },
+                ],
+            },
+            { Format: 'chunk' }
+        );
+        expect(chunkRes.AppendedCount).toBe(3);
+
+        // Loom also appends Slack + Teams items via NDJSON
+        const ndjsonRes = AppendLocalJsonItems(
+            tempDir,
+            mailbox,
+            {
+                SlackMessages: [
+                    {
+                        ID: 'sl-msg-002',
+                        ChannelID: 'sl-ch-exec',
+                        ThreadTs: null,
+                        Ts: '1766656980.000200',
+                        SenderEmail: 'ops@meridian.example',
+                        SenderName: 'Ops Lead',
+                        Body: 'Appended Slack alert via NDJSON.',
+                        CreatedAt: '2026-12-25T10:03:00.000Z',
+                        IsRead: false,
+                    },
+                ],
+                TeamsMessages: [
+                    {
+                        ID: 'tm-msg-002',
+                        ChatID: 'tm-chat-1on1',
+                        ReplyToMessageID: null,
+                        SenderEmail: 'cfo@meridian.example',
+                        SenderName: 'Finance Lead',
+                        Body: 'Appended Teams follow-up via NDJSON.',
+                        CreatedAt: '2026-12-25T10:04:00.000Z',
+                        IsRead: false,
+                    },
+                ],
+            },
+            { Format: 'ndjson' }
+        );
+        expect(ndjsonRes.AppendedCount).toBe(2);
+
+        const merged = provider.LoadOrSeedMailbox(mailbox);
+        // Existing em-001 state was NOT clobbered by the duplicate chunk item!
+        const em1 = merged.Messages.find((m) => m.ID === 'em-001');
+        expect(em1?.IsRead).toBe(true);
+        expect(em1?.SnoozedUntil).toBe('2026-12-28T09:00:00.000Z');
+        expect(em1?.Subject).toBe('Renewal Terms Review');
+        // Existing Slack cursor & Teams watermark were NOT clobbered!
+        expect(merged.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766653200.000100');
+        expect(merged.TeamsChats?.find((c) => c.ID === 'tm-chat-1on1')?.LastReadAt).toBe('2026-12-25T09:20:00.000Z');
+        // All 4 appended sources are present and deduped!
+        expect(merged.Messages.map((m) => m.ID)).toEqual(['em-001', 'em-002']);
+        expect(merged.Events.map((e) => e.ID)).toEqual(['cal-001', 'cal-002']);
+        expect(merged.SlackMessages?.map((m) => m.ID)).toEqual(['sl-msg-001', 'sl-msg-002']);
+        expect(merged.TeamsMessages?.map((m) => m.ID)).toEqual(['tm-msg-001', 'tm-msg-002']);
+    });
+});

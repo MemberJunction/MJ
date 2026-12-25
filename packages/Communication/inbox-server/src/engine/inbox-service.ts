@@ -3076,13 +3076,88 @@ export class InboxService {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    let writeOutcome: { Success: boolean; ErrorMessage?: string };
     if (isNonOwner || IsSharedGrant) {
-      return this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    } else {
+      applyPatch(thread);
+      writeOutcome = (await thread.Save())
+        ? { Success: true }
+        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
     }
-    applyPatch(thread);
-    return (await thread.Save())
-      ? { Success: true }
-      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
+
+    if (writeOutcome.Success) {
+      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+        IsRead: patch.IsRead,
+        Status: patch.Status,
+        IsArchived: patch.IsArchived,
+        SnoozedUntil: normalizedSnoozedUntil,
+      });
+    }
+    return writeOutcome;
+  }
+
+  /**
+   * Best-effort bidirectional propagation of read / archive / reopen / snooze state changes
+   * back to the owning thread's registered channel provider (`BaseInboxChannelProvider.ApplyAction`).
+   */
+  private async propagateThreadActionToChannel(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    isSharedGrant: boolean,
+    patch: {
+      IsRead?: boolean;
+      Status?: MJInboxThreadEntity['Status'];
+      IsArchived?: boolean;
+      SnoozedUntil?: Date | null;
+    },
+  ): Promise<void> {
+    const actions: Array<{
+      Action: 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze';
+      SnoozedUntil?: Date | null;
+    }> = [];
+    if (patch.IsRead !== undefined) {
+      actions.push({ Action: patch.IsRead ? 'MarkRead' : 'MarkUnread' });
+    }
+    if (patch.Status === 'Archived' || patch.IsArchived === true) {
+      actions.push({ Action: 'Archive' });
+    } else if (patch.Status === 'Snoozed') {
+      actions.push({ Action: 'Snooze', SnoozedUntil: patch.SnoozedUntil ?? null });
+    } else if (patch.Status === 'Open' && patch.IsArchived === false) {
+      actions.push({ Action: 'Reopen' });
+    }
+    if (actions.length === 0) {
+      return;
+    }
+
+    try {
+      const account = await this.loadAccount(provider, user, thread.AccountID);
+      if (!account || !account.IsActive) return;
+      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+      if (!channelType || !channelType.IsActive) return;
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const messages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant);
+      const providerMsgIds = messages
+        .map((m) => m.ProviderMessageID?.trim())
+        .filter((id): id is string => Boolean(id));
+      const sourceKind = messages[messages.length - 1]?.SourceChannelKind;
+      const channelCtx = this.buildChannelContext(provider, user, channelType, account);
+
+      for (const act of actions) {
+        await driver.ApplyAction(channelCtx, {
+          Action: act.Action,
+          ThreadProviderID: thread.ProviderThreadID,
+          ProviderMessageIDs: providerMsgIds,
+          SourceChannelKind: sourceKind,
+          SnoozedUntil: act.SnoozedUntil,
+        });
+      }
+    } catch (err) {
+      LogError(
+        `InboxService.propagateThreadActionToChannel skipped write-back for thread '${thread.ID}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**

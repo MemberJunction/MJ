@@ -3,6 +3,19 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { IndexByUUID, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    CloneLocalJsonMailboxState,
+    MergeExternalAppendFilesIntoState,
+    MergeUnseenLocalJsonBundle,
+    NormalizeLocalJsonMailboxState,
+    SanitizeLocalJsonFilename,
+    WriteJsonFileAtomically,
+    type LocalJsonStoredAttachment,
+    type LocalJsonStoredSlackChannel,
+    type LocalJsonStoredSlackMessage,
+    type LocalJsonStoredTeamsChat,
+    type LocalJsonStoredTeamsMessage,
+} from './LocalJsonMultiSourceHelpers';
+import {
     ArchiveMessageParams,
     ArchiveMessageResult,
     BaseCommunicationProvider,
@@ -77,9 +90,21 @@ export const LOCAL_JSON_COMMUNICATION_PROVIDER_NAME = 'Local JSON Mock';
 /** Environment variable controlling the root directory for per-mailbox JSON mock files. */
 export const MJ_MOCK_COMM_DIR_ENV = 'MJ_MOCK_COMM_DIR';
 
-/** Optional credential extension allowing per-request directory override in tests. */
+/** Optional credential extension allowing per-request directory, fixture file, and write-mode overrides. */
 export interface LocalJsonCommunicationCredentials extends ProviderCredentialsBase {
     mockDir?: string;
+    /** Explicit fixture JSON file path (overrides `<dir>/<sanitized-mailbox>.json`). */
+    FixtureFilePath?: string;
+    /** When false, mutations stay in an in-memory overlay with zero disk writes. Defaults to provider setting (true). */
+    PersistWrites?: boolean;
+}
+
+/** Optional constructor configuration for {@link LocalJsonCommunicationProvider}. */
+export interface LocalJsonProviderOptions {
+    /** When false, mutations stay in an instance-scoped in-memory overlay (zero disk mutation). Defaults to true. */
+    PersistWrites?: boolean;
+    /** Explicit fixture JSON file path (overrides `<dir>/<sanitized-mailbox>.json`). */
+    FixtureFilePath?: string;
 }
 
 export interface LocalJsonStoredMessage {
@@ -88,6 +113,7 @@ export interface LocalJsonStoredMessage {
     Folder: string;
     Direction: 'Inbound' | 'Outbound';
     From: string;
+    FromName?: string;
     To: string;
     ToRecipients: string[];
     CCRecipients: string[];
@@ -95,7 +121,12 @@ export interface LocalJsonStoredMessage {
     Subject: string;
     Body: string;
     HTMLBody?: string;
+    Attachments?: LocalJsonStoredAttachment[];
     IsRead: boolean;
+    IsArchived?: boolean;
+    IsStarred?: boolean;
+    SnoozedUntil?: string | null;
+    InternetMessageID?: string;
     CreatedAt: string;
     ReceivedAt?: string;
     SentAt?: string;
@@ -125,6 +156,9 @@ export interface LocalJsonStoredEvent {
     OnlineMeetingUrl: string | null;
     ShowAs: 'Free' | 'Tentative' | 'Busy' | 'OutOfOffice' | 'WorkingElsewhere';
     LastModified: string;
+    ConflictsWithEventIDs?: string[];
+    IsRead?: boolean;
+    IsArchived?: boolean;
 }
 
 export interface LocalJsonMailboxState {
@@ -133,6 +167,10 @@ export interface LocalJsonMailboxState {
     Folders?: string[];
     Messages: LocalJsonStoredMessage[];
     Events: LocalJsonStoredEvent[];
+    SlackChannels?: LocalJsonStoredSlackChannel[];
+    SlackMessages?: LocalJsonStoredSlackMessage[];
+    TeamsChats?: LocalJsonStoredTeamsChat[];
+    TeamsMessages?: LocalJsonStoredTeamsMessage[];
 }
 
 interface MailboxContextData {
@@ -152,10 +190,18 @@ interface MailboxContextData {
  */
 export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     private readonly _overrideDir: string | null;
+    private readonly _persistWrites: boolean;
+    private readonly _fixtureFilePath: string | null;
+    private readonly _overlays = new Map<string, LocalJsonMailboxState>();
 
-    constructor(baseDir?: string) {
+    constructor(baseDir?: string, options?: LocalJsonProviderOptions) {
         super();
         this._overrideDir = baseDir && baseDir.trim().length > 0 ? baseDir.trim() : null;
+        this._persistWrites = options?.PersistWrites !== false;
+        this._fixtureFilePath =
+            options?.FixtureFilePath && options.FixtureFilePath.trim().length > 0
+                ? options.FixtureFilePath.trim()
+                : null;
     }
 
     protected override get ProviderName(): string {
@@ -202,10 +248,15 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Resolves the filesystem directory for JSON mailbox files, throwing null when unconfigured.
+     * Resolves the filesystem directory for JSON mailbox files, returning null when unconfigured.
      */
     public ResolveDataDir(credentials?: ProviderCredentialsBase): string | null {
-        const credDir = (credentials as LocalJsonCommunicationCredentials | undefined)?.mockDir?.trim();
+        const localCreds = credentials as LocalJsonCommunicationCredentials | undefined;
+        const fixturePath = localCreds?.FixtureFilePath?.trim() || this._fixtureFilePath;
+        if (fixturePath) {
+            return path.dirname(fixturePath);
+        }
+        const credDir = localCreds?.mockDir?.trim();
         if (credDir) {
             return credDir;
         }
@@ -217,18 +268,46 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Returns whether writes should be persisted to disk (`true`) or held in an in-memory overlay (`false`).
+     */
+    public ShouldPersistWrites(credentials?: ProviderCredentialsBase): boolean {
+        const localCreds = credentials as LocalJsonCommunicationCredentials | undefined;
+        if (typeof localCreds?.PersistWrites === 'boolean') {
+            return localCreds.PersistWrites;
+        }
+        return this._persistWrites;
+    }
+
+    /**
+     * Clears in-memory overlay state for a single mailbox or all mailboxes.
+     */
+    public ResetOverlay(identifier?: string, credentials?: ProviderCredentialsBase): void {
+        if (!identifier) {
+            this._overlays.clear();
+            return;
+        }
+        const filePath = this.GetMailboxFilePath(identifier, credentials);
+        if (filePath) {
+            this._overlays.delete(path.resolve(filePath));
+        }
+    }
+
+    /**
      * Converts an email/identifier into a safe filename inside the mock directory.
      */
     public static SanitizeMailboxFilename(identifier: string): string {
-        const normalized = identifier.trim().toLowerCase();
-        const safe = normalized.replace(/[^a-z0-9._@+-]/g, '_').replace(/^\.+/, '');
-        return `${safe || 'default'}.json`;
+        return SanitizeLocalJsonFilename(identifier);
     }
 
     /**
      * Returns the full JSON file path for a mailbox identifier.
      */
     public GetMailboxFilePath(identifier: string, credentials?: ProviderCredentialsBase): string | null {
+        const localCreds = credentials as LocalJsonCommunicationCredentials | undefined;
+        const explicitFixture = localCreds?.FixtureFilePath?.trim() || this._fixtureFilePath;
+        if (explicitFixture) {
+            return explicitFixture;
+        }
         const dir = this.ResolveDataDir(credentials);
         if (!dir) {
             return null;
@@ -237,53 +316,88 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Reads a mailbox JSON state file, auto-seeding realistic inbox + calendar data if missing.
+     * Reads a mailbox JSON state file (plus any externally appended `.chunks/*.json` or
+     * `.append.ndjson` records), auto-seeding realistic inbox + calendar data if missing.
+     * In in-memory overlay mode (`PersistWrites: false`), never mutates files on disk while
+     * still merging newly appended external items without clobbering existing overlay state.
      */
     public LoadOrSeedMailbox(identifier: string, credentials?: ProviderCredentialsBase): LocalJsonMailboxState {
-        const dir = this.ResolveDataDir(credentials);
-        if (!dir) {
+        const filePath = this.GetMailboxFilePath(identifier, credentials);
+        if (!filePath) {
             throw new Error(
                 `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} requires ${MJ_MOCK_COMM_DIR_ENV} or a configured directory.`
             );
         }
-        fs.mkdirSync(dir, { recursive: true });
         const normalizedEmail = identifier.trim().toLowerCase() || 'default@local.mock';
-        const filePath = path.join(dir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(normalizedEmail));
+        const persist = this.ShouldPersistWrites(credentials);
+        const overlayKey = path.resolve(filePath);
 
+        if (!persist) {
+            return this.loadWithInMemoryOverlay(filePath, overlayKey, normalizedEmail);
+        }
+
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
         if (fs.existsSync(filePath)) {
-            const raw = fs.readFileSync(filePath, 'utf8');
-            const parsed = JSON.parse(raw) as Partial<LocalJsonMailboxState>;
-            return {
-                Mailbox: parsed.Mailbox || normalizedEmail,
-                SeededAt: parsed.SeededAt || new Date().toISOString(),
-                Folders: Array.isArray(parsed.Folders) ? parsed.Folders : [],
-                Messages: Array.isArray(parsed.Messages) ? parsed.Messages : [],
-                Events: Array.isArray(parsed.Events) ? parsed.Events : [],
-            };
+            const state = this.readMailboxFromDisk(filePath, normalizedEmail);
+            MergeExternalAppendFilesIntoState(filePath, state);
+            return state;
         }
 
         const seeded = this.buildDefaultSeedState(normalizedEmail);
         this.saveMailboxState(filePath, seeded);
+        MergeExternalAppendFilesIntoState(filePath, seeded);
         return seeded;
     }
 
     /**
-     * Persists a mailbox JSON state file atomically to disk.
+     * Persists a mailbox JSON state file atomically to disk, or updates the in-memory overlay
+     * when `PersistWrites` is `false`.
      */
     public SaveMailbox(state: LocalJsonMailboxState, credentials?: ProviderCredentialsBase): void {
-        const dir = this.ResolveDataDir(credentials);
-        if (!dir) {
+        const filePath = this.GetMailboxFilePath(state.Mailbox, credentials);
+        if (!filePath) {
             throw new Error(
                 `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} requires ${MJ_MOCK_COMM_DIR_ENV} or a configured directory.`
             );
         }
-        fs.mkdirSync(dir, { recursive: true });
-        const filePath = path.join(dir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(state.Mailbox));
+        if (!this.ShouldPersistWrites(credentials)) {
+            this._overlays.set(path.resolve(filePath), CloneLocalJsonMailboxState(state));
+            return;
+        }
         this.saveMailboxState(filePath, state);
     }
 
+    private loadWithInMemoryOverlay(
+        filePath: string,
+        overlayKey: string,
+        normalizedEmail: string
+    ): LocalJsonMailboxState {
+        const existingOverlay = this._overlays.get(overlayKey);
+        if (existingOverlay) {
+            if (fs.existsSync(filePath)) {
+                const diskBase = this.readMailboxFromDisk(filePath, normalizedEmail);
+                MergeUnseenLocalJsonBundle(existingOverlay, diskBase);
+            }
+            MergeExternalAppendFilesIntoState(filePath, existingOverlay);
+            return CloneLocalJsonMailboxState(existingOverlay);
+        }
+
+        const initial = fs.existsSync(filePath)
+            ? this.readMailboxFromDisk(filePath, normalizedEmail)
+            : this.buildDefaultSeedState(normalizedEmail);
+        MergeExternalAppendFilesIntoState(filePath, initial);
+        this._overlays.set(overlayKey, CloneLocalJsonMailboxState(initial));
+        return initial;
+    }
+
+    private readMailboxFromDisk(filePath: string, fallbackMailbox: string): LocalJsonMailboxState {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<LocalJsonMailboxState>;
+        return NormalizeLocalJsonMailboxState(parsed, fallbackMailbox);
+    }
+
     private saveMailboxState(filePath: string, state: LocalJsonMailboxState): void {
-        fs.writeFileSync(filePath, JSON.stringify(state, null, 2), 'utf8');
+        WriteJsonFileAtomically(filePath, state);
     }
 
     private buildDefaultSeedState(mailbox: string): LocalJsonMailboxState {
@@ -1183,6 +1297,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                     continue;
                 }
                 msg.Folder = destFolderName;
+                msg.IsArchived = this.normalizeLocalFolderAlias(destFolderName) === 'archive';
                 movedCount++;
             }
 
@@ -1333,6 +1448,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                     continue;
                 }
                 msg.Folder = 'Archive';
+                msg.IsArchived = true;
                 archivedCount++;
             }
             if (archivedCount > 0) {
@@ -2048,6 +2164,295 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 ErrorMessage: error instanceof Error ? error.message : String(error),
             };
         }
+    }
+
+    // =========================================================================
+    // MULTI-SOURCE VIRTUAL OPERATIONS (Email Extras, Calendar State, Slack, Teams)
+    // =========================================================================
+
+    /** Toggle `IsStarred` on one or more Email messages. */
+    public SetMessageStarred(
+        params: { MessageIDs: ReadonlyArray<string>; IsStarred: boolean; ContextData?: MailboxContextData },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(null, params.ContextData);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const ids = new UUIDSet(params.MessageIDs);
+        let updatedCount = 0;
+        for (const msg of state.Messages) {
+            if (ids.Has(msg.ID)) {
+                msg.IsStarred = params.IsStarred;
+                updatedCount++;
+            }
+        }
+        if (updatedCount > 0) {
+            this.SaveMailbox(state, credentials);
+        }
+        return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    /** Set or clear `SnoozedUntil` on one or more Email messages. */
+    public SnoozeMessages(
+        params: { MessageIDs: ReadonlyArray<string>; SnoozedUntil: string | null; ContextData?: MailboxContextData },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(null, params.ContextData);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const ids = new UUIDSet(params.MessageIDs);
+        let updatedCount = 0;
+        for (const msg of state.Messages) {
+            if (ids.Has(msg.ID)) {
+                msg.SnoozedUntil = params.SnoozedUntil;
+                updatedCount++;
+            }
+        }
+        if (updatedCount > 0) {
+            this.SaveMailbox(state, credentials);
+        }
+        return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    /** Update read/archive overlay state on one or more Calendar events. */
+    public MarkCalendarEventState(
+        params: { Identifier: string; EventIDs: ReadonlyArray<string>; IsRead?: boolean; IsArchived?: boolean },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const ids = new UUIDSet(params.EventIDs);
+        let updatedCount = 0;
+        for (const evt of state.Events) {
+            if (ids.Has(evt.ID)) {
+                if (params.IsRead !== undefined) evt.IsRead = params.IsRead;
+                if (params.IsArchived !== undefined) evt.IsArchived = params.IsArchived;
+                updatedCount++;
+            }
+        }
+        if (updatedCount > 0) {
+            this.SaveMailbox(state, credentials);
+        }
+        return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    /** Return all Fake Slack channels and DMs from a multi-source mailbox bundle. */
+    public GetSlackChannels(
+        identifier: string,
+        credentials?: ProviderCredentialsBase
+    ): LocalJsonStoredSlackChannel[] {
+        const mailbox = this.resolveMailboxIdentifier(identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        return [...(state.SlackChannels ?? [])];
+    }
+
+    /** Return Fake Slack messages filtered by optional channel, thread, or timestamp cursor. */
+    public GetSlackMessages(
+        params: { Identifier: string; ChannelID?: string; ThreadTs?: string; Since?: Date },
+        credentials?: ProviderCredentialsBase
+    ): LocalJsonStoredSlackMessage[] {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const sinceMs = params.Since ? params.Since.getTime() : NaN;
+        return (state.SlackMessages ?? [])
+            .filter((msg) => {
+                if (params.ChannelID && msg.ChannelID !== params.ChannelID) return false;
+                if (params.ThreadTs && msg.ThreadTs !== params.ThreadTs) return false;
+                if (Number.isFinite(sinceMs) && Date.parse(msg.CreatedAt) < sinceMs) return false;
+                return true;
+            })
+            .sort((a, b) => Date.parse(a.CreatedAt) - Date.parse(b.CreatedAt));
+    }
+
+    /** Post a new Fake Slack message or threaded reply into the multi-source fixture state. */
+    public PostSlackMessage(
+        params: {
+            Identifier: string;
+            ChannelID: string;
+            ThreadTs?: string | null;
+            SenderEmail?: string;
+            SenderName?: string;
+            Body: string;
+        },
+        credentials?: ProviderCredentialsBase
+    ): LocalJsonStoredSlackMessage {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        state.SlackChannels = state.SlackChannels ?? [];
+        state.SlackMessages = state.SlackMessages ?? [];
+
+        const now = new Date();
+        const ts = `${Math.floor(now.getTime() / 1000)}.${String(now.getMilliseconds()).padStart(6, '0')}`;
+        const created: LocalJsonStoredSlackMessage = {
+            ID: `mock-slack-${crypto.randomUUID()}`,
+            ChannelID: params.ChannelID,
+            ThreadTs: params.ThreadTs ?? null,
+            Ts: ts,
+            SenderEmail: params.SenderEmail || mailbox,
+            SenderName: params.SenderName || mailbox,
+            Body: params.Body,
+            CreatedAt: now.toISOString(),
+            IsRead: true,
+        };
+        state.SlackMessages.push(created);
+        this.SaveMailbox(state, credentials);
+        return created;
+    }
+
+    /** Advance or rewind a Fake Slack channel's `LastReadTs` cursor and update message read state. */
+    public MarkSlackChannelRead(
+        params: { Identifier: string; ChannelID: string; LastReadTs?: string; IsRead?: boolean },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number; LastReadTs: string | null } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const isRead = params.IsRead !== false;
+        const channelMsgs = (state.SlackMessages ?? []).filter((m) => m.ChannelID === params.ChannelID);
+        const latestTs =
+            params.LastReadTs ??
+            (channelMsgs.length > 0 ? channelMsgs[channelMsgs.length - 1].Ts : null);
+
+        const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
+        if (channel) {
+            channel.LastReadTs = isRead ? latestTs : null;
+        }
+        let updatedCount = 0;
+        for (const msg of channelMsgs) {
+            if (!isRead || !latestTs || msg.Ts <= latestTs) {
+                msg.IsRead = isRead;
+                updatedCount++;
+            }
+        }
+        this.SaveMailbox(state, credentials);
+        return { Success: true, UpdatedCount: updatedCount, LastReadTs: channel?.LastReadTs ?? latestTs };
+    }
+
+    /** Archive or reopen a Fake Slack channel and its messages. */
+    public ArchiveSlackChannel(
+        params: { Identifier: string; ChannelID: string; IsArchived: boolean },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
+        if (channel) {
+            channel.IsArchived = params.IsArchived;
+        }
+        let updatedCount = 0;
+        for (const msg of state.SlackMessages ?? []) {
+            if (msg.ChannelID === params.ChannelID) {
+                msg.IsArchived = params.IsArchived;
+                updatedCount++;
+            }
+        }
+        this.SaveMailbox(state, credentials);
+        return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    /** Return all Fake Teams 1:1 and group chats from a multi-source mailbox bundle. */
+    public GetTeamsChats(
+        identifier: string,
+        credentials?: ProviderCredentialsBase
+    ): LocalJsonStoredTeamsChat[] {
+        const mailbox = this.resolveMailboxIdentifier(identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        return [...(state.TeamsChats ?? [])];
+    }
+
+    /** Return Fake Teams messages filtered by optional chat ID or timestamp cursor. */
+    public GetTeamsMessages(
+        params: { Identifier: string; ChatID?: string; Since?: Date },
+        credentials?: ProviderCredentialsBase
+    ): LocalJsonStoredTeamsMessage[] {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const sinceMs = params.Since ? params.Since.getTime() : NaN;
+        return (state.TeamsMessages ?? [])
+            .filter((msg) => {
+                if (params.ChatID && msg.ChatID !== params.ChatID) return false;
+                if (Number.isFinite(sinceMs) && Date.parse(msg.CreatedAt) < sinceMs) return false;
+                return true;
+            })
+            .sort((a, b) => Date.parse(a.CreatedAt) - Date.parse(b.CreatedAt));
+    }
+
+    /** Post a new Fake Teams message or reply into a 1:1 or group chat. */
+    public PostTeamsMessage(
+        params: {
+            Identifier: string;
+            ChatID: string;
+            ReplyToMessageID?: string | null;
+            SenderEmail?: string;
+            SenderName?: string;
+            Body: string;
+            BodyHTML?: string;
+        },
+        credentials?: ProviderCredentialsBase
+    ): LocalJsonStoredTeamsMessage {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        state.TeamsChats = state.TeamsChats ?? [];
+        state.TeamsMessages = state.TeamsMessages ?? [];
+
+        const nowIso = new Date().toISOString();
+        const created: LocalJsonStoredTeamsMessage = {
+            ID: `mock-teams-${crypto.randomUUID()}`,
+            ChatID: params.ChatID,
+            ReplyToMessageID: params.ReplyToMessageID ?? null,
+            SenderEmail: params.SenderEmail || mailbox,
+            SenderName: params.SenderName || mailbox,
+            Body: params.Body,
+            BodyHTML: params.BodyHTML,
+            CreatedAt: nowIso,
+            IsRead: true,
+        };
+        state.TeamsMessages.push(created);
+        this.SaveMailbox(state, credentials);
+        return created;
+    }
+
+    /** Advance or clear a Fake Teams chat's whole-chat `LastReadAt` watermark. */
+    public MarkTeamsChatRead(
+        params: { Identifier: string; ChatID: string; LastReadAt?: string; IsRead?: boolean },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number; LastReadAt: string | null } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const isRead = params.IsRead !== false;
+        const watermark = isRead ? (params.LastReadAt ?? new Date().toISOString()) : null;
+        const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
+        if (chat) {
+            chat.LastReadAt = watermark;
+        }
+        let updatedCount = 0;
+        for (const msg of state.TeamsMessages ?? []) {
+            if (msg.ChatID === params.ChatID) {
+                msg.IsRead = isRead;
+                updatedCount++;
+            }
+        }
+        this.SaveMailbox(state, credentials);
+        return { Success: true, UpdatedCount: updatedCount, LastReadAt: watermark };
+    }
+
+    /** Archive or reopen a Fake Teams chat and its messages. */
+    public ArchiveTeamsChat(
+        params: { Identifier: string; ChatID: string; IsArchived: boolean },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
+        if (chat) {
+            chat.IsArchived = params.IsArchived;
+        }
+        let updatedCount = 0;
+        for (const msg of state.TeamsMessages ?? []) {
+            if (msg.ChatID === params.ChatID) {
+                msg.IsArchived = params.IsArchived;
+                updatedCount++;
+            }
+        }
+        this.SaveMailbox(state, credentials);
+        return { Success: true, UpdatedCount: updatedCount };
     }
 }
 

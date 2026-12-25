@@ -1,0 +1,491 @@
+import path from 'node:path';
+import type { MJInboxMessageEntity } from '@memberjunction/core-entities';
+import type {
+  LocalJsonMailboxState,
+  LocalJsonStoredEvent,
+  LocalJsonStoredMessage,
+  LocalJsonStoredSlackChannel,
+  LocalJsonStoredSlackMessage,
+  LocalJsonStoredTeamsChat,
+  LocalJsonStoredTeamsMessage,
+} from '@memberjunction/communication-engine';
+import type { InboxRecipient } from '../crypto/inbox-crypto.js';
+import type { InboxChannelCapabilities } from './base-channel-provider.js';
+import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
+
+/** Virtual source kinds supported by {@link LocalJsonMultiSourceInboxProvider}. */
+export type LocalJsonVirtualSourceKind = 'Email' | 'Calendar' | 'Slack' | 'Teams';
+
+/** Parsed safe options from `MJ: Inbox Accounts.SyncPolicyJSON` (never includes `mockDir`). */
+export interface SafeLocalJsonSyncPolicy {
+  PersistWrites: boolean;
+  FixtureFilePath: string | null;
+  EnabledSources: ReadonlySet<LocalJsonVirtualSourceKind>;
+}
+
+/** Normalized sync payload shared with `base-channel-provider.ts`. */
+export interface LocalJsonNormalizedItem {
+  ProviderThreadID: string;
+  ProviderMessageID: string;
+  InternetMessageID?: string | null;
+  SourceChannelKind: MJInboxMessageEntity['SourceChannelKind'];
+  Direction: MJInboxMessageEntity['Direction'];
+  SenderName?: string | null;
+  SenderAddress?: string | null;
+  Recipients: InboxRecipient[];
+  Subject: string;
+  BodyPlainText: string;
+  BodyHTML?: string | null;
+  SentAt?: Date | null;
+  ReceivedAt?: Date | null;
+  IsRead: boolean;
+  IsArchived?: boolean;
+  ExtraMetadata?: Record<string, unknown>;
+  CursorTimestampMs: number | null;
+}
+
+const ALL_LOCAL_SOURCES: ReadonlyArray<LocalJsonVirtualSourceKind> = ['Email', 'Calendar', 'Slack', 'Teams'];
+
+/**
+ * Parse safe `LocalJsonMultiSource` options from `SyncPolicyJSON` while strictly enforcing
+ * the N-2 invariant: `mockDir` is ALWAYS ignored, and `FixtureFile` must be a safe basename
+ * inside `configuredDir` with no traversal segments.
+ */
+export function ParseSafeLocalJsonSyncPolicy(
+  syncPolicyJson: string | null | undefined,
+  configuredDir: string,
+): SafeLocalJsonSyncPolicy {
+  let persistWrites = true;
+  let fixtureFilePath: string | null = null;
+  let enabledSources = new Set<LocalJsonVirtualSourceKind>(ALL_LOCAL_SOURCES);
+
+  if (!syncPolicyJson || !syncPolicyJson.trim()) {
+    return { PersistWrites: persistWrites, FixtureFilePath: fixtureFilePath, EnabledSources: enabledSources };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(syncPolicyJson);
+  } catch {
+    return { PersistWrites: persistWrites, FixtureFilePath: fixtureFilePath, EnabledSources: enabledSources };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { PersistWrites: persistWrites, FixtureFilePath: fixtureFilePath, EnabledSources: enabledSources };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const rawPersist = obj.PersistWrites ?? obj.persistWrites;
+  if (typeof rawPersist === 'boolean') {
+    persistWrites = rawPersist;
+  }
+
+  const rawFixture = obj.FixtureFile ?? obj.fixtureFile;
+  if (typeof rawFixture === 'string' && rawFixture.trim().length > 0) {
+    fixtureFilePath = resolveSafeFixtureFileInsideDir(configuredDir, rawFixture.trim());
+  }
+
+  const rawSources = obj.Sources ?? obj.sources;
+  if (Array.isArray(rawSources)) {
+    const valid = rawSources.filter((s): s is LocalJsonVirtualSourceKind =>
+      s === 'Email' || s === 'Calendar' || s === 'Slack' || s === 'Teams',
+    );
+    if (valid.length > 0) {
+      enabledSources = new Set<LocalJsonVirtualSourceKind>(valid);
+    }
+  }
+
+  return { PersistWrites: persistWrites, FixtureFilePath: fixtureFilePath, EnabledSources: enabledSources };
+}
+
+function resolveSafeFixtureFileInsideDir(configuredDir: string, candidateName: string): string | null {
+  if (/[\\/]|\.\./.test(candidateName) || !candidateName.toLowerCase().endsWith('.json')) {
+    return null;
+  }
+  const baseDir = path.resolve(configuredDir);
+  const resolved = path.resolve(baseDir, candidateName);
+  if (!resolved.startsWith(`${baseDir}${path.sep}`)) {
+    return null;
+  }
+  return resolved;
+}
+
+/**
+ * Return accurate per-source {@link InboxChannelCapabilities} for Email, Calendar, Slack, or Teams.
+ */
+export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceKind): InboxChannelCapabilities {
+  switch (source) {
+    case 'Slack':
+      return {
+        Shape: 'Conversation',
+        SupportsRichHtml: false,
+        SupportsThreads: true,
+        ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
+        SupportsDraftSync: false,
+        SupportsAttachments: true,
+        SupportsCalendar: false,
+        SupportsSharedMailbox: true,
+        EditableMessages: true,
+        PushTransport: 'Native',
+        CachePolicy: 'NoCache',
+        MaxCacheDays: 0,
+        DeletionSemantics: 'NativeSoftDelete',
+        ExternalAudienceAware: true,
+        SupportsProviderSearch: true,
+      };
+    case 'Teams':
+      return {
+        Shape: 'Conversation',
+        SupportsRichHtml: true,
+        SupportsThreads: true,
+        ReadState: { Granularity: 'Chat', ToSource: 'Supported', FromSource: 'Poll' },
+        SupportsDraftSync: false,
+        SupportsAttachments: true,
+        SupportsCalendar: false,
+        SupportsSharedMailbox: false,
+        EditableMessages: true,
+        PushTransport: 'Native',
+        CachePolicy: 'NoCache',
+        MaxCacheDays: 0,
+        DeletionSemantics: 'NativeSoftDelete',
+        ExternalAudienceAware: true,
+        SupportsProviderSearch: true,
+      };
+    case 'Calendar':
+      return {
+        Shape: 'Mail',
+        SupportsRichHtml: false,
+        SupportsThreads: false,
+        ReadState: { Granularity: 'Message', Bidirectional: true },
+        SupportsDraftSync: false,
+        SupportsAttachments: false,
+        SupportsCalendar: true,
+        SupportsSharedMailbox: true,
+        EditableMessages: true,
+        PushTransport: 'Native',
+        CachePolicy: 'NoCache',
+        MaxCacheDays: 0,
+        DeletionSemantics: 'NativeSoftDelete',
+        ExternalAudienceAware: true,
+        SupportsProviderSearch: true,
+      };
+    case 'Email':
+    default:
+      return {
+        Shape: 'Mail',
+        SupportsRichHtml: true,
+        SupportsThreads: true,
+        ReadState: { Granularity: 'Message', Bidirectional: true },
+        SupportsDraftSync: true,
+        SupportsAttachments: true,
+        SupportsCalendar: true,
+        SupportsSharedMailbox: true,
+        EditableMessages: true,
+        PushTransport: 'Native',
+        CachePolicy: 'NoCache',
+        MaxCacheDays: 0,
+        DeletionSemantics: 'NativeSoftDelete',
+        ExternalAudienceAware: true,
+        SupportsProviderSearch: true,
+      };
+  }
+}
+
+/**
+ * Convert all enabled virtual sources (`Email`, `Calendar`, `Slack`, `Teams`) from a
+ * {@link LocalJsonMailboxState} into chronologically ordered {@link LocalJsonNormalizedItem}s.
+ */
+export function CollectLocalJsonMultiSourceItems(
+  state: LocalJsonMailboxState,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+  enabledSources: ReadonlySet<LocalJsonVirtualSourceKind>,
+): LocalJsonNormalizedItem[] {
+  const items: LocalJsonNormalizedItem[] = [];
+  if (enabledSources.has('Email')) {
+    items.push(...mapEmailMessages(state.Messages ?? [], internalDomains));
+  }
+  if (enabledSources.has('Calendar')) {
+    items.push(...mapCalendarEvents(state.Events ?? [], mailbox, internalDomains));
+  }
+  if (enabledSources.has('Slack')) {
+    items.push(...mapSlackMessages(state.SlackChannels ?? [], state.SlackMessages ?? [], mailbox, internalDomains));
+  }
+  if (enabledSources.has('Teams')) {
+    items.push(...mapTeamsMessages(state.TeamsChats ?? [], state.TeamsMessages ?? [], mailbox, internalDomains));
+  }
+  return items.sort((a, b) => {
+    const aMs = a.CursorTimestampMs ?? 0;
+    const bMs = b.CursorTimestampMs ?? 0;
+    return aMs - bMs;
+  });
+}
+
+function mapEmailMessages(
+  messages: ReadonlyArray<LocalJsonStoredMessage>,
+  internalDomains: ReadonlyArray<string>,
+): LocalJsonNormalizedItem[] {
+  const out: LocalJsonNormalizedItem[] = [];
+  for (const m of messages) {
+    if (!m.ID?.trim() || m.Folder?.toLowerCase() === 'drafts') {
+      continue;
+    }
+    const recipients: InboxRecipient[] = [];
+    const toList = m.ToRecipients?.length ? m.ToRecipients : m.To ? [m.To] : [];
+    for (const addr of toList) {
+      if (addr.trim()) recipients.push({ Address: addr.trim(), Role: 'To', IsExternal: false });
+    }
+    for (const addr of m.CCRecipients ?? []) {
+      if (addr.trim()) recipients.push({ Address: addr.trim(), Role: 'CC', IsExternal: false });
+    }
+    for (const addr of m.BCCRecipients ?? []) {
+      if (addr.trim()) recipients.push({ Address: addr.trim(), Role: 'BCC', IsExternal: false });
+    }
+    const tsIso = m.ReceivedAt || m.SentAt || m.CreatedAt;
+    const ms = Date.parse(tsIso);
+    const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
+    out.push({
+      ProviderThreadID: m.ThreadID?.trim() || m.ID,
+      ProviderMessageID: m.ID,
+      InternetMessageID: m.InternetMessageID ?? null,
+      SourceChannelKind: 'Email',
+      Direction: m.Direction,
+      SenderName: m.FromName ?? m.From,
+      SenderAddress: m.From,
+      Recipients: ClassifyRecipientsServerSide(recipients, internalDomains),
+      Subject: m.Subject || '(No Subject)',
+      BodyPlainText: m.Body ?? '',
+      BodyHTML: m.HTMLBody ?? null,
+      SentAt: m.SentAt ? new Date(m.SentAt) : null,
+      ReceivedAt: eventDate,
+      IsRead: m.Direction === 'Outbound' ? true : Boolean(m.IsRead),
+      IsArchived: Boolean(m.IsArchived || m.Folder?.toLowerCase() === 'archive'),
+      ExtraMetadata: {
+        source: 'Email',
+        folder: m.Folder,
+        isStarred: Boolean(m.IsStarred),
+        attachments: (m.Attachments ?? []).map((a) => ({
+          id: a.ID,
+          fileName: a.FileName,
+          contentType: a.ContentType,
+          sizeBytes: a.SizeBytes,
+        })),
+      },
+      CursorTimestampMs: Number.isFinite(ms) ? ms : null,
+    });
+  }
+  return out;
+}
+
+function mapCalendarEvents(
+  events: ReadonlyArray<LocalJsonStoredEvent>,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): LocalJsonNormalizedItem[] {
+  const normalizedMailbox = mailbox.trim().toLowerCase();
+  const out: LocalJsonNormalizedItem[] = [];
+  for (const evt of events) {
+    if (!evt.ID?.trim() || evt.IsCancelled) {
+      continue;
+    }
+    const isOutbound = evt.Organizer.trim().toLowerCase() === normalizedMailbox;
+    const recipients: InboxRecipient[] = evt.Attendees
+      .filter((a) => a.Email.trim().length > 0)
+      .map((a) => ({
+        Address: a.Email.trim(),
+        Name: a.Name,
+        Role: a.Required ? ('To' as const) : ('CC' as const),
+        IsExternal: false,
+      }));
+    const tsIso = evt.LastModified || evt.StartTime;
+    const ms = Date.parse(tsIso);
+    const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
+    const conflictNote =
+      evt.ConflictsWithEventIDs && evt.ConflictsWithEventIDs.length > 0
+        ? `\nConflict with: ${evt.ConflictsWithEventIDs.join(', ')}`
+        : '';
+    const locationLine = evt.Location ? `\nLocation: ${evt.Location}` : '';
+    const bodyText = `Calendar Event: ${evt.StartTime} to ${evt.EndTime}${locationLine}${conflictNote}\n\n${evt.Body ?? ''}`.trim();
+
+    out.push({
+      ProviderThreadID: `cal-${evt.ID}`,
+      ProviderMessageID: `cal-${evt.ID}`,
+      SourceChannelKind: 'Calendar',
+      Direction: isOutbound ? 'Outbound' : 'Inbound',
+      SenderName: evt.Organizer,
+      SenderAddress: evt.Organizer,
+      Recipients: ClassifyRecipientsServerSide(recipients, internalDomains),
+      Subject: evt.Subject || '(Calendar Event)',
+      BodyPlainText: bodyText,
+      BodyHTML: null,
+      SentAt: isOutbound ? eventDate : null,
+      ReceivedAt: eventDate,
+      IsRead: evt.IsRead ?? isOutbound,
+      IsArchived: Boolean(evt.IsArchived),
+      ExtraMetadata: {
+        source: 'Calendar',
+        eventId: evt.ID,
+        startTime: evt.StartTime,
+        endTime: evt.EndTime,
+        location: evt.Location,
+        showAs: evt.ShowAs,
+        conflictsWithEventIds: evt.ConflictsWithEventIDs ?? [],
+      },
+      CursorTimestampMs: Number.isFinite(ms) ? ms : null,
+    });
+  }
+  return out;
+}
+
+function mapSlackMessages(
+  channels: ReadonlyArray<LocalJsonStoredSlackChannel>,
+  messages: ReadonlyArray<LocalJsonStoredSlackMessage>,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): LocalJsonNormalizedItem[] {
+  const normalizedMailbox = mailbox.trim().toLowerCase();
+  const channelById = new Map<string, LocalJsonStoredSlackChannel>(channels.map((c) => [c.ID, c]));
+  const out: LocalJsonNormalizedItem[] = [];
+
+  for (const msg of messages) {
+    if (!msg.ID?.trim() || !msg.ChannelID?.trim()) {
+      continue;
+    }
+    const channel = channelById.get(msg.ChannelID);
+    const isOutbound = msg.SenderEmail.trim().toLowerCase() === normalizedMailbox;
+    const recipients: InboxRecipient[] = (channel?.Participants ?? [])
+      .filter((p) => p.Email.trim().toLowerCase() !== msg.SenderEmail.trim().toLowerCase())
+      .map((p) => ({
+        Address: p.Email.trim(),
+        Name: p.Name ?? p.Handle,
+        Role: 'To' as const,
+        IsExternal: false,
+      }));
+    const ms = Date.parse(msg.CreatedAt);
+    const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
+    const readByCursor = Boolean(channel?.LastReadTs && msg.Ts <= channel.LastReadTs);
+    const threadId = msg.ThreadTs
+      ? `slack-${msg.ChannelID}::${msg.ThreadTs}`
+      : `slack-${msg.ChannelID}`;
+    const subject = channel
+      ? channel.Kind === 'Channel'
+        ? `#${channel.Name.replace(/^#/, '')}`
+        : `DM: ${channel.Name}`
+      : `#${msg.ChannelID}`;
+
+    out.push({
+      ProviderThreadID: threadId,
+      ProviderMessageID: `slack-${msg.ID}`,
+      SourceChannelKind: 'Slack',
+      Direction: isOutbound ? 'Outbound' : 'Inbound',
+      SenderName: msg.SenderName ?? msg.SenderHandle ?? msg.SenderEmail,
+      SenderAddress: msg.SenderEmail,
+      Recipients: ClassifyRecipientsServerSide(recipients, internalDomains),
+      Subject: subject,
+      BodyPlainText: msg.Body ?? '',
+      BodyHTML: null,
+      SentAt: isOutbound ? eventDate : null,
+      ReceivedAt: eventDate,
+      IsRead: msg.IsRead ?? (isOutbound || readByCursor),
+      IsArchived: Boolean(msg.IsArchived || channel?.IsArchived),
+      ExtraMetadata: {
+        source: 'Slack',
+        channelId: msg.ChannelID,
+        channelName: channel?.Name ?? msg.ChannelID,
+        ts: msg.Ts,
+        threadTs: msg.ThreadTs ?? null,
+        isBusy: Boolean(channel?.IsBusy),
+        reactions: msg.Reactions ?? [],
+      },
+      CursorTimestampMs: Number.isFinite(ms) ? ms : null,
+    });
+  }
+  return out;
+}
+
+function mapTeamsMessages(
+  chats: ReadonlyArray<LocalJsonStoredTeamsChat>,
+  messages: ReadonlyArray<LocalJsonStoredTeamsMessage>,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): LocalJsonNormalizedItem[] {
+  const normalizedMailbox = mailbox.trim().toLowerCase();
+  const chatById = new Map<string, LocalJsonStoredTeamsChat>(chats.map((c) => [c.ID, c]));
+  const out: LocalJsonNormalizedItem[] = [];
+
+  for (const msg of messages) {
+    if (!msg.ID?.trim() || !msg.ChatID?.trim()) {
+      continue;
+    }
+    const chat = chatById.get(msg.ChatID);
+    const isOutbound = msg.SenderEmail.trim().toLowerCase() === normalizedMailbox;
+    const recipients: InboxRecipient[] = (chat?.Participants ?? [])
+      .filter((p) => p.Email.trim().toLowerCase() !== msg.SenderEmail.trim().toLowerCase())
+      .map((p) => ({
+        Address: p.Email.trim(),
+        Name: p.Name,
+        Role: 'To' as const,
+        IsExternal: false,
+      }));
+    const ms = Date.parse(msg.CreatedAt);
+    const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
+    const watermarkMs = chat?.LastReadAt ? Date.parse(chat.LastReadAt) : NaN;
+    const readByWatermark = Number.isFinite(watermarkMs) && Number.isFinite(ms) && ms <= watermarkMs;
+    const subject = chat?.Topic?.trim() || (chat?.ChatType === 'OneOnOne' ? 'Teams 1:1 Chat' : 'Teams Group Chat');
+
+    out.push({
+      ProviderThreadID: `teams-${msg.ChatID}`,
+      ProviderMessageID: `teams-${msg.ID}`,
+      SourceChannelKind: 'Teams',
+      Direction: isOutbound ? 'Outbound' : 'Inbound',
+      SenderName: msg.SenderName ?? msg.SenderEmail,
+      SenderAddress: msg.SenderEmail,
+      Recipients: ClassifyRecipientsServerSide(recipients, internalDomains),
+      Subject: subject,
+      BodyPlainText: msg.Body ?? '',
+      BodyHTML: msg.BodyHTML ?? null,
+      SentAt: isOutbound ? eventDate : null,
+      ReceivedAt: eventDate,
+      IsRead: msg.IsRead ?? (isOutbound || readByWatermark),
+      IsArchived: Boolean(msg.IsArchived || chat?.IsArchived),
+      ExtraMetadata: {
+        source: 'Teams',
+        chatId: msg.ChatID,
+        chatType: chat?.ChatType ?? 'OneOnOne',
+        topic: chat?.Topic ?? null,
+        replyToMessageId: msg.ReplyToMessageID ?? null,
+      },
+      CursorTimestampMs: Number.isFinite(ms) ? ms : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Parse a `slack-<channelId>` or `slack-<channelId>::<threadTs>` provider thread ID.
+ */
+export function ParseSlackThreadProviderId(
+  threadProviderId: string,
+): { ChannelID: string; ThreadTs: string | null } | null {
+  if (!threadProviderId.startsWith('slack-')) {
+    return null;
+  }
+  const remainder = threadProviderId.slice('slack-'.length);
+  const sepIdx = remainder.indexOf('::');
+  if (sepIdx >= 0) {
+    return {
+      ChannelID: remainder.slice(0, sepIdx),
+      ThreadTs: remainder.slice(sepIdx + 2) || null,
+    };
+  }
+  return { ChannelID: remainder, ThreadTs: null };
+}
+
+/**
+ * Parse a `teams-<chatId>` provider thread ID.
+ */
+export function ParseTeamsThreadProviderId(threadProviderId: string): string | null {
+  if (!threadProviderId.startsWith('teams-')) {
+    return null;
+  }
+  return threadProviderId.slice('teams-'.length) || null;
+}

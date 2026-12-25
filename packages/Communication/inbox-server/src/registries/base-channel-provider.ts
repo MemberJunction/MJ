@@ -42,6 +42,14 @@ import {
 } from '../crypto/inbox-crypto.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
+import {
+  BuildLocalJsonSourceCapabilities,
+  CollectLocalJsonMultiSourceItems,
+  ParseSafeLocalJsonSyncPolicy,
+  ParseSlackThreadProviderId,
+  ParseTeamsThreadProviderId,
+  type LocalJsonVirtualSourceKind,
+} from './local-json-multisource-helpers.js';
 
 /** `MJ: Resource Types.ID` for `MJ: Conversations`. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
@@ -392,6 +400,40 @@ export function BuildCanonicalReplyAudience(
 }
 
 /**
+ * Bidirectional state mutation action applied to a channel provider.
+ */
+export type InboxChannelActionKind =
+  | 'MarkRead'
+  | 'MarkUnread'
+  | 'Archive'
+  | 'Reopen'
+  | 'Snooze'
+  | 'Star'
+  | 'Unstar';
+
+/**
+ * Input payload passed to {@link BaseInboxChannelProvider.ApplyAction}.
+ */
+export interface InboxChannelActionInput {
+  Action: InboxChannelActionKind;
+  ThreadProviderID?: string | null;
+  ProviderMessageIDs: ReadonlyArray<string>;
+  SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
+  SnoozedUntil?: Date | null;
+  CursorTimestamp?: string | null;
+}
+
+/**
+ * Outcome returned by {@link BaseInboxChannelProvider.ApplyAction}.
+ */
+export interface InboxChannelActionResult {
+  Success: boolean;
+  PropagatedToSource: boolean;
+  UpdatedCount?: number;
+  ErrorMessage?: string;
+}
+
+/**
  * Axis 1 Plugin Base Class — Channel Providers.
  * First-party channels, OpenApp plugins, and custom customer adapters all
  * register subclasses via `@RegisterClass(BaseInboxChannelProvider, '<DriverClass>')`.
@@ -416,6 +458,18 @@ export abstract class BaseInboxChannelProvider {
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt>;
+
+  /**
+   * Optional bidirectional state write-back hook (`MarkRead`, `MarkUnread`, `Archive`,
+   * `Reopen`, `Snooze`, `Star`, `Unstar`). Defaults to a no-op for channels that do not
+   * support source write-back.
+   */
+  public async ApplyAction(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxChannelActionInput,
+  ): Promise<InboxChannelActionResult> {
+    return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
 }
 
 /**
@@ -747,6 +801,7 @@ async function upsertSyncedMessage(
     ProviderThreadID: string;
     ProviderMessageID: string;
     InternetMessageID?: string | null;
+    SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
     Direction: MJInboxMessageEntity['Direction'];
     AuthoredBy?: MJInboxMessageEntity['AuthoredBy'];
     SenderName?: string | null;
@@ -758,6 +813,8 @@ async function upsertSyncedMessage(
     SentAt?: Date | null;
     ReceivedAt?: Date | null;
     IsRead?: boolean;
+    IsArchived?: boolean;
+    ExtraMetadata?: Record<string, unknown>;
     SkipDedupeCheck?: boolean;
   },
 ): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
@@ -911,9 +968,9 @@ async function upsertSyncedMessage(
       thread.UnreadCount = data.IsRead ? 0 : 1;
       thread.MessageCount = 1;
       thread.IsRead = Boolean(data.IsRead);
-      thread.IsArchived = false;
+      thread.IsArchived = Boolean(data.IsArchived);
       thread.IsExternalAudience = hasExternal;
-      thread.Status = 'Open';
+      thread.Status = data.IsArchived ? 'Archived' : 'Open';
       if (!(await thread.Save())) {
         throw new InboxChannelError(
           `Failed to save synced thread '${data.ProviderThreadID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -932,7 +989,7 @@ async function upsertSyncedMessage(
     msg.Direction = data.Direction;
     msg.MessageKind = 'Original';
     msg.AuthoredBy = data.AuthoredBy ?? (data.Direction === 'Outbound' ? 'Human' : 'External Sender');
-    msg.SourceChannelKind = DeriveSourceChannelKind(ctx.ChannelType);
+    msg.SourceChannelKind = data.SourceChannelKind ?? DeriveSourceChannelKind(ctx.ChannelType);
     msg.SenderName = senderName;
     msg.SenderAddress = senderAddress;
     msg.RecipientsJSON = JSON.stringify(data.Recipients);
@@ -947,9 +1004,10 @@ async function upsertSyncedMessage(
     msg.IsRead = Boolean(data.IsRead);
     msg.IsDraft = false;
     msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
-    if (data.InternetMessageID) {
+    if (data.InternetMessageID || data.ExtraMetadata) {
       msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
-        internetMessageId: data.InternetMessageID,
+        ...(data.ExtraMetadata ?? {}),
+        ...(data.InternetMessageID ? { internetMessageId: data.InternetMessageID } : {}),
       });
     }
 
@@ -2199,28 +2257,29 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
 @RegisterClass(BaseInboxChannelProvider, 'LocalJsonMultiSource')
 export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProviderBase {
   public readonly DriverClass = 'LocalJsonMultiSource';
-  public readonly Capabilities: InboxChannelCapabilities = {
-    Shape: 'Mail',
-    SupportsRichHtml: true,
-    SupportsThreads: true,
-    ReadState: { Granularity: 'Message', Bidirectional: true },
-    SupportsDraftSync: true,
-    SupportsAttachments: true,
-    SupportsCalendar: true,
-    SupportsSharedMailbox: true,
-    EditableMessages: true,
-    PushTransport: 'Native',
-    CachePolicy: 'NoCache',
-    MaxCacheDays: 0,
-    DeletionSemantics: 'NativeSoftDelete',
-    ExternalAudienceAware: true,
-    SupportsProviderSearch: true,
-  };
+  public readonly Capabilities: InboxChannelCapabilities = BuildLocalJsonSourceCapabilities('Email');
+  private readonly overlayDrivers = new Map<string, LocalJsonCommunicationProvider>();
+
+  /**
+   * Return accurate per-source {@link InboxChannelCapabilities} across all 4 virtual sources
+   * (`Email`, `Calendar`, `Slack`, `Teams`).
+   */
+  public GetCapabilitiesForSource(source: LocalJsonVirtualSourceKind): InboxChannelCapabilities {
+    return BuildLocalJsonSourceCapabilities(source);
+  }
+
+  /**
+   * Clear cached in-memory overlay drivers (useful between hermetic test runs).
+   */
+  public ResetOverlays(): void {
+    this.overlayDrivers.clear();
+  }
 
   private resolveLocalDriver(channelType: MJInboxChannelTypeEntity, account: MJInboxAccountEntity): {
     driver: LocalJsonCommunicationProvider;
     credentials: LocalJsonCommunicationCredentials;
     mailbox: string;
+    enabledSources: ReadonlySet<LocalJsonVirtualSourceKind>;
   } {
     if (!channelType.IsActive) {
       throw new InboxChannelError(
@@ -2254,25 +2313,122 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         'Definite',
       );
     }
-    const driver = new LocalJsonCommunicationProvider(configuredDir);
-    return { driver, credentials: { mockDir: configuredDir }, mailbox };
+
+    const policy = ParseSafeLocalJsonSyncPolicy(account.SyncPolicyJSON, configuredDir);
+    const credentials: LocalJsonCommunicationCredentials = {
+      mockDir: configuredDir,
+      PersistWrites: policy.PersistWrites,
+      ...(policy.FixtureFilePath ? { FixtureFilePath: policy.FixtureFilePath } : {}),
+    };
+
+    if (!policy.PersistWrites) {
+      const cacheKey = `${configuredDir}::${policy.FixtureFilePath ?? mailbox.toLowerCase()}`;
+      let driver = this.overlayDrivers.get(cacheKey);
+      if (!driver) {
+        driver = new LocalJsonCommunicationProvider(configuredDir, {
+          PersistWrites: false,
+          FixtureFilePath: policy.FixtureFilePath ?? undefined,
+        });
+        this.overlayDrivers.set(cacheKey, driver);
+      }
+      return { driver, credentials, mailbox, enabledSources: policy.EnabledSources };
+    }
+
+    const driver = new LocalJsonCommunicationProvider(configuredDir, {
+      PersistWrites: true,
+      FixtureFilePath: policy.FixtureFilePath ?? undefined,
+    });
+    return { driver, credentials, mailbox, enabledSources: policy.EnabledSources };
   }
 
   public async SyncAccount(
     ctx: InboxChannelProviderContext,
-    forceFullSync: boolean,
+    _forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
-    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
-    const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const fetched = await fetchAllMessagesPaged(
-      driver,
-      credentials,
+    const { driver, credentials, mailbox, enabledSources } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const allItems = CollectLocalJsonMultiSourceItems(
+      state,
       mailbox,
-      receivedAfter,
-      { Email: mailbox },
-      100,
+      ctx.InternalDomains ?? [],
+      enabledSources,
     );
-    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceMetadataByMessageId);
+    if (allItems.length === 0) {
+      return {
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        NextCursorJSON: clearPendingRetryCursor(ctx.Account.SyncCursorJSON),
+        NewMessageIDs: [],
+      };
+    }
+
+    // Batch-fetch already-synced ProviderMessageIDs so incremental and append-only syncs
+    // ingest ONLY newly appended items across all 4 sources and NEVER clobber existing state.
+    const existingIds = await this.loadExistingProviderMessageIds(ctx);
+    const syncItems: NormalizedSyncItem[] = allItems.map((item) => {
+      if (existingIds.has(item.ProviderMessageID)) {
+        return {
+          ProviderThreadID: item.ProviderThreadID,
+          ProviderMessageID: item.ProviderMessageID,
+          SourceChannelKind: item.SourceChannelKind,
+          Direction: item.Direction,
+          Recipients: [],
+          Subject: item.Subject,
+          BodyPlainText: '',
+          CursorTimestampMs: item.CursorTimestampMs,
+          AlreadyPersisted: true,
+        };
+      }
+      existingIds.add(item.ProviderMessageID);
+      return {
+        ProviderThreadID: item.ProviderThreadID,
+        ProviderMessageID: item.ProviderMessageID,
+        InternetMessageID: item.InternetMessageID,
+        SourceChannelKind: item.SourceChannelKind,
+        Direction: item.Direction,
+        SenderName: item.SenderName,
+        SenderAddress: item.SenderAddress,
+        Recipients: item.Recipients,
+        Subject: item.Subject,
+        BodyPlainText: item.BodyPlainText,
+        BodyHTML: item.BodyHTML,
+        SentAt: item.SentAt,
+        ReceivedAt: item.ReceivedAt,
+        IsRead: item.IsRead,
+        IsArchived: item.IsArchived,
+        ExtraMetadata: item.ExtraMetadata,
+        SkipDedupeCheck: true,
+        CursorTimestampMs: item.CursorTimestampMs,
+      };
+    });
+
+    return persistNormalizedSyncItems(ctx, syncItems, 'LocalJsonMultiSourceInboxProvider.SyncAccount');
+  }
+
+  private async loadExistingProviderMessageIds(ctx: InboxChannelProviderContext): Promise<Set<string>> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+    const lookupUser = isOrgShared
+      ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+      : ctx.Principal.ContextUser;
+    const res = await rv.RunView<{ ProviderMessageID: string }>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        Fields: ['ProviderMessageID'],
+        ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}'`,
+        ResultType: 'simple',
+      },
+      lookupUser,
+    );
+    const out = new Set<string>();
+    if (res.Success) {
+      for (const row of res.Results) {
+        if (row.ProviderMessageID) {
+          out.add(row.ProviderMessageID);
+        }
+      }
+    }
+    return out;
   }
 
   public async DispatchMessage(
@@ -2280,6 +2436,52 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
     const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+
+    if (input.ThreadProviderID) {
+      const slackTarget = ParseSlackThreadProviderId(input.ThreadProviderID);
+      if (slackTarget) {
+        const posted = driver.PostSlackMessage(
+          {
+            Identifier: mailbox,
+            ChannelID: slackTarget.ChannelID,
+            ThreadTs: slackTarget.ThreadTs,
+            SenderEmail: mailbox,
+            SenderName: ctx.Principal.ContextUser.Name || mailbox,
+            Body: input.BodyPlainText,
+          },
+          credentials,
+        );
+        return {
+          ProviderMessageID: `slack-${posted.ID}`,
+          ProviderThreadID: input.ThreadProviderID,
+          SentAt: posted.CreatedAt,
+        };
+      }
+      const teamsChatId = ParseTeamsThreadProviderId(input.ThreadProviderID);
+      if (teamsChatId) {
+        const replyMsgId = input.ReplyToProviderMessageID?.startsWith('teams-')
+          ? input.ReplyToProviderMessageID.slice('teams-'.length)
+          : null;
+        const posted = driver.PostTeamsMessage(
+          {
+            Identifier: mailbox,
+            ChatID: teamsChatId,
+            ReplyToMessageID: replyMsgId,
+            SenderEmail: mailbox,
+            SenderName: ctx.Principal.ContextUser.Name || mailbox,
+            Body: input.BodyPlainText,
+            BodyHTML: input.BodyHTML ?? undefined,
+          },
+          credentials,
+        );
+        return {
+          ProviderMessageID: `teams-${posted.ID}`,
+          ProviderThreadID: input.ThreadProviderID,
+          SentAt: posted.CreatedAt,
+        };
+      }
+    }
+
     const before = driver.LoadOrSeedMailbox(mailbox, credentials);
     const priorIds = new Set(before.Messages.map((m) => m.ID));
 
@@ -2320,6 +2522,160 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       ProviderThreadID: created.ThreadID,
       SentAt: created.SentAt ?? created.CreatedAt,
     };
+  }
+
+  public override async ApplyAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxChannelActionInput,
+  ): Promise<InboxChannelActionResult> {
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const threadProviderId = input.ThreadProviderID ?? '';
+
+    if (input.SourceChannelKind === 'Slack' || threadProviderId.startsWith('slack-')) {
+      return this.applySlackAction(driver, credentials, mailbox, threadProviderId, input);
+    }
+    if (input.SourceChannelKind === 'Teams' || threadProviderId.startsWith('teams-')) {
+      return this.applyTeamsAction(driver, credentials, mailbox, threadProviderId, input);
+    }
+    if (input.SourceChannelKind === 'Calendar' || threadProviderId.startsWith('cal-')) {
+      return this.applyCalendarAction(driver, credentials, mailbox, input);
+    }
+    return this.applyEmailAction(driver, credentials, mailbox, input);
+  }
+
+  private applySlackAction(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    threadProviderId: string,
+    input: InboxChannelActionInput,
+  ): InboxChannelActionResult {
+    const parsed = ParseSlackThreadProviderId(threadProviderId);
+    if (!parsed) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    if (input.Action === 'MarkRead' || input.Action === 'MarkUnread') {
+      const res = driver.MarkSlackChannelRead(
+        {
+          Identifier: mailbox,
+          ChannelID: parsed.ChannelID,
+          LastReadTs: input.CursorTimestamp ?? undefined,
+          IsRead: input.Action === 'MarkRead',
+        },
+        credentials,
+      );
+      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+    }
+    if (input.Action === 'Archive' || input.Action === 'Reopen') {
+      const res = driver.ArchiveSlackChannel(
+        {
+          Identifier: mailbox,
+          ChannelID: parsed.ChannelID,
+          IsArchived: input.Action === 'Archive',
+        },
+        credentials,
+      );
+      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+    }
+    return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+
+  private applyTeamsAction(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    threadProviderId: string,
+    input: InboxChannelActionInput,
+  ): InboxChannelActionResult {
+    const chatId = ParseTeamsThreadProviderId(threadProviderId);
+    if (!chatId) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    if (input.Action === 'MarkRead' || input.Action === 'MarkUnread') {
+      const res = driver.MarkTeamsChatRead(
+        {
+          Identifier: mailbox,
+          ChatID: chatId,
+          LastReadAt: input.CursorTimestamp ?? new Date().toISOString(),
+          IsRead: input.Action === 'MarkRead',
+        },
+        credentials,
+      );
+      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+    }
+    if (input.Action === 'Archive' || input.Action === 'Reopen') {
+      const res = driver.ArchiveTeamsChat(
+        {
+          Identifier: mailbox,
+          ChatID: chatId,
+          IsArchived: input.Action === 'Archive',
+        },
+        credentials,
+      );
+      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+    }
+    return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+
+  private applyCalendarAction(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    input: InboxChannelActionInput,
+  ): InboxChannelActionResult {
+    const eventIds = input.ProviderMessageIDs.map((id) => (id.startsWith('cal-') ? id.slice(4) : id)).filter(Boolean);
+    if (eventIds.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    const res = driver.MarkCalendarEventState(
+      {
+        Identifier: mailbox,
+        EventIDs: eventIds,
+        IsRead: input.Action === 'MarkRead' ? true : input.Action === 'MarkUnread' ? false : undefined,
+        IsArchived: input.Action === 'Archive' ? true : input.Action === 'Reopen' ? false : undefined,
+      },
+      credentials,
+    );
+    return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+  }
+
+  private async applyEmailAction(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    input: InboxChannelActionInput,
+  ): Promise<InboxChannelActionResult> {
+    const ids = [...input.ProviderMessageIDs].filter(Boolean);
+    if (ids.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    const contextData = { Email: mailbox };
+    switch (input.Action) {
+      case 'MarkRead':
+      case 'MarkUnread': {
+        const res = await driver.MarkAsRead({ MessageIDs: ids, IsRead: input.Action === 'MarkRead', ContextData: contextData }, credentials);
+        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.UpdatedCount, ErrorMessage: res.ErrorMessage };
+      }
+      case 'Archive': {
+        const res = await driver.ArchiveMessage({ MessageIDs: ids, ContextData: contextData }, credentials);
+        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.ArchivedCount, ErrorMessage: res.ErrorMessage };
+      }
+      case 'Reopen': {
+        const res = await driver.MoveMessage({ MessageIDs: ids, DestinationFolderID: 'Inbox', ContextData: contextData }, credentials);
+        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.MovedCount, ErrorMessage: res.ErrorMessage };
+      }
+      case 'Snooze': {
+        const res = driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null, ContextData: contextData }, credentials);
+        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.UpdatedCount };
+      }
+      case 'Star':
+      case 'Unstar': {
+        const res = driver.SetMessageStarred({ MessageIDs: ids, IsStarred: input.Action === 'Star', ContextData: contextData }, credentials);
+        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.UpdatedCount };
+      }
+      default:
+        return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
   }
 }
 
@@ -2370,6 +2726,7 @@ interface NormalizedSyncItem {
   ProviderThreadID: string;
   ProviderMessageID: string;
   InternetMessageID?: string | null;
+  SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   Direction: MJInboxMessageEntity['Direction'];
   AuthoredBy?: MJInboxMessageEntity['AuthoredBy'];
   SenderName?: string | null;
@@ -2381,6 +2738,8 @@ interface NormalizedSyncItem {
   SentAt?: Date | null;
   ReceivedAt?: Date | null;
   IsRead?: boolean;
+  IsArchived?: boolean;
+  ExtraMetadata?: Record<string, unknown>;
   SkipDedupeCheck?: boolean;
   CursorTimestampMs: number | null;
   AlreadyPersisted?: boolean;
@@ -2422,6 +2781,7 @@ async function persistNormalizedSyncItems(
         ProviderThreadID: item.ProviderThreadID,
         ProviderMessageID: item.ProviderMessageID,
         InternetMessageID: item.InternetMessageID,
+        SourceChannelKind: item.SourceChannelKind,
         Direction: item.Direction,
         AuthoredBy: item.AuthoredBy,
         SenderName: item.SenderName,
@@ -2433,6 +2793,8 @@ async function persistNormalizedSyncItems(
         SentAt: item.SentAt,
         ReceivedAt: item.ReceivedAt,
         IsRead: item.IsRead,
+        IsArchived: item.IsArchived,
+        ExtraMetadata: item.ExtraMetadata,
         SkipDedupeCheck: item.SkipDedupeCheck,
       });
       if (outcome.CreatedThread) syncedThreads++;

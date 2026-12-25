@@ -11,6 +11,7 @@ export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
 export * from './registries/base-channel-provider.js';
+export * from './registries/local-json-multisource-helpers.js';
 export * from './entities/inbox-server-scope.js';
 export * from './entities/MJInboxMessageEntityServer.server.js';
 export * from './entities/MJInboxEntityLinkEntityServer.server.js';
