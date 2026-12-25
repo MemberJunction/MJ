@@ -5,16 +5,21 @@ import { Icons } from '@/components/Icon';
 import {
     ApplyOptimisticApprovalDecision,
     CountPendingApprovals,
-    DEFAULT_PENDING_APPROVALS,
+    MJ_APPROVALS_ENTITY_NAME,
     RollbackApprovalDecision,
     type ApprovalDecision,
     type MobileApprovalItem,
 } from '@/components/home/approvals-state';
 import {
+    MobileApprovalsStore,
+    UseMobileApprovalsStore,
+} from '@/components/home/approvals-store';
+import {
     BaseMobileModulePlugin,
     type MobileDeepLinkHandler,
     type MobileHomeCardContribution,
     type MobileHomeCardProps,
+    type MobilePluginSessionContext,
 } from '@/host/BaseMobileModulePlugin';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -24,42 +29,73 @@ export const MJ_APPROVALS_MODULE_KEY = 'MJApprovals';
 
 /** Props accepted by {@link PendingApprovalsHomeCard}. */
 export interface PendingApprovalsHomeCardProps extends MobileHomeCardProps {
+    /** Optional injected items (for tests). Production reads live `'MJ: AI Agent Requests'` data from {@link MobileApprovalsStore}. */
     readonly InitialItems?: readonly MobileApprovalItem[];
-    /** Optional async decision persistence hook; rejecting rolls back the optimistic state. */
+    /** Async decision persistence hook; rejecting rolls back the optimistic state. */
     readonly OnSubmitDecision?: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
 }
 
 /**
  * Compact 1-Tap Pending Approvals Home card contributed by {@link MJApprovalsMobilePlugin}.
  *
- * Updates optimistically on Approve / Reject with clear status badges and rolls back cleanly
- * if an async persistence callback rejects.
+ * Reads live pending requests from `'MJ: AI Agent Requests'` via {@link MobileApprovalsStore}
+ * (hiding cleanly when no data source is available and showing an honest empty state when zero
+ * pending items exist). Persists Approve / Reject via `BaseEntity.Save()` and rolls back on failure.
  */
 export function PendingApprovalsHomeCard({
-    InitialItems = DEFAULT_PENDING_APPROVALS,
+    InitialItems,
     OnSubmitDecision,
     OnNavigate,
 }: PendingApprovalsHomeCardProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const [items, setItems] = useState<readonly MobileApprovalItem[]>(() => [...InitialItems]);
+    const storeSnapshot = UseMobileApprovalsStore();
+    const isControlledFixture = InitialItems !== undefined;
+    const [fixtureItems, setFixtureItems] = useState<readonly MobileApprovalItem[]>(() =>
+        InitialItems ? [...InitialItems] : [],
+    );
+
+    const items = isControlledFixture ? fixtureItems : storeSnapshot.Items;
     const pendingCount = CountPendingApprovals(items);
 
     const handleDecision = useCallback(
         async (approvalId: string, decision: ApprovalDecision) => {
-            setItems((prev) => ApplyOptimisticApprovalDecision(prev, approvalId, decision));
-            if (!OnSubmitDecision) {
+            if (!isControlledFixture) {
+                await MobileApprovalsStore.Instance.SubmitDecision(
+                    approvalId,
+                    decision,
+                    OnSubmitDecision,
+                );
                 return;
             }
+            if (!OnSubmitDecision) {
+                setFixtureItems((prev) =>
+                    RollbackApprovalDecision(
+                        prev,
+                        approvalId,
+                        'Cannot save decision: no persistence handler configured.',
+                    ),
+                );
+                return;
+            }
+            setFixtureItems((prev) => ApplyOptimisticApprovalDecision(prev, approvalId, decision));
             try {
                 await OnSubmitDecision(approvalId, decision);
             } catch (err) {
-                const msg = err instanceof Error && err.message.trim() ? err.message.trim() : 'Could not update approval';
-                setItems((prev) => RollbackApprovalDecision(prev, approvalId, msg));
+                const msg =
+                    err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not update approval';
+                setFixtureItems((prev) => RollbackApprovalDecision(prev, approvalId, msg));
             }
         },
-        [OnSubmitDecision],
+        [isControlledFixture, OnSubmitDecision],
     );
+
+    // When connected to production store and no data source is available, hide the card cleanly.
+    if (!isControlledFixture && !storeSnapshot.Loading && !storeSnapshot.Available) {
+        return null;
+    }
 
     return (
         <View style={styles.card} testID="home-approvals-card">
@@ -73,86 +109,98 @@ export function PendingApprovalsHomeCard({
                 </View>
             </View>
 
-            {items.map((item) => {
-                const isPending = item.Status === 'pending';
-                return (
-                    <View key={item.ID} style={styles.itemRow} testID={`approval-row-${item.ID}`}>
-                        <Pressable
-                            style={styles.itemTop}
-                            accessibilityRole="button"
-                            onPress={() => OnNavigate(`/explorer/record/${encodeURIComponent(item.ID)}`)}
-                        >
-                            <View style={styles.itemBody}>
-                                <Text style={styles.itemTitle} numberOfLines={1}>
-                                    {item.Title}
-                                </Text>
-                                <Text style={styles.itemMeta} numberOfLines={1}>
-                                    {item.Requester}
-                                    {item.AmountLabel ? ` · ${item.AmountLabel}` : ''}
-                                </Text>
-                                <Text style={styles.itemSummary} numberOfLines={1}>
-                                    {item.Summary}
-                                </Text>
-                            </View>
-                        </Pressable>
-
-                        {isPending ? (
-                            <View style={styles.actionRow}>
-                                <Pressable
-                                    testID={`approval-approve-${item.ID}`}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={`Approve ${item.Title}`}
-                                    onPress={() => void handleDecision(item.ID, 'approved')}
-                                    style={[styles.btn, styles.btnApprove]}
-                                >
-                                    <Icons.Check size={13} color={Colors.inverse} strokeWidth={2.5} />
-                                    <Text style={styles.btnApproveText}>Approve</Text>
-                                </Pressable>
-                                <Pressable
-                                    testID={`approval-reject-${item.ID}`}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={`Reject ${item.Title}`}
-                                    onPress={() => void handleDecision(item.ID, 'rejected')}
-                                    style={[styles.btn, styles.btnReject]}
-                                >
-                                    <Icons.X size={13} color={Colors.danger} strokeWidth={2.3} />
-                                    <Text style={styles.btnRejectText}>Reject</Text>
-                                </Pressable>
-                            </View>
-                        ) : (
-                            <View
-                                testID={`approval-status-${item.ID}`}
-                                style={[
-                                    styles.statusBadge,
-                                    item.Status === 'approved' ? styles.statusApproved : styles.statusRejected,
-                                ]}
+            {items.length === 0 ? (
+                <View style={styles.emptyRow} testID="home-approvals-empty">
+                    <Text style={styles.itemSummary}>
+                        {storeSnapshot.Loading
+                            ? 'Loading pending approvals…'
+                            : 'No pending approvals right now.'}
+                    </Text>
+                </View>
+            ) : (
+                items.map((item) => {
+                    const isPending = item.Status === 'pending';
+                    const entityName = item.EntityName || MJ_APPROVALS_ENTITY_NAME;
+                    const recordRoute = `/explorer/record/${encodeURIComponent(item.ID)}?entity=${encodeURIComponent(entityName)}`;
+                    return (
+                        <View key={item.ID} style={styles.itemRow} testID={`approval-row-${item.ID}`}>
+                            <Pressable
+                                style={styles.itemTop}
+                                accessibilityRole="button"
+                                onPress={() => OnNavigate(recordRoute)}
                             >
-                                <Text
+                                <View style={styles.itemBody}>
+                                    <Text style={styles.itemTitle} numberOfLines={1}>
+                                        {item.Title}
+                                    </Text>
+                                    <Text style={styles.itemMeta} numberOfLines={1}>
+                                        {item.Requester}
+                                        {item.AmountLabel ? ` · ${item.AmountLabel}` : ''}
+                                    </Text>
+                                    <Text style={styles.itemSummary} numberOfLines={1}>
+                                        {item.Summary}
+                                    </Text>
+                                </View>
+                            </Pressable>
+
+                            {isPending ? (
+                                <View style={styles.actionRow}>
+                                    <Pressable
+                                        testID={`approval-approve-${item.ID}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Approve ${item.Title}`}
+                                        onPress={() => void handleDecision(item.ID, 'approved')}
+                                        style={[styles.btn, styles.btnApprove]}
+                                    >
+                                        <Icons.Check size={13} color={Colors.inverse} strokeWidth={2.5} />
+                                        <Text style={styles.btnApproveText}>Approve</Text>
+                                    </Pressable>
+                                    <Pressable
+                                        testID={`approval-reject-${item.ID}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Reject ${item.Title}`}
+                                        onPress={() => void handleDecision(item.ID, 'rejected')}
+                                        style={[styles.btn, styles.btnReject]}
+                                    >
+                                        <Icons.X size={13} color={Colors.danger} strokeWidth={2.3} />
+                                        <Text style={styles.btnRejectText}>Reject</Text>
+                                    </Pressable>
+                                </View>
+                            ) : (
+                                <View
+                                    testID={`approval-status-${item.ID}`}
                                     style={[
-                                        styles.statusText,
-                                        item.Status === 'approved'
-                                            ? styles.statusApprovedText
-                                            : styles.statusRejectedText,
+                                        styles.statusBadge,
+                                        item.Status === 'approved' ? styles.statusApproved : styles.statusRejected,
                                     ]}
                                 >
-                                    {item.FeedbackMessage ?? (item.Status === 'approved' ? 'Approved' : 'Rejected')}
-                                </Text>
-                            </View>
-                        )}
+                                    <Text
+                                        style={[
+                                            styles.statusText,
+                                            item.Status === 'approved'
+                                                ? styles.statusApprovedText
+                                                : styles.statusRejectedText,
+                                        ]}
+                                    >
+                                        {item.FeedbackMessage ?? (item.Status === 'approved' ? 'Approved' : 'Rejected')}
+                                    </Text>
+                                </View>
+                            )}
 
-                        {isPending && item.FeedbackMessage ? (
-                            <Text style={styles.errorFeedback}>{item.FeedbackMessage}</Text>
-                        ) : null}
-                    </View>
-                );
-            })}
+                            {isPending && item.FeedbackMessage ? (
+                                <Text style={styles.errorFeedback}>{item.FeedbackMessage}</Text>
+                            ) : null}
+                        </View>
+                    );
+                })
+            )}
         </View>
     );
 }
 
 /**
  * Built-in Mobile Module Plugin contributing the 1-Tap Pending Approvals Home card
- * and `approval/:id` deep-link handler.
+ * and `approval/:id` deep-link handler backed by `'MJ: AI Agent Requests'`.
  */
 @RegisterClass(BaseMobileModulePlugin, MJ_APPROVALS_MODULE_KEY)
 export class MJApprovalsMobilePlugin extends BaseMobileModulePlugin {
@@ -188,11 +236,15 @@ export class MJApprovalsMobilePlugin extends BaseMobileModulePlugin {
                     if (!id) return null;
                     return {
                         Route: '/explorer/record/[id]',
-                        Params: { id, entity: 'MJ: Approval Requests' },
+                        Params: { id, entity: MJ_APPROVALS_ENTITY_NAME },
                     };
                 },
             },
         ];
+    }
+
+    public override async OnSessionReady(_ctx: MobilePluginSessionContext): Promise<void> {
+        await MobileApprovalsStore.Instance.Refresh();
     }
 }
 
@@ -228,6 +280,10 @@ const createStyles = (Colors: MobileColorPalette) =>
             backgroundColor: Colors.brandSoft,
         },
         countPillText: { fontSize: 11, fontWeight: Type.bold, color: Colors.brand },
+        emptyRow: {
+            paddingHorizontal: 13,
+            paddingVertical: 14,
+        },
         itemRow: {
             paddingHorizontal: 13,
             paddingVertical: 11,

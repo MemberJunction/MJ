@@ -15,6 +15,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+    GetAppleSignInHandler,
+    GetOidcSignInHandler,
     ResolveLegalLinkUrl,
     ResolveLoginAuthOptions,
     ResolveLoginTagline,
@@ -55,6 +57,7 @@ export default function LoginScreen() {
         refreshRuntimeBrandAndPolicy,
         bootWithAuth0Tokens,
         bootWithMsalTokens,
+        bootWithExternalToken,
     } = useMJ();
     const { signIn: signInAuth0, ready: auth0Ready, configured: auth0Configured } = useAuth0Auth();
     const { signIn: signInMsal, ready: msalReady, configured: msalConfigured } = useMsalAuth();
@@ -113,19 +116,39 @@ export default function LoginScreen() {
         setSigningInKey(option.Key);
         try {
             if (option.Kind === 'auth0') {
-                const tokens = await signInAuth0();
+                const configOverride = option.FromCatalog
+                    ? {
+                          Domain: option.Domain,
+                          ClientId: option.ClientId,
+                          Scopes: option.Scopes,
+                      }
+                    : undefined;
+                const tokens = await signInAuth0(configOverride, activeServerUrl);
                 await bootWithAuth0Tokens(tokens);
             } else if (option.Kind === 'msal') {
-                const tokens = await signInMsal();
+                const configOverride = option.FromCatalog
+                    ? {
+                          Authority: option.Issuer,
+                          ClientId: option.ClientId,
+                          Scopes: option.Scopes,
+                      }
+                    : undefined;
+                const tokens = await signInMsal(configOverride, activeServerUrl);
                 await bootWithMsalTokens(tokens);
             } else if (option.Kind === 'apple') {
-                throw new Error(
-                    'Sign in with Apple requires an Apple Developer capability entitlement on this build.',
-                );
+                const handler = GetAppleSignInHandler();
+                if (!handler) {
+                    throw new Error('Sign in with Apple is not available on this build.');
+                }
+                const token = await handler({ Option: option, ActiveServerUrl: activeServerUrl });
+                await bootWithExternalToken(token);
             } else {
-                throw new Error(
-                    `Provider "${option.DisplayName}" requires OIDC redirect configuration on this workspace.`,
-                );
+                const handler = GetOidcSignInHandler();
+                if (!handler) {
+                    throw new Error(`Provider "${option.DisplayName}" is not supported on this build.`);
+                }
+                const token = await handler({ Option: option, ActiveServerUrl: activeServerUrl });
+                await bootWithExternalToken(token);
             }
         } catch (e) {
             setLocalError(e instanceof Error ? e.message : String(e));
@@ -153,8 +176,7 @@ export default function LoginScreen() {
     };
 
     const busy = signingInKey !== null || status === 'loading' || switchingServer;
-    const anyProviderConfigured =
-        auth0Configured || msalConfigured || discoveredProviders.length > 0 || stampedBrand.Capabilities.AppleSignInEnabled;
+    const anyProviderConfigured = authOptions.some((o) => o.Ready);
 
     return (
         <SafeAreaView style={styles.safe}>

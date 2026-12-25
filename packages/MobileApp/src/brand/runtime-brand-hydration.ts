@@ -7,6 +7,7 @@
  */
 
 import { Platform } from 'react-native';
+import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import {
     MJ_DEFAULT_SEEDS,
     ResolveSeeds,
@@ -15,6 +16,7 @@ import {
     type ThemeLogos,
     type ThemeSeeds,
 } from '@memberjunction/theme-engine';
+import { FetchAuthProviderCatalogWithStatus } from '@/auth/auth-provider-catalog';
 
 /** Default brand-neutral display name when neither remote nor stamped branding is present. */
 export const DEFAULT_MOBILE_BRAND_DISPLAY_NAME = 'MemberJunction';
@@ -88,6 +90,8 @@ export interface StampedMobileBrandConfig {
 /** Scoped public login-screen payload returned by `GET /auth/login-screen?appSlug=...`. */
 export interface MobileScopedLoginScreen extends PublicLoginScreen {
     readonly DisplayName: string | null;
+    /** Optional workspace Explorer web URL published by the server for Desktop Handoff. */
+    readonly ExplorerUrl?: string | null;
 }
 
 /** Public response returned by `GET /client-version-policy`. */
@@ -115,12 +119,17 @@ export interface EffectiveMobileBrand {
     readonly Source: 'remote' | 'fallback' | 'default';
 }
 
-/** Combined result of boot/connect hydration for branding and version policy. */
+/** Combined result of boot/connect hydration for branding, version policy, and auth provider catalog. */
 export interface MobileRuntimeHydrationResult {
     readonly Brand: EffectiveMobileBrand;
     readonly LoginScreen: MobileScopedLoginScreen | null;
     readonly VersionPolicy: MobileClientVersionPolicy | null;
     readonly ForceUpdateRequired: boolean;
+    readonly DiscoveredProviders: readonly PublicAuthProviderInfo[];
+    /** `true` when at least one MJAPI public endpoint (`/auth/providers`, `/auth/login-screen`, or `/client-version-policy`) answered with valid MJAPI JSON. */
+    readonly Reachable: boolean;
+    /** Actionable error message when the target host is unreachable or not an MJAPI server. */
+    readonly ReachabilityError: string | null;
 }
 
 /** Injectable seams for deterministic unit testing of network fetches and timeouts. */
@@ -569,9 +578,17 @@ export async function FetchMobileLoginScreen(
         }
         const sanitized = SanitizePublicLoginScreen(raw);
         const displayName = readCleanString(raw['DisplayName'], MAX_DISPLAY_NAME_LENGTH);
+        const designObj = isRecord(raw['Design']) ? raw['Design'] : null;
+        const explorerUrl =
+            sanitizeSafeUrl(raw['ExplorerUrl'] ?? raw['explorerUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS) ??
+            sanitizeSafeUrl(
+                designObj?.['ExplorerUrl'] ?? designObj?.['explorerUrl'],
+                ALLOWED_LEGAL_LINK_PROTOCOLS,
+            );
         return {
             ...sanitized,
             DisplayName: displayName,
+            ...(explorerUrl ? { ExplorerUrl: explorerUrl } : {}),
         };
     } catch {
         return null;
@@ -613,9 +630,10 @@ export async function FetchMobileClientVersionPolicy(
 }
 
 /**
- * Fetches both `GET /auth/login-screen?appSlug=...` and `GET /client-version-policy?...` in
- * parallel on boot or server/tenant switch, falling back cleanly to `brand-stamped.json`
- * `themeFallback` when offline or unreachable.
+ * Fetches `GET /auth/login-screen?appSlug=...`, `GET /client-version-policy?...`, and
+ * `GET /auth/providers` in parallel on boot or server/tenant switch, falling back cleanly
+ * to `brand-stamped.json` `themeFallback` when offline or unreachable while preserving
+ * explicit server reachability diagnostics.
  */
 export async function HydrateMobileBrandAndVersionPolicy(
     params: HydrateMobileBrandAndVersionPolicyParams,
@@ -626,13 +644,14 @@ export async function HydrateMobileBrandAndVersionPolicy(
     const currentVersion = params.CurrentVersion.trim();
     const platform = ResolveMobilePolicyPlatform(params.PlatformOs);
 
-    const [loginScreen, versionPolicy] = await Promise.all([
+    const [loginScreen, versionPolicy, catalogResult] = await Promise.all([
         FetchMobileLoginScreen(apiBaseUrl, effectiveSlug, params),
         FetchMobileClientVersionPolicy(
             apiBaseUrl,
             { Platform: platform, AppSlug: effectiveSlug, CurrentVersion: currentVersion },
             params,
         ),
+        FetchAuthProviderCatalogWithStatus(apiBaseUrl, params),
     ]);
 
     const brand = ResolveEffectiveMobileBrand(loginScreen, stamped, effectiveSlug);
@@ -642,12 +661,19 @@ export async function HydrateMobileBrandAndVersionPolicy(
                 (versionPolicy.minSupportedVersion !== null &&
                     isSemVerBelow(currentVersion, versionPolicy.minSupportedVersion))),
     );
+    const reachable = catalogResult.Reachable || loginScreen !== null || versionPolicy !== null;
+    const reachabilityError = reachable
+        ? null
+        : catalogResult.ErrorMessage ?? `Could not reach MJAPI server at ${apiBaseUrl || params.GraphqlUrl}.`;
 
     return {
         Brand: brand,
         LoginScreen: loginScreen,
         VersionPolicy: versionPolicy,
         ForceUpdateRequired: forceUpdateRequired,
+        DiscoveredProviders: catalogResult.Providers,
+        Reachable: reachable,
+        ReachabilityError: reachabilityError,
     };
 }
 
@@ -657,6 +683,8 @@ export interface MobileRuntimeBrandCoordinatorOptions {
     readonly ExplicitGraphqlEnvUrl?: string | null;
     readonly ExplicitGraphqlWsUrl?: string | null;
     readonly FallbackEnvGraphqlUrl: string;
+    /** Optional persisted Tier 1 server URL override restored before boot (ignored when `AllowServerSwitching === false`). */
+    readonly InitialOverrideServerUrl?: string | null;
 }
 
 /** Authoritative snapshot published by {@link MobileRuntimeBrandCoordinator}. */
@@ -665,6 +693,8 @@ export interface MobileRuntimeBrandCoordinatorSnapshot extends MobileRuntimeHydr
     readonly ActiveAppSlug: string;
     readonly ActiveGraphqlUrl: string;
     readonly ActiveGraphqlWsUrl: string;
+    /** `true` when Tier 1 server switching has pointed the app at a host different from the stamped default server. */
+    readonly HasSwitchedFromStampedServer: boolean;
 }
 
 /** Refresh parameters for {@link MobileRuntimeBrandCoordinator.Refresh}. */
@@ -673,24 +703,32 @@ export interface MobileRuntimeBrandRefreshParams extends MobileHydrationFetchOpt
     readonly OverrideAppSlug?: string;
     readonly CurrentVersion: string;
     readonly PlatformOs?: string;
+    /**
+     * When `true` (e.g. explicit user server switch in Tier 1 Container), an unreachable or
+     * non-MJAPI host is rejected without mutating the previously active server or branding.
+     */
+    readonly RequireReachable?: boolean;
 }
 
 /**
  * Stateful, pure-TypeScript coordinator used by `MJProviderRoot` to manage active server URL
  * resolution, Tier 1 tenant switching persistence across post-auth refreshes, monotonic
- * out-of-order response discarding, and transient offline hard-update gate preservation.
+ * out-of-order response discarding (covering login-screen, version-policy, AND `/auth/providers`),
+ * host reachability verification, and transient offline hard-update gate preservation.
  */
 export class MobileRuntimeBrandCoordinator {
     private readonly stampedBrand: StampedMobileBrandConfig;
     private readonly explicitGraphqlEnvUrl: string;
     private readonly explicitGraphqlWsUrl: string;
     private readonly fallbackEnvGraphqlUrl: string;
+    private readonly defaultServerUrl: string;
 
     private activeServerUrl: string;
     private activeAppSlug: string;
     private requestSeq = 0;
     private lastBrandServerUrl: string | null = null;
     private lastPolicyServerUrl: string | null = null;
+    private lastCatalogServerUrl: string | null = null;
     private snapshot: MobileRuntimeBrandCoordinatorSnapshot;
 
     constructor(options: MobileRuntimeBrandCoordinatorOptions) {
@@ -698,7 +736,13 @@ export class MobileRuntimeBrandCoordinator {
         this.explicitGraphqlEnvUrl = options.ExplicitGraphqlEnvUrl?.trim() || '';
         this.explicitGraphqlWsUrl = options.ExplicitGraphqlWsUrl?.trim() || '';
         this.fallbackEnvGraphqlUrl = options.FallbackEnvGraphqlUrl.trim();
+        this.defaultServerUrl = ResolveEffectiveMobileServerUrl({
+            ExplicitGraphqlEnvUrl: this.explicitGraphqlEnvUrl,
+            FallbackEnvGraphqlUrl: this.fallbackEnvGraphqlUrl,
+            StampedBrand: this.stampedBrand,
+        });
         this.activeServerUrl = ResolveEffectiveMobileServerUrl({
+            OverrideServerUrl: options.InitialOverrideServerUrl,
             ExplicitGraphqlEnvUrl: this.explicitGraphqlEnvUrl,
             FallbackEnvGraphqlUrl: this.fallbackEnvGraphqlUrl,
             StampedBrand: this.stampedBrand,
@@ -710,10 +754,14 @@ export class MobileRuntimeBrandCoordinator {
             LoginScreen: null,
             VersionPolicy: null,
             ForceUpdateRequired: false,
+            DiscoveredProviders: [],
+            Reachable: true,
+            ReachabilityError: null,
             ActiveServerUrl: this.activeServerUrl,
             ActiveAppSlug: this.activeAppSlug,
             ActiveGraphqlUrl: endpoints.GraphqlUrl,
             ActiveGraphqlWsUrl: endpoints.GraphqlWsUrl,
+            HasSwitchedFromStampedServer: this.computeHasSwitchedFromStampedServer(this.activeServerUrl),
         };
     }
 
@@ -741,34 +789,44 @@ export class MobileRuntimeBrandCoordinator {
     }
 
     /**
-     * Fetches runtime branding & version policy for the active (or newly switched) server/slug.
-     * Returns `null` when the response was superseded by a newer request or server switch.
+     * Fetches runtime branding, version policy, and `/auth/providers` catalog atomically under a
+     * single monotonic sequence guard. Returns `null` when superseded by a newer request.
+     * When `RequireReachable` is `true` and the target server fails reachability, preserves the
+     * previous active server/branding/providers and returns a snapshot with `Reachable: false`.
      */
     public async Refresh(
         params: MobileRuntimeBrandRefreshParams,
     ): Promise<MobileRuntimeBrandCoordinatorSnapshot | null> {
         const allowSwitching = this.stampedBrand.AllowServerSwitching !== false;
         const requestedServer = params.OverrideServerUrl?.trim() || '';
-        const nextServerUrl =
+        const candidateServerUrl =
             allowSwitching && requestedServer.length > 0 ? requestedServer : this.activeServerUrl;
         const requestedSlug = readValidSlug(params.OverrideAppSlug);
-        const nextAppSlug =
+        const candidateAppSlug =
             requestedSlug && (allowSwitching || requestedSlug === this.stampedBrand.Slug)
                 ? requestedSlug
                 : this.activeAppSlug;
 
-        const switchedServer = !AreSameMobileServerEndpoints(nextServerUrl, this.activeServerUrl);
-        this.activeServerUrl = nextServerUrl;
-        this.activeAppSlug = nextAppSlug;
-        if (switchedServer) {
-            this.lastBrandServerUrl = null;
-            this.lastPolicyServerUrl = null;
+        const switchedServer = !AreSameMobileServerEndpoints(candidateServerUrl, this.activeServerUrl);
+        const requireReachable = params.RequireReachable === true && requestedServer.length > 0;
+
+        // For passive refreshes or non-verified switches, update active target immediately;
+        // for verified server switches (`RequireReachable: true`), hold off committing until
+        // the new host proves it is a reachable MJAPI endpoint.
+        if (!requireReachable) {
+            this.activeServerUrl = candidateServerUrl;
+            this.activeAppSlug = candidateAppSlug;
+            if (switchedServer) {
+                this.lastBrandServerUrl = null;
+                this.lastPolicyServerUrl = null;
+                this.lastCatalogServerUrl = null;
+            }
         }
 
         const seq = ++this.requestSeq;
         const hydrated = await HydrateMobileBrandAndVersionPolicy({
-            GraphqlUrl: nextServerUrl,
-            AppSlugOverride: nextAppSlug,
+            GraphqlUrl: candidateServerUrl,
+            AppSlugOverride: candidateAppSlug,
             CurrentVersion: params.CurrentVersion,
             PlatformOs: params.PlatformOs,
             StampedBrand: this.stampedBrand,
@@ -776,12 +834,35 @@ export class MobileRuntimeBrandCoordinator {
             TimeoutMs: params.TimeoutMs,
         });
 
-        if (seq !== this.requestSeq || !AreSameMobileServerEndpoints(nextServerUrl, this.activeServerUrl)) {
+        if (seq !== this.requestSeq) {
+            return null;
+        }
+        if (!requireReachable && !AreSameMobileServerEndpoints(candidateServerUrl, this.activeServerUrl)) {
             return null;
         }
 
-        const brandOutcome = this.mergeBrandOutcome(nextServerUrl, hydrated);
-        const policyOutcome = this.mergePolicyOutcome(nextServerUrl, hydrated);
+        if (requireReachable && !hydrated.Reachable) {
+            return {
+                ...this.snapshot,
+                Reachable: false,
+                ReachabilityError:
+                    hydrated.ReachabilityError ?? `Could not reach MJAPI server at ${candidateServerUrl}.`,
+            };
+        }
+
+        if (requireReachable) {
+            this.activeServerUrl = candidateServerUrl;
+            this.activeAppSlug = candidateAppSlug;
+            if (switchedServer) {
+                this.lastBrandServerUrl = null;
+                this.lastPolicyServerUrl = null;
+                this.lastCatalogServerUrl = null;
+            }
+        }
+
+        const brandOutcome = this.mergeBrandOutcome(candidateServerUrl, hydrated);
+        const policyOutcome = this.mergePolicyOutcome(candidateServerUrl, hydrated);
+        const discoveredProviders = this.mergeCatalogOutcome(candidateServerUrl, hydrated);
         const endpoints = this.GetActiveGraphqlEndpoints();
 
         this.snapshot = {
@@ -789,12 +870,40 @@ export class MobileRuntimeBrandCoordinator {
             LoginScreen: brandOutcome.LoginScreen,
             VersionPolicy: policyOutcome.VersionPolicy,
             ForceUpdateRequired: policyOutcome.ForceUpdateRequired,
+            DiscoveredProviders: discoveredProviders,
+            Reachable: hydrated.Reachable,
+            ReachabilityError: hydrated.ReachabilityError,
             ActiveServerUrl: this.activeServerUrl,
             ActiveAppSlug: this.activeAppSlug,
             ActiveGraphqlUrl: endpoints.GraphqlUrl,
             ActiveGraphqlWsUrl: endpoints.GraphqlWsUrl,
+            HasSwitchedFromStampedServer: this.computeHasSwitchedFromStampedServer(this.activeServerUrl),
         };
         return this.snapshot;
+    }
+
+    private computeHasSwitchedFromStampedServer(currentServerUrl: string): boolean {
+        const referenceServer = this.stampedBrand.DefaultServerUrl.trim() || this.defaultServerUrl;
+        if (!referenceServer) {
+            return false;
+        }
+        return !AreSameMobileServerEndpoints(currentServerUrl, referenceServer);
+    }
+
+    private mergeCatalogOutcome(
+        serverUrl: string,
+        hydrated: MobileRuntimeHydrationResult,
+    ): readonly PublicAuthProviderInfo[] {
+        if (hydrated.Reachable) {
+            this.lastCatalogServerUrl = serverUrl;
+            return hydrated.DiscoveredProviders;
+        }
+        const sameCatalogServer =
+            this.lastCatalogServerUrl !== null && AreSameMobileServerEndpoints(serverUrl, this.lastCatalogServerUrl);
+        if (sameCatalogServer) {
+            return this.snapshot.DiscoveredProviders;
+        }
+        return [];
     }
 
     private mergeBrandOutcome(

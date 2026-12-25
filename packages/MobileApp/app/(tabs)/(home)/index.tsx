@@ -6,15 +6,18 @@ import { router, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { DesktopHandoffBanner } from '@/components/home/DesktopHandoffBanner';
 import { HomeKpiPulseStrip } from '@/components/home/HomeKpiPulseStrip';
-import { CountPendingApprovals, DEFAULT_PENDING_APPROVALS } from '@/components/home/approvals-state';
+import { CountPendingApprovals } from '@/components/home/approvals-state';
+import { MobileApprovalsStore, UseMobileApprovalsStore } from '@/components/home/approvals-store';
 import { BuildHomeKpiPulseItems } from '@/components/home/kpi-pulse-model';
 import { AdaptConversationToSummary } from '@/data/adapt';
 import { useConversations } from '@/hooks/useConversations';
 import { useAgents } from '@/hooks/useAgents';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
+import { MJ_APPROVALS_MODULE_KEY } from '@/host/plugins/MJApprovalsMobilePlugin';
+import { MJ_INBOX_MODULE_KEY } from '@/host/plugins/MJInboxMobilePlugin';
 import { useMJ } from '@/providers/mj-provider';
 import { LoadUserApplications, type MobileApplication } from '@/host/applications';
-import { ComputeInboxUnreadCount, DEFAULT_COMPANION_INBOX_THREADS } from '@/inbox/inbox-triage-state';
+import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { Greeting } from '@/navigation/greeting';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -44,7 +47,13 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function HomeScreen() {
     const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { status, activeServerUrl, stampedBrand } = useMJ();
+    const {
+        status,
+        activeServerUrl,
+        hasSwitchedServer,
+        workspaceExplorerUrl,
+        stampedBrand,
+    } = useMJ();
     // Same read the profile screen does — the provider exposes connection state, not identity.
     const user = useMemo(
         () => (status === 'ready' ? new Metadata().CurrentUser ?? null : null),  // global-provider-ok: single-provider mobile client
@@ -53,6 +62,8 @@ export default function HomeScreen() {
     const { Conversations: conversations, Loading: loading, Refresh: refresh } = useConversations();
     const { agents } = useAgents();
     const [apps, setApps] = useState<MobileApplication[]>([]);
+    const inboxUnreadCount = UseMobileInboxUnreadCount();
+    const approvalsSnapshot = UseMobileApprovalsStore();
 
     const loadApps = useCallback(async () => {
         if (status !== 'ready') return;
@@ -66,6 +77,13 @@ export default function HomeScreen() {
     useEffect(() => { void loadApps(); }, [loadApps]);
 
     const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
+    const enabledPluginKeySet = useMemo(() => {
+        const plugins = MobileModulePluginRegistry.Instance.ResolveEnabledPlugins(enabledModules);
+        return new Set(plugins.map((p) => p.ModuleKey.toLowerCase()));
+    }, [enabledModules]);
+    const isInboxEnabled = enabledPluginKeySet.has(MJ_INBOX_MODULE_KEY.toLowerCase());
+    const isApprovalsEnabled = enabledPluginKeySet.has(MJ_APPROVALS_MODULE_KEY.toLowerCase());
+
     const contributedHomeCards = useMemo(
         () => MobileModulePluginRegistry.Instance.GetContributedHomeCards(enabledModules),
         [enabledModules],
@@ -74,12 +92,21 @@ export default function HomeScreen() {
     const kpiItems = useMemo(
         () =>
             BuildHomeKpiPulseItems({
-                UnreadInboxCount: ComputeInboxUnreadCount(DEFAULT_COMPANION_INBOX_THREADS),
-                PendingApprovalsCount: CountPendingApprovals(DEFAULT_PENDING_APPROVALS),
+                UnreadInboxCount: inboxUnreadCount,
+                PendingApprovalsCount: CountPendingApprovals(approvalsSnapshot.Items),
                 ActiveConversationsCount: (conversations ?? []).filter((c) => c.messageCount > 0).length,
                 AvailableAppsCount: apps.length,
+                IncludeInbox: isInboxEnabled,
+                IncludeApprovals: isApprovalsEnabled,
             }),
-        [conversations, apps.length],
+        [
+            inboxUnreadCount,
+            approvalsSnapshot.Items,
+            conversations,
+            apps.length,
+            isInboxEnabled,
+            isApprovalsEnabled,
+        ],
     );
 
     const handleNavigateRoute = useCallback((route: string) => {
@@ -110,7 +137,12 @@ export default function HomeScreen() {
                 refreshControl={
                     <RefreshControl
                         refreshing={loading && status === 'ready'}
-                        onRefresh={() => { void refresh(); void loadApps(); }}
+                        onRefresh={() => {
+                            void refresh();
+                            void loadApps();
+                            if (isInboxEnabled) void MobileInboxStore.Instance.Refresh();
+                            if (isApprovalsEnabled) void MobileApprovalsStore.Instance.Refresh();
+                        }}
                         tintColor={Colors.brand}
                     />
                 }
@@ -167,7 +199,10 @@ export default function HomeScreen() {
                 <DesktopHandoffBanner
                     BrandDisplayName={BrandDisplayName}
                     BrandExplorerUrl={stampedBrand.ExplorerUrl}
+                    WorkspaceExplorerUrl={workspaceExplorerUrl}
+                    StampedDefaultServerUrl={stampedBrand.DefaultServerUrl}
                     ActiveServerUrl={activeServerUrl}
+                    HasSwitchedServer={hasSwitchedServer}
                 />
 
                 {recent.length > 0 ? (
@@ -224,13 +259,15 @@ export default function HomeScreen() {
                 ) : null}
 
                 <Section Title="Explore">
-                    <Tile
-                        Icon="Inbox"
-                        Tint={Colors.brand}
-                        Title="Inbox"
-                        Body="Multi-channel triage with 1-tap archive & snooze"
-                        OnPress={() => router.push('/inbox')}
-                    />
+                    {isInboxEnabled ? (
+                        <Tile
+                            Icon="Inbox"
+                            Tint={Colors.brand}
+                            Title="Inbox"
+                            Body="Multi-channel triage with 1-tap archive & snooze"
+                            OnPress={() => router.push('/inbox')}
+                        />
+                    ) : null}
                     <Tile
                         Icon="FileText"
                         Tint={Colors.brand}

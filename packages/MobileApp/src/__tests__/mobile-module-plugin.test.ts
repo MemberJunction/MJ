@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native-svg', () => ({
     default: 'Svg',
@@ -10,12 +10,15 @@ vi.mock('react-native-svg', () => ({
 }));
 
 vi.mock('expo-router', () => ({
-    router: { push: vi.fn(), replace: vi.fn(), back: vi.fn() },
-    useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+    router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), navigate: vi.fn() },
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), navigate: vi.fn() }),
     useLocalSearchParams: () => ({}),
+    usePathname: () => '/',
 }));
 
 import { RegisterClass } from '@memberjunction/global';
+import { MJ_APPROVALS_ENTITY_NAME } from '@/components/home/approvals-state';
+import { ResolveMobileRouteFromDeepLink } from '@/data/services/notification-deep-link';
 import {
     BaseMobileModulePlugin,
     MobileModulePluginRegistry,
@@ -38,6 +41,12 @@ import {
     EVENTS_CHECKIN_DRIVER_CLASS,
     LoadReferenceEventsMobilePlugin,
 } from '@/host/plugins/ReferenceEventsMobilePlugin';
+import { MobileInboxStore } from '@/inbox/inbox-store';
+import { CreateInitialInboxState } from '@/inbox/inbox-triage-state';
+import {
+    BuildExpoRouterPathStringForPluginMatch,
+    RedirectPluginNativeIntentPath,
+} from '@/navigation/plugin-deep-link-matcher';
 import { ResolveShellTabPlan } from '@/navigation/tab-resolver';
 
 const sessionReadyCalls: MobilePluginSessionContext[] = [];
@@ -97,6 +106,10 @@ beforeAll(() => {
     expect(TestFailingProbePlugin).toBeDefined();
 });
 
+beforeEach(() => {
+    MobileInboxStore.Instance.Reset();
+});
+
 describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
     it('resolves default companion plugins (MJInbox + MJApprovals) while keeping BizAppsEvents dormant until enabled', () => {
         const registry = MobileModulePluginRegistry.Instance;
@@ -110,7 +123,29 @@ describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
         const defaultTabs = registry.GetContributedTabs();
         expect(defaultTabs.map((t) => t.RouteSlug)).toEqual(['inbox']);
         expect(defaultTabs[0]?.ResourceDriverClass).toBe(MJ_INBOX_RESOURCE_DRIVER_CLASS);
-        expect(defaultTabs[0]?.UseBadgeCount?.()).toBeGreaterThan(0);
+        // Live store starts at 0 unread (zero hardcoded sample messages in production)
+        expect(MobileInboxStore.Instance.GetUnreadCount()).toBe(0);
+        MobileInboxStore.Instance.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({
+                Threads: [
+                    {
+                        ThreadKey: 'notif-1',
+                        Subject: 'Test',
+                        Preview: 'Preview',
+                        SenderName: 'System',
+                        Channel: 'in-app',
+                        ReceivedLabel: '1m',
+                        IsUnread: true,
+                        IsShared: false,
+                        IsExternal: false,
+                        LinkedEntities: [],
+                    },
+                ],
+            }),
+        });
+        expect(MobileInboxStore.Instance.GetUnreadCount()).toBe(1);
 
         const defaultCards = registry.GetContributedHomeCards();
         expect(defaultCards.map((c) => c.CardID)).toEqual(['mj-pending-approvals']);
@@ -155,6 +190,13 @@ describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
             'events-checkin',
             'you',
         ]);
+        expect(eventsPlan.OrderedTabs.map((t) => ({ Slug: t.Slug, TestID: t.TestID, Label: t.Label }))).toEqual([
+            { Slug: 'home', TestID: 'tab-home', Label: 'Home' },
+            { Slug: 'events-agenda', TestID: 'tab-events-agenda', Label: 'Agenda' },
+            { Slug: 'events-badge', TestID: 'tab-events-badge', Label: 'Badge' },
+            { Slug: 'events-checkin', TestID: 'tab-events-checkin', Label: 'Check-In' },
+            { Slug: 'you', TestID: 'tab-you', Label: 'You' },
+        ]);
 
         // Companion 5-tab manifest with inbox enabled
         const companionFiveTabs = ResolveShellTabPlan({
@@ -175,26 +217,52 @@ describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
         expect(companionFourTabs.ActiveTabSlugs).toEqual(['home', 'chats', 'apps', 'you']);
     });
 
-    it('matches deep links for inbox/:threadKey, approval/:id, and BizAppsEvents routes while rejecting traversal and unsafe schemes', () => {
+    it('matches deep links for inbox/:threadKey, approval/:id (real MJ: AI Agent Requests entity), and BizAppsEvents routes while rejecting traversal and unsafe schemes', () => {
         const registry = MobileModulePluginRegistry.Instance;
 
-        const inboxMatch = registry.MatchDeepLink('memberjunction://inbox/thr-sponsor-renewal');
+        const inboxMatch = registry.MatchDeepLink('memberjunction://inbox/thr-123');
         expect(inboxMatch).toEqual({
             PluginModuleKey: MJ_INBOX_MODULE_KEY,
             Resolution: {
                 Route: '/inbox',
-                Params: { threadKey: 'thr-sponsor-renewal' },
+                Params: { threadKey: 'thr-123' },
                 DriverClass: MJ_INBOX_RESOURCE_DRIVER_CLASS,
             },
         });
+        expect(BuildExpoRouterPathStringForPluginMatch(inboxMatch!)).toBe('/inbox?threadKey=thr-123');
 
-        const approvalMatch = registry.MatchDeepLink('https://portal.acme.org/approval/appr-summit-av');
+        const approvalMatch = registry.MatchDeepLink('https://portal.acme.org/approval/req-42');
         expect(approvalMatch).toEqual({
             PluginModuleKey: MJ_APPROVALS_MODULE_KEY,
             Resolution: {
                 Route: '/explorer/record/[id]',
-                Params: { id: 'appr-summit-av', entity: 'MJ: Approval Requests' },
+                Params: { id: 'req-42', entity: MJ_APPROVALS_ENTITY_NAME },
             },
+        });
+        expect(MJ_APPROVALS_ENTITY_NAME).toBe('MJ: AI Agent Requests');
+        expect(RedirectPluginNativeIntentPath('memberjunction://approval/req-42')).toBe(
+            '/explorer/record/req-42?entity=MJ%3A%20AI%20Agent%20Requests',
+        );
+
+        // Notification deep-link resolver consults plugin registry respecting enabledModules
+        const notifApproval = ResolveMobileRouteFromDeepLink({ Route: '/approval/req-42' });
+        expect(notifApproval).toEqual({
+            IsPluginRoute: true,
+            Pathname: '/explorer/record/[id]',
+            Params: { id: 'req-42', entity: 'MJ: AI Agent Requests' },
+        });
+        expect(
+            ResolveMobileRouteFromDeepLink({ Route: '/events/session/icf-keynote-01' }, null),
+        ).toBeNull();
+        expect(
+            ResolveMobileRouteFromDeepLink(
+                { Route: '/events/session/icf-keynote-01' },
+                [BIZAPPS_EVENTS_MODULE_KEY],
+            ),
+        ).toEqual({
+            IsPluginRoute: true,
+            Pathname: '/plugin/[slug]',
+            Params: { slug: 'events-agenda', sessionId: 'icf-keynote-01' },
         });
 
         // Events deep links are inactive in companion mode and active when BizAppsEvents is enabled
@@ -207,6 +275,11 @@ describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
             slug: 'events-agenda',
             sessionId: 'icf-keynote-01',
         });
+        expect(
+            RedirectPluginNativeIntentPath('morecheese://events/session/icf-keynote-01', [
+                BIZAPPS_EVENTS_MODULE_KEY,
+            ]),
+        ).toBe('/plugin/events-agenda?sessionId=icf-keynote-01');
 
         const badgeMatch = registry.MatchDeepLink('/events/badge', [BIZAPPS_EVENTS_MODULE_KEY]);
         expect(badgeMatch?.Resolution.DriverClass).toBe(EVENTS_BADGE_DRIVER_CLASS);

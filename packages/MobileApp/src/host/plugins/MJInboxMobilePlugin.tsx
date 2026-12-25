@@ -4,12 +4,10 @@ import { BaseMobileResource, type MobileResourceProps } from '@/host/BaseMobileR
 import {
     BaseMobileModulePlugin,
     type MobileDeepLinkHandler,
+    type MobilePluginSessionContext,
     type MobileTabContribution,
 } from '@/host/BaseMobileModulePlugin';
-import {
-    ComputeInboxUnreadCount,
-    DEFAULT_COMPANION_INBOX_THREADS,
-} from '@/inbox/inbox-triage-state';
+import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { MobileInboxScreen } from '@/inbox/MobileInboxScreen';
 
 /** Driver class key shared between {@link MJInboxMobileResource} and {@link MJInboxMobilePlugin}. */
@@ -18,9 +16,9 @@ export const MJ_INBOX_RESOURCE_DRIVER_CLASS = 'MJInboxResource';
 /** Module key used in `BrandManifest.capabilities.enabledModules`. */
 export const MJ_INBOX_MODULE_KEY = 'MJInbox';
 
-/** Reactive badge-count hook for the Inbox tab. */
+/** Reactive badge-count hook for the Inbox tab backed by {@link MobileInboxStore}. */
 export function UseInboxUnreadCount(): number {
-    return ComputeInboxUnreadCount(DEFAULT_COMPANION_INBOX_THREADS);
+    return UseMobileInboxUnreadCount();
 }
 
 function MJInboxHostedResourceScreen({ NavItem }: MobileResourceProps) {
@@ -85,6 +83,10 @@ export class MJInboxMobilePlugin extends BaseMobileModulePlugin {
                 },
             },
         ];
+    }
+
+    public override async OnSessionReady(_ctx: MobilePluginSessionContext): Promise<void> {
+        await MobileInboxStore.Instance.Refresh();
     }
 }
 

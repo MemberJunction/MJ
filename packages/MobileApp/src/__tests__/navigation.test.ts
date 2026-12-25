@@ -49,8 +49,9 @@ describe('tab destinations', () => {
 
     it('no drill-down screen sits on the root stack where it would cover the bar', () => {
         // Modes belong at the root (the voice call, login, full-screen previews). PLACES do not.
+        // Expo Router special hooks (`_layout.tsx`, `+native-intent.tsx`) are not root screens.
         const rootScreens = readdirSync(APP, { withFileTypes: true })
-            .filter((e) => e.name !== '_layout.tsx' && !e.name.startsWith('('))
+            .filter((e) => e.name !== '_layout.tsx' && e.name !== '+native-intent.tsx' && !e.name.startsWith('('))
             .map((e) => e.name.replace(/\.tsx$/, ''));
         expect(rootScreens.sort()).toEqual(
             ['devchat', 'interactive-demo', 'login', 'markdown-preview', 'new-conversation', 'notetaker', 'voice-mode'].sort(),

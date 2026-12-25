@@ -10,6 +10,7 @@ import type { EntityFieldInfo } from '@memberjunction/core';
 import { DeriveWidgetSizeClass } from '@memberjunction/dashboards-core';
 import type { WidgetSizeClass } from '@memberjunction/interactive-component-types';
 import { FieldFormatterCore } from '@memberjunction/viewing-core';
+import { MJ_APPROVALS_ENTITY_NAME } from '@/components/home/approvals-state';
 import type { MobileTabIconName } from '@/host/BaseMobileModulePlugin';
 
 /** Maximum KPI pulse cards rendered on Mobile Home so the strip stays compact and scannable. */
@@ -37,6 +38,10 @@ export interface HomeKpiPulseInputs {
     readonly PendingApprovalsCount: number;
     readonly ActiveConversationsCount: number;
     readonly AvailableAppsCount: number;
+    /** Whether the `MJInbox` module is enabled in the active brand manifest (defaults to `true`). */
+    readonly IncludeInbox?: boolean;
+    /** Whether the `MJApprovals` module is enabled in the active brand manifest (defaults to `true`). */
+    readonly IncludeApprovals?: boolean;
 }
 
 const INTEGER_FIELD_STUB = {
@@ -56,11 +61,16 @@ export function FormatKpiMetricValue(value: number): string {
 /**
  * Builds 2–4 compact, high-signal KPI pulse cards for Mobile Home using shared
  * `@memberjunction/viewing-core` formatting and `@memberjunction/dashboards-core` size classes.
+ * Omits Inbox and Approvals KPI cards whenever those modules are disabled by the brand manifest.
  */
 export function BuildHomeKpiPulseItems(inputs: HomeKpiPulseInputs): HomeKpiPulseItem[] {
     const compactSizeClass = DeriveWidgetSizeClass(3, 2);
-    const items: HomeKpiPulseItem[] = [
-        {
+    const includeInbox = inputs.IncludeInbox !== false;
+    const includeApprovals = inputs.IncludeApprovals !== false;
+    const items: HomeKpiPulseItem[] = [];
+
+    if (includeInbox) {
+        items.push({
             ID: 'kpi-inbox',
             Label: 'Inbox Unread',
             FormattedValue: FormatKpiMetricValue(inputs.UnreadInboxCount),
@@ -70,8 +80,11 @@ export function BuildHomeKpiPulseItems(inputs: HomeKpiPulseInputs): HomeKpiPulse
             Icon: 'Inbox',
             SizeClass: compactSizeClass,
             Route: '/inbox',
-        },
-        {
+        });
+    }
+
+    if (includeApprovals) {
+        items.push({
             ID: 'kpi-approvals',
             Label: 'Approvals',
             FormattedValue: FormatKpiMetricValue(inputs.PendingApprovalsCount),
@@ -80,8 +93,11 @@ export function BuildHomeKpiPulseItems(inputs: HomeKpiPulseInputs): HomeKpiPulse
             Tone: inputs.PendingApprovalsCount > 0 ? 'warn' : 'positive',
             Icon: 'CheckCircle',
             SizeClass: compactSizeClass,
-            Route: '/explorer',
-        },
+            Route: `/explorer/entity/${encodeURIComponent(MJ_APPROVALS_ENTITY_NAME)}`,
+        });
+    }
+
+    items.push(
         {
             ID: 'kpi-chats',
             Label: 'Active Chats',
@@ -104,6 +120,6 @@ export function BuildHomeKpiPulseItems(inputs: HomeKpiPulseInputs): HomeKpiPulse
             SizeClass: compactSizeClass,
             Route: '/apps',
         },
-    ];
+    );
     return items.slice(0, MAX_HOME_KPI_PULSE_CARDS);
 }

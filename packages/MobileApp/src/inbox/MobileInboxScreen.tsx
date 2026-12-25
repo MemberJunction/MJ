@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { Icons } from '@/components/Icon';
+import {
+    MobileInboxStore,
+    UseMobileInboxStore,
+    type InboxTriageCommitHandler,
+} from '@/inbox/inbox-store';
 import {
     ApplyInboxTriageAction,
     CommitPendingInboxUndo,
     ComputeInboxFilterCounts,
     CreateInitialInboxState,
-    DEFAULT_COMPANION_INBOX_THREADS,
     FilterInboxThreads,
     GetUndoRemainingSeconds,
     INBOX_CHANNEL_LABELS,
+    RollbackInboxTriageAction,
     SetInboxFilter,
     ShouldRenderInboxAiChrome,
     UndoInboxAction,
@@ -26,8 +31,10 @@ import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/
 export interface MobileInboxScreenProps {
     /** Optional deep-linked thread key (e.g. from `inbox/:threadKey`). */
     readonly InitialThreadKey?: string | null;
-    /** Optional injected threads for testing or remote hydration. */
+    /** Optional injected threads for testing. Production reads live data from {@link MobileInboxStore}. */
     readonly InitialThreads?: readonly InboxThreadItem[];
+    /** Optional triage commit handler used alongside injected `InitialThreads`. */
+    readonly OnCommitTriage?: InboxTriageCommitHandler;
     /** Zero-Agent-Coupling opt-in flag (`false` by default -> 0px AI chrome). */
     readonly AiExtensionEnabled?: boolean;
     /** Optional navigation handler override (defaults to Expo Router). */
@@ -62,22 +69,28 @@ function channelAccent(channel: InboxChannel, Colors: MobileColorPalette): strin
 }
 
 /**
- * Mobile Unified Inbox triage surface backed by `MJInboxMobilePlugin`.
+ * Mobile Unified Inbox triage surface backed by `MJInboxMobilePlugin` and
+ * {@link MobileInboxStore} (`'MJ: User Notifications'`).
  *
  * Features filter chips (`All`, `Unread`, `Shared`, `External`), multi-channel badge pills,
- * linked entity pills, 1-tap Archive / Snooze with a 10-second Undo banner, and strict
+ * linked entity pills, 1-tap Archive / Snooze with a 10-second Undo banner that commits to MJ
+ * on expiry (and rolls back on failure), honest empty/unavailable states, and strict
  * Zero-Agent-Coupling (0px AI chrome when no optional agent extension is enabled).
  */
 export function MobileInboxScreen({
     InitialThreadKey = null,
-    InitialThreads = DEFAULT_COMPANION_INBOX_THREADS,
+    InitialThreads,
+    OnCommitTriage,
     AiExtensionEnabled = false,
     OnOpenEntityRecord,
     ShowHeader = true,
 }: MobileInboxScreenProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const [state, setState] = useState<InboxTriageState>(() =>
+    const storeSnapshot = UseMobileInboxStore();
+    const isFixtureMode = InitialThreads !== undefined;
+
+    const [fixtureState, setFixtureState] = useState<InboxTriageState>(() =>
         CreateInitialInboxState({
             Threads: InitialThreads,
             AiExtensionEnabled,
@@ -86,23 +99,56 @@ export function MobileInboxScreen({
     );
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+    // Keep deep-linked selection synchronized into the shared store in production mode.
+    useEffect(() => {
+        if (!isFixtureMode && InitialThreadKey) {
+            MobileInboxStore.Instance.SetSelectedThreadKey(InitialThreadKey);
+        }
+    }, [isFixtureMode, InitialThreadKey]);
+
+    const state: InboxTriageState = isFixtureMode
+        ? fixtureState
+        : {
+              ...storeSnapshot.State,
+              AiExtensionEnabled: AiExtensionEnabled || storeSnapshot.State.AiExtensionEnabled,
+              SelectedThreadKey: InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
+          };
+
+    // UI countdown ticker for the 10s Undo banner (and fixture-mode commit timer).
     useEffect(() => {
         if (!state.PendingUndo) {
             return undefined;
         }
         setNowMs(Date.now());
-        const remainingMs = Math.max(0, state.PendingUndo.ExpiresAtMs - Date.now());
-        const commitTimer = setTimeout(() => {
-            setState((prev) => CommitPendingInboxUndo(prev));
-        }, remainingMs);
         const tickTimer = setInterval(() => {
             setNowMs(Date.now());
         }, UNDO_TICK_INTERVAL_MS);
+
+        if (!isFixtureMode) {
+            return () => {
+                clearInterval(tickTimer);
+            };
+        }
+
+        const pending = state.PendingUndo;
+        const remainingMs = Math.max(0, pending.ExpiresAtMs - Date.now());
+        const commitTimer = setTimeout(() => {
+            setFixtureState((prev) => CommitPendingInboxUndo(prev));
+            if (OnCommitTriage) {
+                void OnCommitTriage(pending.Thread.ThreadKey, pending.Kind).catch((err) => {
+                    const msg = err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not save inbox triage change.';
+                    setFixtureState((prev) => RollbackInboxTriageAction(prev, pending, msg));
+                });
+            }
+        }, remainingMs);
+
         return () => {
             clearTimeout(commitTimer);
             clearInterval(tickTimer);
         };
-    }, [state.PendingUndo]);
+    }, [state.PendingUndo, isFixtureMode, OnCommitTriage]);
 
     const filterCounts = useMemo(() => ComputeInboxFilterCounts(state.Threads), [state.Threads]);
     const visibleThreads = useMemo(
@@ -112,17 +158,52 @@ export function MobileInboxScreen({
     const undoSeconds = GetUndoRemainingSeconds(state.PendingUndo, nowMs);
     const showAiChrome = ShouldRenderInboxAiChrome(state);
 
-    const handleArchive = useCallback((threadKey: string) => {
-        setState((prev) => ApplyInboxTriageAction(prev, threadKey, 'archive', Date.now()));
-    }, []);
+    const handleSelectFilter = useCallback(
+        (filter: InboxFilter) => {
+            if (isFixtureMode) {
+                setFixtureState((prev) => SetInboxFilter(prev, filter));
+            } else {
+                MobileInboxStore.Instance.SetFilter(filter);
+            }
+        },
+        [isFixtureMode],
+    );
 
-    const handleSnooze = useCallback((threadKey: string) => {
-        setState((prev) => ApplyInboxTriageAction(prev, threadKey, 'snooze', Date.now()));
-    }, []);
+    const handleArchive = useCallback(
+        (threadKey: string) => {
+            if (isFixtureMode) {
+                setFixtureState((prev) => ApplyInboxTriageAction(prev, threadKey, 'archive', Date.now()));
+            } else {
+                MobileInboxStore.Instance.ApplyTriage(threadKey, 'archive', Date.now());
+            }
+        },
+        [isFixtureMode],
+    );
+
+    const handleSnooze = useCallback(
+        (threadKey: string) => {
+            if (isFixtureMode) {
+                setFixtureState((prev) => ApplyInboxTriageAction(prev, threadKey, 'snooze', Date.now()));
+            } else {
+                MobileInboxStore.Instance.ApplyTriage(threadKey, 'snooze', Date.now());
+            }
+        },
+        [isFixtureMode],
+    );
 
     const handleUndo = useCallback(() => {
-        setState((prev) => UndoInboxAction(prev, Date.now()));
-    }, []);
+        if (isFixtureMode) {
+            setFixtureState((prev) => UndoInboxAction(prev, Date.now()));
+        } else {
+            MobileInboxStore.Instance.UndoPending(Date.now());
+        }
+    }, [isFixtureMode]);
+
+    const handleRefresh = useCallback(() => {
+        if (!isFixtureMode) {
+            void MobileInboxStore.Instance.Refresh();
+        }
+    }, [isFixtureMode]);
 
     const handleOpenEntity = useCallback(
         (entityName: string, recordId: string) => {
@@ -138,6 +219,9 @@ export function MobileInboxScreen({
         [OnOpenEntityRecord],
     );
 
+    const isUnavailable = !isFixtureMode && storeSnapshot.Loaded && !storeSnapshot.Available;
+    const errorBannerText = state.LastError ?? (!isFixtureMode ? storeSnapshot.Error : null);
+
     return (
         <View style={styles.container} testID="mobile-inbox-screen">
             {ShowHeader ? (
@@ -145,9 +229,11 @@ export function MobileInboxScreen({
                     <View>
                         <Text style={styles.title}>Inbox</Text>
                         <Text style={styles.subtitle}>
-                            {filterCounts.unread > 0
-                                ? `${filterCounts.unread} unread across channels`
-                                : 'All caught up'}
+                            {isUnavailable
+                                ? 'Inbox data source unavailable'
+                                : filterCounts.unread > 0
+                                  ? `${filterCounts.unread} unread across channels`
+                                  : 'All caught up'}
                         </Text>
                     </View>
                 </View>
@@ -168,7 +254,7 @@ export function MobileInboxScreen({
                             testID={`inbox-filter-${chip.Key}`}
                             accessibilityRole="tab"
                             accessibilityState={{ selected: active }}
-                            onPress={() => setState((prev) => SetInboxFilter(prev, chip.Key))}
+                            onPress={() => handleSelectFilter(chip.Key)}
                             style={[styles.filterChip, active && styles.filterChipActive]}
                         >
                             <Text style={[styles.filterLabel, active && styles.filterLabelActive]}>
@@ -190,13 +276,43 @@ export function MobileInboxScreen({
                 </View>
             ) : null}
 
-            <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
-                {visibleThreads.length === 0 ? (
+            {errorBannerText ? (
+                <View style={styles.errorBanner} testID="inbox-error-banner">
+                    <Text style={styles.errorBannerText}>{errorBannerText}</Text>
+                </View>
+            ) : null}
+
+            <ScrollView
+                contentContainerStyle={styles.list}
+                showsVerticalScrollIndicator={false}
+                refreshControl={
+                    !isFixtureMode ? (
+                        <RefreshControl
+                            refreshing={storeSnapshot.Loading}
+                            onRefresh={handleRefresh}
+                            tintColor={Colors.brand}
+                        />
+                    ) : undefined
+                }
+            >
+                {isUnavailable ? (
+                    <View style={styles.empty} testID="inbox-unavailable-state">
+                        <Icons.Inbox size={26} color={Colors.ink3} />
+                        <Text style={styles.emptyTitle}>Inbox unavailable</Text>
+                        <Text style={styles.emptySub}>
+                            Connect to a workspace with notifications enabled to view and triage inbox items.
+                        </Text>
+                    </View>
+                ) : visibleThreads.length === 0 ? (
                     <View style={styles.empty} testID="inbox-empty-state">
                         <Icons.Inbox size={26} color={Colors.ink3} />
-                        <Text style={styles.emptyTitle}>Nothing to triage</Text>
+                        <Text style={styles.emptyTitle}>
+                            {!isFixtureMode && storeSnapshot.Loading ? 'Loading inbox…' : 'Nothing to triage'}
+                        </Text>
                         <Text style={styles.emptySub}>
-                            No threads match the {state.ActiveFilter} filter right now.
+                            {state.Threads.length === 0
+                                ? 'You have no pending inbox items right now.'
+                                : `No threads match the ${state.ActiveFilter} filter right now.`}
                         </Text>
                     </View>
                 ) : (
@@ -348,6 +464,15 @@ const createStyles = (Colors: MobileColorPalette) =>
             backgroundColor: Colors.brandSoft,
         },
         aiSlotText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.brand },
+        errorBanner: {
+            marginHorizontal: Spacing.lg,
+            marginBottom: Spacing.xs,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.dangerSoft,
+        },
+        errorBannerText: { fontSize: 12.5, color: Colors.danger, fontWeight: Type.medium },
         list: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.xs, paddingBottom: 96, gap: Spacing.sm },
         threadCard: {
             backgroundColor: Colors.surface,
@@ -411,7 +536,7 @@ const createStyles = (Colors: MobileColorPalette) =>
             backgroundColor: Colors.surface2,
         },
         triageBtnText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.ink2 },
-        empty: { alignItems: 'center', paddingTop: 56, gap: 6 },
+        empty: { alignItems: 'center', paddingTop: 56, gap: 6, paddingHorizontal: Spacing.lg },
         emptyTitle: { fontSize: 16, fontWeight: Type.semibold, color: Colors.ink },
         emptySub: { fontSize: 13, color: Colors.ink3, textAlign: 'center' },
         undoBanner: {

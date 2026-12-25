@@ -4,6 +4,7 @@
  * Zero React, zero React Native, zero `@memberjunction/core` dependencies — completely
  * testable in pure Node and reusable across L1/L5 mobile views. Enforces the
  * Zero-Agent-Coupling rule: 0px AI chrome when no optional agent extension is enabled.
+ * Ships ZERO hardcoded sample threads in production (initial threads default to `[]`).
  */
 
 /** 10-second undo grace window after a 1-tap archive or snooze triage action. */
@@ -57,6 +58,7 @@ export interface InboxTriageState {
     /** Zero-Agent-Coupling flag: `false` guarantees 0px AI chrome rendered anywhere. */
     readonly AiExtensionEnabled: boolean;
     readonly SelectedThreadKey: string | null;
+    readonly LastError: string | null;
 }
 
 /** Human-readable display label for each channel badge pill. */
@@ -68,66 +70,6 @@ export const INBOX_CHANNEL_LABELS: Readonly<Record<InboxChannel, string>> = {
     'in-app': 'In-App',
 };
 
-/** Default companion inbox threads shown when no remote inbox rows are hydrated yet. */
-export const DEFAULT_COMPANION_INBOX_THREADS: readonly InboxThreadItem[] = [
-    {
-        ThreadKey: 'thr-sponsor-renewal',
-        Subject: 'Q3 Platinum Sponsor Renewal Package',
-        Preview: 'Updated booth allocation and invoice terms attached for review.',
-        SenderName: 'Elena Vance',
-        Channel: 'email',
-        ReceivedLabel: '6m',
-        IsUnread: true,
-        IsShared: true,
-        IsExternal: true,
-        LinkedEntities: [
-            { EntityName: 'Accounts', RecordID: 'acct-northstar', Label: 'Account · Northstar Health' },
-        ],
-    },
-    {
-        ThreadKey: 'thr-ops-escalation',
-        Subject: '#ops-triage: Registration webhook latency',
-        Preview: 'Spikes resolved after retry policy rollout; awaiting sign-off.',
-        SenderName: 'Marcus Chen',
-        Channel: 'slack',
-        ReceivedLabel: '18m',
-        IsUnread: true,
-        IsShared: true,
-        IsExternal: false,
-        LinkedEntities: [
-            { EntityName: 'MJ: Tasks', RecordID: 'task-409', Label: 'Task · Webhook Retry' },
-        ],
-    },
-    {
-        ThreadKey: 'thr-board-briefing',
-        Subject: 'Board Deck Final Check',
-        Preview: 'Finance KPI slide looks clean; ready for Thursday morning.',
-        SenderName: 'Priya Patel',
-        Channel: 'teams',
-        ReceivedLabel: '1h',
-        IsUnread: false,
-        IsShared: true,
-        IsExternal: false,
-        LinkedEntities: [
-            { EntityName: 'MJ: Dashboards', RecordID: 'dash-board-q3', Label: 'Dashboard · Q3 Board' },
-        ],
-    },
-    {
-        ThreadKey: 'thr-member-inquiry',
-        Subject: 'CE credit transcript request',
-        Preview: 'Hi team, could you confirm my 2026 conference credits?',
-        SenderName: 'Dr. Hannah Brooks',
-        Channel: 'sms',
-        ReceivedLabel: '2h',
-        IsUnread: true,
-        IsShared: false,
-        IsExternal: true,
-        LinkedEntities: [
-            { EntityName: 'Contacts', RecordID: 'contact-brooks', Label: 'Member · H. Brooks' },
-        ],
-    },
-];
-
 /** Creates the initial {@link InboxTriageState} with Zero-Agent-Coupling enabled (`AiExtensionEnabled: false`). */
 export function CreateInitialInboxState(options?: {
     readonly Threads?: readonly InboxThreadItem[];
@@ -136,12 +78,13 @@ export function CreateInitialInboxState(options?: {
 }): InboxTriageState {
     return {
         ActiveFilter: 'all',
-        Threads: options?.Threads ? [...options.Threads] : [...DEFAULT_COMPANION_INBOX_THREADS],
+        Threads: options?.Threads ? [...options.Threads] : [],
         ArchivedThreadKeys: [],
         SnoozedThreadKeys: [],
         PendingUndo: null,
         AiExtensionEnabled: options?.AiExtensionEnabled === true,
         SelectedThreadKey: options?.SelectedThreadKey ?? null,
+        LastError: null,
     };
 }
 
@@ -223,6 +166,7 @@ export function ApplyInboxTriageAction(
             ExpiresAtMs: nowMs + INBOX_UNDO_WINDOW_MS,
         },
         SelectedThreadKey: state.SelectedThreadKey === threadKey ? null : state.SelectedThreadKey,
+        LastError: null,
     };
 }
 
@@ -251,6 +195,36 @@ export function UndoInboxAction(
                 ? state.SnoozedThreadKeys.filter((k) => k !== pending.Thread.ThreadKey)
                 : state.SnoozedThreadKeys,
         PendingUndo: null,
+        LastError: null,
+    };
+}
+
+/** Rolls back a committed triage action when backend persistence fails. */
+export function RollbackInboxTriageAction(
+    state: InboxTriageState,
+    action: InboxUndoAction,
+    errorMessage: string,
+): InboxTriageState {
+    const alreadyPresent = state.Threads.some((t) => t.ThreadKey === action.Thread.ThreadKey);
+    const restored = alreadyPresent ? [...state.Threads] : [...state.Threads];
+    if (!alreadyPresent) {
+        const insertAt = Math.min(Math.max(0, action.PreviousIndex), restored.length);
+        restored.splice(insertAt, 0, action.Thread);
+    }
+    return {
+        ...state,
+        Threads: restored,
+        ArchivedThreadKeys:
+            action.Kind === 'archive'
+                ? state.ArchivedThreadKeys.filter((k) => k !== action.Thread.ThreadKey)
+                : state.ArchivedThreadKeys,
+        SnoozedThreadKeys:
+            action.Kind === 'snooze'
+                ? state.SnoozedThreadKeys.filter((k) => k !== action.Thread.ThreadKey)
+                : state.SnoozedThreadKeys,
+        PendingUndo:
+            state.PendingUndo?.Thread.ThreadKey === action.Thread.ThreadKey ? null : state.PendingUndo,
+        LastError: errorMessage,
     };
 }
 

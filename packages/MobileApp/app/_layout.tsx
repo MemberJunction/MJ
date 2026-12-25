@@ -9,6 +9,7 @@ import { AppLockGate } from '@/auth/AppLockGate';
 import { BootGate } from '@/boot/BootGate';
 import { OfflineQueueBoot } from '@/hooks/useOfflineQueue';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
+import { PluginDeepLinksBoot } from '@/navigation/plugin-deep-link-dispatcher';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
@@ -47,6 +48,7 @@ function RootShell() {
                 <MJProviderRoot>
                     <StatusBar style={IsDark ? 'light' : 'dark'} />
                     <PushNotificationsBoot />
+                    <PluginDeepLinksBoot />
                     <OfflineQueueBoot />
                     <AppLockGate>
                         {/*

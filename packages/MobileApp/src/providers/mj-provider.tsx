@@ -11,6 +11,11 @@ import {
 import { Env } from '@/config/env';
 import { ResolveAppVersion } from '@/config/app-version';
 import type { ThemeLogos } from '@memberjunction/theme-engine';
+import {
+    DoesDevTokenMatchServer,
+    ParseStoredDevToken,
+    SerializeStoredDevToken,
+} from '@/auth/dev-token-store';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import {
     BuildMobileApiBaseUrl,
@@ -19,11 +24,17 @@ import {
     type MobileScopedLoginScreen,
     type StampedMobileBrandConfig,
 } from '@/brand/runtime-brand-hydration';
-import { FetchAuthProviderCatalog } from '@/auth/auth-provider-catalog';
+import {
+    LoadPersistedTier1ServerOverride,
+    SavePersistedTier1ServerOverride,
+} from '@/brand/tier1-server-persistence';
+import { MobileApprovalsStore } from '@/components/home/approvals-store';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
+import { MobileInboxStore } from '@/inbox/inbox-store';
 import { UseTheme } from '@/theme/ThemeContext';
 import {
     ClearAuth0Tokens,
+    DoesAuth0TokenMatchServer,
     GetValidAuth0IdToken,
     IsAuth0Expired,
     LoadAuth0Tokens,
@@ -32,6 +43,7 @@ import {
 } from '@/auth/auth0';
 import {
     ClearStoredTokens as clearMsalTokens,
+    DoesMsalTokenMatchServer,
     GetValidIdToken as getValidMsalIdToken,
     IsExpired as isMsalExpired,
     LoadStoredTokens as loadMsalTokens,
@@ -97,6 +109,8 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
     ClearUserScopedPreferences();
     ResetMentionCaches();
     ResetModalityCache();
+    MobileInboxStore.Instance.Reset();
+    MobileApprovalsStore.Instance.Reset();
     try {
         ConversationsRuntime.Instance.Dispose();
     } catch {
@@ -156,6 +170,10 @@ type MJState = {
     brandLogos: ThemeLogos;
     /** Active workspace MJAPI GraphQL/server URL (reflects Tier 1 runtime server switching). */
     activeServerUrl: string;
+    /** `true` when Tier 1 runtime switching has pointed the client at a host other than the stamped default server. */
+    hasSwitchedServer: boolean;
+    /** Workspace-provided Explorer web URL hydrated from the active server, or `null`. */
+    workspaceExplorerUrl: string | null;
     /** Whether Tier 1 runtime server switching is enabled (`false` on Tier 3 locked builds). */
     allowServerSwitching: boolean;
     /** Parsed stamped brand configuration from `extra.mjBrand`. */
@@ -168,12 +186,14 @@ type MJState = {
     versionPolicy: MobileClientVersionPolicy | null;
     /** `true` when server policy requires a mandatory native binary update. */
     forceUpdateRequired: boolean;
-    /** Re-fetches `/auth/login-screen` + `/client-version-policy` (supports Tier 1 tenant switching). */
+    /** Re-fetches `/auth/login-screen`, `/client-version-policy`, and `/auth/providers` (throws on unreachable explicit switch). */
     refreshRuntimeBrandAndPolicy: (overrideServerUrl?: string, overrideAppSlug?: string) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained Auth0 token bundle. */
     bootWithAuth0Tokens: (tokens: Auth0Tokens) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained MSAL token bundle. */
     bootWithMsalTokens: (tokens: MJAuthTokens) => Promise<void>;
+    /** Boot the GraphQL client with a token obtained from a registered Apple/OIDC handler. */
+    bootWithExternalToken: (token: string) => Promise<void>;
     /** Persist a dev JWT and reboot the provider. */
     setDevToken: (token: string) => Promise<void>;
     /** Sign out: clear all stored tokens and revert to no-token state. */
@@ -224,11 +244,15 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
     const brandCoordinatorRef = useRef<MobileRuntimeBrandCoordinator | null>(null);
     if (!brandCoordinatorRef.current) {
+        // Restore any persisted Tier 1 server override BEFORE the boot effect loads stored tokens,
+        // ignoring persisted overrides on Tier 3 locked builds (`AllowServerSwitching === false`).
+        const persistedTier1Server = LoadPersistedTier1ServerOverride(stampedBrand.AllowServerSwitching);
         brandCoordinatorRef.current = new MobileRuntimeBrandCoordinator({
             StampedBrand: stampedBrand,
             ExplicitGraphqlEnvUrl: Env.ExplicitGraphqlUrl,
             ExplicitGraphqlWsUrl: Env.ExplicitGraphqlWsUrl,
             FallbackEnvGraphqlUrl: Env.graphqlUrl,
+            InitialOverrideServerUrl: persistedTier1Server,
         });
     }
     const mountedRef = useRef<boolean>(true);
@@ -248,17 +272,24 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     const [activeServerUrl, setActiveServerUrl] = useState<string>(
         () => brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl,
     );
+    const [hasSwitchedServer, setHasSwitchedServer] = useState<boolean>(
+        () => brandCoordinatorRef.current?.Snapshot.HasSwitchedFromStampedServer ?? false,
+    );
+    const [workspaceExplorerUrl, setWorkspaceExplorerUrl] = useState<string | null>(null);
     const [discoveredProviders, setDiscoveredProviders] = useState<readonly PublicAuthProviderInfo[]>([]);
     const [loginScreen, setLoginScreen] = useState<MobileScopedLoginScreen | null>(null);
     const [versionPolicy, setVersionPolicy] = useState<MobileClientVersionPolicy | null>(null);
     const [forceUpdateRequired, setForceUpdateRequired] = useState<boolean>(false);
 
     /**
-     * Hydrates runtime brand seeds/logos (`GET /auth/login-screen?appSlug=...`) and client
-     * version policy (`GET /client-version-policy?...`), updating ThemeEngine reactively for
-     * both pre-auth and post-auth screens with clean offline fallback to `brand-stamped.json`.
-     * Preserves active Tier 1 switched tenant URL/slug across no-arg refreshes and discards
-     * stale out-of-order responses.
+     * Hydrates runtime brand seeds/logos (`GET /auth/login-screen?appSlug=...`), client
+     * version policy (`GET /client-version-policy?...`), and public auth providers
+     * (`GET /auth/providers`) atomically inside {@link MobileRuntimeBrandCoordinator} under
+     * a single monotonic sequence guard so stale responses never overwrite a newer server switch.
+     *
+     * On explicit Tier 1 server switches (`overrideServerUrl` provided), verifies that the
+     * target host is a reachable MJAPI server before committing or persisting the override;
+     * throws an actionable error while keeping the previous server intact if unreachable.
      */
     const refreshRuntimeBrandAndPolicy = useCallback(
         async (overrideServerUrl?: string, overrideAppSlug?: string) => {
@@ -266,24 +297,35 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (!coordinator) {
                 return;
             }
+            const isExplicitSwitch = Boolean(overrideServerUrl?.trim());
             const next = await coordinator.Refresh({
                 OverrideServerUrl: overrideServerUrl,
                 OverrideAppSlug: overrideAppSlug,
                 CurrentVersion: ResolveAppVersion(),
+                RequireReachable: isExplicitSwitch,
             });
             if (!next || !mountedRef.current) {
                 return;
             }
-            const apiBaseUrl = BuildMobileApiBaseUrl(next.ActiveGraphqlUrl, stampedBrand.DefaultServerUrl);
-            const catalog = await FetchAuthProviderCatalog(apiBaseUrl).catch(() => [] as PublicAuthProviderInfo[]);
-            if (!mountedRef.current) {
-                return;
+            if (isExplicitSwitch && !next.Reachable) {
+                throw new Error(
+                    next.ReachabilityError ??
+                        `Could not reach MJAPI server at ${overrideServerUrl?.trim()}.`,
+                );
+            }
+            if (isExplicitSwitch) {
+                SavePersistedTier1ServerOverride(
+                    next.ActiveServerUrl,
+                    stampedBrand.AllowServerSwitching,
+                );
             }
             setBrandDisplayName(next.Brand.DisplayName);
             setBrandSlug(next.Brand.Slug);
             setBrandLogos(next.Brand.Logos);
             setActiveServerUrl(next.ActiveGraphqlUrl);
-            setDiscoveredProviders(catalog);
+            setHasSwitchedServer(next.HasSwitchedFromStampedServer);
+            setWorkspaceExplorerUrl(next.LoginScreen?.ExplorerUrl ?? null);
+            setDiscoveredProviders(next.DiscoveredProviders);
             setLoginScreen(next.LoginScreen);
             setVersionPolicy(next.VersionPolicy);
             setForceUpdateRequired(next.ForceUpdateRequired);
@@ -294,7 +336,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 Seeds: next.Brand.Seeds,
             });
         },
-        [SetBrandIdentity, stampedBrand.DefaultServerUrl],
+        [SetBrandIdentity, stampedBrand.AllowServerSwitching],
     );
 
     /**
@@ -438,9 +480,17 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         await bootWith(tokens.idToken, 'msal');
     }, [bootWith]);
 
+    /** Boot the GraphQL client from a registered Apple Sign In or generic OIDC handler token. */
+    const bootWithExternalToken = useCallback(async (token: string) => {
+        const clean = token.trim();
+        if (!clean) throw new Error('External sign-in provider did not return a token.');
+        await bootWith(clean, 'dev-token');
+    }, [bootWith]);
+
     // One-time boot on mount: restore a session via the priority chain
     // (dev-seed → Auth0 → MSAL → stored dev token → env dev token → no-token).
-    // `cancelled` guards against setState after unmount / re-run.
+    // Only restores stored tokens whose bound `serverUrl` matches the active workspace host
+    // so bearer tokens are never sent to the wrong server after a Tier 1 switch or relaunch.
     useEffect(() => {
         let cancelled = false;
         (async () => {
@@ -448,11 +498,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 console.log('[MJProvider] boot start');
                 void refreshRuntimeBrandAndPolicy();
 
-                // 0. Dev-mode seeding (no-op in committed code): if env supplies an
-                //    Auth0 bundle (id + refresh + access + exp) and secure-store has
-                //    nothing yet, persist it once. From then on the normal Auth0 path
-                //    in step 1 (load + auto-refresh via refreshAsync) takes over —
-                //    same code that handles a real in-app OAuth login.
+                const activeGraphqlUrl =
+                    brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
+
+                // 0. Dev-mode seeding (no-op in committed code)
                 if (Env.devAuthToken && Env.devAuth0RefreshToken && !(await LoadAuth0Tokens())) {
                     console.log('[MJProvider] seeding Auth0 secure-store from env (dev)');
                     try {
@@ -461,20 +510,21 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                             accessToken: Env.devAuth0AccessToken,
                             refreshToken: Env.devAuth0RefreshToken,
                             expiresAt: Env.devAuth0ExpiresAtMs,
+                            serverUrl: BuildMobileApiBaseUrl(activeGraphqlUrl),
                         });
                     } catch (e) {
                         console.warn('[MJProvider] Dev Auth0 secure-store seeding skipped (Keychain unavailable):', e);
                     }
                 }
 
-                // 1. Try Auth0 stored tokens
+                // 1. Try Auth0 stored tokens (bound to active server URL)
                 const auth0Tokens = await LoadAuth0Tokens();
-                if (auth0Tokens && !IsAuth0Expired(auth0Tokens)) {
-                    console.log('[MJProvider] using stored Auth0 token');
-                    if (!cancelled) await bootWith(auth0Tokens.idToken, 'auth0');
-                    return;
-                }
-                if (auth0Tokens) {
+                if (auth0Tokens && DoesAuth0TokenMatchServer(auth0Tokens, activeGraphqlUrl)) {
+                    if (!IsAuth0Expired(auth0Tokens)) {
+                        console.log('[MJProvider] using stored Auth0 token');
+                        if (!cancelled) await bootWith(auth0Tokens.idToken, 'auth0');
+                        return;
+                    }
                     console.log('[MJProvider] Auth0 token expired, attempting refresh');
                     try {
                         const refreshed = await GetValidAuth0IdToken();
@@ -488,14 +538,14 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     }
                 }
 
-                // 2. Try MSAL stored tokens
+                // 2. Try MSAL stored tokens (bound to active server URL)
                 const msalTokens = await loadMsalTokens();
-                if (msalTokens && !isMsalExpired(msalTokens)) {
-                    console.log('[MJProvider] using stored MSAL token');
-                    if (!cancelled) await bootWith(msalTokens.idToken, 'msal');
-                    return;
-                }
-                if (msalTokens) {
+                if (msalTokens && DoesMsalTokenMatchServer(msalTokens, activeGraphqlUrl)) {
+                    if (!isMsalExpired(msalTokens)) {
+                        console.log('[MJProvider] using stored MSAL token');
+                        if (!cancelled) await bootWith(msalTokens.idToken, 'msal');
+                        return;
+                    }
                     console.log('[MJProvider] MSAL token expired, attempting refresh');
                     try {
                         const refreshed = await getValidMsalIdToken();
@@ -509,11 +559,12 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     }
                 }
 
-                // 3. Try stored dev token (gracefully treat Keychain entitlement/read errors as absent)
-                const stored = await SecureStore.getItemAsync(DEV_TOKEN_KEY).catch(() => null);
-                if (stored) {
+                // 3. Try stored dev token (bound to active server URL)
+                const rawStoredDev = await SecureStore.getItemAsync(DEV_TOKEN_KEY).catch(() => null);
+                const parsedDev = ParseStoredDevToken(rawStoredDev);
+                if (parsedDev && DoesDevTokenMatchServer(parsedDev, activeGraphqlUrl)) {
                     console.log('[MJProvider] using stored dev token');
-                    if (!cancelled) await bootWith(stored, 'dev-token');
+                    if (!cancelled) await bootWith(parsedDev.Token, 'dev-token');
                     return;
                 }
 
@@ -538,14 +589,17 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     }, [bootWith, refreshRuntimeBrandAndPolicy]);
 
     /**
-     * Persist a manually-supplied dev JWT to secure-store (best-effort on unsigned
-     * simulators lacking Keychain entitlements — never falls back to unencrypted disk
-     * storage) and boot with it in memory.
-     * @param token The raw JWT to use (and remember across launches when Keychain is available).
+     * Persist a manually-supplied dev JWT bound to the active server URL to secure-store
+     * and boot with it in memory.
      */
     const setDevToken = useCallback(async (token: string) => {
+        const activeGraphqlUrl =
+            brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
         try {
-            await SecureStore.setItemAsync(DEV_TOKEN_KEY, token);
+            await SecureStore.setItemAsync(
+                DEV_TOKEN_KEY,
+                SerializeStoredDevToken(token, activeGraphqlUrl),
+            );
         } catch (e) {
             console.warn('[MJProvider] SecureStore unavailable for dev token; using in-memory session only:', e);
         }
@@ -601,6 +655,8 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         brandSlug,
         brandLogos,
         activeServerUrl,
+        hasSwitchedServer,
+        workspaceExplorerUrl,
         allowServerSwitching: stampedBrand.AllowServerSwitching,
         stampedBrand,
         discoveredProviders,
@@ -610,6 +666,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         refreshRuntimeBrandAndPolicy,
         bootWithAuth0Tokens,
         bootWithMsalTokens,
+        bootWithExternalToken,
         setDevToken,
         signOut,
         attachmentUploadService,
@@ -621,6 +678,8 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         brandSlug,
         brandLogos,
         activeServerUrl,
+        hasSwitchedServer,
+        workspaceExplorerUrl,
         stampedBrand,
         discoveredProviders,
         loginScreen,
@@ -629,6 +688,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         refreshRuntimeBrandAndPolicy,
         bootWithAuth0Tokens,
         bootWithMsalTokens,
+        bootWithExternalToken,
         setDevToken,
         signOut,
         attachmentUploadService,

@@ -1,11 +1,12 @@
 /**
- * @fileoverview Dynamic `GET /auth/providers` catalog discovery, Tier 1 vs Tier 3
- * server switching validation, clickable legal-link sanitization, configurable login
- * tagline resolution, Apple Sign In capability option resolution, and strict `__DEV__`
- * gating for developer options.
+ * @fileoverview Dynamic `GET /auth/providers` catalog discovery with reachability status,
+ * Tier 1 vs Tier 3 server switching validation, clickable legal-link sanitization,
+ * configurable login tagline resolution, registered Apple/OIDC sign-in handlers,
+ * and strict `__DEV__` gating for developer options.
  */
 
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
+import { BaseSingleton } from '@memberjunction/global';
 import type { MobileHydrationFetchOptions, MobileScopedLoginScreen } from '@/brand/runtime-brand-hydration';
 
 /** Default sign-in tagline when neither brand config nor remote login screen supplies one. */
@@ -23,9 +24,84 @@ export interface LoginAuthButtonOption {
     readonly ProviderName: string;
     readonly Ready: boolean;
     readonly IsDefault: boolean;
+    /** `true` when sourced from workspace `GET /auth/providers`, `false` when from build-time env fallback. */
+    readonly FromCatalog: boolean;
     readonly ClientId?: string;
     readonly Domain?: string;
     readonly Issuer?: string;
+    readonly Scopes?: readonly string[];
+}
+
+/** Context supplied to an optional registered Apple or generic OIDC sign-in handler. */
+export interface ExternalAuthSignInContext {
+    readonly Option: LoginAuthButtonOption;
+    readonly ActiveServerUrl: string;
+}
+
+/** Optional external auth provider handler returning an authenticated JWT/idToken. */
+export type ExternalAuthSignInHandler = (ctx: ExternalAuthSignInContext) => Promise<string>;
+
+/**
+ * Process-wide singleton holding optional Apple Sign In and generic OIDC sign-in handlers.
+ * Buttons for `'apple'` and `'oidc'` are rendered ONLY when a matching handler is registered,
+ * preventing non-functional buttons from reaching production builds or App Review.
+ */
+class ExternalAuthHandlerRegistry extends BaseSingleton<ExternalAuthHandlerRegistry> {
+    private appleHandler: ExternalAuthSignInHandler | null = null;
+    private oidcHandler: ExternalAuthSignInHandler | null = null;
+
+    public constructor() {
+        super();
+    }
+
+    public static get Instance(): ExternalAuthHandlerRegistry {
+        return ExternalAuthHandlerRegistry.getInstance<ExternalAuthHandlerRegistry>();
+    }
+
+    public GetAppleHandler(): ExternalAuthSignInHandler | null {
+        return this.appleHandler;
+    }
+
+    public SetAppleHandler(handler: ExternalAuthSignInHandler | null): void {
+        this.appleHandler = handler;
+    }
+
+    public GetOidcHandler(): ExternalAuthSignInHandler | null {
+        return this.oidcHandler;
+    }
+
+    public SetOidcHandler(handler: ExternalAuthSignInHandler | null): void {
+        this.oidcHandler = handler;
+    }
+}
+
+/** Registers (or clears with `null`) the native Sign in with Apple handler. */
+export function RegisterAppleSignInHandler(handler: ExternalAuthSignInHandler | null): void {
+    ExternalAuthHandlerRegistry.Instance.SetAppleHandler(handler);
+}
+
+/** Returns the registered Sign in with Apple handler, or `null` when unavailable. */
+export function GetAppleSignInHandler(): ExternalAuthSignInHandler | null {
+    return ExternalAuthHandlerRegistry.Instance.GetAppleHandler();
+}
+
+/** Registers (or clears with `null`) the generic OIDC provider sign-in handler. */
+export function RegisterOidcSignInHandler(handler: ExternalAuthSignInHandler | null): void {
+    ExternalAuthHandlerRegistry.Instance.SetOidcHandler(handler);
+}
+
+/** Returns the registered generic OIDC sign-in handler, or `null` when unavailable. */
+export function GetOidcSignInHandler(): ExternalAuthSignInHandler | null {
+    return ExternalAuthHandlerRegistry.Instance.GetOidcHandler();
+}
+
+/** Structured reachability outcome returned by {@link FetchAuthProviderCatalogWithStatus}. */
+export interface AuthProviderCatalogFetchResult {
+    readonly Reachable: boolean;
+    readonly Status: 'ok' | 'http-error' | 'network-error' | 'invalid-response';
+    readonly HttpStatus?: number;
+    readonly ErrorMessage: string | null;
+    readonly Providers: PublicAuthProviderInfo[];
 }
 
 /** Input parameters for {@link ResolveLoginAuthOptions}. */
@@ -36,6 +112,10 @@ export interface ResolveLoginAuthOptionsParams {
     readonly MsalConfigured: boolean;
     readonly MsalReady: boolean;
     readonly AppleSignInEnabled: boolean;
+    /** Override for testability; defaults to `GetAppleSignInHandler() !== null`. */
+    readonly HasAppleSignInHandler?: boolean;
+    /** Override for testability; defaults to `GetOidcSignInHandler() !== null`. */
+    readonly HasOidcSignInHandler?: boolean;
 }
 
 /** Validation result returned by {@link ValidateServerSwitchUrl}. */
@@ -92,6 +172,84 @@ function sanitizeProviderEntry(raw: unknown): PublicAuthProviderInfo | null {
 }
 
 /**
+ * Fetches and sanitizes `GET /auth/providers` while preserving explicit reachability diagnostics
+ * distinguishing a reachable MJAPI returning an empty catalog (`Status: 'ok'`, `Reachable: true`)
+ * from HTTP errors, non-MJAPI responses, and network/timeout failures (`Reachable: false`).
+ */
+export async function FetchAuthProviderCatalogWithStatus(
+    apiBaseUrl: string,
+    options: MobileHydrationFetchOptions = {},
+): Promise<AuthProviderCatalogFetchResult> {
+    const fetchFn = options.FetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn || !apiBaseUrl.trim()) {
+        return {
+            Reachable: false,
+            Status: 'network-error',
+            ErrorMessage: 'Server URL is empty or network fetch is unavailable.',
+            Providers: [],
+        };
+    }
+    const timeoutMs = options.TimeoutMs ?? DEFAULT_AUTH_CATALOG_TIMEOUT_MS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const url = BuildAuthProvidersUrl(apiBaseUrl);
+    try {
+        const response = await fetchFn(url, { method: 'GET', signal: controller.signal });
+        if (!response.ok) {
+            return {
+                Reachable: false,
+                Status: 'http-error',
+                HttpStatus: response.status,
+                ErrorMessage: `Server at ${apiBaseUrl} returned HTTP ${response.status} from /auth/providers.`,
+                Providers: [],
+            };
+        }
+        let body: unknown;
+        try {
+            body = await response.json();
+        } catch {
+            return {
+                Reachable: false,
+                Status: 'invalid-response',
+                HttpStatus: response.status,
+                ErrorMessage: `Server at ${apiBaseUrl} did not return a valid MJAPI /auth/providers JSON catalog.`,
+                Providers: [],
+            };
+        }
+        if (!isRecord(body) || !Array.isArray(body['providers'])) {
+            return {
+                Reachable: false,
+                Status: 'invalid-response',
+                HttpStatus: response.status,
+                ErrorMessage: `Server at ${apiBaseUrl} did not return an MJAPI providers list.`,
+                Providers: [],
+            };
+        }
+        const providers = body['providers']
+            .map(sanitizeProviderEntry)
+            .filter((entry): entry is PublicAuthProviderInfo => entry !== null)
+            .sort((a, b) => a.sequence - b.sequence || a.displayName.localeCompare(b.displayName));
+        return {
+            Reachable: true,
+            Status: 'ok',
+            HttpStatus: response.status,
+            ErrorMessage: null,
+            Providers: providers,
+        };
+    } catch (err) {
+        const detail = err instanceof Error && err.message.trim() ? err.message.trim() : 'connection failed';
+        return {
+            Reachable: false,
+            Status: 'network-error',
+            ErrorMessage: `Could not reach MJAPI at ${apiBaseUrl} (${detail}).`,
+            Providers: [],
+        };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
  * Fetches and sanitizes the unauthenticated `GET /auth/providers` catalog from MJAPI.
  * Never throws; returns `[]` on network error, timeout, or non-2xx response.
  */
@@ -99,32 +257,8 @@ export async function FetchAuthProviderCatalog(
     apiBaseUrl: string,
     options: MobileHydrationFetchOptions = {},
 ): Promise<PublicAuthProviderInfo[]> {
-    const fetchFn = options.FetchImpl ?? (typeof fetch === 'function' ? fetch : null);
-    if (!fetchFn || !apiBaseUrl.trim()) {
-        return [];
-    }
-    const timeoutMs = options.TimeoutMs ?? DEFAULT_AUTH_CATALOG_TIMEOUT_MS;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-        const url = BuildAuthProvidersUrl(apiBaseUrl);
-        const response = await fetchFn(url, { method: 'GET', signal: controller.signal });
-        if (!response.ok) {
-            return [];
-        }
-        const body: unknown = await response.json();
-        if (!isRecord(body) || !Array.isArray(body['providers'])) {
-            return [];
-        }
-        return body['providers']
-            .map(sanitizeProviderEntry)
-            .filter((entry): entry is PublicAuthProviderInfo => entry !== null)
-            .sort((a, b) => a.sequence - b.sequence || a.displayName.localeCompare(b.displayName));
-    } catch {
-        return [];
-    } finally {
-        clearTimeout(timer);
-    }
+    const result = await FetchAuthProviderCatalogWithStatus(apiBaseUrl, options);
+    return result.Providers;
 }
 
 function classifyProviderKind(provider: PublicAuthProviderInfo): LoginAuthButtonOption['Kind'] {
@@ -138,39 +272,144 @@ function classifyProviderKind(provider: PublicAuthProviderInfo): LoginAuthButton
     return 'oidc';
 }
 
+function extractHostFromUrlOrDomain(raw?: string): string | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+        const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+        return parsed.host || undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Normalizes a Microsoft Entra ID / MSAL issuer, domain, or tenant ID into a clean
+ * authority base URL (without `/oauth2/v2.0/...` or trailing `/v2.0`).
+ */
+export function ResolveMsalAuthorityFromProvider(provider: {
+    readonly Issuer?: string;
+    readonly Domain?: string;
+}): string | undefined {
+    const rawIssuer = provider.Issuer?.trim();
+    if (rawIssuer && /^https:\/\//i.test(rawIssuer)) {
+        return rawIssuer
+            .replace(/\/+$/, '')
+            .replace(/\/oauth2\/v2\.0(?:\/(?:authorize|token|logout))?$/i, '')
+            .replace(/\/v2\.0$/i, '');
+    }
+    const rawDomain = provider.Domain?.trim();
+    if (rawDomain) {
+        if (/^https:\/\//i.test(rawDomain)) {
+            return rawDomain.replace(/\/+$/, '').replace(/\/v2\.0$/i, '');
+        }
+        return `https://login.microsoftonline.com/${rawDomain.replace(/^\/+|\/+$/g, '')}`;
+    }
+    return undefined;
+}
+
 /**
  * Merges discovered `/auth/providers` catalog rows with local Auth0/MSAL readiness and
- * optional Sign in with Apple capability (`extra.mjBrand.capabilities.appleSignInEnabled`).
+ * optional registered Sign in with Apple / generic OIDC handlers.
+ *
+ * Guarantees every button marked `Ready: true` has complete configuration and an executable
+ * sign-in flow — never renders a button whose handler is missing or unconfigured.
  */
 export function ResolveLoginAuthOptions(params: ResolveLoginAuthOptionsParams): LoginAuthButtonOption[] {
     const options: LoginAuthButtonOption[] = [];
     const seenKinds = new Set<string>();
+    const hasAppleHandler = params.HasAppleSignInHandler ?? GetAppleSignInHandler() !== null;
+    const hasOidcHandler = params.HasOidcSignInHandler ?? GetOidcSignInHandler() !== null;
 
     if (params.DiscoveredProviders.length > 0) {
         for (const provider of params.DiscoveredProviders) {
             const kind = classifyProviderKind(provider);
-            const ready =
-                kind === 'auth0'
-                    ? params.Auth0Ready || Boolean(provider.domain && provider.clientId)
-                    : kind === 'msal'
-                      ? params.MsalReady || Boolean(provider.clientId)
-                      : kind === 'apple'
-                        ? params.AppleSignInEnabled
-                        : Boolean(provider.issuer || provider.domain);
-            if (kind === 'apple' && !params.AppleSignInEnabled) {
+
+            if (kind === 'apple') {
+                if (!params.AppleSignInEnabled || !hasAppleHandler) {
+                    continue;
+                }
+                seenKinds.add('apple');
+                options.push({
+                    Key: `apple:${provider.name.toLowerCase()}`,
+                    Kind: 'apple',
+                    DisplayName: provider.displayName,
+                    ProviderName: provider.name,
+                    Ready: true,
+                    IsDefault: provider.isDefault,
+                    FromCatalog: true,
+                    ...(provider.clientId ? { ClientId: provider.clientId } : {}),
+                });
                 continue;
             }
-            seenKinds.add(kind);
+
+            if (kind === 'oidc') {
+                if (!hasOidcHandler) {
+                    continue;
+                }
+                const hasEndpoint = Boolean(provider.issuer || provider.domain);
+                if (!hasEndpoint) {
+                    continue;
+                }
+                seenKinds.add('oidc');
+                options.push({
+                    Key: `oidc:${provider.name.toLowerCase()}`,
+                    Kind: 'oidc',
+                    DisplayName: provider.displayName,
+                    ProviderName: provider.name,
+                    Ready: true,
+                    IsDefault: provider.isDefault,
+                    FromCatalog: true,
+                    ...(provider.clientId ? { ClientId: provider.clientId } : {}),
+                    ...(provider.domain ? { Domain: provider.domain } : {}),
+                    ...(provider.issuer ? { Issuer: provider.issuer } : {}),
+                    ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+                });
+                continue;
+            }
+
+            if (kind === 'auth0') {
+                const domain = extractHostFromUrlOrDomain(provider.domain ?? provider.issuer);
+                const clientId = provider.clientId?.trim() || undefined;
+                const ready = Boolean(domain && clientId);
+                seenKinds.add('auth0');
+                options.push({
+                    Key: `auth0:${provider.name.toLowerCase()}`,
+                    Kind: 'auth0',
+                    DisplayName: provider.displayName,
+                    ProviderName: provider.name,
+                    Ready: ready,
+                    IsDefault: provider.isDefault,
+                    FromCatalog: true,
+                    ...(clientId ? { ClientId: clientId } : {}),
+                    ...(domain ? { Domain: domain } : {}),
+                    ...(provider.issuer ? { Issuer: provider.issuer } : {}),
+                    ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+                });
+                continue;
+            }
+
+            // kind === 'msal'
+            const authority = ResolveMsalAuthorityFromProvider({
+                Issuer: provider.issuer,
+                Domain: provider.domain,
+            });
+            const clientId = provider.clientId?.trim() || undefined;
+            const ready = Boolean(clientId && authority);
+            seenKinds.add('msal');
             options.push({
-                Key: `${kind}:${provider.name.toLowerCase()}`,
-                Kind: kind,
+                Key: `msal:${provider.name.toLowerCase()}`,
+                Kind: 'msal',
                 DisplayName: provider.displayName,
                 ProviderName: provider.name,
                 Ready: ready,
                 IsDefault: provider.isDefault,
-                ...(provider.clientId ? { ClientId: provider.clientId } : {}),
+                FromCatalog: true,
+                ...(clientId ? { ClientId: clientId } : {}),
                 ...(provider.domain ? { Domain: provider.domain } : {}),
-                ...(provider.issuer ? { Issuer: provider.issuer } : {}),
+                ...(authority ? { Issuer: authority } : {}),
+                ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
             });
         }
     } else {
@@ -179,22 +418,24 @@ export function ResolveLoginAuthOptions(params: ResolveLoginAuthOptionsParams): 
             Kind: 'auth0',
             DisplayName: 'Auth0',
             ProviderName: 'auth0',
-            Ready: params.Auth0Ready,
+            Ready: params.Auth0Configured && params.Auth0Ready,
             IsDefault: true,
+            FromCatalog: false,
         });
         options.push({
             Key: 'msal:default',
             Kind: 'msal',
             DisplayName: 'Microsoft',
             ProviderName: 'msal',
-            Ready: params.MsalReady,
+            Ready: params.MsalConfigured && params.MsalReady,
             IsDefault: false,
+            FromCatalog: false,
         });
         seenKinds.add('auth0');
         seenKinds.add('msal');
     }
 
-    if (params.AppleSignInEnabled && !seenKinds.has('apple')) {
+    if (params.AppleSignInEnabled && hasAppleHandler && !seenKinds.has('apple')) {
         options.push({
             Key: 'apple:capability',
             Kind: 'apple',
@@ -202,6 +443,7 @@ export function ResolveLoginAuthOptions(params: ResolveLoginAuthOptionsParams): 
             ProviderName: 'apple',
             Ready: true,
             IsDefault: false,
+            FromCatalog: false,
         });
     }
 

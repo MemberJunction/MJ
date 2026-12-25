@@ -19,7 +19,11 @@ export const ActivityIndicator = 'ActivityIndicator';
 export const KeyboardAvoidingView = 'KeyboardAvoidingView';
 export const Keyboard = { addListener: vi.fn(() => ({ remove: vi.fn() })) };
 export const StyleSheet = { create: <T>(styles: T): T => styles, hairlineWidth: 0.5, absoluteFillObject: {} };
-export const Linking = { openURL: vi.fn(() => Promise.resolve(true)) };
+export const Linking = {
+    openURL: vi.fn(() => Promise.resolve(true)),
+    getInitialURL: vi.fn(() => Promise.resolve(null as string | null)),
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+};
 export const Platform = {
     OS: 'ios' as const,
     select: <T>(options: { ios?: T; android?: T; default?: T }): T | undefined =>

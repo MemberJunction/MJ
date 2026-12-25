@@ -8,19 +8,26 @@ import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 export interface DesktopHandoffBannerProps {
     readonly BrandDisplayName: string;
     readonly BrandExplorerUrl?: string | null;
+    readonly WorkspaceExplorerUrl?: string | null;
+    readonly StampedDefaultServerUrl?: string | null;
     readonly ActiveServerUrl?: string | null;
+    readonly HasSwitchedServer?: boolean;
     readonly DeepLinkPath?: string | null;
     readonly OnOpenUrl?: (url: string) => Promise<void>;
 }
 
 /**
  * Compact "Continue on Desktop" handoff pill/banner on Mobile Home so users can seamlessly
- * open deep analytical views in Desktop Explorer using the active brand / workspace URL.
+ * open deep analytical views in Desktop Explorer using the active workspace's Explorer URL
+ * (hiding cleanly after a Tier 1 server switch when the target workspace publishes no Explorer URL).
  */
 export function DesktopHandoffBanner({
     BrandDisplayName,
     BrandExplorerUrl,
+    WorkspaceExplorerUrl,
+    StampedDefaultServerUrl,
     ActiveServerUrl,
+    HasSwitchedServer,
     DeepLinkPath,
     OnOpenUrl,
 }: DesktopHandoffBannerProps) {
@@ -28,7 +35,10 @@ export function DesktopHandoffBanner({
     const styles = UseThemedStyles(createStyles);
     const targetUrl = ResolveDesktopExplorerUrl({
         BrandExplorerUrl,
+        WorkspaceExplorerUrl,
+        StampedDefaultServerUrl,
         ActiveServerUrl,
+        HasSwitchedServer,
         DeepLinkPath,
     });
 

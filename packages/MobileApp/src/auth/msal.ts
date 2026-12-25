@@ -2,18 +2,10 @@
  * MSAL (Microsoft Authentication Library) auth for the mobile app.
  *
  * Uses `expo-auth-session` to implement the OAuth Authorization Code + PKCE
- * flow against Azure AD's OIDC endpoint. We never use the native MSAL SDK
- * (which would require a custom Expo dev client). The result is a self-
- * contained OIDC flow that returns an idToken — the same token MJ Explorer
- * uses today.
- *
- * Token lifecycle:
- *   - On sign-in, exchange the auth code for an idToken + accessToken + refreshToken.
- *   - Persist the bundle in expo-secure-store (keychain on iOS).
- *   - On reload, restore the bundle and refresh if the idToken is near expiry.
- *   - On 401 from MJAPI, refresh and retry once.
- *
- * Required Azure AD setup (see src/config/env.ts for the checklist).
+ * flow against Azure AD / Entra ID OIDC endpoints. Supports both static
+ * `Env.msal*` configuration and dynamic per-workspace configs discovered via
+ * `GET /auth/providers` (Tier 1 Container builds). Persists `authority`, `clientId`,
+ * `scopes`, and `serverUrl` with the tokens for accurate refresh and host binding.
  */
 
 import {
@@ -27,10 +19,18 @@ import {
 } from 'expo-auth-session';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { AssertMsalConfigured, Env } from '@/config/env';
+import { AreSameMobileServerEndpoints, BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
+import { AssertMsalConfigured, DEFAULT_MSAL_SCOPES, Env } from '@/config/env';
 
 /** expo-secure-store key holding the persisted MSAL token bundle (JSON). */
 const STORE_KEY = 'mj-msal-tokens';
+
+/** Runtime MSAL/Entra provider configuration (from `GET /auth/providers` or `Env`). */
+export interface MsalProviderConfig {
+    readonly Authority: string;
+    readonly ClientId: string;
+    readonly Scopes?: readonly string[];
+}
 
 /** Persisted MSAL/Azure AD token bundle. */
 export type MJAuthTokens = {
@@ -39,11 +39,44 @@ export type MJAuthTokens = {
     refreshToken?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
     /** Epoch ms when idToken expires (or 0 if unknown). */
     expiresAt: number;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+    /** Entra ID authority URL that issued these tokens (used for refresh). */
+    authority?: string;  // case-violation-ok-legacy-back-compat: persisted SecureStore JSON token shape
+    /** Entra ID client ID that issued these tokens (used for refresh). */
+    clientId?: string;  // case-violation-ok-legacy-back-compat: persisted SecureStore JSON token shape
+    /** OAuth scopes requested when minting these tokens (used for refresh). */
+    scopes?: string[];  // case-violation-ok-legacy-back-compat: persisted SecureStore JSON token shape
+    /** Normalized MJAPI server base URL this token bundle is bound to. */
+    serverUrl?: string;  // case-violation-ok-legacy-back-compat: persisted SecureStore JSON token shape
 };
+
+function normalizeMsalAuthority(rawAuthority: string): string {
+    return rawAuthority
+        .trim()
+        .replace(/\/+$/, '')
+        .replace(/\/oauth2\/v2\.0(?:\/(?:authorize|token|logout))?$/i, '')
+        .replace(/\/v2\.0$/i, '');
+}
+
+function resolveEffectiveMsalConfig(override?: Partial<MsalProviderConfig>): MsalProviderConfig {
+    if (override && (override.Authority !== undefined || override.ClientId !== undefined)) {
+        const authority = normalizeMsalAuthority(override.Authority ?? '');
+        const clientId = (override.ClientId ?? '').trim();
+        if (!authority || !clientId) {
+            throw new Error('Discovered Microsoft provider is missing required authority/issuer or clientId.');
+        }
+        const scopes = override.Scopes && override.Scopes.length > 0 ? [...override.Scopes] : [...DEFAULT_MSAL_SCOPES];
+        return { Authority: authority, ClientId: clientId, Scopes: scopes };
+    }
+    AssertMsalConfigured();
+    return {
+        Authority: normalizeMsalAuthority(Env.msalAuthority),
+        ClientId: Env.msalClientId,
+        Scopes: [...Env.msalScopes],
+    };
+}
 
 /**
  * The redirect URI is built from our app's `scheme` in app.json (`memberjunction` by default).
- * Computed from Expo config — the same value is registered in Azure AD (`memberjunction://auth`).
  */
 export function GetRedirectUri(): string {
     const rawScheme = Constants.expoConfig?.scheme;
@@ -61,41 +94,45 @@ export function getRedirectUri(): string {
 
 /**
  * Build the OIDC discovery document (authorize/token/logout endpoints) for the
- * configured Azure AD authority (`Env.msalAuthority`).
+ * supplied Entra ID authority (or `Env.msalAuthority` when omitted).
  */
-export function GetDiscovery(): DiscoveryDocument {
-    AssertMsalConfigured();
+export function GetDiscovery(authorityOverride?: string): DiscoveryDocument {
+    const authority = authorityOverride
+        ? normalizeMsalAuthority(authorityOverride)
+        : (AssertMsalConfigured(), normalizeMsalAuthority(Env.msalAuthority));
+    if (!authority) {
+        throw new Error('Microsoft authority is required.');
+    }
     return {
-        authorizationEndpoint: `${Env.msalAuthority}/oauth2/v2.0/authorize`,
-        tokenEndpoint: `${Env.msalAuthority}/oauth2/v2.0/token`,
-        endSessionEndpoint: `${Env.msalAuthority}/oauth2/v2.0/logout`,
+        authorizationEndpoint: `${authority}/oauth2/v2.0/authorize`,
+        tokenEndpoint: `${authority}/oauth2/v2.0/token`,
+        endSessionEndpoint: `${authority}/oauth2/v2.0/logout`,
     };
 }
 
 /** @deprecated Use {@link GetDiscovery}. */
-export function getDiscovery(): DiscoveryDocument {
-    return GetDiscovery();
+export function getDiscovery(authorityOverride?: string): DiscoveryDocument {
+    return GetDiscovery(authorityOverride);
 }
 
 /**
  * Build the AuthRequest. PKCE is enabled by default in expo-auth-session.
  */
-export function BuildAuthRequest(): AuthRequest {
-    AssertMsalConfigured();
+export function BuildAuthRequest(config?: Partial<MsalProviderConfig>): AuthRequest {
+    const resolved = resolveEffectiveMsalConfig(config);
     return new AuthRequest({
-        clientId: Env.msalClientId,
-        scopes: [...Env.msalScopes],
+        clientId: resolved.ClientId,
+        scopes: [...(resolved.Scopes ?? DEFAULT_MSAL_SCOPES)],
         redirectUri: GetRedirectUri(),
         responseType: ResponseType.Code,
         usePKCE: true,
-        // Force a fresh consent on first run to avoid silent-failure surprises.
         prompt: undefined,
     });
 }
 
 /** @deprecated Use {@link BuildAuthRequest}. */
-export function buildAuthRequest(): AuthRequest {
-    return BuildAuthRequest();
+export function buildAuthRequest(config?: Partial<MsalProviderConfig>): AuthRequest {
+    return BuildAuthRequest(config);
 }
 
 /**
@@ -106,7 +143,6 @@ function readJwtExp(jwt: string): number {
     try {
         const [, payloadB64] = jwt.split('.');
         if (!payloadB64) return 0;
-        // expo-crypto doesn't ship atob; do a minimal base64url decode ourselves.
         const b64 = payloadB64.replace(/-/g, '+').replace(/_/g, '/');
         const padded = b64 + '='.repeat((4 - b64.length % 4) % 4);
         const decoded = globalThis.atob ? globalThis.atob(padded) : Buffer.from(padded, 'base64').toString('binary');
@@ -119,43 +155,85 @@ function readJwtExp(jwt: string): number {
 }
 
 /** Normalize an expo-auth-session token response into an {@link MJAuthTokens} bundle. */
-function bundleFromResponse(resp: TokenResponse): MJAuthTokens {
+function bundleFromResponse(
+    resp: TokenResponse,
+    meta: { readonly Authority: string; readonly ClientId: string; readonly Scopes: readonly string[]; readonly ServerUrl?: string },
+): MJAuthTokens {
     const idToken = resp.idToken ?? '';
+    const normalizedServer = meta.ServerUrl ? BuildMobileApiBaseUrl(meta.ServerUrl) : undefined;
     return {
         idToken,
         accessToken: resp.accessToken,
         refreshToken: resp.refreshToken,
         expiresAt: readJwtExp(idToken),
+        authority: meta.Authority,
+        clientId: meta.ClientId,
+        scopes: [...meta.Scopes],
+        ...(normalizedServer ? { serverUrl: normalizedServer } : {}),
     };
 }
 
 /**
- * Complete the OAuth flow: exchange the auth code for tokens and persist them.
- * Called from the React UI after `request.promptAsync()` resolves with a code.
- * @param code The authorization code from the redirect.
- * @param codeVerifier The PKCE verifier generated for this request.
- * @returns The exchanged (and persisted) {@link MJAuthTokens}.
- * @throws If the token endpoint rejects the exchange.
+ * Complete the OAuth flow: exchange the auth code for tokens and persist them
+ * along with the provider's authority/clientId/scopes and bound `serverUrl`.
  */
-export async function ExchangeCodeForTokens(code: string, codeVerifier: string): Promise<MJAuthTokens> {
-    AssertMsalConfigured();
+export async function ExchangeCodeForTokens(
+    code: string,
+    codeVerifier: string,
+    config?: Partial<MsalProviderConfig>,
+    serverUrl?: string,
+): Promise<MJAuthTokens> {
+    const resolved = resolveEffectiveMsalConfig(config);
     const resp = await exchangeCodeAsync(
         {
-            clientId: Env.msalClientId,
+            clientId: resolved.ClientId,
             code,
             redirectUri: GetRedirectUri(),
             extraParams: { code_verifier: codeVerifier },
         },
-        GetDiscovery(),
+        GetDiscovery(resolved.Authority),
     );
-    const tokens = bundleFromResponse(resp);
+    const tokens = bundleFromResponse(resp, {
+        Authority: resolved.Authority,
+        ClientId: resolved.ClientId,
+        Scopes: resolved.Scopes ?? DEFAULT_MSAL_SCOPES,
+        ServerUrl: serverUrl,
+    });
     await PersistTokens(tokens);
     return tokens;
 }
 
 /** @deprecated Use {@link ExchangeCodeForTokens}. */
-export async function exchangeCodeForTokens(code: string, codeVerifier: string): Promise<MJAuthTokens> {
-    return ExchangeCodeForTokens(code, codeVerifier);
+export async function exchangeCodeForTokens(
+    code: string,
+    codeVerifier: string,
+    config?: Partial<MsalProviderConfig>,
+    serverUrl?: string,
+): Promise<MJAuthTokens> {
+    return ExchangeCodeForTokens(code, codeVerifier, config, serverUrl);
+}
+
+/**
+ * Executes a full MSAL/Entra PKCE sign-in flow using the provided runtime config
+ * (e.g. from `GET /auth/providers`) and binds the resulting tokens to `serverUrl`.
+ */
+export async function SignInWithMsalProvider(
+    config?: Partial<MsalProviderConfig>,
+    serverUrl?: string,
+): Promise<MJAuthTokens> {
+    const resolved = resolveEffectiveMsalConfig(config);
+    const discovery = GetDiscovery(resolved.Authority);
+    const request = BuildAuthRequest(resolved);
+    const result = await request.promptAsync(discovery);
+    if (result.type !== 'success') {
+        const reason = result.type === 'error' ? result.error?.message : result.type;
+        throw new Error(`Sign-in cancelled or failed: ${reason ?? 'unknown'}`);
+    }
+    const code = result.params.code;
+    if (!code) throw new Error('No auth code returned by the provider.');
+    const verifier = request.codeVerifier;
+    if (!verifier) throw new Error('PKCE code verifier missing — auth request not configured correctly.');
+    return ExchangeCodeForTokens(code, verifier, resolved, serverUrl);
 }
 
 /** Persist the token bundle to expo-secure-store (keychain on iOS). */
@@ -170,7 +248,6 @@ export async function persistTokens(tokens: MJAuthTokens): Promise<void> {
 
 /**
  * Load the persisted token bundle from secure-store.
- * @returns The stored {@link MJAuthTokens}, or `null` if absent/unreadable.
  */
 export async function LoadStoredTokens(): Promise<MJAuthTokens | null> {
     try {
@@ -198,24 +275,52 @@ export async function clearStoredTokens(): Promise<void> {
 }
 
 /**
- * Use the refresh token to get a fresh idToken/accessToken. Throws if the
- * refresh token is missing or rejected.
+ * Checks whether stored MSAL tokens belong to the active MJAPI server URL.
+ */
+export function DoesMsalTokenMatchServer(
+    tokens: MJAuthTokens | null,
+    activeServerUrl: string,
+): boolean {
+    if (!tokens) return false;
+    if (!tokens.serverUrl) return true; // Legacy pre-binding token
+    return AreSameMobileServerEndpoints(tokens.serverUrl, activeServerUrl);
+}
+
+/**
+ * Use the refresh token to get a fresh idToken/accessToken using the stored provider's
+ * authority/clientId/scopes (or `Env` fallback), preserving its server binding.
  */
 export async function RefreshTokens(): Promise<MJAuthTokens> {
-    AssertMsalConfigured();
     const current = await LoadStoredTokens();
     if (!current?.refreshToken) {
         throw new Error('No refresh token stored — user must re-authenticate.');
     }
+    const resolved =
+        current.authority && current.clientId
+            ? resolveEffectiveMsalConfig({
+                  Authority: current.authority,
+                  ClientId: current.clientId,
+                  Scopes: current.scopes,
+              })
+            : resolveEffectiveMsalConfig();
+
     const resp = await refreshAsync(
         {
-            clientId: Env.msalClientId,
+            clientId: resolved.ClientId,
             refreshToken: current.refreshToken,
-            scopes: [...Env.msalScopes],
+            scopes: [...(resolved.Scopes ?? DEFAULT_MSAL_SCOPES)],
         },
-        GetDiscovery(),
+        GetDiscovery(resolved.Authority),
     );
-    const tokens = bundleFromResponse(resp);
+    const tokens = bundleFromResponse(resp, {
+        Authority: resolved.Authority,
+        ClientId: resolved.ClientId,
+        Scopes: resolved.Scopes ?? DEFAULT_MSAL_SCOPES,
+        ServerUrl: current.serverUrl,
+    });
+    if (!tokens.refreshToken && current.refreshToken) {
+        tokens.refreshToken = current.refreshToken;
+    }
     await PersistTokens(tokens);
     return tokens;
 }
@@ -227,13 +332,11 @@ export async function refreshTokens(): Promise<MJAuthTokens> {
 
 /**
  * Returns a usable idToken — refreshes if expired or near-expiry.
- * Throws if no tokens are stored or refresh fails.
  */
 export async function GetValidIdToken(): Promise<string> {
     const current = await LoadStoredTokens();
     if (!current) throw new Error('No tokens stored.');
     const nowMs = Date.now();
-    // Refresh if expired or within 60s of expiry
     if (!current.expiresAt || current.expiresAt - nowMs < 60_000) {
         const refreshed = await RefreshTokens();
         return refreshed.idToken;
@@ -247,15 +350,11 @@ export async function getValidIdToken(): Promise<string> {
 }
 
 /**
- * Whether a bundle should be treated as expired (missing, or within 60s of
- * `expiresAt`). Unknown expiry (`expiresAt === 0`) is treated as NOT expired —
- * defer to the server.
- * @param tokens The bundle to test (or `null`).
- * @returns `true` when the caller should refresh / re-authenticate.
+ * Whether a bundle should be treated as expired (missing, or within 60s of `expiresAt`).
  */
 export function IsExpired(tokens: MJAuthTokens | null): boolean {
     if (!tokens) return true;
-    if (!tokens.expiresAt) return false; // unknown expiry — let server tell us
+    if (!tokens.expiresAt) return false;
     return tokens.expiresAt - Date.now() < 60_000;
 }
 
