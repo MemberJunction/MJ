@@ -18,7 +18,8 @@ import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDe
 import { ValidateISAHierarchyRules, LogISAValidationIssues } from './isa-validation';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
-import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
+import { ComputeSchemasToExcludeForIncludeList } from './schema-scope';
+import { EntitiesNotInExcludedSchemas, EntityInCustomBaseViewRefreshScope, SchemaNameInList, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
 import { ManageMetadataBase, ViewRegenEntry } from './manage-metadata';
 
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -37,19 +38,6 @@ export const SPType = {
   } as const;
 
 export type SPType = typeof SPType[keyof typeof SPType];
-
-/**
- * Entities whose SchemaName is not in excludeSchemas (case-insensitive).
- * This is the CodeGen run's in-scope set: SQL objects and GRANTs are
- * generated and executed only for these. excludeSchemas means "not this run".
- */
-export function EntitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
-    entities: T[],
-    excludeSchemas: string[],
-): T[] {
-    const exclude = new Set(excludeSchemas.map((s) => s.toLowerCase()));
-    return entities.filter((e) => !exclude.has(e.SchemaName.toLowerCase()));
-}
 
 /** @deprecated Use {@link EntitiesNotInExcludedSchemas}. */
 export function entitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
@@ -4727,7 +4715,7 @@ export class SQLCodeGenBase {
         this.declaredColumns = null;
         this.computedMoves = new ComputedMoves();
         this.selfLinkSelects = new Map();
-        const run = await this.createDeclaredColumnRun(pool);
+        const run = await this.createDeclaredColumnRun(pool, configInfo.excludeSchemas);
         if (!run) {
             this.RecordSQLPassStepFailure('Declared columns', 'The Configuration of one or more entities could not be read');
             return false;
@@ -5022,7 +5010,7 @@ export class SQLCodeGenBase {
      * captured view has the entity's declared columns. Throws when a declaration cannot be applied.
      */
     public async CaptureEntitySQL(options: Parameters<SQLCodeGenBase['GenerateSingleEntitySQLToSeparateFiles']>[0]) {
-        const run = await this.createDeclaredColumnRun(options.pool);
+        const run = await this.createDeclaredColumnRun(options.pool, this.CaptureExcludedSchemas(options.entity));
         if (!run) throw new Error('The Configuration of one or more entities could not be read');
         this.declaredColumns = run.IsEmpty ? null : run;
         this.computedMoves = new ComputedMoves();
@@ -5032,13 +5020,27 @@ export class SQLCodeGenBase {
         return captured;
     }
 
+    /**
+     * The schemas a capture leaves alone: those a run would, except the captured entity's own, whose
+     * view the capture does write. `includeSchemas` is resolved here because no run has done it, and
+     * without touching the configuration, which the caller reads too.
+     */
+    protected CaptureExcludedSchemas(entity: EntityInfo): string[] {
+        const excluded = configInfo.excludeSchemas;
+        const included = configInfo.includeSchemas ?? [];
+        const all = new Metadata().Entities.map(e => e.SchemaName); // global-provider-ok: codegen runs offline against a single provider
+        const outside = included.length > 0 ? ComputeSchemasToExcludeForIncludeList(all, included, excluded) : [];
+        return [...excluded, ...outside].filter(schema => !SchemaNameInList(schema, [entity.SchemaName]));
+    }
+
     /** The declared columns as the database and the file state them now, or null if unreadable. */
-    protected async createDeclaredColumnRun(pool: CodeGenConnection): Promise<DeclaredColumnRun | null> {
+    protected async createDeclaredColumnRun(pool: CodeGenConnection, excludeSchemas: readonly string[]): Promise<DeclaredColumnRun | null> {
         const manageMD = MJGlobal.Instance.ClassFactory.CreateInstance<ManageMetadataBase>(ManageMetadataBase)!;
-        if (!await manageMD.LoadEntityDeclarations(pool)) return null;
+        if (!await manageMD.LoadEntityDeclarations(pool, excludeSchemas)) return null;
         const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
         return new DeclaredColumnRun({
             Entities: md.Entities,
+            ExcludeSchemas: excludeSchemas,
             File: ManageMetadataBase.GetFileSchemaInfo(),
             Platform: this._dbProvider.PlatformKey,
             RetractRemovedFileColumns: configInfo.retractRemovedSoftKeys === true,

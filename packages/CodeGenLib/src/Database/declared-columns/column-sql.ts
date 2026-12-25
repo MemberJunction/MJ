@@ -27,7 +27,8 @@ export interface ViewColumn {
 /** An entity a subquery or a `Sources` entry can name. */
 export interface SourceEntity {
     Name: string;
-    PrimaryKey: string;
+    /** Null when the entity has no primary key. */
+    PrimaryKey: string | null;
     Columns: ReadonlyMap<string, { Name: string; Kind: DeclaredColumnKind }>;
 }
 
@@ -82,6 +83,7 @@ function subquerySources(analysis: DeclaredParsedAnalysis, column: IDeclaredColu
             if (column.Sources === undefined) return fail(`it reads "${written}", which is not an entity's table or view. List what it reads in "Sources", even as [].`);
             continue;
         }
+        if (entity.PrimaryKey === null) return fail(`it reads "${written}", but the entity "${entity.Name}" has no primary key. Declare one for it in "PrimaryKey" of additionalSchemaInfo, or read another entity.`);
         const read = analysis.TableColumns.filter(c => lower(c.Table) === lower(table.Table) && lower(c.Schema ?? '') === lower(table.Schema ?? ''));
         for (const { Column } of read) {
             const field = entity.Columns.get(lower(Column));

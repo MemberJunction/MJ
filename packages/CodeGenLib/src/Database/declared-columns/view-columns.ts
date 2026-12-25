@@ -23,7 +23,7 @@ export function SourceEntityOf(entity: EntityInfo, extraColumns: readonly string
     for (const name of extraColumns) {
         if (!columns.has(lower(name))) columns.set(lower(name), { Name: name, Kind: 'other' });
     }
-    const key = entity.FirstPrimaryKey.Name; // first-pk-ok: a correlated subquery joins on one column, like any foreign-key target
+    const key = entity.FirstPrimaryKey?.Name ?? null; // first-pk-ok: a correlated subquery joins on one column, like any foreign-key target
     return { Name: entity.Name, PrimaryKey: key, Columns: columns };
 }
 

@@ -16,7 +16,7 @@ export interface EntityConfigurationRow {
 export interface LoadedDeclarations {
     Entities: DeclaringEntity[];
     /** Entities whose `Configuration` could not be read. Their declarations are unknown, not absent. */
-    Unreadable: string[];
+    Unreadable: Pick<EntityConfigurationRow, 'Name' | 'SchemaName'>[];
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -40,7 +40,7 @@ export function ParseEntityDeclarations(rows: EntityConfigurationRow[]): LoadedD
             });
         }
         catch {
-            loaded.Unreadable.push(row.Name);
+            loaded.Unreadable.push({ Name: row.Name, SchemaName: row.SchemaName });
         }
     }
     return loaded;

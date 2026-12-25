@@ -124,7 +124,7 @@ describe('ManageMetadata: additionalSchemaInfo from both places', () => {
         const connection = new RecordingConnection();
         const row = (Name: string, Configuration: string) => ({ Name, SchemaName: 'app', BaseTable: Name, Configuration });
         connection.Recordsets = [[/Configuration/, [row('Good', '{"AdditionalSchemaInfo":{}}'), row('Bad', '{')]]];
-        expect(await manage().LoadEntityDeclarations(connection.Pool)).toBe(false);
+        expect(await manage().LoadEntityDeclarations(connection.Pool, [])).toBe(false);
         expect(ManageMetadataBase.EntityDeclarations.map(e => e.Name)).toEqual(['Good']);
         expect(logged.errors[0]).toContain('Entity Bad');
     });

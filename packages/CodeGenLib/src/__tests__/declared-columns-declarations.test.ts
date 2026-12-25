@@ -179,7 +179,7 @@ describe('ParseEntityDeclarations', () => {
 
     it.each(['{not json', '[1]', '"text"', '{"AdditionalSchemaInfo":[1]}', '{"AdditionalSchemaInfo":"x"}'])(
         'reports %s as unreadable rather than as declaring nothing', configuration => {
-            expect(ParseEntityDeclarations([row(configuration, 'Bad')])).toEqual({ Entities: [], Unreadable: ['Bad'] });
+            expect(ParseEntityDeclarations([row(configuration, 'Bad')])).toEqual({ Entities: [], Unreadable: [{ Name: 'Bad', SchemaName: 'app' }] });
         });
 });
 

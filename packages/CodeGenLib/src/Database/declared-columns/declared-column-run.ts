@@ -8,6 +8,7 @@ import type { DeclaredTableName } from '@memberjunction/sql-parser';
 import { DeclarationError, type ColumnPlatform } from './column-declaration';
 import { ComposeColumnSQL, type ComposedColumn, type ViewColumn } from './column-sql';
 import { ResolveDeclaredColumns, type ResolvedColumn } from './resolve-columns';
+import { EntitiesNotInExcludedSchemas } from '../schema-filters';
 import { FileColumnDeclarations, IsFieldSettingsEntry, type SchemaInfoConfig } from './schema-declarations';
 import { EntityForTable, SourceEntityOf } from './view-columns';
 import type { ViewDependency } from './view-order';
@@ -15,6 +16,8 @@ import type { ViewDependency } from './view-order';
 export interface DeclaredColumnRunInputs {
     /** Every entity, so sources on entities outside this run resolve. */
     Entities: readonly EntityInfo[];
+    /** Nothing is declared or checked for entities in these schemas. Only what is applied to them counts. */
+    ExcludeSchemas: readonly string[];
     File: SchemaInfoConfig | null;
     Platform: ColumnPlatform;
     RetractRemovedFileColumns: boolean;
@@ -63,9 +66,13 @@ export class DeclaredColumnRun {
     private readonly byEntity = new Map<string, EntityColumns>();
     private readonly composed = new Map<string, Map<string, ComposedColumn>>();
     private readonly copies = new Map<string, NameCopy>();
+    /** Lower-case names of the entities whose declarations apply. */
+    private readonly inScope: ReadonlySet<string>;
 
     constructor(private readonly inputs: DeclaredColumnRunInputs) {
-        for (const entity of inputs.Entities) this.resolveEntity(entity);
+        const managed = EntitiesNotInExcludedSchemas(inputs.Entities, inputs.ExcludeSchemas);
+        this.inScope = new Set(managed.map(e => lower(e.Name)));
+        for (const entity of managed) this.resolveEntity(entity);
     }
 
     public get Platform(): ColumnPlatform {
@@ -217,11 +224,19 @@ export class DeclaredColumnRun {
         this.copies.set(this.copyKey(copy.EntityName, copy.Alias), copy);
     }
 
+    /** True for a column of an entity out of scope that CodeGen's record there calls declared, or a copy of one. */
+    private hasAppliedRecord(entityName: string, fieldName: string): boolean {
+        if (this.inScope.has(lower(entityName))) return false;
+        const entity = this.inputs.Entities.find(e => lower(e.Name) === lower(entityName));
+        return !!entity?.Fields.some(f => lower(f.Name) === lower(fieldName) && recordOf(f));
+    }
+
     /** The foreign-key names that copy a declared column, directly or through other copies. */
     public CopiesOfDeclared(): NameCopy[] {
         const all = [...this.copies.values()];
         const found = new Set<NameCopy>();
         const isDeclaredSource = (copy: NameCopy): boolean => {
+            if (this.hasAppliedRecord(copy.RelatedEntityName, copy.SourceField)) return true;
             if (this.For(copy.RelatedEntityName)?.Columns.some(c => lower(c.Column.Name) === lower(copy.SourceField))) return true;
             const upstream = this.copies.get(this.copyKey(copy.RelatedEntityName, copy.SourceField));
             return !!upstream && found.has(upstream);

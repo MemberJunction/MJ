@@ -21,7 +21,7 @@ import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
 import { ApplyIncludeSchemaScope, FindUnmatchedIncludeSchemas } from "./schema-scope";
-import { EntityInCustomBaseViewRefreshScope } from "./schema-filters";
+import { EntitiesNotInExcludedSchemas, EntityInCustomBaseViewRefreshScope } from "./schema-filters";
 import { BuildHealSchemaRoutineParams, GetAuthoredExcludeSchemas, SnapshotAuthoredExcludeSchemas } from "./heal-schema-params";
 import { JSON_VALIDATOR_CATEGORY_NAME, JSONCheckStore, JSONCheckTranslator, JSONFieldRow, JSONValidatorResult, ResolveJSONCheckValidators } from "./json-check-validators";
 import { AdvancedGeneration, EntityDescriptionResult, EntityDisplayNameResult, EntityNameResult, SmartFieldIdentificationResult, FormLayoutResult, VirtualEntityDecorationResult, IsPlausibleEntityName } from "../Misc/advanced_generation";
@@ -1075,23 +1075,24 @@ export class ManageMetadataBase {
    /**
     * Reads every entity's `Configuration.AdditionalSchemaInfo`, so each reader of
     * additionalSchemaInfo sees both places.
-    * @returns false when an entity's `Configuration` cannot be read
+    * @returns false when the `Configuration` of an entity outside `excludeSchemas` cannot be read
     */
-   public async LoadEntityDeclarations(pool: CodeGenConnection): Promise<boolean> {
+   public async LoadEntityDeclarations(pool: CodeGenConnection, excludeSchemas: readonly string[]): Promise<boolean> {
       const columns = ['Name', 'SchemaName', 'BaseTable', 'Configuration'].map(c => this.qi(c)).join(', ');
       const sql = `SELECT ${columns} FROM ${this.qs(MjCoreSchema(), 'Entity')} WHERE ${this.qi('Configuration')} IS NOT NULL`;
       const result = await this.runQuery(pool, sql);
       const loaded = ParseEntityDeclarations((result.recordset ?? []) as EntityConfigurationRow[]);
       ManageMetadataBase.SetEntityDeclarations(loaded.Entities);
-      for (const name of loaded.Unreadable) {
-         logError(`   Entity ${name}: Configuration is not valid JSON, so its declarations cannot be read. Fix the value and push it again.`);
+      const failed = EntitiesNotInExcludedSchemas(loaded.Unreadable, excludeSchemas);
+      for (const { Name } of failed) {
+         logError(`   Entity ${Name}: Configuration is not valid JSON, so its declarations cannot be read. Fix the value and push it again.`);
       }
-      ManageMetadataBase._unreadableDeclarations = loaded.Unreadable.length > 0;
-      return loaded.Unreadable.length === 0;
+      ManageMetadataBase._unreadableDeclarations = loaded.Unreadable.map(e => e.Name);
+      return failed.length === 0;
    }
 
-   /** True when the last load could not read some entity's Configuration. */
-   private static _unreadableDeclarations = false;
+   /** Entities in any schema whose Configuration the last load could not read. */
+   private static _unreadableDeclarations: string[] = [];
 
    /** @deprecated Use {@link InvalidateSoftPKFKConfigCache}. */
    public static invalidateSoftPKFKConfigCache(): void {
@@ -2033,8 +2034,13 @@ export class ManageMetadataBase {
     */
    protected async retractRemovedConfigDeclarations(pool: CodeGenConnection, organicKeysBefore: OrganicKeyStateRow[] | null): Promise<boolean> {
       const config = ManageMetadataBase.GetSoftPKFKConfig();
-      if (!config || ManageMetadataBase._unreadableDeclarations) {
-         return true; // no file, or a declaration that cannot be read: never retract on that signal
+      if (!config) {
+         return true;
+      }
+      // What an unreadable Configuration declares is unknown, so nothing is retracted on that signal.
+      if (ManageMetadataBase._unreadableDeclarations.length > 0) {
+         logStatus(`   Not looking for declarations removed from additionalSchemaInfo: the Configuration of ${ManageMetadataBase._unreadableDeclarations.join(', ')} cannot be read`);
+         return true;
       }
       try {
          const plan = await this.buildConfigRetractionPlan(pool, config, organicKeysBefore);
@@ -3412,6 +3418,7 @@ export class ManageMetadataBase {
       }
       const run = new DeclaredColumnRun({
          Entities: md.Entities,
+         ExcludeSchemas: configInfo.excludeSchemas ?? [],
          File: ManageMetadataBase.GetFileSchemaInfo(),
          Platform: this.dbProvider.PlatformKey,
          RetractRemovedFileColumns: configInfo.retractRemovedSoftKeys === true,
@@ -3448,8 +3455,7 @@ export class ManageMetadataBase {
       // An IS-A child's view selects the column from the same table.
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
       for (const { Entity } of computed.Records) {
-         const views = ViewsWithTableOf(Entity, md.Entities)
-            .filter(e => !configInfo.excludeSchemas?.some(s => s.toLowerCase() === e.SchemaName.toLowerCase())).map(e => e.Name);
+         const views = EntitiesNotInExcludedSchemas(ViewsWithTableOf(Entity, md.Entities), configInfo.excludeSchemas ?? []).map(e => e.Name);
          ManageMetadataBase.AddNewEntitiesToModifiedList(views);
          // Where views do not follow their table, the parent gets the field only once its own view is written.
          if (this.dbProvider.NeedsViewRefresh) continue;
@@ -3519,7 +3525,7 @@ export class ManageMetadataBase {
       // Very early FK check - before any operations
 
       // Entity declarations are read before anything that consults additionalSchemaInfo.
-      if (! await this.LoadEntityDeclarations(pool)) {
+      if (! await this.LoadEntityDeclarations(pool, excludeSchemas)) {
          bSuccess = false;
       }
 

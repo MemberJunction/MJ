@@ -907,6 +907,8 @@ Run `mj sync push`, then `mj codegen`.
 
 Rules:
 
+- Declarations, also those in `additionalSchemaInfo.json`, take effect only in schemas CodeGen manages, so a column
+  on a core entity needs `__mj` taken out of `excludeSchemas`.
 - Every declaration is checked before any view is written. A view that fails keeps its old definition and fields.
 - CodeGen records what it applied in `EntityField.Configuration.DeclaredColumn`. While `NewColumns` is missing
   (metadata not pushed yet) it rebuilds the column from that record. An empty list removes the columns.

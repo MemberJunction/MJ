@@ -32,7 +32,7 @@ function run(specs: EntitySpec[], inputs: Partial<DeclaredColumnRunInputs> = {})
     const world = useMetadata(specs);
     return {
         world,
-        run: new DeclaredColumnRun({ Entities: world.Entities, File: null, Platform: 'sqlserver', RetractRemovedFileColumns: false, ...inputs }),
+        run: new DeclaredColumnRun({ Entities: world.Entities, ExcludeSchemas: [], File: null, Platform: 'sqlserver', RetractRemovedFileColumns: false, ...inputs }),
     };
 }
 
