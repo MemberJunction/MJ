@@ -7517,4 +7517,229 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('F-4: prompts for optional host permission on ungranted active tab and retries scan after chrome.permissions.request({ origins }) grant', async () => {
+        const { panel } = createTestPanel();
+        let hostGranted = false;
+        const requestedOrigins: string[][] = [];
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 77, active: true, windowId: 1, url: 'https://www.linkedin.com/in/jane-doe' },
+                ]),
+                sendMessage: vi.fn(async () => {
+                    if (!hostGranted) {
+                        throw new Error('Could not establish connection. Receiving end does not exist.');
+                    }
+                    return {
+                        Url: 'https://www.linkedin.com/in/jane-doe',
+                        Hostname: 'www.linkedin.com',
+                        Title: 'Jane Doe | LinkedIn',
+                        ViewportWidth: 1280,
+                        ViewportHeight: 800,
+                        InteractiveElements: [],
+                        VisibleTextExcerpt: 'Jane Doe — Chief Architect',
+                        OpenGraph: {},
+                        SchemaOrgEntities: [],
+                        MetaTags: {},
+                        CapturedSignals: {},
+                        IsAuthOrMfaScreen: false,
+                        ActiveBackend: 'content-script',
+                        CapturedAtIso: new Date().toISOString(),
+                    };
+                }),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => {
+                    if (!hostGranted) {
+                        throw new Error(
+                            'Cannot access contents of the page. Extension manifest must request permission to access the respective host.'
+                        );
+                    }
+                    return [{ frameId: 0 }];
+                }),
+            },
+            permissions: {
+                contains: vi.fn(async () => hostGranted),
+                request: vi.fn(async (req: { origins?: string[] }) => {
+                    if (req.origins) {
+                        requestedOrigins.push(req.origins);
+                    }
+                    return hostGranted;
+                }),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            // 1. Initial scan without host grant sets PendingHostPermissionOrigin
+            await panel.ScanActiveTab();
+            expect(panel.PendingHostPermissionOrigin).toBe('https://www.linkedin.com/*');
+            expect(panel.PendingHostPermissionHostLabel).toBe('www.linkedin.com');
+            expect(panel.PageSnapshot).toBeNull();
+
+            // 2. User denies permission request -> banner remains visible
+            const denied = await panel.RequestActiveSiteHostPermission();
+            expect(denied).toBe(false);
+            expect(requestedOrigins).toEqual([['https://www.linkedin.com/*']]);
+            expect(panel.PendingHostPermissionOrigin).toBe('https://www.linkedin.com/*');
+
+            // 3. User grants permission request -> clears prompt and retries active tab scan
+            hostGranted = true;
+            const granted = await panel.RequestActiveSiteHostPermission();
+            expect(granted).toBe(true);
+            expect(requestedOrigins).toEqual([
+                ['https://www.linkedin.com/*'],
+                ['https://www.linkedin.com/*'],
+            ]);
+            expect(panel.PendingHostPermissionOrigin).toBeNull();
+            expect(panel.PageSnapshot?.Url).toBe('https://www.linkedin.com/in/jane-doe');
+            expect(panel.PageSnapshot?.Title).toBe('Jane Doe | LinkedIn');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('Cycle 2 F-5: shows not-supported message instead of Allow Site prompt for http:// tabs and origins uncovered by optional_host_permissions', async () => {
+        const templateSource = fs.readFileSync(SIDEPANEL_ROOT_PATH, 'utf8');
+        expect(templateSource).toContain('mj-host-permission-unsupported-banner');
+        expect(templateSource).toContain('UnsupportedHostPermissionMessage');
+
+        // Case 1: http:// tab under default https-only public-cws manifest optional_host_permissions
+        const { panel } = createTestPanel();
+        const requestSpy = vi.fn(async () => true);
+
+        vi.stubGlobal('chrome', {
+            runtime: {
+                getManifest: () => ({
+                    manifest_version: 3,
+                    host_permissions: ['https://portal.morecheese.example/*'],
+                    optional_host_permissions: ['https://*.linkedin.com/*', 'https://*/*'],
+                }),
+            },
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 88, active: true, windowId: 1, url: 'http://legacy-intranet.example.com/crm' },
+                ]),
+                sendMessage: vi.fn(async () => {
+                    throw new Error('Could not establish connection. Receiving end does not exist.');
+                }),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => {
+                    throw new Error(
+                        'Cannot access contents of the page. Extension manifest must request permission to access the respective host.'
+                    );
+                }),
+            },
+            permissions: {
+                contains: vi.fn(async () => false),
+                request: requestSpy,
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            await panel.ScanActiveTab();
+            expect(panel.PendingHostPermissionOrigin).toBeNull();
+            expect(panel.PendingHostPermissionHostLabel).toBeNull();
+            expect(panel.UnsupportedHostPermissionMessage).toContain('not supported on this site');
+            expect(panel.UnsupportedHostPermissionMessage).toContain('legacy-intranet.example.com');
+            expect(requestSpy).not.toHaveBeenCalled();
+
+            // Even a direct RequestActiveSiteHostPermission() call refuses uncovered origins without invoking chrome.permissions.request
+            const attempted = await panel.RequestActiveSiteHostPermission();
+            expect(attempted).toBe(false);
+            expect(requestSpy).not.toHaveBeenCalled();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+
+        // Case 2: https:// tab when public-cws manifest declares narrow host_permissions and NO optional_host_permissions
+        const { panel: narrowPanel } = createTestPanel();
+        const narrowRequestSpy = vi.fn(async () => true);
+
+        vi.stubGlobal('chrome', {
+            runtime: {
+                getManifest: () => ({
+                    manifest_version: 3,
+                    host_permissions: ['https://portal.morecheese.example/*'],
+                }),
+            },
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 89, active: true, windowId: 1, url: 'https://www.linkedin.com/in/jane-doe' },
+                ]),
+                sendMessage: vi.fn(async () => {
+                    throw new Error('Could not establish connection. Receiving end does not exist.');
+                }),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => {
+                    throw new Error(
+                        'Cannot access contents of the page. Extension manifest must request permission to access the respective host.'
+                    );
+                }),
+            },
+            permissions: {
+                contains: vi.fn(async () => false),
+                request: narrowRequestSpy,
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            await narrowPanel.ScanActiveTab();
+            expect(narrowPanel.PendingHostPermissionOrigin).toBeNull();
+            expect(narrowPanel.UnsupportedHostPermissionMessage).toContain('not supported on this site');
+            expect(narrowRequestSpy).not.toHaveBeenCalled();
+        } finally {
+            narrowPanel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+
+        // Case 3: https:// tab explicitly covered by chrome.runtime.getManifest().optional_host_permissions still prompts Allow Site
+        const { panel: coveredPanel } = createTestPanel();
+        vi.stubGlobal('chrome', {
+            runtime: {
+                getManifest: () => ({
+                    manifest_version: 3,
+                    host_permissions: ['https://portal.morecheese.example/*'],
+                    optional_host_permissions: ['https://*.linkedin.com/*'],
+                }),
+            },
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 90, active: true, windowId: 1, url: 'https://www.linkedin.com/in/jane-doe' },
+                ]),
+                sendMessage: vi.fn(async () => {
+                    throw new Error('Could not establish connection. Receiving end does not exist.');
+                }),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => {
+                    throw new Error(
+                        'Cannot access contents of the page. Extension manifest must request permission to access the respective host.'
+                    );
+                }),
+            },
+            permissions: {
+                contains: vi.fn(async () => false),
+                request: vi.fn(async () => false),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            await coveredPanel.ScanActiveTab();
+            expect(coveredPanel.PendingHostPermissionOrigin).toBe('https://www.linkedin.com/*');
+            expect(coveredPanel.UnsupportedHostPermissionMessage).toBeNull();
+        } finally {
+            coveredPanel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

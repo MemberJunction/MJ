@@ -4,13 +4,17 @@
 
 import { z } from 'zod';
 import {
+    IsValidChromeManifestVersion,
     ValidateBrandProfileSchema,
     ValidateExtensionRelativeAssetPath,
     type ExtensionBrandProfile,
 } from '@memberjunction/browser-extension-core';
+import {
+    IsSingleLabelWildcardMatchPattern,
+    IsValidExtensionMatchPattern,
+} from '@memberjunction/native-brand-builder';
 
 const HexColorRegex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const SemverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const HttpUrlSchema = z
     .string()
     .trim()
@@ -66,6 +70,38 @@ function createIconAssetPathSchema(fieldName: string): z.ZodEffects<z.ZodString,
     });
 }
 
+function createSourceIconAssetPathSchema(fieldName: string): z.ZodEffects<z.ZodString, string, string> {
+    return z.string().transform((val, ctx) => {
+        try {
+            const normalized = ValidateExtensionRelativeAssetPath(val, fieldName);
+            const lower = normalized.toLowerCase();
+            if (!lower.endsWith('.svg') && !lower.endsWith('.png')) {
+                throw new Error(`${fieldName} must point to an .svg or .png file.`);
+            }
+            return normalized;
+        } catch (err: unknown) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: err instanceof Error ? err.message : String(err),
+            });
+            return z.NEVER;
+        }
+    });
+}
+
+const ExtensionMatchPatternSchema = z
+    .string()
+    .trim()
+    .refine(
+        IsValidExtensionMatchPattern,
+        'Must be "<all_urls>" or a valid Chrome MV3 match pattern "(*|http|https)://<host>[:<port>]/<path>" with an explicit leading "/" path'
+    );
+
+const ExternallyConnectableMatchPatternSchema = ExtensionMatchPatternSchema.refine(
+    (pattern) => !IsSingleLabelWildcardMatchPattern(pattern),
+    'Single-label wildcard patterns such as "https://*.com/*" are forbidden in ExternallyConnectableMatches; specify at least a second-level domain (e.g. "https://*.example.com/*" or "https://portal.example.com/*")'
+);
+
 /**
  * Zod schema validating an OAuth 2.0 / OIDC PKCE provider entry on {@link ExtensionBrandProfileSchema}.
  */
@@ -118,7 +154,10 @@ export const ExtensionBrandProfileSchema = z.object({
     Version: z
         .string()
         .trim()
-        .regex(SemverRegex, 'Version must be a valid semantic version (e.g. 6.3.0)'),
+        .refine(
+            IsValidChromeManifestVersion,
+            'Version must be a valid Chrome manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, with no prerelease suffix — e.g. 6.3.0)'
+        ),
     Description: z
         .string()
         .trim()
@@ -156,11 +195,17 @@ export const ExtensionBrandProfileSchema = z.object({
     SafariBundleIdentifier: z.string().trim().optional(),
     SupportedBrowsers: z.array(z.enum(['chrome', 'edge', 'firefox', 'safari'])).optional(),
     BrandKitID: z.string().trim().optional(),
+    DistributionFlavor: z.enum(['public-cws', 'enterprise-mdm']).optional(),
     DefaultControlBackend: z.enum(['content-script', 'debugger-cdp', 'auto']),
     IncludeDebuggerPermission: z.boolean(),
-    HostPermissions: z.array(z.string().trim().min(1)).min(1),
-    ExternallyConnectableMatches: z.array(z.string().trim().min(1)).min(1),
+    IncludeOffscreenPermission: z.boolean().optional(),
+    HostPermissions: z.array(ExtensionMatchPatternSchema),
+    OptionalHostPermissions: z.array(ExtensionMatchPatternSchema).optional(),
+    ExternallyConnectableMatches: z.array(ExternallyConnectableMatchPatternSchema),
     BlockedDomains: z.array(z.string()),
+    SourceIconSvgPath: createSourceIconAssetPathSchema('BrandProfile.SourceIconSvgPath').optional(),
+    /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
+    EnabledContextProviders: z.array(z.string().trim().min(1)).optional(),
     ThemeSeeds: z.object({
         primary: z.string().regex(HexColorRegex, 'primary seed must be a valid hex color (#RRGGBB)'),
         accent: z
@@ -185,6 +230,29 @@ export const ExtensionBrandProfileSchema = z.object({
         Icon128: createIconAssetPathSchema('BrandProfile.Icons.Icon128'),
     }),
     SuggestedPrompts: z.array(z.string().trim().min(1)).optional(),
+}).superRefine((profile, ctx) => {
+    if (profile.DistributionFlavor !== 'public-cws') {
+        if (profile.HostPermissions.length === 0) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.too_small,
+                minimum: 1,
+                type: 'array',
+                inclusive: true,
+                path: ['HostPermissions'],
+                message: 'HostPermissions must contain at least one pattern',
+            });
+        }
+        if (profile.ExternallyConnectableMatches.length === 0) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.too_small,
+                minimum: 1,
+                type: 'array',
+                inclusive: true,
+                path: ['ExternallyConnectableMatches'],
+                message: 'ExternallyConnectableMatches must contain at least one pattern',
+            });
+        }
+    }
 });
 
 /**

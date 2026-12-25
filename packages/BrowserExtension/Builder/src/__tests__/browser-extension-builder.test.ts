@@ -9,6 +9,7 @@ import {
 } from '@memberjunction/browser-extension-core';
 import {
     ExtensionBrandBuilder,
+    ParseMjExtBuildArgs,
     ParsePngDimensions,
     RasterizeBrandIconPng,
     RunMjExtBuildCli,
@@ -2851,6 +2852,696 @@ describe('@memberjunction/browser-extension-builder', () => {
                 Origin: 'http://localhost:3000',
                 HostOrigin: 'http://localhost:3000',
             });
+        });
+    });
+
+    describe('Decision D3 (Public CWS vs Enterprise MDM) and shared @resvg/resvg-js SVG rasterizer', () => {
+        it('enforces ProductionStoreMode & public-cws hygiene (0 localhost, 0 offscreen, 0 debugger, optional_host_permissions, legal URL validation)', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile = {
+                BrandSlug: 'more-cheese-sidekick',
+                BrandName: 'More Cheese ICF Sidekick',
+                ShortName: 'MoreCheese',
+                Version: '6.3.0',
+                Description: 'AI Workspace Sidekick for More Cheese ICF chapters and member coaching.',
+                AssistantDisplayName: 'Cheese Assist',
+                Tagline: 'More Cheese Contextual Sidekick',
+                DefaultServerUrl: 'https://api.morecheese.example/graphql',
+                DefaultPortalUrl: 'https://portal.morecheese.example',
+                PrivacyPolicyURL: 'https://morecheese.example/privacy',
+                SupportURL: 'https://support.morecheese.example',
+                HomepageURL: 'https://morecheese.example',
+                DistributionFlavor: 'public-cws' as const,
+                DefaultControlBackend: 'content-script' as const,
+                IncludeDebuggerPermission: true,
+                HostPermissions: [
+                    '<all_urls>',
+                    'https://portal.morecheese.example/*',
+                    'http://localhost:4201/*',
+                    'http://127.0.0.1:4201/*',
+                ],
+                OptionalHostPermissions: ['https://*.linkedin.com/*', 'https://*/*'],
+                ExternallyConnectableMatches: [
+                    'https://portal.morecheese.example/*',
+                    'http://localhost:4201/*',
+                    'http://127.0.0.1:4201/*',
+                ],
+                BlockedDomains: ['*.1password.com'],
+                EnabledContextProviders: ['linkedin', 'hubspot'],
+                ThemeSeeds: {
+                    primary: '#B45309',
+                    accent: '#F59E0B',
+                },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            const cwsManifest = builder.BuildManifestForBrowser(baseProfile, 'chrome', {
+                ProductionStoreMode: true,
+            });
+            const rawJson = JSON.stringify(cwsManifest);
+            expect(cwsManifest.permissions).toContain('activeTab');
+            expect(cwsManifest.permissions).not.toContain('offscreen');
+            expect(cwsManifest.permissions).not.toContain('debugger');
+            expect(cwsManifest.optional_permissions).toBeUndefined();
+            expect(cwsManifest.host_permissions).toEqual(['https://portal.morecheese.example/*']);
+            expect(cwsManifest.host_permissions).not.toContain('<all_urls>');
+            expect(cwsManifest.optional_host_permissions).toEqual([
+                'https://*.linkedin.com/*',
+                'https://*/*',
+            ]);
+            expect(cwsManifest.content_scripts).toHaveLength(1);
+            expect(cwsManifest.content_scripts[0]?.matches).toEqual(['https://portal.morecheese.example/*']);
+            expect(cwsManifest.externally_connectable?.matches).toEqual(['https://portal.morecheese.example/*']);
+            expect(rawJson).not.toContain('localhost');
+            expect(rawJson).not.toContain('127.0.0.1');
+
+            // ProductionStoreMode rejects missing PrivacyPolicyURL or SupportURL
+            expect(() =>
+                builder.BuildManifestForBrowser(
+                    { ...baseProfile, PrivacyPolicyURL: undefined },
+                    'chrome',
+                    { ProductionStoreMode: true }
+                )
+            ).toThrow(/PrivacyPolicyURL and SupportURL/);
+            expect(() =>
+                builder.BuildManifestForBrowser(
+                    { ...baseProfile, SupportURL: undefined },
+                    'chrome',
+                    { ProductionStoreMode: true }
+                )
+            ).toThrow(/PrivacyPolicyURL and SupportURL/);
+
+            // Enterprise MDM flavor preserves org allowlist host_permissions, managed_schema, and optional debugger while omitting unused offscreen
+            const mdmManifest = builder.BuildManifestForBrowser(
+                {
+                    ...baseProfile,
+                    DistributionFlavor: 'enterprise-mdm',
+                    HostPermissions: ['https://*.corp.example/*', 'https://portal.morecheese.example/*'],
+                    IncludeDebuggerPermission: true,
+                },
+                'chrome'
+            );
+            expect(mdmManifest.storage).toEqual({ managed_schema: 'managed-schema.json' });
+            expect(mdmManifest.host_permissions).toEqual([
+                'https://*.corp.example/*',
+                'https://portal.morecheese.example/*',
+            ]);
+            expect(mdmManifest.optional_permissions).toEqual(['debugger']);
+            expect(mdmManifest.permissions).not.toContain('offscreen');
+        });
+
+        it('rasterizes SourceIconSvgPath to 16/32/48/128px PNGs via shared @resvg/resvg-js instead of fallback ring-dot badge', () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-resvg-svg-'));
+            try {
+                const brandDir = path.join(tmpDir, 'brand');
+                const outDir = path.join(tmpDir, 'out');
+                fs.mkdirSync(brandDir, { recursive: true });
+
+                // Solid emerald square SVG — distinct from the default ring-dot badge fallback
+                const solidGreenSvg =
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">' +
+                    '<rect width="128" height="128" fill="#10B981"/></svg>';
+                fs.writeFileSync(path.join(brandDir, 'brand-logo.svg'), solidGreenSvg, 'utf8');
+
+                const builder = new ExtensionBrandBuilder();
+                const built = builder.BuildBrandedExtension({
+                    BrandSource: {
+                        BrandSlug: 'svg-raster-brand',
+                        BrandName: 'SVG Raster Brand',
+                        ShortName: 'SVGRaster',
+                        Version: '6.3.0',
+                        Description: 'Verifies shared @resvg/resvg-js SVG icon rasterization in ExtensionBrandBuilder.',
+                        AssistantDisplayName: 'SVG Assist',
+                        Tagline: 'Shared SVG Rasterizer',
+                        PrivacyPolicyURL: 'https://svgbrand.example/privacy',
+                        SupportURL: 'https://svgbrand.example/support',
+                        DistributionFlavor: 'public-cws',
+                        DefaultControlBackend: 'content-script',
+                        IncludeDebuggerPermission: false,
+                        HostPermissions: ['https://portal.svgbrand.example/*'],
+                        OptionalHostPermissions: ['https://*/*'],
+                        ExternallyConnectableMatches: ['https://portal.svgbrand.example/*'],
+                        BlockedDomains: [],
+                        SourceIconSvgPath: 'brand-logo.svg',
+                        ThemeSeeds: { primary: '#B45309', accent: '#F59E0B' },
+                        Icons: {
+                            Icon16: 'icons/icon-16.png',
+                            Icon32: 'icons/icon-32.png',
+                            Icon48: 'icons/icon-48.png',
+                            Icon128: 'icons/icon-128.png',
+                        },
+                    },
+                    BrandSourceDir: brandDir,
+                    OutputRootDir: outDir,
+                    TargetBrowser: 'chrome',
+                    ProductionStoreMode: true,
+                    CreateZipArchive: false,
+                });
+
+                for (const size of [16, 32, 48, 128] as const) {
+                    const iconPath = path.join(built.UnpackedDir, 'icons', `icon-${size}.png`);
+                    expect(fs.existsSync(iconPath)).toBe(true);
+                    const iconBuf = fs.readFileSync(iconPath);
+                    expect(ParsePngDimensions(iconBuf)).toEqual({ Width: size, Height: size });
+                    // Must differ from the fallback ring-dot badge rasterized from ThemeSeeds
+                    const fallbackBuf = RasterizeBrandIconPng(size, '#B45309', '#F59E0B');
+                    expect(iconBuf.equals(fallbackBuf)).toBe(false);
+                }
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        it('F-1 & F-2: strips wildcard-scheme loopback & path/port broad hosts across manifest, brand-config, content-script, and service-worker', () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-f1f2-'));
+            try {
+                const builder = new ExtensionBrandBuilder();
+                const built = builder.BuildBrandedExtension({
+                    BrandSource: {
+                        BrandSlug: 'cws-hardened',
+                        BrandName: 'CWS Hardened Sidekick',
+                        ShortName: 'CWSHardened',
+                        Version: '6.3.0',
+                        Description: 'Verifies F-1 pattern parsing and F-2 script trust list sanitization.',
+                        AssistantDisplayName: 'Hardened Assist',
+                        Tagline: 'Hardened Public CWS',
+                        DefaultServerUrl: 'https://api.hardened.example/graphql',
+                        DefaultPortalUrl: 'https://portal.hardened.example',
+                        PrivacyPolicyURL: 'https://hardened.example/privacy',
+                        SupportURL: 'https://hardened.example/support',
+                        DistributionFlavor: 'public-cws',
+                        DefaultControlBackend: 'debugger-cdp',
+                        IncludeDebuggerPermission: true,
+                        HostPermissions: [
+                            'https://portal.hardened.example/*',
+                            '*://localhost/*',
+                            '*://127.0.0.1/*',
+                            '*://[::1]/*',
+                            'http://localhost:4201/*',
+                            'https://*/foo*',
+                            '*://*:*/*',
+                        ],
+                        OptionalHostPermissions: ['https://*.linkedin.com/*', '*://localhost/*'],
+                        ExternallyConnectableMatches: [
+                            'https://portal.hardened.example/*',
+                            'http://localhost:4201/*',
+                            '*://localhost/*',
+                            '*://127.0.0.1/*',
+                            '*://[::1]/*',
+                        ],
+                        BlockedDomains: ['*.1password.com'],
+                        ThemeSeeds: { primary: '#0076B6', accent: '#5CC0ED' },
+                        Icons: {
+                            Icon16: 'icons/icon-16.png',
+                            Icon32: 'icons/icon-32.png',
+                            Icon48: 'icons/icon-48.png',
+                            Icon128: 'icons/icon-128.png',
+                        },
+                    },
+                    OutputRootDir: tmpDir,
+                    TargetBrowser: 'chrome',
+                    ProductionStoreMode: true,
+                    CreateZipArchive: false,
+                });
+
+                // Returned BrandProfile is sanitized
+                expect(built.BrandProfile.IncludeDebuggerPermission).toBe(false);
+                expect(built.BrandProfile.DefaultControlBackend).toBe('content-script');
+                expect(built.BrandProfile.HostPermissions).toEqual(['https://portal.hardened.example/*']);
+                expect(built.BrandProfile.OptionalHostPermissions).toEqual([
+                    'https://*.linkedin.com/*',
+                    'https://*/*',
+                ]);
+                expect(built.BrandProfile.ExternallyConnectableMatches).toEqual([
+                    'https://portal.hardened.example/*',
+                ]);
+
+                // Manifest enforces F-1
+                const manifestRaw = JSON.stringify(built.Manifest);
+                expect(built.Manifest.host_permissions).toEqual(['https://portal.hardened.example/*']);
+                expect(built.Manifest.optional_host_permissions).toEqual([
+                    'https://*.linkedin.com/*',
+                    'https://*/*',
+                ]);
+                expect(built.Manifest.content_scripts[0]?.matches).toEqual([
+                    'https://portal.hardened.example/*',
+                ]);
+                expect(built.Manifest.externally_connectable?.matches).toEqual([
+                    'https://portal.hardened.example/*',
+                ]);
+                expect(manifestRaw).not.toContain('localhost');
+                expect(manifestRaw).not.toContain('127.0.0.1');
+                expect(manifestRaw).not.toContain('[::1]');
+                expect(manifestRaw).not.toContain('https://*/foo*');
+                expect(manifestRaw).not.toContain('*://*:*/*');
+
+                // Emitted brand-config.json, brand-config.js, content-script.js, and service-worker.js match sanitized profile (F-2)
+                const brandConfigJson = JSON.parse(
+                    fs.readFileSync(path.join(built.UnpackedDir, 'brand-config.json'), 'utf8')
+                ) as Record<string, unknown>;
+                const brandConfigJs = fs.readFileSync(
+                    path.join(built.UnpackedDir, 'brand-config.js'),
+                    'utf8'
+                );
+                const contentScriptJs = fs.readFileSync(
+                    path.join(built.UnpackedDir, 'content-script.js'),
+                    'utf8'
+                );
+                const serviceWorkerJs = fs.readFileSync(
+                    path.join(built.UnpackedDir, 'service-worker.js'),
+                    'utf8'
+                );
+
+                expect(brandConfigJson['IncludeDebuggerPermission']).toBe(false);
+                expect(brandConfigJson['DefaultControlBackend']).toBe('content-script');
+                expect(brandConfigJson['ExternallyConnectableMatches']).toEqual([
+                    'https://portal.hardened.example/*',
+                ]);
+                expect(brandConfigJs).toContain('"IncludeDebuggerPermission": false');
+                expect(brandConfigJs).toContain('"DefaultControlBackend": "content-script"');
+                expect(brandConfigJs).not.toContain('localhost');
+                expect(brandConfigJs).not.toContain('127.0.0.1');
+
+                // Content script & service worker trust lists must not carry localhost
+                expect(contentScriptJs).toContain(
+                    'const EXTERNALLY_CONNECTABLE_MATCHES = ["https://portal.hardened.example/*"];'
+                );
+                expect(contentScriptJs).not.toContain('localhost:4201');
+                expect(contentScriptJs).not.toContain('*://localhost/*');
+                expect(serviceWorkerJs).toContain('["https://portal.hardened.example/*"]');
+                expect(serviceWorkerJs).not.toContain('localhost:4201');
+                expect(serviceWorkerJs).not.toContain('*://localhost/*');
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        it('F-3: supports --production-store in mj-ext-build CLI and maps all D3 fields from metadata', () => {
+            expect(ParseMjExtBuildArgs(['--brand', 'brand.json', '--production-store']).ProductionStoreMode).toBe(
+                true
+            );
+            expect(ParseMjExtBuildArgs(['--brand', 'brand.json']).ProductionStoreMode).toBe(false);
+
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-f3-'));
+            try {
+                // 1. CLI --brand --production-store rejects missing legal URLs
+                const missingLegalPath = path.join(tmpDir, 'missing-legal.json');
+                fs.writeFileSync(
+                    missingLegalPath,
+                    JSON.stringify({
+                        BrandSlug: 'missing-legal',
+                        BrandName: 'Missing Legal Brand',
+                        ShortName: 'NoLegal',
+                        Version: '6.3.0',
+                        Description: 'Profile missing legal URLs for production store CLI validation.',
+                        AssistantDisplayName: 'Assist',
+                        Tagline: 'Missing Legal',
+                        DistributionFlavor: 'public-cws',
+                        DefaultControlBackend: 'content-script',
+                        IncludeDebuggerPermission: false,
+                        HostPermissions: ['https://portal.example.com/*'],
+                        ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                        BlockedDomains: [],
+                        ThemeSeeds: { primary: '#0076B6' },
+                        Icons: {
+                            Icon16: 'icons/icon-16.png',
+                            Icon32: 'icons/icon-32.png',
+                            Icon48: 'icons/icon-48.png',
+                            Icon128: 'icons/icon-128.png',
+                        },
+                    }),
+                    'utf8'
+                );
+
+                const badCli = RunMjExtBuildCli([
+                    '--brand',
+                    missingLegalPath,
+                    '--production-store',
+                    '--no-zip',
+                    '--out',
+                    path.join(tmpDir, 'out-bad'),
+                ]);
+                expect(badCli.ExitCode).toBe(1);
+                expect(badCli.ErrorMessage).toContain('PrivacyPolicyURL and SupportURL');
+
+                // 2. Metadata loader + CLI --metadata-dir --production-store maps all D3 fields
+                const metaDir = path.join(tmpDir, 'metadata');
+                fs.mkdirSync(path.join(metaDir, 'brand-kits'), { recursive: true });
+                fs.mkdirSync(path.join(metaDir, 'app-agent-settings'), { recursive: true });
+                fs.writeFileSync(
+                    path.join(metaDir, 'custom-brand.svg'),
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#10B981"/></svg>',
+                    'utf8'
+                );
+                fs.writeFileSync(
+                    path.join(metaDir, 'brand-kits', 'cws-kit.json'),
+                    JSON.stringify({
+                        primaryKey: { ID: '55555555-5555-5555-5555-555555555555' },
+                        fields: {
+                            Name: 'CWS Kit',
+                            Style: { Palette: [{ Name: 'Primary', Value: '#B45309' }] },
+                        },
+                    }),
+                    'utf8'
+                );
+                fs.writeFileSync(
+                    path.join(metaDir, 'app-agent-settings', 'cws-app.json'),
+                    JSON.stringify({
+                        primaryKey: { ID: '66666666-6666-6666-6666-666666666666' },
+                        fields: {
+                            Name: 'CWS Portal',
+                            AgentSettings: {
+                                BrowserExtension: {
+                                    BrandSlug: 'cws-portal',
+                                    ExtensionName: 'CWS Portal Sidekick',
+                                    ShortName: 'CWSPortal',
+                                    Description: 'Production public-cws extension built from mj-sync metadata.',
+                                    BrandKitID: '@lookup:MJ: Brand Kits.Name=CWS Kit',
+                                    DefaultPortalUrl: 'https://portal.cws.example',
+                                    DefaultServerUrl: 'https://api.cws.example/graphql',
+                                    PrivacyPolicyURL: 'https://cws.example/privacy',
+                                    SupportURL: 'https://cws.example/support',
+                                    DistributionFlavor: 'public-cws',
+                                    IncludeOffscreenPermission: false,
+                                    HostPermissions: ['https://portal.cws.example/*', '*://localhost/*'],
+                                    OptionalHostPermissions: ['https://*.linkedin.com/*', 'https://*/*'],
+                                    ExternallyConnectableMatches: [
+                                        'https://portal.cws.example/*',
+                                        'http://localhost:4201/*',
+                                    ],
+                                    SourceIconSvgPath: 'custom-brand.svg',
+                                    EnabledContextProviders: ['linkedin', 'hubspot'],
+                                },
+                            },
+                        },
+                    }),
+                    'utf8'
+                );
+
+                const metaOut = path.join(tmpDir, 'out-meta');
+                const metaCli = RunMjExtBuildCli([
+                    '--metadata-dir',
+                    metaDir,
+                    '--app-name',
+                    'CWS Portal',
+                    '--production-store',
+                    '--no-zip',
+                    '--out',
+                    metaOut,
+                ]);
+                expect(metaCli.ExitCode).toBe(0);
+
+                const emittedManifest = JSON.parse(
+                    fs.readFileSync(path.join(metaOut, 'cws-portal', 'manifest.json'), 'utf8')
+                ) as {
+                    permissions: string[];
+                    optional_permissions?: string[];
+                    host_permissions: string[];
+                    optional_host_permissions?: string[];
+                    externally_connectable?: { matches: string[] };
+                };
+                const emittedConfig = JSON.parse(
+                    fs.readFileSync(path.join(metaOut, 'cws-portal', 'brand-config.json'), 'utf8')
+                ) as {
+                    DistributionFlavor?: string;
+                    IncludeOffscreenPermission?: boolean;
+                    SourceIconSvgPath?: string;
+                    EnabledContextProviders?: string[];
+                    ExternallyConnectableMatches: string[];
+                };
+
+                expect(emittedManifest.permissions).not.toContain('offscreen');
+                expect(emittedManifest.optional_permissions).toBeUndefined();
+                expect(emittedManifest.host_permissions).toEqual(['https://portal.cws.example/*']);
+                expect(emittedManifest.optional_host_permissions).toEqual([
+                    'https://*.linkedin.com/*',
+                    'https://*/*',
+                ]);
+                expect(emittedManifest.externally_connectable?.matches).toEqual([
+                    'https://portal.cws.example/*',
+                ]);
+                expect(emittedConfig.DistributionFlavor).toBe('public-cws');
+                expect(emittedConfig.IncludeOffscreenPermission).toBe(false);
+                expect(emittedConfig.SourceIconSvgPath).toBe('custom-brand.svg');
+                expect(emittedConfig.EnabledContextProviders).toEqual(['linkedin', 'hubspot']);
+                expect(emittedConfig.ExternallyConnectableMatches).toEqual([
+                    'https://portal.cws.example/*',
+                ]);
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        it('F-4: generated service-worker returns structured host_permission_required when executeScript lacks optional host access', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.ResolveEffectiveBrandProfile(
+                {
+                    BrandSlug: 'cws-host-perm',
+                    BrandName: 'CWS Host Perm Brand',
+                    ShortName: 'CWSHost',
+                    Version: '6.3.0',
+                    Description: 'Tests structured host_permission_required error in service worker.',
+                    AssistantDisplayName: 'Assist',
+                    Tagline: 'Host Perm Check',
+                    PrivacyPolicyURL: 'https://example.com/privacy',
+                    SupportURL: 'https://example.com/support',
+                    DistributionFlavor: 'public-cws',
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['https://portal.example.com/*'],
+                    OptionalHostPermissions: ['https://*.linkedin.com/*'],
+                    ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0076B6' },
+                    Icons: {
+                        Icon16: 'icons/icon-16.png',
+                        Icon32: 'icons/icon-32.png',
+                        Icon48: 'icons/icon-48.png',
+                        Icon128: 'icons/icon-128.png',
+                    },
+                },
+                { ProductionStoreMode: true }
+            );
+            const swSource = builder['generateServiceWorkerBundle'](profile).replace(
+                "import './brand-config.js';",
+                ''
+            );
+
+            type MsgListener = (msg: object, sender: object, reply: (r: Record<string, unknown>) => void) => void;
+            let onMessage!: MsgListener;
+            vm.runInNewContext(swSource, {
+                URL,
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                        onMessage: { addListener: (fn: MsgListener) => { onMessage = fn; } },
+                        onMessageExternal: { addListener: vi.fn() },
+                        sendMessage: vi.fn(async () => {}),
+                    },
+                    tabs: {
+                        query: vi.fn(async () => [
+                            { id: 42, active: true, url: 'https://www.linkedin.com/in/example-user' },
+                        ]),
+                        sendMessage: vi.fn(async () => {
+                            throw new Error('Could not establish connection. Receiving end does not exist.');
+                        }),
+                    },
+                    scripting: {
+                        executeScript: vi.fn(async () => {
+                            throw new Error(
+                                'Cannot access contents of the page. Extension manifest must request permission to access the respective host.'
+                            );
+                        }),
+                    },
+                    permissions: {
+                        contains: vi.fn(async () => false),
+                    },
+                },
+            });
+
+            const res = await new Promise<Record<string, unknown>>((resolve) =>
+                onMessage(
+                    {
+                        Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                        Payload: { CommandType: 'MJ_CS_GET_PAGE_STATE', CommandPayload: {} },
+                    },
+                    TEST_INTERNAL_SENDER,
+                    resolve
+                )
+            );
+            expect(res).toMatchObject({
+                Success: false,
+                ErrorCode: 'host_permission_required',
+                RequiredOrigin: 'https://www.linkedin.com/*',
+            });
+        });
+
+        it('Cycle 2 F-1 & F-2: rejects prerelease SemVer Version and broad externally_connectable.matches in public-cws / ProductionStoreMode', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile: ExtensionBrandProfile = {
+                BrandSlug: 'cws-strict-check',
+                BrandName: 'CWS Strict Brand',
+                ShortName: 'CWSStrict',
+                Version: '6.3.0',
+                Description: 'Validates Chrome numeric version and narrow externally_connectable matches.',
+                AssistantDisplayName: 'Assist',
+                Tagline: 'Strict CWS Check',
+                PrivacyPolicyURL: 'https://example.com/privacy',
+                SupportURL: 'https://example.com/support',
+                DistributionFlavor: 'public-cws',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['https://portal.example.com/*'],
+                OptionalHostPermissions: ['https://*.linkedin.com/*'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0076B6' },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            // F-1: Reject prerelease SemVer & out-of-range Chrome manifest versions
+            for (const badVersion of ['6.3.0-beta.1', '6.3.0-edge.7', '65536.0.0', '0.0.0']) {
+                expect(() =>
+                    ValidateExtensionBrandProfile({ ...baseProfile, Version: badVersion })
+                ).toThrow(/Chrome manifest version/i);
+                expect(() =>
+                    builder.BuildManifestForBrowser({ ...baseProfile, Version: badVersion }, 'chrome')
+                ).toThrow(/Chrome manifest version/i);
+            }
+            expect(
+                builder.BuildManifestForBrowser({ ...baseProfile, Version: '6.3.0.7' }, 'chrome').version
+            ).toBe('6.3.0.7');
+
+            // F-2: Reject broad externally_connectable.matches under public-cws and ProductionStoreMode
+            const broadConnectable: ExtensionBrandProfile = {
+                ...baseProfile,
+                ExternallyConnectableMatches: ['<all_urls>', '*://*/*'],
+            };
+            expect(() => builder.ResolveEffectiveBrandProfile(broadConnectable)).toThrow(
+                /externally_connectable\.matches/i
+            );
+            expect(() => builder.BuildManifestForBrowser(broadConnectable, 'chrome')).toThrow(
+                /externally_connectable\.matches/i
+            );
+
+            // Also rejected when DistributionFlavor is omitted but ProductionStoreMode: true is passed
+            const prodModeBroad: ExtensionBrandProfile = {
+                ...baseProfile,
+                DistributionFlavor: undefined,
+                ExternallyConnectableMatches: ['https://*/*'],
+            };
+            expect(() =>
+                builder.ResolveEffectiveBrandProfile(prodModeBroad, { ProductionStoreMode: true })
+            ).toThrow(/externally_connectable\.matches/i);
+            expect(() =>
+                builder.BuildManifestForBrowser(prodModeBroad, 'chrome', { ProductionStoreMode: true })
+            ).toThrow(/externally_connectable\.matches/i);
+        });
+
+        it('Cycle 3 F-1: rejects malformed match patterns (portal.example.com, https://portal.example.com, localhost:4200/*, notapattern) and single-label wildcards (https://*.com/*) in externally_connectable', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile: ExtensionBrandProfile = {
+                BrandSlug: 'cws-match-pattern-check',
+                BrandName: 'CWS Match Pattern Brand',
+                ShortName: 'CWSMatch',
+                Version: '6.3.0',
+                Description: 'Verifies strict MV3 match pattern validation across all three manifest arrays.',
+                AssistantDisplayName: 'Assist',
+                Tagline: 'Strict Match Pattern Check',
+                PrivacyPolicyURL: 'https://example.com/privacy',
+                SupportURL: 'https://example.com/support',
+                DistributionFlavor: 'public-cws',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['https://portal.example.com/*'],
+                OptionalHostPermissions: ['https://*.linkedin.com/*'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0076B6' },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            const malformedCases = [
+                'portal.example.com',
+                'https://portal.example.com',
+                'localhost:4200/*',
+                'notapattern',
+            ];
+            for (const badPattern of malformedCases) {
+                expect(() =>
+                    ValidateExtensionBrandProfile({ ...baseProfile, HostPermissions: [badPattern] })
+                ).toThrow();
+                expect(() =>
+                    ValidateExtensionBrandProfile({ ...baseProfile, OptionalHostPermissions: [badPattern] })
+                ).toThrow();
+                expect(() =>
+                    ValidateExtensionBrandProfile({
+                        ...baseProfile,
+                        ExternallyConnectableMatches: [badPattern],
+                    })
+                ).toThrow();
+                expect(() =>
+                    builder.BuildManifestForBrowser(
+                        { ...baseProfile, HostPermissions: [badPattern] },
+                        'chrome'
+                    )
+                ).toThrow();
+                expect(() =>
+                    builder.BuildManifestForBrowser(
+                        { ...baseProfile, ExternallyConnectableMatches: [badPattern] },
+                        'chrome'
+                    )
+                ).toThrow();
+            }
+
+            // Single-label wildcard https://*.com/* is rejected in ExternallyConnectableMatches
+            expect(() =>
+                ValidateExtensionBrandProfile({
+                    ...baseProfile,
+                    ExternallyConnectableMatches: ['https://*.com/*'],
+                })
+            ).toThrow(/single-label wildcard/i);
+            expect(() =>
+                builder.BuildManifestForBrowser(
+                    {
+                        ...baseProfile,
+                        DistributionFlavor: 'enterprise-mdm',
+                        ExternallyConnectableMatches: ['https://*.com/*'],
+                    },
+                    'chrome'
+                )
+            ).toThrow(/single-label wildcard/i);
+
+            // In public-cws HostPermissions, https://*.com/* is treated as broad and moved out of host_permissions + content_scripts
+            const tldHostManifest = builder.BuildManifestForBrowser(
+                {
+                    ...baseProfile,
+                    HostPermissions: ['https://portal.example.com/*', 'https://*.com/*'],
+                },
+                'chrome'
+            );
+            expect(tldHostManifest.host_permissions).toEqual(['https://portal.example.com/*']);
+            expect(tldHostManifest.content_scripts[0]?.matches).toEqual(['https://portal.example.com/*']);
+            expect(tldHostManifest.optional_host_permissions).toEqual([
+                'https://*.linkedin.com/*',
+                'https://*/*',
+            ]);
         });
     });
 });

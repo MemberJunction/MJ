@@ -20,6 +20,8 @@ import {
     GuidedPlaybookRunner,
     HUBSPOT_OAUTH_PLAYBOOK,
     InPageContentScriptExecutor,
+    IsSingleLabelWildcardChromeMatchPattern,
+    IsValidChromeMatchPattern,
     LinkedInPageExtractor,
     LoadLocalBrowserChannel,
     LOCAL_BROWSER_CHANNEL_DESCRIPTOR,
@@ -1243,6 +1245,18 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', RedirectUri: 'javascript:alert(1)' }] })).toThrow();
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', TokenEndpoint: 'javascript:alert(1)' }] })).toThrow();
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', DisplayName: 123 }] })).toThrow();
+        });
+
+        it('Cycle 2 F-1: restricts Version to Chrome MV3 numeric format (1-4 ints 0..65535, no prerelease)', () => {
+            expect(ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0' }).Version).toBe('6.3.0');
+            expect(ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0.7' }).Version).toBe('6.3.0.7');
+            expect(ValidateBrandProfileSchema({ ...baseProfile, Version: '0.1.0' }).Version).toBe('0.1.0');
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0-beta.1' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0-edge.7' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '65536.0.0' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '1.2.3.4.5' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '01.0.0' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '0.0.0' })).toThrow(/Chrome manifest version/i);
         });
     });
 
@@ -3528,6 +3542,58 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(fillByIndex.ErrorCode).toBe('auth_screen_paused');
             expect(dispatched).not.toContain('Input.dispatchMouseEvent');
             expect(dispatched).not.toContain('Input.insertText');
+        });
+
+        it('Cycle 3 F-1: ValidateBrandProfileSchema strictly validates Chrome MV3 match patterns and rejects single-label wildcards in ExternallyConnectableMatches', () => {
+            expect(IsValidChromeMatchPattern('<all_urls>')).toBe(true);
+            expect(IsValidChromeMatchPattern('https://portal.example.com/*')).toBe(true);
+            expect(IsValidChromeMatchPattern('portal.example.com')).toBe(false);
+            expect(IsValidChromeMatchPattern('https://portal.example.com')).toBe(false);
+            expect(IsValidChromeMatchPattern('localhost:4200/*')).toBe(false);
+            expect(IsSingleLabelWildcardChromeMatchPattern('https://*.com/*')).toBe(true);
+            expect(IsSingleLabelWildcardChromeMatchPattern('https://*.example.com/*')).toBe(false);
+
+            const validBase: ExtensionBrandProfile = {
+                BrandSlug: 'core-match-check',
+                BrandName: 'Core Match Check',
+                ShortName: 'CoreMatch',
+                Version: '6.3.0',
+                Description: 'Core schema validation parity test for MV3 match patterns.',
+                AssistantDisplayName: 'Assist',
+                Tagline: 'Core Match Parity',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['https://portal.example.com/*'],
+                OptionalHostPermissions: ['https://*.linkedin.com/*'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0076B6' },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            for (const bad of ['portal.example.com', 'https://portal.example.com', 'localhost:4200/*', 'notapattern']) {
+                expect(() => ValidateBrandProfileSchema({ ...validBase, HostPermissions: [bad] })).toThrow(
+                    /invalid Chrome MV3 match pattern/i
+                );
+                expect(() =>
+                    ValidateBrandProfileSchema({ ...validBase, OptionalHostPermissions: [bad] })
+                ).toThrow(/invalid Chrome MV3 match pattern/i);
+                expect(() =>
+                    ValidateBrandProfileSchema({ ...validBase, ExternallyConnectableMatches: [bad] })
+                ).toThrow(/invalid Chrome MV3 match pattern/i);
+            }
+
+            expect(() =>
+                ValidateBrandProfileSchema({
+                    ...validBase,
+                    ExternallyConnectableMatches: ['https://*.com/*'],
+                })
+            ).toThrow(/single-label wildcard/i);
         });
     });
 });

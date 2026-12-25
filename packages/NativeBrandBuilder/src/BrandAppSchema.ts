@@ -11,6 +11,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
+import {
+    IsBroadHostMatchPattern,
+    IsSingleLabelWildcardMatchPattern,
+    IsValidExtensionMatchPattern,
+} from './ExtensionMatchPatterns.js';
 
 /** Official JSON Schema ID for `brand-app.config.json` v1 documents. */
 export const NATIVE_BRAND_SCHEMA_ID = 'https://memberjunction.org/schemas/native-brand-app.v1.json';
@@ -19,7 +24,7 @@ export const NATIVE_BRAND_SCHEMA_ID = 'https://memberjunction.org/schemas/native
 export const NATIVE_BRAND_STAMP_SCHEMA_VERSION = '1.0' as const;
 
 /** Target platform selector for `mj-native-brand stamp`. */
-export type BrandStampTarget = 'mobile' | 'desktop' | 'all';
+export type BrandStampTarget = 'mobile' | 'desktop' | 'extension' | 'all';
 
 /** 3-tier distribution model per ADR-5. */
 export type NativeBrandDistributionTier = 'container' | 'abm-private' | 'client-store';
@@ -27,9 +32,13 @@ export type NativeBrandDistributionTier = 'container' | 'abm-private' | 'client-
 /** Pre-auth identity provider discovery strategy. */
 export type NativeBrandAuthDiscoveryMode = 'catalog' | 'static' | 'manual';
 
+/** Browser Extension distribution flavor per Decision D3. */
+export type NativeBrandExtensionDistributionFlavor = 'public-cws' | 'enterprise-mdm';
+
 /** Supported top-level navigation tabs for MobileApp / DesktopApp. */
 export type NativeBrandCapabilityTab =
     | 'home'
+    | 'inbox'
     | 'chats'
     | 'apps'
     | 'you'
@@ -52,9 +61,30 @@ export const TS_IDENTIFIER_REGEX = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 export const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 const ROUTE_PATH_REGEX = /^[a-z0-9][a-z0-9/_-]*$/;
 const HOSTNAME_REGEX = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const CHROME_MANIFEST_VERSION_PART_REGEX = /^(?:0|[1-9]\d{0,4})$/;
+const CHROME_MANIFEST_VERSION_MAX_PARTS = 4; // Chrome MV3 manifest.version allows 1-4 dot-separated integers
+const CHROME_MANIFEST_VERSION_MAX_PART = 65535; // Chrome MV3 manifest.version requires each integer in 0..65535
+const CHROME_VERSION_REGEX = /^\d+(?:\.\d+)*$/;
+const EXTENSION_SLUG_REGEX = /^[a-z0-9-]{2,40}$/;
+const CONTROL_OR_WHITESPACE_REGEX = /[\u0000-\u001f\u007f\s]/;
+const ENCODED_WILDCARD_REGEX = /%2a/i;
 export const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
 
 const MAX_BORDER_RADIUS_PX = 64; // Matches ThemeEngine's upper border-radius token clamp (64px / 4rem)
+
+/** Legal, documentation, and support URLs propagated across native and extension surfaces. */
+export interface NativeBrandLinksConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    privacyPolicyUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    termsOfServiceUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    supportUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    docsUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    homepageUrl?: string;
+}
 
 /** API endpoint and pre-auth discovery settings. */
 export interface NativeBrandApiConfig {
@@ -64,6 +94,10 @@ export interface NativeBrandApiConfig {
     allowServerSwitching: boolean;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     authDiscoveryMode: NativeBrandAuthDiscoveryMode;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Option C Desktop explorer URL
+    explorerUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Option C Desktop origin allowlist
+    allowedExplorerOrigins?: string[];
 }
 
 /** iOS native bundle and store identity. */
@@ -92,6 +126,56 @@ export interface NativeBrandDesktopIdentity {
     executableName?: string;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     linuxDesktopName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    maintainer?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    protocolScheme?: string;
+}
+
+/** Browser extension identity and D3 distribution policy settings. */
+export interface NativeBrandBrowserExtensionIdentity {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    slug?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    shortName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    brandName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    version?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    description?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    tagline?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    portalDisplayName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    platformDisplayName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    assistantDisplayName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Decision D3 field
+    distributionFlavor?: NativeBrandExtensionDistributionFlavor;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Decision D3 field
+    allowDebuggerCDP?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    hostPermissions?: string[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    optionalHostPermissions?: string[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    externallyConnectableMatches?: string[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    blockedDomains?: string[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    /**
+     * Declarative metadata reserved for future context-provider selection; NOT yet enforced at runtime.
+     * Use `blockedDomains` and `hostPermissions` / `optionalHostPermissions` to restrict site access.
+     */
+    enabledContextProviders?: string[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    minimumChromeVersion?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    firefoxExtensionId?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    safariBundleIdentifier?: string;
 }
 
 /** Cross-platform bundle, deep-link scheme, and Universal/App Link domain identity. */
@@ -106,6 +190,8 @@ export interface NativeBrandIdentityConfig {
     android: NativeBrandAndroidIdentity;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     desktop: NativeBrandDesktopIdentity;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    browserExtension?: NativeBrandBrowserExtensionIdentity;
 }
 
 /** Optional synced brand logo URLs from `MJ: Brand Kits` or `GET /auth/login-screen`. */
@@ -172,6 +258,19 @@ export interface NativeBrandCapabilitiesConfig {
     desktopControlEnabled: boolean;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     realtimeVoiceEnabled: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Decision D2 field
+    /**
+     * Enforced at Expo native build time (`ios.usesAppleSignIn: true` in `MobileApp/app.config.ts`)
+     * and stamped into `extra.mjBrand.capabilities`; not yet read by Mobile runtime (`ReadStampedMobileBrandConfig`)
+     * or Desktop runtime sanitizers.
+     */
+    appleSignInEnabled?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Decision D2 field
+    /**
+     * Declarative metadata stamped into `brand-stamped.json` and `extra.mjBrand.capabilities` for future
+     * module gating; not yet enforced at runtime by Mobile (`ReadStampedMobileBrandConfig`) or Desktop sanitizers.
+     */
+    enabledModules?: string[];
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     wearables?: NativeBrandWearablesConfig;
 }
@@ -228,8 +327,24 @@ export interface NativeBrandAppConfig {
     capabilities: NativeBrandCapabilitiesConfig;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     updates: NativeBrandUpdatesConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    links?: NativeBrandLinksConfig;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     openApps?: NativeBrandOpenAppConfig[];
+}
+
+/** Generated browser extension icon asset paths produced by `mj-native-brand stamp --target extension|all`. */
+export interface StampedExtensionAssets {
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by browser extension tooling
+    iconsDir: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by browser extension tooling
+    icon16Path: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by browser extension tooling
+    icon32Path: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by browser extension tooling
+    icon48Path: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by browser extension tooling
+    icon128Path: string;
 }
 
 /** Generated mobile icon/splash asset paths produced by `mj-native-brand stamp`. */
@@ -325,10 +440,12 @@ export interface DesktopSafeRuntimeBrandConfig {
     // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
     capabilities: NativeBrandCapabilitiesConfig;
     // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    links?: NativeBrandLinksConfig;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
     openApps: DesktopOpenAppsManifest['openApps'];
 }
 
-/** Resolved `brand-stamped.json` artifact consumed by `MobileApp/app.config.ts` and `DesktopApp/electron-builder.config.mjs`. */
+/** Resolved `brand-stamped.json` artifact consumed by `MobileApp/app.config.ts`, `DesktopApp/electron-builder.config.mjs`, and BrowserExtension tooling. */
 export interface StampedNativeBrandConfig {
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     schemaVersion: typeof NATIVE_BRAND_STAMP_SCHEMA_VERSION;
@@ -353,6 +470,8 @@ export interface StampedNativeBrandConfig {
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     updates: NativeBrandUpdatesConfig;
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    links?: NativeBrandLinksConfig;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     logos: NativeBrandLogoUrls;
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     openApps: DesktopOpenAppsManifest['openApps'];
@@ -364,7 +483,11 @@ export interface StampedNativeBrandConfig {
         mobile?: StampedMobileAssets;
         // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract
         desktop?: StampedDesktopAssets;
+        // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract
+        extension?: StampedExtensionAssets;
     };
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    extensionAssets?: StampedExtensionAssets;
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     themeCssPath: string;
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
@@ -373,8 +496,42 @@ export interface StampedNativeBrandConfig {
     openAppsManifestPath?: string;
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     openAppsRegistrationsPath?: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by browser extension tooling
+    extensionBrandProfilePath?: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by browser extension tooling
+    extensionManifestPath?: string;
     // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
     desktopRuntimeConfig: DesktopSafeRuntimeBrandConfig;
+}
+
+/**
+ * Validates Chrome / Chromium Manifest V3 `version` format:
+ * 1 to 4 dot-separated integers between `0` and `65535`, with no leading zeros on non-zero parts,
+ * not all zeros, and no SemVer prerelease or build-metadata suffix.
+ */
+export function IsValidChromeManifestVersion(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return false;
+    }
+    const parts = trimmed.split('.');
+    if (parts.length < 1 || parts.length > CHROME_MANIFEST_VERSION_MAX_PARTS) {
+        return false;
+    }
+    let hasNonZero = false;
+    for (const part of parts) {
+        if (!CHROME_MANIFEST_VERSION_PART_REGEX.test(part)) {
+            return false;
+        }
+        const value = Number(part);
+        if (!Number.isInteger(value) || value < 0 || value > CHROME_MANIFEST_VERSION_MAX_PART) {
+            return false;
+        }
+        if (value > 0) {
+            hasNonZero = true;
+        }
+    }
+    return hasNonZero;
 }
 
 function isValidHttpUrl(raw: string): boolean {
@@ -384,6 +541,90 @@ function isValidHttpUrl(raw: string): boolean {
     } catch {
         return false;
     }
+}
+
+function isLoopbackHttpUrl(parsed: URL): boolean {
+    return (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+    );
+}
+
+function rawAuthorityContainsCredentials(rawUrl: string): boolean {
+    const schemeSep = rawUrl.indexOf('://');
+    if (schemeSep < 0) {
+        return false;
+    }
+    const afterScheme = rawUrl.slice(schemeSep + 3);
+    const pathStart = afterScheme.search(/[/?#]/);
+    const authority = pathStart >= 0 ? afterScheme.slice(0, pathStart) : afterScheme;
+    return authority.includes('@');
+}
+
+function stripTrailingSlashes(pathname: string): string {
+    let end = pathname.length;
+    while (end > 0 && pathname[end - 1] === '/') {
+        end--;
+    }
+    return pathname.slice(0, end);
+}
+
+/**
+ * Validates and normalizes an Option C Desktop Explorer URL (`api.explorerUrl`):
+ * must be `https://` or loopback `http://`, with no credentials, wildcards, query, fragment, or control chars.
+ */
+export function NormalizeBrandExplorerUrl(raw: string): string {
+    const trimmed = raw.trim();
+    if (
+        !trimmed ||
+        CONTROL_OR_WHITESPACE_REGEX.test(trimmed) ||
+        trimmed.includes('*') ||
+        trimmed.includes('?') ||
+        trimmed.includes('#') ||
+        rawAuthorityContainsCredentials(trimmed)
+    ) {
+        throw new Error(
+            `Invalid explorerUrl "${raw}". Must be an https:// or loopback http:// URL with no credentials, wildcards, query, or fragment.`
+        );
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        throw new Error(`Invalid explorerUrl "${raw}". Must be a valid URL.`);
+    }
+    if (
+        parsed.username !== '' ||
+        parsed.password !== '' ||
+        parsed.search !== '' ||
+        parsed.hash !== '' ||
+        ENCODED_WILDCARD_REGEX.test(parsed.host) ||
+        (parsed.protocol !== 'https:' && !isLoopbackHttpUrl(parsed)) ||
+        !parsed.hostname ||
+        parsed.origin === 'null'
+    ) {
+        throw new Error(
+            `Invalid explorerUrl "${raw}". Must be an https:// or loopback http:// URL with no credentials, wildcards, query, or fragment.`
+        );
+    }
+    const origin = parsed.origin.trim().toLowerCase();
+    const cleanPath = stripTrailingSlashes(parsed.pathname);
+    return cleanPath.length > 0 ? `${origin}${cleanPath}` : origin;
+}
+
+/**
+ * Validates and normalizes an Option C Desktop Explorer allowed origin (`api.allowedExplorerOrigins[]`):
+ * must be an `https://` or loopback `http://` origin without path, credentials, wildcards, query, or fragment.
+ */
+export function NormalizeBrandExplorerOrigin(raw: string): string {
+    const normalized = NormalizeBrandExplorerUrl(raw);
+    const parsed = new URL(normalized);
+    if (parsed.pathname !== '/' && parsed.pathname !== '') {
+        throw new Error(
+            `Invalid allowedExplorerOrigins entry "${raw}". Origin entries must not contain a URL path.`
+        );
+    }
+    return parsed.origin.toLowerCase();
 }
 
 /**
@@ -467,6 +708,119 @@ const OptionalHttpUrlSchema = z.preprocess(
     HttpUrlSchema.optional()
 );
 
+const ExplorerUrlSchema = z.string().transform((val, ctx) => {
+    try {
+        return NormalizeBrandExplorerUrl(val);
+    } catch (err) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: err instanceof Error ? err.message : String(err),
+        });
+        return z.NEVER;
+    }
+});
+
+const ExplorerOriginSchema = z.string().transform((val, ctx) => {
+    try {
+        return NormalizeBrandExplorerOrigin(val);
+    } catch (err) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: err instanceof Error ? err.message : String(err),
+        });
+        return z.NEVER;
+    }
+});
+
+const NativeBrandLinksSchema = z
+    .object({
+        privacyPolicyUrl: OptionalHttpUrlSchema,
+        termsOfServiceUrl: OptionalHttpUrlSchema,
+        supportUrl: OptionalHttpUrlSchema,
+        docsUrl: OptionalHttpUrlSchema,
+        homepageUrl: OptionalHttpUrlSchema,
+    })
+    .strict();
+
+const ExtensionMatchPatternSchema = z
+    .string()
+    .trim()
+    .refine(
+        IsValidExtensionMatchPattern,
+        'Must be "<all_urls>" or a valid Chrome MV3 match pattern "(*|http|https)://<host>[:<port>]/<path>" with a required leading "/" path (e.g. "https://portal.example.com/*")'
+    );
+
+const ExternallyConnectableMatchPatternSchema = ExtensionMatchPatternSchema.refine(
+    (pattern) => !IsSingleLabelWildcardMatchPattern(pattern),
+    'Single-label wildcard patterns such as "https://*.com/*" are forbidden in externallyConnectableMatches; specify at least a second-level domain (e.g. "https://*.example.com/*" or "https://portal.example.com/*")'
+);
+
+const NativeBrandBrowserExtensionSchema = z
+    .object({
+        slug: z
+            .string()
+            .trim()
+            .regex(EXTENSION_SLUG_REGEX, 'identity.browserExtension.slug must be lowercase alphanumeric with hyphens (2-40 chars)')
+            .optional(),
+        shortName: z.string().trim().min(2).max(12).optional(),
+        brandName: z.string().trim().min(2).max(45).optional(),
+        version: z
+            .string()
+            .trim()
+            .refine(
+                IsValidChromeManifestVersion,
+                'identity.browserExtension.version must be a valid Chrome manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, with no prerelease suffix — e.g. "6.3.0" or "6.3.0.1")'
+            )
+            .optional(),
+        description: z.string().trim().min(10).max(132).optional(),
+        tagline: z.string().trim().min(2).max(96).optional(),
+        portalDisplayName: z.string().trim().min(1).max(60).optional(),
+        platformDisplayName: z.string().trim().min(1).max(60).optional(),
+        assistantDisplayName: z.string().trim().min(1).max(32).optional(),
+        distributionFlavor: z.enum(['public-cws', 'enterprise-mdm']).default('public-cws'),
+        allowDebuggerCDP: z.boolean().default(false),
+        hostPermissions: z.array(ExtensionMatchPatternSchema).optional(),
+        optionalHostPermissions: z.array(ExtensionMatchPatternSchema).optional(),
+        externallyConnectableMatches: z.array(ExternallyConnectableMatchPatternSchema).optional(),
+        blockedDomains: z.array(z.string()).optional(),
+        enabledContextProviders: z.array(z.string().trim().min(1).max(80)).optional(),
+        minimumChromeVersion: z
+            .string()
+            .trim()
+            .regex(CHROME_VERSION_REGEX, 'identity.browserExtension.minimumChromeVersion must be a numeric dotted version')
+            .optional(),
+        firefoxExtensionId: z.string().trim().min(1).max(128).optional(),
+        safariBundleIdentifier: z
+            .string()
+            .trim()
+            .regex(IOS_BUNDLE_ID_REGEX, 'identity.browserExtension.safariBundleIdentifier must be reverse-DNS')
+            .optional(),
+    })
+    .strict()
+    .superRefine((ext, ctx) => {
+        if (ext.distributionFlavor === 'public-cws' && ext.allowDebuggerCDP === true) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['allowDebuggerCDP'],
+                message:
+                    'allowDebuggerCDP cannot be true when distributionFlavor is "public-cws" (Decision D3). Set distributionFlavor to "enterprise-mdm" for managed CDP deployments.',
+            });
+        }
+        if (ext.distributionFlavor === 'public-cws' && ext.externallyConnectableMatches) {
+            const broadPatterns = ext.externallyConnectableMatches.filter((pattern) =>
+                IsBroadHostMatchPattern(pattern)
+            );
+            if (broadPatterns.length > 0) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['externallyConnectableMatches'],
+                    message:
+                        `externallyConnectableMatches cannot contain broad wildcard patterns (${broadPatterns.join(', ')}) when distributionFlavor is "public-cws" (Decision D3). Restrict externallyConnectableMatches to explicit portal origins (e.g. "https://portal.example.com/*").`,
+                });
+            }
+        }
+    });
+
 const HexColorSchema = z
     .string()
     .trim()
@@ -545,8 +899,29 @@ export const NativeBrandAppConfigSchema = z
                 defaultServerUrl: HttpUrlSchema,
                 allowServerSwitching: z.boolean(),
                 authDiscoveryMode: z.enum(['catalog', 'static', 'manual']),
+                explorerUrl: ExplorerUrlSchema.optional(),
+                allowedExplorerOrigins: z.array(ExplorerOriginSchema).optional(),
             })
-            .strict(),
+            .strict()
+            .superRefine((api, ctx) => {
+                if (typeof api.explorerUrl === 'string' && Array.isArray(api.allowedExplorerOrigins)) {
+                    let explorerOrigin: string;
+                    try {
+                        explorerOrigin = new URL(api.explorerUrl).origin.toLowerCase();
+                    } catch {
+                        // Invalid explorerUrl is already reported by ExplorerUrlSchema
+                        return;
+                    }
+                    if (!api.allowedExplorerOrigins.includes(explorerOrigin)) {
+                        ctx.addIssue({
+                            code: z.ZodIssueCode.custom,
+                            path: ['allowedExplorerOrigins'],
+                            message:
+                                `api.explorerUrl origin ("${explorerOrigin}") must be included in api.allowedExplorerOrigins when api.allowedExplorerOrigins is specified. Add "${explorerOrigin}" to api.allowedExplorerOrigins or omit api.allowedExplorerOrigins.`,
+                        });
+                    }
+                }
+            }),
         identity: z
             .object({
                 urlScheme: z
@@ -594,8 +969,16 @@ export const NativeBrandAppConfigSchema = z
                             .regex(EXECUTABLE_NAME_REGEX, 'identity.desktop.executableName must be lowercase kebab-case')
                             .optional(),
                         linuxDesktopName: z.string().trim().min(2).max(80).optional(),
+                        maintainer: z.string().trim().min(2).max(160).optional(),
+                        protocolScheme: z
+                            .string()
+                            .trim()
+                            .toLowerCase()
+                            .regex(URL_SCHEME_REGEX, 'identity.desktop.protocolScheme must be a valid lowercase RFC 3986 scheme')
+                            .optional(),
                     })
                     .strict(),
+                browserExtension: NativeBrandBrowserExtensionSchema.optional(),
             })
             .strict(),
         assets: z
@@ -641,10 +1024,12 @@ export const NativeBrandAppConfigSchema = z
         capabilities: z
             .object({
                 tabs: z
-                    .array(z.enum(['home', 'chats', 'apps', 'you', 'dashboards', 'explorer', 'artifacts']))
+                    .array(z.enum(['home', 'inbox', 'chats', 'apps', 'you', 'dashboards', 'explorer', 'artifacts']))
                     .min(1, 'capabilities.tabs must contain at least one tab'),
-                desktopControlEnabled: z.boolean(),
+                desktopControlEnabled: z.boolean().default(false),
                 realtimeVoiceEnabled: z.boolean(),
+                appleSignInEnabled: z.boolean().default(false),
+                enabledModules: z.array(z.string().trim().min(1).max(80)).optional(),
                 wearables: z
                     .object({
                         watchOS: z.boolean().optional(),
@@ -672,6 +1057,7 @@ export const NativeBrandAppConfigSchema = z
                     .optional(),
             })
             .strict(),
+        links: NativeBrandLinksSchema.optional(),
         openApps: z.array(NativeBrandOpenAppSchema).optional(),
     })
     .strict();

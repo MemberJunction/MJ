@@ -21,6 +21,7 @@ import {
     type BrandStampTarget,
     type NativeBrandAppConfig,
     type StampedDesktopAssets,
+    type StampedExtensionAssets,
     type StampedMobileAssets,
 } from './BrandAppSchema.js';
 
@@ -41,6 +42,7 @@ const TRAY_ICON_SIZE = 32; // Standard Windows/Linux tray icon dimension
 const TRAY_TEMPLATE_1X_SIZE = 16; // macOS menu-bar 1x template icon dimension
 const TRAY_TEMPLATE_2X_SIZE = 32; // macOS Retina menu-bar @2x template icon dimension
 
+const EXTENSION_ICON_SIZES: readonly [16, 32, 48, 128] = [16, 32, 48, 128]; // Standard MV3 WebExtension toolbar and store icon dimensions
 const LINUX_ICON_SIZES: readonly number[] = [16, 32, 48, 64, 128, 256, 512];
 const ICO_SIZES: readonly number[] = [16, 24, 32, 48, 64, 128, 256];
 const ICNS_ICONSET_ENTRIES: ReadonlyArray<{ readonly Name: string; readonly Size: number }> = [
@@ -68,6 +70,18 @@ interface RgbaImage {
     readonly Data: Uint8Array;
 }
 
+/** Input options for {@link GenerateExtensionIconSet}. */
+export interface GenerateExtensionIconSetOptions {
+    /** Path to a square `.svg` or `.png` source icon, or `null` to rasterize a deterministic fallback badge. */
+    readonly SourcePath: string | null;
+    /** Target directory receiving `icon-16.png`, `icon-32.png`, `icon-48.png`, and `icon-128.png`. */
+    readonly OutputDir: string;
+    /** Primary hex fallback color when `SourcePath` is `null`. */
+    readonly FallbackPrimaryColor: string;
+    /** Optional accent hex fallback color when `SourcePath` is `null`. */
+    readonly FallbackAccentColor?: string;
+}
+
 /** Input options for {@link GenerateNativeBrandAssets}. */
 export interface GenerateNativeBrandAssetsOptions {
     /** Validated brand app configuration. */
@@ -76,7 +90,7 @@ export interface GenerateNativeBrandAssetsOptions {
     readonly ConfigDir: string;
     /** Target output root directory (assets are written under `<OutputDir>/assets/...`). */
     readonly OutputDir: string;
-    /** Target platform subset (`'mobile' | 'desktop' | 'all'`). */
+    /** Target platform subset (`'mobile' | 'desktop' | 'extension' | 'all'`). */
     readonly Target: BrandStampTarget;
 }
 
@@ -84,6 +98,7 @@ export interface GenerateNativeBrandAssetsOptions {
 export interface GeneratedNativeBrandAssetsResult {
     readonly Mobile?: StampedMobileAssets;
     readonly Desktop?: StampedDesktopAssets;
+    readonly Extension?: StampedExtensionAssets;
     readonly GeneratedFiles: readonly string[];
 }
 
@@ -700,7 +715,74 @@ function resolveOptionalAssetPath(configDir: string, relativePath: string | unde
 }
 
 /**
- * Generates deterministic mobile and/or desktop native icons, adaptive foregrounds,
+ * Shared `@resvg/resvg-js` SVG / RGBA PNG single-size rasterizer exported for reuse by
+ * both `NativeBrandBuilder` and `@memberjunction/browser-extension-builder` (zero parallel clones).
+ */
+export function RasterizeBrandSourceToPng(
+    sourcePath: string | null,
+    size: number,
+    fallbackColor: string,
+    fallbackAccentColor?: string
+): Buffer {
+    assertValidPixelSize(size);
+    const rendered = rasterizeSourceToSizes(
+        sourcePath,
+        [size],
+        fallbackColor,
+        fallbackAccentColor,
+        false
+    );
+    return rendered.get(size)!;
+}
+
+/**
+ * Generates the standard 16/32/48/128px WebExtension PNG icon set (`icon-16.png`..`icon-128.png`)
+ * from an `.svg`/`.png` source (via `@resvg/resvg-js`) or deterministic fallback badge.
+ */
+export function GenerateExtensionIconSet(
+    options: GenerateExtensionIconSetOptions
+): StampedExtensionAssets {
+    const pngMap = rasterizeSourceToSizes(
+        options.SourcePath,
+        EXTENSION_ICON_SIZES,
+        options.FallbackPrimaryColor,
+        options.FallbackAccentColor,
+        false
+    );
+    return writeExtensionIconFiles(options.OutputDir, pngMap);
+}
+
+function writeExtensionIconFiles(
+    iconsDir: string,
+    pngBySize: ReadonlyMap<number, Buffer>,
+    generatedFiles?: string[]
+): StampedExtensionAssets {
+    fs.mkdirSync(iconsDir, { recursive: true });
+    const icon16Path = path.join(iconsDir, 'icon-16.png');
+    const icon32Path = path.join(iconsDir, 'icon-32.png');
+    const icon48Path = path.join(iconsDir, 'icon-48.png');
+    const icon128Path = path.join(iconsDir, 'icon-128.png');
+
+    fs.writeFileSync(icon16Path, pngBySize.get(16)!);
+    fs.writeFileSync(icon32Path, pngBySize.get(32)!);
+    fs.writeFileSync(icon48Path, pngBySize.get(48)!);
+    fs.writeFileSync(icon128Path, pngBySize.get(128)!);
+
+    if (generatedFiles) {
+        generatedFiles.push(icon16Path, icon32Path, icon48Path, icon128Path);
+    }
+
+    return {
+        iconsDir,
+        icon16Path,
+        icon32Path,
+        icon48Path,
+        icon128Path,
+    };
+}
+
+/**
+ * Generates deterministic mobile, desktop, and/or browser extension icons, adaptive foregrounds,
  * splash icons, macOS `.icns`, Windows `.ico`, Linux PNG sets, and tray template icons.
  */
 export function GenerateNativeBrandAssets(
@@ -719,6 +801,7 @@ export function GenerateNativeBrandAssets(
 
     const includeMobile = Target === 'mobile' || Target === 'all';
     const includeDesktop = Target === 'desktop' || Target === 'all';
+    const includeExtension = Target === 'extension' || Target === 'all';
 
     const requiredMainSizes: number[] = [];
     if (includeMobile) {
@@ -726,6 +809,9 @@ export function GenerateNativeBrandAssets(
     }
     if (includeDesktop) {
         requiredMainSizes.push(...LINUX_ICON_SIZES, ...ICO_SIZES, DESKTOP_ROOT_PNG_SIZE, MOBILE_ICON_SIZE, TRAY_ICON_SIZE);
+    }
+    if (includeExtension) {
+        requiredMainSizes.push(...EXTENSION_ICON_SIZES);
     }
 
     const mainPngBySize = rasterizeSourceToSizes(
@@ -759,9 +845,16 @@ export function GenerateNativeBrandAssets(
         );
     }
 
+    let extensionAssets: StampedExtensionAssets | undefined;
+    if (includeExtension) {
+        const extensionDir = path.join(OutputDir, 'assets', 'extension');
+        extensionAssets = writeExtensionIconFiles(extensionDir, mainPngBySize, generatedFiles);
+    }
+
     return {
         ...(mobileAssets ? { Mobile: mobileAssets } : {}),
         ...(desktopAssets ? { Desktop: desktopAssets } : {}),
+        ...(extensionAssets ? { Extension: extensionAssets } : {}),
         GeneratedFiles: generatedFiles.sort(),
     };
 }

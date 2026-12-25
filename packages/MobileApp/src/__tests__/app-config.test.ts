@@ -269,4 +269,107 @@ describe('MobileApp dynamic app.config.ts (MJ_BRAND_CONFIG & ADR-4 Expo Updates)
         expect(SanitizeUniversalLinkHost('singlelabel')).toBeNull();
         expect(SanitizeUniversalLinkHost('-bad.acme.org')).toBeNull();
     });
+
+    it('enforces Decision D2: Apple PrivacyInfo.xcprivacy manifest, branded NSFaceIDUsageDescription, Tier 1 vs Tier 3 store config, appleSignInEnabled, iosAppStoreId, enabledModules, and links', () => {
+        // Default Tier 1 Container build includes Required Reason API privacyManifests, zero MJ Mobile leaks, and usesAppleSignIn omitted
+        const defaultResolved = ResolveMobileExpoConfig(baseExpoConfig, {});
+        expect(defaultResolved.ios?.privacyManifests).toEqual({
+            NSPrivacyTracking: false,
+            NSPrivacyTrackingDomains: [],
+            NSPrivacyCollectedDataTypes: [],
+            NSPrivacyAccessedAPITypes: [
+                {
+                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryUserDefaults',
+                    NSPrivacyAccessedAPITypeReasons: ['CA92.1'],
+                },
+                {
+                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp',
+                    NSPrivacyAccessedAPITypeReasons: ['C617.1'],
+                },
+                {
+                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryDiskSpace',
+                    NSPrivacyAccessedAPITypeReasons: ['E174.1'],
+                },
+                {
+                    NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategorySystemBootTime',
+                    NSPrivacyAccessedAPITypeReasons: ['35F9.1'],
+                },
+            ],
+        });
+        expect(defaultResolved.ios?.usesAppleSignIn).toBeUndefined();
+        expect(defaultResolved.ios?.infoPlist?.NSFaceIDUsageDescription).toBe(
+            'MemberJunction uses Face ID to unlock the app.'
+        );
+        expect(JSON.stringify(defaultResolved)).not.toContain('MJ Mobile');
+        expect(defaultResolved.extra?.mjBrand?.distributionTier).toBe('container');
+        expect(defaultResolved.extra?.mjBrand?.api?.allowServerSwitching).toBe(true);
+
+        // Tier 3 Client Store build (More Cheese — ICF) with Apple Sign In opted-in, iosAppStoreId, enabledModules, and legal links
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-mobile-d2-'));
+        tempDirs.push(dir);
+        const mcPath = path.join(dir, 'more-cheese-stamped.json');
+        fs.writeFileSync(
+            mcPath,
+            JSON.stringify({
+                slug: 'more-cheese-icf',
+                displayName: 'More Cheese — ICF',
+                distributionTier: 'client-store',
+                api: {
+                    defaultServerUrl: 'https://api.morecheese.example/graphql',
+                    allowServerSwitching: false,
+                    authDiscoveryMode: 'catalog',
+                },
+                identity: {
+                    urlScheme: 'morecheese',
+                    associatedDomains: ['portal.morecheese.example'],
+                    ios: {
+                        bundleIdentifier: 'org.morecheese.icf',
+                        appStoreId: '6501234567',
+                    },
+                    android: {
+                        package: 'org.morecheese.icf',
+                    },
+                },
+                capabilities: {
+                    tabs: ['home', 'inbox', 'chats', 'apps', 'you'],
+                    desktopControlEnabled: false,
+                    realtimeVoiceEnabled: true,
+                    appleSignInEnabled: true,
+                    enabledModules: ['BizAppsEvents', 'MJChatVoice', 'MJInbox'],
+                },
+                links: {
+                    privacyPolicyUrl: 'https://morecheese.example/privacy',
+                    termsOfServiceUrl: 'https://morecheese.example/terms',
+                    supportUrl: 'https://support.morecheese.example',
+                },
+                updates: {
+                    mobileChannel: 'more-cheese-prod',
+                },
+            }),
+            'utf8'
+        );
+
+        const mcResolved = ResolveMobileExpoConfig(baseExpoConfig, { MJ_BRAND_CONFIG: mcPath });
+        expect(mcResolved.ios?.usesAppleSignIn).toBe(true);
+        expect(mcResolved.ios?.privacyManifests?.NSPrivacyTracking).toBe(false);
+        expect(mcResolved.ios?.privacyManifests?.NSPrivacyAccessedAPITypes).toHaveLength(4);
+        expect(mcResolved.ios?.infoPlist?.NSFaceIDUsageDescription).toBe(
+            'More Cheese — ICF uses Face ID to unlock the app.'
+        );
+        expect(JSON.stringify(mcResolved)).not.toContain('MJ Mobile');
+        expect(mcResolved.extra?.mjBrand?.iosAppStoreId).toBe('6501234567');
+        expect(mcResolved.extra?.mjBrand?.distributionTier).toBe('client-store');
+        expect(mcResolved.extra?.mjBrand?.api?.allowServerSwitching).toBe(false);
+        expect(mcResolved.extra?.mjBrand?.capabilities?.appleSignInEnabled).toBe(true);
+        expect(mcResolved.extra?.mjBrand?.capabilities?.enabledModules).toEqual([
+            'BizAppsEvents',
+            'MJChatVoice',
+            'MJInbox',
+        ]);
+        expect(mcResolved.extra?.mjBrand?.links).toEqual({
+            privacyPolicyUrl: 'https://morecheese.example/privacy',
+            termsOfServiceUrl: 'https://morecheese.example/terms',
+            supportUrl: 'https://support.morecheese.example',
+        });
+    });
 });

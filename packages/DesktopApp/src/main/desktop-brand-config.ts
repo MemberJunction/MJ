@@ -44,6 +44,20 @@ export interface DesktopRuntimeOpenAppsManifest {
     readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
 }
 
+/** Optional legal, documentation, and support URLs exposed via `app://mj-shell/brand-config.json`. */
+export interface DesktopRuntimeBrandLinks {
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly privacyPolicyUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly termsOfServiceUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly supportUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly docsUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly homepageUrl?: string;
+}
+
 /**
  * Strictly public, zero-secret brand fallback payload served over `app://mj-shell/brand-config.json`.
  * Never carries signing credentials, Apple Team IDs, API tokens, or host filesystem paths.
@@ -118,6 +132,8 @@ export interface DesktopSafeRuntimeBrandConfig {
         // case-violation-ok-legacy-back-compat: canonical JSON contract
         readonly realtimeVoiceEnabled: boolean;
     };
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly links?: DesktopRuntimeBrandLinks;
     // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
     readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
 }
@@ -312,6 +328,25 @@ function sanitizeLogos(raw: unknown): DesktopSafeRuntimeBrandConfig['logos'] {
     return out;
 }
 
+function sanitizeLinks(raw: unknown): DesktopRuntimeBrandLinks | undefined {
+    if (!isRecord(raw)) {
+        return undefined;
+    }
+    const privacyPolicyUrl = readValidHttpUrl(raw['privacyPolicyUrl']);
+    const termsOfServiceUrl = readValidHttpUrl(raw['termsOfServiceUrl']);
+    const supportUrl = readValidHttpUrl(raw['supportUrl']);
+    const docsUrl = readValidHttpUrl(raw['docsUrl']);
+    const homepageUrl = readValidHttpUrl(raw['homepageUrl']);
+    const out: DesktopRuntimeBrandLinks = {
+        ...(privacyPolicyUrl ? { privacyPolicyUrl } : {}),
+        ...(termsOfServiceUrl ? { termsOfServiceUrl } : {}),
+        ...(supportUrl ? { supportUrl } : {}),
+        ...(docsUrl ? { docsUrl } : {}),
+        ...(homepageUrl ? { homepageUrl } : {}),
+    };
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Projects any raw `brand-stamped.json` or `brand-config.json` object into a strictly
  * sanitized, zero-secret {@link DesktopSafeRuntimeBrandConfig}.
@@ -351,7 +386,10 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
             ? rawExplorerUrl
             : undefined;
 
-    const urlScheme = readValidUrlScheme(identityRaw['urlScheme']) ?? DEFAULT_DESKTOP_BRAND_SCHEME;
+    const urlScheme =
+        readValidUrlScheme(desktopIdentityRaw['protocolScheme']) ??
+        readValidUrlScheme(identityRaw['urlScheme']) ??
+        DEFAULT_DESKTOP_BRAND_SCHEME;
     const associatedDomains = Array.isArray(identityRaw['associatedDomains'])
         ? identityRaw['associatedDomains']
               .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
@@ -375,6 +413,8 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
     const tabs = Array.isArray(capsRaw['tabs'])
         ? capsRaw['tabs'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
         : ['home', 'chats', 'apps', 'you'];
+
+    const links = sanitizeLinks(source['links'] ?? root['links']);
 
     return {
         schemaVersion: '1.0',
@@ -408,10 +448,11 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
         capabilities: {
             tabs: tabs.length > 0 ? tabs : ['home', 'chats', 'apps', 'you'],
             desktopControlEnabled:
-                typeof capsRaw['desktopControlEnabled'] === 'boolean' ? capsRaw['desktopControlEnabled'] : true,
+                typeof capsRaw['desktopControlEnabled'] === 'boolean' ? capsRaw['desktopControlEnabled'] : false,
             realtimeVoiceEnabled:
                 typeof capsRaw['realtimeVoiceEnabled'] === 'boolean' ? capsRaw['realtimeVoiceEnabled'] : true,
         },
+        ...(links ? { links } : {}),
         openApps: sanitizeOpenApps(source['openApps']),
     };
 }

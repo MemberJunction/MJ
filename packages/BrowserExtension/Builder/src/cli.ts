@@ -21,6 +21,7 @@ export interface MjExtBuildCliArgs {
     TargetBrowsers: BrowserTarget[];
     OutputDir: string;
     NoZip: boolean;
+    ProductionStoreMode: boolean;
 }
 
 const ALL_BROWSER_TARGETS: BrowserTarget[] = ['chrome', 'edge', 'firefox', 'safari'];
@@ -36,6 +37,7 @@ export function ParseMjExtBuildArgs(argv: string[]): MjExtBuildCliArgs {
     let targetBrowsers: BrowserTarget[] = ['chrome'];
     let outputDir = path.resolve(process.cwd(), 'dist/extensions');
     let noZip = false;
+    let productionStoreMode = false;
 
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
@@ -66,6 +68,8 @@ export function ParseMjExtBuildArgs(argv: string[]): MjExtBuildCliArgs {
             outputDir = argv[++i];
         } else if (arg === '--no-zip') {
             noZip = true;
+        } else if (arg === '--production-store') {
+            productionStoreMode = true;
         }
     }
 
@@ -77,6 +81,7 @@ export function ParseMjExtBuildArgs(argv: string[]): MjExtBuildCliArgs {
         TargetBrowsers: targetBrowsers,
         OutputDir: outputDir,
         NoZip: noZip,
+        ProductionStoreMode: productionStoreMode,
     };
 }
 
@@ -97,7 +102,7 @@ export function RunMjExtBuildCli(argv: string[]): {
             BuiltSlugs: [],
             BuiltBrowsers: [],
             ErrorMessage:
-                'Usage: mj-ext-build (--metadata-dir <dir> [--app-name <name>] | --brand <path>) [--browser chrome|edge|firefox|safari|all] [--out <dir>] [--no-zip]',
+                'Usage: mj-ext-build (--metadata-dir <dir> [--app-name <name>] | --brand <path>) [--browser chrome|edge|firefox|safari|all] [--out <dir>] [--no-zip] [--production-store]',
         };
     }
 
@@ -114,6 +119,7 @@ export function RunMjExtBuildCli(argv: string[]): {
                 OutputRootDir: parsed.OutputDir,
                 TargetBrowsers: parsed.TargetBrowsers,
                 CreateZipArchive: !parsed.NoZip,
+                ProductionStoreMode: parsed.ProductionStoreMode,
             });
             builtSlugs.push(res.BrandProfile.BrandSlug);
             builtBrowsers.push(...(Object.keys(res.BrowserResults) as BrowserTarget[]));
@@ -126,6 +132,7 @@ export function RunMjExtBuildCli(argv: string[]): {
                     OutputRootDir: parsed.OutputDir,
                     TargetBrowsers: parsed.TargetBrowsers,
                     CreateZipArchive: !parsed.NoZip,
+                    ProductionStoreMode: parsed.ProductionStoreMode,
                 });
                 const firstKey = Object.keys(multi)[0] as BrowserTarget;
                 builtSlugs.push(multi[firstKey].BrandProfile.BrandSlug);
@@ -136,6 +143,7 @@ export function RunMjExtBuildCli(argv: string[]): {
                     OutputRootDir: parsed.OutputDir,
                     TargetBrowser: parsed.TargetBrowsers[0] ?? 'chrome',
                     CreateZipArchive: !parsed.NoZip,
+                    ProductionStoreMode: parsed.ProductionStoreMode,
                 });
                 builtSlugs.push(res.BrandProfile.BrandSlug);
                 builtBrowsers.push(res.TargetBrowser);

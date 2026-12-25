@@ -13,6 +13,7 @@
 import type {
     BrowserTarget,
     ExtensionBrandProfile,
+    ExtensionDistributionFlavor,
     ExtensionOAuthProviderConfig,
     ExtensionOAuthProviderKind,
     ExtensionRunPrivacyMode,
@@ -41,10 +42,128 @@ const VALID_OAUTH_PROVIDER_KINDS: ReadonlySet<ExtensionOAuthProviderKind> = new 
 ]);
 
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const CHROME_MANIFEST_VERSION_PART_PATTERN = /^(?:0|[1-9]\d{0,4})$/;
+const CHROME_MANIFEST_VERSION_MAX_PARTS = 4; // Chrome MV3 manifest.version permits 1-4 dot-separated integers
+const CHROME_MANIFEST_VERSION_MAX_PART = 65535; // Chrome MV3 manifest.version requires each integer in 0..65535
 const SLUG_PATTERN = /^[a-z0-9-]+$/;
 const CHROME_VERSION_PATTERN = /^\d+(?:\.\d+)*$/;
+const STRICT_MATCH_PATTERN =
+    /^(\*|https?):\/\/(\[[^\]]+\]|[^/:?#\s@]+)(?::(\d+|\*))?(\/[^\s#]*)$/;
+const CONTROL_OR_WHITESPACE_PATTERN = /[\u0000-\u001f\u007f\s]/;
+const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const IPV4_DOTTED_NUMERIC_PATTERN = /^\d+(?:\.\d+)*$/;
+const IPV4_STRICT_PATTERN = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_BRACKETED_PATTERN = /^\[[0-9a-fA-F:]+]$/;
+const PORT_NUMBER_PATTERN = /^[1-9]\d{0,4}$/;
+const MAX_DNS_HOSTNAME_LENGTH = 253; // RFC 1035 maximum FQDN hostname length
+const MAX_TCP_PORT = 65535; // RFC 793 maximum 16-bit TCP port number
 const VALID_BROWSER_TARGETS: ReadonlySet<BrowserTarget> = new Set(['chrome', 'edge', 'firefox', 'safari']);
+
+function isValidMatchPatternDnsHost(host: string): boolean {
+    if (!host || host.length > MAX_DNS_HOSTNAME_LENGTH) {
+        return false;
+    }
+    if (IPV4_DOTTED_NUMERIC_PATTERN.test(host)) {
+        return IPV4_STRICT_PATTERN.test(host);
+    }
+    return host.split('.').every((label) => DNS_LABEL_PATTERN.test(label));
+}
+
+function isValidMatchPatternHost(host: string): boolean {
+    if (!host) {
+        return false;
+    }
+    if (host === '*') {
+        return true;
+    }
+    if (host.startsWith('[')) {
+        return IPV6_BRACKETED_PATTERN.test(host) && host.includes(':');
+    }
+    if (host.startsWith('*.')) {
+        const suffix = host.slice(2);
+        return !suffix.includes('*') && isValidMatchPatternDnsHost(suffix);
+    }
+    return !host.includes('*') && isValidMatchPatternDnsHost(host);
+}
+
+function isValidMatchPatternPort(port: string | undefined): boolean {
+    if (port === undefined || port === '' || port === '*') {
+        return true;
+    }
+    return PORT_NUMBER_PATTERN.test(port) && Number(port) <= MAX_TCP_PORT;
+}
+
+/**
+ * Validates Chrome MV3 web match pattern syntax (`<all_urls>` or
+ * `(*|http|https)://<host>[:<port>]/<path>` with an explicit leading `/` path).
+ */
+export function IsValidChromeMatchPattern(rawPattern: string): boolean {
+    const trimmed = rawPattern.trim();
+    if (!trimmed || CONTROL_OR_WHITESPACE_PATTERN.test(trimmed)) {
+        return false;
+    }
+    if (trimmed === '<all_urls>') {
+        return true;
+    }
+    const match = STRICT_MATCH_PATTERN.exec(trimmed);
+    if (!match) {
+        return false;
+    }
+    const host = match[2].toLowerCase();
+    const pathPart = match[4] ?? '';
+    return isValidMatchPatternHost(host) && isValidMatchPatternPort(match[3]) && pathPart.startsWith('/');
+}
+
+/**
+ * Returns `true` when `rawPattern` uses a single-label wildcard host such as `*.com` or `*.org`,
+ * which Chrome forbids in `externally_connectable.matches`.
+ */
+export function IsSingleLabelWildcardChromeMatchPattern(rawPattern: string): boolean {
+    if (!IsValidChromeMatchPattern(rawPattern)) {
+        return false;
+    }
+    const trimmed = rawPattern.trim();
+    if (trimmed === '<all_urls>') {
+        return false;
+    }
+    const match = STRICT_MATCH_PATTERN.exec(trimmed);
+    const host = match?.[2]?.toLowerCase() ?? '';
+    if (!host.startsWith('*.')) {
+        return false;
+    }
+    const suffix = host.slice(2).replace(/\.+$/, '');
+    return suffix.length > 0 && !suffix.includes('.');
+}
+
+/**
+ * Validates Chrome / Chromium Manifest V3 `version` format:
+ * 1 to 4 dot-separated integers between `0` and `65535`, with no leading zeros on non-zero parts,
+ * not all zeros, and no SemVer prerelease or build-metadata suffix.
+ */
+export function IsValidChromeManifestVersion(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return false;
+    }
+    const parts = trimmed.split('.');
+    if (parts.length < 1 || parts.length > CHROME_MANIFEST_VERSION_MAX_PARTS) {
+        return false;
+    }
+    let hasNonZero = false;
+    for (const part of parts) {
+        if (!CHROME_MANIFEST_VERSION_PART_PATTERN.test(part)) {
+            return false;
+        }
+        const value = Number(part);
+        if (!Number.isInteger(value) || value < 0 || value > CHROME_MANIFEST_VERSION_MAX_PART) {
+            return false;
+        }
+        if (value > 0) {
+            hasNonZero = true;
+        }
+    }
+    return hasNonZero;
+}
 
 /**
  * Canonical strongly-typed schema contract for white-label {@link ExtensionBrandProfile} payloads.
@@ -76,12 +195,12 @@ export const BrandProfileSchema = {
         Required: true,
         Description: 'Short extension display name for toolbar badges (2-12 chars).',
     },
-    /** Semantic version string stamped into manifest.json. */
+    /** Chrome MV3 numeric version string stamped into manifest.json. */
     Version: {
         Name: 'Version',
         Type: 'string',
         Required: true,
-        Description: 'Semantic version string (e.g. 6.3.0).',
+        Description: 'Chrome MV3 numeric manifest version (1-4 dot-separated integers 0-65535, not all zero, no prerelease suffix — e.g. 6.3.0).',
     },
     /** Store listing summary description (max 132 chars). */
     Description: {
@@ -209,6 +328,13 @@ export const BrandProfileSchema = {
         Required: false,
         Description: 'Default run privacy mode (Standard or EphemeralPayload).',
     },
+    /** Optional Decision D3 distribution flavor (`'public-cws' | 'enterprise-mdm'`). */
+    DistributionFlavor: {
+        Name: 'DistributionFlavor',
+        Type: 'string',
+        Required: false,
+        Description: 'Decision D3 distribution flavor: public-cws or enterprise-mdm.',
+    },
     /** Default control backend mode (`'content-script' | 'debugger-cdp' | 'auto'`). */
     DefaultControlBackend: {
         Name: 'DefaultControlBackend',
@@ -223,12 +349,26 @@ export const BrandProfileSchema = {
         Required: true,
         Description: 'Controls whether optional debugger permission is declared in Chromium manifest.',
     },
+    /** Whether `"offscreen"` permission is included in Chromium manifest. */
+    IncludeOffscreenPermission: {
+        Name: 'IncludeOffscreenPermission',
+        Type: 'boolean',
+        Required: false,
+        Description: 'Controls whether Chromium offscreen permission is declared (default false in D3 builds).',
+    },
     /** Manifest host permission patterns. */
     HostPermissions: {
         Name: 'HostPermissions',
         Type: 'array',
         Required: true,
         Description: 'Web origin patterns granted in host_permissions.',
+    },
+    /** Optional user-approved host permission patterns placed in `optional_host_permissions`. */
+    OptionalHostPermissions: {
+        Name: 'OptionalHostPermissions',
+        Type: 'array',
+        Required: false,
+        Description: 'User-approved host permission patterns placed in optional_host_permissions.',
     },
     /** Origins permitted to connect via `externally_connectable`. */
     ExternallyConnectableMatches: {
@@ -243,6 +383,20 @@ export const BrandProfileSchema = {
         Type: 'array',
         Required: true,
         Description: 'Blocked domain wildcard patterns enforced by SensitivePageGuard.',
+    },
+    /** Optional relative path to a single master SVG/PNG icon rasterized via `@resvg/resvg-js`. */
+    SourceIconSvgPath: {
+        Name: 'SourceIconSvgPath',
+        Type: 'string',
+        Required: false,
+        Description: 'Relative path to a single SVG or PNG icon source rasterized to 16/32/48/128px PNGs.',
+    },
+    /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
+    EnabledContextProviders: {
+        Name: 'EnabledContextProviders',
+        Type: 'array',
+        Required: false,
+        Description: 'Declarative metadata reserved for future browser context-provider selection; not yet enforced at runtime.',
     },
     /** Theme engine color and typography seeds. */
     ThemeSeeds: {
@@ -524,12 +678,32 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     const brandName = assertNonEmptyString(input, 'BrandName', 2, 45);
     const shortName = assertNonEmptyString(input, 'ShortName', 2, 12);
     const version = assertNonEmptyString(input, 'Version', 1);
-    if (!SEMVER_PATTERN.test(version)) {
-        throw new Error('BrandProfile.Version must be a valid semantic version.');
+    if (!IsValidChromeManifestVersion(version)) {
+        throw new Error(
+            'BrandProfile.Version must be a valid Chrome manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, with no prerelease suffix — e.g. "6.3.0").'
+        );
     }
     const description = assertNonEmptyString(input, 'Description', 10, 132);
     const assistantDisplayName = assertNonEmptyString(input, 'AssistantDisplayName', 1, 32);
     const tagline = assertNonEmptyString(input, 'Tagline', 2, 96);
+
+    const distributionFlavorRaw = input['DistributionFlavor'];
+    let distributionFlavor: ExtensionDistributionFlavor | undefined;
+    if (distributionFlavorRaw !== undefined) {
+        if (distributionFlavorRaw !== 'public-cws' && distributionFlavorRaw !== 'enterprise-mdm') {
+            throw new Error('BrandProfile.DistributionFlavor must be public-cws or enterprise-mdm.');
+        }
+        distributionFlavor = distributionFlavorRaw;
+    }
+
+    const includeOffscreenRaw = input['IncludeOffscreenPermission'];
+    let includeOffscreenPermission: boolean | undefined;
+    if (includeOffscreenRaw !== undefined) {
+        if (typeof includeOffscreenRaw !== 'boolean') {
+            throw new Error('BrandProfile.IncludeOffscreenPermission must be a boolean.');
+        }
+        includeOffscreenPermission = includeOffscreenRaw;
+    }
 
     const defaultBackend = input['DefaultControlBackend'];
     if (defaultBackend !== 'content-script' && defaultBackend !== 'debugger-cdp' && defaultBackend !== 'auto') {
@@ -540,16 +714,58 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     }
 
     const hostPermissions = assertOptionalStringArray(input, 'HostPermissions', true)!;
-    if (hostPermissions.length === 0) {
+    if (hostPermissions.length === 0 && distributionFlavor !== 'public-cws') {
         throw new Error('BrandProfile.HostPermissions must contain at least one pattern.');
     }
+    for (const pattern of hostPermissions) {
+        if (!IsValidChromeMatchPattern(pattern)) {
+            throw new Error(
+                `BrandProfile.HostPermissions contains invalid Chrome MV3 match pattern "${pattern}": must be "<all_urls>" or "(*|http|https)://<host>[:<port>]/<path>" with an explicit path.`
+            );
+        }
+    }
+    const optionalHostPermissions = assertOptionalStringArray(input, 'OptionalHostPermissions', false);
+    if (optionalHostPermissions) {
+        for (const pattern of optionalHostPermissions) {
+            if (!IsValidChromeMatchPattern(pattern)) {
+                throw new Error(
+                    `BrandProfile.OptionalHostPermissions contains invalid Chrome MV3 match pattern "${pattern}": must be "<all_urls>" or "(*|http|https)://<host>[:<port>]/<path>" with an explicit path.`
+                );
+            }
+        }
+    }
     const connectable = assertOptionalStringArray(input, 'ExternallyConnectableMatches', true)!;
-    if (connectable.length === 0) {
+    if (connectable.length === 0 && distributionFlavor !== 'public-cws') {
         throw new Error('BrandProfile.ExternallyConnectableMatches must contain at least one pattern.');
+    }
+    for (const pattern of connectable) {
+        if (!IsValidChromeMatchPattern(pattern)) {
+            throw new Error(
+                `BrandProfile.ExternallyConnectableMatches contains invalid Chrome MV3 match pattern "${pattern}": must be "<all_urls>" or "(*|http|https)://<host>[:<port>]/<path>" with an explicit path.`
+            );
+        }
+        if (IsSingleLabelWildcardChromeMatchPattern(pattern)) {
+            throw new Error(
+                `BrandProfile.ExternallyConnectableMatches cannot contain single-label wildcard pattern "${pattern}". Specify at least a second-level domain (e.g. "https://*.example.com/*" or "https://portal.example.com/*").`
+            );
+        }
     }
     const blockedRaw = input['BlockedDomains'];
     if (!Array.isArray(blockedRaw) || blockedRaw.some((b) => typeof b !== 'string')) {
         throw new Error('BrandProfile.BlockedDomains must be a string array.');
+    }
+    const enabledContextProviders = assertOptionalStringArray(input, 'EnabledContextProviders', false);
+
+    let sourceIconSvgPath: string | undefined;
+    if (input['SourceIconSvgPath'] !== undefined) {
+        sourceIconSvgPath = ValidateExtensionRelativeAssetPath(
+            input['SourceIconSvgPath'],
+            'BrandProfile.SourceIconSvgPath'
+        );
+        const lowerExt = sourceIconSvgPath.toLowerCase();
+        if (!lowerExt.endsWith('.svg') && !lowerExt.endsWith('.png')) {
+            throw new Error('BrandProfile.SourceIconSvgPath must point to an .svg or .png file.');
+        }
     }
 
     const themeSeeds = validateThemeSeeds(input['ThemeSeeds']);
@@ -637,11 +853,18 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         SafariBundleIdentifier: assertOptionalStringField(input, 'SafariBundleIdentifier', 'BrandProfile', undefined, true, true),
         SupportedBrowsers: validateSupportedBrowsers(input['SupportedBrowsers']),
         BrandKitID: assertOptionalStringField(input, 'BrandKitID', 'BrandProfile', undefined, true, true),
+        ...(distributionFlavor !== undefined ? { DistributionFlavor: distributionFlavor } : {}),
         DefaultControlBackend: defaultBackend,
         IncludeDebuggerPermission: input['IncludeDebuggerPermission'],
+        ...(includeOffscreenPermission !== undefined
+            ? { IncludeOffscreenPermission: includeOffscreenPermission }
+            : {}),
         HostPermissions: hostPermissions,
+        ...(optionalHostPermissions !== undefined ? { OptionalHostPermissions: optionalHostPermissions } : {}),
         ExternallyConnectableMatches: connectable,
         BlockedDomains: [...(blockedRaw as string[])],
+        ...(sourceIconSvgPath !== undefined ? { SourceIconSvgPath: sourceIconSvgPath } : {}),
+        ...(enabledContextProviders !== undefined ? { EnabledContextProviders: enabledContextProviders } : {}),
         ThemeSeeds: themeSeeds,
         Icons: {
             Icon16: icon16,
