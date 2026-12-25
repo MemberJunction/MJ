@@ -64,7 +64,9 @@ const RANKING_EXTRA_SYNONYM_GROUPS: readonly (readonly string[])[] = [
 ];
 
 /** Destructive verb tokens that a non-destructive recorded control label may never be mapped into. */
-const DESTRUCTIVE_CONTROL_TOKENS: ReadonlySet<string> = new Set(['delete', 'remove', 'trash', 'erase']);
+const DESTRUCTIVE_CONTROL_TOKENS: ReadonlySet<string> = new Set([
+    'delete', 'remove', 'trash', 'erase', 'revoke', 'drop', 'purge', 'wipe', 'destroy', 'nuke', 'terminate',
+]);
 
 /** Return true when a control label contains a destructive verb token (delete, remove, trash, erase). */
 export function HasDestructiveControlToken(name: string | undefined): boolean {
@@ -96,6 +98,11 @@ const INSTRUCTION_ACTION_CUES = new Set<string>([
 /** Strong action cues immediately preceding a target-control mention ("click Delete", "to delete", "press Edit"). */
 const STRONG_TARGET_ACTION_CUES = new Set<string>([
     'click', 'press', 'tap', 'select', 'choose', 'to',
+]);
+
+/** Bridging determiners/prepositions allowed between a strong action cue and the target ("click on Edit", "click the Delete", "click on the New"). */
+const TARGET_CUE_BRIDGES = new Set<string>([
+    'on', 'the', 'a', 'an',
 ]);
 
 /** Role-noun suffixes immediately following a target-control mention ("Delete button", "Edit link", "Save icon"). */
@@ -353,7 +360,15 @@ function removeTargetPhraseSpans(
         }
         if (matched) {
             const end = i + phrase.length;
-            const prevIsActionCue = i > 0 && STRONG_TARGET_ACTION_CUES.has(tokens[i - 1].Lower);
+            // Look back past bridging articles/prepositions ("click on Edit", "click the Delete",
+            // "click on the New"), while rejecting spatial "next to" ("Click Delete next to Delete Records").
+            let lookback = i - 1;
+            while (lookback >= 0 && TARGET_CUE_BRIDGES.has(tokens[lookback].Lower)) {
+                lookback--;
+            }
+            const cueTok = lookback >= 0 ? tokens[lookback].Lower : '';
+            const isNextToSpatial = cueTok === 'to' && lookback > 0 && tokens[lookback - 1].Lower === 'next';
+            const prevIsActionCue = Boolean(cueTok) && STRONG_TARGET_ACTION_CUES.has(cueTok) && !isNextToSpatial;
             const nextIsRoleCue = end < tokens.length && TARGET_ROLE_SUFFIX_CUES.has(tokens[end].Lower);
             matches.push({ Start: i, End: end, CuePositioned: prevIsActionCue || nextIsRoleCue });
             i = end;

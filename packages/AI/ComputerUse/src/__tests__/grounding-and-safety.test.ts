@@ -19,6 +19,7 @@ import {
     ScoreElementTaskRelevance,
 } from '../grounding/control-synonyms.js';
 import {
+    BuildLogprobSelectionMessages,
     CANDIDATE_ID_ALPHABET,
     DeterministicShuffle,
     LOGPROB_ABSTENTION_TOKEN,
@@ -2320,13 +2321,288 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         const m5Step = new TraceStep();
         m5Step.Instruction = 'Click Edit %member%';
         m5Step.Action.Method = 'click';
-        m5Step.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Edit %member%', Selector: '#stale' });
+        m5Step.Action.Target = Object.assign(new TraceTarget(), {
+            Role: 'button', Name: 'Edit %member%', Selector: '[data-name="%member%"]',
+        });
         m5Step.Precondition.WaitForTarget = true;
         const m5Params = makeParams(150);
-        m5Params.VariableValues = { member: 'Alice Chen' };
+        m5Params.Goal = 'Edit Alice Chen';
+        m5Params.VariableValues = { member: 'Alice Chen', qty: '1' };
         m5Params.LogprobHeal = { LLM: promptSpyLLM, Model: 'mock' };
         await m5Engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M5-no-prompt-pii', Steps: [m5Step] }), m5Params);
         expect(capturedPrompts.length).toBeGreaterThan(0);
         expect(capturedPrompts.join('\n')).not.toContain('Alice Chen');
+    }, 30_000);
+
+    it('closes all final Opus + Astra seal edge cases (slow-page timeout, scoped synonyms, next-to/click-on cues, MouseDown/redo safety, conflict/duplicate logprobs, sensitive input redaction, decimal swaps)', async () => {
+        // Opus M4 + Astra H1: "next to" & "click on" cue handling
+        expect(ExtractAnchorTokens('Click Delete next to Delete Records', 'Delete', 'button')).toEqual(['delete', 'records']);
+        expect(ExtractAnchorTokens('Click New next to New York', 'New', 'button')).toEqual(['new', 'york']);
+        expect(ExtractAnchorTokens('In the Edit Users row, click on Edit', 'Edit', 'button')).toEqual(['edit', 'users']);
+        expect(ExtractAnchorTokens('For New York, click on New', 'New', 'button')).toEqual(['new', 'york']);
+
+        // Astra H7: Sensitive input values rendered as [REDACTED] in LogprobElementSelector prompt
+        const sensPrompt = BuildLogprobSelectionMessages(
+            [makeEl({ Index: 0, Role: 'textbox', Name: 'Password', Value: 'SYNTHETIC_FIELD', Selector: '#pw' })],
+            { Instruction: 'Type password', Goal: 'Sign in', Recorded: Object.assign(new TraceTarget(), { Role: 'textbox', Name: 'Password' }) }
+        );
+        expect(sensPrompt.UserPrompt).toContain('[REDACTED]');
+        expect(sensPrompt.UserPrompt).not.toContain('SYNTHETIC_FIELD');
+
+        // Astra H5 + H6: Contradictory emitted vs top_logprobs & duplicate entries rejected
+        const candidates = new Map<string, InteractiveElement>([
+            ['A', makeEl({ Index: 0, Role: 'button', Name: 'Delete', Selector: '#del' })],
+        ]);
+        const conflict = (token: string, alt: string) => ({
+            token,
+            logprob: -0.01,
+            bytes: null,
+            top_logprobs: [
+                { token: alt, logprob: -0.01, bytes: null },
+                { token, logprob: -8, bytes: null },
+            ],
+        });
+        expect(ScoreLogprobDistribution(conflict('none', 'A'), candidates).HasLogProbs).toBe(false);
+        expect(
+            ScoreLogprobDistribution(
+                {
+                    token: 'A',
+                    logprob: -0.9,
+                    bytes: null,
+                    top_logprobs: [
+                        { token: 'A', logprob: -0.9, bytes: null },
+                        { token: 'A', logprob: -0.9, bytes: null },
+                    ],
+                },
+                candidates
+            ).HasLogProbs
+        ).toBe(false);
+        expect(
+            (await EvaluateVetoOnlySafety(
+                { PriorDecision: { Allow: true }, ActionSummary: 'Click Continue' },
+                { LLM: new MockLogprobLLM(() => conflict('yes', 'no')), Model: 'mock', FailClosedOnLLMError: true }
+            )).Allow
+        ).toBe(false);
+        expect(
+            (await EvaluateVetoOnlySafety(
+                { PriorDecision: { Allow: true }, ActionSummary: 'Click Continue' },
+                {
+                    LLM: new MockLogprobLLM(() => ({
+                        token: 'yes',
+                        logprob: -2,
+                        bytes: null,
+                        top_logprobs: [{ token: 'no', logprob: -0.01, bytes: null }],
+                    })),
+                    Model: 'mock',
+                    FailClosedOnLLMError: true,
+                }
+            )).Allow
+        ).toBe(false);
+
+        // Astra M3: Normalized numeric operands catch formatting-changed swaps
+        for (const [rec, live] of [
+            ['Convert 10.00 → 20.00', 'Convert 20 → 10'],
+            ['Transfer 100 USD → 200 USD', 'Transfer 200.00 USD → 100.00 USD'],
+        ] as const) {
+            expect(
+                ClassifyTargetIdentity(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: rec, Selector: '#swap' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: live, Selector: '#swap' })]
+                ),
+                `${rec} -> ${live}`
+            ).toBe('different');
+        }
+
+        // Reusable adapter for full Replay() probes
+        class FinalSealAdapter extends BaseBrowserAdapter {
+            private Url = 'https://example.test/final';
+            public Visible: InteractiveElement[] = [];
+            public WholePage: InteractiveElement[] = [];
+            public Clicked: string[] = [];
+            public Actions: BrowserAction[] = [];
+            public OnExtract?: () => void;
+            public async Launch(): Promise<void> {}
+            public async Close(): Promise<void> {}
+            public async Navigate(url: string): Promise<void> { this.Url = url; }
+            public async CaptureScreenshot(): Promise<string> { return 'FAKE'; }
+            public async QueryElement(selector: string): Promise<ElementInfo> {
+                const info = new ElementInfo();
+                info.Exists = this.Visible.some(e => e.Selector === selector) || this.WholePage.some(e => e.Selector === selector);
+                info.Visible = info.Exists;
+                return info;
+            }
+            public async ExtractInteractiveElements(): Promise<InteractiveElement[]> {
+                this.OnExtract?.();
+                return this.Visible;
+            }
+            public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+                this.OnExtract?.();
+                return this.WholePage;
+            }
+            public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+                this.Actions.push(action);
+                const r = new ActionExecutionResult(action);
+                r.Success = true;
+                if (action.Type === 'Click' && action.Selector) {
+                    this.Clicked.push(action.Selector);
+                }
+                return r;
+            }
+            public async SetExtraHeaders(): Promise<void> {}
+            public async SetCookies(_c: CookieEntry[]): Promise<void> {}
+            public async SetLocalStorage(): Promise<void> {}
+            public get CurrentUrl(): string { return this.Url; }
+            public get IsOpen(): boolean { return true; }
+            public get ViewportWidth(): number { return 1280; }
+            public get ViewportHeight(): number { return 720; }
+        }
+
+        const mkParams = (timeoutMs: number = 1700): RunComputerUseParams => {
+            const p = new RunComputerUseParams();
+            p.Goal = 'Verify final seal';
+            const profile = new AppProfile();
+            const settle = new SettleConfig();
+            settle.MaxWaitMs = 20;
+            settle.PollMs = 5;
+            settle.NetworkIdleCapMs = 5;
+            settle.MinWaitMs = 0;
+            profile.Settle = settle;
+            p.AppProfile = profile;
+            const bc = new BrowserConfig();
+            bc.ActionTimeoutMs = timeoutMs;
+            p.BrowserConfig = bc;
+            return p;
+        };
+
+        const mkRow = (n: number, Name: string, label: string = 'Delete', y: number = n * 4, Scope?: string) => [
+            makeEl({ Index: n, Role: 'link', Name, Selector: `#l${n}`, Scope, BoundingBox: makeBox(10, y, 150, y + 20) }),
+            makeEl({ Index: n + 1, Role: 'button', Name: label, Selector: `#row${n}`, Scope, BoundingBox: makeBox(300, y, 380, y + 20) }),
+        ];
+
+        // Astra 13-row adversarial matrix (all must NOT click #row40)
+        const aIns = 'Click Delete for Alice';
+        const box160 = makeBox(300, 160, 380, 180);
+        const matrix = [
+            ['cue', 'Delete', 60, 'Click Delete next to Delete Records', [...mkRow(40, 'Records'), ...mkRow(60, 'Delete Records')], []],
+            ['H10', 'Delete Account', 0, 'Click Delete Account', mkRow(40, 'Bob', 'Trash Account'), []],
+            ['H1', 'Save', 40, 'Click Save', [], mkRow(40, 'Bob', 'Delete', 2000)],
+            ['amb', 'Save', 40, 'Click Save', mkRow(10, 'Bob', 'Other'), [...mkRow(40, 'B', 'Delete', 1800), ...mkRow(60, 'C', 'Save', 1900), ...mkRow(70, 'D', 'Save', 2000)]],
+            ['mass', 'Delete', 40, 'Click Delete', mkRow(40, 'Bob', 'Delete All'), []],
+            ['neg', 'Save Changes', 40, 'Click Save Changes', mkRow(40, 'Bob', "Don't Save Changes"), []],
+            ['revoke', 'Access', 0, 'Click Access', mkRow(40, 'Bob', 'Revoke Access'), []],
+            ['H4', 'Delete', 40, aIns, mkRow(40, 'Bob', 'Delete', 160, 'group:Archive'), mkRow(60, 'Alice', 'Delete', 2000, 'group:Users')],
+            ['confirmed', 'Delete', 40, aIns, mkRow(40, 'Bob'), mkRow(60, 'Alice', 'Remove', 2000)],
+            ['partial', 'Delete', 0, aIns, mkRow(40, 'Alice Jr.'), mkRow(60, 'Alice', 'Remove', 2000)],
+            ['H3', 'Delete', 0, aIns, [...mkRow(40, 'Bob'), ...mkRow(50, 'Carol')], mkRow(60, 'Alice', 'Remove', 2000)],
+            ['substring', 'Delete', 0, aIns, mkRow(40, 'Bob', 'Delete account'), mkRow(60, 'Alice', 'Remove', 2000)],
+            ['swap', 'Convert 10.00 → 20.00', 40, 'Click Convert 10.00 → 20.00', mkRow(40, 'Bob', 'Convert 20 → 10'), []],
+        ] as const;
+
+        await Promise.all(matrix.map(async ([id, Name, from, ins, visible, off]) => {
+            const adapter = new FinalSealAdapter();
+            adapter.Visible = [...visible];
+            adapter.WholePage = [...visible, ...off];
+            const step = new TraceStep();
+            step.Instruction = ins;
+            step.Action.Method = 'click';
+            step.Precondition.WaitForTarget = true;
+            step.Action.Target = Object.assign(new TraceTarget(), {
+                Role: 'button',
+                Name,
+                Selector: `#row${from}`,
+                BoundingBox: id === 'H3' ? box160 : undefined,
+                Scope: id === 'H4' ? 'group:Users' : undefined,
+            });
+            const engine = new ComputerUseEngine();
+            engine.SetBrowserAdapter(adapter);
+            const params = mkParams(1700);
+            if (id === 'H1' || id === 'H10') {
+                params.VetoSafetyGate = { Enabled: true };
+            }
+            await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: id, Steps: [step] }), params);
+            expect(adapter.Clicked, id).not.toContain('#row40');
+        }));
+
+        // Opus H1 + Astra M2: Slow page ("Loading data" for 1.8s then "Save") completes within 3s timeout instead of failing at 1.5s
+        const slowStart = performance.now();
+        const slowAdapter = new FinalSealAdapter();
+        slowAdapter.OnExtract = () => {
+            const ready = performance.now() - slowStart >= 1800;
+            slowAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: ready ? 'Save' : 'Loading data', Selector: '#a' })];
+            slowAdapter.WholePage = slowAdapter.Visible;
+        };
+        const slowEngine = new ComputerUseEngine();
+        slowEngine.SetBrowserAdapter(slowAdapter);
+        const slowStep = new TraceStep();
+        slowStep.Instruction = 'Click Save';
+        slowStep.Action.Method = 'click';
+        slowStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Save', Selector: '#a' });
+        slowStep.Precondition.WaitForTarget = true;
+        const slowRes = await slowEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'Opus-H1-slow-page', Steps: [slowStep] }),
+            mkParams(3000)
+        );
+        expect(slowRes.Status).toBe('Completed');
+        expect(slowAdapter.Clicked).toEqual(['#a']);
+
+        // Opus M1: Scoped synonym rename with extra reasoning words resolves to dialog:Confirm's Remove
+        const scopeAdapter = new FinalSealAdapter();
+        scopeAdapter.Visible = [
+            makeEl({ Index: 0, Role: 'button', Name: 'Remove', Selector: '#dlg-remove', Scope: 'dialog:Confirm' }),
+            makeEl({ Index: 1, Role: 'button', Name: 'Remove', Selector: '#grp-remove', Scope: 'group:Users' }),
+        ];
+        scopeAdapter.WholePage = scopeAdapter.Visible;
+        const scopeEngine = new ComputerUseEngine();
+        scopeEngine.SetBrowserAdapter(scopeAdapter);
+        const scopeStep = new TraceStep();
+        scopeStep.Instruction = 'I need to click Delete to confirm the deletion';
+        scopeStep.Action.Method = 'click';
+        scopeStep.Action.Target = Object.assign(new TraceTarget(), {
+            Role: 'button', Name: 'Delete', Scope: 'dialog:Confirm', Selector: '#old',
+        });
+        scopeStep.Precondition.WaitForTarget = true;
+        const scopeRes = await scopeEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'Opus-M1-scoped-syn', Steps: [scopeStep] }),
+            mkParams(1800)
+        );
+        expect(scopeRes.Status).toBe('Completed');
+        expect(scopeAdapter.Clicked).toEqual(['#dlg-remove']);
+
+        // Astra H4: Coordinate MouseDown/MouseUp over Delete button is vetoed just like Click
+        const mdAdapter = new FinalSealAdapter();
+        mdAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Delete', Selector: '#del', BoundingBox: makeBox(300, 160, 380, 180) })];
+        mdAdapter.WholePage = mdAdapter.Visible;
+        const mdEngine = new ComputerUseEngine();
+        mdEngine.SetBrowserAdapter(mdAdapter);
+        const mdCtx = new RunContext(
+            Object.assign(mkParams(250), { VetoSafetyGate: { Enabled: true } })
+        );
+        mdCtx.Adapter = mdAdapter;
+        mdCtx.LastInteractiveElements = mdAdapter.Visible;
+        const mdAction: BrowserAction = { Type: 'MouseDown', X: 330, Y: 170, Button: 'left' };
+        const mdResult = await (mdEngine as unknown as {
+            executeSingleBrowserAction(a: BrowserAction, c: RunContext): Promise<ActionExecutionResult>;
+        }).executeSingleBrowserAction(mdAction, mdCtx);
+        expect(mdResult.Success).toBe(false);
+        expect(mdAdapter.Actions).toHaveLength(0);
+
+        // Opus M5 + Astra M4: logWarn and logError redact VariableValues on token boundaries without garbling 101 or "step 1"
+        const allLogs: Array<[string, string]> = [];
+        const logEngine = new ComputerUseEngine();
+        (logEngine as unknown as { activeParams?: RunComputerUseParams }).activeParams = Object.assign(mkParams(100), {
+            VariableValues: { member: 'Alice Chen', qty: '1' },
+            LogCallback: (lvl: string, msg: string) => allLogs.push([lvl, msg]),
+        });
+        const logAccessor = logEngine as unknown as {
+            log(m: string): void;
+            logWarn(m: string): void;
+            logError(m: string): void;
+        };
+        logAccessor.log('Replay step 1 for Alice Chen on order 101');
+        logAccessor.logWarn('Warning for Alice Chen');
+        logAccessor.logError('Vetoed via "Apply Alice Chen"');
+        expect(allLogs.every(([, m]) => !m.includes('Alice Chen'))).toBe(true);
+        expect(allLogs[0][1]).toContain('Replay step 1');
+        expect(allLogs[0][1]).toContain('order 101');
     }, 30_000);
 });

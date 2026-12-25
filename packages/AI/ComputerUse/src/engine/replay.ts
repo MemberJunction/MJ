@@ -305,13 +305,25 @@ const SUBSTRING_NEGATION_PREFIX_RE = /(?:^|[\s,:(\-])(?:don['’]?t|do\s+not|not
 /** Mass-destructive scope qualifiers ("Delete All", "Delete Permanently") that must never match a singular recorded label. */
 const MASS_DESTRUCTIVE_QUALIFIER_RE = /\b(all|everything|every|permanently|forever)\b/i;
 
-/** Collect alphanumeric/decimal tokens (excluding am/pm) shared by BOTH labels. */
+/** Standalone negating words ("Don't Save Changes", "Do not submit", "Never Delete") that invert control intent. */
+const IDENTITY_NEGATION_TOKEN_RE = /\b(?:don['’]?t|do\s+not|not|never|cannot|can['’]?t)\b/i;
+
+/** Normalize a decimal/integer token to canonical numeric form ("10.00" -> "10", "200.50" -> "200.5") so formatting changes cannot mask operand swaps. */
+function normalizeIdentityOperandToken(token: string): string {
+    if (/^\d+(?:\.\d+)+$/.test(token)) {
+        const parsed = Number(token);
+        return Number.isFinite(parsed) ? String(parsed) : token;
+    }
+    return token;
+}
+
+/** Collect normalized alphanumeric/decimal tokens (excluding am/pm) shared by BOTH labels. */
 function collectSharedIdentityTokens(left: string, right: string): Set<string> {
     const extract = (text: string): Set<string> => {
         const set = new Set<string>();
         for (const tok of text.toLowerCase().match(/\d+(?:\.\d+)+|[\p{L}\p{N}]+/gu) ?? []) {
             if (tok !== 'am' && tok !== 'pm') {
-                set.add(tok);
+                set.add(normalizeIdentityOperandToken(tok));
             }
         }
         return set;
@@ -331,8 +343,8 @@ function collectSharedIdentityTokens(left: string, right: string): Set<string> {
  * Return semantic operator/directional symbol signatures:
  *  - Directional/comparison operators (`↑`, `↓`, `→`, `!=`, `<>`, `<`, `>`, `=`, etc.) are
  *    anchored to the sequence of SHARED operand tokens accumulated immediately before them
- *    (so `"Convert 10.00 → 20.00"` vs `"Convert 20.00 → 10.00"`, `"Transfer 100 USD → 200 USD"` vs
- *    `"Transfer 200 USD → 100 USD"`, and `"Sort Name ↑ Date ↓"` vs `"Sort Date ↑ Name ↓"` are opposing).
+ *    (with decimal normalization so `"Convert 10.00 → 20.00"` vs `"Convert 20 → 10"` and
+ *    `"Transfer 100 USD → 200 USD"` vs `"Transfer 200.00 USD → 100.00 USD"` are opposing).
  *  - Separators/badges/signs (`-`, `/`, `$`, `#`, `&`, `*`, `%`, `+`, `?`) stay unanchored so date/counter
  *    changes (`"Week of Dec 31 - Jan 6"` -> `"Week of Jan 7 - Jan 13"`, `"Page 1/10"` -> `"Page 10/10"`,
  *    `"Due 2026-01-02"` -> `"Due 2026-02-02"`) remain `'similar'`, while `"Qty +1"` vs `"Qty -1"`
@@ -345,8 +357,9 @@ function extractIdentityOperatorSymbols(text: string, sharedTokens: ReadonlySet<
     let lastAnchor = '';
     for (const token of tokens) {
         if (/^(?:\d+(?:\.\d+)+|[\p{L}\p{N}]+)$/u.test(token)) {
-            if (sharedTokens.has(token)) {
-                pendingSharedOperand.push(token);
+            const norm = normalizeIdentityOperandToken(token);
+            if (sharedTokens.has(norm)) {
+                pendingSharedOperand.push(norm);
             }
         } else if (OPERAND_ANCHORED_OPERATOR_RE.test(token)) {
             if (pendingSharedOperand.length > 0) {
@@ -438,8 +451,18 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
         return 'confirmed';
     }
     // Never treat a non-destructive recorded control that turned destructive ("New User Account" ->
-    // "Delete New User Account") or gained a negating prefix ("Save" -> "Don't Save") as similar.
-    if (!HasDestructiveControlToken(target.Name) && HasDestructiveControlToken(live.Name)) {
+    // "Delete New User Account"), escalated from singular to mass-destructive ("Delete" -> "Delete All",
+    // "Delete Users" -> "Delete All Users", "Remove" -> "Remove All"), or gained/flipped a negation
+    // ("Save Changes" -> "Don't Save Changes") as similar.
+    const recordedIsDestructive = HasDestructiveControlToken(target.Name);
+    const liveIsDestructive = HasDestructiveControlToken(live.Name);
+    if (!recordedIsDestructive && liveIsDestructive) {
+        return 'different';
+    }
+    if (recordedIsDestructive && !MASS_DESTRUCTIVE_QUALIFIER_RE.test(target.Name) && MASS_DESTRUCTIVE_QUALIFIER_RE.test(live.Name ?? '')) {
+        return 'different';
+    }
+    if (IDENTITY_NEGATION_TOKEN_RE.test(target.Name) !== IDENTITY_NEGATION_TOKEN_RE.test(live.Name ?? '')) {
         return 'different';
     }
     const sharedTokens = collectSharedIdentityTokens(live.Name ?? '', target.Name);

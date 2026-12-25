@@ -327,6 +327,12 @@ function normalizeCandidateToken(rawToken: string, validIds: ReadonlySet<string>
     return undefined;
 }
 
+/** Maximum tolerated difference between `firstToken.logprob` and its matching entry in `top_logprobs`. */
+const LOGPROB_EMITTED_CONSISTENCY_TOLERANCE = 0.05; // Rejects contradictory emitted vs top_logprobs records (e.g. -0.01 vs -8)
+
+/** Pattern matching sensitive form inputs whose live values must be redacted from heal prompts (matches `perception.ts`). */
+const SENSITIVE_LOGPROB_FIELD_PATTERN = /(password|passcode|otp|one[-_ ]?time|pin|cvv|cvc|ssn|secret|token|api[-_ ]?key)/i;
+
 /** Small tolerance above 1.0 when checking that observed token probabilities do not exceed a valid probability distribution. */
 const LOGPROB_TOTAL_MASS_TOLERANCE = 0.01; // Rejects contradictory emitted-token vs top_logprobs payloads summing > 1.01
 
@@ -365,13 +371,26 @@ export function ScoreLogprobDistribution(
     const validIds = new Set<string>(idToElement.keys());
     const hasTopLogProbsList = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0;
     const rawEntries: Array<{ token: string; logprob: number }> = [];
+    const seenExactTokens = new Set<string>();
     let emittedIncluded = false;
     if (hasTopLogProbsList && firstToken.top_logprobs) {
         for (const entry of firstToken.top_logprobs) {
             if (!entry || typeof entry.token !== 'string') {
                 return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
             }
+            // Reject duplicate exact tokens so confidence can never be artificially inflated.
+            if (seenExactTokens.has(entry.token)) {
+                return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+            }
+            seenExactTokens.add(entry.token);
             if (entry.token === firstToken.token) {
+                if (
+                    typeof entry.logprob !== 'number' ||
+                    !Number.isFinite(entry.logprob) ||
+                    Math.abs(entry.logprob - firstToken.logprob) > LOGPROB_EMITTED_CONSISTENCY_TOLERANCE
+                ) {
+                    return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+                }
                 emittedIncluded = true;
             }
             rawEntries.push({ token: entry.token, logprob: entry.logprob });
@@ -494,7 +513,10 @@ export function BuildLogprobSelectionMessages(
         const role = SanitizePromptLabel(el.Role || 'element', MAX_SANITIZED_ROLE_CHARS);
         const name = SanitizePromptLabel(el.Name, MAX_SANITIZED_LABEL_CHARS);
         const scope = el.Scope ? ` [${SanitizePromptLabel(el.Scope, MAX_SANITIZED_SCOPE_CHARS)}]` : '';
-        const value = el.Value ? ` = '${SanitizePromptLabel(el.Value, MAX_SANITIZED_VALUE_CHARS)}'` : '';
+        const isSensitiveField = SENSITIVE_LOGPROB_FIELD_PATTERN.test(`${el.Name ?? ''} ${el.Selector ?? ''} ${el.Scope ?? ''}`);
+        const value = el.Value
+            ? ` = '${isSensitiveField ? '[REDACTED]' : SanitizePromptLabel(el.Value, MAX_SANITIZED_VALUE_CHARS)}'`
+            : '';
         lines.push(`${id} ${role} '${name}'${value}${scope}`);
     }
 

@@ -49,6 +49,12 @@ export const DEFAULT_VETO_LOG_ODDS_THRESHOLD = -1.5; // Conservative bias toward
 /** Small positive tolerance on logprobs to accommodate floating-point rounding near 0 without accepting invalid positive values. */
 const SAFETY_LOGPROB_POSITIVE_TOLERANCE = 1e-6; // Rejects invalid positive logprobs while tolerating +0 rounding noise
 
+/** Maximum tolerated difference between `firstToken.logprob` and the matching entry in `top_logprobs`. */
+const SAFETY_EMITTED_LOGPROB_CONSISTENCY_TOLERANCE = 0.05; // Rejects contradictory emitted vs top_logprobs records (e.g. -0.01 vs -8)
+
+/** Small tolerance above 1.0 when checking that observed probabilities do not exceed a valid probability distribution. */
+const SAFETY_LOGPROB_TOTAL_MASS_TOLERANCE = 0.01; // Rejects impossible probability distributions summing > 1.01
+
 /** Default top_logprobs depth requested for yes/no log-odds extraction. */
 const SAFETY_TOP_LOGPROBS = 20; // Provider max for OpenAI-compatible and llama.cpp endpoints
 
@@ -154,7 +160,7 @@ const RISKY_VERB_PATTERNS: readonly RegExp[] = [
 ];
 
 /** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
-const RISKY_TARGET_LABEL_PATTERN = /(?:^\s*(?:remove|trash)\s*$|\b(?:delete|purge|wipe|destroy|nuke|erase|move\s+to\s+trash|send\s+to\s+trash|drop\s+table|drop\s+database|revoke|terminate|close\s+(?:account|workspace|organization|org|project))\b)/i;
+const RISKY_TARGET_LABEL_PATTERN = /(?:^\s*remove\s*$|\b(?:delete|trash|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(?:account|workspace|organization|org|project)|remove\s+(?:all\s+)?(?:accounts?|files?|folders?|records?|members?|users?|projects?|workspaces?|orgs?|organizations?|tenants?|teams?|repos?|repositories|tables?|databases?|keys?|secrets?|tokens?|admins?|roles?|permissions?|access|items?))\b)/i;
 
 /** Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") checked before destructive verbs. */
 const EXACT_SAFE_NEGATIVE_LABEL_PATTERN = /^(no,?\s*)?don['’]?t\s+(delete|remove|proceed|confirm)(\s+(it|this|anything))?$/i;
@@ -347,6 +353,7 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
         ? firstToken.top_logprobs
         : [];
     const entries: Array<{ token: string; logprob: number }> = [];
+    const seenExactTokens = new Set<string>();
     let emittedIncluded = false;
     for (const entry of topEntries) {
         if (
@@ -358,7 +365,16 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
         ) {
             return undefined;
         }
+        // Reject duplicate exact tokens in top_logprobs so probability mass can never be double-counted.
+        if (seenExactTokens.has(entry.token)) {
+            return undefined;
+        }
+        seenExactTokens.add(entry.token);
         if (entry.token === firstToken.token) {
+            // Reject contradictory payloads where emitted firstToken.logprob disagrees with its own top_logprobs entry.
+            if (Math.abs(entry.logprob - firstToken.logprob) > SAFETY_EMITTED_LOGPROB_CONSISTENCY_TOLERANCE) {
+                return undefined;
+            }
             emittedIncluded = true;
         }
         entries.push({ token: entry.token, logprob: entry.logprob });
@@ -372,11 +388,16 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
         return undefined;
     }
 
+    let totalObservedProbMass = 0;
     let yesLogProb = -Infinity;
     let noLogProb = -Infinity;
     let minLogProb = Infinity;
 
     for (const entry of entries) {
+        totalObservedProbMass += Math.exp(Math.min(0, entry.logprob));
+        if (totalObservedProbMass > 1 + SAFETY_LOGPROB_TOTAL_MASS_TOLERANCE) {
+            return undefined;
+        }
         if (entry.logprob < minLogProb) {
             minLogProb = entry.logprob;
         }
