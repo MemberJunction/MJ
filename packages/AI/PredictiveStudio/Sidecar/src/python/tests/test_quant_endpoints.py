@@ -1337,6 +1337,289 @@ class TestQuantOptimize:
         assert fb["status"] == "optimal"
         assert abs(fb["objective_value"] - 80.0) < 1e-6
 
+    def test_cycle16_f1_unbounded_big_m_repro_fuzz_and_infeasible(self, monkeypatch) -> None:
+        # Cycle 15 F-1 repro: HiGHS presolve falsely declares feasible unbounded big-M MILP infeasible at M >= 1e7.
+        for big_m in (1e6, 1e7, 1e8):
+            res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": [6.7859, 9.7942, 400.0, 400.0, -1.0],
+                    "integrality": ["integer", "integer", "integer", "integer", "continuous"],
+                    "bounds": [[0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0], [0.0, None]],
+                    "A_ub": [
+                        [1.0, 0.0, -big_m, 0.0, 0.0],
+                        [-1.0, 0.0, 5.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, -big_m, 0.0],
+                        [0.0, -1.0, 0.0, 2.0, 0.0],
+                        [-1.0, -1.0, 0.0, 0.0, 0.0],
+                    ],
+                    "b_ub": [0.0, 0.0, 0.0, 0.0, -6.0],
+                },
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "unbounded", f"M={big_m}, body={body}"
+
+        # Capping x4 at 10 confirms [6, 0, 1, 0, 10] is feasible and optimal.
+        capped = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [6.7859, 9.7942, 400.0, 400.0, -1.0],
+                "integrality": ["integer", "integer", "integer", "integer", "continuous"],
+                "bounds": [[0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0], [0.0, 10.0]],
+                "A_ub": [
+                    [1.0, 0.0, -1e7, 0.0, 0.0],
+                    [-1.0, 0.0, 5.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, -1e7, 0.0],
+                    [0.0, -1.0, 0.0, 2.0, 0.0],
+                    [-1.0, -1.0, 0.0, 0.0, 0.0],
+                ],
+                "b_ub": [0.0, 0.0, 0.0, 0.0, -6.0],
+            },
+        )
+        assert capped.status_code == 200, capped.text
+        capped_body = capped.json()
+        assert capped_body["status"] == "optimal", capped_body
+        assert np.allclose(capped_body["solution"], [6.0, 0.0, 1.0, 0.0, 10.0], atol=1e-6)
+
+        # Seeded fuzz of feasible-and-unbounded big-M MILPs (M in [1e6, 1e9]).
+        rng = np.random.default_rng(16001)
+        m_values = (1e6, 1e7, 1e8, 1e9)
+        for _ in range(120):
+            n = int(rng.integers(2, 5))
+            big_m = float(m_values[int(rng.integers(0, len(m_values)))])
+            var_costs = np.round(rng.uniform(0.05, 20.0, size=n), 4).tolist()
+            fixed_costs = [float(rng.choice([10.0, 50.0, 200.0, 400.0])) for _ in range(n)]
+            min_lots = [int(rng.choice([2, 3, 5, 8])) for _ in range(n)]
+            demand = int(rng.integers(1, sum(min_lots) + 1))
+
+            a_ub = []
+            b_ub = []
+            for i in range(n):
+                up_row = [0.0] * (2 * n + 1)
+                up_row[i] = 1.0
+                up_row[n + i] = -big_m
+                a_ub.append(up_row)
+                b_ub.append(0.0)
+
+                lo_row = [0.0] * (2 * n + 1)
+                lo_row[i] = -1.0
+                lo_row[n + i] = float(min_lots[i])
+                a_ub.append(lo_row)
+                b_ub.append(0.0)
+            a_ub.append([-1.0] * n + [0.0] * n + [0.0])
+            b_ub.append(-float(demand))
+
+            s_res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": var_costs + fixed_costs + [-1.0],
+                    "integrality": ["integer"] * (2 * n) + ["continuous"],
+                    "bounds": [[0.0, None]] * n + [[0.0, 1.0]] * n + [[0.0, None]],
+                    "A_ub": a_ub,
+                    "b_ub": b_ub,
+                    "time_limit": 5.0,
+                },
+            )
+            assert s_res.status_code == 200, s_res.text
+            s_body = s_res.json()
+            assert s_body["status"] == "unbounded", f"M={big_m}, n={n}, body={s_body}"
+
+        # Truly infeasible MILP with an unbounded LP relaxation must still return 'infeasible'.
+        infeas_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [1.0, -1.0],
+                "integrality": ["integer", "continuous"],
+                "bounds": [[0.0, 1.0], [0.0, None]],
+                "A_eq": [[2.0, 0.0]],
+                "b_eq": [1.0],
+            },
+        )
+        assert infeas_res.status_code == 200, infeas_res.text
+        infeas_body = infeas_res.json()
+        assert infeas_body["status"] == "infeasible", infeas_body
+        assert infeas_body["feasible"] is False
+
+        # Verify every status mapping when presolved zero-objective check returns 2/4 in unbounded branch.
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        monkeypatch.setattr(
+            qo,
+            "milp",
+            lambda *args, **kwargs: SimpleNamespace(
+                status=2, success=False, x=None, fun=None, mip_dual_bound=None, mip_gap=None, message="pre infeas"
+            ),
+        )
+        c_vec = np.array([1.0, -1.0], dtype=np.float64)
+        integ = np.array([1, 0], dtype=np.int64)
+        lb = np.array([0.0, 0.0], dtype=np.float64)
+        ub = np.array([1.0, np.inf], dtype=np.float64)
+        a_eq = np.array([[2.0, 0.0]], dtype=np.float64)
+        b_eq = np.array([1.0], dtype=np.float64)
+
+        for nopre_status, expected in (
+            (0, "unbounded"),
+            (2, "infeasible"),
+            (1, "iteration_limit"),
+            (4, "error"),
+        ):
+            monkeypatch.setattr(
+                qo,
+                "_run_milp_presolve_disabled",
+                lambda status=nopre_status, **kwargs: SimpleNamespace(
+                    status=status,
+                    success=(status == 0),
+                    x=None,
+                    fun=None,
+                    mip_dual_bound=None,
+                    mip_gap=None,
+                    message=f"nopre status {status}",
+                ),
+            )
+            got_status, got_res, _ = qo._solve_milp_with_disambiguation(
+                c_vec, integ, lb, ub, None, None, a_eq, b_eq, 0.0, time.monotonic() + 5.0
+            )
+            assert got_status == expected, f"nopre_status={nopre_status}: got={got_status}, expected={expected}"
+            assert got_res is None
+
+    def test_cycle16_f2_worker_self_terminates_after_parent_sigkill(self) -> None:
+        import os
+        import signal
+        import subprocess
+        import sys
+        import time
+        from pathlib import Path
+        import pytest
+        from app import quant_optimize as qo
+
+        if os.name != "posix":
+            pytest.skip("POSIX SIGALRM self-termination test")
+
+        # Verify _shutdown_nopre_workers terminates in-use workers as well as pooled ones.
+        class _DummyProc:
+            def __init__(self) -> None:
+                self.killed = False
+                self.waited = False
+                self.stdin = None
+                self.stdout = None
+
+            def poll(self):
+                return 0 if self.killed else None
+
+            def kill(self) -> None:
+                self.killed = True
+
+            def wait(self, timeout=None) -> int:
+                self.waited = True
+                return 0
+
+        dummy_active = qo._NopreWorker(_DummyProc())  # type: ignore[arg-type]
+        dummy_pooled = qo._NopreWorker(_DummyProc())  # type: ignore[arg-type]
+        with qo._NOPRE_POOL_LOCK:
+            qo._NOPRE_ACTIVE_WORKERS.add(dummy_active)
+            qo._NOPRE_WORKER_POOL.append(dummy_pooled)
+        qo._shutdown_nopre_workers()
+        assert dummy_active.proc.killed is True  # type: ignore[attr-defined]
+        assert dummy_pooled.proc.killed is True  # type: ignore[attr-defined]
+
+        # Spawn a parent process running the hanging Cycle 14 F-2 model, SIGKILL it,
+        # and verify the worker PID self-terminates via SIGALRM within limit + grace.
+        time_limit = 2.0
+        python_root = str(Path(__file__).resolve().parents[1])
+        parent_script = f"""
+import subprocess, sys
+import numpy as np
+sys.path.insert(0, {python_root!r})
+from app import quant_optimize as qo
+
+orig_popen = subprocess.Popen
+def tracking_popen(*args, **kwargs):
+    proc = orig_popen(*args, **kwargs)
+    print(f"WORKER_PID={{proc.pid}}", flush=True)
+    return proc
+subprocess.Popen = tracking_popen
+
+a_ub = np.array([
+    [1.0, 0.0, -1e10, 0.0],
+    [0.0, 1.0, 0.0, -1e10],
+    [0.0, -1.0, 0.0, 3.0],
+    [-1.0, -1.0, 0.0, 0.0],
+], dtype=np.float64)
+b_ub = np.array([0.0, 0.0, 0.0, -498976.0], dtype=np.float64)
+integ = np.array([1, 1, 1, 1], dtype=np.int64)
+plb, pub = qo._propagate_bounds(
+    np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float64),
+    np.array([np.inf, np.inf, 1.0, 1.0], dtype=np.float64),
+    integ,
+    a_ub,
+    b_ub,
+    None,
+    None,
+)
+qo._run_milp_presolve_disabled(
+    c=np.array([1.06, 16.0, 20.0, 0.01], dtype=np.float64),
+    integ=integ,
+    lb=plb,
+    ub=pub,
+    a_ub=a_ub,
+    b_ub=b_ub,
+    a_eq=None,
+    b_eq=None,
+    timeout={time_limit!r},
+    mip_rel_gap=0.0,
+)
+"""
+        parent = subprocess.Popen(
+            [sys.executable, "-c", parent_script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        worker_pid = None
+        try:
+            assert parent.stdout is not None
+            line = parent.stdout.readline().strip()
+            assert line.startswith("WORKER_PID="), f"unexpected parent output: {line!r}"
+            worker_pid = int(line.split("=", 1)[1])
+
+            # Wait briefly so the worker has received the request and entered HiGHS.
+            time.sleep(0.5)
+            os.kill(worker_pid, 0)  # still alive before SIGKILL
+
+            t_kill = time.monotonic()
+            parent.kill()
+            parent.wait(timeout=5.0)
+
+            deadline = t_kill + time_limit + qo.WORKER_ALARM_GRACE_SECONDS + 3.0
+            worker_gone = False
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(worker_pid, 0)
+                except ProcessLookupError:
+                    worker_gone = True
+                    break
+                time.sleep(0.1)
+            assert worker_gone, (
+                f"Worker PID {worker_pid} outlived SIGKILLed parent beyond "
+                f"{time_limit + qo.WORKER_ALARM_GRACE_SECONDS + 3.0:.1f}s"
+            )
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait(timeout=5.0)
+            if worker_pid is not None:
+                try:
+                    os.kill(worker_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

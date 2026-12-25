@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
 import numpy as np
 from pydantic import BaseModel, Field
@@ -58,15 +58,23 @@ CROSS_CHECK_ABS_TOL = 1e-6
 DIRECT_SUM_NZ_LIMIT = 64
 MAX_NOPRE_WORKERS = 4
 WORKER_KILL_WAIT_SECONDS = 2.0
+WORKER_ALARM_GRACE_SECONDS = 2
 WORKER_HEADER_STRUCT = struct.Struct(">Q")
 
 _SCIPY_MILP = milp
 
 _NOPRE_WORKER_SOURCE = """
+import math
 import os
 import pickle
+import signal
 import struct
 import sys
+
+_ALARM_GRACE_SECONDS = __ALARM_GRACE_SECONDS__
+_HAS_SIGALRM = os.name == "posix" and hasattr(signal, "SIGALRM") and hasattr(signal, "alarm")
+if _HAS_SIGALRM:
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
 
 _proto_fd = os.dup(1)
 _devnull_fd = os.open(os.devnull, os.O_WRONLY)
@@ -107,13 +115,25 @@ while True:
             constraints.append(LinearConstraint(req["a_ub"], -np.inf, req["b_ub"]))
         if req["a_eq"] is not None and req["b_eq"] is not None:
             constraints.append(LinearConstraint(req["a_eq"], req["b_eq"], req["b_eq"]))
-        res = milp(
-            c=req["c"],
-            integrality=req["integ"],
-            bounds=Bounds(req["lb"], req["ub"]),
-            constraints=constraints if constraints else None,
-            options=req["options"],
-        )
+        alarm_set = False
+        if _HAS_SIGALRM:
+            raw_limit = req.get("options", {}).get("time_limit")
+            if raw_limit is not None:
+                limit_val = float(raw_limit)
+                if math.isfinite(limit_val) and limit_val > 0.0:
+                    signal.alarm(max(1, math.ceil(limit_val) + _ALARM_GRACE_SECONDS))
+                    alarm_set = True
+        try:
+            res = milp(
+                c=req["c"],
+                integrality=req["integ"],
+                bounds=Bounds(req["lb"], req["ub"]),
+                constraints=constraints if constraints else None,
+                options=req["options"],
+            )
+        finally:
+            if alarm_set:
+                signal.alarm(0)
         raw_x = getattr(res, "x", None)
         raw_fun = getattr(res, "fun", None)
         raw_dual = getattr(res, "mip_dual_bound", None)
@@ -140,7 +160,7 @@ while True:
     body = pickle.dumps(resp, protocol=5)
     _proto_out.write(_HEADER.pack(len(body)))
     _proto_out.write(body)
-"""
+""".replace("__ALARM_GRACE_SECONDS__", str(WORKER_ALARM_GRACE_SECONDS))
 
 
 class _NopreWorker:
@@ -152,9 +172,12 @@ class _NopreWorker:
 
 _NOPRE_POOL_LOCK = threading.Lock()
 _NOPRE_WORKER_POOL: List[_NopreWorker] = []
+_NOPRE_ACTIVE_WORKERS: Set[_NopreWorker] = set()
 
 
 def _terminate_nopre_worker(worker: _NopreWorker) -> None:
+    with _NOPRE_POOL_LOCK:
+        _NOPRE_ACTIVE_WORKERS.discard(worker)
     proc = worker.proc
     try:
         if proc.poll() is None:
@@ -172,8 +195,9 @@ def _terminate_nopre_worker(worker: _NopreWorker) -> None:
 
 def _shutdown_nopre_workers() -> None:
     with _NOPRE_POOL_LOCK:
-        workers = list(_NOPRE_WORKER_POOL)
+        workers = list(_NOPRE_WORKER_POOL) + list(_NOPRE_ACTIVE_WORKERS)
         _NOPRE_WORKER_POOL.clear()
+        _NOPRE_ACTIVE_WORKERS.clear()
     for worker in workers:
         _terminate_nopre_worker(worker)
 
@@ -185,6 +209,8 @@ def _acquire_nopre_worker() -> _NopreWorker:
     while True:
         with _NOPRE_POOL_LOCK:
             worker = _NOPRE_WORKER_POOL.pop() if _NOPRE_WORKER_POOL else None
+            if worker is not None:
+                _NOPRE_ACTIVE_WORKERS.add(worker)
         if worker is None:
             break
         if worker.proc.poll() is None:
@@ -204,7 +230,10 @@ def _acquire_nopre_worker() -> _NopreWorker:
         bufsize=0,
         env=env,
     )
-    return _NopreWorker(proc)
+    worker = _NopreWorker(proc)
+    with _NOPRE_POOL_LOCK:
+        _NOPRE_ACTIVE_WORKERS.add(worker)
+    return worker
 
 
 def _release_nopre_worker(worker: _NopreWorker) -> None:
@@ -212,6 +241,7 @@ def _release_nopre_worker(worker: _NopreWorker) -> None:
         _terminate_nopre_worker(worker)
         return
     with _NOPRE_POOL_LOCK:
+        _NOPRE_ACTIVE_WORKERS.discard(worker)
         if len(_NOPRE_WORKER_POOL) < MAX_NOPRE_WORKERS:
             _NOPRE_WORKER_POOL.append(worker)
             return
@@ -1158,7 +1188,25 @@ def _solve_milp_with_disambiguation(
                 options={"time_limit": rem_fb},
             )
             feas_code = int(feas_res.status)
-        if bool(feas_res.success) or feas_code == 0:
+        if feas_code in (2, 4):
+            # Confirm infeasibility/unknown with presolve disabled under a hard deadline;
+            # HiGHS presolve can falsely declare feasible big-M MILPs infeasible.
+            rem_nopre = _remaining_time(deadline)
+            if rem_nopre is None:
+                return "iteration_limit", None, "Time limit reached."
+            feas_res = _run_milp_presolve_disabled(
+                c=np.zeros(c.shape[0], dtype=np.float64),
+                integ=integ,
+                lb=lb,
+                ub=ub,
+                a_ub=a_ub,
+                b_ub=b_ub,
+                a_eq=a_eq,
+                b_eq=b_eq,
+                timeout=rem_nopre,
+            )
+            feas_code = int(feas_res.status)
+        if feas_code == 0:
             return (
                 "unbounded",
                 None,
