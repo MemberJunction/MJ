@@ -42,9 +42,8 @@ const INBOX_FETCH_PAGE_SIZE = 50; // RunView batch size per page when scanning p
 const MAX_INBOX_SCAN_PAGES = 20; // Bounds pagination scan against unbounded notification histories
 const MAX_SQL_EXCLUDED_INBOX_IDS = 200; // Caps SQL NOT IN clause length; pagination scans past any remainder
 const MS_PER_HOUR = 60 * 60 * 1000; // Standard 1-hour millisecond conversion
-const ARCHIVED_TRIAGE_RETENTION_DAYS = 90; // Retains archived notification IDs for 90 days before pruning
-const ARCHIVED_TRIAGE_RETENTION_MS = ARCHIVED_TRIAGE_RETENTION_DAYS * 24 * MS_PER_HOUR; // 90-day retention in ms
-const MAX_PERSISTED_ARCHIVED_TRIAGE_ENTRIES = 500; // Bounds single MJ: User Settings JSON payload and keeps older untriaged items reachable within scan budget
+const ARCHIVED_TRIAGE_RETENTION_DAYS = 90; // Retains explicit archived IDs for 90 days until the SQL/row read-age cutoff takes over
+const ARCHIVED_TRIAGE_RETENTION_MS = ARCHIVED_TRIAGE_RETENTION_DAYS * 24 * MS_PER_HOUR; // 90-day retention window in ms matching BuildInboxExtraFilter
 
 /** Persisted per-notification triage state stored in `'MJ: User Settings'`. */
 export interface InboxTriageEntry {
@@ -179,18 +178,41 @@ export function ParseInboxTriageMap(raw: string | null | undefined): InboxTriage
     return result;
 }
 
+function parseTimestampMs(raw: Date | string | null | undefined): number | null {
+    if (!raw) return null;
+    const ts = raw instanceof Date ? raw.getTime() : Date.parse(String(raw));
+    return Number.isFinite(ts) ? ts : null;
+}
+
+/**
+ * Returns true when a read notification predates the 90-day archived triage retention cutoff.
+ * Because archiving always saves `Unread = false` (and `ReadAt`), any archived notification
+ * whose triage-map entry is pruned after {@link ARCHIVED_TRIAGE_RETENTION_DAYS} days stays
+ * hidden in both {@link BuildInboxExtraFilter} and {@link LoadInboxThreadByIdFromMJ}.
+ */
+function isAgedOutReadNotification(
+    row: Pick<UserNotificationInboxRow, 'Unread' | 'ReadAt' | '__mj_CreatedAt'>,
+    nowMs: number,
+): boolean {
+    if (row.Unread !== false) {
+        return false;
+    }
+    const rowTimestampMs = parseTimestampMs(row.__mj_CreatedAt) ?? parseTimestampMs(row.ReadAt);
+    return rowTimestampMs !== null && rowTimestampMs < nowMs - ARCHIVED_TRIAGE_RETENTION_MS;
+}
+
 /**
  * Removes expired snooze entries AND prunes archived entries older than
- * {@link ARCHIVED_TRIAGE_RETENTION_DAYS} days (capping retained archived entries to the
- * {@link MAX_PERSISTED_ARCHIVED_TRIAGE_ENTRIES} most recent) so the `'MJ: User Settings'`
- * JSON payload remains bounded and older untriaged notifications always remain reachable.
+ * {@link ARCHIVED_TRIAGE_RETENTION_DAYS} days. Archived entries within the 90-day retention
+ * window are never evicted by an arbitrary count cap so archived notifications never reappear
+ * before the 90-day read-age cutoff in {@link BuildInboxExtraFilter} and
+ * {@link LoadInboxThreadByIdFromMJ} takes over hiding them.
  */
 export function PruneExpiredInboxTriageEntries(
     triageMap: Readonly<InboxTriageMap>,
     nowMs: number = Date.now(),
 ): InboxTriageMap {
     const pruned: InboxTriageMap = {};
-    const archivedEntries: Array<{ Key: string; Entry: InboxTriageEntry; ArchivedMs: number }> = [];
     const retentionCutoffMs = nowMs - ARCHIVED_TRIAGE_RETENTION_MS;
 
     for (const [rawKey, entry] of Object.entries(triageMap)) {
@@ -201,11 +223,7 @@ export function PruneExpiredInboxTriageEntries(
             if (Number.isFinite(archivedMs) && archivedMs < retentionCutoffMs) {
                 continue;
             }
-            archivedEntries.push({
-                Key: key,
-                Entry: entry,
-                ArchivedMs: Number.isFinite(archivedMs) ? archivedMs : 0,
-            });
+            pruned[key] = entry;
             continue;
         }
         const untilMs = entry.SnoozedUntil ? Date.parse(entry.SnoozedUntil) : NaN;
@@ -214,16 +232,14 @@ export function PruneExpiredInboxTriageEntries(
         }
     }
 
-    archivedEntries.sort((a, b) => b.ArchivedMs - a.ArchivedMs || a.Key.localeCompare(b.Key));
-    for (const item of archivedEntries.slice(0, MAX_PERSISTED_ARCHIVED_TRIAGE_ENTRIES)) {
-        pruned[item.Key] = item.Entry;
-    }
-
     return pruned;
 }
 
 function resolveRowTriageStatus(
-    row: Pick<UserNotificationInboxRow, 'ID' | 'ResourceConfiguration'>,
+    row: Pick<
+        UserNotificationInboxRow,
+        'ID' | 'ResourceConfiguration' | 'Unread' | 'ReadAt' | '__mj_CreatedAt'
+    >,
     triageMap: Readonly<InboxTriageMap> | undefined,
     nowMs: number,
 ): 'active' | 'archived' | 'snoozed' {
@@ -236,7 +252,7 @@ function resolveRowTriageStatus(
         if (Number.isFinite(untilMs) && untilMs > nowMs) {
             return 'snoozed';
         }
-        return 'active';
+        return isAgedOutReadNotification(row, nowMs) ? 'archived' : 'active';
     }
 
     // Legacy read-only fallback for notifications triaged before triage state moved to MJ: User Settings.
@@ -253,7 +269,7 @@ function resolveRowTriageStatus(
             return 'snoozed';
         }
     }
-    return 'active';
+    return isAgedOutReadNotification(row, nowMs) ? 'archived' : 'active';
 }
 
 function collectActiveHiddenIds(triageMap: Readonly<InboxTriageMap>, nowMs: number): string[] {
@@ -467,18 +483,23 @@ export function MapUserNotificationToInboxThread(
 }
 
 /**
- * Builds the `RunView` `ExtraFilter` for Unified Inbox notifications, excluding both
- * archived/snoozed UUIDs from `'MJ: User Settings'` and any legacy archived rows in SQL so
- * archived notifications never crowd out older untriaged items.
+ * Builds the `RunView` `ExtraFilter` for Unified Inbox notifications, excluding:
+ * - Read notifications created before the {@link ARCHIVED_TRIAGE_RETENTION_DAYS}-day cutoff
+ *   (so pruned archived notifications stay hidden forever while unread items remain visible)
+ * - Archived/snoozed UUIDs from `'MJ: User Settings'`
+ * - Any legacy archived rows in SQL so archived notifications never crowd out older untriaged items.
  */
 export function BuildInboxExtraFilter(
     userId: string,
     excludedIds: readonly string[] = [],
+    nowMs: number = Date.now(),
 ): string {
     const clauses: string[] = [];
     if (userId) {
         clauses.push(`UserID='${EscapeSQLString(userId)}'`);
     }
+    const cutoffIso = EscapeSQLString(new Date(nowMs - ARCHIVED_TRIAGE_RETENTION_MS).toISOString());
+    clauses.push(`(Unread = 1 OR __mj_CreatedAt >= '${cutoffIso}')`);
     clauses.push(
         `(ResourceConfiguration IS NULL OR ResourceConfiguration NOT LIKE '%"triageState":"archived"%')`,
     );
@@ -526,7 +547,7 @@ export async function LoadInboxThreadsFromMJ(
     }
     const triageMap = triageLoad.TriageMap;
     const excludedIds = collectActiveHiddenIds(triageMap, nowMs);
-    const extraFilter = BuildInboxExtraFilter(userId, excludedIds);
+    const extraFilter = BuildInboxExtraFilter(userId, excludedIds, nowMs);
     const rv = new RunView(provider as IRunViewProvider | undefined);
 
     const visibleThreads: InboxThreadItem[] = [];
@@ -736,9 +757,12 @@ export async function CommitInboxTriageActionToMJ(
         }
     }
 
+    const createdAtMs = parseTimestampMs(entity.__mj_CreatedAt);
+    const effectiveArchivedMs =
+        createdAtMs !== null && createdAtMs > nowMs ? createdAtMs : nowMs;
     const entry: InboxTriageEntry =
         kind === 'archive'
-            ? { State: 'archived', ArchivedAt: new Date(nowMs).toISOString() }
+            ? { State: 'archived', ArchivedAt: new Date(effectiveArchivedMs).toISOString() }
             : {
                   State: 'snoozed',
                   SnoozedUntil: new Date(

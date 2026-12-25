@@ -1667,40 +1667,380 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
         expect(visibleKeys).toEqual(['notif-board-3', 'notif-member-4']);
     });
 
-    it('prunes archived triage entries past 90-day retention and caps retained archived entries at 500 (F-3)', () => {
-        const nowMs = Date.parse('2026-12-25T12:00:00.000Z');
-        const map: InboxTriageMap = {
-            '00000000-0000-4000-8000-000000000001': {
-                State: 'archived',
-                ArchivedAt: '2026-09-01T00:00:00.000Z',
-            },
-            '00000000-0000-4000-8000-000000000002': {
-                State: 'archived',
-                ArchivedAt: '2026-12-20T00:00:00.000Z',
-            },
-            '00000000-0000-4000-8000-000000000003': {
-                State: 'snoozed',
-                SnoozedUntil: '2026-12-25T15:00:00.000Z',
-            },
-        };
-        const pruned = PruneExpiredInboxTriageEntries(map, nowMs);
-        expect(Object.keys(pruned)).not.toContain('00000000-0000-4000-8000-000000000001');
-        expect(Object.keys(pruned)).toContain('00000000-0000-4000-8000-000000000002');
-        expect(Object.keys(pruned)).toContain('00000000-0000-4000-8000-000000000003');
+    it('keeps archived items hidden after 90-day pruning and past 500 archived items across commit-then-load and deep-link lookups (Cycle 2 F-1)', async () => {
+        const userId = '11111111-1111-4111-8111-111111111111';
+        const oldId = '00000000-0000-4000-8000-000000000001';
+        const newId = '00000000-0000-4000-8000-000000000002';
+        const oldUnreadId = '00000000-0000-4000-8000-000000000003';
+        const tJan2 = Date.parse('2026-01-02T12:00:00.000Z');
+        const tApr21 = Date.parse('2026-04-21T12:00:00.000Z'); // 109 days later (> 90-day cutoff)
 
-        // Cap check: 600 recent archived entries trim down to the 500 newest
-        const oversized: InboxTriageMap = {};
-        for (let i = 0; i < 600; i += 1) {
-            const id = `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
-            oversized[id] = {
-                State: 'archived',
-                ArchivedAt: new Date(nowMs - (600 - i) * 60_000).toISOString(),
-            };
+        // 1. BuildInboxExtraFilter excludes read rows older than 90 days while keeping unread rows
+        const sqlFilter = BuildInboxExtraFilter(userId, [newId], tApr21);
+        expect(sqlFilter).toContain("(Unread = 1 OR __mj_CreatedAt >= '2026-01-21T12:00:00.000Z')");
+        expect(sqlFilter).toContain(`ID NOT IN ('${newId}')`);
+
+        // 2. End-to-end commit-then-load: archive OLD on 2026-01-02, then archive NEW on 2026-04-21
+        interface StoredNotification {
+            ID: string;
+            UserID: string;
+            Title: string;
+            Message: string;
+            Unread: boolean;
+            ReadAt: Date | null;
+            ResourceConfiguration: string | null;
+            __mj_CreatedAt: string;
         }
-        const capped = PruneExpiredInboxTriageEntries(oversized, nowMs);
-        const keptKeys = Object.keys(capped);
-        expect(keptKeys).toHaveLength(500);
-        expect(keptKeys).toContain('10000000-0000-4000-8000-000000000599');
-        expect(keptKeys).not.toContain('10000000-0000-4000-8000-000000000000');
+        const notifications = new Map<string, StoredNotification>([
+            [
+                oldId,
+                {
+                    ID: oldId,
+                    UserID: userId,
+                    Title: 'Old January alert',
+                    Message: 'Archived in January',
+                    Unread: true,
+                    ReadAt: null,
+                    ResourceConfiguration: null,
+                    __mj_CreatedAt: '2026-01-02T10:00:00.000Z',
+                },
+            ],
+            [
+                newId,
+                {
+                    ID: newId,
+                    UserID: userId,
+                    Title: 'Fresh April alert',
+                    Message: 'Archived in April',
+                    Unread: true,
+                    ReadAt: null,
+                    ResourceConfiguration: null,
+                    __mj_CreatedAt: '2026-04-21T10:00:00.000Z',
+                },
+            ],
+            [
+                oldUnreadId,
+                {
+                    ID: oldUnreadId,
+                    UserID: userId,
+                    Title: 'Old still-unread alert',
+                    Message: 'Never triaged or read',
+                    Unread: true,
+                    ReadAt: null,
+                    ResourceConfiguration: null,
+                    __mj_CreatedAt: '2026-01-02T09:00:00.000Z',
+                },
+            ],
+        ]);
+        let storedSettingValue = '';
+
+        const makeProvider = () => {
+            const makeSettingEntity = (initialValue: string) => ({
+                ID: 'setting-f1',
+                UserID: userId,
+                Setting: MOBILE_INBOX_TRIAGE_SETTING_KEY,
+                Value: initialValue,
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: vi.fn(),
+                Save: vi.fn(async function (this: { Value: string }) {
+                    storedSettingValue = this.Value;
+                    return true;
+                }),
+            });
+
+            return {
+                CurrentUser: { ID: userId },
+                EntityByName: vi.fn((name: string) =>
+                    name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                        ? { Name: name }
+                        : undefined,
+                ),
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                        return makeSettingEntity('');
+                    }
+                    let loadedKey = '';
+                    const wrapper = {
+                        ID: '',
+                        Unread: true,
+                        ReadAt: null as Date | null,
+                        ResourceConfiguration: null as string | null,
+                        __mj_CreatedAt: '' as string,
+                        LatestResult: { CompleteMessage: '' },
+                        Load: vi.fn(async (id: string) => {
+                            const row = notifications.get(id.toLowerCase());
+                            if (!row) return false;
+                            loadedKey = row.ID;
+                            wrapper.ID = row.ID;
+                            wrapper.Unread = row.Unread;
+                            wrapper.ReadAt = row.ReadAt;
+                            wrapper.ResourceConfiguration = row.ResourceConfiguration;
+                            wrapper.__mj_CreatedAt = row.__mj_CreatedAt;
+                            return true;
+                        }),
+                        Save: vi.fn(async () => {
+                            const row = notifications.get(loadedKey);
+                            if (!row) return false;
+                            row.Unread = wrapper.Unread;
+                            row.ReadAt = wrapper.ReadAt;
+                            return true;
+                        }),
+                    };
+                    return wrapper;
+                }),
+                RunView: vi.fn(
+                    async (params: {
+                        EntityName: string;
+                        ExtraFilter?: string;
+                        ResultType?: string;
+                        StartRow?: number;
+                        MaxRows?: number;
+                    }) => {
+                        if (params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                            if (!storedSettingValue) return { Success: true, Results: [] };
+                            if (params.ResultType === 'entity_object') {
+                                return { Success: true, Results: [makeSettingEntity(storedSettingValue)] };
+                            }
+                            return {
+                                Success: true,
+                                Results: [{ ID: 'setting-f1', Value: storedSettingValue }],
+                            };
+                        }
+                        const idMatch = params.ExtraFilter?.match(/(?:^|\s)ID='([^']+)'/);
+                        if (idMatch?.[1]) {
+                            const row = notifications.get(idMatch[1].toLowerCase());
+                            return { Success: true, Results: row ? [{ ...row }] : [] };
+                        }
+                        // Return ALL rows without SQL filtering to prove client-side triage logic
+                        // also stays consistent even if a provider omits SQL cutoff evaluation.
+                        const allRows = Array.from(notifications.values());
+                        const start = params.StartRow ?? 0;
+                        const max = params.MaxRows ?? allRows.length;
+                        return {
+                            Success: true,
+                            Results: allRows.slice(start, start + max).map((r) => ({ ...r })),
+                        };
+                    },
+                ),
+            } as unknown as IMetadataProvider & IRunViewProvider;
+        };
+
+        const provider = makeProvider();
+        await CommitInboxTriageActionToMJ(oldId, 'archive', provider, undefined, tJan2);
+        await CommitInboxTriageActionToMJ(newId, 'archive', provider, undefined, tApr21);
+
+        // OLD's explicit entry was pruned after 90 days, keeping settings compact...
+        const afterPruneMap = ParseInboxTriageMap(storedSettingValue);
+        expect(afterPruneMap[oldId]).toBeUndefined();
+        expect(afterPruneMap[newId]?.State).toBe('archived');
+
+        // ...yet OLD MUST stay hidden in LoadInboxThreadsFromMJ AND report 'archived' on deep link,
+        // while oldUnreadId (still Unread: true) remains visible!
+        const loadedAfter90d = await LoadInboxThreadsFromMJ(provider, undefined, tApr21);
+        expect(loadedAfter90d.Available).toBe(true);
+        expect(loadedAfter90d.Threads.map((t) => t.ThreadKey)).toEqual([oldUnreadId]);
+        expect(await LoadInboxThreadByIdFromMJ(oldId, provider, undefined, tApr21)).toEqual({
+            Status: 'archived',
+        });
+        expect(await LoadInboxThreadByIdFromMJ(oldUnreadId, provider, undefined, tApr21)).toMatchObject({
+            Status: 'found',
+            Thread: { ThreadKey: oldUnreadId, IsUnread: true },
+        });
+
+        // 3. End-to-end > 500 recent archived items: oldest archived item stays hidden after a 502nd triage write!
+        const nowMs = Date.parse('2026-12-25T12:00:00.000Z');
+        const oldestRecentId = '10000000-0000-4000-8000-000000000000';
+        const triggerWriteId = '10000000-0000-4000-8000-000000000505';
+        const activeRecentId = '10000000-0000-4000-8000-000000000506';
+
+        notifications.clear();
+        const seededMap: InboxTriageMap = {};
+        for (let i = 0; i < 505; i += 1) {
+            const id = `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+            const ts = new Date(nowMs - (505 - i) * 60_000);
+            seededMap[id] = { State: 'archived', ArchivedAt: ts.toISOString() };
+            notifications.set(id, {
+                ID: id,
+                UserID: userId,
+                Title: `Archived #${i}`,
+                Message: 'Recent archived item',
+                Unread: false,
+                ReadAt: ts,
+                ResourceConfiguration: null,
+                __mj_CreatedAt: ts.toISOString(),
+            });
+        }
+        notifications.set(triggerWriteId, {
+            ID: triggerWriteId,
+            UserID: userId,
+            Title: '506th item to archive',
+            Message: 'Triggers settings prune + write',
+            Unread: true,
+            ReadAt: null,
+            ResourceConfiguration: null,
+            __mj_CreatedAt: new Date(nowMs).toISOString(),
+        });
+        notifications.set(activeRecentId, {
+            ID: activeRecentId,
+            UserID: userId,
+            Title: 'Still active recent item',
+            Message: 'Untriaged',
+            Unread: true,
+            ReadAt: null,
+            ResourceConfiguration: null,
+            __mj_CreatedAt: new Date(nowMs).toISOString(),
+        });
+        storedSettingValue = JSON.stringify(seededMap);
+
+        // Verify PruneExpiredInboxTriageEntries keeps all 505 recent entries (no 500 count eviction)
+        expect(Object.keys(PruneExpiredInboxTriageEntries(seededMap, nowMs))).toHaveLength(505);
+
+        // Commit one more archive write -> triggers PruneExpiredInboxTriageEntries and persists
+        await CommitInboxTriageActionToMJ(triggerWriteId, 'archive', provider, undefined, nowMs);
+        const persistedAfter506 = ParseInboxTriageMap(storedSettingValue);
+        expect(persistedAfter506[oldestRecentId]?.State).toBe('archived');
+        expect(persistedAfter506[triggerWriteId]?.State).toBe('archived');
+
+        // LoadInboxThreadsFromMJ & LoadInboxThreadByIdFromMJ both keep the oldest of >500 archived items hidden!
+        const loadedAfter506 = await LoadInboxThreadsFromMJ(provider, undefined, nowMs);
+        expect(loadedAfter506.Available).toBe(true);
+        expect(loadedAfter506.Threads.map((t) => t.ThreadKey)).toEqual([activeRecentId]);
+        expect(await LoadInboxThreadByIdFromMJ(oldestRecentId, provider, undefined, nowMs)).toEqual({
+            Status: 'archived',
+        });
+    });
+
+    it('preserves a warm deep-linked inbox thread outside the newest 50 when a foreground Refresh interleaves and completes later (Cycle 2 F-2)', async () => {
+        const store = MobileInboxStore.Instance;
+        const userId = '11111111-1111-4111-8111-111111111111';
+        const deepLinkId = '44444444-4444-4444-8444-444444444444';
+        const recentId = '55555555-5555-4555-8555-555555555555';
+
+        // Warm store already loaded with the newest window (missing deepLinkId)
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({
+                Threads: [
+                    {
+                        ThreadKey: recentId,
+                        Subject: 'Newest Inbox Thread',
+                        Preview: 'Inside top 50',
+                        SenderName: 'Workspace',
+                        Channel: 'in-app',
+                        ReceivedLabel: '1m',
+                        IsUnread: true,
+                        IsShared: false,
+                        IsExternal: false,
+                        LinkedEntities: [],
+                    },
+                ],
+            }),
+        });
+
+        let listCallCount = 0;
+        let releaseEnsureRefresh!: () => void;
+        let releaseForegroundRefresh!: () => void;
+
+        const interleavedProvider = {
+            CurrentUser: { ID: userId },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' ? { Name: name } : undefined,
+            ),
+            RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
+                if (params.ExtraFilter?.includes(`ID='${deepLinkId}'`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: deepLinkId,
+                                UserID: userId,
+                                Title: 'Warm Deep-Linked Thread (#75)',
+                                Message: 'Outside the newest 50 rows',
+                                Unread: true,
+                                ResourceConfiguration: '{"channel":"email"}',
+                            },
+                        ],
+                    };
+                }
+                listCallCount += 1;
+                const callNum = listCallCount;
+                await new Promise<void>((resolve) => {
+                    if (callNum === 1) {
+                        releaseEnsureRefresh = resolve;
+                    } else {
+                        releaseForegroundRefresh = resolve;
+                    }
+                });
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: recentId,
+                            UserID: userId,
+                            Title: 'Newest Inbox Thread',
+                            Message: 'Inside top 50',
+                            Unread: true,
+                            ResourceConfiguration: '{"channel":"in-app"}',
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        // 1. Opening inbox/:threadKey from background starts EnsureThreadVisible (triggers Refresh #1)
+        const ensurePromise = store.EnsureThreadVisible(deepLinkId, interleavedProvider);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // 2. AppState OnForeground starts Refresh #2, superseding Refresh #1
+        const foregroundRefreshPromise = store.Refresh(interleavedProvider);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // 3. Refresh #1 resolves early (superseded); EnsureThreadVisible loads deepLinkId by ID and adds it to Threads
+        releaseEnsureRefresh();
+        const ensureResult = await ensurePromise;
+        expect(ensureResult).toBe('found');
+        expect(store.GetSnapshot().State.SelectedThreadKey).toBe(deepLinkId);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toContain(deepLinkId);
+
+        // 4. Foreground Refresh #2 finishes later with only the newest 50 (no deepLinkId):
+        //    deepLinkId MUST remain visible in State.Threads!
+        releaseForegroundRefresh();
+        await foregroundRefreshPromise;
+
+        const snapAfterForeground = store.GetSnapshot();
+        expect(snapAfterForeground.State.SelectedThreadKey).toBe(deepLinkId);
+        expect(snapAfterForeground.State.Threads.map((t) => t.ThreadKey)).toEqual([
+            deepLinkId,
+            recentId,
+        ]);
+
+        // 5. If the user subsequently triages deepLinkId, a later Refresh must NOT re-add it
+        store.SetCommitHandler(async () => undefined);
+        store.ApplyTriage(deepLinkId, 'archive');
+        const postTriageProvider = {
+            CurrentUser: { ID: userId },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' ? { Name: name } : undefined,
+            ),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [
+                    {
+                        ID: recentId,
+                        UserID: userId,
+                        Title: 'Newest Inbox Thread',
+                        Message: 'Inside top 50',
+                        Unread: true,
+                        ResourceConfiguration: '{"channel":"in-app"}',
+                    },
+                ],
+            })),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        await store.Refresh(postTriageProvider);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
     });
 });

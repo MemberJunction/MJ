@@ -94,6 +94,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         string,
         { readonly Kind: 'archive' | 'snooze'; readonly SettledAtRefreshSeq: number }
     >();
+    private deepLinkedThread: InboxThreadItem | null = null;
     private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
         CommitInboxTriageActionToMJ(threadKey, kind);
 
@@ -181,10 +182,13 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 }
             }
 
-            const filteredThreads =
+            const filteredThreads = this.preserveDeepLinkedThread(
+                loaded.Available,
                 excludedKeys.size > 0
                     ? loaded.Threads.filter((t) => !excludedKeys.has(NormalizeUUID(t.ThreadKey)))
-                    : loaded.Threads;
+                    : [...loaded.Threads],
+                excludedKeys,
+            );
             const baseState = CreateInitialInboxState({
                 Threads: filteredThreads,
                 AiExtensionEnabled: this.snapshot.State.AiExtensionEnabled,
@@ -232,6 +236,12 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
     /** Highlights a deep-linked thread key without discarding loaded threads. */
     public SetSelectedThreadKey(threadKey: string | null): void {
+        if (
+            this.deepLinkedThread &&
+            (!threadKey || !UUIDsEqual(threadKey, this.deepLinkedThread.ThreadKey))
+        ) {
+            this.deepLinkedThread = null;
+        }
         if (this.snapshot.State.SelectedThreadKey === threadKey) return;
         this.setSnapshot({
             ...this.snapshot,
@@ -309,6 +319,9 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         kind: 'archive' | 'snooze',
         nowMs: number = Date.now(),
     ): void {
+        if (this.deepLinkedThread && UUIDsEqual(this.deepLinkedThread.ThreadKey, threadKey)) {
+            this.deepLinkedThread = null;
+        }
         if (this.snapshot.State.PendingUndo) {
             void this.CommitPendingNow();
         }
@@ -443,6 +456,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.inFlightCommits.clear();
         this.inFlightTriagedKeys.clear();
         this.settledTriagedKeys.clear();
+        this.deepLinkedThread = null;
         this.setSnapshot({ ...this.snapshot, ...next });
     }
 
@@ -455,11 +469,40 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.inFlightCommits.clear();
         this.inFlightTriagedKeys.clear();
         this.settledTriagedKeys.clear();
+        this.deepLinkedThread = null;
         this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
         this.setSnapshot(createInitialSnapshot());
     }
 
+    private preserveDeepLinkedThread(
+        available: boolean,
+        threads: InboxThreadItem[],
+        excludedKeys: ReadonlySet<string>,
+    ): InboxThreadItem[] {
+        const selectedKey = this.snapshot.State.SelectedThreadKey;
+        if (
+            !available ||
+            !this.deepLinkedThread ||
+            !selectedKey ||
+            !UUIDsEqual(selectedKey, this.deepLinkedThread.ThreadKey)
+        ) {
+            return threads;
+        }
+        const normDeepLinkKey = NormalizeUUID(this.deepLinkedThread.ThreadKey);
+        if (excludedKeys.has(normDeepLinkKey)) {
+            this.deepLinkedThread = null;
+            return threads;
+        }
+        const refreshedDeepLink = findThreadByKey(threads, this.deepLinkedThread.ThreadKey);
+        if (refreshedDeepLink) {
+            this.deepLinkedThread = refreshedDeepLink;
+            return threads;
+        }
+        return [this.deepLinkedThread, ...threads];
+    }
+
     private revealThreadInSnapshot(thread: InboxThreadItem): void {
+        this.deepLinkedThread = thread;
         const hiddenByFilter =
             FilterInboxThreads([thread], this.snapshot.State.ActiveFilter).length === 0;
         const alreadyPresent = findThreadByKey(this.snapshot.State.Threads, thread.ThreadKey) !== undefined;
