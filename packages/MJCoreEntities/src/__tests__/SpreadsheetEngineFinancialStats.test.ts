@@ -137,6 +137,30 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
       Math.abs((evalFormula('=IRR(A1:A2)', { A1: -10_000_000, A2: 1 }) as number) - -0.999_999_9)
     ).toBeLessThanOrEqual(GOLDEN_TOL);
 
+    // Regression (Cycle 5 F-1): $1B-scale multi-root IRR/XIRR/RATE match unscaled results to <= 1e-8.
+    const baseIrrBillion = evalFormula('=IRR(A1:A5)', { A1: -100, A2: 50, A3: 50, A4: 50, A5: -10 }) as number;
+    const billionIrr = evalFormula('=IRR(A1:A5)', {
+      A1: -1e9,
+      A2: 5e8,
+      A3: 5e8,
+      A4: 5e8,
+      A5: -1e8,
+    }) as number;
+    expect(billionIrr).toBeGreaterThan(0.2);
+    expect(Math.abs(billionIrr - baseIrrBillion)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(
+      Math.abs(
+        (evalFormula('=IRR(A1:A3, 0.3)', { A1: -1e11, A2: 2.3e11, A3: -1.32e11 }) as number) - 0.2
+      )
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
+    const baseRate = evalFormula('=RATE(48, -200, 8000)') as number;
+    expect(Math.abs((evalFormula('=RATE(48, -200000000, 8000000000)') as number) - baseRate)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=RATE(48, -0.0000002, 0.000008)') as number) - baseRate)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
     // Regression (F-2): tiny non-zero rates in formulas do not cancel or throw #NUM!.
     expect(Math.abs((evalFormula('=PMT((0.1+0.2-0.3)/12, 12, 1000)') as number) - -1000 / 12)).toBeLessThanOrEqual(
       1e-10
@@ -264,6 +288,18 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
       '#VALUE!'
     );
     expect(evalFormula('=XIRR(A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2024-02-31', B2: '2024-03-31' })).toBe('#VALUE!');
+
+    // Regression (Cycle 5 F-2): constant 0.1 and 0.7 arrays return #DIV/0! in SLOPE, INTERCEPT, FORECAST.LINEAR, CORREL.
+    for (const c of [0.1, 0.7]) {
+      const cells = { A1: 1, A2: 2, A3: 4, B1: c, B2: c, B3: c };
+      expect(evalFormula('=SLOPE(A1:A3, B1:B3)', cells)).toBe('#DIV/0!');
+      expect(evalFormula('=INTERCEPT(A1:A3, B1:B3)', cells)).toBe('#DIV/0!');
+      expect(evalFormula('=FORECAST.LINEAR(5, A1:A3, B1:B3)', cells)).toBe('#DIV/0!');
+      expect(evalFormula('=FORECAST(5, A1:A3, B1:B3)', cells)).toBe('#DIV/0!');
+      expect(evalFormula('=CORREL(A1:A3, B1:B3)', cells)).toBe('#DIV/0!');
+      expect(evalFormula('=CORREL(B1:B3, A1:A3)', cells)).toBe('#DIV/0!');
+      expect(evalFormula('=CORREL(B1:B3, B1:B3)', cells)).toBe('#DIV/0!');
+    }
   });
 
   it('treats explicit empty arguments as 0 in TVM formulas (F-3)', () => {

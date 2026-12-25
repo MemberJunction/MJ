@@ -189,12 +189,24 @@ function validatePairedArrays(
   };
 }
 
+function isConstantArray(values: ReadonlyArray<number>): boolean {
+  if (values.length <= 1) return true;
+  const first = values[0];
+  for (let i = 1; i < values.length; i++) {
+    if (values[i] !== first) return false;
+  }
+  return true;
+}
+
 function linearRegression(
   knownYs: ReadonlyArray<number>,
   knownXs: ReadonlyArray<number>,
   fnName: string
 ): { slope: number; intercept: number } {
   const { cleanYs, cleanXs } = validatePairedArrays(knownYs, knownXs, 2, fnName);
+  if (isConstantArray(cleanXs)) {
+    throw new FinancialMathError('#DIV/0!', `${fnName} encountered zero variance in X.`);
+  }
   const meanX = computeMean(cleanXs);
   const meanY = computeMean(cleanYs);
   let sxx = 0;
@@ -314,6 +326,9 @@ export function CovarianceP(array1: ReadonlyArray<number>, array2: ReadonlyArray
  */
 export function Correl(array1: ReadonlyArray<number>, array2: ReadonlyArray<number>): number {
   const { cleanYs, cleanXs } = validatePairedArrays(array1, array2, 2, 'CORREL');
+  if (isConstantArray(cleanYs) || isConstantArray(cleanXs)) {
+    throw new FinancialMathError('#DIV/0!', 'CORREL requires non-zero variance in both arrays.');
+  }
   const mean1 = computeMean(cleanYs);
   const mean2 = computeMean(cleanXs);
   let sum12 = 0;

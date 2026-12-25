@@ -242,6 +242,47 @@ describe('tvm', () => {
       expect((err as FinancialMathError).Code).toBe('#NUM!');
     }
 
+    // Regression (Cycle 5 F-1): scale-invariant convergence across 18 orders of magnitude on multi-root series.
+    const scales = [1e-9, 1, 1e3, 1e6, 1e9];
+    const multiRoot5 = [-1, 0.5, 0.5, 0.5, -0.1];
+    const irrBase5 = Irr(multiRoot5);
+    expect(irrBase5).toBeGreaterThan(0.2);
+    for (const k of scales) {
+      const scaled = multiRoot5.map((v) => v * k);
+      expect(Math.abs(Irr(scaled) - irrBase5)).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Math.abs(Irr(scaled, 0.1) - irrBase5)).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Irr(scaled, -0.8)).toBeLessThan(-0.8);
+    }
+
+    // Multi-root quadratic [-1, 2.3, -1.32] has exact roots 0.10 and 0.20; guess selects the intended root at all scales.
+    const quadCf = [-1, 2.3, -1.32];
+    for (const k of scales) {
+      const scaled = quadCf.map((v) => v * k);
+      expect(Math.abs(Irr(scaled, 0.3) - 0.2)).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Math.abs(Irr(scaled, 0.05) - 0.1)).toBeLessThanOrEqual(GOLDEN_TOL);
+    }
+
+    // XIRR scale invariance on a 6-flow multi-root series (default and explicit guesses).
+    const xirrMultiCf = [-1, 0.4, 0.4, 0.4, 0.4, -0.5];
+    const xirrMultiDates = ['2020-01-01', '2021-01-01', '2022-01-01', '2023-01-01', '2024-01-01', '2025-01-01'];
+    const xirrBase = Xirr(xirrMultiCf, xirrMultiDates);
+    const xirrNegBase = Xirr(xirrMultiCf, xirrMultiDates, -0.7);
+    expect(xirrBase).toBeGreaterThan(0);
+    expect(xirrNegBase).toBeLessThan(-0.3);
+    for (const k of scales) {
+      const scaled = xirrMultiCf.map((v) => v * k);
+      expect(Math.abs(Xirr(scaled, xirrMultiDates) - xirrBase)).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Math.abs(Xirr(scaled, xirrMultiDates, 0.2) - xirrBase)).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Math.abs(Xirr(scaled, xirrMultiDates, -0.7) - xirrNegBase)).toBeLessThanOrEqual(GOLDEN_TOL);
+    }
+
+    // RATE scale invariance across 18 orders of magnitude.
+    const rateBase = Rate(48, -200, 8000);
+    for (const k of scales) {
+      expect(Math.abs(Rate(48, -200 * k, 8000 * k) - rateBase)).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Math.abs(Rate(48, -200 * k, 8000 * k, 0, 0, 0.01) - rateBase)).toBeLessThanOrEqual(GOLDEN_TOL);
+    }
+
     // Excel docs example: =MIRR({-120000,39000,30000,21000,37000,46000}, 0.1, 0.12)
     expect(Math.abs(Mirr([-120000, 39000, 30000, 21000, 37000, 46000], 0.1, 0.12) - 0.1260941303659051)).toBeLessThanOrEqual(
       GOLDEN_TOL
@@ -413,6 +454,31 @@ describe('statistics', () => {
     expect(Math.abs(Slope(ys, xs) - 2.6)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(Intercept(ys, xs) - 1.6)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(ForecastLinear(10, ys, xs) - 27.6)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // Constant Y with non-constant X is valid (slope = 0, intercept = constant Y).
+    expect(Slope([0.1, 0.1, 0.1], [1, 2, 3])).toBe(0);
+    expect(Intercept([0.1, 0.1, 0.1], [1, 2, 3])).toBeCloseTo(0.1, 12);
+    expect(ForecastLinear(5, [0.1, 0.1, 0.1], [1, 2, 3])).toBeCloseTo(0.1, 12);
+
+    // Regression (Cycle 5 F-2): constant arrays whose mean is not exact in float64 must throw #DIV/0!.
+    const expectDivZero = (fn: () => number): void => {
+      expect(fn).toThrow(FinancialMathError);
+      try {
+        fn();
+      } catch (err) {
+        expect((err as FinancialMathError).Code).toBe('#DIV/0!');
+      }
+    };
+    for (const c of [0.1, 0.7]) {
+      const constArr = [c, c, c];
+      const varying = [1, 2, 4];
+      expectDivZero(() => Slope(varying, constArr));
+      expectDivZero(() => Intercept(varying, constArr));
+      expectDivZero(() => ForecastLinear(5, varying, constArr));
+      expectDivZero(() => Correl(varying, constArr));
+      expectDivZero(() => Correl(constArr, varying));
+      expectDivZero(() => Correl(constArr, constArr));
+    }
   });
 
   it('computes normal, lognormal, and confidence interval functions to <= 1e-12 round-trip', () => {

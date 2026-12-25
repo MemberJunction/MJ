@@ -10,6 +10,12 @@ const DEFAULT_RATE_GUESS = 0.1;
 const SOLVER_CONVERGENCE_STEPS = 200;
 /** Root convergence tolerance guaranteeing better than `1e-10` accuracy across financial equations. */
 const SOLVER_TOLERANCE = 1e-12;
+/** Relative residual tolerance accepted once a Newton-Raphson step has converged. */
+const NEWTON_RESIDUAL_TOLERANCE = 1e-8;
+/** Relative residual tolerance accepted when Brent reaches its iteration limit. */
+const BRENT_FALLBACK_TOLERANCE = 1e-7;
+/** Relative derivative floor below which Newton abandons the tangent step for bracketing. */
+const MIN_DERIVATIVE_SCALE = 1e-18;
 /** Lower bound just above `-1` for the linear scan phase; deep-loss roots in `(-1, RATE_LOWER_BOUND]` are searched in `u = ln(1 + r)` space. */
 const RATE_LOWER_BOUND = -0.999_999;
 /** Step size in `u = ln(1 + r)` space when scanning downward toward `r -> -1` for deep-loss roots. */
@@ -138,8 +144,45 @@ function hasSignChange(values: ReadonlyArray<number>): boolean {
   return false;
 }
 
+/** Residual value paired with the sum of absolute term magnitudes for scale-invariant checks. */
+interface EvaluatedResidual {
+  value: number;
+  scale: number;
+}
+
+function maxAbsValue(values: ReadonlyArray<number>): number {
+  let max = 0;
+  for (let i = 0; i < values.length; i++) {
+    const abs = Math.abs(values[i]);
+    if (abs > max) max = abs;
+  }
+  return max;
+}
+
+function normalizeResidual(evalFn: (x: number) => EvaluatedResidual, x: number): number {
+  const res = evalFn(x);
+  if (!Number.isFinite(res.value) || !Number.isFinite(res.scale) || res.scale <= 0) {
+    return Number.NaN;
+  }
+  return res.value / res.scale;
+}
+
+function pickClosestCandidate(candidates: ReadonlyArray<number>, target: number): number | null {
+  if (candidates.length === 0) return null;
+  let best = candidates[0];
+  let bestDist = Math.abs(best - target);
+  for (let i = 1; i < candidates.length; i++) {
+    const dist = Math.abs(candidates[i] - target);
+    if (dist < bestDist) {
+      best = candidates[i];
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
 /**
- * Brent's method root finder over a sign-changing bracket `[a, b]`.
+ * Brent's method root finder over a sign-changing bracket `[a, b]` on a normalized residual.
  */
 function solveBrent(
   fn: (x: number) => number,
@@ -218,7 +261,7 @@ function solveBrent(
     void e;
   }
 
-  return Math.abs(fb) <= 1e-7 ? b : null;
+  return Math.abs(fb) <= BRENT_FALLBACK_TOLERANCE ? b : null;
 }
 
 /**
@@ -348,42 +391,41 @@ function solveLogLowerBracket(fnU: (u: number) => number, uStart: number): numbe
   return null;
 }
 
-/**
- * Hybrid Newton-Raphson + bracketed Brent solver for smooth 1D financial equations.
- * When no root is found above `RATE_LOWER_BOUND` and `fnU` is supplied, also scans
- * downward in `u = ln(1 + r)` space for representable roots arbitrarily close to `-1`.
- */
-function solveHybrid(
-  fn: (x: number) => number,
+function runNewton(
+  evalFn: (x: number) => EvaluatedResidual,
   dfn: (x: number) => number,
   guess: number,
-  lowerBound: number = RATE_LOWER_BOUND,
-  upperBound: number = RATE_UPPER_BOUND,
-  fnU?: (u: number) => number
+  lowerBound: number
 ): number | null {
+  if (!Number.isFinite(guess) || guess <= lowerBound) return null;
   let x = guess;
-  if (Number.isFinite(x) && x > lowerBound) {
-    for (let iter = 0; iter < SOLVER_CONVERGENCE_STEPS; iter++) {
-      const fx = fn(x);
-      if (!Number.isFinite(fx)) break;
-      if (Math.abs(fx) <= SOLVER_TOLERANCE) {
-        return x;
-      }
-      const dfx = dfn(x);
-      if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-18) break;
-      const next = x - fx / dfx;
-      if (!Number.isFinite(next) || next <= lowerBound) break;
-      if (Math.abs(next - x) <= SOLVER_TOLERANCE * (1 + Math.abs(next))) {
-        const fNext = fn(next);
-        if (Number.isFinite(fNext) && Math.abs(fNext) <= 1e-8) {
-          return next;
-        }
-      }
-      x = next;
+  for (let iter = 0; iter < SOLVER_CONVERGENCE_STEPS; iter++) {
+    const { value: fx, scale } = evalFn(x);
+    if (!Number.isFinite(fx) || !Number.isFinite(scale) || scale <= 0) break;
+    if (Math.abs(fx) <= SOLVER_TOLERANCE * scale) {
+      return x;
     }
+    const dfx = dfn(x);
+    if (!Number.isFinite(dfx) || Math.abs(dfx) <= MIN_DERIVATIVE_SCALE * scale) break;
+    const next = x - fx / dfx;
+    if (!Number.isFinite(next) || next <= lowerBound) break;
+    if (Math.abs(next - x) <= SOLVER_TOLERANCE * (1 + Math.abs(next))) {
+      const nextRes = evalFn(next);
+      if (
+        Number.isFinite(nextRes.value) &&
+        Number.isFinite(nextRes.scale) &&
+        nextRes.scale > 0 &&
+        Math.abs(nextRes.value) <= NEWTON_RESIDUAL_TOLERANCE * nextRes.scale
+      ) {
+        return next;
+      }
+    }
+    x = next;
   }
+  return null;
+}
 
-  // Fallback: scan logarithmically spaced grid + near-zero linear grid for a sign change
+function buildScanGrid(lowerBound: number, upperBound: number): number[] {
   const grid: number[] = [];
   for (let i = 0; i <= BRACKET_SCAN_STEPS; i++) {
     const t = i / BRACKET_SCAN_STEPS;
@@ -395,34 +437,63 @@ function solveHybrid(
       grid.push(0.5 * Math.pow(upperBound / 0.5, s));
     }
   }
+  return grid;
+}
+
+/**
+ * Hybrid Newton-Raphson + bracketed Brent solver with scale-invariant residual checks.
+ * When the fallback grid scan finds multiple sign-change brackets, selects the root nearest
+ * to `guess`. Also checks `u = ln(1 + r)` space for representable roots arbitrarily close to `-1`.
+ */
+function solveHybrid(
+  evalFn: (x: number) => EvaluatedResidual,
+  dfn: (x: number) => number,
+  guess: number,
+  lowerBound: number = RATE_LOWER_BOUND,
+  upperBound: number = RATE_UPPER_BOUND,
+  fnU?: (u: number) => number
+): number | null {
+  const newtonRoot = runNewton(evalFn, dfn, guess, lowerBound);
+  if (newtonRoot !== null) return newtonRoot;
+
+  const normFn = (x: number): number => normalizeResidual(evalFn, x);
+  const grid = buildScanGrid(lowerBound, upperBound);
+  const candidates: number[] = [];
 
   let prevX = grid[0];
-  let prevF = fn(prevX);
-  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE) return prevX;
+  let prevF = normFn(prevX);
+  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE) {
+    candidates.push(prevX);
+  }
 
   for (let i = 1; i < grid.length; i++) {
     const curX = grid[i];
-    const curF = fn(curX);
+    const curF = normFn(curX);
     if (!Number.isFinite(curF)) {
       prevX = curX;
       prevF = curF;
       continue;
     }
-    if (Math.abs(curF) <= SOLVER_TOLERANCE) return curX;
-    if (Number.isFinite(prevF) && prevF * curF < 0) {
-      const root = solveBrent(fn, prevX, curX);
-      if (root !== null) return root;
+    if (Math.abs(curF) <= SOLVER_TOLERANCE) {
+      candidates.push(curX);
+    } else if (Number.isFinite(prevF) && prevF * curF < 0) {
+      const root = solveBrent(normFn, prevX, curX);
+      if (root !== null) candidates.push(root);
     }
     prevX = curX;
     prevF = curF;
   }
 
-  const upperRoot = expandUpperBracket(fn, prevX, prevF);
-  if (upperRoot !== null) return upperRoot;
-  if (fnU) {
-    return solveLogLowerBracket(fnU, Math.log1p(lowerBound));
+  if (candidates.length === 0 || (Number.isFinite(guess) && guess > upperBound)) {
+    const upperRoot = expandUpperBracket(normFn, prevX, prevF);
+    if (upperRoot !== null) candidates.push(upperRoot);
   }
-  return null;
+  if (fnU && (candidates.length === 0 || (Number.isFinite(guess) && guess <= lowerBound))) {
+    const lowerRoot = solveLogLowerBracket(fnU, Math.log1p(lowerBound));
+    if (lowerRoot !== null) candidates.push(lowerRoot);
+  }
+
+  return pickClosestCandidate(candidates, Number.isFinite(guess) ? guess : DEFAULT_RATE_GUESS);
 }
 
 /**
@@ -484,29 +555,34 @@ export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_
   if (!hasSignChange(clean)) {
     throw new FinancialMathError('#NUM!', 'IRR requires at least one positive and one negative cash flow.');
   }
+  const maxAbs = maxAbsValue(clean);
+  const normClean = clean.map((v) => v / maxAbs);
 
-  const fn = (r: number): number => {
+  const evalFn = (r: number): EvaluatedResidual => {
     const base = 1 + r;
-    let sum = 0;
-    for (let i = 0; i < clean.length; i++) {
-      sum += clean[i] / Math.pow(base, i);
+    let value = 0;
+    let scale = 0;
+    for (let i = 0; i < normClean.length; i++) {
+      const term = normClean[i] / Math.pow(base, i);
+      value += term;
+      scale += Math.abs(term);
     }
-    return sum;
+    return { value, scale };
   };
   const dfn = (r: number): number => {
     const base = 1 + r;
     let sum = 0;
-    for (let i = 1; i < clean.length; i++) {
-      sum -= (i * clean[i]) / Math.pow(base, i + 1);
+    for (let i = 1; i < normClean.length; i++) {
+      sum -= (i * normClean[i]) / Math.pow(base, i + 1);
     }
     return sum;
   };
 
-  const offsets = clean.map((_, i) => i);
-  const maxOffset = clean.length - 1;
-  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, clean, offsets, maxOffset);
+  const offsets = normClean.map((_, i) => i);
+  const maxOffset = normClean.length - 1;
+  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, normClean, offsets, maxOffset);
 
-  const root = solveHybrid(fn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
+  const root = solveHybrid(evalFn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
     throw new FinancialMathError('#NUM!', 'IRR did not converge to a valid rate.');
   }
@@ -529,6 +605,8 @@ export function Xirr(
   if (!hasSignChange(clean)) {
     throw new FinancialMathError('#NUM!', 'XIRR requires at least one positive and one negative cash flow.');
   }
+  const maxAbs = maxAbsValue(clean);
+  const normClean = clean.map((v) => v / maxAbs);
   const d0 = toUtcDays(dates[0], 'dates[0]');
   const yearOffsets = dates.map((d, i) => {
     const di = toUtcDays(d, `dates[${i}]`);
@@ -538,27 +616,30 @@ export function Xirr(
     return (di - d0) / XIRR_DAY_BASIS;
   });
 
-  const fn = (r: number): number => {
+  const evalFn = (r: number): EvaluatedResidual => {
     const base = 1 + r;
-    let sum = 0;
-    for (let i = 0; i < clean.length; i++) {
-      sum += clean[i] / Math.pow(base, yearOffsets[i]);
+    let value = 0;
+    let scale = 0;
+    for (let i = 0; i < normClean.length; i++) {
+      const term = normClean[i] / Math.pow(base, yearOffsets[i]);
+      value += term;
+      scale += Math.abs(term);
     }
-    return sum;
+    return { value, scale };
   };
   const dfn = (r: number): number => {
     const base = 1 + r;
     let sum = 0;
-    for (let i = 0; i < clean.length; i++) {
-      sum -= (yearOffsets[i] * clean[i]) / Math.pow(base, yearOffsets[i] + 1);
+    for (let i = 0; i < normClean.length; i++) {
+      sum -= (yearOffsets[i] * normClean[i]) / Math.pow(base, yearOffsets[i] + 1);
     }
     return sum;
   };
 
   const maxOffset = yearOffsets.reduce((m, t) => (t > m ? t : m), 0);
-  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, clean, yearOffsets, maxOffset);
+  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, normClean, yearOffsets, maxOffset);
 
-  const root = solveHybrid(fn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
+  const root = solveHybrid(evalFn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
     throw new FinancialMathError('#NUM!', 'XIRR did not converge to a valid rate.');
   }
@@ -746,34 +827,50 @@ export function Rate(
     throw new FinancialMathError('#NUM!', 'nper must be positive for RATE.');
   }
   const t = type ? 1 : 0;
+  const maxAbs = maxAbsValue([pv, pmtValue, fv]);
+  if (maxAbs === 0) {
+    return EnsureFiniteResult(guess, 'RATE');
+  }
+  const normPv = pv / maxAbs;
+  const normPmt = pmtValue / maxAbs;
+  const normFv = fv / maxAbs;
 
-  const fn = (r: number): number => {
+  const evalFn = (r: number): EvaluatedResidual => {
     if (r === 0) {
-      return pv + pmtValue * nper + fv;
+      const pmtTerm = normPmt * nper;
+      return {
+        value: normPv + pmtTerm + normFv,
+        scale: Math.abs(normPv) + Math.abs(pmtTerm) + Math.abs(normFv),
+      };
     }
     const term = compoundFactor(r, nper);
-    return pv * term + pmtValue * (1 + r * t) * annuityFactor(r, nper) + fv;
+    const pvTerm = normPv * term;
+    const pmtTerm = normPmt * (1 + r * t) * annuityFactor(r, nper);
+    return {
+      value: pvTerm + pmtTerm + normFv,
+      scale: Math.abs(pvTerm) + Math.abs(pmtTerm) + Math.abs(normFv),
+    };
   };
   const dfn = (r: number): number => {
     if (r === 0) {
-      return nper * pv + pmtValue * ((nper * (nper - 1)) / 2 + t * nper);
+      return nper * normPv + normPmt * ((nper * (nper - 1)) / 2 + t * nper);
     }
     const dTerm = nper * compoundFactor(r, nper - 1);
     const ann = annuityFactor(r, nper);
     const dAnn = annuityFactorDerivative(r, nper);
-    return pv * dTerm + pmtValue * (t * ann + (1 + r * t) * dAnn);
+    return normPv * dTerm + normPmt * (t * ann + (1 + r * t) * dAnn);
   };
   const fnU = (u: number): number => {
     const r = Math.expm1(u);
     const term = Math.exp(nper * u);
     const ann = r === 0 ? nper : Math.expm1(nper * u) / r;
-    const pvTerm = pv * term;
-    const pmtTerm = pmtValue * (1 + r * t) * ann;
-    const scale = Math.abs(pvTerm) + Math.abs(pmtTerm) + Math.abs(fv);
-    return scale === 0 ? 0 : (pvTerm + pmtTerm + fv) / scale;
+    const pvTerm = normPv * term;
+    const pmtTerm = normPmt * (1 + r * t) * ann;
+    const scale = Math.abs(pvTerm) + Math.abs(pmtTerm) + Math.abs(normFv);
+    return scale === 0 ? 0 : (pvTerm + pmtTerm + normFv) / scale;
   };
 
-  const root = solveHybrid(fn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
+  const root = solveHybrid(evalFn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
     throw new FinancialMathError('#NUM!', 'RATE did not converge to a valid rate.');
   }
