@@ -19,7 +19,7 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "@memberjunction/global": "6.3.0-edge.7",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

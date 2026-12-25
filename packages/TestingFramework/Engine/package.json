@@ -54,7 +54,7 @@
     "@memberjunction/testing-harbor": "6.3.0-edge.7",
     "debug": "^4.4.3",
     "rxjs": "^7.8.2",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "repository": {
     "type": "git",

@@ -23,7 +23,7 @@
   "dependencies": {
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
-    "zod": "^3.25.0"
+    "zod": "^4.6.6"
   },
   "repository": {
     "type": "git",
