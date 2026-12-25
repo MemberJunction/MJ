@@ -30,6 +30,11 @@ import {
   type SlideSpec,
 } from '../slides/slide-deck-engine.js';
 import { ComputeBoundedSequenceDiff } from './line-diff.js';
+import {
+  ComputeDeepJsonChanges,
+  ParseJsonRecursiveWithInline,
+  type DeepJsonChange,
+} from './json-diff-helpers.js';
 
 // ─── Shared Primitive & Structural JSON Diff Types ───────────────────────────
 
@@ -437,16 +442,6 @@ interface ParsedDocChunk {
   MatchId?: string;
 }
 
-interface InternalJsonChange {
-  Path: string;
-  Status: 'added' | 'removed' | 'modified';
-  OldValue: unknown;
-  NewValue: unknown;
-  Description: string;
-}
-
-const MAX_STRUCTURAL_DIFF_DEPTH = 14; // Recursion bound matching legacy DeepDiffer maxDepth for JSON structural diffs
-const MAX_RECURSIVE_JSON_PARSE_DEPTH = 25; // Recursion bound when expanding stringified nested JSON payloads
 const MAX_DIFF_VALUE_PREVIEW_CHARS = 260; // Preview truncation length for formatted diff values in UI rows
 const MAX_VISUAL_GRID_ROWS = 40; // Visual spreadsheet diff grid row cap to keep comparison tables responsive
 const MAX_VISUAL_GRID_COLS = 14; // Visual spreadsheet diff grid column cap to keep comparison tables responsive
@@ -459,132 +454,6 @@ function safeJsonParse<T>(raw: string): T | null {
   } catch {
     return null;
   }
-}
-
-function expandRecursiveJson(value: unknown, depth: number): unknown {
-  if (depth >= MAX_RECURSIVE_JSON_PARSE_DEPTH || value === null || value === undefined) {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-      try {
-        const inner: unknown = JSON.parse(trimmed);
-        if (inner !== null && typeof inner === 'object') {
-          return expandRecursiveJson(inner, depth + 1);
-        }
-      } catch {
-        return value;
-      }
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => expandRecursiveJson(item, depth + 1));
-  }
-  if (typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = expandRecursiveJson(v, depth + 1);
-    }
-    return out;
-  }
-  return value;
-}
-
-function collectDeepJsonChanges(
-  baseVal: unknown,
-  targetVal: unknown,
-  path: string,
-  depth: number,
-  out: InternalJsonChange[],
-): void {
-  if (Object.is(baseVal, targetVal)) {
-    return;
-  }
-  const effectivePath = path || 'root';
-  if (depth >= MAX_STRUCTURAL_DIFF_DEPTH) {
-    if (JSON.stringify(baseVal) !== JSON.stringify(targetVal)) {
-      out.push({
-        Path: effectivePath,
-        Status: 'modified',
-        OldValue: baseVal,
-        NewValue: targetVal,
-        Description: `Modified ${effectivePath}`,
-      });
-    }
-    return;
-  }
-
-  const baseIsArr = Array.isArray(baseVal);
-  const targetIsArr = Array.isArray(targetVal);
-  if (baseIsArr && targetIsArr) {
-    const maxLen = Math.max(baseVal.length, targetVal.length);
-    for (let i = 0; i < maxLen; i++) {
-      const elemPath = path ? `${path}[${i}]` : `[${i}]`;
-      if (i >= baseVal.length) {
-        out.push({
-          Path: elemPath,
-          Status: 'added',
-          OldValue: undefined,
-          NewValue: targetVal[i],
-          Description: `Added ${elemPath}`,
-        });
-      } else if (i >= targetVal.length) {
-        out.push({
-          Path: elemPath,
-          Status: 'removed',
-          OldValue: baseVal[i],
-          NewValue: undefined,
-          Description: `Removed ${elemPath}`,
-        });
-      } else {
-        collectDeepJsonChanges(baseVal[i], targetVal[i], elemPath, depth + 1, out);
-      }
-    }
-    return;
-  }
-
-  const baseIsObj = baseVal !== null && typeof baseVal === 'object' && !baseIsArr;
-  const targetIsObj = targetVal !== null && typeof targetVal === 'object' && !targetIsArr;
-  if (baseIsObj && targetIsObj) {
-    const bObj = baseVal as Record<string, unknown>;
-    const tObj = targetVal as Record<string, unknown>;
-    const keys = new Set([...Object.keys(bObj), ...Object.keys(tObj)]);
-    for (const key of keys) {
-      const childPath = path ? `${path}.${key}` : key;
-      const inB = Object.prototype.hasOwnProperty.call(bObj, key);
-      const inT = Object.prototype.hasOwnProperty.call(tObj, key);
-      if (!inB && inT) {
-        out.push({
-          Path: childPath,
-          Status: 'added',
-          OldValue: undefined,
-          NewValue: tObj[key],
-          Description: `Added ${childPath}`,
-        });
-      } else if (inB && !inT) {
-        out.push({
-          Path: childPath,
-          Status: 'removed',
-          OldValue: bObj[key],
-          NewValue: undefined,
-          Description: `Removed ${childPath}`,
-        });
-      } else {
-        collectDeepJsonChanges(bObj[key], tObj[key], childPath, depth + 1, out);
-      }
-    }
-    return;
-  }
-
-  out.push({
-    Path: effectivePath,
-    Status: 'modified',
-    OldValue: baseVal,
-    NewValue: targetVal,
-    Description: `Modified ${effectivePath}`,
-  });
 }
 
 function defaultNormalizeToTables(
@@ -672,8 +541,7 @@ export class ArtifactVersionDiffEngine {
       };
     }
 
-    const changes: InternalJsonChange[] = [];
-    collectDeepJsonChanges(baseParsed.value, targetParsed.value, '', 0, changes);
+    const changes = ComputeDeepJsonChanges(baseParsed.value, targetParsed.value);
 
     let added = 0;
     let removed = 0;
@@ -1262,7 +1130,7 @@ export class ArtifactVersionDiffEngine {
     try {
       const initial: unknown = JSON.parse(raw);
       if (initial !== null && typeof initial === 'object') {
-        return { ok: true, value: expandRecursiveJson(initial, 0) };
+        return { ok: true, value: ParseJsonRecursiveWithInline(initial) };
       }
       return { ok: true, value: initial };
     } catch {
@@ -1277,14 +1145,14 @@ export class ArtifactVersionDiffEngine {
     }
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      const expanded = expandRecursiveJson(parsed, 0);
+      const expanded = ParseJsonRecursiveWithInline(parsed);
       return JSON.stringify(expanded, null, 2);
     } catch {
       return raw.replace(/\r\n/g, '\n');
     }
   }
 
-  private mapJsonChange(chg: InternalJsonChange): StructuralJsonDiffItem {
+  private mapJsonChange(chg: DeepJsonChange): StructuralJsonDiffItem {
     const parts = chg.Path === 'root' ? ['root'] : chg.Path.split('.');
     const displayKey = parts[parts.length - 1] || chg.Path;
     const parentPath = parts.length > 1 ? parts.slice(0, -1).join('.') : '';

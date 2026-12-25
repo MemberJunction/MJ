@@ -39,6 +39,24 @@ export interface PureParsedDocRecordLink {
   RawToken: string;
 }
 
+/**
+ * Field names on a record-mention token that are never primary-key values.
+ * Matches `ConversationUtility.RECORD_LINK_RESERVED_KEYS` in `@memberjunction/ai-core-plus`.
+ * Composite PK fields that collide with these live under nested `keys`.
+ */
+export const RECORD_LINK_RESERVED_KEYS: ReadonlySet<string> = new Set([
+  '_mode',
+  'type',
+  'name',
+  'entityName',
+  'configurationId',
+  'configurationName',
+  'configId',
+  'config',
+  'keys',
+  'id',
+]);
+
 interface RawRecordMentionPayload {
   _mode?: string;
   type?: string;
@@ -47,6 +65,7 @@ interface RawRecordMentionPayload {
   id?: string | number;
   keys?: Record<string, string | number>;
   primaryKeyValues?: Record<string, string | number>;
+  [key: string]: unknown;
 }
 
 function escapeHtmlPure(raw: string): string {
@@ -227,17 +246,35 @@ function findMatchingJsonObjectEnd(text: string, braceStart: number): number {
   return -1;
 }
 
+/**
+ * Extracts all primary-key values from a record-mention token payload, matching
+ * `ConversationUtility.RecordLinkKeyMap` semantics:
+ * 1. Nested `keys` (or legacy `primaryKeyValues`) for reserved-name PK collisions
+ * 2. Every non-reserved string/number sibling property (the standard `CreateRecordLink` format)
+ * 3. Lowercase `id` as a fallback alias for `ID`
+ */
 function extractRecordLinkKeyMap(payload: RawRecordMentionPayload): Record<string, string | number> {
   const keys: Record<string, string | number> = {};
-  const source = payload.keys ?? payload.primaryKeyValues;
-  if (source && typeof source === 'object') {
-    for (const [k, v] of Object.entries(source)) {
-      if (typeof v === 'string' || typeof v === 'number') {
+  const nestedSource = payload.keys ?? payload.primaryKeyValues;
+  if (nestedSource && typeof nestedSource === 'object') {
+    for (const [k, v] of Object.entries(nestedSource)) {
+      if ((typeof v === 'string' && v !== '') || typeof v === 'number') {
         keys[k] = v;
       }
     }
   }
-  if (Object.keys(keys).length === 0 && (typeof payload.id === 'string' || typeof payload.id === 'number')) {
+  for (const [k, v] of Object.entries(payload)) {
+    if (RECORD_LINK_RESERVED_KEYS.has(k)) {
+      continue;
+    }
+    if (typeof v === 'string' || typeof v === 'number') {
+      keys[k] = v;
+    }
+  }
+  if (
+    keys['ID'] == null &&
+    ((typeof payload.id === 'string' && payload.id.length > 0) || typeof payload.id === 'number')
+  ) {
     keys['ID'] = payload.id;
   }
   return keys;
