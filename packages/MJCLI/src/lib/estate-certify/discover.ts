@@ -49,12 +49,16 @@ export interface OpenAppCertificationConfig {
   StepTimeoutMs?: number;
   /** Optional per-step kill grace override in milliseconds. */
   KillGraceMs?: number;
+  /** Optional AI configuration identifiers certified for this OpenApp layer. */
+  AiConfigurations?: string[];
 }
 
 /** Raw subset of `mj-app.json` parsed by {@link DiscoverOpenAppDagFromRepos}. */
 export interface DiscoveredOpenAppManifest {
   /** Unique OpenApp slug declared in `mj-app.json` (`name`). */
   AppSlug: string;
+  /** Optional package version declared in `mj-app.json` (`version`). */
+  PackageVersion?: string;
   /** Repository URL or slug (optional). */
   Repo?: string;
   /** Target database schema declared in `mj-app.json` (`schema.name`). */
@@ -112,6 +116,8 @@ const ALLOWED_LAYER_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'RegressionSuiteName',
   'StepTimeoutMs',
   'KillGraceMs',
+  'PackageVersion',
+  'AiConfigurations',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -254,6 +260,7 @@ function parseCertificationBlock(
   const appInstallSource = parseOptionalNonEmptyString(raw, 'appInstallSource', sourcePath);
   const stepTimeoutMs = parseOptionalPositiveNumber(raw, 'stepTimeoutMs', sourcePath);
   const killGraceMs = parseOptionalPositiveNumber(raw, 'killGraceMs', sourcePath);
+  const aiConfigurations = parseOptionalStringArray(raw, 'aiConfigurations', sourcePath);
   return {
     ...(suiteNames ? { SuiteNames: suiteNames } : {}),
     ...(suiteWaiverReason ? { SuiteWaiverReason: suiteWaiverReason } : {}),
@@ -270,6 +277,7 @@ function parseCertificationBlock(
     ...(appInstallSource ? { AppInstallSource: appInstallSource } : {}),
     ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
     ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
+    ...(aiConfigurations ? { AiConfigurations: aiConfigurations } : {}),
   };
 }
 
@@ -314,6 +322,8 @@ function parseLayerOverrideEntry(
   const regressionSuiteName = parseOptionalNonEmptyString(raw, 'RegressionSuiteName', sourcePath, sectionLabel, fieldPrefix);
   const stepTimeoutMs = parseOptionalPositiveNumber(raw, 'StepTimeoutMs', sourcePath, sectionLabel, fieldPrefix);
   const killGraceMs = parseOptionalPositiveNumber(raw, 'KillGraceMs', sourcePath, sectionLabel, fieldPrefix);
+  const packageVersion = parseOptionalNonEmptyString(raw, 'PackageVersion', sourcePath, sectionLabel, fieldPrefix);
+  const aiConfigurations = parseOptionalStringArray(raw, 'AiConfigurations', sourcePath, sectionLabel, fieldPrefix);
   return {
     ...(repo !== undefined ? { Repo: repo } : {}),
     ...(repoDir !== undefined ? { RepoDir: repoDir } : {}),
@@ -336,6 +346,8 @@ function parseLayerOverrideEntry(
     ...(regressionSuiteName !== undefined ? { RegressionSuiteName: regressionSuiteName } : {}),
     ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
     ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
+    ...(packageVersion !== undefined ? { PackageVersion: packageVersion } : {}),
+    ...(aiConfigurations !== undefined ? { AiConfigurations: aiConfigurations } : {}),
   };
 }
 
@@ -494,6 +506,10 @@ export function ParseOpenAppManifestJson(
       .filter((dep) => dep.length > 0 && dep !== CORE_MJ_SLUG)
       .sort();
   }
+  const packageVersion =
+    typeof parsed.version === 'string' && parsed.version.trim().length > 0
+      ? parsed.version.trim()
+      : undefined;
   const repo = typeof parsed.repository === 'string' && parsed.repository.trim().length > 0
     ? parsed.repository.trim()
     : undefined;
@@ -520,6 +536,7 @@ export function ParseOpenAppManifestJson(
 
   return {
     AppSlug: parsed.name.trim(),
+    ...(packageVersion ? { PackageVersion: packageVersion } : {}),
     Repo: repo,
     ...(schemaName ? { SchemaName: schemaName } : {}),
     ...(manifestMigrationsDir ? { MigrationsDir: manifestMigrationsDir } : {}),
@@ -611,7 +628,9 @@ export function BuildOpenAppDagFromManifests(
       Layer: 1,
       DependsOn: deps,
       ...(manifest.Repo ? { Repo: manifest.Repo } : {}),
+      ...(manifest.PackageVersion ? { PackageVersion: manifest.PackageVersion } : {}),
       ...(manifest.SchemaName ? { SchemaName: manifest.SchemaName } : {}),
+      ...(cert?.AiConfigurations ? { AiConfigurations: [...cert.AiConfigurations] } : {}),
       ...(manifest.RepoDir ? { RepoDir: path.resolve(manifest.RepoDir) } : {}),
       ...(cert?.SuiteNames ? { SuiteNames: [...cert.SuiteNames] } : {}),
       ...(cert?.SuiteWaiverReason ? { SuiteWaiverReason: cert.SuiteWaiverReason } : {}),
