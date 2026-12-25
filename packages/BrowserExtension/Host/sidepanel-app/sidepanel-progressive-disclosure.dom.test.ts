@@ -8903,4 +8903,236 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         comp.ngOnDestroy();
     });
+
+    it('Cycle 5 F-1: prevents dynamic Open App organization rules (omitted or LIKE FilterTemplate) from matching domain substrings (x.com/ex.com vs fedex.com), merges shared-host exclusions, preserves exact www.fedex.com identity match, and marks unverified LIKE filters as name-only', async () => {
+        const makeSnap = (url: string, title: string, siteName: string): BrowserPageStateSnapshot => ({
+            Url: url,
+            Hostname: new URL(url).hostname,
+            Title: title,
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: title,
+            OpenGraph: { site_name: siteName },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        let activeSnapshot = makeSnap('https://x.com/home', 'Home / X', 'X');
+        const queriedEntities: string[] = [];
+
+        const runScenario = async (mode: 'omitted-filter' | 'shipped-like-filter' | 'unverified-like-filter') => {
+            queriedEntities.length = 0;
+            const contextRules =
+                mode === 'unverified-like-filter'
+                    ? [
+                          {
+                              Key: 'custom.account.by-name-like',
+                              Name: 'CustomCRM Account by Name LIKE',
+                              SourceApp: 'custom-crm',
+                              Priority: 15,
+                              UrlMatch: { IncludePatterns: ['*://*/*'] },
+                              EntityResolution: {
+                                  EntityName: 'CustomCRM: Accounts',
+                                  FilterTemplate: "Name LIKE '%{{OrgTitle}}%'",
+                              },
+                          },
+                      ]
+                    : [
+                          {
+                              Key: 'common.organization.by-domain',
+                              Name: 'CustomCRM Account by Domain',
+                              SourceApp: 'custom-crm',
+                              Priority: 15,
+                              UrlMatch: { IncludePatterns: ['*://*/*'] },
+                              EntityResolution: {
+                                  EntityName: 'CustomCRM: Accounts',
+                                  ...(mode === 'shipped-like-filter'
+                                      ? { FilterTemplate: "Website LIKE '%{{HostnameRoot}}%'" }
+                                      : {}),
+                              },
+                          },
+                      ];
+
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [
+                        { id: 303, windowId: 1, active: true, url: activeSnapshot.Url },
+                    ]),
+                    sendMessage: vi.fn(async () => activeSnapshot),
+                    onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+                    onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+                windows: {
+                    getCurrent: vi.fn(async () => ({ id: 1 })),
+                    onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+                storage: {
+                    local: {
+                        get: vi.fn((_k: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                            cb?.({});
+                            return Promise.resolve({});
+                        }),
+                        set: vi.fn((_i: unknown, cb?: () => void) => {
+                            cb?.();
+                            return Promise.resolve();
+                        }),
+                    },
+                    session: {
+                        get: vi.fn((_k: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                            cb?.({});
+                            return Promise.resolve({});
+                        }),
+                        set: vi.fn((_i: unknown, cb?: () => void) => {
+                            cb?.();
+                            return Promise.resolve();
+                        }),
+                    },
+                    onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+            });
+
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (_url: string, init?: RequestInit) => {
+                    const body = JSON.parse(String(init?.body ?? '{}')) as {
+                        variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                    };
+                    const inputs = body.variables?.input ?? [];
+                    if (inputs.length === 1 && inputs[0].EntityName === 'MJ: Applications') {
+                        return new Response(
+                            JSON.stringify({
+                                data: {
+                                    RunViews: [
+                                        {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        Name: 'Custom CRM',
+                                                        AgentSettings: JSON.stringify({
+                                                            BrowserExtension: { ContextRules: contextRules },
+                                                        }),
+                                                    }),
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                            }),
+                            { status: 200, headers: { 'content-type': 'application/json' } }
+                        );
+                    }
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: inputs.map((inp) => {
+                                    queriedEntities.push(inp.EntityName);
+                                    if (inp.EntityName === 'CustomCRM: Accounts') {
+                                        // Simulate SQL LIKE '%x.com%' / '%ex.com%' / '%fedex.com%' returning FedEx
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    PrimaryKey: [{ FieldName: 'ID', Value: 'acct-fedex-1' }],
+                                                    Data: JSON.stringify({
+                                                        ID: 'acct-fedex-1',
+                                                        Name: 'FedEx Corporation',
+                                                        Website: 'https://www.fedex.com',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    return { Success: true, TotalRowCount: 0, Results: [] };
+                                }),
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                })
+            );
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+            const mock = createMockAuthenticatedProvider();
+            const origEntityByName = mock.provider.EntityByName;
+            mock.provider.EntityByName = vi.fn((entityName: string) => {
+                if (entityName === 'CustomCRM: Accounts') {
+                    return {
+                        Name: entityName,
+                        PrimaryKeys: [{ Name: 'ID' }],
+                        FirstPrimaryKey: { Name: 'ID' },
+                    } as unknown as ReturnType<typeof origEntityByName>;
+                }
+                return origEntityByName(entityName);
+            });
+            comp.IsSignedIn = true;
+            comp.GraphQLProvider = mock.provider;
+            comp.Provider = mock.provider;
+            comp.CurrentUser = TEST_USER;
+            comp.IsProviderReady = true;
+            comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+            comp.ApiTokenInput = 'header.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20ifQ.sig';
+
+            await (
+                comp as unknown as { loadInstalledOpenAppMetadata: (seq: number) => Promise<void> }
+            ).loadInstalledOpenAppMetadata(Reflect.get(comp, 'sessionHydrationSeq') as number);
+
+            return comp;
+        };
+
+        // Test BOTH omitted FilterTemplate AND the shipped "Website LIKE '%{{HostnameRoot}}%'" template
+        for (const mode of ['omitted-filter', 'shipped-like-filter'] as const) {
+            const comp = await runScenario(mode);
+
+            // 1. x.com MUST NOT match FedEx (excluded by shared-host exclusions -> zero queries)
+            activeSnapshot = makeSnap('https://x.com/home', 'Home / X', 'X');
+            queriedEntities.length = 0;
+            await comp.ScanActiveTab();
+            expect(queriedEntities, mode).toEqual([]);
+            expect(comp.PageDossier, mode).toBeNull();
+
+            // 2. Non-shared short domain ex.com (substring of fedex.com) MUST NOT match FedEx (rejected by RegistrableDomain ExactSignalMatch)
+            activeSnapshot = makeSnap('https://ex.com/home', 'Ex Corp', 'Ex Corp');
+            queriedEntities.length = 0;
+            await comp.ScanActiveTab();
+            expect(comp.PageDossier?.MatchedInMJ, mode).toBe(false);
+            expect(comp.PageDossier?.MatchedRecordID, mode).toBeNull();
+
+            // 3. www.fedex.com MUST match FedEx as MatchConfidence: 'identity'
+            activeSnapshot = makeSnap('https://www.fedex.com/en-us/home.html', 'FedEx Global Home', 'FedEx');
+            await comp.ScanActiveTab();
+            expect(comp.PageDossier?.MatchedInMJ, mode).toBe(true);
+            expect(comp.PageDossier?.MatchedRecordID, mode).toBe('acct-fedex-1');
+            expect(comp.PageDossier?.MatchConfidence, mode).toBe('identity');
+            expect(comp.HeroSyncStatusLabel, mode).toBe('Matched from website · Synced');
+
+            comp.ngOnDestroy();
+        }
+
+        // 4. Any other LIKE filter without an exact post-filter (e.g. Name LIKE '%{{OrgTitle}}%')
+        //    MUST be classified 'name-only' and require confirmation before write!
+        const likeComp = await runScenario('unverified-like-filter');
+        activeSnapshot = makeSnap('https://example.org/about', 'FedEx Partner Info', 'FedEx');
+        await likeComp.ScanActiveTab();
+        expect(likeComp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(likeComp.PageDossier?.MatchConfidence).toBe('name-only');
+        const matchedKey = `Matched${likeComp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+        const matchedCtx = (likeComp.AgentAppContext?.AdditionalContext?.[matchedKey] ?? {}) as Record<
+            string,
+            unknown
+        >;
+        expect(matchedCtx['MatchConfidence']).toBe('name-only');
+        expect(matchedCtx['RequiresConfirmationBeforeWrite']).toBe(true);
+        likeComp.ngOnDestroy();
+    });
 });

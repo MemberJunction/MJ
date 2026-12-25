@@ -108,6 +108,7 @@ import {
   MatchesExternallyConnectable,
   MatchWildcardPattern,
   ModelBlindSecretVaultPipe,
+  MULTI_TENANT_SHARED_HOST_URL_PATTERNS,
   type PreActSupervisorContext,
   type PreActSupervisorHook,
   ResolveContextProviderAllowlistKeys,
@@ -118,6 +119,7 @@ import {
   SupportPermissionLadder,
   SupportPermissionLevel,
   type UndoableInboxCaptureHandle,
+  WEBMAIL_HOST_URL_PATTERNS,
 } from '@memberjunction/browser-extension-core';
 import type {
   ChromeExtensionNamespace,
@@ -7045,7 +7047,6 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         entry.UrlMatch?.IncludePatterns && entry.UrlMatch.IncludePatterns.length > 0
           ? entry.UrlMatch.IncludePatterns
           : defaultPatterns;
-      const excludePatterns = entry.UrlMatch?.ExcludePatterns;
 
       const resolvedFilter =
         filterTemplate ||
@@ -7054,13 +7055,39 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           : "Website LIKE '%{{HostnameRoot}}%'");
       const fallbackFilterTemplate =
         entry.EntityResolution?.FallbackFilterTemplate?.trim() || undefined;
+      const signals = this.convertDynamicRuleSignals(entry, ruleKey);
+      const exactSignalMatch = this.inferDynamicRuleExactSignalMatch(resolvedFilter, signals);
+      const fallbackExactSignalMatch = fallbackFilterTemplate
+        ? this.inferDynamicRuleExactSignalMatch(fallbackFilterTemplate, signals)
+        : undefined;
+      if (
+        (exactSignalMatch?.SignalKey === 'HostnameRoot' ||
+          fallbackExactSignalMatch?.SignalKey === 'HostnameRoot') &&
+        !signals.some((s) => s.Key === 'HostnameRoot' || s.Source === 'HostnameRoot')
+      ) {
+        signals.push({ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' });
+      }
+
+      const isWildcardOrgDomainRule =
+        isCommonOrgKey ||
+        (exactSignalMatch?.Normalizer === 'RegistrableDomain' &&
+          includePatterns.some((p) => p === '*://*/*' || p === 'https://*/*' || p === 'http://*/*'));
+      const excludePatterns = isWildcardOrgDomainRule
+        ? Array.from(
+            new Set([
+              ...MULTI_TENANT_SHARED_HOST_URL_PATTERNS,
+              ...WEBMAIL_HOST_URL_PATTERNS,
+              ...(entry.UrlMatch?.ExcludePatterns ?? []),
+            ])
+          )
+        : entry.UrlMatch?.ExcludePatterns;
+
       const isNameOnlyPrimaryFilter =
         (!filterTemplate && isCommonPersonKey) ||
         /^\s*DisplayName\s*=\s*'\{\{DisplayName\}\}'\s*$/i.test(resolvedFilter);
-      const primaryMatchConfidence: BrowserAnchorMatchConfidence = isNameOnlyPrimaryFilter
-        ? 'name-only'
-        : 'identity';
-      const signals = this.convertDynamicRuleSignals(entry, ruleKey);
+      const isUnverifiedLikePrimaryFilter = /\bLIKE\b/i.test(resolvedFilter) && !exactSignalMatch;
+      const primaryMatchConfidence: BrowserAnchorMatchConfidence =
+        isNameOnlyPrimaryFilter || isUnverifiedLikePrimaryFilter ? 'name-only' : 'identity';
       const isCustomPersonOverride = isCommonPersonKey && !isDefaultCommonPeople;
       const isCustomOrgOverride = isCommonOrgKey && !isDefaultCommonOrg;
       if (isCustomPersonOverride) {
@@ -7083,7 +7110,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Signals: signals,
           TargetEntityName: targetEntity,
           LookupFilterTemplate: resolvedFilter,
+          ExactSignalMatch: exactSignalMatch,
           FallbackLookupFilterTemplate: fallbackFilterTemplate,
+          FallbackExactSignalMatch: fallbackExactSignalMatch,
           PrimaryMatchConfidence: primaryMatchConfidence,
           FallbackMatchConfidence: fallbackFilterTemplate ? 'name-only' : undefined,
           RequireUniquePrimaryMatch: true,
@@ -7097,6 +7126,38 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
     }
     return { Rules: converted, OverriddenProviderKeys: overriddenProviderKeys };
+  }
+
+  private inferDynamicRuleExactSignalMatch(
+    filterTemplate: string,
+    signals: readonly BrowserContextSignalSpec[]
+  ): BrowserContextRuleSpec['ExactSignalMatch'] {
+    const likeMatch = filterTemplate.match(
+      /(?:\[)?([A-Za-z_][A-Za-z0-9_]*)(?:\])?\s+LIKE\s+'[^']*\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}[^']*'/i
+    );
+    if (!likeMatch) {
+      return undefined;
+    }
+    const fieldName = likeMatch[1];
+    const signalKey = likeMatch[2];
+    const isHostnameRootSignal =
+      signalKey.toLowerCase() === 'hostnameroot' ||
+      signals.some((s) => s.Key === signalKey && s.Source === 'HostnameRoot');
+    if (isHostnameRootSignal) {
+      return {
+        Field: fieldName,
+        SignalKey: signalKey,
+        Normalizer: 'RegistrableDomain',
+      };
+    }
+    if (signalKey.toLowerCase() === 'linkedinhandle') {
+      return {
+        Field: fieldName,
+        SignalKey: signalKey,
+        Normalizer: 'LinkedInHandle',
+      };
+    }
+    return undefined;
   }
 
   private convertDynamicRuleSignals(

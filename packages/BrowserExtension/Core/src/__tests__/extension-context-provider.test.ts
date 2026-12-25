@@ -4453,4 +4453,209 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(oneFallback.Matches[0].Anchor.RecordID).toBe('acct-p');
         expect(oneFallback.Matches[0].Anchor.MatchConfidence).toBe('name-only');
     });
+
+    it('Cycle 5 F-2: floors MaxRows to >= 2 when RequireUniquePrimaryMatch is true and refuses to auto-bind a single surviving row from a truncated primary or fallback result', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const snap = createPageSnapshot({
+            Url: 'https://www.acme.com/',
+            Hostname: 'www.acme.com',
+            Title: 'Acme',
+            OpenGraph: { 'og:site_name': 'Acme' },
+        });
+
+        // 1. Primary pass with MaxRows: 1 + RequireUniquePrimaryMatch: true -> requests MaxRows >= 2
+        const primaryRuleMax1: BrowserContextRuleSpec = {
+            Name: 'CustomCRM Account MaxRows 1',
+            UrlPattern: '*://*/*',
+            Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+            TargetEntityName: 'CustomCRM: Accounts',
+            LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+            FallbackLookupFilterTemplate: "Name = '{{OrgTitle}}'",
+            RequireUniquePrimaryMatch: true,
+            MaxRows: 1,
+            AllowCreateIfUnmatched: true,
+            Priority: 10,
+        };
+
+        const duplicateAccounts = [
+            { ID: 'acct-1', Name: 'Acme US', WebsiteDomain: 'acme.com' },
+            { ID: 'acct-2', Name: 'Acme EMEA', WebsiteDomain: 'acme.com' },
+        ];
+        const observedPrimaryMaxRows: number[] = [];
+        engine.Configure({
+            ContextRules: [primaryRuleMax1],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        observedPrimaryMaxRows.push(p.MaxRows ?? 0);
+                        const slice = duplicateAccounts.slice(0, p.MaxRows ?? duplicateAccounts.length);
+                        return {
+                            Success: true,
+                            TotalRowCount: duplicateAccounts.length,
+                            Results: slice,
+                        };
+                    }),
+            },
+        });
+        const primaryDupRes = await engine.ResolveBraidedContext(snap);
+        expect(observedPrimaryMaxRows).toEqual([2]);
+        expect(primaryDupRes.Matches).toEqual([]);
+        expect(primaryDupRes.AmbiguousCandidates?.length).toBe(1);
+        expect(primaryDupRes.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+        expect(primaryDupRes.TruncatedLookups).toEqual([]);
+
+        // 2. Fallback pass with MaxRows: 1 + RequireUniquePrimaryMatch: true -> requests MaxRows >= 2
+        const observedFallbackMaxRows: number[] = [];
+        let pass = 0;
+        engine.Configure({
+            ContextRules: [primaryRuleMax1],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    pass += 1;
+                    return params.map((p) => {
+                        observedFallbackMaxRows.push(p.MaxRows ?? 0);
+                        if (pass === 1) {
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        }
+                        const slice = duplicateAccounts.slice(0, p.MaxRows ?? duplicateAccounts.length);
+                        return {
+                            Success: true,
+                            TotalRowCount: duplicateAccounts.length,
+                            Results: slice,
+                        };
+                    });
+                },
+            },
+        });
+        const fallbackDupRes = await engine.ResolveBraidedContext(snap);
+        expect(observedFallbackMaxRows).toEqual([2, 2]);
+        expect(fallbackDupRes.Matches).toEqual([]);
+        expect(fallbackDupRes.AmbiguousCandidates?.length).toBe(1);
+        expect(fallbackDupRes.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+
+        // 3. Truncated single-row response WITHOUT ExactSignalMatch -> Ambiguous (never auto-binds!) in primary & fallback
+        engine.Configure({
+            ContextRules: [primaryRuleMax1],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 3,
+                        Results: [{ ID: 'acct-1', Name: 'Acme US', WebsiteDomain: 'acme.com' }],
+                    },
+                ],
+            },
+        });
+        const truncatedPrimaryNoPostFilter = await engine.ResolveBraidedContext(snap);
+        expect(truncatedPrimaryNoPostFilter.Matches).toEqual([]);
+        expect(truncatedPrimaryNoPostFilter.AmbiguousCandidates?.length).toBe(1);
+        expect(truncatedPrimaryNoPostFilter.AmbiguousCandidates?.[0].CandidateCount).toBe(3);
+
+        pass = 0;
+        engine.Configure({
+            ContextRules: [primaryRuleMax1],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => {
+                    pass += 1;
+                    if (pass === 1) {
+                        return [{ Success: true, TotalRowCount: 0, Results: [] }];
+                    }
+                    return [
+                        {
+                            Success: true,
+                            TotalRowCount: 2,
+                            Results: [{ ID: 'acct-fb-1', Name: 'Acme', WebsiteDomain: 'acme.io' }],
+                        },
+                    ];
+                },
+            },
+        });
+        const truncatedFallbackNoPostFilter = await engine.ResolveBraidedContext(snap);
+        expect(truncatedFallbackNoPostFilter.Matches).toEqual([]);
+        expect(truncatedFallbackNoPostFilter.AmbiguousCandidates?.length).toBe(1);
+        expect(truncatedFallbackNoPostFilter.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+
+        // 4. Truncated single surviving row WITH ExactSignalMatch -> TruncatedLookups (never auto-binds!) in primary & fallback
+        const exactPostFilterRule: BrowserContextRuleSpec = {
+            ...primaryRuleMax1,
+            LookupFilterTemplate: "Website LIKE '%{{HostnameRoot}}%'",
+            ExactSignalMatch: {
+                Field: 'Website',
+                SignalKey: 'HostnameRoot',
+                Normalizer: 'RegistrableDomain',
+            },
+            FallbackLookupFilterTemplate: "Website LIKE '%{{HostnameRoot}}%'",
+            FallbackExactSignalMatch: {
+                Field: 'Website',
+                SignalKey: 'HostnameRoot',
+                Normalizer: 'RegistrableDomain',
+            },
+        };
+        engine.Configure({
+            ContextRules: [exactPostFilterRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 5,
+                        Results: [
+                            { ID: 'acct-exact-1', Name: 'Acme', Website: 'https://www.acme.com' },
+                            { ID: 'acct-other-1', Name: 'SuperAcme', Website: 'https://superacme.com' },
+                        ],
+                    },
+                ],
+            },
+        });
+        const truncatedPrimaryWithPostFilter = await engine.ResolveBraidedContext(snap);
+        expect(truncatedPrimaryWithPostFilter.Matches).toEqual([]);
+        expect(truncatedPrimaryWithPostFilter.AmbiguousCandidates).toEqual([]);
+        expect(truncatedPrimaryWithPostFilter.UnmatchedCandidates).toEqual([]);
+        expect(truncatedPrimaryWithPostFilter.TruncatedLookups).toEqual([
+            {
+                RuleName: 'CustomCRM Account MaxRows 1',
+                EntityName: 'CustomCRM: Accounts',
+                ReturnedCount: 2,
+                TotalRowCount: 5,
+            },
+        ]);
+
+        pass = 0;
+        engine.Configure({
+            ContextRules: [exactPostFilterRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => {
+                    pass += 1;
+                    if (pass === 1) {
+                        return [{ Success: true, TotalRowCount: 0, Results: [] }];
+                    }
+                    return [
+                        {
+                            Success: true,
+                            TotalRowCount: 4,
+                            Results: [
+                                { ID: 'acct-fb-exact', Name: 'Acme', Website: 'https://www.acme.com' },
+                            ],
+                        },
+                    ];
+                },
+            },
+        });
+        const truncatedFallbackWithPostFilter = await engine.ResolveBraidedContext(snap);
+        expect(truncatedFallbackWithPostFilter.Matches).toEqual([]);
+        expect(truncatedFallbackWithPostFilter.UnmatchedCandidates).toEqual([]);
+        expect(truncatedFallbackWithPostFilter.TruncatedLookups).toEqual([
+            {
+                RuleName: 'CustomCRM Account MaxRows 1',
+                EntityName: 'CustomCRM: Accounts',
+                ReturnedCount: 1,
+                TotalRowCount: 4,
+            },
+        ]);
+    });
 });

@@ -377,7 +377,8 @@ interface RowWithPrimaryKey {
 
 type Stage1RuleMatchOutcome =
     | { Status: 'matched' | 'ambiguous' | 'unmatched' }
-    | { Status: 'key-unresolved'; EntityName: string; ErrorMessage: string };
+    | { Status: 'key-unresolved'; EntityName: string; ErrorMessage: string }
+    | { Status: 'truncated'; Truncation: TruncatedPageEntityLookup };
 
 /**
  * Multi-App Context Braiding Engine (`BaseSingleton`).
@@ -745,23 +746,32 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             if (!primaryFilter && !relatedFilter) {
                 continue;
             }
+            const DEFAULT_STAGE1_MAX_ROWS = 5; // Default Stage 1 lookup batch cap per rule
+            const MIN_UNIQUE_MATCH_ROWS = 2; // Floor so RequireUniquePrimaryMatch can detect duplicates
             let primaryParamIndex: number | null = null;
             if (primaryFilter) {
                 primaryParamIndex = stage1Params.length;
+                const requestedPrimaryMaxRows = rule.MaxRows ?? DEFAULT_STAGE1_MAX_ROWS;
                 stage1Params.push({
                     EntityName: rule.TargetEntityName,
                     ExtraFilter: primaryFilter,
-                    MaxRows: rule.MaxRows ?? 5,
+                    MaxRows: rule.RequireUniquePrimaryMatch
+                        ? Math.max(requestedPrimaryMaxRows, MIN_UNIQUE_MATCH_ROWS)
+                        : requestedPrimaryMaxRows,
                     ResultType: 'simple',
                 });
             }
             let relatedParamIndex: number | null = null;
             if (relatedFilter && rule.RelatedLookup) {
                 relatedParamIndex = stage1Params.length;
+                const requestedRelatedMaxRows =
+                    rule.RelatedLookup.MaxRows ?? rule.MaxRows ?? DEFAULT_STAGE1_MAX_ROWS;
                 stage1Params.push({
                     EntityName: rule.RelatedLookup.EntityName,
                     ExtraFilter: relatedFilter,
-                    MaxRows: rule.RelatedLookup.MaxRows ?? rule.MaxRows ?? 5,
+                    MaxRows: rule.RequireUniquePrimaryMatch
+                        ? Math.max(requestedRelatedMaxRows, MIN_UNIQUE_MATCH_ROWS)
+                        : requestedRelatedMaxRows,
                     ResultType: 'simple',
                 });
             }
@@ -877,6 +887,11 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 continue;
             }
 
+            if (outcome.Status === 'truncated') {
+                truncatedLookups.push(outcome.Truncation);
+                continue;
+            }
+
             const stage1Truncation = this.detectStage1Truncation(
                 entry.Rule,
                 primaryRes,
@@ -905,12 +920,19 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
 
         // Optional Stage 1 fallback pass for rules that succeeded with 0 rows and define FallbackLookupFilterTemplate
         if (fallbackEntries.length > 0) {
-            const fallbackParams: RunViewParams[] = fallbackEntries.map((fb) => ({
-                EntityName: fb.Rule.TargetEntityName,
-                ExtraFilter: fb.FallbackFilter,
-                MaxRows: fb.Rule.MaxRows ?? 5,
-                ResultType: 'simple',
-            }));
+            const DEFAULT_FALLBACK_MAX_ROWS = 5; // Default fallback lookup batch cap per rule
+            const MIN_UNIQUE_FALLBACK_ROWS = 2; // Floor so RequireUniquePrimaryMatch detects duplicates in fallback
+            const fallbackParams: RunViewParams[] = fallbackEntries.map((fb) => {
+                const requestedMaxRows = fb.Rule.MaxRows ?? DEFAULT_FALLBACK_MAX_ROWS;
+                return {
+                    EntityName: fb.Rule.TargetEntityName,
+                    ExtraFilter: fb.FallbackFilter,
+                    MaxRows: fb.Rule.RequireUniquePrimaryMatch
+                        ? Math.max(requestedMaxRows, MIN_UNIQUE_FALLBACK_ROWS)
+                        : requestedMaxRows,
+                    ResultType: 'simple',
+                };
+            });
             const fallbackResults = await this.viewRunner.RunViews(fallbackParams);
             fallbackEntries.forEach((fb, idx) => {
                 const fbRes = fallbackResults[idx];
@@ -955,6 +977,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     return;
                 }
                 if (fbOutcome.Status === 'ambiguous') {
+                    return;
+                }
+                if (fbOutcome.Status === 'truncated') {
+                    truncatedLookups.push(fbOutcome.Truncation);
                     return;
                 }
                 const fbTruncation = this.isResultTruncated(fbRes)
@@ -1320,6 +1346,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 rule,
                 extracted,
                 filteredRelatedRows,
+                relatedRes,
                 primaryRowsById,
                 seenNormalizedKeys,
                 resolvedAnchors,
@@ -1333,6 +1360,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 rule,
                 extracted,
                 filteredPrimaryRows,
+                primaryRes,
+                Boolean(primaryMatchSpec),
                 targetEntityInfo,
                 seenNormalizedKeys,
                 resolvedAnchors,
@@ -1346,6 +1375,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             rule,
             extracted,
             filteredPrimaryRows,
+            primaryRes,
+            Boolean(primaryMatchSpec),
             targetEntityInfo,
             seenNormalizedKeys,
             resolvedAnchors,
@@ -1357,6 +1388,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             rule,
             extracted,
             filteredRelatedRows,
+            relatedRes,
             primaryRowsById,
             seenNormalizedKeys,
             resolvedAnchors,
@@ -1374,6 +1406,12 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         }
         if (primaryOutcome.Status === 'ambiguous' || relatedOutcome.Status === 'ambiguous') {
             return { Status: 'ambiguous' };
+        }
+        if (primaryOutcome.Status === 'truncated') {
+            return primaryOutcome;
+        }
+        if (relatedOutcome.Status === 'truncated') {
+            return relatedOutcome;
         }
         return { Status: 'unmatched' };
     }
@@ -1458,6 +1496,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         rule: BrowserContextRuleSpec,
         extracted: ExtractedPageSignals,
         primaryRows: readonly RowWithPrimaryKey[],
+        primaryRes: BrowserEntityViewResult | undefined,
+        hasExactPostFilter: boolean,
         targetEntityInfo: EntityInfo | undefined,
         seenNormalizedKeys: Set<string>,
         resolvedAnchors: ResolvedAnchorEntry[],
@@ -1506,13 +1546,47 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 ambiguousCandidates.push({
                     RuleName: rule.Name,
                     EntityName: rule.TargetEntityName,
-                    CandidateCount: uniqueRows.length,
+                    CandidateCount: Math.max(
+                        uniqueRows.length,
+                        !hasExactPostFilter && this.isResultTruncated(primaryRes)
+                            ? primaryRes!.TotalRowCount
+                            : uniqueRows.length
+                    ),
                     CandidateDisplayNames: uniqueRows.map((item) =>
                         this.extractDisplayNameFromRow(item.Row, item.RecordId)
                     ),
                 });
             }
             return { Status: 'ambiguous' };
+        }
+
+        // Fail closed when RequireUniquePrimaryMatch is enabled and the backend returned a
+        // truncated page (TotalRowCount > Results.length): a single surviving row cannot be
+        // proven unique. Without a client-side post-filter every omitted row also matched the
+        // SQL predicate (ambiguous); with a post-filter uniqueness is inconclusive (truncated).
+        if (rule.RequireUniquePrimaryMatch && this.isResultTruncated(primaryRes)) {
+            if (!hasExactPostFilter) {
+                if (!hasQueryFailure) {
+                    ambiguousCandidates.push({
+                        RuleName: rule.Name,
+                        EntityName: rule.TargetEntityName,
+                        CandidateCount: Math.max(primaryRes!.TotalRowCount, uniqueRows.length),
+                        CandidateDisplayNames: uniqueRows.map((item) =>
+                            this.extractDisplayNameFromRow(item.Row, item.RecordId)
+                        ),
+                    });
+                }
+                return { Status: 'ambiguous' };
+            }
+            return {
+                Status: 'truncated',
+                Truncation: {
+                    RuleName: rule.Name,
+                    EntityName: rule.TargetEntityName,
+                    ReturnedCount: primaryRes!.Results.length,
+                    TotalRowCount: primaryRes!.TotalRowCount,
+                },
+            };
         }
 
         const confidence: BrowserAnchorMatchConfidence = isFallback
@@ -1541,6 +1615,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         rule: BrowserContextRuleSpec,
         extracted: ExtractedPageSignals,
         relatedRows: readonly RowWithPrimaryKey[],
+        relatedRes: BrowserEntityViewResult | undefined,
         primaryRowsById: ReadonlyMap<string, BrowserEntityViewRow>,
         seenNormalizedKeys: Set<string>,
         resolvedAnchors: ResolvedAnchorEntry[],
@@ -1623,6 +1698,18 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 });
             }
             return { Status: 'ambiguous' };
+        }
+
+        if (rule.RequireUniquePrimaryMatch && this.isResultTruncated(relatedRes)) {
+            return {
+                Status: 'truncated',
+                Truncation: {
+                    RuleName: rule.Name,
+                    EntityName: relatedSpec.EntityName,
+                    ReturnedCount: relatedRes!.Results.length,
+                    TotalRowCount: relatedRes!.TotalRowCount,
+                },
+            };
         }
 
         let matchedAny = false;
