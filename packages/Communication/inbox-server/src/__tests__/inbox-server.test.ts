@@ -2992,6 +2992,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
             IsDraft: false,
             RecipientsJSON: JSON.stringify([{ Address: 'peer@example.org', Role: 'To', IsExternal: false }]),
             AudienceHash: ComputeAudienceHash([{ Address: 'peer@example.org', Role: 'To', IsExternal: false }], TEST_SECRET),
+            MetadataJSON: JSON.stringify({ boundThreadProviderId: null }),
             Subject: 'SQL Test',
             BodyPlainText: 'Body',
             Save: async () => true,
@@ -5606,6 +5607,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       'Approved shared send',
       'Approved body',
       TEST_SECRET,
+      { ThreadProviderID: 'c11-f1-thr' },
     );
     const revokedApprovedBinding = ComputeApprovalBindingDigest(
       revokedPendingApprovalMsgId,
@@ -5613,6 +5615,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       'Revoked approved shared send',
       'Must not send after re-grant',
       TEST_SECRET,
+      { ThreadProviderID: 'c11-f1-thr' },
     );
 
     const tables: Record<string, FakeRecord[]> = {
@@ -5673,6 +5676,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
           BodyPlainText: 'Queued body',
           RecipientsJSON: JSON.stringify(internalRecipients),
           AudienceHash: internalHash,
+          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr' }),
           Save: async () => true,
         },
         {
@@ -5692,6 +5696,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
           BodyPlainText: 'Must not send',
           RecipientsJSON: JSON.stringify(internalRecipients),
           AudienceHash: internalHash,
+          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr' }),
           Save: async () => true,
         },
         {
@@ -5865,6 +5870,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       BodyPlainText: 'Direct body',
       RecipientsJSON: JSON.stringify(internalRecipients),
       AudienceHash: internalHash,
+      MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr' }),
       Save: async () => true,
     });
     expect(await svc.FlushDueOutboxMessages(provider, bob, new Date())).toBe(1);
@@ -7612,6 +7618,7 @@ describe('Cycle 15 review fixes (F-1 & F-2)', () => {
       Subject: 'Agent Deferred Send',
       BodyPlainText: 'Should stay Queued Undo when cap count fails',
       AudienceHash: audienceHash,
+      MetadataJSON: JSON.stringify({ boundThreadProviderId: null }),
       ExternalAcknowledged: false,
       IsDraft: false,
       OutboxState: 'Queued Undo',
@@ -7633,6 +7640,7 @@ describe('Cycle 15 review fixes (F-1 & F-2)', () => {
       Subject: 'Human Unaffected Send',
       BodyPlainText: 'Must still dispatch during same sweep',
       AudienceHash: audienceHash,
+      MetadataJSON: JSON.stringify({ boundThreadProviderId: null }),
       ExternalAcknowledged: false,
       IsDraft: false,
       OutboxState: 'Queued Undo',
@@ -8181,6 +8189,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
       Subject: 'Alice Blocked By Policy Read Failure',
       BodyPlainText: 'Should fail cleanly',
       AudienceHash: audienceHash,
+      MetadataJSON: JSON.stringify({ boundThreadProviderId: null }),
       ExternalAcknowledged: false,
       IsDraft: false,
       OutboxState: 'Queued Undo',
@@ -8201,6 +8210,7 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
       Subject: 'Bob Unaffected Send',
       BodyPlainText: 'Must still dispatch',
       AudienceHash: audienceHash,
+      MetadataJSON: JSON.stringify({ boundThreadProviderId: null }),
       ExternalAcknowledged: false,
       IsDraft: false,
       OutboxState: 'Queued Undo',

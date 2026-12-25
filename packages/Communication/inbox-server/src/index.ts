@@ -15,6 +15,7 @@ export * from './registries/local-json-multisource-helpers.js';
 export * from './entities/inbox-server-scope.js';
 export * from './entities/MJInboxMessageEntityServer.server.js';
 export * from './entities/MJInboxEntityLinkEntityServer.server.js';
+export * from './entities/MJInboxThreadEntityServer.server.js';
 export * from './ai/inbox-ai-service.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';

@@ -59,7 +59,11 @@ const CONTENT_FIELDS_FROZEN_OUTSIDE_DRAFT: ReadonlyArray<string> = [
 ];
 
 /** Keys inside `MetadataJSON` that control outbound dispatch routing/behavior and are server-managed only. */
-const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = ['composeTarget', 'calendarResponse'];
+const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = [
+  'composeTarget',
+  'calendarResponse',
+  'boundThreadProviderId',
+];
 
 const ALLOWED_CREATE_AUTHORED_BY = new Set<string>(['Human', 'External Sender']);
 

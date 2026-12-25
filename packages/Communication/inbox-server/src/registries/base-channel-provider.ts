@@ -43,6 +43,7 @@ import {
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 import {
+  BuildComposeTargetProviderThreadId,
   BuildLocalJsonSourceCapabilities,
   CollectLocalJsonMultiSourceItems,
   FindMatchingSlackForwardChannel,
@@ -961,7 +962,16 @@ async function reconcileOutboundPlaceholderMessage(
   }
   if (isPlaceholderProviderThreadId(best.Thread.ProviderThreadID)) {
     best.Thread.ProviderThreadID = data.ProviderThreadID;
-    await best.Thread.Save();
+    const threadReconciled = await RunInInboxServerWriteScope(
+      lookupUser.ID,
+      ['MJ: Inbox Threads'],
+      () => best.Thread.Save(),
+    );
+    if (!threadReconciled) {
+      LogError(
+        `Inbox reconcileOutboundPlaceholderMessage failed to update thread '${best.Thread.ID}': ${best.Thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
   }
   return sentinelMatch.ID;
 }
@@ -1143,7 +1153,7 @@ async function upsertSyncedMessage(
       thread.IsArchived = Boolean(data.IsArchived);
       thread.IsExternalAudience = hasExternal;
       thread.Status = data.IsArchived ? 'Archived' : 'Open';
-      if (!(await thread.Save())) {
+      if (!(await RunInInboxServerWriteScope(lookupUser.ID, ['MJ: Inbox Threads'], () => thread.Save()))) {
         throw new InboxChannelError(
           `Failed to save synced thread '${data.ProviderThreadID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
@@ -1226,7 +1236,11 @@ async function upsertSyncedMessage(
       }
       let threadUpdated = false;
       try {
-        threadUpdated = await thread.Save();
+        threadUpdated = await RunInInboxServerWriteScope(
+          lookupUser.ID,
+          ['MJ: Inbox Threads'],
+          () => thread.Save(),
+        );
       } catch (updateErr) {
         if (!supportsTx) {
           await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () =>
@@ -2675,6 +2689,10 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ctx: InboxChannelProviderContext,
     input: InboxOutboundValidationInput,
   ): Promise<InboxOutboundValidationResult> {
+    const targetConflict = this.checkComposeTargetMatchesThread(input.ComposeTarget, input.ThreadProviderID);
+    if (targetConflict) {
+      return { Valid: false, ErrorMessage: targetConflict };
+    }
     const hasNonEmailCompose = Boolean(input.ComposeTarget && input.ComposeTarget.Source !== 'Email');
     const calEventId = input.ThreadProviderID ? ParseCalendarThreadProviderId(input.ThreadProviderID) : null;
     const slackTarget = input.ThreadProviderID ? ParseSlackThreadProviderId(input.ThreadProviderID) : null;
@@ -2790,6 +2808,10 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
+    const targetConflict = this.checkComposeTargetMatchesThread(input.ComposeTarget, input.ThreadProviderID);
+    if (targetConflict) {
+      throw new InboxChannelError(targetConflict, 'Disconnected', 'Definite');
+    }
     const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
 
     if (input.ThreadProviderID) {
@@ -2830,6 +2852,30 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
 
     return this.dispatchEmailMessage(driver, credentials, mailbox, input);
+  }
+
+  private checkComposeTargetMatchesThread(
+    composeTarget: InboxComposeTarget | null | undefined,
+    threadProviderId: string | null | undefined,
+  ): string | null {
+    if (!composeTarget || !threadProviderId) {
+      return null;
+    }
+    if (composeTarget.Source === 'Email') {
+      if (
+        ParseCalendarThreadProviderId(threadProviderId) ||
+        ParseSlackThreadProviderId(threadProviderId) ||
+        ParseTeamsThreadProviderId(threadProviderId)
+      ) {
+        return `Email ComposeTarget cannot dispatch onto non-Email thread '${threadProviderId}'.`;
+      }
+      return null;
+    }
+    const expectedThreadId = BuildComposeTargetProviderThreadId(composeTarget);
+    if (expectedThreadId && threadProviderId !== expectedThreadId) {
+      return `ComposeTarget ('${expectedThreadId}') does not match ThreadProviderID ('${threadProviderId}').`;
+    }
+    return null;
   }
 
   private resolveConversationScope(

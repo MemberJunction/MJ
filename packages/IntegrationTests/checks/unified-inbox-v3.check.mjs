@@ -1607,6 +1607,7 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         const approvalReqPayload = JSON.parse(
             String(approvalReqRes.Results[0].Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''),
         );
+        assert.equal(approvalReqPayload.ThreadProviderID, null, 'Brand-new Email approval Request JSON must expose normalized ThreadProviderID=null');
         assert.equal(approvalReqPayload.ComposeTarget, null, 'Approval Request JSON must include ComposeTarget');
         assert.equal(approvalReqPayload.CalendarResponse, null, 'Approval Request JSON must include CalendarResponse');
 
@@ -1615,6 +1616,68 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         agentMsgEntity.MetadataJSON = JSON.stringify({ composeTarget: { Source: 'Slack', ChannelID: 'uibx-sl-exec' } });
         const tamperedSaveOk = await agentMsgEntity.Save();
         assert.equal(tamperedSaveOk, false, 'Direct CRUD MetadataJSON save in Pending Approval MUST be refused by MJInboxMessageEntityServer');
+
+        // Verify live DB MJInboxThreadEntityServer refuses direct ProviderThreadID, AccountID, and OwnerUserID changes (Cycle 4 F-1)
+        const liveThreadEntity = await provider.GetEntityObject('MJ: Inbox Threads', execUser);
+        assert.equal(await liveThreadEntity.Load(calInternalThread.ID), true);
+        const origProviderThreadId = liveThreadEntity.ProviderThreadID;
+        liveThreadEntity.ProviderThreadID = 'cal-uibx-cal-002-tampered';
+        assert.equal(
+            await liveThreadEntity.Save(),
+            false,
+            'Direct CRUD ProviderThreadID edit MUST be refused by MJInboxThreadEntityServer',
+        );
+        liveThreadEntity.Revert();
+        liveThreadEntity.OwnerUserID = restrictedUser.ID;
+        assert.equal(
+            await liveThreadEntity.Save(),
+            false,
+            'Direct CRUD OwnerUserID edit MUST be refused by MJInboxThreadEntityServer',
+        );
+        liveThreadEntity.Revert();
+        liveThreadEntity.IsStarred = !liveThreadEntity.IsStarred;
+        assert.equal(
+            await liveThreadEntity.Save(),
+            true,
+            'Benign direct UI field update (IsStarred) on MJ: Inbox Threads MUST remain allowed',
+        );
+        assert.equal(liveThreadEntity.ProviderThreadID, origProviderThreadId);
+
+        // Verify live DB agent Calendar RSVP approval Request JSON binds the exact ThreadProviderID ('cal-uibx-cal-002')
+        const calAgentRsvp = await inboxService.RespondToCalendarThread(provider, execUser, {
+            ThreadID: calConflictThread.ID,
+            Response: 'Accept',
+            Comment: 'Live DB approval binding check for Calendar thread target.',
+            TrustedAgentID: testAgent.ID,
+            TrustedAgentRunID: testAgentRun.ID,
+            ActionExecutionLogID: testActionLog.ID,
+            ForceAgentGovernance: true,
+        });
+        assert.equal(calAgentRsvp.Success, true, calAgentRsvp.ErrorMessage);
+        assert.equal(calAgentRsvp.OutboxState, 'Pending Approval');
+        assert.ok(calAgentRsvp.ApprovalRequestID);
+        track('MJ: AI Agent Requests', calAgentRsvp.ApprovalRequestID);
+        const calApprovalReqRes = await rv.RunView(
+            {
+                EntityName: 'MJ: AI Agent Requests',
+                ExtraFilter: `ID = '${EscapeSQLString(calAgentRsvp.ApprovalRequestID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(calApprovalReqRes.Success, true);
+        const calApprovalPayload = JSON.parse(
+            String(calApprovalReqRes.Results[0].Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''),
+        );
+        assert.equal(
+            calApprovalPayload.ThreadProviderID,
+            'cal-uibx-cal-002',
+            'Calendar RSVP approval Request JSON MUST bind exact ThreadProviderID',
+        );
+        assert.equal(calApprovalPayload.CalendarResponse, 'Accept');
+
         assert.equal(
             diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email).Messages.length,
             beforeAgentMsgCount,

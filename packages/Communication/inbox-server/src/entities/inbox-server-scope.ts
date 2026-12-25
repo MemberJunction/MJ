@@ -1,8 +1,18 @@
 import { ServerOperationScopeManager, WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 
 /**
+ * Entities guarded by Inbox server entity subclasses (`MJInboxMessageEntityServer`,
+ * `MJInboxEntityLinkEntityServer`, `MJInboxThreadEntityServer`).
+ */
+export type InboxServerGuardedEntityName =
+  | 'MJ: Inbox Messages'
+  | 'MJ: Inbox Entity Links'
+  | 'MJ: Inbox Threads';
+
+/**
  * Internal server-engine authority key required for privileged writes to
- * `MJ: Inbox Messages` send-control fields and `MJ: Inbox Entity Links` snapshot fields.
+ * `MJ: Inbox Messages` send-control fields, `MJ: Inbox Threads` immutable identity/routing
+ * fields, and `MJ: Inbox Entity Links` snapshot fields.
  * Direct client CRUD and generic agent `Update Record` / `Create Record` actions never
  * hold this frame and are refused by the server entity subclasses.
  */
@@ -14,7 +24,7 @@ export const INBOX_INTERNAL_WRITE_OPERATION_KEY = 'Inbox.InternalServerWrite';
  */
 export function RunInInboxServerWriteScope<T>(
   userId: string | undefined,
-  allowedEntities: ReadonlyArray<'MJ: Inbox Messages' | 'MJ: Inbox Entity Links'>,
+  allowedEntities: ReadonlyArray<InboxServerGuardedEntityName>,
   work: () => T,
 ): T {
   const scopeManager = ServerOperationScopeManager?.Instance;
@@ -38,7 +48,7 @@ export function RunInInboxServerWriteScope<T>(
  * or running as the verified System user).
  */
 export function IsInboxServerWriteAuthorized(
-  entityName: 'MJ: Inbox Messages' | 'MJ: Inbox Entity Links',
+  entityName: InboxServerGuardedEntityName,
   actor: UserInfo | undefined,
 ): boolean {
   if (actor && WellKnownUserSource.Instance.IsSystemUser(actor)) {

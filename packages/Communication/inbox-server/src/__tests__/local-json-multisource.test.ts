@@ -10,6 +10,7 @@ import {
   EntityInfo,
   Metadata,
   SetProvider,
+  WellKnownUserSource,
   type IMetadataProvider,
   type RunViewParams,
   type UserInfo,
@@ -40,6 +41,8 @@ import {
   InboxService,
   LocalJsonMultiSourceInboxProvider,
   MJInboxMessageEntityServer,
+  MJInboxThreadEntityServer,
+  NormalizeThreadProviderTarget,
   ParseSafeLocalJsonSyncPolicy,
   RunInInboxServerWriteScope,
   type InboxAgentEventPayload,
@@ -2974,5 +2977,666 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
     expect(disk.SlackMessages?.find((m) => m.ID === 'sl-before-snooze')?.SnoozedUntil).toBeUndefined();
     expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-init-1')?.SnoozedUntil).toBe(futureSnooze.toISOString());
     expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-before-snooze')?.SnoozedUntil).toBeUndefined();
+  });
+
+  // =========================================================================
+  // CYCLE 5 (CYCLE 4 F-1): THREAD TARGET IMMUTABILITY, APPROVAL BINDING, & QUEUED UNDO TARGET LOCK
+  // =========================================================================
+  it('Cycle 4 F-1: MJInboxThreadEntityServer refuses direct ProviderThreadID/AccountID/OwnerUserID edits, and approval + Queued Undo dispatch cancel with 0 source writes when thread ProviderThreadID is redirected across Calendar RSVP, Slack, Teams, and Email', async () => {
+    const AGENT_ID = 'a5000000-0000-4000-8000-000000000001';
+    const AGENT_RUN_ID = 'b5000000-0000-4000-8000-000000000001';
+    const OTHER_USER_ID = '31000000-0000-4000-8000-000000000099';
+    const SHARED_ACCOUNT_ID = '51000000-0000-4000-8000-000000000099';
+    const SYSTEM_USER_ID = 'ecafccec-6a37-ef11-86d4-000d3a4e707e';
+
+    // Seed TWO events with the SAME organizer, TWO Slack channels with the SAME participants,
+    // and TWO Teams chats with the SAME participants so AudienceHash alone cannot distinguish them!
+    const fixture = buildMultiSourceFixture(mailbox);
+    fixture.Events[0].Attendees = [{ Email: mailbox, Required: true, Response: 'Tentative' }];
+    fixture.Events.push({
+      ID: 'cal-B',
+      Subject: 'Conflicting Board Vote (Event B)',
+      Body: 'High-stakes vote organized by the same CFO.',
+      StartAt: '2026-12-26T15:00:00.000Z',
+      EndAt: '2026-12-26T16:00:00.000Z',
+      Organizer: fixture.Events[0].Organizer,
+      Attendees: [{ Email: mailbox, Required: true, Response: 'Tentative' }],
+      Location: 'Boardroom B',
+      IsAllDay: false,
+      Status: 'Tentative',
+      UpdatedAt: '2026-12-25T08:06:00.000Z',
+    });
+    fixture.SlackChannels!.push({
+      ID: 'ch-B',
+      Name: 'exec-confidential-b',
+      IsPrivate: true,
+      IsDM: false,
+      Participants: [...fixture.SlackChannels![0].Participants],
+      LastReadTs: '1766640000.000100',
+    });
+    fixture.SlackMessages!.push({
+      ID: 'sl-b-1',
+      ChannelID: 'ch-B',
+      ThreadTs: null,
+      Ts: '1766649900.000100',
+      SenderEmail: 'ops@meridian.example',
+      SenderName: 'Ops Lead',
+      Body: 'Separate sensitive channel B with identical members.',
+      CreatedAt: '2026-12-25T08:07:00.000Z',
+      IsRead: false,
+    });
+    fixture.TeamsChats!.push({
+      ID: 'chat-B',
+      Topic: 'CFO Private Deal Room B',
+      ChatType: 'oneOnOne',
+      Participants: [...fixture.TeamsChats![0].Participants],
+      LastReadAt: '2026-12-25T07:00:00.000Z',
+    });
+    fixture.TeamsMessages!.push({
+      ID: 'tm-b-1',
+      ChatID: 'chat-B',
+      ReplyToMessageID: null,
+      SenderEmail: 'cfo@meridian.example',
+      SenderName: 'CFO',
+      Body: 'Separate Teams chat B with identical participants.',
+      CreatedAt: '2026-12-25T08:08:00.000Z',
+      IsRead: false,
+    });
+
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(fixture, null, 2), 'utf8');
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+        {
+          ID: SHARED_ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: OTHER_USER_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Exec Desk',
+          AddressOrHandle: 'desk@meridian.example',
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true, AuthorizedUserIDs: [USER_EXEC_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Strict Agent Approval + 10s Undo Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: false,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+      'MJ: AI Agent Requests': [],
+      'MJ: AI Prompts': [
+        {
+          ID: 'p5000000-0000-4000-8000-000000000001',
+          Name: 'Inbox: Draft Reply',
+          Status: 'Active',
+        },
+      ],
+    };
+
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({
+      HmacSecret: TEST_SECRET,
+      AIService: new InboxAIService(() => ({
+        async ExecutePrompt() {
+          return {
+            success: true,
+            result: { subject: 'Re: Draft', bodyPlainText: 'Draft reply text for Teams chat A', cautions: [] },
+          };
+        },
+      })),
+    });
+    const execUser = makeUser();
+    const systemUser = { ID: SYSTEM_USER_ID, Name: 'System', Email: 'system@meridian.example', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+    const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+    const isSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+      (u) => Boolean(u?.ID && u.ID.toLowerCase() === SYSTEM_USER_ID.toLowerCase()),
+    );
+
+    try {
+      // --- Part A: Real MJInboxThreadEntityServer resolved via ClassFactory ---
+      const threadInfo = new EntityInfo({
+        ID: 'e-c5-f1-thr',
+        Name: 'MJ: Inbox Threads',
+        BaseTable: 'InboxThread',
+        BaseView: 'vwInboxThreads',
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+      });
+      const threadFields = [
+        'ID', 'AccountID', 'OwnerUserID', 'ProviderThreadID',
+        'Subject', 'IsRead', 'Status', 'TriagePriority',
+      ];
+      threadInfo.Fields.push(
+        ...threadFields.map(
+          (fn) =>
+            new EntityFieldInfo({
+              ID: `f-c5-f1-${fn}`,
+              EntityID: threadInfo.ID,
+              Name: fn,
+              IsPrimaryKey: fn === 'ID',
+              AllowsNull: fn !== 'ID',
+              AllowUpdateAPI: true,
+              Type: fn === 'IsRead' ? 'bit' : 'nvarchar',
+              ValueListType: 'None',
+            }),
+        ),
+      );
+
+      const buildThreadEntity = (isSaved: boolean, initial: Record<string, unknown>): MJInboxThreadEntityServer => {
+        const entity = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+          BaseEntity,
+          'MJ: Inbox Threads',
+          threadInfo,
+        ) as MJInboxThreadEntityServer;
+        expect(entity).toBeInstanceOf(MJInboxThreadEntityServer);
+        entity.ContextCurrentUser = execUser;
+        Object.defineProperty(entity, 'ProviderToUse', { get: () => provider, configurable: true });
+        entity.SetMany(initial, false, isSaved);
+        Object.defineProperty(entity, 'IsSaved', { get: () => isSaved, configurable: true });
+        return entity;
+      };
+
+      const msgInfo = new EntityInfo({
+        ID: 'e-c5-f1-msg',
+        Name: 'MJ: Inbox Messages',
+        BaseTable: 'InboxMessage',
+        BaseView: 'vwInboxMessages',
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+      });
+      for (const fn of ['ID', 'ThreadID', 'AccountID', 'OwnerUserID', 'Direction', 'OutboxState', 'IsDraft', 'MetadataJSON']) {
+        msgInfo.Fields.push(
+          new EntityFieldInfo({
+            ID: `f-c5-f1-m-${fn}`,
+            EntityID: msgInfo.ID,
+            Name: fn,
+            IsPrimaryKey: fn === 'ID',
+            AllowsNull: fn !== 'ID',
+            AllowUpdateAPI: true,
+            Type: fn === 'IsDraft' ? 'bit' : 'nvarchar',
+            ValueListType: 'None',
+          }),
+        );
+      }
+
+      const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+      try {
+        // 1. Direct update changing ProviderThreadID MUST be refused!
+        const thrRedirect = buildThreadEntity(true, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'cal-cal-init-1',
+          Subject: 'Board Prep',
+          IsRead: false,
+          Status: 'Open',
+        });
+        thrRedirect.ProviderThreadID = 'cal-cal-B';
+        expect(thrRedirect.Validate().Success).toBe(false);
+        expect(await thrRedirect.Save()).toBe(false);
+        expect(thrRedirect.LatestResult?.Message).toMatch(/ProviderThreadID.*server-controlled/i);
+
+        // 2. Case-only ProviderThreadID mutation MUST also be refused!
+        const thrCaseChange = buildThreadEntity(true, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'cal-EventA',
+          Subject: 'Case Test',
+          IsRead: false,
+          Status: 'Open',
+        });
+        thrCaseChange.ProviderThreadID = 'cal-eventa';
+        expect(await thrCaseChange.Save()).toBe(false);
+
+        // 3. Direct update changing AccountID or OwnerUserID MUST be refused!
+        const thrAcctChange = buildThreadEntity(true, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'slack-ch-exec',
+          Subject: '#exec-ops',
+          IsRead: false,
+          Status: 'Open',
+        });
+        thrAcctChange.AccountID = SHARED_ACCOUNT_ID;
+        expect(thrAcctChange.Validate().Success).toBe(false);
+        expect(await thrAcctChange.Save()).toBe(false);
+        expect(thrAcctChange.LatestResult?.Message).toMatch(/AccountID.*server-controlled/i);
+
+        const thrOwnerChange = buildThreadEntity(true, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'slack-ch-exec',
+          Subject: '#exec-ops',
+          IsRead: false,
+          Status: 'Open',
+        });
+        thrOwnerChange.OwnerUserID = OTHER_USER_ID;
+        expect(thrOwnerChange.Validate().Success).toBe(false);
+        expect(await thrOwnerChange.Save()).toBe(false);
+        expect(thrOwnerChange.LatestResult?.Message).toMatch(/OwnerUserID.*server-controlled/i);
+
+        // 4. Direct create for another user OR on an Org Shared account MUST be refused!
+        const thrOtherOwnerCreate = buildThreadEntity(false, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: OTHER_USER_ID,
+          ProviderThreadID: 'cal-cal-B',
+        });
+        expect(thrOtherOwnerCreate.Validate().Success).toBe(false);
+        expect(await thrOtherOwnerCreate.Save()).toBe(false);
+
+        const thrSharedCreate = buildThreadEntity(false, {
+          ID: randomUUID(),
+          AccountID: SHARED_ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'cal-cal-B',
+        });
+        expect(await thrSharedCreate.Save()).toBe(false);
+        expect(thrSharedCreate.LatestResult?.Message).toMatch(/Org Shared/i);
+
+        // 5. Benign UI thread updates (IsRead / Status / TriagePriority) succeed outside server scope!
+        const thrBenign = buildThreadEntity(true, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'cal-cal-init-1',
+          Subject: 'Board Prep',
+          IsRead: false,
+          Status: 'Open',
+          TriagePriority: 'Normal',
+        });
+        thrBenign.IsRead = true;
+        thrBenign.Status = 'Archived';
+        thrBenign.TriagePriority = 'High';
+        expect(thrBenign.Validate().Success).toBe(true);
+        expect(await thrBenign.Save()).toBe(true);
+
+        // 6. Dispatch reconciliation / server scope writes changing ProviderThreadID succeed!
+        const thrReconcile = buildThreadEntity(true, {
+          ID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderThreadID: 'local-thr-placeholder',
+          Subject: 'New Email',
+          IsRead: true,
+          Status: 'Open',
+        });
+        thrReconcile.ProviderThreadID = 'thr-real-email-1';
+        expect(
+          await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Threads'], () => thrReconcile.Save()),
+        ).toBe(true);
+
+        // 7. Real MJInboxMessageEntityServer blocks injecting/modifying boundThreadProviderId in drafts!
+        const draftMsg = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+          BaseEntity,
+          'MJ: Inbox Messages',
+          msgInfo,
+        ) as MJInboxMessageEntityServer;
+        draftMsg.ContextCurrentUser = execUser;
+        Object.defineProperty(draftMsg, 'ProviderToUse', { get: () => provider, configurable: true });
+        draftMsg.SetMany(
+          {
+            ID: randomUUID(),
+            ThreadID: randomUUID(),
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_EXEC_ID,
+            Direction: 'Outbound',
+            OutboxState: 'None',
+            IsDraft: true,
+            MetadataJSON: null,
+          },
+          false,
+          true,
+        );
+        Object.defineProperty(draftMsg, 'IsSaved', { get: () => true, configurable: true });
+        draftMsg.MetadataJSON = JSON.stringify({ boundThreadProviderId: 'cal-cal-B' });
+        expect(await draftMsg.Save()).toBe(false);
+        expect(draftMsg.LatestResult?.Message).toMatch(/boundThreadProviderId.*server-controlled/i);
+      } finally {
+        superSaveSpy.mockRestore();
+      }
+
+      // --- Part B: NormalizeThreadProviderTarget & ComputeApprovalBindingDigest invariants ---
+      expect(NormalizeThreadProviderTarget(null)).toBeNull();
+      expect(NormalizeThreadProviderTarget(undefined)).toBeNull();
+      expect(NormalizeThreadProviderTarget('   ')).toBeNull();
+      expect(NormalizeThreadProviderTarget('local-thr-abc-123')).toBeNull();
+      expect(NormalizeThreadProviderTarget('graph-sent-xyz-789')).toBeNull();
+      expect(NormalizeThreadProviderTarget('  cal-cal-init-1  ')).toBe('cal-cal-init-1');
+      expect(NormalizeThreadProviderTarget('cal-EventA')).not.toBe(NormalizeThreadProviderTarget('cal-eventa'));
+
+      const sampleRecipients = [{ Address: 'cfo@meridian.example', Role: 'To' as const, IsExternal: false }];
+      const dNone = ComputeApprovalBindingDigest('m-1', sampleRecipients, 'Sub', 'Body', TEST_SECRET);
+      const dNull = ComputeApprovalBindingDigest('m-1', sampleRecipients, 'Sub', 'Body', TEST_SECRET, { ThreadProviderID: null });
+      const dLocal = ComputeApprovalBindingDigest('m-1', sampleRecipients, 'Sub', 'Body', TEST_SECRET, { ThreadProviderID: 'local-thr-999' });
+      const dGraph = ComputeApprovalBindingDigest('m-1', sampleRecipients, 'Sub', 'Body', TEST_SECRET, { ThreadProviderID: 'graph-sent-999' });
+      const dCalA = ComputeApprovalBindingDigest('m-1', sampleRecipients, 'Sub', 'Body', TEST_SECRET, { ThreadProviderID: 'cal-cal-init-1' });
+      const dCalB = ComputeApprovalBindingDigest('m-1', sampleRecipients, 'Sub', 'Body', TEST_SECRET, { ThreadProviderID: 'cal-cal-B' });
+      expect(dNone).toBe(dNull);
+      expect(dNone).toBe(dLocal);
+      expect(dNone).toBe(dGraph);
+      expect(dCalA).not.toBe(dNone);
+      expect(dCalA).not.toBe(dCalB);
+
+      // Sync all 4 sources including the parallel Event B, Slack ch-B, and Teams chat-B threads!
+      await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+      const findThread = (pid: string) => tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === pid)!;
+      const liveThread = (id: string) => tables['MJ: Inbox Threads'].find((t) => String(t.ID) === id)!;
+      const calThreadAId = String(findThread('cal-cal-init-1').ID);
+      const calThreadBId = String(findThread('cal-cal-B').ID);
+      const slackThreadAId = String(findThread('slack-ch-exec').ID);
+      const slackThreadBId = String(findThread('slack-ch-B').ID);
+      const teamsThreadAId = String(findThread('teams-chat-exec-cfo').ID);
+      const teamsThreadBId = String(findThread('teams-chat-B').ID);
+      expect(calThreadAId && calThreadBId && slackThreadAId && slackThreadBId && teamsThreadAId && teamsThreadBId).toBeTruthy();
+
+      const slackCountBefore = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox).SlackMessages!.length;
+      const teamsCountBefore = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox).TeamsMessages!.length;
+      const emailCountBefore = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox).Messages.length;
+
+      // --- Part C(a): Post-approval Calendar RSVP redirection (cal-cal-init-1 -> cal-cal-B) ---
+      const agentRsvp = await svc.SendOrReply(provider, execUser, {
+        ThreadID: calThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Accepting Board Prep Sync only.',
+        CalendarResponse: 'Accept',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(agentRsvp.Success).toBe(true);
+      expect(agentRsvp.OutboxState).toBe('Pending Approval');
+      const rsvpReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentRsvp.ApprovalRequestID)!;
+      const rsvpReqJson = JSON.parse(String(rsvpReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+      expect(rsvpReqJson.ThreadProviderID).toBe('cal-cal-init-1');
+      expect(rsvpReqJson.CalendarResponse).toBe('Accept');
+
+      // Human approves, then attacker directly mutates the live DB thread row to redirect to cal-cal-B!
+      rsvpReq.Status = 'Approved';
+      rsvpReq.ResponseByUserID = USER_EXEC_ID;
+      liveThread(calThreadBId).ProviderThreadID = 'cal-cal-B-parked';
+      liveThread(calThreadAId).ProviderThreadID = 'cal-cal-B';
+
+      const tamperedCalApproval = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(tamperedCalApproval.SentCount).toBe(0);
+      expect(tamperedCalApproval.CancelledCount).toBe(1);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === agentRsvp.MessageID)?.OutboxState).toBe('Cancelled');
+
+      let disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Tentative');
+      expect(disk.Events.find((e) => e.ID === 'cal-B')?.Attendees[0].Response).toBe('Tentative');
+
+      // Restore thread IDs for subsequent checks
+      liveThread(calThreadAId).ProviderThreadID = 'cal-cal-init-1';
+      liveThread(calThreadBId).ProviderThreadID = 'cal-cal-B';
+
+      // --- Part C(b): Post-approval Slack reply redirection (slack-ch-exec -> slack-ch-B) ---
+      const agentSlackReply = await svc.SendOrReply(provider, execUser, {
+        ThreadID: slackThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Approved only for #exec-ops.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(agentSlackReply.Success).toBe(true);
+      expect(agentSlackReply.OutboxState).toBe('Pending Approval');
+      const slackReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentSlackReply.ApprovalRequestID)!;
+      const slackReqJson = JSON.parse(String(slackReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+      expect(slackReqJson.ThreadProviderID).toBe('slack-ch-exec');
+
+      slackReq.Status = 'Approved';
+      slackReq.ResponseByUserID = USER_EXEC_ID;
+      liveThread(slackThreadBId).ProviderThreadID = 'slack-ch-B-parked';
+      liveThread(slackThreadAId).ProviderThreadID = 'slack-ch-B';
+
+      const tamperedSlackApproval = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(tamperedSlackApproval.SentCount).toBe(0);
+      expect(tamperedSlackApproval.CancelledCount).toBe(1);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === agentSlackReply.MessageID)?.OutboxState).toBe('Cancelled');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.SlackMessages).toHaveLength(slackCountBefore);
+
+      liveThread(slackThreadAId).ProviderThreadID = 'slack-ch-exec';
+      liveThread(slackThreadBId).ProviderThreadID = 'slack-ch-B';
+
+      // --- Part C(c): Post-approval Teams reply redirection (teams-chat-exec-cfo -> teams-chat-B) ---
+      const agentTeamsReply = await svc.SendOrReply(provider, execUser, {
+        ThreadID: teamsThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Approved only for Exec-CFO chat.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(agentTeamsReply.OutboxState).toBe('Pending Approval');
+      const teamsReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentTeamsReply.ApprovalRequestID)!;
+      const teamsReqJson = JSON.parse(String(teamsReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+      expect(teamsReqJson.ThreadProviderID).toBe('teams-chat-exec-cfo');
+
+      teamsReq.Status = 'Approved';
+      teamsReq.ResponseByUserID = USER_EXEC_ID;
+      liveThread(teamsThreadBId).ProviderThreadID = 'teams-chat-B-parked';
+      liveThread(teamsThreadAId).ProviderThreadID = 'teams-chat-B';
+
+      const tamperedTeamsApproval = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(tamperedTeamsApproval.SentCount).toBe(0);
+      expect(tamperedTeamsApproval.CancelledCount).toBe(1);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === agentTeamsReply.MessageID)?.OutboxState).toBe('Cancelled');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.TeamsMessages).toHaveLength(teamsCountBefore);
+
+      liveThread(teamsThreadAId).ProviderThreadID = 'teams-chat-exec-cfo';
+      liveThread(teamsThreadBId).ProviderThreadID = 'teams-chat-B';
+
+      // --- Part C(d): Brand-new Email (local-thr-*) post-approval redirection to Slack channel ---
+      const agentEmailCompose = await svc.SendOrReply(provider, execUser, {
+        AccountID: ACCOUNT_ID,
+        MessageKind: 'Original',
+        Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+        Subject: 'New Email Must Stay Email',
+        BodyPlainText: 'Do not redirect placeholder local-thr-* into Slack.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(agentEmailCompose.OutboxState).toBe('Pending Approval');
+      const emailReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentEmailCompose.ApprovalRequestID)!;
+      const emailReqJson = JSON.parse(String(emailReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+      expect(emailReqJson.ThreadProviderID).toBeNull();
+      const emailLocalThreadId = String(agentEmailCompose.ThreadID);
+      expect(String(liveThread(emailLocalThreadId).ProviderThreadID)).toMatch(/^local-thr-/);
+
+      emailReq.Status = 'Approved';
+      emailReq.ResponseByUserID = USER_EXEC_ID;
+      liveThread(slackThreadAId).ProviderThreadID = 'slack-ch-exec-parked';
+      liveThread(emailLocalThreadId).ProviderThreadID = 'slack-ch-exec';
+
+      const tamperedEmailApproval = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(tamperedEmailApproval.SentCount).toBe(0);
+      expect(tamperedEmailApproval.CancelledCount).toBe(1);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === agentEmailCompose.MessageID)?.OutboxState).toBe('Cancelled');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.Messages).toHaveLength(emailCountBefore);
+      expect(disk.SlackMessages).toHaveLength(slackCountBefore);
+
+      liveThread(emailLocalThreadId).ProviderThreadID = `local-thr-restored-${randomUUID()}`;
+      liveThread(slackThreadAId).ProviderThreadID = 'slack-ch-exec';
+
+      // --- Part D: During-undo-window (Queued Undo) redirection on Calendar RSVP, Slack, Teams + missing metadata ---
+      // D1: Human Calendar RSVP queued in 10s Undo Outbox, then thread redirected to cal-cal-B
+      const humanRsvp = await svc.SendOrReply(provider, execUser, {
+        ThreadID: calThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Human accepting Board Prep Sync.',
+        CalendarResponse: 'Accept',
+      });
+      expect(humanRsvp.Success).toBe(true);
+      expect(humanRsvp.OutboxState).toBe('Queued Undo');
+      expect(JSON.parse(String(tables['MJ: Inbox Messages'].find((m) => m.ID === humanRsvp.MessageID)!.MetadataJSON)).boundThreadProviderId).toBe('cal-cal-init-1');
+
+      liveThread(calThreadBId).ProviderThreadID = 'cal-cal-B-parked';
+      liveThread(calThreadAId).ProviderThreadID = 'cal-cal-B';
+
+      const flushedCal = await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000));
+      expect(flushedCal).toBe(0);
+      const humanRsvpAfter = tables['MJ: Inbox Messages'].find((m) => m.ID === humanRsvp.MessageID)!;
+      expect(humanRsvpAfter.OutboxState).toBe('Cancelled');
+      expect(String(humanRsvpAfter.OutboxError)).toMatch(/thread provider target changed/i);
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Tentative');
+      expect(disk.Events.find((e) => e.ID === 'cal-B')?.Attendees[0].Response).toBe('Tentative');
+
+      liveThread(calThreadAId).ProviderThreadID = 'cal-cal-init-1';
+      liveThread(calThreadBId).ProviderThreadID = 'cal-cal-B';
+
+      // D2: Human Slack reply queued in Undo Outbox, then thread redirected to slack-ch-B
+      const humanSlack = await svc.SendOrReply(provider, execUser, {
+        ThreadID: slackThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Human Slack reply to #exec-ops.',
+      });
+      expect(humanSlack.OutboxState).toBe('Queued Undo');
+      expect(JSON.parse(String(tables['MJ: Inbox Messages'].find((m) => m.ID === humanSlack.MessageID)!.MetadataJSON)).boundThreadProviderId).toBe('slack-ch-exec');
+
+      liveThread(slackThreadBId).ProviderThreadID = 'slack-ch-B-parked';
+      liveThread(slackThreadAId).ProviderThreadID = 'slack-ch-B';
+
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === humanSlack.MessageID)!.OutboxState).toBe('Cancelled');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.SlackMessages).toHaveLength(slackCountBefore);
+
+      liveThread(slackThreadAId).ProviderThreadID = 'slack-ch-exec';
+      liveThread(slackThreadBId).ProviderThreadID = 'slack-ch-B';
+
+      // D3: Human Teams reply via DraftReply -> SendDraft queued in Undo Outbox, then redirected to teams-chat-B
+      const teamsDraft = await svc.DraftReply(provider, execUser, {
+        ThreadID: teamsThreadAId,
+        MessageKind: 'Reply',
+        PersistDraft: true,
+      });
+      expect(teamsDraft.Success).toBe(true);
+      const sentTeamsDraft = await svc.SendDraft(provider, execUser, teamsDraft.DraftMessageID!);
+      expect(sentTeamsDraft.Success).toBe(true);
+      expect(sentTeamsDraft.OutboxState).toBe('Queued Undo');
+      expect(JSON.parse(String(tables['MJ: Inbox Messages'].find((m) => m.ID === teamsDraft.DraftMessageID)!.MetadataJSON)).boundThreadProviderId).toBe('teams-chat-exec-cfo');
+
+      liveThread(teamsThreadBId).ProviderThreadID = 'teams-chat-B-parked';
+      liveThread(teamsThreadAId).ProviderThreadID = 'teams-chat-B';
+
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === teamsDraft.DraftMessageID)!.OutboxState).toBe('Cancelled');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.TeamsMessages).toHaveLength(teamsCountBefore);
+
+      liveThread(teamsThreadAId).ProviderThreadID = 'teams-chat-exec-cfo';
+      liveThread(teamsThreadBId).ProviderThreadID = 'teams-chat-B';
+
+      // D4: Missing boundThreadProviderId metadata on a Queued Undo row fails closed (0 source writes)
+      const strippedSlack = await svc.SendOrReply(provider, execUser, {
+        ThreadID: slackThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Should fail closed if metadata stripped.',
+      });
+      tables['MJ: Inbox Messages'].find((m) => m.ID === strippedSlack.MessageID)!.MetadataJSON = null;
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      const strippedAfter = tables['MJ: Inbox Messages'].find((m) => m.ID === strippedSlack.MessageID)!;
+      expect(strippedAfter.OutboxState).toBe('Cancelled');
+      expect(String(strippedAfter.OutboxError)).toMatch(/missing boundThreadProviderId/i);
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.SlackMessages).toHaveLength(slackCountBefore);
+
+      // --- Part E: Positive controls — untampered Pending Approval & Queued Undo dispatch cleanly ---
+      const okRsvp = await svc.SendOrReply(provider, execUser, {
+        ThreadID: calThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Confirmed untampered RSVP.',
+        CalendarResponse: 'Accept',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      const okRsvpReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === okRsvp.ApprovalRequestID)!;
+      okRsvpReq.Status = 'Approved';
+      okRsvpReq.ResponseByUserID = USER_EXEC_ID;
+
+      const okSlack = await svc.SendOrReply(provider, execUser, {
+        ThreadID: slackThreadAId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Untampered Slack reply to #exec-ops.',
+      });
+      const okEmail = await svc.SendOrReply(provider, execUser, {
+        AccountID: ACCOUNT_ID,
+        MessageKind: 'Original',
+        Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+        Subject: 'Untampered New Email',
+        BodyPlainText: 'Untampered brand-new Email compose.',
+      });
+      expect(okSlack.OutboxState).toBe('Queued Undo');
+      expect(okEmail.OutboxState).toBe('Queued Undo');
+
+      const okApprovalOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(okApprovalOutcome.SentCount).toBe(1);
+      expect(okApprovalOutcome.Errors).toEqual([]);
+
+      const okFlushCount = await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000));
+      expect(okFlushCount).toBe(2);
+
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Accepted');
+      expect(disk.Events.find((e) => e.ID === 'cal-B')?.Attendees[0].Response).toBe('Tentative');
+      expect(disk.SlackMessages?.some((m) => m.ChannelID === 'ch-exec' && m.Body === 'Untampered Slack reply to #exec-ops.')).toBe(true);
+      expect(disk.SlackMessages?.some((m) => m.ChannelID === 'ch-B' && m.Body === 'Untampered Slack reply to #exec-ops.')).toBe(false);
+      expect(disk.Messages.some((m) => m.Subject === 'Untampered New Email')).toBe(true);
+      const reconciledEmailThread = liveThread(String(okEmail.ThreadID));
+      expect(String(reconciledEmailThread.ProviderThreadID)).not.toMatch(/^local-thr-/);
+    } finally {
+      getSysSpy.mockRestore();
+      isSysSpy.mockRestore();
+    }
   });
 });
