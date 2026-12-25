@@ -68,6 +68,69 @@ export interface ExtensionQuickAction {
 }
 
 /**
+ * Accepted shorthand aliases for `ExtensionBrandProfile.EnabledContextProviders` and
+ * {@link ExtensionContextProviderRegistry.GetActiveProviders}. Each alias expands to one or more
+ * canonical `ProviderKey` / `OpenAppSlug` identifiers so brand configs using concise names
+ * (such as `'linkedin'` or `'hubspot'`) resolve deterministically at runtime.
+ */
+export const CONTEXT_PROVIDER_KEY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+    linkedin: ['linkedin-person'],
+    people: ['linkedin-person'],
+    contacts: ['linkedin-person', 'company-website-org', 'bizapps-common'],
+    organizations: ['company-website-org'],
+    companies: ['company-website-org'],
+    'company-website': ['company-website-org'],
+    hubspot: ['bizapps-sales', 'coach-mark-playbooks'],
+    sales: ['bizapps-sales'],
+    deals: ['bizapps-sales'],
+    crm: ['bizapps-sales'],
+    events: ['bizapps-events'],
+    badges: ['bizapps-events'],
+    inbox: ['inbox-capture', 'mj-inbox'],
+    gmail: ['inbox-capture'],
+    outlook: ['inbox-capture'],
+    guides: ['coach-mark-playbooks', 'mj-coach-marks'],
+    playbooks: ['coach-mark-playbooks', 'mj-coach-marks'],
+    'coach-marks': ['coach-mark-playbooks', 'mj-coach-marks'],
+};
+
+const VALID_PROVIDER_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+
+/**
+ * Validates that an entry in `EnabledContextProviders` is a well-formed provider key,
+ * Open App slug, or supported shorthand alias (no whitespace, wildcards, or control chars).
+ */
+export function IsValidContextProviderAllowlistKey(rawKey: string): boolean {
+    if (typeof rawKey !== 'string') {
+        return false;
+    }
+    const trimmed = rawKey.trim();
+    return trimmed.length > 0 && VALID_PROVIDER_KEY_PATTERN.test(trimmed);
+}
+
+/**
+ * Expands a list of `EnabledContextProviders` entries (canonical `ProviderKey`s, `OpenAppSlug`s,
+ * custom plugin keys, and {@link CONTEXT_PROVIDER_KEY_ALIASES}) into a normalized lowercase lookup set.
+ */
+export function ResolveContextProviderAllowlistKeys(rawKeys: readonly string[]): Set<string> {
+    const resolved = new Set<string>();
+    for (const raw of rawKeys) {
+        const lower = raw.trim().toLowerCase();
+        if (!lower) {
+            continue;
+        }
+        resolved.add(lower);
+        const mapped = CONTEXT_PROVIDER_KEY_ALIASES[lower];
+        if (mapped) {
+            for (const target of mapped) {
+                resolved.add(target.toLowerCase());
+            }
+        }
+    }
+    return resolved;
+}
+
+/**
  * Metadata descriptor summarizing an installed {@link BaseExtensionContextProvider}
  * for both end-user Connected Apps UI (`FriendlyName`, `FriendlyDescription`) and
  * opt-in Level 3 Under the Hood inspection (`ProviderKey`, `OpenAppSlug`, `Priority`, `UrlPatterns`).
@@ -89,6 +152,8 @@ export interface ExtensionContextProviderDescriptor {
     UrlPatterns: string[];
     /** Whether this provider is enabled out of the box when no user override exists. */
     EnabledByDefault: boolean;
+    /** Font Awesome icon class rendered in the Connected Apps drawer. */
+    IconClass: string;
     /** Driver class name surfaced strictly in Level 3 Under the Hood inspector. */
     DriverClassName: string;
 }
@@ -135,6 +200,8 @@ export abstract class BaseExtensionContextProvider {
     public abstract readonly Priority: number;
     /** Whether this provider is enabled by default unless turned off by the user. */
     public readonly EnabledByDefault: boolean = true;
+    /** Font Awesome icon class displayed in the Connected Apps drawer. */
+    public readonly IconClass: string = 'fa-solid fa-plug';
 
     /**
      * Returns Stage 1 anchor-entity lookup rules contributed by this provider.
@@ -221,6 +288,7 @@ export abstract class BaseExtensionContextProvider {
             Priority: this.Priority,
             UrlPatterns: this.GetUrlPatterns(),
             EnabledByDefault: this.EnabledByDefault,
+            IconClass: this.IconClass,
             DriverClassName: this.constructor.name,
         };
     }
@@ -320,9 +388,7 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
         if (enabledKeys === undefined) {
             return allProviders.filter((p) => p.EnabledByDefault);
         }
-        const allowSet = new Set(
-            enabledKeys.map((k) => k.trim().toLowerCase()).filter((k) => k.length > 0)
-        );
+        const allowSet = ResolveContextProviderAllowlistKeys(enabledKeys);
         return allProviders.filter(
             (p) =>
                 allowSet.has(p.ProviderKey.toLowerCase()) ||
@@ -358,7 +424,12 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
             }
 
             for (const facet of provider.GetEntityFacets()) {
-                entityFacets.push({ ...facet, CardTemplate: { ...facet.CardTemplate } });
+                entityFacets.push({
+                    ...facet,
+                    ProviderKey: facet.ProviderKey ?? provider.ProviderKey,
+                    OpenAppSlug: facet.OpenAppSlug ?? provider.OpenAppSlug,
+                    CardTemplate: { ...facet.CardTemplate },
+                });
             }
 
             for (const playbook of provider.GetPlaybooks()) {

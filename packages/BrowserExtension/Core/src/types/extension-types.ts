@@ -511,6 +511,10 @@ export interface BrowserEntityFacetSpec {
     ExtraFilter?: string;
     OrderBy?: string;
     MaxRecords?: number;
+    /** Optional owning context provider key (e.g. `'bizapps-sales'`). */
+    ProviderKey?: string;
+    /** Optional owning Open App slug (e.g. `'bizapps-sales'`). */
+    OpenAppSlug?: string;
     CardTemplate: {
         HeaderTitle: string;
         Icon?: string;
@@ -552,6 +556,10 @@ export interface BraidedEntityFacetResult {
     EntityName: string;
     HeaderTitle: string;
     Icon?: string;
+    /** Optional owning context provider key (e.g. `'bizapps-sales'`). */
+    ProviderKey?: string;
+    /** Optional owning Open App slug (e.g. `'bizapps-sales'`). */
+    OpenAppSlug?: string;
     TotalCount: number;
     Items: BraidedEntityFacetItem[];
 }
@@ -864,9 +872,13 @@ export interface ExtensionBrandProfile {
     /** Optional relative path to a single `.svg` or `.png` master icon rasterized via `@resvg/resvg-js`. */
     SourceIconSvgPath?: string;
     /**
-     * Declarative metadata reserved for future context-provider selection; NOT yet enforced at runtime.
-     * Use `BlockedDomains` (`SensitivePageGuard`) and `HostPermissions` / `OptionalHostPermissions`
-     * to restrict which sites the extension may access.
+     * Runtime allowlist of enabled context providers enforced by `ExtensionContextProviderRegistry`
+     * and the Side Panel's Connected Apps drawer. Accepts canonical `ProviderKey` values
+     * (e.g. `'linkedin-person'`, `'company-website-org'`, `'bizapps-sales'`, `'bizapps-events'`,
+     * `'inbox-capture'`, `'coach-mark-playbooks'`), `OpenAppSlug` values (e.g. `'bizapps-common'`,
+     * `'mj-inbox'`, `'mj-coach-marks'`), custom registered plugin keys, or shorthand aliases
+     * (e.g. `'linkedin'`, `'hubspot'`, `'sales'`, `'events'`, `'inbox'`, `'guides'`).
+     * When omitted or empty, all providers with `EnabledByDefault: true` are enabled.
      */
     EnabledContextProviders?: string[];
     /** `@memberjunction/theme-engine` brand seeds (`primary`, `accent`, `tertiary`, `neutralChroma`, `vibrancy`, `radius`, `fontFamily`). */

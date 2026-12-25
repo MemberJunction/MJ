@@ -217,13 +217,24 @@ export class MJMetadataPersistenceAdapter implements IBrowserEntityPersistenceAd
     }
 }
 
+interface ProviderBraidingContribution {
+    Provider: BaseExtensionContextProvider;
+    Rules: BrowserContextRuleSpec[];
+    Facets: BrowserEntityFacetSpec[];
+    CustomExtractor: BaseBrowserPageExtractor | null;
+}
+
 /**
  * Multi-App Context Braiding Engine (`BaseSingleton`).
  */
 export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
+    private manualRules: BrowserContextRuleSpec[] = [...REFERENCE_BROWSER_CONTEXT_RULES];
+    private manualFacets: BrowserEntityFacetSpec[] = [...REFERENCE_BROWSER_ENTITY_FACETS];
     private rules: BrowserContextRuleSpec[] = [...REFERENCE_BROWSER_CONTEXT_RULES];
     private facets: BrowserEntityFacetSpec[] = [...REFERENCE_BROWSER_ENTITY_FACETS];
+    private readonly providerContributions = new Map<string, ProviderBraidingContribution>();
     private activeProviders: BaseExtensionContextProvider[] = [];
+    private hasConfiguredProviders = false;
     private customExtractorsByRuleName: Record<string, BaseBrowserPageExtractor> = {};
     private viewRunner: IBrowserEntityViewRunner = new MJRunViewBatchAdapter();
     private persistenceAdapter: IBrowserEntityPersistenceAdapter | null = new MJMetadataPersistenceAdapter();
@@ -250,13 +261,14 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         ViewRunner?: IBrowserEntityViewRunner;
         PersistenceAdapter?: IBrowserEntityPersistenceAdapter | null;
     }): void {
-        if (options.ContextRules) {
-            this.rules = [...options.ContextRules].sort(
-                (a, b) => (a.Priority ?? 100) - (b.Priority ?? 100)
-            );
+        if (options.ContextRules !== undefined) {
+            this.manualRules = [...options.ContextRules];
+            this.providerContributions.clear();
+            this.activeProviders = [];
+            this.hasConfiguredProviders = false;
         }
-        if (options.EntityFacets) {
-            this.facets = [...options.EntityFacets];
+        if (options.EntityFacets !== undefined) {
+            this.manualFacets = [...options.EntityFacets];
         }
         if (options.ViewRunner) {
             this.viewRunner = options.ViewRunner;
@@ -264,35 +276,23 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         if (options.PersistenceAdapter !== undefined) {
             this.persistenceAdapter = options.PersistenceAdapter;
         }
+        if (options.ContextRules !== undefined || options.EntityFacets !== undefined) {
+            this.rebuildBraidingFromContributions();
+        }
     }
 
     /**
-     * Registers a {@link BaseExtensionContextProvider} on {@link ExtensionContextProviderRegistry}
-     * and merges its Stage 1 context rules, Stage 2 cross-app entity facets, and optional custom
-     * page extractor into this engine immediately.
+     * Registers (or replaces by `ProviderKey`) a {@link BaseExtensionContextProvider} on
+     * {@link ExtensionContextProviderRegistry} and updates its Stage 1 context rules, Stage 2
+     * cross-app entity facets, and optional custom page extractor in this engine without
+     * duplicating prior contributions for the same key.
      */
     public RegisterContextProvider(provider: BaseExtensionContextProvider): void {
         ExtensionContextProviderRegistry.Instance.RegisterProvider(provider);
-        const existingIndex = this.activeProviders.findIndex(
-            (p) => p.ProviderKey.toLowerCase() === provider.ProviderKey.toLowerCase()
-        );
-        if (existingIndex >= 0) {
-            this.activeProviders[existingIndex] = provider;
-        } else {
-            this.activeProviders.push(provider);
-            this.activeProviders.sort((a, b) => a.Priority - b.Priority);
-        }
-        const customExtractor = provider.GetCustomExtractor();
-        const providerRules = provider.GetContextRules().map((rule) => ({
-            ...rule,
-            Priority: rule.Priority ?? provider.Priority,
-        }));
-        if (customExtractor) {
-            for (const rule of providerRules) {
-                this.customExtractorsByRuleName[rule.Name] = customExtractor;
-            }
-        }
-        this.RegisterOpenAppBraiding(providerRules, provider.GetEntityFacets());
+        const normalizedKey = provider.ProviderKey.trim().toLowerCase();
+        this.providerContributions.set(normalizedKey, this.buildProviderContribution(provider));
+        this.hasConfiguredProviders = true;
+        this.rebuildBraidingFromContributions();
     }
 
     /**
@@ -308,14 +308,21 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         const merged = ExtensionContextProviderRegistry.Instance.BuildMergedBraidingConfig(
             options?.EnabledProviderKeys
         );
-        this.activeProviders = [...merged.Providers];
-        this.customExtractorsByRuleName = { ...merged.CustomExtractorsByRuleName };
-        this.Configure({
-            ContextRules: merged.ContextRules,
-            EntityFacets: merged.EntityFacets,
-            ViewRunner: options?.ViewRunner,
-            PersistenceAdapter: options?.PersistenceAdapter,
-        });
+        this.manualRules = [];
+        this.manualFacets = [];
+        this.providerContributions.clear();
+        for (const provider of merged.Providers) {
+            const key = provider.ProviderKey.trim().toLowerCase();
+            this.providerContributions.set(key, this.buildProviderContribution(provider));
+        }
+        this.hasConfiguredProviders = true;
+        this.rebuildBraidingFromContributions();
+        if (options?.ViewRunner) {
+            this.viewRunner = options.ViewRunner;
+        }
+        if (options?.PersistenceAdapter !== undefined) {
+            this.persistenceAdapter = options.PersistenceAdapter;
+        }
         return merged;
     }
 
@@ -334,10 +341,11 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         snapshot: BrowserPageStateSnapshot,
         match: BraidedEntityContextMatch | null
     ): ExtensionQuickAction[] {
-        const providers =
-            this.activeProviders.length > 0
-                ? this.activeProviders
-                : ExtensionContextProviderRegistry.Instance.GetActiveProviders();
+        const providers = this.hasConfiguredProviders
+            ? this.activeProviders
+            : this.activeProviders.length > 0
+              ? this.activeProviders
+              : ExtensionContextProviderRegistry.Instance.GetActiveProviders();
         const actions: ExtensionQuickAction[] = [];
         const seenKeys = new Set<string>();
         for (const provider of providers) {
@@ -361,10 +369,58 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         rules: BrowserContextRuleSpec[],
         facets: BrowserEntityFacetSpec[]
     ): void {
-        this.rules = [...this.rules, ...rules].sort(
-            (a, b) => (a.Priority ?? 100) - (b.Priority ?? 100)
-        );
-        this.facets = [...this.facets, ...facets];
+        this.manualRules = [...this.manualRules, ...rules];
+        this.manualFacets = [...this.manualFacets, ...facets];
+        this.rebuildBraidingFromContributions();
+    }
+
+    private buildProviderContribution(provider: BaseExtensionContextProvider): ProviderBraidingContribution {
+        const rules = provider.GetContextRules().map((rule) => ({
+            ...rule,
+            Priority: rule.Priority ?? provider.Priority,
+        }));
+        const facets = provider.GetEntityFacets().map((facet) => ({
+            ...facet,
+            ProviderKey: facet.ProviderKey ?? provider.ProviderKey,
+            OpenAppSlug: facet.OpenAppSlug ?? provider.OpenAppSlug,
+            CardTemplate: { ...facet.CardTemplate },
+        }));
+        return {
+            Provider: provider,
+            Rules: rules,
+            Facets: facets,
+            CustomExtractor: provider.GetCustomExtractor(),
+        };
+    }
+
+    private rebuildBraidingFromContributions(): void {
+        const orderedContributions = Array.from(this.providerContributions.values()).sort((a, b) => {
+            if (a.Provider.Priority !== b.Provider.Priority) {
+                return a.Provider.Priority - b.Provider.Priority;
+            }
+            return a.Provider.ProviderKey.localeCompare(b.Provider.ProviderKey);
+        });
+        this.activeProviders = orderedContributions.map((c) => c.Provider);
+        const nextRules: BrowserContextRuleSpec[] = [...this.manualRules];
+        const nextFacets: BrowserEntityFacetSpec[] = [...this.manualFacets];
+        const nextExtractors: Record<string, BaseBrowserPageExtractor> = {};
+
+        for (const contribution of orderedContributions) {
+            for (const rule of contribution.Rules) {
+                nextRules.push(rule);
+                if (contribution.CustomExtractor) {
+                    nextExtractors[rule.Name] = contribution.CustomExtractor;
+                }
+            }
+            for (const facet of contribution.Facets) {
+                nextFacets.push(facet);
+            }
+        }
+
+        nextRules.sort((a, b) => (a.Priority ?? 100) - (b.Priority ?? 100));
+        this.rules = nextRules;
+        this.facets = nextFacets;
+        this.customExtractorsByRuleName = nextExtractors;
     }
 
     /**
@@ -808,6 +864,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             EntityName: facet.FacetEntityName,
             HeaderTitle: facet.CardTemplate.HeaderTitle,
             Icon: facet.CardTemplate.Icon,
+            ProviderKey: facet.ProviderKey,
+            OpenAppSlug: facet.OpenAppSlug,
             TotalCount: totalCount,
             Items: items,
         };

@@ -21,7 +21,7 @@ import {
   inject,
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
   RunView,
@@ -35,6 +35,9 @@ import {
   MJCredentialEntity,
   MJCredentialTypeEntity,
   MJEnvironmentEntityExtended,
+  MJUserFavoriteEntity,
+  MJUserNotificationEntity,
+  MJUserSettingEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -62,6 +65,8 @@ import {
   PlaybookStepExecuteEvent,
 } from '@memberjunction/ng-browser-extension';
 import {
+  BaseExtensionContextProvider,
+  type BraidedEntityContextMatch,
   BrowserContextEngine,
   BrowserControlBackendMode,
   type BrowserExecutionGuard,
@@ -77,6 +82,7 @@ import {
   ExtensionContextProviderRegistry,
   ExtensionOAuthProviderConfig,
   ExtensionOAuthProviderKind,
+  type ExtensionQuickAction,
   ExtensionRunPrivacyMode,
   GuidedPlaybookRunner,
   type IBrowserControlAdapter,
@@ -84,6 +90,7 @@ import {
   type IContentScriptDomBridge,
   type IMJCredentialVaultWriter,
   InboxCaptureProvider,
+  type InboxCaptureDraft,
   type InboxCaptureVisibilityMode,
   IsAllowedNavigationUrlScheme,
   LoadReferenceExtensionContextProviders,
@@ -92,6 +99,7 @@ import {
   ModelBlindSecretVaultPipe,
   type PreActSupervisorContext,
   type PreActSupervisorHook,
+  ResolveContextProviderAllowlistKeys,
   RuntimeBrandKitHydrator,
   type RuntimeLoginScreenLogos,
   SensitivePageGuard,
@@ -909,7 +917,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               </div>
             }
 
-            @if (!IsConnectedAppEnabled('bizapps-common')) {
+            @if (!HasAnyEnabledContextMatchingProvider) {
               <section class="mj-card mj-paused-card">
                 <strong class="mj-card-kicker">Auto-matching is paused</strong>
                 <p class="mj-card-body-copy">
@@ -986,6 +994,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     type="button"
                     class="mj-ext-btn mj-ext-btn-compact mj-secondary-action"
                     [class.active]="IsCurrentRecordSaved"
+                    [disabled]="!CanSaveCurrentRecord || IsSavingFavorite"
+                    [title]="CanSaveCurrentRecord ? (IsCurrentRecordSaved ? 'Remove from Favorites' : 'Save record to Favorites') : 'Sign in and match a record to save'"
                     (click)="OnToggleSaveCurrentRecord()"
                   >
                     <i class="fa-solid fa-bookmark" aria-hidden="true"></i>
@@ -1019,13 +1029,24 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                       type="text"
                       class="mj-input"
                       [value]="InlineNoteDraft"
+                      [disabled]="!CanPersistWorkspaceActions || IsSavingNote"
                       (input)="OnInlineNoteInput($event)"
-                      placeholder="Add a quick note about this record…"
+                      [placeholder]="CanPersistWorkspaceActions ? 'Add a quick note about this record…' : 'Sign in to save notes…'"
                     />
-                    <button id="mj-btn-save-inline-note" type="submit" class="mj-ext-btn mj-ext-btn-primary">
-                      Save
+                    <button
+                      id="mj-btn-save-inline-note"
+                      type="submit"
+                      class="mj-ext-btn mj-ext-btn-primary"
+                      [disabled]="!CanPersistWorkspaceActions || IsSavingNote || !InlineNoteDraft.trim()"
+                    >
+                      {{ IsSavingNote ? 'Saving…' : 'Save' }}
                     </button>
                   </form>
+                  @if (!CanPersistWorkspaceActions) {
+                    <p class="mj-card-body-copy mj-top-gap">
+                      Sign in to {{ PlatformDisplayName }} to save notes to your workspace.
+                    </p>
+                  }
                 }
 
                 @if (PageDossier && !PageDossier.MatchedInMJ && IsSignedIn) {
@@ -1044,15 +1065,15 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
 
               <!-- Level 2: On-Demand Collapsible <details> Facet Disclosures (Collapsed by Default) -->
               <div class="mj-disclosure-stack">
-                @if (PageDossier && PageDossier.Facets.length > 0) {
-                  @for (facet of PageDossier.Facets; track facet.Header) {
+                @if (VisibleDossierFacets.length > 0) {
+                  @for (facet of VisibleDossierFacets; track facet.Header) {
                     <details class="mj-sp-disclosure" [attr.data-disclosure-facet]="facet.Header">
                       <summary>
                         <span class="mj-disc-title">
                           <span>{{ facet.Header }}</span>
                           <span class="mj-disc-count">({{ facet.Items.length }})</span>
                           @if (UnderTheHoodEnabled) {
-                            <span class="mj-disc-slug">{{ facet.App }}</span>
+                            <span class="mj-disc-slug">{{ facet.OpenAppSlug || facet.App }}</span>
                           }
                         </span>
                         <span class="mj-disc-preview">{{ facet.Badge || (facet.Items[0]?.Title ?? '') }}</span>
@@ -1111,23 +1132,25 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
 
-                  <details class="mj-sp-disclosure" data-disclosure="contacts">
-                    <summary>
-                      <span class="mj-disc-title">
-                        <span>Key Contacts</span>
-                        <span class="mj-disc-count">(0)</span>
-                        @if (UnderTheHoodEnabled) {
-                          <span class="mj-disc-slug">bizapps-common</span>
-                        }
-                      </span>
-                      <span class="mj-disc-preview">{{ IsSignedIn ? 'Auto-matched on sites' : 'Sign in to view' }}</span>
-                    </summary>
-                    <div class="mj-disc-body">
-                      <p class="mj-card-body-copy">
-                        {{ IsSignedIn ? 'Browse a company website or profile to view related contacts here.' : ('Sign in to ' + PlatformDisplayName + ' to see key contacts for matched organizations.') }}
-                      </p>
-                    </div>
-                  </details>
+                  @if (IsConnectedAppEnabled('bizapps-common')) {
+                    <details class="mj-sp-disclosure" data-disclosure="contacts">
+                      <summary>
+                        <span class="mj-disc-title">
+                          <span>Key Contacts</span>
+                          <span class="mj-disc-count">(0)</span>
+                          @if (UnderTheHoodEnabled) {
+                            <span class="mj-disc-slug">bizapps-common</span>
+                          }
+                        </span>
+                        <span class="mj-disc-preview">{{ IsSignedIn ? 'Auto-matched on sites' : 'Sign in to view' }}</span>
+                      </summary>
+                      <div class="mj-disc-body">
+                        <p class="mj-card-body-copy">
+                          {{ IsSignedIn ? 'Browse a company website or profile to view related contacts here.' : ('Sign in to ' + PlatformDisplayName + ' to see key contacts for matched organizations.') }}
+                        </p>
+                      </div>
+                    </details>
+                  }
                 }
 
                 <details
@@ -1399,11 +1422,21 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   id="mj-btn-inbox-capture"
                   type="button"
                   class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+                  [disabled]="!CanCaptureToInbox"
                   (click)="OnCaptureCurrentPageToInbox()"
                 >
                   <i class="fa-solid fa-inbox" aria-hidden="true"></i>
                   <span>Save to Record &amp; Inbox</span>
                 </button>
+                @if (!CanPersistWorkspaceActions) {
+                  <p id="mj-inbox-auth-hint" class="mj-card-body-copy mj-top-gap">
+                    Sign in to {{ PlatformDisplayName }} to save pages to your Unified Inbox.
+                  </p>
+                } @else if (InboxCaptureMode === 'shared') {
+                  <p id="mj-inbox-shared-hint" class="mj-card-body-copy mj-top-gap">
+                    Team sharing is not yet enabled on this workspace. Switch to <strong>Only Me</strong> to save to your Inbox.
+                  </p>
+                }
               </section>
 
               <div class="mj-drawer-section-label">
@@ -2975,18 +3008,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public ActiveTab: SidePanelTabId = 'overview';
 
   // 3-Level Progressive-Disclosure UX, Dark/Light Theme & Runtime BrandKit State
+  private static readonly RECORD_NOTES_SETTING_KEY = 'mj.browserExtension.recordNotes.v1';
   public ActiveTheme: SidePanelColorTheme = 'light';
   public UnderTheHoodEnabled = false;
   public ConnectedApps: ConnectedAppProviderItem[] = [];
   public LogNoteOpen = false;
   public InlineNoteDraft = '';
-  public IsCurrentRecordSaved = false;
+  public IsSavingNote = false;
+  public IsSavingFavorite = false;
   public RecentNotes: SidePanelRecentNote[] = [];
   public RecentNotesExpanded = false;
   public InboxCaptureMode: InboxCaptureVisibilityMode = 'private';
   public CapturedInboxItems: SidePanelInboxCaptureItem[] = [];
+  public ActiveProviderQuickActions: ExtensionQuickAction[] = [];
   public ToastUndoLabel = '';
   public ToastUndoCallback: (() => void) | null = null;
+  private readonly savedFavoriteIdsByRecordKey = new Map<string, string>();
   private readonly inboxCaptureProvider = new InboxCaptureProvider();
   private readonly coachMarkPlaybookProvider = new CoachMarkPlaybookProvider();
   private activeUndoCaptureHandle: UndoableInboxCaptureHandle | null = null;
@@ -3254,13 +3291,63 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     };
   }
 
+  public get CanPersistWorkspaceActions(): boolean {
+    return Boolean(this.IsSignedIn && this.IsProviderReady && this.CurrentUser && this.GraphQLProvider);
+  }
+
+  public get CurrentRecordKey(): string | null {
+    if (!this.PageDossier?.MatchedInMJ || !this.PageDossier.MatchedRecordID) {
+      return null;
+    }
+    const entityKey = this.MatchedEntityId
+      ? NormalizeUUID(this.MatchedEntityId)
+      : (this.PageDossier.MatchedEntityName || '').trim().toLowerCase();
+    if (!entityKey) {
+      return null;
+    }
+    return `${entityKey}:${this.PageDossier.MatchedRecordID}`;
+  }
+
+  public get CanSaveCurrentRecord(): boolean {
+    return Boolean(
+      this.CanPersistWorkspaceActions &&
+      this.PageDossier?.MatchedInMJ &&
+      this.PageDossier.MatchedRecordID &&
+      this.MatchedEntityId
+    );
+  }
+
+  public get IsCurrentRecordSaved(): boolean {
+    const key = this.CurrentRecordKey;
+    return key !== null && this.savedFavoriteIdsByRecordKey.has(key);
+  }
+
+  public get CanCaptureToInbox(): boolean {
+    return this.CanPersistWorkspaceActions && this.InboxCaptureMode === 'private';
+  }
+
+  public get HasAnyEnabledContextMatchingProvider(): boolean {
+    if (this.ConnectedApps.length === 0) {
+      return true;
+    }
+    return BrowserContextEngine.Instance.GetContextRules().length > 0;
+  }
+
+  public get VisibleDossierFacets(): LiveBraidedFacetGroup[] {
+    if (!this.PageDossier?.Facets?.length) {
+      return [];
+    }
+    return this.PageDossier.Facets.filter((facet) => this.isFacetEnabledByConnectedApps(facet));
+  }
+
   public get HeroSecondaryMetric(): { Label: string; Value: string; Sub: string } {
-    if (this.PageDossier?.Facets && this.PageDossier.Facets.length > 0) {
-      const totalItems = this.PageDossier.Facets.reduce((sum, f) => sum + f.Items.length, 0);
+    const visibleFacets = this.VisibleDossierFacets;
+    if (visibleFacets.length > 0) {
+      const totalItems = visibleFacets.reduce((sum, f) => sum + f.Items.length, 0);
       return {
         Label: 'Related Items',
         Value: `${totalItems}`,
-        Sub: `${this.PageDossier.Facets.length} connected views`,
+        Sub: `${visibleFacets.length} connected views`,
       };
     }
     return {
@@ -3285,39 +3372,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public get EffectiveGuidePlaybooks(): BrowserPlaybookDefinition[] {
-    if (this.AvailablePlaybooks.length > 0) {
-      return this.AvailablePlaybooks;
-    }
-    if (!this.IsConnectedAppEnabled('mj-coach-marks')) {
-      return [];
-    }
-    return this.coachMarkPlaybookProvider.GetPlaybooksForUrl(this.ActiveTabUrl);
+    return this.AvailablePlaybooks;
   }
 
   public get EffectiveSelectedPlaybook(): BrowserPlaybookDefinition | null {
-    if (this.SelectedPlaybook) {
-      return this.SelectedPlaybook;
-    }
-    return this.EffectiveGuidePlaybooks[0] ?? null;
+    return this.SelectedPlaybook;
   }
 
   public get ActiveTechnicalProviderSummary(): { DriverClassName: string; RuleSummary: string } {
-    const url = (this.PageSnapshot?.Url || this.ActiveTabUrl || '').toLowerCase();
-    if (url.includes('linkedin.com/in/')) {
+    const url = this.PageSnapshot?.Url || this.ActiveTabUrl || '';
+    const activeProviders = BrowserContextEngine.Instance.GetActiveContextProviders();
+    const matchedProvider = url
+      ? activeProviders.find((p) => p.GetContextRules().length > 0 && p.MatchesUrl(url)) ??
+        activeProviders.find((p) => p.MatchesUrl(url))
+      : activeProviders.find((p) => p.GetContextRules().length > 0) ?? activeProviders[0];
+    if (matchedProvider) {
+      const desc = matchedProvider.GetDescriptor();
+      const pattern = desc.UrlPatterns[0] || '*://*/*';
       return {
-        DriverClassName: 'LinkedInPersonContextProvider',
-        RuleSummary: 'Priority 10 · *://*.linkedin.com/in/*',
-      };
-    }
-    if (url.includes('mail.google.com') || url.includes('outlook.')) {
-      return {
-        DriverClassName: 'InboxCaptureProvider',
-        RuleSummary: 'Priority 20 · mail.google.com · outlook.*',
+        DriverClassName: desc.DriverClassName,
+        RuleSummary: `Priority ${desc.Priority} · ${pattern}`,
       };
     }
     return {
-      DriverClassName: 'CompanyWebsiteOrgProvider',
-      RuleSummary: 'Priority 50 · *://*/*',
+      DriverClassName: 'None active',
+      RuleSummary: 'No enabled provider matches this page',
     };
   }
 
@@ -3781,9 +3860,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public ngOnInit(): void {
+    this.hydrateBrandProfile();
     this.initializeConnectedApps();
     this.initializeColorTheme();
-    this.hydrateBrandProfile();
     this.configureBrowserChannelAdapter();
     this.registerSidePanelSupervisorHostHook();
     this.rebuildAgentAppContext();
@@ -3827,7 +3906,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.boundThemeMediaListener = null;
     }
     if (this.activeUndoCaptureHandle) {
-      this.activeUndoCaptureHandle.Dispose();
+      this.activeUndoCaptureHandle.FlushNow();
       this.activeUndoCaptureHandle = null;
     }
     this.unregisterSidePanelSupervisorHostHook();
@@ -3874,9 +3953,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     app.Enabled = !app.Enabled;
-    this.syncEnabledProvidersToContextEngine();
-    this.showToast(`${app.FriendlyName} ${app.Enabled ? 'turned on' : 'turned off'}.`);
-    this.cdr.markForCheck();
+    this.handleConnectedAppStateChanged(`${app.FriendlyName} ${app.Enabled ? 'turned on' : 'turned off'}.`);
   }
 
   public OnEnableConnectedApp(appKey: string): void {
@@ -3885,8 +3962,51 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     app.Enabled = true;
+    this.handleConnectedAppStateChanged(`${app.FriendlyName} turned on.`);
+  }
+
+  private handleConnectedAppStateChanged(toastMessage: string): void {
+    this.activeScanSeq += 1;
     this.syncEnabledProvidersToContextEngine();
-    this.showToast(`${app.FriendlyName} turned on.`);
+    const activeUrl = this.PageSnapshot?.Url || this.ActiveTabUrl;
+    if (!this.hasAnyEnabledContextRuleMatchingUrl(activeUrl)) {
+      this.PageDossier = null;
+      this.MatchedEntityId = null;
+    } else if (this.PageDossier) {
+      this.PageDossier = {
+        ...this.PageDossier,
+        Facets: this.PageDossier.Facets.filter((f) => this.isFacetEnabledByConnectedApps(f)),
+      };
+    }
+    this.rebuildAgentAppContext();
+    this.showToast(toastMessage);
+    if (
+      this.IsSignedIn &&
+      !this.isPerceptionSuppressed() &&
+      this.PageSnapshot &&
+      this.hasAnyEnabledContextRuleMatchingUrl(this.PageSnapshot.Url)
+    ) {
+      void this.reResolveCurrentSnapshotForProviderToggle();
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async reResolveCurrentSnapshotForProviderToggle(): Promise<void> {
+    if (!this.PageSnapshot || this.isPerceptionSuppressed()) {
+      return;
+    }
+    const scanSeq = ++this.activeScanSeq;
+    const baseDossier = this.extractLivePageSignals(this.PageSnapshot);
+    const resolvedDossier = await this.resolveLiveMjBraiding(
+      baseDossier,
+      scanSeq,
+      this.sessionHydrationSeq
+    );
+    if (this.isScanStaleOrPaused(scanSeq)) {
+      return;
+    }
+    this.PageDossier = resolvedDossier;
+    this.rebuildAgentAppContext();
     this.cdr.markForCheck();
   }
 
@@ -3908,34 +4028,147 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.InlineNoteDraft = input?.value ?? '';
   }
 
-  public OnSubmitInlineNote(event: Event): void {
+  public async OnSubmitInlineNote(event: Event): Promise<boolean> {
     event.preventDefault();
     const text = this.InlineNoteDraft.trim();
     if (!text) {
-      return;
+      return false;
     }
+    if (!this.CanPersistWorkspaceActions || !this.GraphQLProvider || !this.CurrentUser) {
+      this.showToast(`Sign in to ${this.PlatformDisplayName} to save notes to your workspace.`);
+      this.cdr.markForCheck();
+      return false;
+    }
+    if (this.IsSavingNote) {
+      return false;
+    }
+
     const entityLabel = this.PageDossier?.DisplayName || this.ActiveHostLabel || 'Workspace';
-    this.RecentNotes = [
-      {
-        Id: `note-${Date.now()}`,
-        CreatedAtLabel: 'Just now',
-        Text: text,
-        EntityLabel: entityLabel,
-      },
-      ...this.RecentNotes,
-    ];
-    this.InlineNoteDraft = '';
-    this.LogNoteOpen = false;
-    this.RecentNotesExpanded = true;
-    this.showToast(`Note saved to ${entityLabel}.`);
+    const note: SidePanelRecentNote = {
+      Id: `note-${Date.now()}`,
+      CreatedAtLabel: 'Just now',
+      CreatedAtIso: new Date().toISOString(),
+      Text: text,
+      EntityLabel: entityLabel,
+      EntityName: this.PageDossier?.MatchedEntityName ?? null,
+      RecordID: this.PageDossier?.MatchedRecordID ?? null,
+      PageUrl: this.ActiveTabUrl || undefined,
+    };
+
+    this.IsSavingNote = true;
     this.cdr.markForCheck();
+    const startSignOutEpoch = this.signOutEpoch;
+    try {
+      const result = await this.persistRecordNoteToMJ(
+        note,
+        this.GraphQLProvider,
+        this.CurrentUser
+      );
+      if (startSignOutEpoch !== this.signOutEpoch) {
+        return false;
+      }
+      if (!result.Success) {
+        this.showToast(`Note save failed: ${result.ErrorMessage || 'Unable to save note.'}`);
+        return false;
+      }
+      this.RecentNotes = [note, ...this.RecentNotes];
+      this.InlineNoteDraft = '';
+      this.LogNoteOpen = false;
+      this.RecentNotesExpanded = true;
+      this.showToast(`Note saved to ${entityLabel}.`);
+      return true;
+    } finally {
+      if (startSignOutEpoch === this.signOutEpoch) {
+        this.IsSavingNote = false;
+        this.cdr.markForCheck();
+      }
+    }
   }
 
-  public OnToggleSaveCurrentRecord(): void {
-    this.IsCurrentRecordSaved = !this.IsCurrentRecordSaved;
-    const target = this.PageDossier?.DisplayName || this.ActiveHostLabel || 'this page';
-    this.showToast(this.IsCurrentRecordSaved ? `Saved ${target}.` : `Removed ${target} from saved.`);
+  public async OnToggleSaveCurrentRecord(): Promise<boolean> {
+    if (
+      !this.CanSaveCurrentRecord ||
+      !this.GraphQLProvider ||
+      !this.CurrentUser ||
+      !this.MatchedEntityId ||
+      !this.PageDossier?.MatchedRecordID
+    ) {
+      this.showToast(`Sign in and match a ${this.PlatformDisplayName} record to save it to Favorites.`);
+      this.cdr.markForCheck();
+      return false;
+    }
+    if (this.IsSavingFavorite) {
+      return false;
+    }
+
+    const recordKey = this.CurrentRecordKey!;
+    const target = this.PageDossier.DisplayName || this.ActiveHostLabel || 'record';
+    const existingFavoriteId = this.savedFavoriteIdsByRecordKey.get(recordKey);
+    const startSignOutEpoch = this.signOutEpoch;
+
+    this.IsSavingFavorite = true;
     this.cdr.markForCheck();
+    try {
+      if (existingFavoriteId) {
+        const fav = await this.GraphQLProvider.GetEntityObject<MJUserFavoriteEntity>(
+          'MJ: User Favorites',
+          this.CurrentUser
+        );
+        const loaded = await fav.Load(existingFavoriteId);
+        if (!loaded) {
+          this.showToast(
+            `Remove failed: ${fav.LatestResult?.CompleteMessage || 'Could not load favorite record.'}`
+          );
+          return false;
+        }
+        const deleted = await fav.Delete();
+        if (startSignOutEpoch !== this.signOutEpoch) {
+          return false;
+        }
+        if (!deleted) {
+          this.showToast(
+            `Remove failed: ${fav.LatestResult?.CompleteMessage || 'Could not remove favorite.'}`
+          );
+          return false;
+        }
+        this.savedFavoriteIdsByRecordKey.delete(recordKey);
+        this.showToast(`Removed ${target} from Favorites.`);
+        return true;
+      }
+
+      const fav = await this.GraphQLProvider.GetEntityObject<MJUserFavoriteEntity>(
+        'MJ: User Favorites',
+        this.CurrentUser
+      );
+      fav.NewRecord();
+      fav.UserID = this.CurrentUser.ID;
+      fav.EntityID = this.MatchedEntityId;
+      fav.RecordID = this.PageDossier.MatchedRecordID;
+      const saved = await fav.Save();
+      if (startSignOutEpoch !== this.signOutEpoch) {
+        return false;
+      }
+      if (!saved) {
+        this.showToast(
+          `Save failed: ${fav.LatestResult?.CompleteMessage || 'Could not save favorite.'}`
+        );
+        return false;
+      }
+      this.savedFavoriteIdsByRecordKey.set(recordKey, fav.ID);
+      this.showToast(`Saved ${target} to Favorites.`);
+      return true;
+    } catch (err) {
+      if (startSignOutEpoch === this.signOutEpoch) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.showToast(`Save failed: ${msg}`);
+      }
+      return false;
+    } finally {
+      if (startSignOutEpoch === this.signOutEpoch) {
+        this.IsSavingFavorite = false;
+        this.cdr.markForCheck();
+      }
+    }
   }
 
   public OnOpenHeroFullRecord(): void {
@@ -3951,7 +4184,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
   }
 
-  public OnCaptureCurrentPageToInbox(): void {
+  public OnCaptureCurrentPageToInbox(): boolean {
+    if (!this.CanPersistWorkspaceActions || !this.GraphQLProvider || !this.CurrentUser) {
+      this.showToast(`Sign in to ${this.PlatformDisplayName} to save pages to your Unified Inbox.`);
+      this.cdr.markForCheck();
+      return false;
+    }
+    if (this.InboxCaptureMode === 'shared') {
+      this.showToast(
+        'Team sharing is not yet enabled on this workspace. Switch to Only Me to save to your Inbox.'
+      );
+      this.cdr.markForCheck();
+      return false;
+    }
+
+    // Flush any pending prior capture so rapid second captures commit instead of being silently dropped
+    if (this.activeUndoCaptureHandle) {
+      this.activeUndoCaptureHandle.FlushNow();
+      this.activeUndoCaptureHandle = null;
+    }
+
     const snapshot: BrowserPageStateSnapshot = this.PageSnapshot ?? {
       Url: this.ActiveTabUrl || 'https://workspace.local/',
       Title: this.InboxCaptureSubject,
@@ -3968,35 +4220,56 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       ActiveBackend: 'content-script',
       CapturedAtIso: new Date().toISOString(),
     };
+    const matchForDraft = this.buildMatchFromCurrentDossier();
     const draft = this.inboxCaptureProvider.CreateCaptureDraft({
       Snapshot: snapshot,
       Mode: this.InboxCaptureMode,
+      Match: matchForDraft,
       SubjectOverride: this.InboxCaptureSubject,
     });
-    if (this.activeUndoCaptureHandle) {
-      this.activeUndoCaptureHandle.Dispose();
-    }
+
     const item: SidePanelInboxCaptureItem = {
       CaptureID: draft.CaptureID,
       Channel: draft.Channel,
-      TimeLabel: 'Just now',
+      TimeLabel: 'Saving in 10s…',
       Subject: draft.Subject,
       SenderOrSite: draft.SenderOrSite,
       EntityLabel: this.PageDossier?.DisplayName || this.ActiveHostLabel || this.PlatformDisplayName,
       VisibilityLabel: draft.VisibilityLabel,
       VisibilityMode: draft.VisibilityMode,
+      Status: 'pending',
+      PersistedRecordID: null,
     };
     this.CapturedInboxItems = [item, ...this.CapturedInboxItems];
+
+    const captureSignOutEpoch = this.signOutEpoch;
+    const captureProvider = this.GraphQLProvider;
+    const captureUser = this.CurrentUser;
+
     this.activeUndoCaptureHandle = this.inboxCaptureProvider.CreateUndoableCapture(draft, {
       OnUndo: (undoneDraft) => {
+        if (this.activeUndoCaptureHandle?.Draft.CaptureID === undoneDraft.CaptureID) {
+          this.activeUndoCaptureHandle = null;
+        }
         this.CapturedInboxItems = this.CapturedInboxItems.filter(
           (existing) => existing.CaptureID !== undoneDraft.CaptureID
         );
         this.showToast('Capture undone.');
         this.cdr.markForCheck();
       },
+      OnFinalized: (finalizedDraft) => {
+        if (this.activeUndoCaptureHandle?.Draft.CaptureID === finalizedDraft.CaptureID) {
+          this.activeUndoCaptureHandle = null;
+        }
+        void this.commitInboxCaptureToMJ(
+          finalizedDraft,
+          captureProvider,
+          captureUser,
+          captureSignOutEpoch
+        );
+      },
     });
-    this.showToast(`Saved (${draft.VisibilityLabel}) · Undo available`, {
+    this.showToast(`Queued for Inbox (${draft.VisibilityLabel}) · Undo within 10s`, {
       UndoLabel: 'Undo',
       OnUndo: () => {
         this.activeUndoCaptureHandle?.Undo();
@@ -4004,6 +4277,285 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       DurationMs: InboxCaptureProvider.DEFAULT_UNDO_WINDOW_MS,
     });
     this.cdr.markForCheck();
+    return true;
+  }
+
+  private async persistRecordNoteToMJ(
+    note: SidePanelRecentNote,
+    provider: GraphQLDataProvider,
+    user: UserInfo
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    try {
+      const rv = new RunView(provider);
+      const safeUserId = EscapeSQLString(user.ID);
+      const safeKey = EscapeSQLString(ExtensionSidePanelRootComponent.RECORD_NOTES_SETTING_KEY);
+      const existingRes = await rv.RunView<MJUserSettingEntity>(
+        {
+          EntityName: 'MJ: User Settings',
+          ExtraFilter: `UserID = '${safeUserId}' AND Setting = '${safeKey}'`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        user
+      );
+
+      let settingEntity: MJUserSettingEntity;
+      let existingNotes: SidePanelRecentNote[] = [];
+      if (existingRes.Success && existingRes.Results.length > 0) {
+        settingEntity = existingRes.Results[0];
+        existingNotes = this.parsePersistedNotesJson(settingEntity.Value);
+      } else {
+        settingEntity = await provider.GetEntityObject<MJUserSettingEntity>(
+          'MJ: User Settings',
+          user
+        );
+        settingEntity.NewRecord();
+        settingEntity.UserID = user.ID;
+        settingEntity.Setting = ExtensionSidePanelRootComponent.RECORD_NOTES_SETTING_KEY;
+      }
+
+      const updatedNotes = [note, ...existingNotes.filter((n) => n.Id !== note.Id)];
+      settingEntity.Value = JSON.stringify(updatedNotes);
+      const saved = await settingEntity.Save();
+      if (!saved) {
+        return {
+          Success: false,
+          ErrorMessage:
+            settingEntity.LatestResult?.CompleteMessage || 'Failed to save note to user settings.',
+        };
+      }
+      return { Success: true };
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async commitInboxCaptureToMJ(
+    draft: InboxCaptureDraft,
+    provider: GraphQLDataProvider,
+    user: UserInfo,
+    expectedSignOutEpoch: number
+  ): Promise<boolean> {
+    if (expectedSignOutEpoch !== this.signOutEpoch) {
+      return false;
+    }
+    try {
+      const notification = await provider.GetEntityObject<MJUserNotificationEntity>(
+        'MJ: User Notifications',
+        user
+      );
+      notification.NewRecord();
+      notification.UserID = user.ID;
+      notification.Title = draft.Subject.slice(0, 255);
+      notification.Message = [
+        `Captured via ${draft.Channel} (${draft.VisibilityLabel})`,
+        draft.LinkedRecordDisplayName
+          ? `Linked record: ${draft.LinkedRecordDisplayName}${draft.LinkedEntityName ? ` (${draft.LinkedEntityName})` : ''}`
+          : null,
+        draft.SourceUrl,
+      ]
+        .filter((line): line is string => Boolean(line))
+        .join('\n');
+      if (draft.LinkedRecordID && IsValidUUID(draft.LinkedRecordID)) {
+        notification.ResourceRecordID = draft.LinkedRecordID;
+      }
+      notification.ResourceConfiguration = JSON.stringify({
+        Source: 'BrowserExtension',
+        CaptureID: draft.CaptureID,
+        Channel: draft.Channel,
+        SourceUrl: draft.SourceUrl,
+        VisibilityMode: draft.VisibilityMode,
+        PayloadStrategy: draft.PayloadStrategy,
+        LinkedEntityName: draft.LinkedEntityName,
+        LinkedRecordID: draft.LinkedRecordID,
+        LinkedRecordDisplayName: draft.LinkedRecordDisplayName,
+      });
+      notification.Unread = true;
+
+      const saved = await notification.Save();
+      if (expectedSignOutEpoch !== this.signOutEpoch) {
+        return false;
+      }
+      if (!saved) {
+        const errMsg =
+          notification.LatestResult?.CompleteMessage || 'Failed to save item to Unified Inbox.';
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
+        this.showToast(`Inbox save failed: ${errMsg}`);
+        this.cdr.markForCheck();
+        return false;
+      }
+
+      this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', notification.ID);
+      this.showToast(`Saved to Unified Inbox (${draft.VisibilityLabel}).`);
+      this.cdr.markForCheck();
+      return true;
+    } catch (err) {
+      if (expectedSignOutEpoch === this.signOutEpoch) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
+        this.showToast(`Inbox save failed: ${msg}`);
+        this.cdr.markForCheck();
+      }
+      return false;
+    }
+  }
+
+  private updateInboxCaptureItemStatus(
+    captureId: string,
+    status: 'pending' | 'saved' | 'failed',
+    timeLabel: string,
+    persistedRecordId: string | null
+  ): void {
+    this.CapturedInboxItems = this.CapturedInboxItems.map((item) =>
+      item.CaptureID === captureId
+        ? {
+            ...item,
+            Status: status,
+            TimeLabel: timeLabel,
+            PersistedRecordID: persistedRecordId,
+          }
+        : item
+    );
+  }
+
+  private parsePersistedNotesJson(raw: string | null | undefined): SidePanelRecentNote[] {
+    if (!raw || !raw.trim()) {
+      return [];
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const notes: SidePanelRecentNote[] = [];
+      for (const entry of parsed) {
+        if (!this.isPlainRecord(entry)) {
+          continue;
+        }
+        const id = typeof entry['Id'] === 'string' ? entry['Id'] : '';
+        const text = typeof entry['Text'] === 'string' ? entry['Text'] : '';
+        const entityLabel = typeof entry['EntityLabel'] === 'string' ? entry['EntityLabel'] : 'Workspace';
+        if (id && text) {
+          notes.push({
+            Id: id,
+            Text: text,
+            EntityLabel: entityLabel,
+            CreatedAtLabel:
+              typeof entry['CreatedAtLabel'] === 'string' ? entry['CreatedAtLabel'] : 'Saved',
+            CreatedAtIso: typeof entry['CreatedAtIso'] === 'string' ? entry['CreatedAtIso'] : undefined,
+            EntityName: typeof entry['EntityName'] === 'string' ? entry['EntityName'] : null,
+            RecordID: typeof entry['RecordID'] === 'string' ? entry['RecordID'] : null,
+            PageUrl: typeof entry['PageUrl'] === 'string' ? entry['PageUrl'] : undefined,
+          });
+        }
+      }
+      return notes;
+    } catch {
+      return [];
+    }
+  }
+
+  private async hydrateUserExtensionWorkspaceData(
+    provider: GraphQLDataProvider,
+    user: UserInfo,
+    expectedHydrationSeq: number
+  ): Promise<void> {
+    if (expectedHydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
+    try {
+      const favorites = UserInfoEngine.Instance.UserFavorites ?? [];
+      this.savedFavoriteIdsByRecordKey.clear();
+      for (const fav of favorites) {
+        if (fav.EntityID && fav.RecordID && fav.ID) {
+          const key = `${NormalizeUUID(fav.EntityID)}:${fav.RecordID}`;
+          this.savedFavoriteIdsByRecordKey.set(key, fav.ID);
+        }
+      }
+    } catch {
+      // UserFavorites may be unavailable or permission-constrained on minimal providers
+    }
+
+    try {
+      const rv = new RunView(provider);
+      const safeUserId = EscapeSQLString(user.ID);
+      const safeKey = EscapeSQLString(ExtensionSidePanelRootComponent.RECORD_NOTES_SETTING_KEY);
+      const results = await rv.RunViews([
+        {
+          EntityName: 'MJ: User Settings',
+          ExtraFilter: `UserID = '${safeUserId}' AND Setting = '${safeKey}'`,
+          Fields: ['ID', 'Setting', 'Value'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        {
+          EntityName: 'MJ: User Notifications',
+          ExtraFilter: `UserID = '${safeUserId}' AND ResourceConfiguration LIKE '%"Source":"BrowserExtension"%'`,
+          Fields: ['ID', 'Title', 'ResourceConfiguration', '__mj_CreatedAt'],
+          OrderBy: '__mj_CreatedAt DESC',
+          MaxRows: 15,
+          ResultType: 'simple',
+        },
+      ], user);
+      if (expectedHydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
+      const notesRes = results[0];
+      if (notesRes?.Success && notesRes.Results.length > 0) {
+        const rawVal = (notesRes.Results[0] as Record<string, unknown>)['Value'];
+        if (typeof rawVal === 'string') {
+          this.RecentNotes = this.parsePersistedNotesJson(rawVal);
+        }
+      }
+      const inboxRes = results[1];
+      if (inboxRes?.Success && inboxRes.Results.length > 0) {
+        const hydratedCaptures: SidePanelInboxCaptureItem[] = [];
+        for (const row of inboxRes.Results as Array<Record<string, unknown>>) {
+          const cfgRaw = row['ResourceConfiguration'];
+          if (typeof cfgRaw !== 'string') {
+            continue;
+          }
+          try {
+            const cfg = JSON.parse(cfgRaw) as Record<string, unknown>;
+            if (cfg['Source'] !== 'BrowserExtension') {
+              continue;
+            }
+            const channelVal = cfg['Channel'];
+            const channel: 'Gmail' | 'Outlook' | 'Web' =
+              channelVal === 'Gmail' || channelVal === 'Outlook' ? channelVal : 'Web';
+            const modeVal = cfg['VisibilityMode'] === 'shared' ? 'shared' : 'private';
+            hydratedCaptures.push({
+              CaptureID: typeof cfg['CaptureID'] === 'string' ? cfg['CaptureID'] : String(row['ID'] ?? ''),
+              Channel: channel,
+              TimeLabel: 'Saved',
+              Subject: typeof row['Title'] === 'string' ? row['Title'] : 'Captured Page',
+              SenderOrSite:
+                typeof cfg['LinkedRecordDisplayName'] === 'string'
+                  ? cfg['LinkedRecordDisplayName']
+                  : 'Web',
+              EntityLabel:
+                typeof cfg['LinkedRecordDisplayName'] === 'string'
+                  ? cfg['LinkedRecordDisplayName']
+                  : this.PlatformDisplayName,
+              VisibilityLabel: modeVal === 'shared' ? 'Share With Team' : 'Only Me',
+              VisibilityMode: modeVal,
+              Status: 'saved',
+              PersistedRecordID: typeof row['ID'] === 'string' ? row['ID'] : null,
+            });
+          } catch {
+            // Skip malformed notification config rows
+          }
+        }
+        if (hydratedCaptures.length > 0) {
+          this.CapturedInboxItems = hydratedCaptures;
+        }
+      }
+    } catch {
+      // Minimal mock providers without RunViews support degrade cleanly
+    }
   }
 
   public OnToastUndo(): void {
@@ -4018,85 +4570,100 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private initializeConnectedApps(): void {
     const registered = ExtensionContextProviderRegistry.Instance.DiscoverRegisteredProviders();
     const enabledConfigKeys = this.BrandProfile.EnabledContextProviders;
-    const isEnabledByConfig = (keys: string[], slug: string): boolean => {
-      if (!enabledConfigKeys || enabledConfigKeys.length === 0) {
-        return true;
+    const hasAllowlist = Boolean(enabledConfigKeys && enabledConfigKeys.length > 0);
+    const allowSet = hasAllowlist ? ResolveContextProviderAllowlistKeys(enabledConfigKeys!) : null;
+
+    const isProviderAllowedByConfig = (provider: BaseExtensionContextProvider): boolean => {
+      if (!allowSet) {
+        return provider.EnabledByDefault;
       }
-      const lower = new Set(enabledConfigKeys.map((k) => k.toLowerCase()));
-      return keys.some((k) => lower.has(k.toLowerCase())) || lower.has(slug.toLowerCase());
+      return (
+        allowSet.has(provider.ProviderKey.toLowerCase()) ||
+        allowSet.has(provider.OpenAppSlug.toLowerCase())
+      );
     };
 
-    const hasLinkedIn = registered.some((p) => p.ProviderKey === 'linkedin-person');
-    const hasOrg = registered.some((p) => p.ProviderKey === 'company-website-org');
-    const commonDrivers = [
-      hasLinkedIn ? 'LinkedInPersonContextProvider' : null,
-      hasOrg ? 'CompanyWebsiteOrgProvider' : null,
-    ]
-      .filter((v): v is string => Boolean(v))
-      .join(' · ');
+    const items: ConnectedAppProviderItem[] = [];
+    const commonProviders = registered.filter(
+      (p) =>
+        p.OpenAppSlug.toLowerCase() === 'bizapps-common' &&
+        (p.ProviderKey === 'linkedin-person' || p.ProviderKey === 'company-website-org')
+    );
+    const otherProviders = registered.filter((p) => !commonProviders.includes(p));
 
-    this.ConnectedApps = [
-      {
+    if (commonProviders.length > 0) {
+      const descriptors = commonProviders.map((p) => p.GetDescriptor());
+      const allowedSubKeys = commonProviders
+        .filter((p) => isProviderAllowedByConfig(p))
+        .map((p) => p.ProviderKey);
+      const allPatterns = Array.from(new Set(descriptors.flatMap((d) => d.UrlPatterns)));
+      items.push({
         Key: 'bizapps-common',
-        ProviderKeys: ['linkedin-person', 'company-website-org'],
+        ProviderKeys: commonProviders.map((p) => p.ProviderKey),
+        AllowedProviderKeys: hasAllowlist ? allowedSubKeys : undefined,
         OpenAppSlug: 'bizapps-common',
         FriendlyName: 'Contacts & Organizations',
         FriendlyDescription: 'Auto-match people on LinkedIn and company websites',
         IconClass: 'fa-solid fa-users',
-        DriverClassName: commonDrivers || 'LinkedInPersonContextProvider · CompanyWebsiteOrgProvider',
-        PriorityLabel: 'Priority 10 / 50',
-        UrlPatternSummary: 'linkedin.com/in/* · company domains',
-        Enabled: isEnabledByConfig(['linkedin-person', 'company-website-org'], 'bizapps-common'),
-      },
-      {
-        Key: 'bizapps-sales',
-        ProviderKeys: ['bizapps-sales'],
-        OpenAppSlug: 'bizapps-sales',
-        FriendlyName: 'Sales & Deals',
-        FriendlyDescription: 'Show active deals, values, and close dates',
-        IconClass: 'fa-solid fa-briefcase',
-        DriverClassName: 'BizAppsSalesDealsFacetProvider',
-        PriorityLabel: 'Stage 2 Facet',
-        UrlPatternSummary: 'Braids onto People & Organizations',
-        Enabled: isEnabledByConfig(['bizapps-sales'], 'bizapps-sales'),
-      },
-      {
-        Key: 'bizapps-events',
-        ProviderKeys: ['bizapps-events'],
-        OpenAppSlug: 'bizapps-events',
-        FriendlyName: 'Events & Badges',
-        FriendlyDescription: 'Show event registrations, badges, and sessions',
-        IconClass: 'fa-solid fa-calendar-check',
-        DriverClassName: 'BizAppsEventsRegistrationsFacetProvider',
-        PriorityLabel: 'Stage 2 Facet',
-        UrlPatternSummary: 'Braids onto People & Organizations',
-        Enabled: isEnabledByConfig(['bizapps-events'], 'bizapps-events'),
-      },
-      {
-        Key: 'mj-inbox',
-        ProviderKeys: ['inbox-capture'],
-        OpenAppSlug: 'mj-inbox',
-        FriendlyName: 'Unified Inbox',
-        FriendlyDescription: 'Save emails and pages directly to records',
-        IconClass: 'fa-solid fa-envelope',
-        DriverClassName: 'InboxCaptureProvider',
-        PriorityLabel: 'Priority 20',
-        UrlPatternSummary: 'mail.google.com · outlook.office.com · any tab',
-        Enabled: isEnabledByConfig(['inbox-capture'], 'mj-inbox'),
-      },
-      {
-        Key: 'mj-coach-marks',
-        ProviderKeys: ['coach-mark-playbooks'],
-        OpenAppSlug: 'mj-coach-marks',
-        FriendlyName: 'Interactive Guides',
-        FriendlyDescription: 'Show step-by-step walkthroughs on portals',
-        IconClass: 'fa-solid fa-compass',
-        DriverClassName: 'CoachMarkPlaybookProvider',
-        PriorityLabel: 'Priority 30',
-        UrlPatternSummary: 'Portal walkthroughs · Shadow-DOM overlay',
-        Enabled: isEnabledByConfig(['coach-mark-playbooks'], 'mj-coach-marks'),
-      },
-    ];
+        DriverClassName: descriptors.map((d) => d.DriverClassName).join(' · '),
+        PriorityLabel: `Priority ${descriptors.map((d) => d.Priority).join(' / ')}`,
+        UrlPatternSummary: allPatterns.join(' · ') || 'linkedin.com/in/* · company domains',
+        Enabled: allowedSubKeys.length > 0,
+      });
+    }
+
+    const builtInSlugToKey: Record<string, string> = {
+      'bizapps-sales': 'bizapps-sales',
+      'bizapps-events': 'bizapps-events',
+      'mj-inbox': 'mj-inbox',
+      'mj-coach-marks': 'mj-coach-marks',
+    };
+    const usedKeys = new Set<string>(items.map((i) => i.Key));
+
+    for (const provider of otherProviders) {
+      const desc = provider.GetDescriptor();
+      const preferredKey = builtInSlugToKey[desc.OpenAppSlug.toLowerCase()];
+      const itemKey =
+        preferredKey && !usedKeys.has(preferredKey) ? preferredKey : desc.ProviderKey;
+      usedKeys.add(itemKey);
+      const isFacetOnly = provider.GetContextRules().length === 0 && provider.GetEntityFacets().length > 0;
+      const patternSummary =
+        desc.UrlPatterns.length > 0
+          ? desc.UrlPatterns.join(' · ')
+          : isFacetOnly
+            ? 'Braids onto People & Organizations'
+            : 'All active tabs';
+      items.push({
+        Key: itemKey,
+        ProviderKeys: [desc.ProviderKey],
+        OpenAppSlug: desc.OpenAppSlug,
+        FriendlyName: desc.FriendlyName,
+        FriendlyDescription: desc.FriendlyDescription,
+        IconClass: desc.IconClass || 'fa-solid fa-plug',
+        DriverClassName: desc.DriverClassName,
+        PriorityLabel: isFacetOnly ? 'Stage 2 Facet' : `Priority ${desc.Priority}`,
+        UrlPatternSummary: patternSummary,
+        Enabled: isProviderAllowedByConfig(provider),
+      });
+    }
+
+    const canonicalOrder: Record<string, number> = {
+      'bizapps-common': 0,
+      'bizapps-sales': 1,
+      'bizapps-events': 2,
+      'mj-inbox': 3,
+      'mj-coach-marks': 4,
+    };
+    items.sort((a, b) => {
+      const rankA = canonicalOrder[a.Key] ?? 100;
+      const rankB = canonicalOrder[b.Key] ?? 100;
+      if (rankA !== rankB) {
+        return rankA - rankB;
+      }
+      return a.FriendlyName.localeCompare(b.FriendlyName);
+    });
+
+    this.ConnectedApps = items;
     this.syncEnabledProvidersToContextEngine();
   }
 
@@ -4104,12 +4671,109 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const enabledKeys: string[] = [];
     for (const app of this.ConnectedApps) {
       if (app.Enabled) {
-        enabledKeys.push(...app.ProviderKeys);
+        const keysToUse =
+          app.AllowedProviderKeys && app.AllowedProviderKeys.length > 0
+            ? app.AllowedProviderKeys
+            : app.ProviderKeys;
+        enabledKeys.push(...keysToUse);
       }
     }
     BrowserContextEngine.Instance.ConfigureFromProviders({
       EnabledProviderKeys: enabledKeys,
     });
+  }
+
+  private hasAnyEnabledContextRuleMatchingUrl(url: string | null | undefined): boolean {
+    if (this.ConnectedApps.length === 0) {
+      return true;
+    }
+    const rules = BrowserContextEngine.Instance.GetContextRules();
+    if (rules.length === 0) {
+      return false;
+    }
+    if (!url) {
+      return true;
+    }
+    return BrowserContextEngine.Instance.GetActiveContextProviders().some(
+      (provider) => provider.GetContextRules().length > 0 && provider.MatchesUrl(url)
+    );
+  }
+
+  private isFacetEnabledByConnectedApps(facet: LiveBraidedFacetGroup): boolean {
+    if (this.ConnectedApps.length === 0) {
+      return true;
+    }
+    if (facet.ProviderKey) {
+      const providerKeyLower = facet.ProviderKey.toLowerCase();
+      const matchingByProvider = this.ConnectedApps.find((app) =>
+        app.ProviderKeys.some((k) => k.toLowerCase() === providerKeyLower)
+      );
+      if (matchingByProvider) {
+        return matchingByProvider.Enabled;
+      }
+    }
+    if (facet.OpenAppSlug) {
+      const slugLower = facet.OpenAppSlug.toLowerCase();
+      const matchingBySlug = this.ConnectedApps.find(
+        (app) => app.OpenAppSlug.toLowerCase() === slugLower || app.Key.toLowerCase() === slugLower
+      );
+      if (matchingBySlug) {
+        return matchingBySlug.Enabled;
+      }
+    }
+    const headerLower = (facet.Header || '').toLowerCase();
+    const appLower = (facet.App || '').toLowerCase();
+    const firstEntityLower = (facet.Items[0]?.EntityName || '').toLowerCase();
+    if (
+      headerLower.includes('deal') ||
+      appLower.includes('sales') ||
+      firstEntityLower === 'deals'
+    ) {
+      return this.IsConnectedAppEnabled('bizapps-sales');
+    }
+    if (
+      headerLower.includes('event') ||
+      appLower.includes('event') ||
+      firstEntityLower.includes('event')
+    ) {
+      return this.IsConnectedAppEnabled('bizapps-events');
+    }
+    if (
+      headerLower.includes('contact') ||
+      headerLower.includes('subscription') ||
+      headerLower.includes('renewal') ||
+      appLower.includes('bizapps-common')
+    ) {
+      return this.IsConnectedAppEnabled('bizapps-common');
+    }
+    return true;
+  }
+
+  private buildMatchFromCurrentDossier(): BraidedEntityContextMatch | null {
+    if (!this.PageDossier?.MatchedInMJ || !this.PageDossier.MatchedRecordID || !this.PageDossier.MatchedEntityName) {
+      return null;
+    }
+    return {
+      Anchor: {
+        RuleName: this.PageDossier.RuleName,
+        EntityName: this.PageDossier.MatchedEntityName,
+        RecordID: this.PageDossier.MatchedRecordID,
+        RecordDisplayName: this.PageDossier.DisplayName,
+        RecordFields: { ...this.PageDossier.Fields },
+        ExtractedPageSignals: { ...this.PageDossier.Fields },
+      },
+      Facets: [],
+      FieldDiffs: [],
+    };
+  }
+
+  private restoreBuildStampedBrandTheme(): void {
+    this.runtimeHydratedLogos = null;
+    this.HeaderLogoLoadFailed = false;
+    if (typeof document !== 'undefined') {
+      const hydrated = this.brandHydrator.HydrateFromBrandProfile(this.BrandProfile);
+      this.brandHydrator.ApplyThemeToDocument(document, hydrated);
+    }
   }
 
   private initializeColorTheme(): void {
@@ -4157,17 +4821,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     FetchImpl?: typeof fetch;
     bootProbe?: boolean;
   }): Promise<boolean> {
-    const seq = ++this.brandHydrationSeq;
     const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
       options?.ServerUrl ?? this.ConnectedServerUrl,
       this.BrandProfile.DefaultServerUrl,
       this.ManagedPolicy
     );
     const targetServerUrl = serverPolicy.EffectiveServerUrl;
-    if (!targetServerUrl || !serverPolicy.ServerUrlAllowed) {
-      return false;
-    }
-    if (options?.bootProbe && !options.FetchImpl && typeof window !== 'undefined') {
+    if (options?.bootProbe && !options.FetchImpl && typeof window !== 'undefined' && targetServerUrl) {
       const protocol = (window.location?.protocol ?? '').toLowerCase();
       const isExtensionOrigin =
         protocol === 'chrome-extension:' ||
@@ -4180,6 +4840,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
     }
+    const seq = ++this.brandHydrationSeq;
+    if (!targetServerUrl || !serverPolicy.ServerUrlAllowed) {
+      this.restoreBuildStampedBrandTheme();
+      this.cdr.markForCheck();
+      return false;
+    }
     const result = await this.brandHydrator.FetchAndHydrateFromLoginScreen(
       this.BrandProfile,
       targetServerUrl,
@@ -4191,18 +4857,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (seq !== this.brandHydrationSeq) {
       return false;
     }
-    if (result.Source === 'remote') {
-      if (result.Logos) {
-        this.runtimeHydratedLogos = result.Logos;
-        this.HeaderLogoLoadFailed = false;
-      }
-      if (typeof document !== 'undefined') {
-        this.brandHydrator.ApplyThemeToDocument(document, result.Theme);
-      }
-      this.cdr.markForCheck();
-      return true;
+    this.runtimeHydratedLogos = result.Source === 'remote' ? (result.Logos ?? null) : null;
+    this.HeaderLogoLoadFailed = false;
+    if (typeof document !== 'undefined') {
+      this.brandHydrator.ApplyThemeToDocument(document, result.Theme);
     }
-    return false;
+    this.cdr.markForCheck();
+    return result.Source === 'remote';
   }
 
   public OnToggleAuthDrawer(): void {
@@ -4460,6 +5121,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         void chromeApi.windows.remove(pendingWinId).catch(() => {});
       }
     }
+    if (this.activeUndoCaptureHandle) {
+      this.activeUndoCaptureHandle.Dispose();
+      this.activeUndoCaptureHandle = null;
+    }
+    this.clearToastState();
+    this.RecentNotes = [];
+    this.RecentNotesExpanded = false;
+    this.InlineNoteDraft = '';
+    this.LogNoteOpen = false;
+    this.IsSavingNote = false;
+    this.IsSavingFavorite = false;
+    this.savedFavoriteIdsByRecordKey.clear();
+    this.CapturedInboxItems = [];
+    this.InboxCaptureMode = 'private';
+    this.ActiveProviderQuickActions = [];
+    this.brandHydrationSeq += 1;
+    this.restoreBuildStampedBrandTheme();
     this.IsSignedIn = false;
     this.IsProviderReady = false;
     this.GraphQLProvider = null;
@@ -5695,6 +6373,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const scanSeq = existingScanSeq ?? ++this.activeScanSeq;
     const outcome = await this.readActiveTabPageSnapshot(scanSeq);
     if (outcome.Status !== 'ok') {
+      return;
+    }
+
+    if (!this.hasAnyEnabledContextRuleMatchingUrl(outcome.Snapshot.Url)) {
+      this.PageDossier = null;
+      this.MatchedEntityId = null;
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
       return;
     }
 
@@ -7828,6 +8514,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     if (dossier) {
+      const visibleFacets = dossier.Facets.filter((f) => this.isFacetEnabledByConnectedApps(f));
       additionalContext['ExtractedPageSignals'] = dossier.Fields;
       additionalContext[matchedRecordContextKey] = dossier.MatchedInMJ
         ? {
@@ -7835,7 +8522,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             EntityName: dossier.MatchedEntityName,
             RecordID: dossier.MatchedRecordID,
             DisplayName: dossier.DisplayName,
-            RelatedFacets: dossier.Facets.map((f) => ({
+            RelatedFacets: visibleFacets.map((f) => ({
               App: f.App,
               Header: f.Header,
               Badge: f.Badge,
@@ -7933,14 +8620,32 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     if (!this.PageSnapshot && !this.ActiveTabUrl) {
       this.ContextualQuickActions = [];
+      this.ActiveProviderQuickActions = [];
       if (this.hasTemporarySnapshotInvalidation) {
         return;
       }
-      this.AvailablePlaybooks = [];
-      this.SelectedPlaybook = null;
-      this.ActivePlaybookStepIndex = 0;
+      const hasChromeTabsApi = Boolean(this.getChromeApi()?.tabs);
+      if (
+        !hasChromeTabsApi &&
+        this.allConfiguredPlaybooks.length === 0 &&
+        this.IsConnectedAppEnabled('mj-coach-marks')
+      ) {
+        const providerPlaybooks = this.collectEnabledProviderPlaybooks('');
+        this.applyResolvedAvailablePlaybooks(providerPlaybooks);
+      } else {
+        this.AvailablePlaybooks = [];
+        this.SelectedPlaybook = null;
+        this.ActivePlaybookStepIndex = 0;
+      }
       return;
     }
+
+    this.ActiveProviderQuickActions = this.PageSnapshot
+      ? BrowserContextEngine.Instance.GetQuickActionsForContext(
+          this.PageSnapshot,
+          this.buildMatchFromCurrentDossier()
+        )
+      : [];
     const actions: ContextualQuickActionItem[] = [];
     const pageLabel = this.PageDossier?.DisplayName || this.ActiveHostLabel;
     const safeTabUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
@@ -8020,17 +8725,32 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.ContextualQuickActions = actions;
 
-    // Filter / prioritize metadata-configured playbooks for the active URL (ZERO hardcoded playbooks!)
-    const activeUrlLower = (this.ActiveTabUrl || '').toLowerCase();
-    const matchingPlaybooks = this.allConfiguredPlaybooks.filter((pb) => {
-      if (Array.isArray(pb.UrlPatterns) && pb.UrlPatterns.length > 0) {
-        return pb.UrlPatterns.some((pat) => {
-          const clean = pat.replace(/\*/g, '').trim().toLowerCase();
-          return !clean || activeUrlLower.includes(clean);
-        });
+    if (!this.IsConnectedAppEnabled('mj-coach-marks')) {
+      if (this.SelectedPlaybook !== null) {
+        this.invalidatePendingPlaybookExecutions();
       }
-      return true;
-    });
+      this.expectedPlaybookNavigation = null;
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      return;
+    }
+
+    // Filter metadata-configured playbooks when present; otherwise use active provider playbooks
+    const activeUrlLower = (this.ActiveTabUrl || '').toLowerCase();
+    const matchingPlaybooks: BrowserPlaybookDefinition[] =
+      this.allConfiguredPlaybooks.length > 0
+        ? this.allConfiguredPlaybooks.filter((pb) => {
+            if (Array.isArray(pb.UrlPatterns) && pb.UrlPatterns.length > 0) {
+              return pb.UrlPatterns.some((pat) => {
+                const clean = pat.replace(/\*/g, '').trim().toLowerCase();
+                return !clean || activeUrlLower.includes(clean);
+              });
+            }
+            return true;
+          })
+        : this.collectEnabledProviderPlaybooks(this.ActiveTabUrl);
+
     const preserveAcrossExpectedNav =
       this.SelectedPlaybook !== null &&
       !matchingPlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id) &&
@@ -8039,6 +8759,35 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       ? [this.SelectedPlaybook!, ...matchingPlaybooks]
       : matchingPlaybooks;
 
+    this.applyResolvedAvailablePlaybooks(effectivePlaybooks);
+  }
+
+  private collectEnabledProviderPlaybooks(url: string): BrowserPlaybookDefinition[] {
+    if (!this.IsConnectedAppEnabled('mj-coach-marks')) {
+      return [];
+    }
+    const activeProviders =
+      this.ConnectedApps.length > 0
+        ? BrowserContextEngine.Instance.GetActiveContextProviders()
+        : [this.coachMarkPlaybookProvider];
+    const playbooks: BrowserPlaybookDefinition[] = [];
+    const seenIds = new Set<string>();
+    for (const provider of activeProviders) {
+      const contributed =
+        provider instanceof CoachMarkPlaybookProvider
+          ? provider.GetPlaybooksForUrl(url)
+          : provider.GetPlaybooks();
+      for (const pb of contributed) {
+        if (!seenIds.has(pb.Id)) {
+          seenIds.add(pb.Id);
+          playbooks.push(pb);
+        }
+      }
+    }
+    return playbooks;
+  }
+
+  private applyResolvedAvailablePlaybooks(effectivePlaybooks: BrowserPlaybookDefinition[]): void {
     this.AvailablePlaybooks = effectivePlaybooks;
     if (effectivePlaybooks.length === 0) {
       if (this.SelectedPlaybook !== null) {
@@ -9634,6 +10383,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       DomainPolicyPreferencesStore.Instance.ReconcileFromEngine(this.ProviderToUse, this.CurrentUser);
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+      if (this.CurrentUser) {
+        await this.hydrateUserExtensionWorkspaceData(provider, this.CurrentUser, hydrationSeq);
+        if (isStale()) {
+          return;
+        }
+      }
 
       if (this.ActiveConversationId) {
         const targetConvId = this.ActiveConversationId;
@@ -10138,11 +10893,163 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (isBraidingStale()) {
       return dossier;
     }
+
+    const activeSnapUrl = this.PageSnapshot?.Url || this.ActiveTabUrl;
+    if (!this.hasAnyEnabledContextRuleMatchingUrl(activeSnapUrl)) {
+      return {
+        ...dossier,
+        MatchedInMJ: false,
+        MatchedRecordID: null,
+        MatchedEntityName: null,
+        Facets: [],
+      };
+    }
+
     if (this.installedAppNames.length === 0) {
       await this.loadInstalledOpenAppMetadata(hydrationSeq);
       if (isBraidingStale()) {
         return dossier;
       }
+    }
+
+    const shouldPiggybackConversations = !this.IsProviderReady && !this.ActiveConversationId;
+    let convsRes: GraphQLRunViewBatchItem | undefined;
+    let stageCallCount = 0;
+
+    const hydrateConversationIfReady = async (): Promise<void> => {
+      if (
+        !this.IsProviderReady &&
+        convsRes?.Success &&
+        convsRes.Results.length > 0 &&
+        !this.ActiveConversationId &&
+        startConvLoadSeq === this.conversationLoadSeq &&
+        !isBraidingStale()
+      ) {
+        const latestConv = convsRes.Results[0];
+        if (latestConv['ID']) {
+          const nextConvId = String(latestConv['ID']);
+          this.setActiveConversationSelection(nextConvId);
+          const convSeq = this.conversationLoadSeq;
+          this.ActiveConversationName = String(latestConv['Name'] ?? 'Active Conversation');
+          await this.loadLightweightConversationMessages(nextConvId, hydrationSeq, convSeq);
+        }
+      }
+    };
+
+    if (this.PageSnapshot && BrowserContextEngine.Instance.GetContextRules().length > 0) {
+      BrowserContextEngine.Instance.Configure({
+        ViewRunner: {
+          RunViews: async (params) => {
+            if (isBraidingStale()) {
+              return params.map(() => ({
+                Success: false,
+                Results: [],
+                TotalRowCount: 0,
+              }));
+            }
+            stageCallCount += 1;
+            const inputs: Array<{
+              EntityName: string;
+              ExtraFilter?: string;
+              OrderBy?: string;
+              MaxRows?: number;
+            }> = params.map((p) => ({
+              EntityName: p.EntityName ?? '',
+              ExtraFilter: typeof p.ExtraFilter === 'string' ? p.ExtraFilter : undefined,
+              OrderBy: typeof p.OrderBy === 'string' ? p.OrderBy : undefined,
+              MaxRows: p.MaxRows,
+            }));
+            const appendConversations = stageCallCount === 1 && shouldPiggybackConversations;
+            if (appendConversations) {
+              inputs.push({
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: '',
+                OrderBy: '__mj_UpdatedAt DESC',
+                MaxRows: 5,
+              });
+            }
+            const batchRes = await this.runViewsViaGraphQL(inputs, hydrationSeq);
+            if (!batchRes) {
+              return params.map(() => ({
+                Success: false,
+                Results: [],
+                TotalRowCount: 0,
+              }));
+            }
+            if (appendConversations) {
+              convsRes = batchRes[params.length];
+            }
+            return params.map((_, idx) => {
+              const item = batchRes[idx];
+              return {
+                Success: Boolean(item?.Success),
+                Results: item?.Results ?? [],
+                TotalRowCount: item?.TotalRowCount ?? 0,
+                ErrorMessage: item?.ErrorMessage,
+              };
+            });
+          },
+        },
+      });
+
+      const braided = await BrowserContextEngine.Instance.ResolveBraidedContext(this.PageSnapshot);
+      if (isBraidingStale()) {
+        return dossier;
+      }
+
+      await hydrateConversationIfReady();
+      if (isBraidingStale()) {
+        return dossier;
+      }
+
+      if (braided.Matches.length > 0) {
+        const primary = braided.Matches[0];
+        dossier.MatchedInMJ = true;
+        dossier.MatchedRecordID = primary.Anchor.RecordID || null;
+        dossier.MatchedEntityName = primary.Anchor.EntityName;
+        dossier.RuleName = primary.Anchor.RuleName;
+        dossier.EntityType = primary.Anchor.EntityName;
+        if (primary.Anchor.RecordDisplayName) {
+          dossier.DisplayName = primary.Anchor.RecordDisplayName;
+        }
+
+        const facetGroups: LiveBraidedFacetGroup[] = [];
+        for (const facetRes of primary.Facets) {
+          if (facetRes.Items.length === 0) {
+            continue;
+          }
+          const group: LiveBraidedFacetGroup = {
+            App: facetRes.OpenAppSlug || `${this.PlatformDisplayName} App`,
+            Header: facetRes.HeaderTitle,
+            Badge: `${facetRes.TotalCount} in ${this.PlatformDisplayName}`,
+            ProviderKey: facetRes.ProviderKey,
+            OpenAppSlug: facetRes.OpenAppSlug,
+            Items: facetRes.Items.map((item) => ({
+              RecordID: item.RecordID,
+              EntityName: facetRes.EntityName,
+              Title: item.Title,
+              Subtitle: item.Subtitle || facetRes.EntityName,
+              Badge: item.Badge || `${this.PlatformDisplayName} Live`,
+            })),
+          };
+          if (this.isFacetEnabledByConnectedApps(group)) {
+            facetGroups.push(group);
+          }
+        }
+
+        const extraDynamicFacets = await this.resolveEnabledDynamicEntityFacets(
+          primary.Anchor.EntityName,
+          dossier.TargetEntityName,
+          primary.Anchor.RecordID,
+          facetGroups,
+          hydrationSeq,
+          isBraidingStale
+        );
+        if (!isBraidingStale()) {
+          dossier.Facets = [...facetGroups, ...extraDynamicFacets];
+        }
+      }
+      return dossier;
     }
 
     const matchingRule = this.dynamicContextRules.find((r) => {
@@ -10165,7 +11072,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MaxRows: 5,
       },
     ];
-    if (!this.IsProviderReady) {
+    if (shouldPiggybackConversations) {
       stage1Inputs.push({
         EntityName: 'MJ: Conversations',
         ExtraFilter: '',
@@ -10180,27 +11087,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const anchorRes = stage1Res[0];
-    const convsRes = stage1Res[1];
-
-    if (
-      !this.IsProviderReady &&
-      convsRes?.Success &&
-      convsRes.Results.length > 0 &&
-      !this.ActiveConversationId &&
-      startConvLoadSeq === this.conversationLoadSeq &&
-      !isBraidingStale()
-    ) {
-      const latestConv = convsRes.Results[0];
-      if (latestConv['ID']) {
-        const nextConvId = String(latestConv['ID']);
-        this.setActiveConversationSelection(nextConvId);
-        const convSeq = this.conversationLoadSeq;
-        this.ActiveConversationName = String(latestConv['Name'] ?? 'Active Conversation');
-        await this.loadLightweightConversationMessages(nextConvId, hydrationSeq, convSeq);
-        if (isBraidingStale()) {
-          return dossier;
-        }
-      }
+    convsRes = stage1Res[1];
+    await hydrateConversationIfReady();
+    if (isBraidingStale()) {
+      return dossier;
     }
 
     if (anchorRes?.Success && anchorRes.Results.length > 0) {
@@ -10215,67 +11105,118 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       dossier.EntityType = anchorEntity;
 
-      const matchingFacets = this.dynamicEntityFacets.filter((f) => {
-        const parent = f.AnchorEntityName || f.ParentEntityName || '';
-        return parent === anchorEntity || parent === dossier.TargetEntityName;
-      });
-
-      if (matchingFacets.length > 0 && matchedId) {
-        const safeId = EscapeSQLString(matchedId);
-        const stage2Inputs = matchingFacets.map((f) => {
-          const rawTemplate = f.Query?.FilterTemplate || f.ForeignKeyFilterTemplate || '';
-          const filter = rawTemplate
-            ? rawTemplate.replace(/\{\{?AnchorRecordID\}?\}/g, () => safeId)
-            : f.ForeignKeyField
-              ? `${f.ForeignKeyField} = '${safeId}'`
-              : '';
-          return {
-            EntityName: f.Query?.EntityName || f.FacetEntityName || f.RelatedEntityName || 'People',
-            ExtraFilter: filter,
-            OrderBy: f.Query?.OrderBy || f.OrderBy || '',
-            MaxRows: f.Query?.MaxRows || f.MaxRecords || 5,
-          };
-        });
-
-        const stage2Res = await this.runViewsViaGraphQL(stage2Inputs, hydrationSeq);
-        if (stage2Res && !isBraidingStale()) {
-          const facetGroups: LiveBraidedFacetGroup[] = [];
-          stage2Res.forEach((rv, idx) => {
-            const spec = matchingFacets[idx];
-            if (rv?.Success && rv.Results.length > 0) {
-              const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
-              facetGroups.push({
-                App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
-                Header: spec.HeaderLabel || spec.Title || facetEntity,
-                Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
-                Items: rv.Results.map((row) => ({
-                  RecordID: String(row['ID'] ?? ''),
-                  EntityName: facetEntity,
-                  Title: String(
-                    (spec.TitleField ? row[spec.TitleField] : undefined) ??
-                      row['Name'] ??
-                      row['FullName'] ??
-                      row['Title'] ??
-                      row['ID'] ??
-                      'Record'
-                  ),
-                  Subtitle: String(
-                    (spec.SubtitleField ? row[spec.SubtitleField] : undefined) ??
-                      row['Status'] ??
-                      row['Title'] ??
-                      facetEntity
-                  ),
-                  Badge: String((spec.BadgeField ? row[spec.BadgeField] : undefined) ?? `${this.PlatformDisplayName} Live`),
-                })),
-              });
-            }
-          });
-          dossier.Facets = facetGroups;
+      if (matchedId) {
+        const dynamicGroups = await this.resolveEnabledDynamicEntityFacets(
+          anchorEntity,
+          dossier.TargetEntityName,
+          matchedId,
+          [],
+          hydrationSeq,
+          isBraidingStale
+        );
+        if (!isBraidingStale()) {
+          dossier.Facets = dynamicGroups;
         }
       }
     }
 
     return dossier;
+  }
+
+  private async resolveEnabledDynamicEntityFacets(
+    anchorEntity: string,
+    targetEntityName: string,
+    matchedId: string,
+    existingGroups: LiveBraidedFacetGroup[],
+    hydrationSeq: number,
+    isBraidingStale: () => boolean
+  ): Promise<LiveBraidedFacetGroup[]> {
+    if (!matchedId || this.dynamicEntityFacets.length === 0) {
+      return [];
+    }
+    const existingHeaders = new Set(existingGroups.map((g) => g.Header.toLowerCase()));
+    const matchingFacets = this.dynamicEntityFacets.filter((f) => {
+      const parent = f.AnchorEntityName || f.ParentEntityName || '';
+      const parentMatches =
+        parent === anchorEntity ||
+        parent === targetEntityName ||
+        anchorEntity.toLowerCase().endsWith(`: ${parent.toLowerCase()}`);
+      if (!parentMatches) {
+        return false;
+      }
+      const facetEntity = f.Query?.EntityName || f.FacetEntityName || f.RelatedEntityName || 'Records';
+      const header = f.HeaderLabel || f.Title || facetEntity;
+      if (existingHeaders.has(header.toLowerCase())) {
+        return false;
+      }
+      return this.isFacetEnabledByConnectedApps({
+        App: f.ApplicationName || f.SourceApp || '',
+        Header: header,
+        Badge: '',
+        Items: [{ RecordID: '', EntityName: facetEntity, Title: '', Subtitle: '', Badge: '' }],
+      });
+    });
+
+    if (matchingFacets.length === 0) {
+      return [];
+    }
+
+    const safeId = EscapeSQLString(matchedId);
+    const stage2Inputs = matchingFacets.map((f) => {
+      const rawTemplate = f.Query?.FilterTemplate || f.ForeignKeyFilterTemplate || '';
+      const filter = rawTemplate
+        ? rawTemplate.replace(/\{\{?AnchorRecordID\}?\}/g, () => safeId)
+        : f.ForeignKeyField
+          ? `${f.ForeignKeyField} = '${safeId}'`
+          : '';
+      return {
+        EntityName: f.Query?.EntityName || f.FacetEntityName || f.RelatedEntityName || 'People',
+        ExtraFilter: filter,
+        OrderBy: f.Query?.OrderBy || f.OrderBy || '',
+        MaxRows: f.Query?.MaxRows || f.MaxRecords || 5,
+      };
+    });
+
+    const stage2Res = await this.runViewsViaGraphQL(stage2Inputs, hydrationSeq);
+    if (!stage2Res || isBraidingStale()) {
+      return [];
+    }
+
+    const facetGroups: LiveBraidedFacetGroup[] = [];
+    stage2Res.forEach((rv, idx) => {
+      const spec = matchingFacets[idx];
+      if (rv?.Success && rv.Results.length > 0) {
+        const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
+        const group: LiveBraidedFacetGroup = {
+          App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
+          Header: spec.HeaderLabel || spec.Title || facetEntity,
+          Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
+          Items: rv.Results.map((row) => ({
+            RecordID: String(row['ID'] ?? ''),
+            EntityName: facetEntity,
+            Title: String(
+              (spec.TitleField ? row[spec.TitleField] : undefined) ??
+                row['Name'] ??
+                row['FullName'] ??
+                row['Title'] ??
+                row['ID'] ??
+                'Record'
+            ),
+            Subtitle: String(
+              (spec.SubtitleField ? row[spec.SubtitleField] : undefined) ??
+                row['Status'] ??
+                row['Title'] ??
+                facetEntity
+            ),
+            Badge: String((spec.BadgeField ? row[spec.BadgeField] : undefined) ?? `${this.PlatformDisplayName} Live`),
+          })),
+        };
+        if (this.isFacetEnabledByConnectedApps(group)) {
+          facetGroups.push(group);
+        }
+      }
+    });
+    return facetGroups;
   }
 
   private matchesOAuthRedirectTarget(rawUrl: string, expectedRedirectUri: string): boolean {

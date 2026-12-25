@@ -86,11 +86,15 @@ export interface UndoableInboxCaptureHandle {
     Draft: InboxCaptureDraft;
     /** Cancels the capture if still within the 10-second undo window; returns `true` when undone. */
     Undo: () => boolean;
+    /** Immediately finalizes a pending capture (e.g. before a second capture or panel teardown). */
+    FlushNow: () => void;
     /** Returns `true` if the capture has already been undone. */
     IsUndone: () => boolean;
-    /** Returns `true` if the 10-second undo window is still open and not undone. */
+    /** Returns `true` if the capture has already been finalized. */
+    IsFinalized: () => boolean;
+    /** Returns `true` if the 10-second undo window is still open and not undone or finalized. */
     CanUndo: () => boolean;
-    /** Clears any internal expiration timer cleanly. */
+    /** Clears any internal expiration timer cleanly without firing `OnFinalized`. */
     Dispose: () => void;
 }
 
@@ -109,6 +113,7 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
     public readonly FriendlyDescription = 'Auto-match people on LinkedIn and view their profile details';
     public readonly DisplayName = 'LinkedIn Person Context';
     public readonly Priority = 10;
+    public override readonly IconClass = 'fa-solid fa-users';
 
     private readonly extractor = new LinkedInPageExtractor();
 
@@ -133,39 +138,7 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
     }
 
     public override GetEntityFacets(): BrowserEntityFacetSpec[] {
-        return [
-            {
-                AnchorEntityName: 'MJ_BizApps_Common: People',
-                FacetEntityName: 'Deals',
-                ForeignKeyField: 'PrimaryContactID',
-                ExtraFilter: "Stage NOT IN ('Closed Won', 'Closed Lost')",
-                OrderBy: 'CloseDate ASC',
-                MaxRecords: 5,
-                CardTemplate: {
-                    HeaderTitle: 'Deals',
-                    Icon: 'fa-solid fa-handshake',
-                    TitleField: 'Name',
-                    SubtitleField: 'Stage',
-                    BadgeField: 'Amount',
-                    SummaryFields: ['CloseDate'],
-                },
-            },
-            {
-                AnchorEntityName: 'MJ_BizApps_Common: People',
-                FacetEntityName: 'Event Registrations',
-                ForeignKeyField: 'AttendeeID',
-                OrderBy: 'EventDate DESC',
-                MaxRecords: 5,
-                CardTemplate: {
-                    HeaderTitle: 'Upcoming Events',
-                    Icon: 'fa-solid fa-calendar-check',
-                    TitleField: 'EventName',
-                    SubtitleField: 'RegistrationType',
-                    BadgeField: 'AttendanceStatus',
-                    SummaryFields: ['EventDate'],
-                },
-            },
-        ];
+        return [];
     }
 
     public override GetCustomExtractor(): BaseBrowserPageExtractor {
@@ -251,6 +224,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
     public readonly FriendlyDescription = 'Match company websites to organizations, key contacts, and renewals';
     public readonly DisplayName = 'Company Website Organization Context';
     public readonly Priority = 50;
+    public override readonly IconClass = 'fa-solid fa-building';
 
     private readonly extractor = new StandardPageExtractor();
 
@@ -378,6 +352,7 @@ export class CoachMarkPlaybookProvider extends BaseExtensionContextProvider {
     public readonly FriendlyDescription = 'Show step-by-step walkthroughs and highlights on portals';
     public readonly DisplayName = 'Coach-Mark Playbooks';
     public readonly Priority = 30;
+    public override readonly IconClass = 'fa-solid fa-compass';
 
     private readonly playbooks: BrowserPlaybookDefinition[] = [...REFERENCE_BROWSER_PLAYBOOKS];
 
@@ -530,6 +505,7 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     public readonly FriendlyDescription = 'Save emails and pages directly to records and your inbox';
     public readonly DisplayName = 'Unified Inbox Capture';
     public readonly Priority = 20;
+    public override readonly IconClass = 'fa-solid fa-envelope';
 
     private captureCounter = 0;
 
@@ -632,6 +608,15 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
             }
         };
 
+        const finalizeOnce = (): void => {
+            if (undone || finalized) {
+                return;
+            }
+            finalized = true;
+            clearPendingTimer();
+            callbacks?.OnFinalized?.(draft);
+        };
+
         return {
             Draft: draft,
             Undo: (): boolean => {
@@ -643,7 +628,11 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
                 callbacks?.OnUndo?.(draft);
                 return true;
             },
+            FlushNow: (): void => {
+                finalizeOnce();
+            },
             IsUndone: (): boolean => undone,
+            IsFinalized: (): boolean => finalized,
             CanUndo: (): boolean => !undone && !finalized && Date.now() <= expiresAtMs,
             Dispose: (): void => {
                 clearPendingTimer();
@@ -689,8 +678,109 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     }
 }
 
+// ─── 5. SalesDealsFacetProvider & 6. EventsRegistrationsFacetProvider ──────────
+
 /**
- * Prevents tree-shaking of all four reference {@link BaseExtensionContextProvider}
+ * Stage 2 Facet Provider: Braids open CRM Deals onto matched People and Organizations records.
+ */
+@RegisterClass(BaseExtensionContextProvider, 'SalesDealsFacetProvider')
+export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
+    public readonly ProviderKey = 'bizapps-sales';
+    public readonly OpenAppSlug = 'bizapps-sales';
+    public readonly FriendlyName = 'Sales & Deals';
+    public readonly FriendlyDescription = 'Show active deals, values, and close dates';
+    public readonly DisplayName = 'Sales & Deals Facets';
+    public readonly Priority = 40;
+    public override readonly IconClass = 'fa-solid fa-briefcase';
+
+    public override GetContextRules(): BrowserContextRuleSpec[] {
+        return [];
+    }
+
+    public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+        return [
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: People',
+                FacetEntityName: 'Deals',
+                ForeignKeyField: 'PrimaryContactID',
+                ExtraFilter: "Stage NOT IN ('Closed Won', 'Closed Lost')",
+                OrderBy: 'CloseDate ASC',
+                MaxRecords: 5,
+                ProviderKey: this.ProviderKey,
+                OpenAppSlug: this.OpenAppSlug,
+                CardTemplate: {
+                    HeaderTitle: 'Deals',
+                    Icon: 'fa-solid fa-handshake',
+                    TitleField: 'Name',
+                    SubtitleField: 'Stage',
+                    BadgeField: 'Amount',
+                    SummaryFields: ['CloseDate'],
+                },
+            },
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: Organizations',
+                FacetEntityName: 'Deals',
+                ForeignKeyField: 'OrganizationID',
+                ExtraFilter: "Stage NOT IN ('Closed Won', 'Closed Lost')",
+                OrderBy: 'CloseDate ASC',
+                MaxRecords: 5,
+                ProviderKey: this.ProviderKey,
+                OpenAppSlug: this.OpenAppSlug,
+                CardTemplate: {
+                    HeaderTitle: 'Deals',
+                    Icon: 'fa-solid fa-handshake',
+                    TitleField: 'Name',
+                    SubtitleField: 'Stage',
+                    BadgeField: 'Amount',
+                    SummaryFields: ['CloseDate'],
+                },
+            },
+        ];
+    }
+}
+
+/**
+ * Stage 2 Facet Provider: Braids upcoming Event Registrations and badge statuses onto matched People.
+ */
+@RegisterClass(BaseExtensionContextProvider, 'EventsRegistrationsFacetProvider')
+export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvider {
+    public readonly ProviderKey = 'bizapps-events';
+    public readonly OpenAppSlug = 'bizapps-events';
+    public readonly FriendlyName = 'Events & Badges';
+    public readonly FriendlyDescription = 'Show event registrations, badges, and sessions';
+    public readonly DisplayName = 'Events & Registrations Facets';
+    public readonly Priority = 45;
+    public override readonly IconClass = 'fa-solid fa-calendar-check';
+
+    public override GetContextRules(): BrowserContextRuleSpec[] {
+        return [];
+    }
+
+    public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+        return [
+            {
+                AnchorEntityName: 'MJ_BizApps_Common: People',
+                FacetEntityName: 'Event Registrations',
+                ForeignKeyField: 'AttendeeID',
+                OrderBy: 'EventDate DESC',
+                MaxRecords: 5,
+                ProviderKey: this.ProviderKey,
+                OpenAppSlug: this.OpenAppSlug,
+                CardTemplate: {
+                    HeaderTitle: 'Upcoming Events',
+                    Icon: 'fa-solid fa-calendar-check',
+                    TitleField: 'EventName',
+                    SubtitleField: 'RegistrationType',
+                    BadgeField: 'AttendanceStatus',
+                    SummaryFields: ['EventDate'],
+                },
+            },
+        ];
+    }
+}
+
+/**
+ * Prevents tree-shaking of all built-in reference {@link BaseExtensionContextProvider}
  * `@RegisterClass` registrations.
  */
 export function LoadReferenceExtensionContextProviders(): void {
@@ -699,4 +789,6 @@ export function LoadReferenceExtensionContextProviders(): void {
     void CompanyWebsiteOrgProvider;
     void CoachMarkPlaybookProvider;
     void InboxCaptureProvider;
+    void SalesDealsFacetProvider;
+    void EventsRegistrationsFacetProvider;
 }

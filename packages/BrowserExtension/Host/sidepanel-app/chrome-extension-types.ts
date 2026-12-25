@@ -53,6 +53,8 @@ export interface LiveBraidedFacetGroup {
   App: string;
   Header: string;
   Badge: string;
+  ProviderKey?: string;
+  OpenAppSlug?: string;
   Items: LiveBraidedFacetItem[];
 }
 
@@ -126,6 +128,7 @@ export interface ContextualQuickActionItem {
 export interface ConnectedAppProviderItem {
   Key: string;
   ProviderKeys: string[];
+  AllowedProviderKeys?: string[];
   OpenAppSlug: string;
   FriendlyName: string;
   FriendlyDescription: string;
@@ -142,8 +145,12 @@ export interface ConnectedAppProviderItem {
 export interface SidePanelRecentNote {
   Id: string;
   CreatedAtLabel: string;
+  CreatedAtIso?: string;
   Text: string;
   EntityLabel: string;
+  EntityName?: string | null;
+  RecordID?: string | null;
+  PageUrl?: string;
 }
 
 /**
@@ -158,6 +165,8 @@ export interface SidePanelInboxCaptureItem {
   EntityLabel: string;
   VisibilityLabel: 'Only Me' | 'Share With Team';
   VisibilityMode: 'private' | 'shared';
+  Status?: 'pending' | 'saved' | 'failed';
+  PersistedRecordID?: string | null;
 }
 
 /**

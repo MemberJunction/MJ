@@ -18,6 +18,7 @@ import type {
     ExtensionOAuthProviderKind,
     ExtensionRunPrivacyMode,
 } from '../types/extension-types.js';
+import { IsValidContextProviderAllowlistKey } from '../braiding/BaseExtensionContextProvider.js';
 
 /**
  * Strongly typed field descriptor inside {@link BrandProfileSchema}.
@@ -391,12 +392,12 @@ export const BrandProfileSchema = {
         Required: false,
         Description: 'Relative path to a single SVG or PNG icon source rasterized to 16/32/48/128px PNGs.',
     },
-    /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
+    /** Runtime allowlist of enabled context provider keys, Open App slugs, or shorthand aliases. */
     EnabledContextProviders: {
         Name: 'EnabledContextProviders',
         Type: 'array',
         Required: false,
-        Description: 'Declarative metadata reserved for future browser context-provider selection; not yet enforced at runtime.',
+        Description: 'Runtime allowlist of enabled context provider keys, Open App slugs, or shorthand aliases enforced by ExtensionContextProviderRegistry and Connected Apps.',
     },
     /** Theme engine color and typography seeds. */
     ThemeSeeds: {
@@ -755,6 +756,15 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         throw new Error('BrandProfile.BlockedDomains must be a string array.');
     }
     const enabledContextProviders = assertOptionalStringArray(input, 'EnabledContextProviders', false);
+    if (enabledContextProviders) {
+        for (const key of enabledContextProviders) {
+            if (!IsValidContextProviderAllowlistKey(key)) {
+                throw new Error(
+                    `BrandProfile.EnabledContextProviders contains invalid provider key "${key}": must be a non-empty alphanumeric slug or key.`
+                );
+            }
+        }
+    }
 
     let sourceIconSvgPath: string | undefined;
     if (input['SourceIconSvgPath'] !== undefined) {

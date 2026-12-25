@@ -1,19 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    BaseBrowserPageExtractor,
     BaseExtensionContextProvider,
     BrowserContextEngine,
     CoachMarkPlaybookProvider,
     CompanyWebsiteOrgProvider,
+    EventsRegistrationsFacetProvider,
     ExtensionContextProviderRegistry,
     InboxCaptureProvider,
     LinkedInPersonContextProvider,
     LoadReferenceExtensionContextProviders,
+    ResolveContextProviderAllowlistKeys,
     RuntimeBrandKitHydrator,
+    SalesDealsFacetProvider,
+    ValidateBrandProfileSchema,
     type BrowserContextRuleSpec,
     type BrowserEntityFacetSpec,
     type BrowserPageStateSnapshot,
     type ExtensionBrandProfile,
     type ExtensionQuickAction,
+    type ExtractedPageSignals,
     type IBrowserEntityViewRunner,
 } from '../index.js';
 import type { RunViewParams } from '@memberjunction/core';
@@ -55,15 +61,21 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(keys).toContain('linkedin-person');
         expect(keys).toContain('inbox-capture');
         expect(keys).toContain('coach-mark-playbooks');
+        expect(keys).toContain('bizapps-sales');
+        expect(keys).toContain('bizapps-events');
         expect(keys).toContain('company-website-org');
 
         const linkedinIdx = keys.indexOf('linkedin-person');
         const inboxIdx = keys.indexOf('inbox-capture');
         const coachIdx = keys.indexOf('coach-mark-playbooks');
+        const salesIdx = keys.indexOf('bizapps-sales');
+        const eventsIdx = keys.indexOf('bizapps-events');
         const companyIdx = keys.indexOf('company-website-org');
         expect(linkedinIdx).toBeLessThan(inboxIdx);
         expect(inboxIdx).toBeLessThan(coachIdx);
-        expect(coachIdx).toBeLessThan(companyIdx);
+        expect(coachIdx).toBeLessThan(salesIdx);
+        expect(salesIdx).toBeLessThan(eventsIdx);
+        expect(eventsIdx).toBeLessThan(companyIdx);
     });
 
     it('filters active providers by enabledKeys and builds merged Stage 1/Stage 2 braiding config', () => {
@@ -128,7 +140,12 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
 
         const engine = BrowserContextEngine.Instance;
         engine.ConfigureFromProviders({
-            EnabledProviderKeys: ['linkedin-person', 'company-website-org'],
+            EnabledProviderKeys: [
+                'linkedin-person',
+                'company-website-org',
+                'bizapps-sales',
+                'bizapps-events',
+            ],
             ViewRunner: mockRunner,
         });
 
@@ -138,6 +155,20 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(payload.Matches[0].Anchor.EntityName).toBe('MJ_BizApps_Common: People');
         expect(payload.Matches[0].Anchor.RecordDisplayName).toBe('Henri Dubois');
         expect(payload.Matches[0].Facets.map((f) => f.HeaderTitle)).toEqual(['Deals', 'Upcoming Events']);
+        expect(payload.Matches[0].Facets.map((f) => f.OpenAppSlug)).toEqual([
+            'bizapps-sales',
+            'bizapps-events',
+        ]);
+
+        // Excluding bizapps-sales omits Deals from Stage 2 completely
+        calls.length = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-events'],
+            ViewRunner: mockRunner,
+        });
+        const withoutSales = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        expect(calls.length).toBe(2);
+        expect(withoutSales.Matches[0].Facets.map((f) => f.HeaderTitle)).toEqual(['Upcoming Events']);
 
         // Execute LinkedIn quick actions via BrowserContextEngine.GetQuickActionsForContext
         const actions = engine.GetQuickActionsForContext(payload.PageSnapshot, payload.Matches[0]);
@@ -341,5 +372,191 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         );
         expect(fallback.Source).toBe('fallback');
         expect(fallback.Theme.BrandName).toBe('Acme Assist');
+    });
+
+    it('F-6: BrowserContextEngine.RegisterContextProvider replaces existing provider rules, facets, and custom extractors without duplication', async () => {
+        class TestCustomExtractor extends BaseBrowserPageExtractor {
+            public constructor(private readonly tagValue: string) {
+                super();
+            }
+
+            public override Extract(
+                snapshot: BrowserPageStateSnapshot,
+                _rule: BrowserContextRuleSpec
+            ): ExtractedPageSignals {
+                return {
+                    SignalsByKey: { FullUrl: snapshot.Url, signal_0: this.tagValue },
+                    CandidateEntityFields: { Tag: this.tagValue },
+                };
+            }
+        }
+
+        class VersionedProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'dup-check-provider';
+            public readonly OpenAppSlug = 'dup-check-app';
+            public readonly FriendlyName = 'Dup Check';
+            public readonly FriendlyDescription = 'Verifies no duplicate rules or facets on re-register';
+            public readonly DisplayName = 'Dup Check Provider';
+            public readonly Priority = 15;
+
+            public constructor(
+                private readonly ruleSuffix: string,
+                private readonly facetTitle: string,
+                private readonly extractorTag: string
+            ) {
+                super();
+            }
+
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: `Dup Check Rule ${this.ruleSuffix}`,
+                        UrlPattern: '*://dup.example.org/*',
+                        Signals: [{ Source: 'FullUrl', Normalize: 'StripTrailingSlash' }],
+                        TargetEntityName: 'DupAnchor',
+                        LookupFilterTemplate: "Tag = '{{signal_0}}'",
+                    },
+                ];
+            }
+
+            public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                return [
+                    {
+                        AnchorEntityName: 'DupAnchor',
+                        FacetEntityName: 'DupFacet',
+                        ForeignKeyField: 'AnchorID',
+                        CardTemplate: {
+                            HeaderTitle: this.facetTitle,
+                            TitleField: 'Name',
+                        },
+                    },
+                ];
+            }
+
+            public override GetCustomExtractor(): BaseBrowserPageExtractor {
+                return new TestCustomExtractor(this.extractorTag);
+            }
+        }
+
+        const calls: RunViewParams[][] = [];
+        const runner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                calls.push(params);
+                if (calls.length === 1) {
+                    return params.map(() => ({
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'anchor-1', Name: 'Dup Anchor 1' }],
+                    }));
+                }
+                return params.map(() => ({
+                    Success: true,
+                    TotalRowCount: 1,
+                    Results: [{ ID: 'facet-1', Name: 'Facet Row 1' }],
+                }));
+            },
+        };
+
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: [],
+            ViewRunner: runner,
+        });
+
+        const v1 = new VersionedProvider('v1', 'Facet V1', 'tag-v1');
+        const v2 = new VersionedProvider('v2', 'Facet V2', 'tag-v2');
+        engine.RegisterContextProvider(v1);
+        engine.RegisterContextProvider(v2);
+
+        expect(engine.GetContextRules().length).toBe(1);
+        expect(engine.GetContextRules()[0].Name).toBe('Dup Check Rule v2');
+        expect(engine.GetEntityFacets().length).toBe(1);
+        expect(engine.GetEntityFacets()[0].CardTemplate.HeaderTitle).toBe('Facet V2');
+
+        const payload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://dup.example.org/item/1',
+                Hostname: 'dup.example.org',
+            })
+        );
+        expect(calls.length).toBe(2);
+        expect(calls[0].length).toBe(1);
+        expect(calls[0][0].ExtraFilter).toBe("Tag = 'tag-v2'");
+        expect(calls[1].length).toBe(1);
+        expect(payload.Matches.length).toBe(1);
+        expect(payload.Matches[0].Facets.map((f) => f.HeaderTitle)).toEqual(['Facet V2']);
+
+        // Also verify re-registering a key already included via ConfigureFromProviders does not duplicate
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['dup-check-provider'],
+            ViewRunner: runner,
+        });
+        engine.RegisterContextProvider(new VersionedProvider('v3', 'Facet V3', 'tag-v3'));
+        expect(engine.GetContextRules().length).toBe(1);
+        expect(engine.GetEntityFacets().length).toBe(1);
+        expect(engine.GetContextRules()[0].Name).toBe('Dup Check Rule v3');
+    });
+
+    it('F-3 & F-1 Core: resolves EnabledContextProviders aliases and flushes pending InboxCaptureHandle via FlushNow', () => {
+        const expanded = ResolveContextProviderAllowlistKeys(['linkedin', 'hubspot']);
+        expect(expanded.has('linkedin-person')).toBe(true);
+        expect(expanded.has('bizapps-sales')).toBe(true);
+        expect(expanded.has('coach-mark-playbooks')).toBe(true);
+
+        const active = ExtensionContextProviderRegistry.Instance.GetActiveProviders(['linkedin', 'hubspot']);
+        const activeKeys = active.map((p) => p.ProviderKey);
+        expect(activeKeys).toContain('linkedin-person');
+        expect(activeKeys).toContain('bizapps-sales');
+        expect(activeKeys).toContain('coach-mark-playbooks');
+        expect(activeKeys).not.toContain('inbox-capture');
+
+        expect(() =>
+            ValidateBrandProfileSchema({
+                BrandSlug: 'alias-check',
+                BrandName: 'Alias Check',
+                ShortName: 'Alias',
+                Version: '6.3.0',
+                Description: 'Validates EnabledContextProviders keys.',
+                AssistantDisplayName: 'Assist',
+                Tagline: 'Aliases',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['https://portal.example.com/*'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                EnabledContextProviders: ['invalid key with spaces!'],
+                ThemeSeeds: { primary: '#0076B6' },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            })
+        ).toThrow(/EnabledContextProviders/i);
+
+        // Separate Sales & Events providers exist with expected keys
+        expect(new SalesDealsFacetProvider().ProviderKey).toBe('bizapps-sales');
+        expect(new EventsRegistrationsFacetProvider().ProviderKey).toBe('bizapps-events');
+
+        // FlushNow commits immediately once and disables subsequent Undo
+        const inboxProvider = new InboxCaptureProvider();
+        const draft = inboxProvider.CreateCaptureDraft({
+            Snapshot: createPageSnapshot({ Url: 'https://mail.google.com/mail/u/0/#inbox/xyz' }),
+            Mode: 'private',
+        });
+        const onFinalized = vi.fn();
+        const onUndo = vi.fn();
+        const handle = inboxProvider.CreateUndoableCapture(draft, {
+            OnFinalized: onFinalized,
+            OnUndo: onUndo,
+        });
+        handle.FlushNow();
+        handle.FlushNow();
+        expect(onFinalized).toHaveBeenCalledTimes(1);
+        expect(handle.IsFinalized()).toBe(true);
+        expect(handle.CanUndo()).toBe(false);
+        expect(handle.Undo()).toBe(false);
+        expect(onUndo).not.toHaveBeenCalled();
     });
 });
