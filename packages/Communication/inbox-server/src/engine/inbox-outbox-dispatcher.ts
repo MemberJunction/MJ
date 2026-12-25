@@ -128,22 +128,45 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     let rejectedCancelledCount = 0;
 
     for (const ownerId of ownerIds) {
-      const ownerUser = await this.loadOwnerUser(ownerId);
-      if (!ownerUser) {
-        errors.push(`Could not load owning user '${ownerId}' for Inbox outbox dispatch.`);
-        continue;
+      try {
+        const ownerUser = await this.loadOwnerUser(ownerId);
+        if (!ownerUser) {
+          errors.push(`Could not load owning user '${ownerId}' for Inbox outbox dispatch.`);
+          continue;
+        }
+        if (!ownerUser.IsActive) {
+          const cancelled = await service.CancelPendingForInactiveUser(provider, discoveryUser, ownerId);
+          rejectedCancelledCount += cancelled;
+          continue;
+        }
+        ownersProcessed++;
+        try {
+          flushedCount += await service.FlushDueOutboxMessages(provider, ownerUser, now, (msg) => {
+            errors.push(msg);
+          });
+        } catch (flushErr) {
+          const detail = flushErr instanceof Error ? flushErr.message : String(flushErr);
+          const msg = `Inbox outbox flush failed for owner '${ownerId}': ${detail}`;
+          LogError(msg);
+          errors.push(msg);
+        }
+        try {
+          const approvalOutcome = await service.ProcessApprovedSendRequests(provider, ownerUser);
+          approvedSentCount += approvalOutcome.SentCount;
+          rejectedCancelledCount += approvalOutcome.CancelledCount;
+          errors.push(...approvalOutcome.Errors);
+        } catch (approvalErr) {
+          const detail = approvalErr instanceof Error ? approvalErr.message : String(approvalErr);
+          const msg = `Inbox approval processing failed for owner '${ownerId}': ${detail}`;
+          LogError(msg);
+          errors.push(msg);
+        }
+      } catch (ownerErr) {
+        const detail = ownerErr instanceof Error ? ownerErr.message : String(ownerErr);
+        const msg = `Inbox outbox sweep failed for owner '${ownerId}': ${detail}`;
+        LogError(msg);
+        errors.push(msg);
       }
-      if (!ownerUser.IsActive) {
-        const cancelled = await service.CancelPendingForInactiveUser(provider, discoveryUser, ownerId);
-        rejectedCancelledCount += cancelled;
-        continue;
-      }
-      ownersProcessed++;
-      flushedCount += await service.FlushDueOutboxMessages(provider, ownerUser, now);
-      const approvalOutcome = await service.ProcessApprovedSendRequests(provider, ownerUser);
-      approvedSentCount += approvalOutcome.SentCount;
-      rejectedCancelledCount += approvalOutcome.CancelledCount;
-      errors.push(...approvalOutcome.Errors);
     }
 
     return {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, MJGlobal, RegisterClass, RequiresSubclass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { RunView, WellKnownUserSource, type IMetadataProvider } from '@memberjunction/core';
+import { LogError, RunView, WellKnownUserSource, type IMetadataProvider } from '@memberjunction/core';
 import {
   BaseCommunicationProvider,
   type GetMessageMessage,
@@ -93,6 +93,10 @@ export interface InboxChannelSyncResult {
   NextCursorJSON?: string | null;
   /** IDs of newly persisted `MJ: Inbox Messages` rows for downstream ingestion steps. */
   NewMessageIDs: string[];
+  /** Non-fatal partial persistence error when a message failed mid-batch. */
+  ErrorMessage?: string;
+  /** Account health status associated with {@link ErrorMessage}, if any. */
+  ErrorHealthStatus?: MJInboxAccountEntity['HealthStatus'];
 }
 
 /**
@@ -485,9 +489,9 @@ async function upsertSyncedMessage(
     }
     createdThread = true;
   } else {
-    thread.Snippet = normalizedBody.slice(0, 240);
     if (!thread.LastMessageAt || eventTime.getTime() >= thread.LastMessageAt.getTime()) {
       thread.LastMessageAt = eventTime;
+      thread.Snippet = normalizedBody.slice(0, 240);
     }
     thread.MessageCount = (thread.MessageCount ?? 0) + 1;
     if (!data.IsRead) {
@@ -1667,6 +1671,24 @@ async function loadUsersByIds(
   return out;
 }
 
+function sortMessagesChronologically(messages: ReadonlyArray<GetMessageMessage>): GetMessageMessage[] {
+  return messages
+    .map((raw, index) => {
+      const rawTime = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt;
+      const ms = rawTime != null ? new Date(rawTime).getTime() : Number.NaN;
+      return { raw, index, ms: Number.isFinite(ms) ? ms : null };
+    })
+    .sort((a, b) => {
+      if (a.ms !== null && b.ms !== null) {
+        return a.ms !== b.ms ? a.ms - b.ms : a.index - b.index;
+      }
+      if (a.ms !== null) return -1;
+      if (b.ms !== null) return 1;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.raw);
+}
+
 async function persistFetchedMessages(
   ctx: InboxChannelProviderContext,
   messages: ReadonlyArray<GetMessageMessage>,
@@ -1675,10 +1697,16 @@ async function persistFetchedMessages(
   let syncedThreads = 0;
   let syncedMessages = 0;
   const newMessageIds: string[] = [];
-  let newestTimestampMs = -1;
+  const persistedTimestampsMs: number[] = [];
+  let cursorTimestampMs = -1;
+  let persistError: string | undefined;
+  let persistHealthStatus: MJInboxAccountEntity['HealthStatus'] | undefined;
   const internalDomains = ctx.InternalDomains ?? [];
 
-  for (const raw of messages) {
+  // Process oldest-to-newest so thread state and NewMessageIDs (rules/triage) reflect the newest message.
+  const ordered = sortMessagesChronologically(messages);
+
+  for (const raw of ordered) {
     const providerMessageId = raw.ExternalSystemRecordID?.trim();
     if (!providerMessageId) {
       continue;
@@ -1692,31 +1720,51 @@ async function persistFetchedMessages(
       isDeclaredHtml && rawBody === declared.Content
         ? stripHtmlToPlainText(declared.Content)
         : rawBody;
-    const receivedAt = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt ?? new Date();
-    const receivedMs = new Date(receivedAt).getTime();
-    if (Number.isFinite(receivedMs) && receivedMs > newestTimestampMs) {
-      newestTimestampMs = receivedMs;
-    }
+    const rawTime = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt;
+    const receivedAt = rawTime ?? new Date();
+    const receivedMs = rawTime != null ? new Date(rawTime).getTime() : Number.NaN;
 
     const recipients = toInboxRecipients(raw, internalDomains);
-    const outcome = await upsertSyncedMessage(ctx, {
-      ProviderThreadID: providerThreadId,
-      ProviderMessageID: providerMessageId,
-      Direction: raw.Direction ?? 'Inbound',
-      SenderName: raw.From,
-      SenderAddress: raw.From,
-      Recipients: recipients,
-      Subject: raw.Subject ?? '(No Subject)',
-      BodyPlainText: plainBody,
-      BodyHTML: extractedHtml,
-      SentAt: raw.SentAt ?? null,
-      ReceivedAt: receivedAt,
-      IsRead: raw.Direction === 'Outbound',
-    });
-    if (outcome.CreatedThread) syncedThreads++;
-    if (outcome.CreatedMessage) {
-      syncedMessages++;
-      if (outcome.MessageID) newMessageIds.push(outcome.MessageID);
+    try {
+      const outcome = await upsertSyncedMessage(ctx, {
+        ProviderThreadID: providerThreadId,
+        ProviderMessageID: providerMessageId,
+        Direction: raw.Direction ?? 'Inbound',
+        SenderName: raw.From,
+        SenderAddress: raw.From,
+        Recipients: recipients,
+        Subject: raw.Subject ?? '(No Subject)',
+        BodyPlainText: plainBody,
+        BodyHTML: extractedHtml,
+        SentAt: raw.SentAt ?? null,
+        ReceivedAt: receivedAt,
+        IsRead: raw.Direction === 'Outbound',
+      });
+      if (outcome.CreatedThread) syncedThreads++;
+      if (outcome.CreatedMessage) {
+        syncedMessages++;
+        if (outcome.MessageID) newMessageIds.push(outcome.MessageID);
+      }
+      if (Number.isFinite(receivedMs)) {
+        persistedTimestampsMs.push(receivedMs);
+        if (receivedMs > cursorTimestampMs) {
+          cursorTimestampMs = receivedMs;
+        }
+      }
+    } catch (err) {
+      persistError = err instanceof Error ? err.message : String(err);
+      persistHealthStatus = err instanceof InboxChannelError ? err.HealthStatus : 'Disconnected';
+      LogError(
+        `Inbox persistFetchedMessages failed on message '${providerMessageId}' (thread '${providerThreadId}'): ${persistError}`,
+      );
+      // Do not advance the cursor past (or equal to) the failed message's timestamp so next sync retries it.
+      if (Number.isFinite(receivedMs)) {
+        const safeTimestamps = persistedTimestampsMs.filter((t) => t < receivedMs);
+        cursorTimestampMs = safeTimestamps.length > 0 ? Math.max(...safeTimestamps) : -1;
+      } else {
+        cursorTimestampMs = -1;
+      }
+      break;
     }
   }
 
@@ -1724,10 +1772,16 @@ async function persistFetchedMessages(
     SyncedThreads: syncedThreads,
     SyncedMessages: syncedMessages,
     NextCursorJSON:
-      newestTimestampMs >= 0
-        ? JSON.stringify({ syncedAt: new Date(newestTimestampMs).toISOString() })
+      cursorTimestampMs >= 0
+        ? JSON.stringify({ syncedAt: new Date(cursorTimestampMs).toISOString() })
         : ctx.Account.SyncCursorJSON ?? undefined,
     NewMessageIDs: newMessageIds,
+    ...(persistError
+      ? {
+          ErrorMessage: persistError,
+          ErrorHealthStatus: persistHealthStatus,
+        }
+      : {}),
   };
 }
 

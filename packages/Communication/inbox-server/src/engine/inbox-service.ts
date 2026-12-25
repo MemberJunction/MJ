@@ -606,26 +606,51 @@ export class InboxService {
     }
 
     const nextCursor = syncResult.NextCursorJSON ?? account.SyncCursorJSON;
+    const hasPartialError = Boolean(syncResult.ErrorMessage);
     const syncedAt = new Date();
-    const stamp = await this.persistAccountSyncBookkeeping(provider, user, account, {
-      SyncCursorJSON: nextCursor,
-      LastSyncedAt: syncedAt,
-      HealthStatus: 'Healthy',
-      LastSyncError: null,
-    });
+    const stamp = await this.persistAccountSyncBookkeeping(
+      provider,
+      user,
+      account,
+      hasPartialError
+        ? {
+            SyncCursorJSON: nextCursor,
+            HealthStatus: syncResult.ErrorHealthStatus ?? 'Disconnected',
+            LastSyncError: syncResult.ErrorMessage,
+          }
+        : {
+            SyncCursorJSON: nextCursor,
+            LastSyncedAt: syncedAt,
+            HealthStatus: 'Healthy',
+            LastSyncError: null,
+          },
+    );
 
+    const pipelineErrors: string[] = [];
     // Always run ingestion for messages already persisted by the driver, even if
-    // account bookkeeping failed, so rules/T0/triage/extension events never get skipped.
+    // persistence stopped partway or account bookkeeping failed, so rules/T0/triage/extension events never get skipped.
     if (syncResult.NewMessageIDs.length > 0) {
-      await this.runIngestionPipeline(provider, user, account, channelType, syncResult.NewMessageIDs);
+      const pipelineOutcome = await this.runIngestionPipeline(provider, user, account, channelType, syncResult.NewMessageIDs);
+      pipelineErrors.push(...pipelineOutcome.Errors);
     }
 
+    const errors: string[] = [];
+    if (syncResult.ErrorMessage) {
+      errors.push(syncResult.ErrorMessage);
+    }
     if (!stamp.Success) {
+      errors.push(`Sync persisted messages but failed to update account state: ${stamp.ErrorMessage ?? 'unknown error'}`);
+    }
+    if (pipelineErrors.length > 0) {
+      errors.push(`Ingestion completed with ${pipelineErrors.length} error(s): ${pipelineErrors.join('; ')}`);
+    }
+
+    if (errors.length > 0) {
       return {
         Success: false,
         SyncedThreads: syncResult.SyncedThreads,
         SyncedMessages: syncResult.SyncedMessages,
-        ErrorMessage: `Sync persisted messages but failed to update account state: ${stamp.ErrorMessage ?? 'unknown error'}`,
+        ErrorMessage: errors.join(' | '),
       };
     }
 
@@ -1950,6 +1975,7 @@ export class InboxService {
     provider: IMetadataProvider,
     user: UserInfo,
     now: Date = new Date(),
+    onError?: (errorMessage: string) => void,
   ): Promise<number> {
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
@@ -1970,39 +1996,46 @@ export class InboxService {
     let flushed = 0;
     const accountGrantCache = new UUIDMap<boolean>();
     for (const row of res.Results) {
-      if (row.OutboxSendsAt && new Date(row.OutboxSendsAt).getTime() > now.getTime()) {
-        // Cancel immediately even inside the undo window if the caller lost their send grant,
-        // so a later re-grant cannot dispatch a stale queued send.
-        if (row.AccountID) {
-          let hasGrant = accountGrantCache.Get(row.AccountID);
-          if (hasGrant === undefined) {
-            const acctRes = await rv.RunView<MJInboxAccountEntity>(
-              {
-                EntityName: 'MJ: Inbox Accounts',
-                ExtraFilter: `ID = '${EscapeSQLString(row.AccountID)}'`,
-                MaxRows: 1,
-                BypassCache: true,
-                ResultType: 'entity_object',
-              },
-              systemUser,
-            );
-            hasGrant =
-              acctRes.Success && acctRes.Results.length > 0
-                ? this.canSendFromAccount(user, acctRes.Results[0])
-                : true;
-            accountGrantCache.Set(row.AccountID, hasGrant);
+      try {
+        if (row.OutboxSendsAt && new Date(row.OutboxSendsAt).getTime() > now.getTime()) {
+          // Cancel immediately even inside the undo window if the caller lost their send grant,
+          // so a later re-grant cannot dispatch a stale queued send.
+          if (row.AccountID) {
+            let hasGrant = accountGrantCache.Get(row.AccountID);
+            if (hasGrant === undefined) {
+              const acctRes = await rv.RunView<MJInboxAccountEntity>(
+                {
+                  EntityName: 'MJ: Inbox Accounts',
+                  ExtraFilter: `ID = '${EscapeSQLString(row.AccountID)}'`,
+                  MaxRows: 1,
+                  BypassCache: true,
+                  ResultType: 'entity_object',
+                },
+                systemUser,
+              );
+              hasGrant =
+                acctRes.Success && acctRes.Results.length > 0
+                  ? this.canSendFromAccount(user, acctRes.Results[0])
+                  : true;
+              accountGrantCache.Set(row.AccountID, hasGrant);
+            }
+            if (!hasGrant) {
+              await withMessageLock(row.ID, () =>
+                this.cancelOwnedMessageIfGrantRevoked(provider, user, row.ID, 'Queued Undo'),
+              );
+            }
           }
-          if (!hasGrant) {
-            await withMessageLock(row.ID, () =>
-              this.cancelOwnedMessageIfGrantRevoked(provider, user, row.ID, 'Queued Undo'),
-            );
-          }
+          continue;
         }
-        continue;
-      }
-      const outcome = await this.claimAndDispatchMessage(provider, user, row.ID, now, false);
-      if (outcome.Dispatched) {
-        flushed++;
+        const outcome = await this.claimAndDispatchMessage(provider, user, row.ID, now, false);
+        if (outcome.Dispatched) {
+          flushed++;
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        const msg = `Inbox outbox flush failed for owner '${user.ID}' message '${row.ID}': ${detail}`;
+        LogError(msg);
+        onError?.(msg);
       }
     }
     return flushed;
@@ -2042,82 +2075,89 @@ export class InboxService {
     const errors: string[] = [];
 
     for (const row of pendingRes.Results) {
-      const msg = await this.loadAccessibleOwnedMessage(provider, user, row.ID, true);
-      if (!msg) {
-        const cancelledForRevoke = await withMessageLock(row.ID, () =>
-          this.cancelOwnedMessageIfGrantRevoked(provider, user, row.ID, 'Pending Approval'),
-        );
-        if (cancelledForRevoke) {
-          cancelledCount++;
+      try {
+        const msg = await this.loadAccessibleOwnedMessage(provider, user, row.ID, true);
+        if (!msg) {
+          const cancelledForRevoke = await withMessageLock(row.ID, () =>
+            this.cancelOwnedMessageIfGrantRevoked(provider, user, row.ID, 'Pending Approval'),
+          );
+          if (cancelledForRevoke) {
+            cancelledCount++;
+          }
+          continue;
         }
-        continue;
-      }
-      if (!msg.ApprovalRequestID) continue;
-      const reqRes = await rv.RunView<MJAIAgentRequestEntity>(
-        {
-          EntityName: 'MJ: AI Agent Requests',
-          ExtraFilter: `ID = '${EscapeSQLString(msg.ApprovalRequestID)}'`,
-          MaxRows: 1,
-          BypassCache: true,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!reqRes.Success || reqRes.Results.length === 0) {
-        continue;
-      }
-      const req = reqRes.Results[0];
-      if (req.Status === 'Approved') {
-        const verification = this.verifyBoundApprovalRequest(req, msg, user);
-        if (!verification.Valid) {
-          // If another replica already consumed this approval for the exact same message,
-          // skip cleanly instead of cancelling or overwriting an in-flight/sent message (F-4).
-          if (verification.AlreadyConsumed && verification.SameMessage) {
+        if (!msg.ApprovalRequestID) continue;
+        const reqRes = await rv.RunView<MJAIAgentRequestEntity>(
+          {
+            EntityName: 'MJ: AI Agent Requests',
+            ExtraFilter: `ID = '${EscapeSQLString(msg.ApprovalRequestID)}'`,
+            MaxRows: 1,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          user,
+        );
+        if (!reqRes.Success || reqRes.Results.length === 0) {
+          continue;
+        }
+        const req = reqRes.Results[0];
+        if (req.Status === 'Approved') {
+          const verification = this.verifyBoundApprovalRequest(req, msg, user);
+          if (!verification.Valid) {
+            // If another replica already consumed this approval for the exact same message,
+            // skip cleanly instead of cancelling or overwriting an in-flight/sent message (F-4).
+            if (verification.AlreadyConsumed && verification.SameMessage) {
+              continue;
+            }
+            const cancelled = await this.cancelMessageWithReason(
+              provider,
+              user,
+              msg.ID,
+              verification.Reason ?? 'Approval binding validation failed.',
+            );
+            if (cancelled.Success) {
+              cancelledCount++;
+            }
+            errors.push(`Message '${msg.ID}': ${verification.Reason ?? 'Approval binding validation failed.'}`);
             continue;
           }
+          // Claim the message atomically ('Pending Approval' -> 'Sending') BEFORE consuming
+          // the approval so another replica never observes consumedAt in a pre-claim gap (F-4).
+          const outcome = await this.claimAndDispatchMessage(provider, user, msg.ID, new Date(), true, async () => {
+            const consumed = await this.consumeApprovalRequest(req, msg.ID, user);
+            if (!consumed.Success) {
+              return { Ok: false, ErrorMessage: consumed.ErrorMessage ?? 'Failed to consume single-use approval.' };
+            }
+            return { Ok: true };
+          });
+          if (outcome.Dispatched) {
+            sentCount++;
+          } else if (outcome.ErrorMessage) {
+            errors.push(`Message '${msg.ID}': ${outcome.ErrorMessage}`);
+          }
+        } else if (
+          req.Status === 'Rejected' ||
+          req.Status === 'Expired' ||
+          req.Status === 'Canceled' ||
+          req.Status === 'Responded'
+        ) {
           const cancelled = await this.cancelMessageWithReason(
             provider,
             user,
             msg.ID,
-            verification.Reason ?? 'Approval binding validation failed.',
+            `Approval request ended with status '${req.Status}'.`,
           );
           if (cancelled.Success) {
             cancelledCount++;
+          } else if (cancelled.ErrorMessage) {
+            errors.push(`Failed to cancel message '${msg.ID}': ${cancelled.ErrorMessage}`);
           }
-          errors.push(`Message '${msg.ID}': ${verification.Reason ?? 'Approval binding validation failed.'}`);
-          continue;
         }
-        // Claim the message atomically ('Pending Approval' -> 'Sending') BEFORE consuming
-        // the approval so another replica never observes consumedAt in a pre-claim gap (F-4).
-        const outcome = await this.claimAndDispatchMessage(provider, user, msg.ID, new Date(), true, async () => {
-          const consumed = await this.consumeApprovalRequest(req, msg.ID, user);
-          if (!consumed.Success) {
-            return { Ok: false, ErrorMessage: consumed.ErrorMessage ?? 'Failed to consume single-use approval.' };
-          }
-          return { Ok: true };
-        });
-        if (outcome.Dispatched) {
-          sentCount++;
-        } else if (outcome.ErrorMessage) {
-          errors.push(`Message '${msg.ID}': ${outcome.ErrorMessage}`);
-        }
-      } else if (
-        req.Status === 'Rejected' ||
-        req.Status === 'Expired' ||
-        req.Status === 'Canceled' ||
-        req.Status === 'Responded'
-      ) {
-        const cancelled = await this.cancelMessageWithReason(
-          provider,
-          user,
-          msg.ID,
-          `Approval request ended with status '${req.Status}'.`,
-        );
-        if (cancelled.Success) {
-          cancelledCount++;
-        } else if (cancelled.ErrorMessage) {
-          errors.push(`Failed to cancel message '${msg.ID}': ${cancelled.ErrorMessage}`);
-        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        const errMsg = `Inbox approval processing failed for owner '${user.ID}' message '${row.ID}': ${detail}`;
+        LogError(errMsg);
+        errors.push(errMsg);
       }
     }
 
@@ -3042,26 +3082,43 @@ export class InboxService {
     account: MJInboxAccountEntity,
     channelType: MJInboxChannelTypeEntity,
     newMessageIds: ReadonlyArray<string>,
-  ): Promise<void> {
+  ): Promise<{ Errors: string[] }> {
+    const errors: string[] = [];
+    const recordFailure = (context: string, err: unknown): void => {
+      const detail = err instanceof Error ? err.message : String(err);
+      const formatted = `InboxService.runIngestionPipeline ${context}: ${detail}`;
+      LogError(formatted);
+      errors.push(formatted);
+    };
+
     const isOrgShared = account.AccountScope === 'Org Shared';
     const rv = RunView.FromMetadataProvider(provider);
-    const [rulesRes, resolversRes, extRes, resolvedPolicy] = await Promise.all([
-      rv.RunView<InboxRuleRecord>(
-        { EntityName: 'MJ: Inbox Rules', ExtraFilter: 'IsActive = 1', ResultType: 'simple' },
-        user,
-      ),
-      rv.RunView<MJInboxEntityResolverEntity>(
-        { EntityName: 'MJ: Inbox Entity Resolvers', ExtraFilter: 'IsEnabled = 1', OrderBy: 'Priority ASC', ResultType: 'entity_object' },
-        user,
-      ),
-      rv.RunView<MJInboxAgentExtensionEntity>(
-        { EntityName: 'MJ: Inbox Agent Extensions', ExtraFilter: 'IsEnabled = 1', OrderBy: 'Priority ASC', ResultType: 'entity_object' },
-        user,
-      ),
-      isOrgShared
-        ? LoadAndResolveOrgInboxPolicy(provider, user)
-        : LoadAndResolveEffectiveInboxPolicy(provider, user),
-    ]);
+    let rulesRes;
+    let resolversRes;
+    let extRes;
+    let resolvedPolicy;
+    try {
+      [rulesRes, resolversRes, extRes, resolvedPolicy] = await Promise.all([
+        rv.RunView<InboxRuleRecord>(
+          { EntityName: 'MJ: Inbox Rules', ExtraFilter: 'IsActive = 1', ResultType: 'simple' },
+          user,
+        ),
+        rv.RunView<MJInboxEntityResolverEntity>(
+          { EntityName: 'MJ: Inbox Entity Resolvers', ExtraFilter: 'IsEnabled = 1', OrderBy: 'Priority ASC', ResultType: 'entity_object' },
+          user,
+        ),
+        rv.RunView<MJInboxAgentExtensionEntity>(
+          { EntityName: 'MJ: Inbox Agent Extensions', ExtraFilter: 'IsEnabled = 1', OrderBy: 'Priority ASC', ResultType: 'entity_object' },
+          user,
+        ),
+        isOrgShared
+          ? LoadAndResolveOrgInboxPolicy(provider, user)
+          : LoadAndResolveEffectiveInboxPolicy(provider, user),
+      ]);
+    } catch (err) {
+      recordFailure(`failed to load pipeline prerequisites for account '${account.ID}'`, err);
+      return { Errors: errors };
+    }
 
     const rules = (rulesRes.Success ? rulesRes.Results : []).filter(
       (r) => !isOrgShared || r.Scope === 'Org Lock' || r.Scope === 'Org Default',
@@ -3071,10 +3128,17 @@ export class InboxService {
     const principal = CreatePrincipalContext(user);
 
     for (const msgId of newMessageIds) {
-      const msg = await this.loadAccessibleMessage(provider, user, msgId);
-      if (!msg) continue;
-      const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
-      if (!threadAccess) continue;
+      let msg: MJInboxMessageEntity | null;
+      let threadAccess: Awaited<ReturnType<InboxService['LoadAccessibleThread']>>;
+      try {
+        msg = await this.loadAccessibleMessage(provider, user, msgId);
+        if (!msg) continue;
+        threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
+        if (!threadAccess) continue;
+      } catch (err) {
+        recordFailure(`failed to load message '${msgId}'`, err);
+        continue;
+      }
       const thread = threadAccess.Thread;
       const threadIsSharedNonOwner = isSharedNonOwnerThread(thread, user.ID, threadAccess.IsSharedGrant);
 
@@ -3088,121 +3152,151 @@ export class InboxService {
       let categoryLockedByOrgRule = false;
       let priorityLockedByOrgRule = false;
       if (rules.length > 0) {
-        const ruleOutcome = EvaluateDeterministicRules(rules, {
-          SenderAddress: msg.SenderAddress,
-          Subject: msg.Subject ?? thread.Subject,
-          ChannelKind: channelKind,
-          IsExternalAudience: thread.IsExternalAudience,
-          Direction: msg.Direction,
-        });
-        categoryLockedByOrgRule = ruleOutcome.CategoryLocked;
-        priorityLockedByOrgRule = ruleOutcome.PriorityLocked;
-        let threadDirty = false;
-        if (ruleOutcome.CategoryName) {
-          const cat = await this.FindCategoryByName(provider, user, ruleOutcome.CategoryName, isOrgShared);
-          if (cat) {
-            thread.TriageCategoryID = cat.ID;
+        let tagsToAdd: string[] = [];
+        try {
+          const ruleOutcome = EvaluateDeterministicRules(rules, {
+            SenderAddress: msg.SenderAddress,
+            Subject: msg.Subject ?? thread.Subject,
+            ChannelKind: channelKind,
+            IsExternalAudience: thread.IsExternalAudience,
+            Direction: msg.Direction,
+          });
+          categoryLockedByOrgRule = ruleOutcome.CategoryLocked;
+          priorityLockedByOrgRule = ruleOutcome.PriorityLocked;
+          tagsToAdd = ruleOutcome.TagsToAdd;
+          let threadDirty = false;
+          if (ruleOutcome.CategoryName) {
+            const cat = await this.FindCategoryByName(provider, user, ruleOutcome.CategoryName, isOrgShared);
+            if (cat) {
+              thread.TriageCategoryID = cat.ID;
+              threadDirty = true;
+            }
+          }
+          if (ruleOutcome.Priority) {
+            thread.TriagePriority = ruleOutcome.Priority;
             threadDirty = true;
           }
-        }
-        if (ruleOutcome.Priority) {
-          thread.TriagePriority = ruleOutcome.Priority;
-          threadDirty = true;
-        }
-        if (ruleOutcome.Archive) {
-          thread.Status = 'Archived';
-          thread.IsArchived = true;
-          thread.SnoozedUntil = null;
-          threadDirty = true;
-        }
-        if (ruleOutcome.MarkRead) {
-          thread.IsRead = true;
-          thread.UnreadCount = 0;
-          threadDirty = true;
-        }
-        if (ruleOutcome.MarkNeedsReply !== null) {
-          thread.NeedsReply = ruleOutcome.MarkNeedsReply;
-          threadDirty = true;
-        }
-        if (ruleOutcome.SnoozeUntil) {
-          thread.Status = 'Snoozed';
-          thread.IsArchived = false;
-          thread.SnoozedUntil = ruleOutcome.SnoozeUntil;
-          threadDirty = true;
-        }
-        if (threadDirty) {
-          const savedRuleUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
-          if (!savedRuleUpdate.Success) {
-            LogError(
-              `InboxService.runIngestionPipeline failed to save rule updates on thread '${thread.ID}': ${savedRuleUpdate.ErrorMessage ?? 'unknown error'}`,
-            );
+          if (ruleOutcome.Archive) {
+            thread.Status = 'Archived';
+            thread.IsArchived = true;
+            thread.SnoozedUntil = null;
+            threadDirty = true;
           }
+          if (ruleOutcome.MarkRead) {
+            thread.IsRead = true;
+            thread.UnreadCount = 0;
+            threadDirty = true;
+          }
+          if (ruleOutcome.MarkNeedsReply !== null) {
+            thread.NeedsReply = ruleOutcome.MarkNeedsReply;
+            threadDirty = true;
+          }
+          if (ruleOutcome.SnoozeUntil) {
+            thread.Status = 'Snoozed';
+            thread.IsArchived = false;
+            thread.SnoozedUntil = ruleOutcome.SnoozeUntil;
+            threadDirty = true;
+          }
+          if (threadDirty) {
+            const savedRuleUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
+            if (!savedRuleUpdate.Success) {
+              recordFailure(
+                `failed to save rule updates on message '${msg.ID}' thread '${thread.ID}'`,
+                savedRuleUpdate.ErrorMessage ?? 'unknown error',
+              );
+            }
+          }
+        } catch (err) {
+          recordFailure(`rule evaluation failed on message '${msg.ID}' thread '${thread.ID}'`, err);
         }
-        if (ruleOutcome.TagsToAdd.length > 0) {
-          await this.ApplyNativeTags(provider, user, thread.ID, ruleOutcome.TagsToAdd);
+        if (tagsToAdd.length > 0) {
+          try {
+            await this.ApplyNativeTags(provider, user, thread.ID, tagsToAdd);
+          } catch (err) {
+            recordFailure(`rule tag apply failed on message '${msg.ID}' thread '${thread.ID}'`, err);
+          }
         }
       }
 
       // 2. Enabled Entity Resolvers (T0 with persisted TextQuoteAnchorJSON)
       const bodyText = msg.BodyPlainText ?? '';
       for (const resolverMeta of resolvers) {
-        const targets = ParseResolverTargets(resolverMeta.ConfigurationJSON);
-        if (targets.length === 0) continue;
-        const resolverDriver = this.ResolverRegistry.ResolveDriver(resolverMeta.DriverClass);
-        const candidates = await resolverDriver.ResolveCandidates(
-          provider,
-          principal,
-          bodyText,
-          this.hmacSecret,
-          recipients,
-          targets,
-        );
-        for (const candidate of candidates) {
-          const link = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);
-          link.ThreadID = thread.ID;
-          link.MessageID = msg.ID;
-          link.ResolvedForUserID = user.ID;
-          link.TargetEntityID = candidate.TargetEntityID;
-          link.TargetRecordID = candidate.TargetRecordID;
-          link.ResolverID = resolverMeta.ID;
-          link.LinkKind = 'Inline T0';
-          link.TextQuoteAnchorJSON = candidate.Anchor ? JSON.stringify(candidate.Anchor) : null;
-          link.Confidence = candidate.Confidence;
-          link.State = 'Active';
-          const savedLink = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
-          if (!savedLink) {
-            LogError(
-              `InboxService.runIngestionPipeline failed to save entity link for thread '${thread.ID}': ${link.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
+        try {
+          const targets = ParseResolverTargets(resolverMeta.ConfigurationJSON);
+          if (targets.length === 0) continue;
+          const resolverDriver = this.ResolverRegistry.ResolveDriver(resolverMeta.DriverClass);
+          const candidates = await resolverDriver.ResolveCandidates(
+            provider,
+            principal,
+            bodyText,
+            this.hmacSecret,
+            recipients,
+            targets,
+          );
+          for (const candidate of candidates) {
+            const link = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);
+            link.ThreadID = thread.ID;
+            link.MessageID = msg.ID;
+            link.ResolvedForUserID = user.ID;
+            link.TargetEntityID = candidate.TargetEntityID;
+            link.TargetRecordID = candidate.TargetRecordID;
+            link.ResolverID = resolverMeta.ID;
+            link.LinkKind = 'Inline T0';
+            link.TextQuoteAnchorJSON = candidate.Anchor ? JSON.stringify(candidate.Anchor) : null;
+            link.Confidence = candidate.Confidence;
+            link.State = 'Active';
+            const savedLink = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
+            if (!savedLink) {
+              recordFailure(
+                `failed to save entity link on message '${msg.ID}' thread '${thread.ID}'`,
+                link.LatestResult?.CompleteMessage ?? 'unknown error',
+              );
+            }
           }
+        } catch (err) {
+          recordFailure(
+            `entity resolver '${resolverMeta.DriverClass}' failed on message '${msg.ID}' thread '${thread.ID}'`,
+            err,
+          );
         }
       }
 
       // 3. Optional swappable AI Triage ($0 bypass when EnableAITriage = false)
       // Respect Org Lock rule values so AI triage never overwrites locked category or priority (F-12).
       // For Org Shared accounts, restrict triage categories strictly to org-wide rows (OwnerUserID IS NULL).
-      const triage = await this.AIService.TriageMessage(provider, user, resolvedPolicy, {
-        ChannelKind: channelKind,
-        IsExternalAudience: thread.IsExternalAudience,
-        SenderName: msg.SenderName,
-        SenderAddress: msg.SenderAddress,
-        Subject: msg.Subject ?? thread.Subject,
-        BodyText: bodyText,
-        OrgOnly: isOrgShared,
-      });
-      if (!triage.Skipped && !triage.ErrorMessage) {
-        if (triage.CategoryID && !categoryLockedByOrgRule) thread.TriageCategoryID = triage.CategoryID;
-        if (triage.Priority && !priorityLockedByOrgRule) thread.TriagePriority = triage.Priority;
-        if (triage.Summary) thread.TriageSummary = triage.Summary;
-        if (triage.NeedsReply !== undefined) thread.NeedsReply = triage.NeedsReply;
-        const savedTriageUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
-        if (!savedTriageUpdate.Success) {
-          LogError(
-            `InboxService.runIngestionPipeline failed to save AI triage on thread '${thread.ID}': ${savedTriageUpdate.ErrorMessage ?? 'unknown error'}`,
-          );
+      let suggestedTags: string[] = [];
+      try {
+        const triage = await this.AIService.TriageMessage(provider, user, resolvedPolicy, {
+          ChannelKind: channelKind,
+          IsExternalAudience: thread.IsExternalAudience,
+          SenderName: msg.SenderName,
+          SenderAddress: msg.SenderAddress,
+          Subject: msg.Subject ?? thread.Subject,
+          BodyText: bodyText,
+          OrgOnly: isOrgShared,
+        });
+        if (!triage.Skipped && !triage.ErrorMessage) {
+          if (triage.CategoryID && !categoryLockedByOrgRule) thread.TriageCategoryID = triage.CategoryID;
+          if (triage.Priority && !priorityLockedByOrgRule) thread.TriagePriority = triage.Priority;
+          if (triage.Summary) thread.TriageSummary = triage.Summary;
+          if (triage.NeedsReply !== undefined) thread.NeedsReply = triage.NeedsReply;
+          suggestedTags = triage.SuggestedTags;
+          const savedTriageUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
+          if (!savedTriageUpdate.Success) {
+            recordFailure(
+              `failed to save AI triage on message '${msg.ID}' thread '${thread.ID}'`,
+              savedTriageUpdate.ErrorMessage ?? 'unknown error',
+            );
+          }
         }
-        if (triage.SuggestedTags.length > 0) {
-          await this.ApplyNativeTags(provider, user, thread.ID, triage.SuggestedTags);
+      } catch (err) {
+        recordFailure(`AI triage failed on message '${msg.ID}' thread '${thread.ID}'`, err);
+      }
+      if (suggestedTags.length > 0) {
+        try {
+          await this.ApplyNativeTags(provider, user, thread.ID, suggestedTags);
+        } catch (err) {
+          recordFailure(`triage tag apply failed on message '${msg.ID}' thread '${thread.ID}'`, err);
         }
       }
 
@@ -3214,32 +3308,45 @@ export class InboxService {
           Priority: e.Priority,
         }));
         const tools = this.buildPrincipalScopedTools(provider, user);
-        await this.AgentExtensionRegistry.DispatchEvent(
-          principal,
-          descriptors,
-          {
-            EventName: 'MessageArrived',
-            ThreadID: thread.ID,
-            MessageID: msg.ID,
-            OccurredAt: new Date().toISOString(),
-          },
-          tools,
-        );
-        if (thread.IsExternalAudience) {
+        try {
           await this.AgentExtensionRegistry.DispatchEvent(
             principal,
             descriptors,
             {
-              EventName: 'ExternalAudienceDetected',
+              EventName: 'MessageArrived',
               ThreadID: thread.ID,
               MessageID: msg.ID,
               OccurredAt: new Date().toISOString(),
             },
             tools,
           );
+        } catch (err) {
+          recordFailure(`extension event 'MessageArrived' failed on message '${msg.ID}' thread '${thread.ID}'`, err);
+        }
+        if (thread.IsExternalAudience) {
+          try {
+            await this.AgentExtensionRegistry.DispatchEvent(
+              principal,
+              descriptors,
+              {
+                EventName: 'ExternalAudienceDetected',
+                ThreadID: thread.ID,
+                MessageID: msg.ID,
+                OccurredAt: new Date().toISOString(),
+              },
+              tools,
+            );
+          } catch (err) {
+            recordFailure(
+              `extension event 'ExternalAudienceDetected' failed on message '${msg.ID}' thread '${thread.ID}'`,
+              err,
+            );
+          }
         }
       }
     }
+
+    return { Errors: errors };
   }
 
   private buildPrincipalScopedTools(provider: IMetadataProvider, user: UserInfo): PrincipalScopedInboxTools {
