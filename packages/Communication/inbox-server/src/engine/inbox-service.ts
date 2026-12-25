@@ -1208,7 +1208,9 @@ export class InboxService {
     const normalizedBody = NormalizeCanonicalText(input.BodyPlainText);
 
     const isAgentInitiated = Boolean(input.TrustedAgentRunID || input.TrustedAgentID || input.ForceAgentGovernance);
-    const recentAgentSends = isAgentInitiated ? await this.countAgentSendsLastHour(provider, user) : 0;
+    const recentAgentSends = isAgentInitiated
+      ? await this.countAgentSendsLastHour(provider, user, { IncludeInFlight: true })
+      : 0;
     const decision = EvaluateSendGovernance(
       resolvedPolicy,
       account.ChannelTypeID,
@@ -3208,7 +3210,13 @@ export class InboxService {
     const isAgentSend =
       !msg.SendAuthorizedByUserID &&
       (msg.AuthoredBy === 'Agent Auto Send' || Boolean(msg.InitiatedByAgentRunID));
-    const recentAgentSends = isAgentSend && !approvedByHuman ? await this.countAgentSendsLastHour(provider, user) : 0;
+    const recentAgentSends =
+      isAgentSend && !approvedByHuman
+        ? await this.countAgentSendsLastHour(provider, user, {
+            IncludeInFlight: false,
+            ExcludeMessageID: msg.ID,
+          })
+        : 0;
     const decision = EvaluateSendGovernance(
       resolvedPolicy,
       account.ChannelTypeID,
@@ -4543,19 +4551,36 @@ export class InboxService {
   }
 
   /**
-   * Count ALL `Agent Auto Send` messages authored by `user` over the last hour,
+   * Count `Agent Auto Send` messages authored by `user` over the last hour,
    * including messages on `Org Shared` accounts hidden by UI Read RLS, so
    * `MaxAutoSendsPerHour` can never be bypassed via shared mailboxes.
+   *
+   * - At queue time (`IncludeInFlight: true`), also counts rows still in `'Queued Undo'`
+   *   or `'Sending'` so consecutive sends inside the undo window hit the cap and route
+   *   to approval immediately instead of falsely reporting `'Queued Undo'`.
+   * - At dispatch time (`IncludeInFlight: false`, `ExcludeMessageID: msg.ID`), counts
+   *   recently sent rows and other concurrent `'Sending'` rows, while never counting
+   *   the message being dispatched or later `'Queued Undo'` rows.
    */
-  private async countAgentSendsLastHour(provider: IMetadataProvider, user: UserInfo): Promise<number> {
+  private async countAgentSendsLastHour(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    options?: { IncludeInFlight?: boolean; ExcludeMessageID?: string },
+  ): Promise<number> {
     const systemUser = await this.resolveSystemUser(provider, user);
     const cutoffIso = new Date(Date.now() - ONE_HOUR_MS).toISOString();
+    const excludeClause = options?.ExcludeMessageID
+      ? ` AND ID <> '${EscapeSQLString(options.ExcludeMessageID)}'`
+      : '';
+    const windowClause = options?.IncludeInFlight
+      ? `(SentAt >= '${cutoffIso}' OR OutboxState IN ('Queued Undo', 'Sending'))`
+      : `(SentAt >= '${cutoffIso}' OR OutboxState = 'Sending')`;
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<{ ID: string }>(
       {
         EntityName: 'MJ: Inbox Messages',
         Fields: ['ID'],
-        ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}' AND AuthoredBy = 'Agent Auto Send' AND SentAt >= '${cutoffIso}'`,
+        ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}' AND AuthoredBy = 'Agent Auto Send' AND ${windowClause}${excludeClause}`,
         BypassCache: true,
         ResultType: 'simple',
       },

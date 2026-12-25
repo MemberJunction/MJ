@@ -274,9 +274,6 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
     const subjectSpans = parseSpanArray(getParamValue<string>(params, 'SubjectRedactionSpansJSON'), 'SubjectRedactionSpansJSON');
     if (subjectSpans.Ok === false) return fail('INVALID_REDACTION_SPANS', subjectSpans.Message);
 
-    const acknowledgeWarningsRaw = getParamValue<boolean | string>(params, 'AcknowledgeWarnings');
-    const acknowledgeWarnings = acknowledgeWarningsRaw === true || acknowledgeWarningsRaw === 'true';
-
     const mode = getParamValue<string>(params, 'Mode') === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
     const res = await getActionInboxService().AttachToRecord(provider, params.ContextUser, {
       ThreadID: threadId,
@@ -287,9 +284,16 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
       SinkDriverClass: getParamValue<string>(params, 'SinkDriverClass') ?? 'CoreInboxSnapshot',
       RedactionSpans: bodySpans.Spans,
       SubjectRedactionSpans: subjectSpans.Spans,
-      AcknowledgeWarnings: acknowledgeWarnings,
+      // Never allow an agent/action caller to self-acknowledge Shared Snapshot pre-flight warnings.
+      AcknowledgeWarnings: false,
     });
-    if (!res.Success) return fail('ATTACH_FAILED', res.ErrorMessage ?? 'Failed to attach message.');
+    if (!res.Success) {
+      const errorMessage =
+        res.ErrorMessage && /Non-blocking pre-flight warnings/i.test(res.ErrorMessage)
+          ? 'Shared Snapshot has pre-flight warnings that require human review. Publish it from the Inbox UI so the user can review and acknowledge the warnings.'
+          : (res.ErrorMessage ?? 'Failed to attach message.');
+      return fail('ATTACH_FAILED', errorMessage);
+    }
     setOutputParam(params, 'LinkID', res.LinkID);
     return { Success: true, ResultCode: 'SUCCESS', Message: `Attached as ${res.LinkKind}.` };
   }

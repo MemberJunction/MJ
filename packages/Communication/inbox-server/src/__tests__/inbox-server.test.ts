@@ -762,7 +762,31 @@ function createStrictInMemoryProvider(opts: {
           recognized = true;
           filtered = filtered.filter((r) => r.AuthoredBy === 'Agent Auto Send');
         }
-        if (/SentAt\s*>=\s*'([^']+)'/i.test(f)) {
+        const idNotEq = f.match(/\bID\s*<>\s*'([^']+)'/i);
+        if (idNotEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.ID ?? '').toLowerCase() !== idNotEq[1].toLowerCase());
+        }
+        const sentOrInFlight = f.match(/\(SentAt\s*>=\s*'([^']+)'\s+OR\s+OutboxState\s+IN\s*\('Queued Undo',\s*'Sending'\)\)/i);
+        const sentOrSending = f.match(/\(SentAt\s*>=\s*'([^']+)'\s+OR\s+OutboxState\s*=\s*'Sending'\)/i);
+        if (sentOrInFlight) {
+          recognized = true;
+          const cutoff = new Date(sentOrInFlight[1]).getTime();
+          filtered = filtered.filter(
+            (r) =>
+              (r.SentAt != null && new Date(String(r.SentAt)).getTime() >= cutoff) ||
+              r.OutboxState === 'Queued Undo' ||
+              r.OutboxState === 'Sending',
+          );
+        } else if (sentOrSending) {
+          recognized = true;
+          const cutoff = new Date(sentOrSending[1]).getTime();
+          filtered = filtered.filter(
+            (r) =>
+              (r.SentAt != null && new Date(String(r.SentAt)).getTime() >= cutoff) ||
+              r.OutboxState === 'Sending',
+          );
+        } else if (/SentAt\s*>=\s*'([^']+)'/i.test(f)) {
           recognized = true;
           const cutoff = new Date(f.match(/SentAt\s*>=\s*'([^']+)'/i)![1]).getTime();
           filtered = filtered.filter((r) => r.SentAt != null && new Date(String(r.SentAt)).getTime() >= cutoff);
@@ -6570,5 +6594,397 @@ describe('Cycle 12 review fixes (F-1, F-2)', () => {
 
     expect(tables['MJ: Inbox Messages'][0].BodyPlainText).toBe('Old body');
     expect(tables['MJ: Inbox Messages'][0].BodyHTML).toBe('<p>Old body</p>');
+  });
+});
+
+describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
+  it('F-1 (Cycle 13): MaxAutoSendsPerHour = 1 counts Queued Undo/Sending rows at queue time and excludes self/later queued rows at dispatch time', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const dispatched: Array<{ Subject: string }> = [];
+    const fakeDriver = {
+      DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
+        dispatched.push({ Subject: req.Subject });
+        return { Success: true, ProviderMessageID: `prov-f1-c13-${dispatched.length}`, SentAt: new Date().toISOString() };
+      }),
+      ResolveReplyAudience: (recipients: Array<{ Address: string; Role: string; IsExternal: boolean }>, secret: string) => ({
+        Recipients: recipients,
+        HasExternalRecipient: recipients.some((r) => r.IsExternal),
+        AudienceHash: ComputeAudienceHash(
+          recipients.map((r) => ({ Address: r.Address, Role: r.Role as 'To' | 'Cc' | 'Bcc', IsExternal: r.IsExternal })),
+          secret,
+        ),
+      }),
+    };
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(fakeDriver as never);
+
+    const alice = makeUser();
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [
+        makePolicy({
+          UndoWindowSeconds: 10,
+          AllowInternalAutoSend: true,
+          MaxAutoSendsPerHour: 1,
+        }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: AI Agent Requests': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+
+    const first = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'teammate@example.org', Role: 'To', IsExternal: false }],
+      Subject: 'First Auto Send',
+      BodyPlainText: 'Within cap',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(first.Success).toBe(true);
+    expect(first.OutboxState).toBe('Queued Undo');
+
+    // Second send immediately inside the 10s undo window (first has SentAt = null) MUST go to Pending Approval!
+    const second = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'teammate@example.org', Role: 'To', IsExternal: false }],
+      Subject: 'Second Auto Send',
+      BodyPlainText: 'Over cap while first is Queued Undo',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(second.Success).toBe(true);
+    expect(second.OutboxState).toBe('Pending Approval');
+    expect(second.ApprovalRequestID).toBeTruthy();
+    expect(tables['MJ: AI Agent Requests']).toHaveLength(1);
+
+    // Simulate a racing later Queued Undo row present at dispatch time:
+    // dispatching the first message MUST NOT count itself OR the later Queued Undo row.
+    const recipients = [{ Address: 'teammate@example.org', Role: 'To' as const, IsExternal: false }];
+    tables['MJ: Inbox Messages'].push({
+      ID: '80000000-0000-4000-8000-000000001399',
+      AccountID: ACCOUNT_ID,
+      ThreadID: first.ThreadID,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'pending-later-race',
+      Direction: 'Outbound',
+      MessageKind: 'Original',
+      AuthoredBy: 'Agent Auto Send',
+      IsDraft: false,
+      OutboxState: 'Queued Undo',
+      OutboxSendsAt: new Date(Date.now() + 60_000),
+      Subject: 'Later racing message',
+      BodyPlainText: 'Queued later',
+      RecipientsJSON: JSON.stringify(recipients),
+      AudienceHash: ComputeAudienceHash(recipients, TEST_SECRET),
+      Save: async () => true,
+    });
+
+    const flushed = await svc.FlushDueOutboxMessages(provider, alice, new Date(Date.now() + 15_000));
+    expect(flushed).toBe(1);
+    const firstRow = tables['MJ: Inbox Messages'].find((m) => m.ID === first.MessageID);
+    expect(firstRow?.OutboxState).toBe('Sent');
+    expect(dispatched).toEqual([{ Subject: 'First Auto Send' }]);
+
+    // A row stuck in 'Sending' also counts against the cap at queue time.
+    const tablesSending: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [
+        makePolicy({
+          UndoWindowSeconds: 10,
+          AllowInternalAutoSend: true,
+          MaxAutoSendsPerHour: 1,
+        }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [
+        {
+          ID: '80000000-0000-4000-8000-000000001388',
+          AccountID: ACCOUNT_ID,
+          ThreadID: 't-sending',
+          OwnerUserID: USER_ALICE_ID,
+          AuthoredBy: 'Agent Auto Send',
+          OutboxState: 'Sending',
+          SentAt: null,
+          Save: async () => true,
+        },
+      ],
+      'MJ: AI Agent Requests': [],
+    };
+    const sendingProvider = createStrictInMemoryProvider({ tables: tablesSending });
+    const blockedBySending = await svc.SendOrReply(sendingProvider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: recipients,
+      Subject: 'Blocked by Sending',
+      BodyPlainText: 'Should wait for approval',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(blockedBySending.Success).toBe(true);
+    expect(blockedBySending.OutboxState).toBe('Pending Approval');
+  });
+
+  it('F-2 (Cycle 13): real MJInboxMessageEntityServer clears stale BodyHTML on direct BodyPlainText edit so SendDraft never dispatches old HTML', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice', Email: 'alice@example.org' });
+    const dispatched: Array<{ Subject: string; BodyPlainText: string; BodyHTML?: string | null }> = [];
+    const fakeDriver = {
+      DispatchMessage: vi.fn(
+        async (_ctx: unknown, req: { Subject: string; BodyPlainText: string; BodyHTML?: string | null }) => {
+          dispatched.push({ Subject: req.Subject, BodyPlainText: req.BodyPlainText, BodyHTML: req.BodyHTML });
+          return { Success: true, ProviderMessageID: `prov-f2-c13-${dispatched.length}`, SentAt: new Date().toISOString() };
+        },
+      ),
+      ResolveReplyAudience: (recipients: Array<{ Address: string; Role: string; IsExternal: boolean }>, secret: string) => ({
+        Recipients: recipients,
+        HasExternalRecipient: recipients.some((r) => r.IsExternal),
+        AudienceHash: ComputeAudienceHash(
+          recipients.map((r) => ({ Address: r.Address, Role: r.Role as 'To' | 'Cc' | 'Bcc', IsExternal: r.IsExternal })),
+          secret,
+        ),
+      }),
+    };
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(fakeDriver as never);
+
+    const acctId = '50000000-0000-4000-8000-000000001301';
+    const thrId = '70000000-0000-4000-8000-000000001301';
+    const cancelledDraftId = '80000000-0000-4000-8000-000000001301';
+    const bothEditedDraftId = '80000000-0000-4000-8000-000000001302';
+    const subjectOnlyDraftId = '80000000-0000-4000-8000-000000001303';
+    const recipients = [{ Address: 'peer@example.org', Role: 'To' as const, IsExternal: false }];
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 0 }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: acctId, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, ProviderThreadID: 'c13-thr-1', MessageCount: 1, DeletionState: 'Active', Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: cancelledDraftId, AccountID: acctId, ThreadID: thrId, OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'c13-m1', Direction: 'Outbound', MessageKind: 'Original',
+          AuthoredBy: 'Human', OutboxState: 'Cancelled', IsDraft: true,
+          Subject: 'Wire amount', BodyPlainText: 'Old mistake $9999', BodyHTML: '<p>Old mistake <b>$9999</b></p>',
+          RecipientsJSON: JSON.stringify(recipients), Save: async () => true,
+        },
+        {
+          ID: bothEditedDraftId, AccountID: acctId, ThreadID: thrId, OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'c13-m2', Direction: 'Outbound', MessageKind: 'Original',
+          AuthoredBy: 'Human', OutboxState: 'Cancelled', IsDraft: true,
+          Subject: 'Both edited', BodyPlainText: 'Old text', BodyHTML: '<p>Old</p>',
+          RecipientsJSON: JSON.stringify(recipients), Save: async () => true,
+        },
+        {
+          ID: subjectOnlyDraftId, AccountID: acctId, ThreadID: thrId, OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'c13-m3', Direction: 'Outbound', MessageKind: 'Original',
+          AuthoredBy: 'Human', OutboxState: 'None', IsDraft: true,
+          Subject: 'Old subject', BodyPlainText: 'Same body', BodyHTML: '<p>Same <b>body</b></p>',
+          RecipientsJSON: JSON.stringify(recipients), Save: async () => true,
+        },
+      ],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+
+    const msgInfo = new EntityInfo({
+      ID: 'e-c13-msg',
+      Name: 'MJ: Inbox Messages',
+      BaseTable: 'InboxMessage',
+      BaseView: 'vwInboxMessages',
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+    });
+    const fieldNames = [
+      'ID', 'ThreadID', 'AccountID', 'OwnerUserID', 'ProviderMessageID',
+      'Direction', 'MessageKind', 'AuthoredBy', 'OutboxState', 'IsDraft',
+      'Subject', 'BodyPlainText', 'BodyHTML', 'RecipientsJSON',
+    ];
+    msgInfo.Fields.push(
+      ...fieldNames.map(
+        (fn) =>
+          new EntityFieldInfo({
+            ID: `f-c13-${fn}`,
+            EntityID: msgInfo.ID,
+            Name: fn,
+            IsPrimaryKey: fn === 'ID',
+            AllowsNull: fn !== 'ID',
+            AllowUpdateAPI: true,
+            Type: fn === 'IsDraft' ? 'bit' : 'nvarchar',
+            ValueListType: 'None',
+          }),
+      ),
+    );
+
+    const loadSavedEntity = (row: FakeRecord): MJInboxMessageEntityServer => {
+      const entity = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      expect(entity).toBeInstanceOf(MJInboxMessageEntityServer);
+      entity.ContextCurrentUser = alice;
+      Object.defineProperty(entity, 'ProviderToUse', { get: () => provider, configurable: true });
+      const data: Record<string, unknown> = {};
+      for (const fn of fieldNames) {
+        data[fn] = row[fn] ?? null;
+      }
+      entity.SetMany(data, false, true);
+      Object.defineProperty(entity, 'IsSaved', { get: () => true, configurable: true });
+      return entity;
+    };
+
+    const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockImplementation(async function (this: BaseEntity) {
+      const row = tables['MJ: Inbox Messages'].find((m) => m.ID === this.GetFieldByName('ID')?.Value);
+      if (row) {
+        for (const fn of fieldNames) {
+          const field = this.GetFieldByName(fn);
+          if (field?.Dirty) {
+            row[fn] = field.Value;
+          }
+        }
+      }
+      return true;
+    });
+
+    try {
+      // 1. Direct edit of BodyPlainText on a Cancelled draft clears stale BodyHTML before saving.
+      const cancelledEntity = loadSavedEntity(tables['MJ: Inbox Messages'][0]);
+      cancelledEntity.BodyPlainText = 'Corrected $100';
+      expect(await cancelledEntity.Save()).toBe(true);
+      expect(cancelledEntity.BodyHTML).toBeNull();
+      expect(tables['MJ: Inbox Messages'][0].BodyHTML).toBeNull();
+
+      // SendDraft must dispatch the corrected text with null HTML — old HTML never reaches DispatchMessage.
+      const sendRes = await svc.SendDraft(provider, alice, cancelledDraftId);
+      expect(sendRes.Success).toBe(true);
+      expect(dispatched).toEqual([{ Subject: 'Wire amount', BodyPlainText: 'Corrected $100', BodyHTML: null }]);
+
+      // 2. Editing BOTH BodyPlainText and BodyHTML preserves the newly supplied BodyHTML.
+      const bothEntity = loadSavedEntity(tables['MJ: Inbox Messages'][1]);
+      bothEntity.BodyPlainText = 'New text';
+      bothEntity.BodyHTML = '<p>New <b>HTML</b></p>';
+      expect(await bothEntity.Save()).toBe(true);
+      expect(tables['MJ: Inbox Messages'][1].BodyHTML).toBe('<p>New <b>HTML</b></p>');
+
+      // 3. Editing only Subject leaves BodyHTML intact.
+      const subjEntity = loadSavedEntity(tables['MJ: Inbox Messages'][2]);
+      subjEntity.Subject = 'Updated subject';
+      expect(await subjEntity.Save()).toBe(true);
+      expect(tables['MJ: Inbox Messages'][2].BodyHTML).toBe('<p>Same <b>body</b></p>');
+    } finally {
+      superSaveSpy.mockRestore();
+    }
+  });
+
+  it('F-3 (Cycle 13): AttachInboxMessageToRecordAction refuses Shared Snapshot with warnings even if AcknowledgeWarnings is passed', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Entity Resolvers': [
+        { ID: RESOLVER_T0_ID, Name: 'DeterministicT0', DriverClass: 'DeterministicT0', Priority: 1, IsEnabled: true, Save: async () => true },
+      ],
+      'MJ: Inbox Promotion Sinks': [
+        { ID: SINK_CORE_ID, Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: 'thr-f3-c13', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'External deal', Snippet: 'Note', IsExternalAudience: true, PromotionState: 'None', Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [
+        { ID: 'msg-f3-c13', ThreadID: 'thr-f3-c13', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, BodyPlainText: 'External discussion.', RecipientsJSON: '[]', Save: async () => true },
+      ],
+      'MJ: Inbox Entity Links': [],
+      Members: [{ ID: 'm-f3-1', Name: 'Acme', Save: async () => true }],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const alice = makeUser();
+    const attachAction = new AttachInboxMessageToRecordAction();
+
+    // Even if an agent passes AcknowledgeWarnings: true or 'true', the action MUST refuse!
+    for (const ackValue of [true, 'true']) {
+      const actRes = await attachAction.Run({
+        ContextUser: alice,
+        Provider: provider,
+        Params: [
+          { Name: 'ThreadID', Value: 'thr-f3-c13', Type: 'Input' as const },
+          { Name: 'MessageID', Value: 'msg-f3-c13', Type: 'Input' as const },
+          { Name: 'TargetEntityName', Value: 'Members', Type: 'Input' as const },
+          { Name: 'TargetRecordID', Value: 'm-f3-1', Type: 'Input' as const },
+          { Name: 'Mode', Value: 'Shared Snapshot', Type: 'Input' as const },
+          { Name: 'AcknowledgeWarnings', Value: ackValue, Type: 'Input' as const },
+        ],
+      } as unknown as Parameters<typeof attachAction.Run>[0]);
+      expect(actRes.Success).toBe(false);
+      expect(actRes.ResultCode).toBe('ATTACH_FAILED');
+      expect(actRes.Message).toMatch(/Inbox UI/i);
+      expect(actRes.Message).not.toMatch(/set AcknowledgeWarnings/i);
+    }
+    expect(tables['MJ: Inbox Entity Links']).toHaveLength(0);
+
+    // Private Link still works cleanly through the action.
+    const privRes = await attachAction.Run({
+      ContextUser: alice,
+      Provider: provider,
+      Params: [
+        { Name: 'ThreadID', Value: 'thr-f3-c13', Type: 'Input' as const },
+        { Name: 'MessageID', Value: 'msg-f3-c13', Type: 'Input' as const },
+        { Name: 'TargetEntityName', Value: 'Members', Type: 'Input' as const },
+        { Name: 'TargetRecordID', Value: 'm-f3-1', Type: 'Input' as const },
+        { Name: 'Mode', Value: 'Private Link', Type: 'Input' as const },
+      ],
+    } as unknown as Parameters<typeof attachAction.Run>[0]);
+    expect(privRes.Success).toBe(true);
+    expect(tables['MJ: Inbox Entity Links']).toHaveLength(1);
+    expect(tables['MJ: Inbox Entity Links'][0].LinkKind).toBe('Private Link');
+
+    // UI RO-3 op still honors AcknowledgeWarnings when a human explicitly confirms.
+    const attachOp = new InboxAttachToRecordServerOperation();
+    const uiRes = await attachOp.ExecuteServer(
+      {
+        ThreadID: 'thr-f3-c13',
+        MessageID: 'msg-f3-c13',
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: 'm-f3-1',
+        Mode: 'Shared Snapshot',
+        AcknowledgeWarnings: true,
+      },
+      { provider, user: alice },
+    );
+    expect(uiRes.Output?.Success).toBe(true);
   });
 });

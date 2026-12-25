@@ -82,12 +82,16 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
       this.recordRefusal(this.IsSaved ? 'update' : 'create', violation.Message);
       return false;
     }
-    if (!this.IsSaved && !IsInboxServerWriteAuthorized('MJ: Inbox Messages', this.ContextCurrentUser)) {
+    const isAuthorized = IsInboxServerWriteAuthorized('MJ: Inbox Messages', this.ContextCurrentUser);
+    if (!this.IsSaved && !isAuthorized) {
       const targetViolation = await this.checkCreateTargetIntegrity();
       if (targetViolation) {
         this.recordRefusal('create', targetViolation.Message);
         return false;
       }
+    }
+    if (this.IsSaved && !isAuthorized) {
+      this.clearStaleBodyHtmlIfPlainTextEdited();
     }
     return super.Save(options);
   }
@@ -297,6 +301,25 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
       }
     }
     return null;
+  }
+
+  /**
+   * When a direct caller outside the Inbox server write scope edits `BodyPlainText`
+   * on an editable draft without also updating `BodyHTML`, clear `BodyHTML` so a
+   * later `SendDraft` can never dispatch stale HTML content.
+   */
+  private clearStaleBodyHtmlIfPlainTextEdited(): void {
+    const bodyTextField = this.GetFieldByName('BodyPlainText');
+    if (!bodyTextField?.Dirty || valuesEqual(bodyTextField.OldValue, bodyTextField.Value)) {
+      return;
+    }
+    const bodyHtmlField = this.GetFieldByName('BodyHTML');
+    if (!bodyHtmlField || bodyHtmlField.Dirty) {
+      return;
+    }
+    if (bodyHtmlField.Value !== null && bodyHtmlField.Value !== undefined) {
+      this.BodyHTML = null;
+    }
   }
 
   private failField(fieldName: string, message: string): ValidationErrorInfo {

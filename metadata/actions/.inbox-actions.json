@@ -611,20 +611,6 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
-            "Name": "AcknowledgeWarnings",
-            "Type": "Input",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "Description": "Set true after reviewing non-blocking pre-flight warnings (e.g. external audience, privileged notice) to publish a Shared Snapshot.",
-            "IsRequired": false
-          },
-          "primaryKey": {
-            "ID": "A1100006-0001-4000-8000-000000000010"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
             "Name": "LinkID",
             "Type": "Output",
             "ValueType": "Scalar",
