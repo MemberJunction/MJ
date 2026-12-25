@@ -1209,14 +1209,14 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                 });
 
                 const personRecordId = '33333333-3333-4333-8333-333333333333';
-                await page.route('**/auth/login-screen*', async (route) => {
+                await page.route(/\/auth\/login-screen(?:\?|$)/, async (route) => {
                     await route.fulfill({
                         status: 200,
                         contentType: 'application/json',
                         body: JSON.stringify({}),
                     });
                 });
-                await page.route('**/graphql', async (route) => {
+                await page.route(/\/graphql$/, async (route) => {
                     const postData = route.request().postData() ?? '';
                     const parsed = JSON.parse(postData || '{}') as {
                         query?: string;
