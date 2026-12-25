@@ -4351,4 +4351,106 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(missingDeclaredPkRes.UnmatchedCandidates).toEqual([]);
         expect(missingDeclaredPkRes.LookupErrors.length).toBe(1);
     });
+
+    it('Cycle 4 F-2: honors FallbackMatchConfidence and RequireUniquePrimaryMatch across primary and fallback passes', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const rule: BrowserContextRuleSpec = {
+            Name: 'CustomCRM Account Lookup',
+            UrlPattern: '*://*/*',
+            Signals: [{ Key: 'OrgTitle', Source: 'OpenGraph', SelectorOrPattern: 'site_name' }],
+            TargetEntityName: 'CustomCRM: Accounts',
+            LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+            FallbackLookupFilterTemplate: "Name = '{{OrgTitle}}'",
+            PrimaryMatchConfidence: 'identity',
+            FallbackMatchConfidence: 'name-only',
+            RequireUniquePrimaryMatch: true,
+            AllowCreateIfUnmatched: true,
+        };
+        const snap = createPageSnapshot({
+            Url: 'https://www.acme.com/',
+            Hostname: 'www.acme.com',
+            Title: 'Acme',
+            OpenGraph: { site_name: 'Acme' },
+        });
+
+        // 1. Two primary rows -> AmbiguousCandidates, never arbitrarily binds Matches[0]
+        engine.Configure({
+            ContextRules: [rule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 2,
+                        Results: [
+                            { ID: 'acct-1', Name: 'Acme One', WebsiteDomain: 'acme.com' },
+                            { ID: 'acct-2', Name: 'Acme Two', WebsiteDomain: 'acme.com' },
+                        ],
+                    },
+                ],
+            },
+        });
+        const twoPrimary = await engine.ResolveBraidedContext(snap);
+        expect(twoPrimary.Matches).toEqual([]);
+        expect(twoPrimary.AmbiguousCandidates?.length).toBe(1);
+        expect(twoPrimary.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+
+        // 2. Zero primary rows + two fallback rows -> AmbiguousCandidates
+        let callIdx = 0;
+        engine.Configure({
+            ContextRules: [rule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => {
+                    callIdx += 1;
+                    if (callIdx === 1) {
+                        return [{ Success: true, TotalRowCount: 0, Results: [] }];
+                    }
+                    return [
+                        {
+                            Success: true,
+                            TotalRowCount: 2,
+                            Results: [
+                                { ID: 'acct-p', Name: 'Acme', WebsiteDomain: 'acme-plumbing.com' },
+                                { ID: 'acct-i', Name: 'Acme', WebsiteDomain: 'acme.io' },
+                            ],
+                        },
+                    ];
+                },
+            },
+        });
+        const twoFallback = await engine.ResolveBraidedContext(snap);
+        expect(twoFallback.Matches).toEqual([]);
+        expect(twoFallback.AmbiguousCandidates?.length).toBe(1);
+        expect(twoFallback.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+
+        // 3. Zero primary rows + one fallback row -> MatchConfidence: 'name-only'
+        callIdx = 0;
+        engine.Configure({
+            ContextRules: [rule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => {
+                    callIdx += 1;
+                    if (callIdx === 1) {
+                        return [{ Success: true, TotalRowCount: 0, Results: [] }];
+                    }
+                    return [
+                        {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                { ID: 'acct-p', Name: 'Acme', WebsiteDomain: 'acme-plumbing.com' },
+                            ],
+                        },
+                    ];
+                },
+            },
+        });
+        const oneFallback = await engine.ResolveBraidedContext(snap);
+        expect(oneFallback.AmbiguousCandidates).toEqual([]);
+        expect(oneFallback.Matches.length).toBe(1);
+        expect(oneFallback.Matches[0].Anchor.RecordID).toBe('acct-p');
+        expect(oneFallback.Matches[0].Anchor.MatchConfidence).toBe('name-only');
+    });
 });

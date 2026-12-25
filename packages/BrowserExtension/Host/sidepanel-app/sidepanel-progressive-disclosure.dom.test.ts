@@ -8309,4 +8309,598 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         comp.ngOnDestroy();
     });
+
+    it('Cycle 4 F-1: channel adapter GetPageState during an in-flight Stage 1 lookup or pre-commit scan read does not leave the panel stuck on Checking…', async () => {
+        const linkedInSnapshot: BrowserPageStateSnapshot = {
+            Url: 'https://www.linkedin.com/in/jane-doe',
+            Hostname: 'www.linkedin.com',
+            Title: 'Jane Doe - VP Engineering | LinkedIn',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Jane Doe — VP Engineering at Acme Corp',
+            OpenGraph: {
+                title: 'Jane Doe - VP Engineering | LinkedIn',
+                description: 'VP Engineering at Acme Corp',
+            },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {
+                HostnameRoot: 'linkedin.com',
+                PrimaryHeading: 'Jane Doe',
+                Headline: 'VP Engineering at Acme Corp',
+            },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        let holdFirstSendMessage = false;
+        let releaseFirstSendMessage: (() => void) | null = null;
+        let sendMessageCalls = 0;
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 101, windowId: 1, active: true, url: linkedInSnapshot.Url },
+                ]),
+                sendMessage: vi.fn(async () => {
+                    sendMessageCalls += 1;
+                    if (holdFirstSendMessage && sendMessageCalls === 1) {
+                        await new Promise<void>((resolve) => {
+                            releaseFirstSendMessage = resolve;
+                        });
+                    }
+                    return linkedInSnapshot;
+                }),
+                onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+                onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            windows: {
+                getCurrent: vi.fn(async () => ({ id: 1 })),
+                onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            storage: {
+                local: {
+                    get: vi.fn((_keys: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                        cb?.({});
+                        return Promise.resolve({});
+                    }),
+                    set: vi.fn((_items: unknown, cb?: () => void) => {
+                        cb?.();
+                        return Promise.resolve();
+                    }),
+                },
+                session: {
+                    get: vi.fn((_keys: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                        cb?.({});
+                        return Promise.resolve({});
+                    }),
+                    set: vi.fn((_items: unknown, cb?: () => void) => {
+                        cb?.();
+                        return Promise.resolve();
+                    }),
+                },
+                onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+        });
+
+        let holdStage1Lookup = false;
+        let releaseStage1Lookup: (() => void) | null = null;
+        let stage1LookupCalls = 0;
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                if (inputs.length === 1 && inputs[0].EntityName === 'MJ: Applications') {
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    Name: 'CRM',
+                                                    AgentSettings: null,
+                                                }),
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                }
+
+                if (
+                    holdStage1Lookup &&
+                    inputs.some(
+                        (inp) =>
+                            inp.EntityName === 'MJ_BizApps_Common: People' ||
+                            inp.EntityName === 'MJ_BizApps_Common: Contact Methods'
+                    )
+                ) {
+                    stage1LookupCalls += 1;
+                    await new Promise<void>((resolve) => {
+                        releaseStage1Lookup = resolve;
+                    });
+                }
+
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                PrimaryKey: [{ FieldName: 'ID', Value: 'cm-jane' }],
+                                                Data: JSON.stringify({
+                                                    ID: 'cm-jane',
+                                                    PersonID: TEST_RECORD_ID_A,
+                                                    Person: 'Jane Doe',
+                                                    ContactType: 'LinkedIn',
+                                                    Value: 'https://www.linkedin.com/in/jane-doe',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                PrimaryKey: [
+                                                    { FieldName: 'ID', Value: TEST_RECORD_ID_A },
+                                                ],
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_A,
+                                                    DisplayName: 'Jane Doe',
+                                                    Title: 'VP Engineering',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        const mock = createMockAuthenticatedProvider();
+        comp.IsSignedIn = true;
+        comp.GraphQLProvider = mock.provider;
+        comp.Provider = mock.provider;
+        comp.CurrentUser = TEST_USER;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        comp.ApiTokenInput = 'header.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20ifQ.sig';
+        Reflect.set(comp, 'installedAppNames', ['CRM']);
+
+        const browserChannel = Reflect.get(comp, 'browserChannel') as {
+            ApplyVerb: (
+                verb: string,
+                args: Record<string, unknown>,
+                actor: 'user' | 'agent'
+            ) => Promise<{ Success: boolean; Result?: Record<string, unknown> }>;
+        };
+
+        // Case A: Hold Stage 1 RunViews open, invoke channel adapter GetPageState via GetPageContext,
+        // then release the Stage 1 lookup and assert LookupPending clears and Jane Doe is matched.
+        holdStage1Lookup = true;
+        const scanPromise = comp.ScanActiveTab();
+        await vi.waitFor(() => expect(stage1LookupCalls).toBe(1));
+        expect(comp.PageDossier?.LookupPending).toBe(true);
+        expect(comp.HeroSyncStatusLabel).toBe('Checking…');
+
+        const agentRead = await browserChannel.ApplyVerb(
+            'GetPageContext',
+            { refresh: true },
+            'agent'
+        );
+        expect(agentRead.Success).toBe(true);
+
+        holdStage1Lookup = false;
+        releaseStage1Lookup?.();
+        await scanPromise;
+
+        expect(comp.PageDossier?.LookupPending).toBe(false);
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_A);
+        expect(comp.HeroSyncStatusLabel).toBe('Matched on LinkedIn · Synced');
+
+        const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+        const matchedCtxA = (comp.AgentAppContext?.AdditionalContext?.[matchedKey] ?? {}) as Record<
+            string,
+            unknown
+        >;
+        expect(matchedCtxA['MatchedInMJ']).toBe(true);
+        expect(matchedCtxA['RecordID']).toBe(TEST_RECORD_ID_A);
+        expect(matchedCtxA['LookupStatus']).toBeUndefined();
+
+        // Case B: GetPageState supersedes ScanActiveTab BEFORE its base dossier is committed
+        comp.PageDossier = null;
+        sendMessageCalls = 0;
+        holdFirstSendMessage = true;
+        const supersededScanPromise = comp.ScanActiveTab();
+        await vi.waitFor(() => expect(sendMessageCalls).toBe(1));
+        expect(comp.PageDossier).toBeNull();
+
+        // Second read via channel adapter GetPageState completes immediately while ScanActiveTab is blocked
+        const agentReadB = await browserChannel.ApplyVerb(
+            'GetPageContext',
+            { refresh: true },
+            'agent'
+        );
+        expect(agentReadB.Success).toBe(true);
+
+        holdFirstSendMessage = false;
+        releaseFirstSendMessage?.();
+        await supersededScanPromise;
+
+        await vi.waitFor(() => {
+            expect(comp.PageDossier?.LookupPending).toBe(false);
+            expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        });
+        expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_A);
+        expect(comp.HeroSyncStatusLabel).toBe('Matched on LinkedIn · Synced');
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-2: enforces RequireUniquePrimaryMatch and name-only confidence for custom-CRM Open App metadata ContextRules (two primary, two fallback, one fallback, and default DisplayName filter)', async () => {
+        const acmeSnap: BrowserPageStateSnapshot = {
+            Url: 'https://www.acme.com/',
+            Hostname: 'www.acme.com',
+            Title: 'Acme',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Acme Corp homepage',
+            OpenGraph: { site_name: 'Acme' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { HostnameRoot: 'acme.com' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const linkedInSnap: BrowserPageStateSnapshot = {
+            Url: 'https://www.linkedin.com/in/alex-smith',
+            Hostname: 'www.linkedin.com',
+            Title: 'Alex Smith - Director | LinkedIn',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Alex Smith Director at Acme',
+            OpenGraph: { title: 'Alex Smith - Director | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { HostnameRoot: 'linkedin.com', PrimaryHeading: 'Alex Smith' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        let activeSnapshot: BrowserPageStateSnapshot = acmeSnap;
+        let queryMode: 'two-primary' | 'two-fallback' | 'one-fallback' | 'one-person-default' =
+            'two-primary';
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 202, windowId: 1, active: true, url: activeSnapshot.Url },
+                ]),
+                sendMessage: vi.fn(async () => activeSnapshot),
+                onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+                onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            windows: {
+                getCurrent: vi.fn(async () => ({ id: 1 })),
+                onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            storage: {
+                local: {
+                    get: vi.fn((_keys: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                        cb?.({});
+                        return Promise.resolve({});
+                    }),
+                    set: vi.fn((_items: unknown, cb?: () => void) => {
+                        cb?.();
+                        return Promise.resolve();
+                    }),
+                },
+                session: {
+                    get: vi.fn((_keys: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                        cb?.({});
+                        return Promise.resolve({});
+                    }),
+                    set: vi.fn((_items: unknown, cb?: () => void) => {
+                        cb?.();
+                        return Promise.resolve();
+                    }),
+                },
+                onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+        });
+
+        const customCrmSettings = JSON.stringify({
+            BrowserExtension: {
+                ContextRules: [
+                    {
+                        Key: 'common.organization.by-domain',
+                        Name: 'CustomCRM Account by Domain',
+                        SourceApp: 'custom-crm',
+                        Priority: 15,
+                        UrlMatch: { IncludePatterns: ['*://*/*'] },
+                        Extractor: {
+                            Selectors: {
+                                OrgTitle: { Source: 'meta', Expression: 'site_name' },
+                            },
+                        },
+                        EntityResolution: {
+                            EntityName: 'CustomCRM: Accounts',
+                            FilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+                            FallbackFilterTemplate: "Name = '{{OrgTitle}}'",
+                        },
+                    },
+                    {
+                        Key: 'common.person.linkedin',
+                        Name: 'CustomCRM Contact by DisplayName',
+                        SourceApp: 'custom-crm',
+                        Priority: 10,
+                        UrlMatch: { IncludePatterns: ['*://*.linkedin.com/in/*'] },
+                        EntityResolution: {
+                            EntityName: 'CustomCRM: Contacts',
+                        },
+                    },
+                ],
+            },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                if (inputs.length === 1 && inputs[0].EntityName === 'MJ: Applications') {
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    Name: 'Custom CRM',
+                                                    AgentSettings: customCrmSettings,
+                                                }),
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                }
+
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                const filter = inp.ExtraFilter ?? '';
+                                if (inp.EntityName === 'CustomCRM: Accounts') {
+                                    const isPrimaryDomainFilter = filter.includes('WebsiteDomain');
+                                    if (queryMode === 'two-primary' && isPrimaryDomainFilter) {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 2,
+                                            Results: [
+                                                {
+                                                    PrimaryKey: [{ FieldName: 'ID', Value: 'acct-1' }],
+                                                    Data: JSON.stringify({
+                                                        ID: 'acct-1',
+                                                        Name: 'Acme Corp US',
+                                                        WebsiteDomain: 'acme.com',
+                                                    }),
+                                                },
+                                                {
+                                                    PrimaryKey: [{ FieldName: 'ID', Value: 'acct-2' }],
+                                                    Data: JSON.stringify({
+                                                        ID: 'acct-2',
+                                                        Name: 'Acme Corp EU',
+                                                        WebsiteDomain: 'acme.com',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    if (queryMode === 'two-fallback' && !isPrimaryDomainFilter) {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 2,
+                                            Results: [
+                                                {
+                                                    PrimaryKey: [{ FieldName: 'ID', Value: 'acct-p' }],
+                                                    Data: JSON.stringify({
+                                                        ID: 'acct-p',
+                                                        Name: 'Acme',
+                                                        WebsiteDomain: 'acme-plumbing.com',
+                                                    }),
+                                                },
+                                                {
+                                                    PrimaryKey: [{ FieldName: 'ID', Value: 'acct-i' }],
+                                                    Data: JSON.stringify({
+                                                        ID: 'acct-i',
+                                                        Name: 'Acme',
+                                                        WebsiteDomain: 'acme.io',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    if (queryMode === 'one-fallback' && !isPrimaryDomainFilter) {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    PrimaryKey: [{ FieldName: 'ID', Value: 'acct-p' }],
+                                                    Data: JSON.stringify({
+                                                        ID: 'acct-p',
+                                                        Name: 'Acme',
+                                                        WebsiteDomain: 'acme-plumbing.com',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                }
+                                if (
+                                    inp.EntityName === 'CustomCRM: Contacts' &&
+                                    queryMode === 'one-person-default'
+                                ) {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                PrimaryKey: [{ FieldName: 'ID', Value: 'contact-1' }],
+                                                Data: JSON.stringify({
+                                                    ID: 'contact-1',
+                                                    DisplayName: 'Alex Smith',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        const mock = createMockAuthenticatedProvider();
+        const origEntityByName = mock.provider.EntityByName;
+        mock.provider.EntityByName = vi.fn((entityName: string) => {
+            if (
+                entityName === 'CustomCRM: Accounts' ||
+                entityName === 'CustomCRM: Contacts'
+            ) {
+                return {
+                    Name: entityName,
+                    PrimaryKeys: [{ Name: 'ID' }],
+                    FirstPrimaryKey: { Name: 'ID' },
+                } as unknown as ReturnType<typeof origEntityByName>;
+            }
+            return origEntityByName(entityName);
+        });
+        comp.IsSignedIn = true;
+        comp.GraphQLProvider = mock.provider;
+        comp.Provider = mock.provider;
+        comp.CurrentUser = TEST_USER;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        comp.ApiTokenInput = 'header.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20ifQ.sig';
+
+        // Load Open App metadata rules and verify RequireUniquePrimaryMatch / confidence defaults
+        await (
+            comp as unknown as { loadInstalledOpenAppMetadata: (seq: number) => Promise<void> }
+        ).loadInstalledOpenAppMetadata(Reflect.get(comp, 'sessionHydrationSeq') as number);
+
+        const configuredRules = BrowserContextEngine.Instance.GetContextRules();
+        const crmOrgRule = configuredRules.find(
+            (r) => r.TargetEntityName === 'CustomCRM: Accounts'
+        );
+        const crmPersonRule = configuredRules.find(
+            (r) => r.TargetEntityName === 'CustomCRM: Contacts'
+        );
+        expect(crmOrgRule?.RequireUniquePrimaryMatch).toBe(true);
+        expect(crmOrgRule?.PrimaryMatchConfidence).toBe('identity');
+        expect(crmOrgRule?.FallbackMatchConfidence).toBe('name-only');
+        expect(crmPersonRule?.RequireUniquePrimaryMatch).toBe(true);
+        expect(crmPersonRule?.PrimaryMatchConfidence).toBe('name-only');
+
+        const readMatchedCtx = () => {
+            const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+            return (comp.AgentAppContext?.AdditionalContext?.[matchedKey] ?? {}) as Record<
+                string,
+                unknown
+            >;
+        };
+
+        // 1. Two primary rows -> Ambiguous, NOT bound to Matches[0]
+        activeSnapshot = acmeSnap;
+        queryMode = 'two-primary';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.AmbiguousMatchCount).toBe(2);
+        expect(comp.HeroSyncStatusLabel).toContain('Multiple matching records (2)');
+        expect(readMatchedCtx()['LookupStatus']).toBe('ambiguous');
+        expect(readMatchedCtx()['RequiresConfirmationBeforeWrite']).toBe(true);
+
+        // 2. Two fallback rows -> Ambiguous, NOT bound to Matches[0]
+        queryMode = 'two-fallback';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.AmbiguousMatchCount).toBe(2);
+        expect(comp.HeroSyncStatusLabel).toContain('Multiple matching records (2)');
+        expect(readMatchedCtx()['LookupStatus']).toBe('ambiguous');
+        expect(readMatchedCtx()['RequiresConfirmationBeforeWrite']).toBe(true);
+
+        // 3. One fallback row -> MatchConfidence: 'name-only' + RequiresConfirmationBeforeWrite
+        queryMode = 'one-fallback';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe('acct-p');
+        expect(comp.PageDossier?.MatchConfidence).toBe('name-only');
+        expect(comp.HeroSyncStatusLabel).toBe('Possible name match · Verify');
+        expect(readMatchedCtx()['MatchConfidence']).toBe('name-only');
+        expect(readMatchedCtx()['RequiresConfirmationBeforeWrite']).toBe(true);
+
+        // 4. Default DisplayName = '{{DisplayName}}' person filter -> MatchConfidence: 'name-only'
+        activeSnapshot = linkedInSnap;
+        queryMode = 'one-person-default';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe('contact-1');
+        expect(comp.PageDossier?.MatchConfidence).toBe('name-only');
+        expect(comp.HeroSyncStatusLabel).toBe('Possible name match · Verify');
+        expect(readMatchedCtx()['MatchConfidence']).toBe('name-only');
+        expect(readMatchedCtx()['RequiresConfirmationBeforeWrite']).toBe(true);
+
+        comp.ngOnDestroy();
+    });
 });

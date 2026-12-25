@@ -1337,7 +1337,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 seenNormalizedKeys,
                 resolvedAnchors,
                 ambiguousCandidates,
-                hasQueryFailure
+                hasQueryFailure,
+                isFallback
             );
         }
 
@@ -1349,7 +1350,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             seenNormalizedKeys,
             resolvedAnchors,
             ambiguousCandidates,
-            hasQueryFailure
+            hasQueryFailure,
+            isFallback
         );
         const relatedOutcome = this.appendRelatedLookupMatches(
             rule,
@@ -1460,7 +1462,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         seenNormalizedKeys: Set<string>,
         resolvedAnchors: ResolvedAnchorEntry[],
         ambiguousCandidates: AmbiguousPageEntityMatch[],
-        hasQueryFailure: boolean
+        hasQueryFailure: boolean,
+        isFallback: boolean
     ): Stage1RuleMatchOutcome {
         const uniqueRows: Array<{ RecordId: string; DedupeKey: string; Row: BrowserEntityViewRow }> = [];
         const localSeen = new Set<string>();
@@ -1512,7 +1515,9 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             return { Status: 'ambiguous' };
         }
 
-        const confidence: BrowserAnchorMatchConfidence = rule.PrimaryMatchConfidence ?? 'identity';
+        const confidence: BrowserAnchorMatchConfidence = isFallback
+            ? (rule.FallbackMatchConfidence ?? rule.PrimaryMatchConfidence ?? 'identity')
+            : (rule.PrimaryMatchConfidence ?? 'identity');
         for (const item of uniqueRows) {
             seenNormalizedKeys.add(item.DedupeKey);
             const displayName = this.extractDisplayNameFromRow(item.Row, item.RecordId);

@@ -557,6 +557,8 @@ export interface BrowserContextRuleSpec {
     FallbackExactSignalMatch?: BrowserContextExactSignalMatchSpec;
     /** Optional confidence classification assigned to primary lookup matches (defaults to `'identity'`). */
     PrimaryMatchConfidence?: BrowserAnchorMatchConfidence;
+    /** Optional confidence classification assigned to fallback lookup matches (defaults to `PrimaryMatchConfidence ?? 'identity'`). */
+    FallbackMatchConfidence?: BrowserAnchorMatchConfidence;
     /**
      * When `true`, primary lookup rows are only auto-bound if exactly one distinct record matches
      * (multiple matches are surfaced as `AmbiguousCandidates` instead of arbitrarily binding `Matches[0]`).

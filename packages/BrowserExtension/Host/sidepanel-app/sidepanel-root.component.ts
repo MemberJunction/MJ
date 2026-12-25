@@ -68,6 +68,7 @@ import {
 import {
   BaseExtensionContextProvider,
   type BraidedEntityContextMatch,
+  type BrowserAnchorMatchConfidence,
   BrowserContextEngine,
   type BrowserContextRuleSpec,
   type BrowserContextSignalSpec,
@@ -3442,6 +3443,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
   private boundForwardListener: ((ev: Event) => void) | null = null;
   private activeScanSeq = 0;
+  private activePageReadSeq = 0;
+  private activeInFlightBraidingScanSeq: number | null = null;
+  private pendingDossierResolutionForPageRead = false;
   private activeDomainHostname: string | null = null;
   private committedSnapshotTabId: number | null = null;
   private committedSnapshotUrl: string | null = null;
@@ -4650,7 +4654,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private handleConnectedAppStateChanged(toastMessage: string): void {
-    this.activeScanSeq += 1;
+    this.invalidateInFlightScans();
     this.syncEnabledProvidersToContextEngine();
     const activeUrl = this.PageSnapshot?.Url || this.ActiveTabUrl;
     const willRescanFreshDomSignals =
@@ -4694,27 +4698,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.needsFreshDomSignalScanForSnapshot(this.PageSnapshot.Url) &&
       this.getChromeApi()?.tabs
     ) {
+      const pageReadSeq = ++this.activePageReadSeq;
+      this.pendingDossierResolutionForPageRead = true;
       const liveTabTarget = await this.resolveCurrentWindowActiveWebTabTarget();
-      if (this.isScanStaleOrPaused(scanSeq)) {
+      if (this.isScanStaleOrPaused(scanSeq) || pageReadSeq !== this.activePageReadSeq) {
+        if (this.isPerceptionSuppressed()) {
+          this.pendingDossierResolutionForPageRead = false;
+        }
         return;
       }
       if (liveTabTarget) {
-        await this.scanActiveTabInternal(scanSeq);
+        await this.scanActiveTabInternal(scanSeq, pageReadSeq);
         return;
       }
+      this.pendingDossierResolutionForPageRead = false;
     }
-    const baseDossier = this.extractLivePageSignals(this.PageSnapshot);
-    const resolvedDossier = await this.resolveLiveMjBraiding(
-      baseDossier,
-      scanSeq,
-      this.sessionHydrationSeq
-    );
-    if (this.isScanStaleOrPaused(scanSeq)) {
-      return;
-    }
-    this.PageDossier = resolvedDossier;
-    this.rebuildAgentAppContext();
-    this.cdr.markForCheck();
+    await this.resolveDossierForSnapshot(this.PageSnapshot, scanSeq, {
+      commitBaseDossierImmediately: false,
+    });
   }
 
   public OnToggleUnderTheHood(): void {
@@ -7051,6 +7052,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         (isCommonPersonKey
           ? "DisplayName = '{{DisplayName}}'"
           : "Website LIKE '%{{HostnameRoot}}%'");
+      const fallbackFilterTemplate =
+        entry.EntityResolution?.FallbackFilterTemplate?.trim() || undefined;
+      const isNameOnlyPrimaryFilter =
+        (!filterTemplate && isCommonPersonKey) ||
+        /^\s*DisplayName\s*=\s*'\{\{DisplayName\}\}'\s*$/i.test(resolvedFilter);
+      const primaryMatchConfidence: BrowserAnchorMatchConfidence = isNameOnlyPrimaryFilter
+        ? 'name-only'
+        : 'identity';
       const signals = this.convertDynamicRuleSignals(entry, ruleKey);
       const isCustomPersonOverride = isCommonPersonKey && !isDefaultCommonPeople;
       const isCustomOrgOverride = isCommonOrgKey && !isDefaultCommonOrg;
@@ -7074,7 +7083,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Signals: signals,
           TargetEntityName: targetEntity,
           LookupFilterTemplate: resolvedFilter,
-          FallbackLookupFilterTemplate: entry.EntityResolution?.FallbackFilterTemplate?.trim() || undefined,
+          FallbackLookupFilterTemplate: fallbackFilterTemplate,
+          PrimaryMatchConfidence: primaryMatchConfidence,
+          FallbackMatchConfidence: fallbackFilterTemplate ? 'name-only' : undefined,
+          RequireUniquePrimaryMatch: true,
           MaxRows: entry.EntityResolution?.MaxRows,
           CustomExtractorClass:
             entry.Extractor?.DriverClass ||
@@ -7563,7 +7575,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         { Exposure: prevRequestedExposure }
       );
       if (this.isPerceptionSuppressed()) {
-        this.activeScanSeq += 1;
+        this.invalidateInFlightScans();
         this.invalidatePendingPlaybookExecutions();
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
@@ -7658,7 +7670,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         { SupportPermissionLevel: prevRequestedSupportPermission }
       );
       if (this.isPerceptionSuppressed()) {
-        this.activeScanSeq += 1;
+        this.invalidateInFlightScans();
         this.invalidatePendingPlaybookExecutions();
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
@@ -7820,7 +7832,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.AvailablePlaybooks = [];
     this.SelectedPlaybook = null;
     this.AuthDrawerOpen = true;
-    this.activeScanSeq += 1;
+    this.invalidateInFlightScans();
+    this.pendingDossierResolutionForPageRead = false;
     this.authDiscoverySeq += 1;
     this.signOutEpoch += 1;
     this.manualAuthSessionSeq += 1;
@@ -8604,8 +8617,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     keepDomainHostname?: boolean;
     temporarySnapshotOnly?: boolean;
     channelReadSeq?: number;
+    preserveCurrentScanSeq?: boolean;
   }): void {
     this.pageNavigationEpoch += 1;
+    if (!options?.preserveCurrentScanSeq) {
+      this.activeScanSeq += 1;
+    }
+    if (!options?.temporarySnapshotOnly) {
+      this.pendingDossierResolutionForPageRead = false;
+    }
     this.PageSnapshot = null;
     this.PageDossier = null;
     this.MatchedEntityId = null;
@@ -8638,13 +8658,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     );
   }
 
+  private invalidateInFlightScans(): void {
+    this.activeScanSeq += 1;
+    this.activePageReadSeq += 1;
+  }
+
   private isScanStaleOrPaused(scanSeq: number): boolean {
     return scanSeq !== this.activeScanSeq || this.isPerceptionSuppressed();
   }
 
   private async readActiveTabPageSnapshot(
-    scanSeq: number,
-    options?: { channelReadSeq?: number }
+    pageReadSeq: number,
+    options?: { channelReadSeq?: number; preserveCurrentScanSeq?: boolean }
   ): Promise<{
     Status: 'ok';
     Snapshot: BrowserPageStateSnapshot;
@@ -8653,14 +8678,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     Status: 'superseded' | 'suppressed' | 'blocked' | 'unavailable';
   }> {
     const tabTarget = await this.resolveCurrentWindowActiveWebTabTarget();
-    if (scanSeq !== this.activeScanSeq) {
+    if (pageReadSeq !== this.activePageReadSeq) {
       return { Status: 'superseded' };
     }
 
     if (!tabTarget) {
       this.ActiveTabId = null;
       this.clearPendingHostPermission();
-      this.clearPagePerceptionState({ keepDomainHostname: false });
+      this.clearPagePerceptionState({
+        keepDomainHostname: false,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
+      });
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       this.cdr.markForCheck();
       return { Status: 'unavailable' };
@@ -8702,19 +8730,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         keepDomainHostname: true,
         temporarySnapshotOnly: true,
         channelReadSeq: options?.channelReadSeq,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
       });
     }
 
     if (hostChanged) {
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
-      if (scanSeq !== this.activeScanSeq) {
+      if (pageReadSeq !== this.activePageReadSeq) {
         return { Status: 'superseded' };
       }
     }
 
     if (this.isPerceptionSuppressed()) {
       this.clearPendingHostPermission();
-      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
+      });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
       return { Status: 'suppressed' };
@@ -8722,7 +8754,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     if (this.sensitivePageGuard.IsDomainBlocked(tabTarget.TabUrl)) {
       this.clearPendingHostPermission();
-      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
+      });
       this.ActiveHostLabel = (nextTabHostname || 'Blocked').slice(0, 22);
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
@@ -8737,7 +8772,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       'MJ_CS_GET_PAGE_STATE',
       pageStatePayload
     );
-    if (scanSeq !== this.activeScanSeq) {
+    if (pageReadSeq !== this.activePageReadSeq) {
       return { Status: 'superseded' };
     }
     if (this.isPerceptionSuppressed()) {
@@ -8754,7 +8789,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const originInfo = this.toOriginPermissionPattern(fallbackTabUrl);
         const hostLabel = originInfo?.HostLabel || nextTabHostname || 'this site';
         this.ActiveTabId = fallbackTabId;
-        this.clearPagePerceptionState({ keepDomainHostname: true });
+        this.clearPagePerceptionState({
+          keepDomainHostname: true,
+          preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
+        });
         this.ActiveTabUrl = fallbackTabUrl || '';
         this.ActiveHostLabel = (originInfo?.HostLabel || nextTabHostname || 'Site').slice(0, 22);
         if (originInfo && this.isOriginCoveredByOptionalHostPermissions(fallbackTabUrl)) {
@@ -8782,6 +8820,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           keepDomainHostname: true,
           temporarySnapshotOnly: true,
           channelReadSeq: options?.channelReadSeq,
+          preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
         });
         this.hasTemporarySnapshotInvalidation = false;
         this.ActiveTabId = fallbackTabId;
@@ -8793,7 +8832,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return { Status: 'unavailable' };
       }
       this.ActiveTabId = tabResult.TabId;
-      this.clearPagePerceptionState({ keepDomainHostname: false });
+      this.clearPagePerceptionState({
+        keepDomainHostname: false,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
+      });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
       return { Status: 'unavailable' };
@@ -8802,7 +8844,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (this.sensitivePageGuard.IsDomainBlocked(rawSnap.Url)) {
       this.hasTemporarySnapshotInvalidation = false;
       this.clearPendingHostPermission();
-      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
+      });
       this.ActiveHostLabel = (rawSnap.Hostname || this.extractHostnameSafe(rawSnap.Url) || 'Blocked').slice(0, 22);
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
@@ -8856,6 +8901,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         keepDomainHostname: true,
         temporarySnapshotOnly: true,
         channelReadSeq: options?.channelReadSeq,
+        preserveCurrentScanSeq: options?.preserveCurrentScanSeq,
       });
     }
     // Commit tab identity and snapshot together only after sequence & perception checks pass
@@ -8870,7 +8916,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
     if (snapHostChanged) {
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
-      if (scanSeq !== this.activeScanSeq) {
+      if (pageReadSeq !== this.activePageReadSeq) {
         return { Status: 'superseded' };
       }
       if (this.isPerceptionSuppressed()) {
@@ -8883,7 +8929,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       isNavigation,
       options?.channelReadSeq !== undefined ? { SourceReadSeq: options.channelReadSeq } : undefined
     );
-    if (scanSeq !== this.activeScanSeq) {
+    if (pageReadSeq !== this.activePageReadSeq) {
       return { Status: 'superseded' };
     }
     if (this.isPerceptionSuppressed()) {
@@ -9090,14 +9136,40 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     );
   }
 
-  private async scanActiveTabInternal(existingScanSeq?: number): Promise<void> {
+  private async scanActiveTabInternal(
+    existingScanSeq?: number,
+    existingPageReadSeq?: number
+  ): Promise<void> {
     const scanSeq = existingScanSeq ?? ++this.activeScanSeq;
-    const outcome = await this.readActiveTabPageSnapshot(scanSeq);
+    const pageReadSeq = existingPageReadSeq ?? ++this.activePageReadSeq;
+    this.pendingDossierResolutionForPageRead = true;
+    const outcome = await this.readActiveTabPageSnapshot(pageReadSeq, {
+      preserveCurrentScanSeq: true,
+    });
     if (outcome.Status !== 'ok') {
+      if (outcome.Status !== 'superseded') {
+        this.pendingDossierResolutionForPageRead = false;
+      }
+      return;
+    }
+    if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
 
-    if (!this.hasAnyEnabledContextRuleMatchingUrl(outcome.Snapshot.Url)) {
+    await this.resolveDossierForSnapshot(outcome.Snapshot, scanSeq);
+  }
+
+  private async resolveDossierForSnapshot(
+    snapshot: BrowserPageStateSnapshot,
+    scanSeq: number,
+    options?: { commitBaseDossierImmediately?: boolean }
+  ): Promise<void> {
+    this.pendingDossierResolutionForPageRead = false;
+    if (this.isScanStaleOrPaused(scanSeq)) {
+      return;
+    }
+
+    if (!this.hasAnyEnabledContextRuleMatchingUrl(snapshot.Url)) {
       this.PageDossier = null;
       this.MatchedEntityId = null;
       this.rebuildAgentAppContext();
@@ -9105,16 +9177,30 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
-    const baseDossier = this.extractLivePageSignals(outcome.Snapshot);
-    if (this.IsSignedIn) {
+    const baseDossier = this.extractLivePageSignals(snapshot);
+    if (!this.IsSignedIn) {
+      this.PageDossier = baseDossier;
+      this.MatchedEntityId = null;
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (options?.commitBaseDossierImmediately !== false) {
       this.PageDossier = baseDossier;
       this.MatchedEntityId = null;
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
     }
+
+    this.activeInFlightBraidingScanSeq = scanSeq;
     let resolvedDossier: LivePageContextDossier = baseDossier;
     try {
-      resolvedDossier = await this.resolveLiveMjBraiding(baseDossier, scanSeq, this.sessionHydrationSeq);
+      resolvedDossier = await this.resolveLiveMjBraiding(
+        baseDossier,
+        scanSeq,
+        this.sessionHydrationSeq
+      );
     } catch (err: unknown) {
       console.warn('[ExtensionSidePanel] Context braiding failed during active tab scan:', err);
       resolvedDossier = {
@@ -9127,6 +9213,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         LookupPending: false,
         Facets: [],
       };
+    } finally {
+      if (this.activeInFlightBraidingScanSeq === scanSeq) {
+        this.activeInFlightBraidingScanSeq = null;
+      }
     }
     if (this.isScanStaleOrPaused(scanSeq)) {
       return;
@@ -10235,8 +10325,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: 'content-script', EscalatedToDebugger: false };
       },
       GetPageState: async (readOpts) => {
-        const scanSeq = ++this.activeScanSeq;
+        const pageReadSeq = ++this.activePageReadSeq;
         if (this.isPerceptionSuppressed()) {
+          this.pendingDossierResolutionForPageRead = false;
           return {
             Success: false,
             ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
@@ -10248,13 +10339,28 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             EscalatedToDebugger: false,
           };
         }
-        const outcome = await this.readActiveTabPageSnapshot(scanSeq, {
+        const outcome = await this.readActiveTabPageSnapshot(pageReadSeq, {
           channelReadSeq: readOpts?.ChannelReadSeq,
         });
         if (outcome.Status === 'ok') {
-          this.rebuildAgentAppContext();
-          this.cdr.markForCheck();
+          const braidingRunningForCurrentSeq =
+            this.activeInFlightBraidingScanSeq !== null &&
+            this.activeInFlightBraidingScanSeq === this.activeScanSeq;
+          const needsDossierResolution =
+            this.pendingDossierResolutionForPageRead ||
+            (!this.IsConnectingProvider &&
+              Boolean(this.PageDossier?.LookupPending) &&
+              !braidingRunningForCurrentSeq);
+          if (needsDossierResolution) {
+            void this.resolveDossierForSnapshot(outcome.Snapshot, ++this.activeScanSeq);
+          } else {
+            this.rebuildAgentAppContext();
+            this.cdr.markForCheck();
+          }
           return { Success: true, Data: outcome.Snapshot, BackendUsed: 'content-script', EscalatedToDebugger: false };
+        }
+        if (outcome.Status !== 'superseded') {
+          this.pendingDossierResolutionForPageRead = false;
         }
         if (outcome.Status === 'blocked') {
           return {
@@ -10979,10 +11085,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
     if (this.isPerceptionSuppressed()) {
       if (options?.invalidateInFlightScans !== false) {
-        this.activeScanSeq += 1;
+        this.invalidateInFlightScans();
       }
       this.invalidatePendingPlaybookExecutions();
-      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        preserveCurrentScanSeq: options?.invalidateInFlightScans === false,
+      });
     }
     this.rebuildAgentAppContext();
     this.cdr.markForCheck();
