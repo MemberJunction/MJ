@@ -4,10 +4,12 @@ import {
   Component,
   EventEmitter,
   Input,
+  OnDestroy,
   OnInit,
   Output,
   inject,
 } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { InboxRecordTimelineItem } from '@memberjunction/inbox-core';
 import { InboxRemoteDataAdapter } from './inbox-remote-adapter';
@@ -83,12 +85,16 @@ export class TimelineThreadOpenRequestedEventArgs {
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MJInboxRecordTimelineComponent extends BaseAngularComponent implements OnInit {
+export class MJInboxRecordTimelineComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
 
   private entityName = '';
   private recordID = '';
   private isInitialized = false;
+  private destroyed = false;
+  private requestSeq = 0;
+  private scheduledLoadSeq = 0;
+  private loadScheduled = false;
 
   public IsLoading = false;
   public AccessDeniedReason: string | null = null;
@@ -100,7 +106,7 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
     if (next === this.entityName) return;
     this.entityName = next;
     if (this.isInitialized) {
-      void this.LoadSnapshots();
+      this.onTargetChanged();
     }
   }
   public get EntityName(): string {
@@ -113,7 +119,7 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
     if (next === this.recordID) return;
     this.recordID = next;
     if (this.isInitialized) {
-      void this.LoadSnapshots();
+      this.onTargetChanged();
     }
   }
   public get RecordID(): string {
@@ -128,48 +134,72 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
     await this.LoadSnapshots();
   }
 
+  public ngOnDestroy(): void {
+    this.destroyed = true;
+    this.requestSeq++;
+    this.scheduledLoadSeq++;
+    this.loadScheduled = false;
+  }
+
   public async LoadSnapshots(): Promise<void> {
-    if (!this.entityName || !this.recordID) {
+    this.scheduledLoadSeq++;
+    this.loadScheduled = false;
+
+    const seq = ++this.requestSeq;
+    const targetEntityName = this.entityName;
+    const targetRecordID = this.recordID;
+
+    if (this.destroyed) {
+      return;
+    }
+
+    if (!targetEntityName || !targetRecordID) {
       this.Snapshots = [];
       this.AccessDeniedReason = null;
+      this.IsLoading = false;
       this.cdr.markForCheck();
       return;
     }
 
+    this.Snapshots = [];
     this.IsLoading = true;
     this.AccessDeniedReason = null;
     this.cdr.markForCheck();
 
-    let provider = this.Provider;
+    const provider = this.resolveProvider();
     if (!provider) {
-      try {
-        provider = this.ProviderToUse;
-      } catch {
-        provider = null;
+      if (this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
+        this.Snapshots = [];
+        this.IsLoading = false;
+        this.cdr.markForCheck();
       }
-    }
-    if (!provider) {
-      this.Snapshots = [];
-      this.IsLoading = false;
-      this.cdr.markForCheck();
       return;
     }
 
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
-      const res = await adapter.ListSnapshotsForRecord(this.entityName, this.recordID);
+      const res = await adapter.ListSnapshotsForRecord(targetEntityName, targetRecordID);
+      if (!this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
+        return;
+      }
       if (!res.Allowed) {
         this.Snapshots = [];
         this.AccessDeniedReason = res.Reason ?? 'Access denied for this record timeline.';
       } else {
         this.Snapshots = res.Items;
+        this.AccessDeniedReason = null;
       }
     } catch (error) {
+      if (!this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
+        return;
+      }
       this.Snapshots = [];
       this.AccessDeniedReason = error instanceof Error ? error.message : String(error);
     } finally {
-      this.IsLoading = false;
-      this.cdr.markForCheck();
+      if (this.isCurrentRequest(seq, targetEntityName, targetRecordID)) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -178,5 +208,46 @@ export class MJInboxRecordTimelineComponent extends BaseAngularComponent impleme
     this.ThreadOpenRequested.emit(
       new TimelineThreadOpenRequestedEventArgs(item.ThreadID, item.ID),
     );
+  }
+
+  private onTargetChanged(): void {
+    if (this.destroyed) return;
+    this.requestSeq++;
+    this.Snapshots = [];
+    this.AccessDeniedReason = null;
+    this.IsLoading = Boolean(this.entityName && this.recordID);
+    this.cdr.markForCheck();
+    this.scheduleCoalescedLoad();
+  }
+
+  private scheduleCoalescedLoad(): void {
+    if (this.loadScheduled || this.destroyed) return;
+    this.loadScheduled = true;
+    const token = ++this.scheduledLoadSeq;
+    queueMicrotask(() => {
+      if (this.destroyed || token !== this.scheduledLoadSeq) return;
+      this.loadScheduled = false;
+      void this.LoadSnapshots();
+    });
+  }
+
+  private isCurrentRequest(seq: number, entityName: string, recordID: string): boolean {
+    return (
+      !this.destroyed &&
+      seq === this.requestSeq &&
+      entityName === this.entityName &&
+      recordID === this.recordID
+    );
+  }
+
+  private resolveProvider(): IMetadataProvider | null {
+    if (this.Provider) {
+      return this.Provider;
+    }
+    try {
+      return this.ProviderToUse ?? null;
+    } catch {
+      return null;
+    }
   }
 }

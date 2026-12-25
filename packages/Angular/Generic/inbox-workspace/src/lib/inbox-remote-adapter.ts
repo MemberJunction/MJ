@@ -1286,8 +1286,8 @@ export class InboxRemoteDataAdapter {
         UndoWindowSeconds: patch.UndoWindowSeconds,
         BusyChatCollapseThreshold: patch.BusyChatCollapseThreshold,
         EnableAITriage: patch.EnableAITriage,
-        DefaultTriagePromptID: patch.DefaultTriagePromptID ?? undefined,
-        DefaultDraftPromptID: patch.DefaultDraftPromptID ?? undefined,
+        DefaultTriagePromptID: patch.DefaultTriagePromptID,
+        DefaultDraftPromptID: patch.DefaultDraftPromptID,
       },
       { provider: this.provider },
     );

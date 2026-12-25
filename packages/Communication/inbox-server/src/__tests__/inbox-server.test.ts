@@ -11238,4 +11238,109 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(reanchoredNoAnchor[0]!.MatchedText).toBeNull();
     expect(reanchoredNoAnchor[0]!.Anchor).toBeNull();
   });
+
+  it('Slice I3 Cycle 6 F-2: SaveGovernancePolicy clears stored user prompt overrides when given null and falls back to upper-tier or platform default while preserving overrides when omitted', async () => {
+    const alice = makeUser(USER_ALICE_ID);
+
+    // Case 1: Org policy defines DefaultTriagePromptID, no org override on DefaultDraftPromptID (platform default null).
+    // User initially saves overrides for both prompts, then clears both to null -> falls back to Org prompt + platform null!
+    const orgPolicyRow: FakeRecord = {
+      ...makePolicy({
+        ID: ORG_POLICY_ID,
+        ScopeLevel: 'Organization',
+        DefaultTriagePromptID: 'prompt-org-triage',
+        DefaultDraftPromptID: null,
+        DefaultEntityLinkPromptID: 'prompt-org-link',
+      }),
+      Save: async () => true,
+    };
+    const userPolicyRow: FakeRecord = {
+      ...makePolicy({
+        ID: USER_POLICY_ID,
+        Name: 'Alice User Governance Settings',
+        ScopeLevel: 'User',
+        UserID: USER_ALICE_ID,
+        DefaultTriagePromptID: 'prompt-user-triage',
+        DefaultDraftPromptID: 'prompt-user-draft',
+        DefaultEntityLinkPromptID: 'prompt-user-link',
+      }),
+      Save: async () => true,
+    };
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [orgPolicyRow, userPolicyRow],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+
+    // 1. Omitting prompt fields (undefined) MUST preserve the stored user overrides
+    const preserveRes = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: USER_POLICY_ID,
+        Name: 'Alice User Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 15,
+      },
+      { provider, user: alice },
+    );
+    expect(preserveRes.Success).toBe(true);
+    expect(preserveRes.Output?.Success).toBe(true);
+    expect(userPolicyRow['DefaultTriagePromptID']).toBe('prompt-user-triage');
+    expect(userPolicyRow['DefaultDraftPromptID']).toBe('prompt-user-draft');
+    expect(userPolicyRow['DefaultEntityLinkPromptID']).toBe('prompt-user-link');
+    const preservedEffective = JSON.parse(preserveRes.Output!.EffectivePolicyJSON!) as {
+      DefaultTriagePromptID: string | null;
+      DefaultDraftPromptID: string | null;
+      DefaultEntityLinkPromptID: string | null;
+    };
+    expect(preservedEffective.DefaultTriagePromptID).toBe('prompt-user-triage');
+    expect(preservedEffective.DefaultDraftPromptID).toBe('prompt-user-draft');
+    expect(preservedEffective.DefaultEntityLinkPromptID).toBe('prompt-user-link');
+
+    // 2. Passing explicit `null` clears stored user prompt overrides so effective policy falls back
+    //    to the upper-tier (Organization) prompt when configured, or `null` (platform prompt) otherwise.
+    const clearRes = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: USER_POLICY_ID,
+        Name: 'Alice User Governance Settings',
+        ScopeLevel: 'User',
+        DefaultTriagePromptID: null,
+        DefaultDraftPromptID: null,
+        DefaultEntityLinkPromptID: null,
+      },
+      { provider, user: alice },
+    );
+    expect(clearRes.Success).toBe(true);
+    expect(clearRes.Output?.Success).toBe(true);
+    expect(userPolicyRow['DefaultTriagePromptID']).toBeNull();
+    expect(userPolicyRow['DefaultDraftPromptID']).toBeNull();
+    expect(userPolicyRow['DefaultEntityLinkPromptID']).toBeNull();
+
+    const clearedEffective = JSON.parse(clearRes.Output!.EffectivePolicyJSON!) as {
+      DefaultTriagePromptID: string | null;
+      DefaultDraftPromptID: string | null;
+      DefaultEntityLinkPromptID: string | null;
+    };
+    expect(clearedEffective.DefaultTriagePromptID).toBe('prompt-org-triage');
+    expect(clearedEffective.DefaultDraftPromptID).toBeNull();
+    expect(clearedEffective.DefaultEntityLinkPromptID).toBe('prompt-org-link');
+
+    // 3. When the Organization policy also has no triage override, clearing user override falls back to null (platform default)
+    orgPolicyRow['DefaultTriagePromptID'] = null;
+    userPolicyRow['DefaultTriagePromptID'] = 'prompt-user-triage-2';
+    const clearToPlatformRes = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: USER_POLICY_ID,
+        Name: 'Alice User Governance Settings',
+        ScopeLevel: 'User',
+        DefaultTriagePromptID: null,
+      },
+      { provider, user: alice },
+    );
+    expect(clearToPlatformRes.Success).toBe(true);
+    expect(clearToPlatformRes.Output?.Success).toBe(true);
+    expect(userPolicyRow['DefaultTriagePromptID']).toBeNull();
+    const platformEffective = JSON.parse(clearToPlatformRes.Output!.EffectivePolicyJSON!) as {
+      DefaultTriagePromptID: string | null;
+    };
+    expect(platformEffective.DefaultTriagePromptID).toBeNull();
+  });
 });

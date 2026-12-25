@@ -3760,9 +3760,9 @@ export class InboxService {
       BodyRetentionDays?: number;
       AllowedChannelTypeIDsJSON?: string;
       EnableAITriage?: boolean;
-      DefaultTriagePromptID?: string;
-      DefaultDraftPromptID?: string;
-      DefaultEntityLinkPromptID?: string;
+      DefaultTriagePromptID?: string | null;
+      DefaultDraftPromptID?: string | null;
+      DefaultEntityLinkPromptID?: string | null;
       ConfigJSON?: string;
       IsActive?: boolean;
     },
@@ -3844,9 +3844,9 @@ export class InboxService {
     if (input.BodyRetentionDays !== undefined) policy.BodyRetentionDays = input.BodyRetentionDays;
     if (input.AllowedChannelTypeIDsJSON !== undefined) policy.AllowedChannelTypeIDsJSON = input.AllowedChannelTypeIDsJSON;
     if (input.EnableAITriage !== undefined) policy.EnableAITriage = input.EnableAITriage;
-    if (input.DefaultTriagePromptID !== undefined) policy.DefaultTriagePromptID = input.DefaultTriagePromptID;
-    if (input.DefaultDraftPromptID !== undefined) policy.DefaultDraftPromptID = input.DefaultDraftPromptID;
-    if (input.DefaultEntityLinkPromptID !== undefined) policy.DefaultEntityLinkPromptID = input.DefaultEntityLinkPromptID;
+    if (input.DefaultTriagePromptID !== undefined) policy.DefaultTriagePromptID = input.DefaultTriagePromptID || null;
+    if (input.DefaultDraftPromptID !== undefined) policy.DefaultDraftPromptID = input.DefaultDraftPromptID || null;
+    if (input.DefaultEntityLinkPromptID !== undefined) policy.DefaultEntityLinkPromptID = input.DefaultEntityLinkPromptID || null;
     if (input.ConfigJSON !== undefined) policy.ConfigJSON = input.ConfigJSON;
     if (input.IsActive !== undefined) policy.IsActive = input.IsActive;
 

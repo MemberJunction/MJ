@@ -18,9 +18,9 @@ export interface InboxSaveGovernancePolicyInput {
   BodyRetentionDays?: number;
   AllowedChannelTypeIDsJSON?: string;
   EnableAITriage?: boolean;
-  DefaultTriagePromptID?: string;
-  DefaultDraftPromptID?: string;
-  DefaultEntityLinkPromptID?: string;
+  DefaultTriagePromptID?: string | null;
+  DefaultDraftPromptID?: string | null;
+  DefaultEntityLinkPromptID?: string | null;
   ConfigJSON?: string;
   IsActive?: boolean;
 }

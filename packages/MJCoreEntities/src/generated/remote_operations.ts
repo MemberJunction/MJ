@@ -1246,9 +1246,9 @@ export interface InboxSaveGovernancePolicyInput {
   BodyRetentionDays?: number;
   AllowedChannelTypeIDsJSON?: string;
   EnableAITriage?: boolean;
-  DefaultTriagePromptID?: string;
-  DefaultDraftPromptID?: string;
-  DefaultEntityLinkPromptID?: string;
+  DefaultTriagePromptID?: string | null;
+  DefaultDraftPromptID?: string | null;
+  DefaultEntityLinkPromptID?: string | null;
   ConfigJSON?: string;
   IsActive?: boolean;
 }
@@ -4436,7 +4436,7 @@ export class InboxSaveGovernancePolicyOperation extends BaseRemotableOperation<I
     public readonly OperationKey = "Inbox.SaveGovernancePolicy";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_11e76ffb947b7cae";
+    public readonly ContractFingerprint = "ro_fp_1c2d37244e669937";
 }
 
 // ============================================================

@@ -2385,4 +2385,505 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
   it('Cycle 4 F-1 (throws): clears t-1 agent slots and insert-draft button when t-2 slot request throws while leaving t-2 composer unchanged', async () => {
     await runCycle4F1SlotSwitchCase('throws');
   });
+
+  it('Cycle 6 F-1: <mj-inbox-record-timeline> discards out-of-order success, late denial, and late error responses', async () => {
+    type DeferredSnapshot = {
+      resolve: (val: RemoteOpResult<unknown>) => void;
+      reject: (err: Error) => void;
+    };
+    const pendingByRecord = new Map<string, DeferredSnapshot>();
+    const makeSnapshotOutput = (id: string, recordID: string, text: string): RemoteOpResult<unknown> => ({
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Output: {
+        Allowed: true,
+        SnapshotsJSON: JSON.stringify([
+          {
+            LinkID: id,
+            TargetEntityID: 'ent-members',
+            TargetRecordID: recordID,
+            RedactedSnapshotText: text,
+            PreflightWarningsJSON: '[]',
+            PromotedAt: '2026-12-25T10:00:00.000Z',
+            SinkRecordID: `sink-${id}`,
+            RedactionCount: 0,
+            SinkDriverClass: 'CoreInboxSnapshot',
+            SinkDisplayName: 'Core Inbox Snapshot',
+            AccessibleThreadID: `thr-${id}`,
+          } satisfies SharedSnapshotSummaryRow,
+        ]),
+      },
+    });
+
+    const provider = createMockProvider(async (key, input) => {
+      if (key === 'Inbox.ListSnapshotsForRecord') {
+        const recId = String(input['TargetRecordID']);
+        return new Promise<RemoteOpResult<unknown>>((resolve, reject) => {
+          pendingByRecord.set(recId, { resolve, reject });
+        });
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = RenderComponentFixture(MJInboxRecordTimelineComponent, {
+      imports: [MJInboxRecordTimelineComponent],
+      inputs: { Provider: provider, EntityName: 'Members', RecordID: 'A' },
+    });
+    const comp = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+
+    try {
+      await flushMicrotasks();
+      expect(pendingByRecord.has('A')).toBe(true);
+      expect(comp.IsLoading).toBe(true);
+
+      // 1. Out-of-order success: switch to B, resolve B then A -> B MUST stay rendered!
+      comp.RecordID = 'B';
+      await flushMicrotasks();
+      expect(pendingByRecord.has('B')).toBe(true);
+
+      pendingByRecord.get('B')!.resolve(makeSnapshotOutput('snap-b', 'B', 'text of B'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.RecordID).toBe('B');
+      expect(comp.IsLoading).toBe(false);
+      expect(el.textContent).toContain('text of B');
+
+      pendingByRecord.get('A')!.resolve(makeSnapshotOutput('snap-a', 'A', 'text of A'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.RecordID).toBe('B');
+      expect(comp.IsLoading).toBe(false);
+      expect(comp.AccessDeniedReason).toBeNull();
+      expect(comp.Snapshots.map((s) => s.ID)).toEqual(['snap-b']);
+      expect(el.textContent).toContain('text of B');
+      expect(el.textContent).not.toContain('text of A');
+
+      // 2. Late error while newer request is still pending MUST NOT clear IsLoading or surface stale error;
+      //    late denial after newer request succeeds MUST NOT overwrite valid results!
+      comp.RecordID = 'C';
+      await flushMicrotasks();
+      expect(pendingByRecord.has('C')).toBe(true);
+      expect(comp.Snapshots).toEqual([]);
+      expect(comp.IsLoading).toBe(true);
+
+      comp.RecordID = 'D';
+      await flushMicrotasks();
+      expect(pendingByRecord.has('D')).toBe(true);
+
+      // Reject C while D is still in flight -> IsLoading must remain true!
+      pendingByRecord.get('C')!.reject(new Error('Late network error for C'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.IsLoading).toBe(true);
+      expect(comp.AccessDeniedReason).toBeNull();
+
+      pendingByRecord.get('D')!.resolve(makeSnapshotOutput('snap-d', 'D', 'text of D'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.IsLoading).toBe(false);
+      expect(el.textContent).toContain('text of D');
+
+      // 3. Late denial AND late error arriving AFTER valid newer response MUST NOT overwrite it!
+      comp.RecordID = 'E';
+      await flushMicrotasks();
+      comp.RecordID = 'F';
+      await flushMicrotasks();
+
+      pendingByRecord.get('F')!.resolve(makeSnapshotOutput('snap-f', 'F', 'text of F'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(el.textContent).toContain('text of F');
+
+      pendingByRecord.get('E')!.resolve({
+        Success: true,
+        ResultCode: 'SUCCESS',
+        Output: { Allowed: false, SnapshotsJSON: '[]', Reason: 'Denied for E' },
+      });
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.AccessDeniedReason).toBeNull();
+      expect(comp.Snapshots.map((s) => s.ID)).toEqual(['snap-f']);
+      expect(el.textContent).toContain('text of F');
+      expect(el.textContent).not.toContain('Denied for E');
+
+      // Also verify late rejection after valid newer response
+      comp.RecordID = 'G';
+      await flushMicrotasks();
+      comp.RecordID = 'H';
+      await flushMicrotasks();
+      pendingByRecord.get('H')!.resolve(makeSnapshotOutput('snap-h', 'H', 'text of H'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      pendingByRecord.get('G')!.reject(new Error('Late error for G'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.AccessDeniedReason).toBeNull();
+      expect(comp.IsLoading).toBe(false);
+      expect(comp.Snapshots.map((s) => s.ID)).toEqual(['snap-h']);
+      expect(el.textContent).toContain('text of H');
+      expect(el.textContent).not.toContain('Late error for G');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('Cycle 6 F-1: <mj-inbox-record-timeline> invalidates in-flight loads on input clear and destroy, and coalesces simultaneous EntityName+RecordID updates', async () => {
+    const calls: Array<{ entityID: string; recordID: string }> = [];
+    const resolvers: Array<{ entityID: string; recordID: string; resolve: (val: RemoteOpResult<unknown>) => void }> = [];
+
+    const makeSnapshot = (id: string, entityID: string, recordID: string, text: string): RemoteOpResult<unknown> => ({
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Output: {
+        Allowed: true,
+        SnapshotsJSON: JSON.stringify([
+          {
+            LinkID: id,
+            TargetEntityID: entityID,
+            TargetRecordID: recordID,
+            RedactedSnapshotText: text,
+            PreflightWarningsJSON: '[]',
+            PromotedAt: '2026-12-25T10:00:00.000Z',
+            SinkRecordID: `sink-${id}`,
+            RedactionCount: 0,
+            SinkDriverClass: 'CoreInboxSnapshot',
+            SinkDisplayName: 'Core Inbox Snapshot',
+            AccessibleThreadID: null,
+          } satisfies SharedSnapshotSummaryRow,
+        ]),
+      },
+    });
+
+    const provider = createMockProvider(async (key, input) => {
+      if (key === 'Inbox.ListSnapshotsForRecord') {
+        const entityID = String(input['TargetEntityID']);
+        const recordID = String(input['TargetRecordID']);
+        calls.push({ entityID, recordID });
+        return new Promise<RemoteOpResult<unknown>>((resolve) => {
+          resolvers.push({ entityID, recordID, resolve });
+        });
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = RenderComponentFixture(MJInboxRecordTimelineComponent, {
+      imports: [MJInboxRecordTimelineComponent],
+      inputs: { Provider: provider, EntityName: 'Members', RecordID: 'rec-101' },
+    });
+    const comp = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+
+    try {
+      await flushMicrotasks();
+      expect(calls).toEqual([{ entityID: 'ent-members', recordID: 'rec-101' }]);
+
+      // 1. Clearing RecordID while a request is in flight clears loading/state and invalidates the late response
+      comp.RecordID = '';
+      fixture.detectChanges();
+      expect(comp.IsLoading).toBe(false);
+      expect(comp.Snapshots).toEqual([]);
+      expect(comp.AccessDeniedReason).toBeNull();
+      expect(el.querySelector('[data-testid="inbox-timeline-empty"]')).not.toBeNull();
+
+      resolvers[0]!.resolve(makeSnapshot('snap-stale', 'ent-members', 'rec-101', 'stale text after clear'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.Snapshots).toEqual([]);
+      expect(comp.IsLoading).toBe(false);
+      expect(el.textContent).not.toContain('stale text after clear');
+
+      // 2. Changing BOTH EntityName and RecordID together in the same tick coalesces into ONE load
+      //    and NEVER sends the mixed (newEntity, oldRecord) request!
+      comp.EntityName = 'Members';
+      comp.RecordID = 'rec-101';
+      await flushMicrotasks();
+      expect(calls).toHaveLength(2);
+      resolvers[1]!.resolve(makeSnapshot('snap-member', 'ent-members', 'rec-101', 'Member snapshot'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(el.textContent).toContain('Member snapshot');
+
+      // Simultaneously switch from (Members, rec-101) -> (MJ: Companies, comp-1)
+      comp.EntityName = 'MJ: Companies';
+      comp.RecordID = 'comp-1';
+      // Stale member snapshots MUST clear immediately before the new load resolves!
+      expect(comp.Snapshots).toEqual([]);
+      expect(comp.IsLoading).toBe(true);
+      await flushMicrotasks();
+
+      expect(calls).toEqual([
+        { entityID: 'ent-members', recordID: 'rec-101' },
+        { entityID: 'ent-members', recordID: 'rec-101' },
+        { entityID: 'ent-companies', recordID: 'comp-1' },
+      ]);
+      // Prove mixed (ent-companies, rec-101) request was NEVER sent
+      expect(calls.some((c) => c.entityID === 'ent-companies' && c.recordID === 'rec-101')).toBe(false);
+
+      resolvers[2]!.resolve(makeSnapshot('snap-company', 'ent-companies', 'comp-1', 'Company snapshot'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(el.textContent).toContain('Company snapshot');
+      expect(el.textContent).not.toContain('Member snapshot');
+
+      // 3. Clearing EntityName while a request is in flight also invalidates it
+      comp.EntityName = 'Members';
+      comp.RecordID = 'rec-202';
+      await flushMicrotasks();
+      expect(calls).toHaveLength(4);
+      expect(calls[3]).toEqual({ entityID: 'ent-members', recordID: 'rec-202' });
+      expect(calls.some((c) => c.entityID === 'ent-members' && c.recordID === 'comp-1')).toBe(false);
+
+      comp.EntityName = '';
+      fixture.detectChanges();
+      expect(comp.IsLoading).toBe(false);
+      expect(comp.Snapshots).toEqual([]);
+      resolvers[3]!.resolve(makeSnapshot('snap-202', 'ent-members', 'rec-202', 'late rec-202 after entity clear'));
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(comp.Snapshots).toEqual([]);
+      expect(el.textContent).not.toContain('late rec-202 after entity clear');
+
+      // 4. Destroy while a coalesced load is scheduled cancels it without sending a request
+      comp.EntityName = 'Members';
+      comp.RecordID = 'rec-destroyed';
+      fixture.destroy();
+      await flushMicrotasks();
+      expect(calls.some((c) => c.recordID === 'rec-destroyed')).toBe(false);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('Cycle 6 F-1 (setInput): coalesces simultaneous EntityName+RecordID updates via Angular ComponentRef.setInput()', async () => {
+    const setInputCalls: Array<{ entityID: string; recordID: string }> = [];
+    const setInputProvider = createMockProvider(async (key, input) => {
+      if (key === 'Inbox.ListSnapshotsForRecord') {
+        const entityID = String(input['TargetEntityID']);
+        const recordID = String(input['TargetRecordID']);
+        setInputCalls.push({ entityID, recordID });
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Allowed: true,
+            SnapshotsJSON: JSON.stringify([
+              {
+                LinkID: `snap-${recordID}`,
+                TargetEntityID: entityID,
+                TargetRecordID: recordID,
+                RedactedSnapshotText: `snapshot for ${entityID}:${recordID}`,
+                PreflightWarningsJSON: '[]',
+                PromotedAt: '2026-12-25T10:00:00.000Z',
+                SinkRecordID: `sink-${recordID}`,
+                RedactionCount: 0,
+                SinkDriverClass: 'CoreInboxSnapshot',
+                SinkDisplayName: 'Core Inbox Snapshot',
+                AccessibleThreadID: null,
+              } satisfies SharedSnapshotSummaryRow,
+            ]),
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const hostFixture = RenderComponentFixture(MJInboxRecordTimelineComponent, {
+      imports: [MJInboxRecordTimelineComponent],
+      inputs: { Provider: setInputProvider, EntityName: 'Members', RecordID: 'rec-101' },
+    });
+    try {
+      await flushMicrotasks();
+      hostFixture.detectChanges();
+      expect(setInputCalls).toEqual([{ entityID: 'ent-members', recordID: 'rec-101' }]);
+
+      hostFixture.componentRef.setInput('EntityName', 'MJ: Companies');
+      hostFixture.componentRef.setInput('RecordID', 'comp-1');
+      hostFixture.detectChanges();
+      await flushMicrotasks();
+      hostFixture.detectChanges();
+
+      expect(setInputCalls).toEqual([
+        { entityID: 'ent-members', recordID: 'rec-101' },
+        { entityID: 'ent-companies', recordID: 'comp-1' },
+      ]);
+      expect(setInputCalls.some((c) => c.entityID === 'ent-companies' && c.recordID === 'rec-101')).toBe(false);
+      expect((hostFixture.nativeElement as HTMLElement).textContent).toContain('snapshot for ent-companies:comp-1');
+    } finally {
+      hostFixture.destroy();
+    }
+  });
+
+  it('Cycle 6 F-2: SaveGovernance passes null through unchanged to clear saved Triage and Draft prompt overrides while keeping undefined for omitted fields', async () => {
+    const saveGovInputs: Array<Record<string, unknown>> = [];
+    const provider = createMockProvider(async (key, input) => {
+      if (key === 'Inbox.SaveGovernancePolicy') {
+        saveGovInputs.push({ ...input });
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            PolicyID: String(input['PolicyID'] ?? 'user-policy-existing-1'),
+            EffectivePolicyJSON: JSON.stringify({
+              UndoWindowSeconds: 10,
+              DefaultTriagePromptID: input['DefaultTriagePromptID'] === null ? 'prompt-org-triage' : input['DefaultTriagePromptID'],
+              DefaultDraftPromptID: input['DefaultDraftPromptID'] === null ? null : input['DefaultDraftPromptID'],
+            }),
+            LockedByTierJSON: '{}',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+
+    // 1. Clearing both prompt overrides passes explicit `null` (NOT undefined / omitted)
+    const clearRes = await adapter.SaveGovernance(
+      { DefaultTriagePromptID: null, DefaultDraftPromptID: null },
+      'user-policy-existing-1',
+      ['org-1'],
+    );
+    expect(clearRes.Success).toBe(true);
+    expect(saveGovInputs).toHaveLength(1);
+    expect(Object.prototype.hasOwnProperty.call(saveGovInputs[0], 'DefaultTriagePromptID')).toBe(true);
+    expect(saveGovInputs[0]!['DefaultTriagePromptID']).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(saveGovInputs[0], 'DefaultDraftPromptID')).toBe(true);
+    expect(saveGovInputs[0]!['DefaultDraftPromptID']).toBeNull();
+    // Server-resolved fallback prompts are applied back to the client state
+    expect(clearRes.Governance?.EffectivePolicy.DefaultTriagePromptID).toBe('prompt-org-triage');
+    expect(clearRes.Governance?.EffectivePolicy.DefaultDraftPromptID).toBeNull();
+
+    // 2. Omitting prompt fields keeps them `undefined` ("not changed")
+    const partialRes = await adapter.SaveGovernance(
+      { UndoWindowSeconds: 15 },
+      'user-policy-existing-1',
+      ['org-1'],
+    );
+    expect(partialRes.Success).toBe(true);
+    expect(saveGovInputs).toHaveLength(2);
+    expect(saveGovInputs[1]!['DefaultTriagePromptID']).toBeUndefined();
+    expect(saveGovInputs[1]!['DefaultDraftPromptID']).toBeUndefined();
+  });
+
+  it('Cycle 6 F-2 (UI modal): selecting Default Platform Prompt in Governance modal sends null and reflects cleared fallback prompts', async () => {
+    const saveGovInputs: Array<Record<string, unknown>> = [];
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ThreadsJSON: '[]', ThreadSummariesJSON: '[]', TotalCount: 0 } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              EffectivePolicyJSON: JSON.stringify({
+                UndoWindowSeconds: 10,
+                DefaultTriagePromptID: 'prompt-triage-1',
+                DefaultDraftPromptID: 'prompt-draft-1',
+              }),
+              LockedByTierJSON: '{}',
+              AppliedPolicyIDsJSON: '["org-1","user-policy-existing-1"]',
+            },
+          };
+        case 'Inbox.SaveGovernancePolicy':
+          saveGovInputs.push({ ...input });
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              PolicyID: 'user-policy-existing-1',
+              EffectivePolicyJSON: JSON.stringify({
+                UndoWindowSeconds: 10,
+                DefaultTriagePromptID: null,
+                DefaultDraftPromptID: null,
+              }),
+              LockedByTierJSON: '{}',
+            },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+
+    try {
+      await comp.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(comp.WorkspaceData.Governance.EffectivePolicy.DefaultTriagePromptID).toBe('prompt-triage-1');
+      expect(comp.WorkspaceData.Governance.EffectivePolicy.DefaultDraftPromptID).toBe('prompt-draft-1');
+
+      const el = fixture.nativeElement as HTMLElement;
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      fixture.detectChanges();
+
+      const triageSelect = el.querySelector<HTMLSelectElement>('[data-testid="inbox-gov-select-DefaultTriagePromptID"]')!;
+      const draftSelect = el.querySelector<HTMLSelectElement>('[data-testid="inbox-gov-select-DefaultDraftPromptID"]')!;
+      triageSelect.value = '';
+      triageSelect.dispatchEvent(new Event('change'));
+      draftSelect.value = '';
+      draftSelect.dispatchEvent(new Event('change'));
+
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(saveGovInputs).toHaveLength(1);
+      expect(saveGovInputs[0]!['DefaultTriagePromptID']).toBeNull();
+      expect(saveGovInputs[0]!['DefaultDraftPromptID']).toBeNull();
+      expect(comp.WorkspaceData.Governance.EffectivePolicy.DefaultTriagePromptID).toBeNull();
+      expect(comp.WorkspaceData.Governance.EffectivePolicy.DefaultDraftPromptID).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
+  });
 });
