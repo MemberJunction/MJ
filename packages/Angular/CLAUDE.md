@@ -87,6 +87,14 @@ There is a known multi-provider migration in flight — many existing Angular co
 
 > **Rule of thumb for Angular agents:** Before writing logic or DOM rendering inside `packages/Angular/**` (or an OpenApp's `*-ng` package), ask *"Does this belong in `L0` or `L1` so React, Explorer, and every downstream app inherit it automatically?"* If yes, build it at `L0`/`L1` first and wrap upward. Full specification: **[UI Layering Guide](../../guides/UI_LAYERING_GUIDE.md)**.
 
+### 🚨 True Lift-and-Shift Only (Zero Parallel Clones) 🚨
+
+When pushing existing Angular or `MJCoreEntities` capabilities down to `L0`/`L1` in `packages/UI/*`:
+
+1. **Zero Parallel Clones:** Never ship a new `L0`/`L1` engine or `*Controller` alongside an untouched Angular/host implementation. Every existing Angular consumer **MUST** import/mount/delegate to the lifted `L0`/`L1` code and **delete its old duplicated files in the same PR**. (`mj standards check --check ui-layers` enforces package and `L1` `*Controller` consumer adoption via `requireConsumerIn` and `requireControllerConsumerIn`.)
+2. **Production Payload Round-Trip Tests:** Every lifted `L0` engine must test against real serialized payloads from production `MJCoreEntities` / server engines — never synthetic schemas only.
+3. **Cross-Vendor Lift-and-Shift Audit:** Before PR approval, verify `git diff --stat` deletion parity in Angular/host consumers (reporting moved, deleted, and newly written prod vs. test LOC separately) and confirm zero unmounted controllers remain. Full rules: [UI Layering Guide §8a](../../guides/UI_LAYERING_GUIDE.md#8a-consumer-adoption--true-lift-and-shift-verification).
+
 ---
 
 ## 🚨 CRITICAL: Routing Rules 🚨

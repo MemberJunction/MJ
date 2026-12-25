@@ -624,3 +624,135 @@ describe('ui-layers downward-only dependency direction', () => {
         expect(result.Violations).toHaveLength(0);
     });
 });
+
+describe('ui-layers True Lift-and-Shift consumer adoption (requireConsumerIn / requireControllerConsumerIn)', () => {
+    it('flags an unconsumed bare L0 package under requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/orphan-core',
+            {
+                name: '@memberjunction/orphan-core',
+                mjUILayer: 'L0',
+            },
+            { 'src/index.ts': 'export const value = 1;' },
+        );
+        const result = await run({ requireConsumerIn: ['packages/UI'] });
+        expect(result.Violations).toHaveLength(1);
+        expect(result.Violations[0].Message).toContain('zero workspace consumers');
+    });
+
+    it('passes a consumed bare L0 package under requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/used-core',
+            {
+                name: '@memberjunction/used-core',
+                mjUILayer: 'L0',
+            },
+            { 'src/index.ts': 'export const value = 1;' },
+        );
+        writeMultiEntryPackage(
+            'Angular/used-ng',
+            {
+                name: '@memberjunction/ng-used',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/used-core': 'workspace:*' },
+            },
+            { 'src/index.ts': `import { value } from '@memberjunction/used-core';\nexport const x = value;` },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        expect(result.Violations).toHaveLength(0);
+    });
+
+    it('flags an unmounted L1 Controller class even when the package is imported for other utilities', async () => {
+        writeMultiEntryPackage(
+            'UI/parallel-core',
+            {
+                name: '@memberjunction/parallel-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const helper = () => 1;',
+                'src/dom/index.ts': `export { MJParallelController } from './parallel.controller.js';`,
+                'src/dom/parallel.controller.ts': 'export class MJParallelController {}',
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/parallel-ng',
+            {
+                name: '@memberjunction/ng-parallel',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/parallel-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': `import { helper } from '@memberjunction/parallel-core';\nexport const v = helper();`,
+            },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        expect(result.Violations).toHaveLength(1);
+        expect(result.Violations[0].Message).toContain('MJParallelController');
+        expect(result.Violations[0].Message).toContain('zero non-test consumers');
+    });
+
+    it('passes when the L1 Controller class is imported by an Angular consumer or explicitly excused', async () => {
+        writeMultiEntryPackage(
+            'UI/mounted-core',
+            {
+                name: '@memberjunction/mounted-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': `export { MJMountedController, MJExcusedController } from './mounted.controller.js';`,
+                'src/dom/mounted.controller.ts': [
+                    'export class MJMountedController {}',
+                    '// mj-ui-layers-allow: preview harness only',
+                    'export class MJExcusedController {}',
+                ].join('\n'),
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/mounted-ng',
+            {
+                name: '@memberjunction/ng-mounted',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/mounted-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': `import { MJMountedController } from '@memberjunction/mounted-core/dom';\nexport const ctrl = MJMountedController;`,
+            },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        expect(result.Violations).toHaveLength(0);
+    });
+
+    it('does not flag framework-specific non-L0/L1 packages (e.g. L2S) under requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/forms-svelte',
+            {
+                name: '@memberjunction/forms-svelte',
+                mjUILayer: 'L2S',
+            },
+            { 'src/index.ts': 'export const s = 1;' },
+        );
+        const result = await run({ requireConsumerIn: ['packages/UI'] });
+        expect(result.Violations).toHaveLength(0);
+    });
+});

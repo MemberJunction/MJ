@@ -420,6 +420,7 @@ interface PackageManifest {
     exports?: unknown;
     dependencies?: Record<string, string>;
     peerDependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
 }
 
 interface ExportLayerBinding {
@@ -759,6 +760,164 @@ function checkPackage(
 }
 
 /** The registered UI layering standard. */
+const EXPORTED_CONTROLLER_CLASS_RE = /\bexport\s+(?:default\s+)?class\s+([A-Za-z_$][\w$]*Controller)\b/g;
+
+function matchesAnyPrefix(repoRoot: string, packageDir: string, prefixes: readonly string[]): boolean {
+    if (prefixes.length === 0) return false;
+    const rel = relative(repoRoot, packageDir).split('\\').join('/');
+    return prefixes.some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`));
+}
+
+function isTestSourceFile(filePath: string): boolean {
+    const normalized = filePath.split('\\').join('/');
+    return normalized.includes('/__tests__/') || /\.(?:test|spec)\.[mc]?[jt]sx?$/.test(normalized);
+}
+
+function listDeclaredDeps(manifest: PackageManifest): string[] {
+    const sections = [manifest.dependencies, manifest.peerDependencies, manifest.optionalDependencies];
+    const names: string[] = [];
+    for (const section of sections) {
+        if (!section) continue;
+        for (const dep of Object.keys(section)) {
+            names.push(dep);
+        }
+    }
+    return names;
+}
+
+function hasBareCoreLayer(info: ParsedPackageLayerInfo): boolean {
+    if (info.Layer === 'L0' || info.Layer === 'L1') return true;
+    return info.ExportBindings.some((b) => b.Layer === 'L0' || b.Layer === 'L1');
+}
+
+interface DeclaredL1Controller {
+    ClassName: string;
+    FileRel: string;
+    Line: number;
+}
+
+function findExportedL1Controllers(
+    packageDir: string,
+    defaultLayer: UILayer | undefined,
+    exportBindings: ExportLayerBinding[],
+    repoRoot: string,
+): DeclaredL1Controller[] {
+    const controllers: DeclaredL1Controller[] = [];
+    for (const file of findSourceFiles(packageDir)) {
+        if (isTestSourceFile(file)) continue;
+        const resolved = resolveFileLayer(file, defaultLayer, exportBindings);
+        if (!resolved || resolved.Layer !== 'L1') continue;
+        const raw = readFileSync(file, 'utf8');
+        const rawLines = raw.split('\n');
+        const strippedLines = StripComments(raw).split('\n');
+        const fileRel = relative(repoRoot, file);
+        for (let i = 0; i < strippedLines.length; i++) {
+            const lineText = strippedLines[i];
+            EXPORTED_CONTROLLER_CLASS_RE.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = EXPORTED_CONTROLLER_CLASS_RE.exec(lineText)) !== null) {
+                const lineNum = i + 1;
+                if (IsAllowed(rawLines, lineNum)) continue;
+                controllers.push({ ClassName: match[1], FileRel: fileRel, Line: lineNum });
+            }
+        }
+    }
+    return controllers;
+}
+
+function checkConsumerAdoption(
+    discoveredPackages: ReadonlyArray<{ Dir: string; Info: ParsedPackageLayerInfo }>,
+    consumerRequiredPrefixes: readonly string[],
+    controllerConsumerPrefixes: readonly string[],
+    repoRoot: string,
+): Violation[] {
+    if (consumerRequiredPrefixes.length === 0) return [];
+    const violations: Violation[] = [];
+
+    // Build reverse dependency index: packageName -> consuming package directories
+    const consumersByPackage = new Map<string, Array<{ Dir: string; Name: string }>>();
+    for (const { Dir, Info } of discoveredPackages) {
+        for (const dep of listDeclaredDeps(Info.Manifest)) {
+            if (dep === Info.Name) continue;
+            let list = consumersByPackage.get(dep);
+            if (!list) {
+                list = [];
+                consumersByPackage.set(dep, list);
+            }
+            list.push({ Dir, Name: Info.Name });
+        }
+    }
+
+    for (const { Dir: packageDir, Info: info } of discoveredPackages) {
+        if (!matchesAnyPrefix(repoRoot, packageDir, consumerRequiredPrefixes)) continue;
+        if (!hasBareCoreLayer(info)) continue;
+
+        const consumers = consumersByPackage.get(info.Name) ?? [];
+        if (consumers.length === 0) {
+            violations.push({
+                File: relative(repoRoot, join(packageDir, 'package.json')),
+                Line: 0,
+                Message:
+                    `${info.Name} declares an L0/L1 core layer under a consumer-adoption subtree, but has zero workspace consumers. ` +
+                    `True Lift-and-Shift rule: do not ship unconsumed L0/L1 packages or parallel clones.`,
+                Package: info.Name,
+            });
+            continue;
+        }
+
+        if (controllerConsumerPrefixes.length === 0) continue;
+        const validDefault = info.Layer === null ? undefined : info.Layer;
+        const controllers = findExportedL1Controllers(packageDir, validDefault, info.ExportBindings, repoRoot);
+        if (controllers.length === 0) continue;
+
+        const matchingConsumerDirs = consumers
+            .filter((c) => matchesAnyPrefix(repoRoot, c.Dir, controllerConsumerPrefixes))
+            .map((c) => c.Dir);
+
+        const importedSymbols = new Set<string>();
+        const namespaceConsumerSources: string[] = [];
+        for (const consumerDir of matchingConsumerDirs) {
+            for (const file of findSourceFiles(consumerDir)) {
+                if (isTestSourceFile(file)) continue;
+                const stripped = StripComments(readFileSync(file, 'utf8'));
+                let usesNamespace = false;
+                for (const rec of ParseImports(stripped)) {
+                    if (rec.Specifier === info.Name || rec.Specifier.startsWith(`${info.Name}/`)) {
+                        if (rec.Names.length === 0) {
+                            usesNamespace = true;
+                        } else {
+                            for (const sym of rec.Names) {
+                                importedSymbols.add(sym);
+                            }
+                        }
+                    }
+                }
+                if (usesNamespace) {
+                    namespaceConsumerSources.push(stripped);
+                }
+            }
+        }
+
+        for (const ctrl of controllers) {
+            const isImported =
+                importedSymbols.has(ctrl.ClassName) ||
+                namespaceConsumerSources.some((src) => new RegExp(`\\b${ctrl.ClassName}\\b`).test(src));
+            if (!isImported) {
+                violations.push({
+                    File: ctrl.FileRel,
+                    Line: ctrl.Line,
+                    Message:
+                        `L1 controller "${ctrl.ClassName}" in ${info.Name} has zero non-test consumers in [${controllerConsumerPrefixes.join(', ')}]. ` +
+                        `True Lift-and-Shift rule: mount L1 controllers from existing host consumers and delete the duplicated code in the same PR (or justify with // mj-ui-layers-allow: <reason>).`,
+                    Package: info.Name,
+                });
+            }
+        }
+    }
+
+    return violations;
+}
+
 export const UILayersCheck: StandardCheck = {
     Id: 'ui-layers',
     Title: 'Widgets must not import Router or MJ Explorer, and must read through ProviderToUse',
@@ -768,11 +927,14 @@ export const UILayersCheck: StandardCheck = {
     Description:
         'Enforces the L0–L5 framework-suffix UI layering taxonomy (L0, L1/L1A/L1R/L1RN, L2/L2A/L2R/L2RN, ' +
         'L3/L3A/L3R/L3RN, L4A/L4R, L5A/L5R/L5RN) plus backward-compatible legacy aliases (runtime, widgets, ' +
-        'surface, shell), and optional per-subpath "mjUILayerExports" enforcement in package.json.',
+        'surface, shell), optional per-subpath "mjUILayerExports" enforcement in package.json, and optional ' +
+        'True Lift-and-Shift consumer adoption checks ("requireConsumerIn" / "requireControllerConsumerIn").',
     DefaultRoots: ['packages'],
     DefaultOptions: {
         requireDeclared: false,
         requireDeclaredIn: [] as string[],
+        requireConsumerIn: [] as string[],
+        requireControllerConsumerIn: [] as string[],
     },
 
     Run(context: CheckContext): CheckResult {
@@ -785,10 +947,15 @@ export const UILayersCheck: StandardCheck = {
         const lockedPrefixes = Array.isArray(context.Options['requireDeclaredIn'])
             ? (context.Options['requireDeclaredIn'] as unknown[]).filter((p): p is string => typeof p === 'string')
             : [];
+        const consumerRequiredPrefixes = Array.isArray(context.Options['requireConsumerIn'])
+            ? (context.Options['requireConsumerIn'] as unknown[]).filter((p): p is string => typeof p === 'string')
+            : [];
+        const controllerConsumerPrefixes = Array.isArray(context.Options['requireControllerConsumerIn'])
+            ? (context.Options['requireControllerConsumerIn'] as unknown[]).filter((p): p is string => typeof p === 'string')
+            : [];
         const isLocked = (packageDir: string): boolean => {
             if (requireDeclaredAll) return true;
-            const rel = relative(context.RepoRoot, packageDir).split('\\').join('/');
-            return lockedPrefixes.some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`));
+            return matchesAnyPrefix(context.RepoRoot, packageDir, lockedPrefixes);
         };
 
         const discoveredPackages: Array<{ Dir: string; Info: ParsedPackageLayerInfo }> = [];
@@ -850,6 +1017,15 @@ export const UILayersCheck: StandardCheck = {
                     );
                 }
         }
+
+        violations.push(
+            ...checkConsumerAdoption(
+                discoveredPackages,
+                consumerRequiredPrefixes,
+                controllerConsumerPrefixes,
+                context.RepoRoot,
+            ),
+        );
 
         const lockedUndeclared = undeclared
             .filter((u) => u.Locked)
