@@ -1,3 +1,4 @@
+import type { ColumnChange, ColumnTarget, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode, IsDatestampsOnlyReturnMode } from '@memberjunction/core';
 import {
     BuildBoundedConstraintName,
@@ -18,6 +19,7 @@ import { MSSQLConnection, GetSqlConfig } from '../../../Config/db-connection';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
+import { SQLServerColumnBlockerSQL, SQLServerColumnChangeSQL } from './computedColumnChange';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
@@ -205,6 +207,16 @@ WHERE (${tableFilter})
             default:
                 return `-- Unknown object type: ${objectType}`;
         }
+    }
+
+    // ─── DECLARED COMPUTED COLUMNS ───────────────────────────────────────
+
+    override ComputedColumnChangeSQL(change: ColumnChange): string {
+        return SQLServerColumnChangeSQL(change);
+    }
+
+    override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
+        return SQLServerColumnBlockerSQL(target, writtenViews);
     }
 
     // ─── BASE VIEWS ──────────────────────────────────────────────────────

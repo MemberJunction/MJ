@@ -100,16 +100,28 @@ export function ExpressionTypeSQL(schema: string, table: string, expression: str
     return `SELECT pg_typeof((SELECT (${expression}) FROM ${dialect.QuoteSchema(schema, table)} LIMIT 1))::text AS "Type"`;
 }
 
-export interface ColumnChange {
+/** A column of a table, by name. */
+export interface ColumnTarget {
     Schema: string;
     Table: string;
     Column: string;
+}
+
+export interface ColumnChange extends ColumnTarget {
     Drop: boolean;
     /** The column to add: its composed expression and, on PostgreSQL, its type. */
     Add?: { SQL: string; Type?: string };
 }
 
-/** The `ALTER TABLE` statements of one change, in the order they run. */
+export interface ViewName {
+    Schema: string;
+    Name: string;
+}
+
+/**
+ * The `ALTER TABLE` statements of one change, in the order they run. Each provider puts them in a
+ * statement that also deals with the views that read the table.
+ */
 export function AlterStatements(change: ColumnChange, platform: ColumnPlatform, dialect: SQLDialect): string[] {
     const table = dialect.QuoteSchema(change.Schema, change.Table);
     const column = dialect.QuoteIdentifier(change.Column);
@@ -120,14 +132,4 @@ export function AlterStatements(change: ColumnChange, platform: ColumnPlatform, 
             : `ALTER TABLE ${table} ADD COLUMN ${column} ${change.Add.Type} GENERATED ALWAYS AS (${change.Add.SQL}) STORED`);
     }
     return statements;
-}
-
-/**
- * One SQL Server statement for the change. A drop and re-add happens in one transaction, each in
- * its own `EXEC` because a batch cannot be compiled against a column it is about to replace.
- */
-export function SQLServerChangeSQL(statements: string[]): string {
-    if (statements.length === 1) return statements[0];
-    const calls = statements.map(s => `    EXEC(N'${s.replace(/'/g, "''")}');`).join('\n');
-    return `SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n${calls}\nCOMMIT TRANSACTION`;
 }

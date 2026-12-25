@@ -10,7 +10,7 @@ import { DeclarationError, type ColumnPlatform } from '../Database/declared-colu
 import { ComposeColumnSQL, UniqueSources, type ColumnSQLContext, type SourceEntity, type ViewColumn } from '../Database/declared-columns/column-sql';
 import { ColumnKindOf, EntityForTable, SourceEntityOf } from '../Database/declared-columns/view-columns';
 import {
-    AlterStatements, ExpressionTypeSQL, PlanComputedColumns, SQLServerChangeSQL, TableColumnsSQL,
+    AlterStatements, ExpressionTypeSQL, PlanComputedColumns, TableColumnsSQL,
     type ColumnChange, type ComputedColumnInputs,
 } from '../Database/declared-columns/computed-columns';
 import { restoreMetadata, useMetadata } from './fixtures/declared-columns';
@@ -300,14 +300,6 @@ describe('computed column statements', () => {
 
     it('a drop alone adds nothing', () => {
         expect(AlterStatements({ ...change, Add: undefined }, 'sqlserver', tsql)).toEqual(['ALTER TABLE [app].[Cat] DROP COLUMN [Label]']);
-    });
-
-    it('SQL Server runs one statement as it is, and two in one transaction with quotes doubled', () => {
-        expect(SQLServerChangeSQL(['A'])).toBe('A');
-        const sql = SQLServerChangeSQL(AlterStatements(change, 'sqlserver', tsql));
-        expect(sql).toMatch(/^SET XACT_ABORT ON;\nBEGIN TRANSACTION;/);
-        expect(sql).toContain("EXEC(N'ALTER TABLE [app].[Cat] ADD [Label] AS (N''a'')');");
-        expect(sql.endsWith('COMMIT TRANSACTION')).toBe(true);
     });
 
     it('reads the catalog of each database, escaping the table name', () => {

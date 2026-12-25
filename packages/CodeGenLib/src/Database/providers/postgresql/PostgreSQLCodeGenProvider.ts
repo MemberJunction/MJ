@@ -1,4 +1,4 @@
-import { AlterStatements, type ColumnChange } from '../../declared-columns/computed-columns';
+import type { ColumnChange, ColumnTarget, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -35,7 +35,8 @@ import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
 import path from 'path';
-import { AlterColumnUnderViews, ExecuteWithFallback } from './viewFallback';
+import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL } from './computedColumnChange';
+import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
 
 const pgDialect = new PostgreSQLDialect();
@@ -272,22 +273,12 @@ WHERE con.contype = 'f'
 
     // ─── BASE VIEWS ──────────────────────────────────────────────────────
 
-    override async ApplyComputedColumnChange(_pool: CodeGenConnection, change: ColumnChange, regeneratedViews: ReadonlySet<string>): Promise<void> {
-        const statements = AlterStatements(change, 'postgresql', pgDialect);
-        const client = await this.acquireCodeGenClient();
-        try {
-            await AlterColumnUnderViews({
-                Client: client,
-                Schema: change.Schema,
-                Table: change.Table,
-                Column: change.Column,
-                Statements: statements,
-                Regenerated: regeneratedViews,
-            });
-        } finally {
-            client.release();
-        }
-        await SQLLogging.AppendToSQLLogFile(statements.map(s => `${s};`).join('\n'), `SQL text for declared computed column ${change.Schema}.${change.Table}.${change.Column}`);
+    override ComputedColumnChangeSQL(change: ColumnChange): string {
+        return PostgreSQLColumnChangeSQL(change);
+    }
+
+    override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
+        return PostgreSQLColumnBlockerSQL(target, writtenViews);
     }
 
     override GenerateDeclaredViewProbeSQL(context: BaseViewGenerationContext): string | null {

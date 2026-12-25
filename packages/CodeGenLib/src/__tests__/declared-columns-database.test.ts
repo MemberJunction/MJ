@@ -1,6 +1,6 @@
 /**
  * The database side of declared columns: merged schema info and field rows in ManageMetadata, view
- * and computed-column DDL in both providers, and altering a column that views read.
+ * and computed-column DDL in both providers.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
@@ -14,14 +14,11 @@ vi.mock('../Misc/status_logging', async (importOriginal) => ({
     logError: (m: string) => { logged.errors.push(String(m)); },
 }));
 
-import type { QueryResult } from 'pg';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { SQLLogging } from '../Misc/sql_logging';
 import type { BaseViewGenerationContext, CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
-import { AlterColumnUnderViews } from '../Database/providers/postgresql/viewFallback';
-import type { PGQueryable } from '../Database/providers/postgresql/viewDependencyCapture';
 import type { ColumnChange } from '../Database/declared-columns/computed-columns';
 import type { DeclaredMetadataContext } from '../Database/declared-columns/metadata-pass';
 import { BuildMetadataSupportObjectsSQL } from '../Database/providers/postgresql/metadataSupportObjects';
@@ -199,7 +196,7 @@ describe('ManageMetadata: the step before fields are read', () => {
         const c = connection();
         const context = (await md.Context(c.Pool))!;
         expect(await md.Computed(context)).toBe(true);
-        expect(c.Queries.some(q => q.startsWith('ALTER TABLE [app].[Cats] ADD [Label]'))).toBe(true);
+        expect(c.Queries.some(q => q.includes('ALTER TABLE [app].[Cats] ADD [Label]'))).toBe(true);
         const pending = ManageMetadataBase.PendingDeclaredFields.get(ManageMetadataBase.DeclaredFieldKey(idOf('Cats'), 'Label'));
         expect(JSON.parse(pending!.Configuration).DeclaredColumn.Sources).toEqual([{ Entity: 'Cats', Field: 'Name' }]);
         expect(ManageMetadataBase.ModifiedEntityList).toContain('Cats');
@@ -211,7 +208,7 @@ describe('ManageMetadata: the step before fields are read', () => {
         const c = connection();
         expect(await md.Computed((await md.Context(c.Pool))!)).toBe(false);
         expect(logged.errors).toHaveLength(1);
-        expect(c.Queries.some(q => q.startsWith('ALTER'))).toBe(false);
+        expect(c.Queries.some(q => q.includes('ALTER TABLE'))).toBe(false);
     });
 });
 
@@ -263,242 +260,58 @@ describe('view DDL', () => {
 const CHANGE: ColumnChange = { Schema: 'app', Table: 'Cat', Column: 'Label', Drop: true, Add: { SQL: 'upper("Name")', Type: 'text' } };
 
 describe('ApplyComputedColumnChange', () => {
-    it('SQL Server replaces the column in one logged transaction', async () => {
+    const apply = async (provider: SQLServerCodeGenProvider | PostgreSQLCodeGenProvider, refused: boolean) => {
+        const events: string[] = [];
+        const append = vi.spyOn(SQLLogging, 'AppendToSQLLogFile').mockImplementation(async contents => { events.push(`log ${contents}`); });
         const connection = new RecordingConnection();
-        await new SQLServerCodeGenProvider().ApplyComputedColumnChange(connection.Pool, CHANGE, new Set());
-        expect(connection.Queries).toHaveLength(1);
-        expect(connection.Queries[0]).toContain('BEGIN TRANSACTION');
-    });
-
-    it.each([false, true])('PostgreSQL releases its connection and logs only a change that was made (refused: %s)', async refused => {
-        const provider = new PostgreSQLCodeGenProvider();
-        const release = vi.fn();
-        const client = {
-            query: async (sql: string) => {
-                if (refused && sql.startsWith('ALTER TABLE')) throw new Error('generation expression is not immutable');
-                return { rows: [], rowCount: 0 };
-            },
-            release,
-        };
-        vi.spyOn(provider as unknown as { acquireCodeGenClient(): Promise<typeof client> }, 'acquireCodeGenClient').mockResolvedValue(client);
-        const append = vi.spyOn(SQLLogging, 'AppendToSQLLogFile').mockResolvedValue();
-        const run = provider.ApplyComputedColumnChange(new RecordingConnection().Pool, CHANGE, new Set());
-        if (refused) await expect(run).rejects.toThrow('not immutable');
+        const answer = connection.query.bind(connection);
+        vi.spyOn(connection, 'query').mockImplementation(async sql => {
+            events.push(`run ${sql}`);
+            if (refused) throw new Error('refused by the database');
+            return answer(sql);
+        });
+        const run = provider.ApplyComputedColumnChange(connection.Pool, CHANGE);
+        if (refused) await expect(run).rejects.toThrow('refused by the database');
         else await run;
-        expect(release).toHaveBeenCalledOnce();
-        expect(append).toHaveBeenCalledTimes(refused ? 0 : 1);
-    });
-});
-
-interface FakeView {
-    /** Views this one selects from. */
-    From: string[];
-    ReadsColumn: boolean;
-    Definition: string;
-    Owner: string;
-    Comment: string | null;
-    Grants: string[];
-    Options: string[] | null;
-}
-
-const view = (extra: Partial<FakeView> = {}): FakeView =>
-    ({ From: [], ReadsColumn: false, Definition: 'SELECT 1', Owner: 'owner', Comment: null, Grants: [], Options: null, ...extra });
-
-/**
- * The parts of PostgreSQL the change touches: a column under views cannot be dropped, DROP CASCADE
- * takes dependents with it, and a failed statement aborts the transaction until a rollback to a
- * savepoint.
- */
-class FakePostgres {
-    public Views: Map<string, FakeView>;
-    public Altered: string[] = [];
-    public Log: string[] = [];
-    public Unrestorable = new Set<string>();
-    public UnrestorableFunction = false;
-    public Functions = 0;
-    private aborted = false;
-    private saved: Array<Map<string, FakeView>> = [];
-
-    constructor(views: Record<string, FakeView>, private readonly functionOn: string | null = null) {
-        this.Views = new Map(Object.entries(views));
-        this.Functions = functionOn ? 1 : 0;
-    }
-
-    private snapshot(): Map<string, FakeView> {
-        return new Map([...this.Views].map(([k, v]) => [k, { ...v, Grants: [...v.Grants] }]));
-    }
-
-    private names(): string[] {
-        return [...this.Views.keys()];
-    }
-
-    private oid(name: string): number {
-        return name.split('').reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) % 1_000_003, 7);
-    }
-
-    private byOid(oid: unknown): string {
-        return this.names().find(n => this.oid(n) === oid)!;
-    }
-
-    private dependents(target: string, depth = 1): Array<{ name: string; depth: number }> {
-        return this.names().filter(n => this.Views.get(n)!.From.includes(target))
-            .flatMap(n => [{ name: n, depth }, ...this.dependents(n, depth + 1)]);
-    }
-
-    private rows(rows: Record<string, unknown>[]) {
-        return { rows, rowCount: rows.length };
-    }
-
-    public query = async (sql: string, params: unknown[] = []): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> => {
-        this.Log.push(sql);
-        if (sql === 'ROLLBACK TO SAVEPOINT mj_restore') {
-            this.Views = this.saved.pop()!;
-            this.aborted = false;
-            return this.rows([]);
-        }
-        if (sql === 'ROLLBACK') {
-            this.Views = this.saved[0];
-            this.Altered = [];
-            this.aborted = false;
-            return this.rows([]);
-        }
-        if (this.aborted) throw new Error('current transaction is aborted');
-        try {
-            return this.run(sql, params);
-        }
-        catch (e) {
-            this.aborted = true;
-            throw e;
-        }
+        return { events, append };
     };
 
-    private run(sql: string, params: unknown[]): { rows: Record<string, unknown>[]; rowCount: number } {
-        const named = () => sql.match(/"(\w+)"\."(\w+)"/)!.slice(1).join('.');
-        if (sql === 'BEGIN' || sql.startsWith('SAVEPOINT')) this.saved.push(this.snapshot());
-        else if (sql.startsWith('RELEASE')) this.saved.pop();
-        else if (sql === 'COMMIT') this.saved = [];
-        else if (sql.includes('a.attname = $2')) {
-            return this.rows(this.names().filter(n => this.Views.get(n)!.ReadsColumn).map(n => ({ schema: n.split('.')[0], name: n.split('.')[1] })));
-        }
-        else if (sql.includes('WITH RECURSIVE deps')) {
-            const found = this.dependents(this.byOid(params[0]));
-            return this.rows(found.map(d => ({ schema: d.name.split('.')[0], name: d.name.split('.')[1], depth: d.depth, relkind: 'v', definition: this.Views.get(d.name)!.Definition })));
-        }
-        else if (sql.includes('c.oid::int AS oid')) {
-            const key = `${params[0]}.${params[1]}`;
-            return this.rows(this.Views.has(key) ? [{ oid: this.oid(key) }] : []);
-        }
-        else if (sql.includes('pg_get_viewdef($1')) return this.rows([{ definition: this.Views.get(this.byOid(params[0]))!.Definition }]);
-        else if (sql.includes('role_table_grants')) {
-            return this.rows(this.Views.get(`${params[0]}.${params[1]}`)!.Grants.map(g => ({ grantee: g, privilege_type: 'SELECT', is_grantable: g === 'admin' ? 'YES' : 'NO' })));
-        }
-        else if (sql.includes('pg_description')) {
-            const found = this.Views.get(this.byOid(params[0]))!;
-            return this.rows([{ owner: found.Owner, comment: found.Comment, reloptions: found.Options }]);
-        }
-        else if (sql.includes('pg_get_userbyid')) return this.rows([{ owner: this.Views.get(`${params[0]}.${params[1]}`)!.Owner }]);
-        else if (sql.includes('pg_get_functiondef')) {
-            const uses = this.functionOn && params[0] === this.oid(this.functionOn);
-            return this.rows(uses ? [{ name: 'fn', schema: 'app', arg_types: '', definition: `CREATE OR REPLACE FUNCTION fn() RETURNS SETOF ${this.functionOn}` }] : []);
-        }
-        else if (sql.startsWith('DROP VIEW IF EXISTS')) {
-            const target = named();
-            for (const gone of [target, ...this.dependents(target).map(d => d.name)]) {
-                if (gone === this.functionOn) this.Functions = 0;
-                this.Views.delete(gone);
-            }
-        }
-        else if (sql.startsWith('ALTER TABLE')) {
-            if (sql.includes('DROP COLUMN') && [...this.Views.values()].some(v => v.ReadsColumn)) throw new Error('cannot drop column: other objects depend on it');
-            this.Altered.push(sql);
-        }
-        else if (sql.startsWith('CREATE VIEW')) {
-            const key = named();
-            if (this.Unrestorable.has(key)) throw new Error(`column does not exist in ${key}`);
-            this.Views.set(key, view({ Definition: sql.split(' AS ')[1], Owner: 'codegen' }));
-        }
-        else if (sql.startsWith('ALTER VIEW') && sql.includes(' SET (')) this.Views.get(named())!.Options = sql.match(/SET \((.*)\)/)![1].split(', ');
-        else if (sql.includes('OWNER TO')) this.Views.get(named())!.Owner = sql.match(/OWNER TO "(.*)"/)![1];
-        else if (sql.startsWith('COMMENT ON VIEW')) this.Views.get(named())!.Comment = sql.match(/IS '(.*)'$/)![1].replace(/''/g, "'");
-        else if (sql.startsWith('GRANT')) this.Views.get(named())!.Grants.push(sql.match(/TO "?(\w+)"?/)![1]);
-        else if (sql.startsWith('CREATE OR REPLACE FUNCTION')) {
-            if (this.UnrestorableFunction) throw new Error('function body is invalid');
-            this.Functions = 1;
-        }
-        else throw new Error(`unexpected statement: ${sql}`);
-        return this.rows([]);
-    }
-}
-
-describe('AlterColumnUnderViews', () => {
-    const alter = (db: FakePostgres, Regenerated: string[] = []) => AlterColumnUnderViews({
-        Client: db as unknown as PGQueryable, Schema: 'app', Table: 'Cat', Column: 'Label',
-        Statements: ['ALTER TABLE app."Cat" DROP COLUMN "Label"'], Regenerated: new Set(Regenerated),
-    });
-    const views = () => ({
-        'app.vwCat': view({ ReadsColumn: false, From: [], Definition: 'SELECT c', Owner: 'alice', Comment: "Tom's", Grants: ['PUBLIC', 'admin'], Options: ['security_invoker=true'] }),
-        'app.custom': view({ From: ['app.vwCat'], Definition: 'SELECT d' }),
-    });
-    const reading = () => {
-        const all = views();
-        all['app.vwCat'].ReadsColumn = true;
-        return all;
-    };
-
-    const database = (functionOn: string | null = null) => new FakePostgres(reading(), functionOn);
-
-    it('drops the readers, alters, and puts views, grants, owner, comment, options and functions back', async () => {
-        const db = database('app.vwCat');
-        await alter(db);
-        expect(db.Altered).toHaveLength(1);
-        expect([...db.Views.keys()]).toEqual(['app.vwCat', 'app.custom']);
-        expect(db.Views.get('app.vwCat')).toMatchObject({ Owner: 'alice', Comment: "Tom's", Grants: ['PUBLIC', 'admin'], Options: ['security_invoker=true'] });
-        expect(db.Log).toContain('GRANT SELECT ON "app"."vwCat" TO "admin" WITH GRANT OPTION');
-        expect(db.Functions).toBe(1);
-        expect(db.Log.at(-1)).toBe('COMMIT');
-    });
-
-    it('lets a view the run writes again fail to come back', async () => {
-        const db = database();
-        db.Unrestorable.add('app.vwCat');
-        db.Unrestorable.add('app.custom');
-        await alter(db, ['app.vwCat', 'app.custom']);
-        expect(db.Views.size).toBe(0);
-        expect(db.Altered).toHaveLength(1);
-        expect(db.Log.at(-1)).toBe('COMMIT');
-    });
-
-    it('rolls everything back when a view the run does not write cannot come back', async () => {
-        const db = database();
-        db.Unrestorable.add('app.custom');
-        await expect(alter(db, ['app.vwCat'])).rejects.toThrow('column does not exist in app.custom');
-        expect(db.Views.size).toBe(2);
-        expect(db.Altered).toEqual([]);
-        expect(db.Log.at(-1)).toBe('ROLLBACK');
+    it.each([
+        ['SQL Server', new SQLServerCodeGenProvider(), 'GO'],
+        ['PostgreSQL', new PostgreSQLCodeGenProvider(), ''],
+    ])('%s runs one statement, then logs the same text in a batch of its own', async (_engine, provider, separator) => {
+        const { events, append } = await apply(provider, false);
+        const sql = provider.ComputedColumnChangeSQL(CHANGE);
+        expect(events).toEqual([`run ${sql}`, `log ${sql}`]);
+        expect(append).toHaveBeenCalledWith(sql, 'SQL text for declared computed column app.Cat.Label', false, true, separator);
     });
 
     it.each([
-        [[] as string[], false],
-        [['app.vwCat'], true],
-    ])('a function that cannot come back fails the change unless it reads a regenerated view (%j)', async (regenerated, succeeds) => {
-        const db = database('app.vwCat');
-        db.UnrestorableFunction = true;
-        if (succeeds) await alter(db, regenerated);
-        else await expect(alter(db, regenerated)).rejects.toThrow('function body is invalid');
-        expect(db.Log.at(-1)).toBe(succeeds ? 'COMMIT' : 'ROLLBACK');
+        ['SQL Server', new SQLServerCodeGenProvider()],
+        ['PostgreSQL', new PostgreSQLCodeGenProvider()],
+    ])('%s logs nothing when the change is refused', async (_engine, provider) => {
+        expect((await apply(provider, true)).append).not.toHaveBeenCalled();
+    });
+});
+
+describe('FindComputedColumnBlocker', () => {
+    const target = { Schema: 'app', Table: 'Cat', Column: 'Label' };
+
+    it.each([
+        ['index [IX]', 'index [IX]'],
+        [null, null],
+    ])('returns what the database names (%s)', async (Blocker, expected) => {
+        for (const provider of [new SQLServerCodeGenProvider(), new PostgreSQLCodeGenProvider()]) {
+            const connection = new RecordingConnection();
+            connection.Recordsets = [[/Blocker/, [{ Blocker }]]];
+            expect(await provider.FindComputedColumnBlocker(connection.Pool, target, [{ Schema: 'app', Name: 'vwCat' }])).toBe(expected);
+            expect(connection.Queries).toEqual([provider.ComputedColumnBlockerSQL(target, [{ Schema: 'app', Name: 'vwCat' }])]);
+        }
     });
 
-    it('rolls back when the column change itself is refused, and runs it alone when no view reads it', async () => {
-        const db = new FakePostgres(views());
-        await alter(db);
-        expect(db.Log.filter(s => s.startsWith('DROP VIEW'))).toEqual([]);
-        expect(db.Altered).toHaveLength(1);
-        const refused = { query: async (sql: string): Promise<Partial<QueryResult>> => {
-            if (sql.startsWith('ALTER')) throw new Error('refused');
-            return { rows: [], rowCount: 0 };
-        } };
-        await expect(AlterColumnUnderViews({
-            Client: refused as unknown as PGQueryable, Schema: 'app', Table: 'Cat', Column: 'Label', Statements: ['ALTER x'], Regenerated: new Set(),
-        })).rejects.toThrow('refused');
+    it('fails when the query fails, instead of reporting that nothing is in the way', async () => {
+        const connection = new RecordingConnection();
+        vi.spyOn(connection, 'query').mockRejectedValue(new Error('timeout'));
+        await expect(new SQLServerCodeGenProvider().FindComputedColumnBlocker(connection.Pool, target, [])).rejects.toThrow('timeout');
     });
 });

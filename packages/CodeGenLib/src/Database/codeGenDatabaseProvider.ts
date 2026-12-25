@@ -1,5 +1,5 @@
 import { SQLLogging } from '../Misc/sql_logging';
-import { AlterStatements, SQLServerChangeSQL, type ColumnChange } from './declared-columns/computed-columns';
+import type { ColumnChange, ColumnTarget, ViewName } from './declared-columns/computed-columns';
 import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
@@ -626,12 +626,38 @@ export abstract class CodeGenDatabaseProvider {
     // ─── DECLARED COMPUTED COLUMNS ───────────────────────────────────────
 
     /**
-     * Adds, replaces or drops a declared computed column, writing the statements to the run's SQL
-     * log. A replacement happens in one transaction. Throws when the database refuses it.
+     * One statement that adds, replaces or drops a declared computed column together with whatever
+     * must happen to the views that read its table, all or nothing. It looks those up when it runs,
+     * so the same text works on a database with other views.
      */
-    public async ApplyComputedColumnChange(pool: CodeGenConnection, change: ColumnChange, _regeneratedViews: ReadonlySet<string>): Promise<void> {
-        const sql = SQLServerChangeSQL(AlterStatements(change, this.PlatformKey, this.Dialect));
-        await SQLLogging.LogSQLAndExecute(pool, sql, `SQL text for declared computed column ${change.Schema}.${change.Table}.${change.Column}`, false, true);
+    public ComputedColumnChangeSQL(_change: ColumnChange): string {
+        throw new Error(`ComputedColumnChangeSQL is not implemented for platform '${this.PlatformKey}'`);
+    }
+
+    /** The query behind {@link FindComputedColumnBlocker}: one row, `Blocker`, NULL when there is none. */
+    public ComputedColumnBlockerSQL(_target: ColumnTarget, _writtenViews: readonly ViewName[]): string {
+        throw new Error(`ComputedColumnBlockerSQL is not implemented for platform '${this.PlatformKey}'`);
+    }
+
+    /**
+     * Runs {@link ComputedColumnChangeSQL} and writes the same text to the run's SQL log. Throws,
+     * with nothing changed and nothing logged, when the database refuses it.
+     */
+    public async ApplyComputedColumnChange(pool: CodeGenConnection, change: ColumnChange): Promise<void> {
+        const sql = this.ComputedColumnChangeSQL(change);
+        await pool.query(sql);
+        await SQLLogging.AppendToSQLLogFile(sql, `SQL text for declared computed column ${change.Schema}.${change.Table}.${change.Column}`, false, true, this.BatchSeparator);
+    }
+
+    /**
+     * The first thing, other than `writtenViews`, that would stop the column from being removed or
+     * be lost with it, described for an error message; null when there is none. `writtenViews` are
+     * the views the caller writes again without the column before it drops it.
+     */
+    public async FindComputedColumnBlocker(pool: CodeGenConnection, target: ColumnTarget, writtenViews: readonly ViewName[]): Promise<string | null> {
+        const { recordset } = await pool.query(this.ComputedColumnBlockerSQL(target, writtenViews));
+        const blocker = recordset[0].Blocker;
+        return typeof blocker === 'string' ? blocker : null;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────

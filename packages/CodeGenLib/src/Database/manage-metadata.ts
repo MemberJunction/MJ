@@ -3418,7 +3418,6 @@ export class ManageMetadataBase {
       if (run.IsEmpty) {
          return null;
       }
-      const regenerated = new Set(md.Entities.filter(e => e.BaseViewGenerated || e.HasLayeredBaseView).map(e => `${e.SchemaName}.${e.GeneratedViewName}`));
       return {
          Run: run,
          Schema: MjCoreSchema(),
@@ -3426,7 +3425,7 @@ export class ManageMetadataBase {
          Database: {
             Query: async sql => (await pool.query(sql)).recordset as FieldRow[],
             Execute: async (sql, description) => { await SQLLogging.LogSQLAndExecute(pool, sql, description); },
-            ApplyColumnChange: change => this.dbProvider.ApplyComputedColumnChange(pool, change, regenerated),
+            ApplyColumnChange: change => this.dbProvider.ApplyComputedColumnChange(pool, change),
          },
       };
    }
