@@ -1,22 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { EntityInfo, type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     BuildBlockIdentityBinding,
     ComputeFrozenSnapshotHash,
-    DocumentLiveBlockEngine,
+    SetFrozenSnapshotSigningSecret,
     type FrozenBlockSnapshot
-} from '../custom/DocumentLiveBlockEngine';
+} from '../../docs/document-blocks.js';
+import type { BrandKitThemeInput } from '../../brand/brand-kit-theme.js';
 import {
     SlideDeckEngine,
     type SlideDeckSpec
-} from '../custom/SlideDeckEngine';
-import { SpreadsheetEngine } from '../custom/SpreadsheetEngine';
-import type { ResolvedBrandKit } from '../engines/BrandKitEngine';
-import {
-    MJBrandEntity,
-    MJBrandKitEntity,
-    MJBrandKitVersionEntity
-} from '../generated/entity_subclasses';
+} from '../slide-deck-engine.js';
+import { SpreadsheetEngine } from '../../sheets/spreadsheet-engine.js';
 
 // Valid 1x1 transparent PNG encoded as base64 (89 50 4E 47 ... IHDR 1x1)
 const VALID_PNG_DATA_URI =
@@ -27,33 +21,7 @@ const TEST_KIT_ID = '22222222-2222-4222-8222-222222222202';
 const TEST_VERSION_ID = '33333333-3333-4333-8333-333333333303';
 const TEST_LOGO_ASSET_ID = '44444444-4444-4444-8444-444444444404';
 const TEST_FILE_ID = '55555555-5555-4555-8555-555555555505';
-const TEST_ROLE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const TEST_HMAC_SECRET = 'test-track3-slides-hmac-secret-at-least-32-bytes!!';
-
-function buildEntityInfo(
-    entityId: string,
-    name: string,
-    fields: Array<{ Name: string; Type: string; IsPrimaryKey?: boolean; AllowRead?: boolean }>
-): EntityInfo {
-    return new EntityInfo({
-        ID: entityId,
-        Name: name,
-        BaseTable: name.replace(/^MJ:\s*/, '').replace(/\s+/g, ''),
-        BaseView: `vw${name.replace(/^MJ:\s*/, '').replace(/\s+/g, '')}`,
-        Permissions: [{ EntityID: entityId, RoleID: TEST_ROLE_ID, CanRead: true }],
-        Fields: fields.map((f, idx) => ({
-            ID: `${entityId}-f-${idx}`,
-            EntityID: entityId,
-            Sequence: idx + 1,
-            Name: f.Name,
-            Entity: name,
-            Type: f.Type,
-            IsPrimaryKey: Boolean(f.IsPrimaryKey),
-            AllowsNull: !f.IsPrimaryKey,
-            AllowUpdateAPI: !f.IsPrimaryKey
-        }))
-    });
-}
 
 function buildMockResolvedBrandKit(overrides?: {
     BrandName?: string;
@@ -66,52 +34,11 @@ function buildMockResolvedBrandKit(overrides?: {
     DefaultPostalAddress?: string;
     LogoPublicUrl?: string;
     OmitStyle?: boolean;
-}): ResolvedBrandKit {
-    const brandInfo = buildEntityInfo('ent-brand', 'MJ: Brands', [
-        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
-        { Name: 'Name', Type: 'nvarchar' },
-        { Name: 'Slug', Type: 'nvarchar' },
-        { Name: 'Status', Type: 'nvarchar' },
-        { Name: 'Configuration', Type: 'nvarchar' }
-    ]);
-    const kitInfo = buildEntityInfo('ent-kit', 'MJ: Brand Kits', [
-        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
-        { Name: 'Name', Type: 'nvarchar' },
-        { Name: 'BrandID', Type: 'uniqueidentifier' },
-        { Name: 'CurrentPublishedVersionID', Type: 'uniqueidentifier' },
-        { Name: 'Status', Type: 'nvarchar' }
-    ]);
-    const versionInfo = buildEntityInfo('ent-ver', 'MJ: Brand Kit Versions', [
-        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
-        { Name: 'BrandKitID', Type: 'uniqueidentifier' },
-        { Name: 'VersionNumber', Type: 'int' },
-        { Name: 'Status', Type: 'nvarchar' },
-        { Name: 'Configuration', Type: 'nvarchar' },
-        { Name: 'AssetSnapshot', Type: 'nvarchar' }
-    ]);
-
+}): BrandKitThemeInput {
     const brandConfig = {
         LegalName: overrides?.LegalName ?? 'Acme Corporation, Inc.',
         DefaultPostalAddress: overrides?.DefaultPostalAddress ?? '100 Innovation Way, Austin, TX 78701'
     };
-
-    const brand = new MJBrandEntity(brandInfo);
-    brand.Hydrate({
-        ID: TEST_BRAND_ID,
-        Name: overrides?.BrandName ?? 'Acme Corp',
-        Slug: 'acme-corp',
-        Status: 'Active',
-        Configuration: JSON.stringify(brandConfig)
-    });
-
-    const kit = new MJBrandKitEntity(kitInfo);
-    kit.Hydrate({
-        ID: TEST_KIT_ID,
-        Name: overrides?.KitName ?? 'Acme Executive Kit',
-        BrandID: TEST_BRAND_ID,
-        CurrentPublishedVersionID: TEST_VERSION_ID,
-        Status: 'Active'
-    });
 
     const style = overrides?.OmitStyle
         ? null
@@ -174,32 +101,23 @@ function buildMockResolvedBrandKit(overrides?: {
         ...(webTokens ? { WebTokens: webTokens } : {})
     };
 
-    const version = new MJBrandKitVersionEntity(versionInfo);
-    version.Hydrate({
-        ID: TEST_VERSION_ID,
-        BrandKitID: TEST_KIT_ID,
-        VersionNumber: 3,
-        Status: 'Published',
-        Configuration: JSON.stringify(configuration),
-        AssetSnapshot: JSON.stringify(assetSnapshot)
-    });
-
     return {
-        Brand: brand,
-        BrandKit: kit,
-        BrandKitVersion: version,
-        IsPinnedVersion: true,
-        VersionNumber: 3,
+        Brand: {
+            ID: TEST_BRAND_ID,
+            Name: overrides?.BrandName ?? 'Acme Corp',
+            Configuration: JSON.stringify(brandConfig),
+            ConfigurationObject: brandConfig
+        },
+        BrandKit: {
+            ID: TEST_KIT_ID,
+            Name: overrides?.KitName ?? 'Acme Executive Kit'
+        },
+        BrandKitVersion: {
+            ID: TEST_VERSION_ID
+        },
         Configuration: configuration,
         Style: style,
-        Voice: null,
         EditorialVoice: editorialVoice,
-        GenerationPolicy: {
-            AllowGeneratedImages: true,
-            AllowGeneratedVideo: true,
-            AllowSyntheticPeople: false,
-            AvoidSubjects: []
-        },
         NeverInvent: neverInvent,
         WebTokens: webTokens,
         CanonConceptRefs: canonConceptRefs,
@@ -238,10 +156,10 @@ function buildSignedSnapshot(params: {
 }
 
 describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Brand Polish', () => {
-    const engine = SlideDeckEngine.Instance;
+    const engine = new SlideDeckEngine();
 
     beforeEach(() => {
-        DocumentLiveBlockEngine.Instance.SetSigningSecret(TEST_HMAC_SECRET);
+        SetFrozenSnapshotSigningSecret(TEST_HMAC_SECRET);
     });
 
     // -----------------------------------------------------------------------
@@ -717,22 +635,12 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         }).Deck;
 
         // Provider where 'MJ: RestrictedRecords' is unresolved for viewer -> ProjectFrozenSnapshotForViewer fails closed
-        const viewer = new UserInfo(null, {
-            ID: 'user-viewer-limited',
-            Name: 'Limited Viewer',
-            Email: 'viewer@example.com',
-            Type: 'User',
-            IsActive: true,
-            UserRoles: [{ UserID: 'user-viewer-limited', RoleID: TEST_ROLE_ID, Role: 'Standard' }]
-        });
-        const mockProvider: Pick<IMetadataProvider, 'Entities' | 'EntityByName'> = {
-            Entities: [],
-            EntityByName: () => undefined
-        };
+        const viewer = { ID: 'user-viewer-limited', Name: 'Limited Viewer' };
+        const mockProvider = { Entities: [], EntityByName: () => undefined };
 
         const result = engine.BuildStandaloneHtmlDeck(withTampered, {
             ContextUser: viewer,
-            Provider: mockProvider as IMetadataProvider,
+            Provider: mockProvider,
             // Even if a raster image is supplied for the tampered/restricted blocks, fail closed must block it
             RasterizedBlockDataUris: {
                 'blk-tampered': VALID_PNG_DATA_URI,
@@ -761,7 +669,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         deck.Slides[0].SpeakerNotes = 'Open with our Brand Kit unified governance vision.';
 
         const pptxBytes = engine.ExportDeckToPptxBytes(deck);
-        const zipEntries = SpreadsheetEngine.Instance.ExtractZipArchive(pptxBytes);
+        const zipEntries = new SpreadsheetEngine().ExtractZipArchive(pptxBytes);
         const decode = (path: string): string => new TextDecoder().decode(zipEntries.get(path)!);
 
         // 1. Theme XML honors all Brand Kit colors & typography
@@ -917,9 +825,9 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
 
         // 3. PPTX import ignores fake non-PNG bytes at ppt/media/brand-logo.png
         const pptxBytes = engine.ExportDeckToPptxBytes(engine.CreateDefaultDeck('Corrupt Logo Test', 'deck-corrupt-logo'));
-        const entries = SpreadsheetEngine.Instance.ExtractZipArchive(pptxBytes);
+        const entries = new SpreadsheetEngine().ExtractZipArchive(pptxBytes);
         entries.set('ppt/media/brand-logo.png', new TextEncoder().encode('<svg>not a png</svg>'));
-        const mutatedZip = SpreadsheetEngine.Instance.BuildZipArchive(
+        const mutatedZip = new SpreadsheetEngine().BuildZipArchive(
             Array.from(entries.entries()).map(([Name, Data]) => ({ Name, Data }))
         );
         const reimported = engine.ImportDeckFromPptxBytes(mutatedZip);
@@ -955,7 +863,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         const fallbackPptxDeck = engine.CreateDefaultDeck('Fallback PPTX Logo', 'deck-fallback-pptx');
         fallbackPptxDeck.Theme.LogoDataUri = corruptLogoDataUri;
         fallbackPptxDeck.Master.LogoUrl = VALID_PNG_DATA_URI;
-        const fallbackPptxEntries = SpreadsheetEngine.Instance.ExtractZipArchive(engine.ExportDeckToPptxBytes(fallbackPptxDeck));
+        const fallbackPptxEntries = new SpreadsheetEngine().ExtractZipArchive(engine.ExportDeckToPptxBytes(fallbackPptxDeck));
         expect(fallbackPptxEntries.has('ppt/media/brand-logo.png')).toBe(true);
 
         // 3. Light stage must NOT pick "light-on-dark", invalid PublicURL must NOT beat valid https URL,
@@ -1026,7 +934,7 @@ describe('SlideDeckEngine Brand Kit Integration, Offline HTML Exporter & PPTX Br
         centeredDeck.Slides[0].Layout = 'Title';
         centeredDeck.Theme.LogoDataUri = VALID_PNG_DATA_URI;
         centeredDeck.Master.LogoUrl = VALID_PNG_DATA_URI;
-        const centeredZip = SpreadsheetEngine.Instance.ExtractZipArchive(engine.ExportDeckToPptxBytes(centeredDeck));
+        const centeredZip = new SpreadsheetEngine().ExtractZipArchive(engine.ExportDeckToPptxBytes(centeredDeck));
         const decoder = new TextDecoder();
         const slide1Xml = decoder.decode(centeredZip.get('ppt/slides/slide1.xml')!);
         const logoYMatch = /name="BrandLogo"[\s\S]*?<a:off x="\d+" y="(\d+)"\/><a:ext cx="\d+" cy="(\d+)"/.exec(slide1Xml);

@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Metadata, RunView, UserInfo } from '@memberjunction/core';
-import { ArtifactPermissionEngine } from '../custom/ArtifactPermissionDelegate';
 import {
     DocumentBlockExecutionResult,
     DocumentBlockSpec,
-    DocumentLiveBlockEngine
-} from '../custom/DocumentLiveBlockEngine';
+    SetFrozenSnapshotSigningSecret
+} from '../../docs/document-blocks.js';
 import {
     CompileSafeUserRegex,
     IsSafeUserRegex,
@@ -16,22 +14,17 @@ import {
     SpreadsheetEngine,
     SpreadsheetLiveTableSpec,
     WorkbookSpec
-} from '../custom/SpreadsheetEngine';
+} from '../spreadsheet-engine.js';
 
-function makeUser(id: string, name: string): UserInfo {
-    const u = new UserInfo();
-    u.ID = id;
-    u.Name = name;
-    u.Email = `${id}@example.org`;
-    u.IsActive = true;
-    return u;
+function makeUser(id: string, name: string): { ID: string; Name: string } {
+    return { ID: id, Name: name };
 }
 
 describe('Spreadsheet & Slide Wave 2A Track B Fixes + NW-4 Modeling & Native OOXML', () => {
-    const engine = SpreadsheetEngine.Instance;
+    const engine = new SpreadsheetEngine();
 
     beforeEach(() => {
-        DocumentLiveBlockEngine.Instance.SetSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
+        SetFrozenSnapshotSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
     });
 
     afterEach(() => {
@@ -503,53 +496,24 @@ describe('Spreadsheet & Slide Wave 2A Track B Fixes + NW-4 Modeling & Native OOX
         const ws = wb.Worksheets[0];
         engine.SetCell(wb, ws.SheetID, 'A1', { Formula: '=MJ.IMPORTRANGE("Binary Workbook", "Sheet1!A1:B2")' }, false);
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
-            ArtifactID: '11111111-1111-1111-1111-111111111111',
-            CanRead: true,
-            CanEdit: false,
-            CanDelete: false,
-            CanShare: false,
-            Source: 'ArtifactPermission',
-            Reason: 'Mocked reader'
+        engine.SetHostAdapter({
+            ResolveImportRangeArtifact: async () => ({
+                Found: true,
+                ArtifactID: '11111111-1111-1111-1111-111111111111',
+                ArtifactName: 'Binary Workbook',
+                VersionID: '22222222-2222-2222-2222-222222222222',
+                ContentMode: 'File',
+                FileID: 'file-xyz-999',
+                Content: null,
+                Configuration: null,
+                FileBytes: null
+            })
         });
-
-        let callIdx = 0;
-        const realRv = new RunView();
-        vi.spyOn(realRv, 'RunView').mockImplementation(async () => {
-            callIdx++;
-            if (callIdx === 1) {
-                return {
-                    Success: true,
-                    Results: [{ ID: '11111111-1111-1111-1111-111111111111', Name: 'Binary Workbook' }],
-                    RowCount: 1,
-                    TotalRowCount: 1,
-                    UserView: null,
-                    ErrorMessage: '',
-                    ExecutionTime: 1
-                };
-            }
-            return {
-                Success: true,
-                Results: [
-                    {
-                        ID: '22222222-2222-2222-2222-222222222222',
-                        VersionNumber: 1,
-                        ContentMode: 'File',
-                        FileID: 'file-xyz-999',
-                        Content: null,
-                        Configuration: null
-                    }
-                ],
-                RowCount: 1,
-                TotalRowCount: 1,
-                UserView: null,
-                ErrorMessage: '',
-                ExecutionTime: 1
-            };
-        });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(realRv);
-
-        await engine.EvaluateMjCustomFunctions(wb, makeUser('u-viewer', 'Viewer'), Metadata.Provider);
+        try {
+            await engine.EvaluateMjCustomFunctions(wb, makeUser('u-viewer', 'Viewer'));
+        } finally {
+            engine.SetHostAdapter(null);
+        }
         expect(ws.Cells['A1'].ComputedValue).toBe('#VALUE!');
         expect(ws.Cells['A1'].ErrorMessage).toContain('binary file');
     });
@@ -642,7 +606,8 @@ describe('Spreadsheet & Slide Wave 2A Track B Fixes + NW-4 Modeling & Native OOX
         expect(ws.Cells['B1'].ComputedValue).toBe('NORTH');
 
         const capturedSpecs: DocumentBlockSpec[] = [];
-        vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockImplementation(async (spec) => {
+        engine.SetHostAdapter({
+            ExecuteDocumentBlock: async (spec) => {
             capturedSpecs.push(spec);
             return {
                 BlockID: spec.BlockID,
@@ -653,16 +618,19 @@ describe('Spreadsheet & Slide Wave 2A Track B Fixes + NW-4 Modeling & Native OOX
                 Rows: [{ Account: 'Acme' }, { Account: 'Globex' }],
                 TotalRowCount: 2
             };
+        }
         });
-
         engine.SetCell(wb, ws.SheetID, 'D1', { Formula: '=MJ.QUERY("RegionalSales", "Region=\'" & B1 & "\'")' }, false);
         // Place blocker at D5 so second =MJ.VIEW at D4 triggers #SPILL!
         engine.SetCell(wb, ws.SheetID, 'D5', { Value: 'Obstacle' }, false);
         engine.SetCell(wb, ws.SheetID, 'D4', { Formula: '=MJ.VIEW("MJ: Users", "(default)", "Region=\'" & B1 & "\'")' }, false);
-
-        await engine.EvaluateMjCustomFunctions(wb, makeUser('u-analyst', 'Analyst'), Metadata.Provider, {
-            BypassCache: true
-        });
+        try {
+            await engine.EvaluateMjCustomFunctions(wb, makeUser('u-analyst', 'Analyst'), null, {
+                BypassCache: true
+            });
+        } finally {
+            engine.SetHostAdapter(null);
+        }
         // AST evaluated B1 -> NORTH inside both =MJ.QUERY and =MJ.VIEW arguments
         expect(JSON.stringify(capturedSpecs)).toContain("Region='NORTH'");
         expect(ws.Cells['D1'].ComputedValue).toBe('Acme');
