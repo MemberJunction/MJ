@@ -320,18 +320,17 @@ interface IdentityToken {
     IsWord: boolean;
 }
 
-/** True when every character in `token` is an ASCII digit (`0`-`9`). */
-function isAsciiDigits(token: string): boolean {
-    if (token.length === 0) {
-        return false;
-    }
-    for (let i = 0; i < token.length; i++) {
+/** Count leading ASCII digits (`0`-`9`) in `token`. */
+function countLeadingAsciiDigits(token: string): number {
+    let i = 0;
+    while (i < token.length) {
         const code = token.charCodeAt(i);
         if (code < 48 || code > 57) {
-            return false;
+            break;
         }
+        i++;
     }
-    return true;
+    return i;
 }
 
 /** True when `token` is a dotted ASCII digit sequence (`10.00`, `10.5.2`) with no leading, trailing, or repeated dots. */
@@ -361,7 +360,7 @@ function normalizeIdentityOperandToken(token: string): string {
     return token;
 }
 
-/** Linear-time tokenizer for identity comparison that merges immediately adjacent `digits.digits` decimal runs. */
+/** Linear-time tokenizer for identity comparison that merges immediately adjacent `digits.digits` decimal runs (including attached units like `1.25kg` -> `['1.25', 'kg']`). */
 function tokenizeIdentityText(text: string): IdentityToken[] {
     const lower = text.toLowerCase();
     const result: IdentityToken[] = [];
@@ -372,12 +371,19 @@ function tokenizeIdentityText(text: string): IdentityToken[] {
         const start = match.index ?? 0;
         const end = start + raw.length;
         const isWord = /^[\p{L}\p{N}]/u.test(raw);
-        const isDigits = isWord && isAsciiDigits(raw);
-        if (isDigits && prevIsNumeric && start === prevEnd + 1 && lower.charCodeAt(prevEnd) === 46 /* '.' */) {
-            result[result.length - 1].Text += `.${raw}`;
-            prevEnd = end;
-            continue;
+        if (isWord && prevIsNumeric && start === prevEnd + 1 && lower.charCodeAt(prevEnd) === 46 /* '.' */) {
+            const digitCount = countLeadingAsciiDigits(raw);
+            if (digitCount > 0) {
+                result[result.length - 1].Text += `.${raw.slice(0, digitCount)}`;
+                if (digitCount < raw.length) {
+                    result.push({ Text: raw.slice(digitCount), IsWord: true });
+                }
+                prevEnd = end;
+                prevIsNumeric = digitCount === raw.length;
+                continue;
+            }
         }
+        const isDigits = isWord && raw.length > 0 && countLeadingAsciiDigits(raw) === raw.length;
         result.push({ Text: raw, IsWord: isWord });
         prevEnd = end;
         prevIsNumeric = isDigits;

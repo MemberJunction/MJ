@@ -2734,19 +2734,28 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
     }, 30_000);
 
     it('handles pathological ReDoS-like inputs linearly in placeholder detection and decimal identity checks', () => {
-        const longBraces = '{{{{'.repeat(1000);
+        const longBraces = '{'.repeat(40_000);
         const t0 = performance.now();
         expect(ExtractAnchorTokens(`${longBraces} Alice`, 'Delete', 'button')).toContain('alice');
         expect(ExtractAnchorTokens('Click Delete for {{member}}', 'Delete', 'button')).toEqual([]);
         expect(ExtractAnchorTokens('Click Delete for %member%', 'Delete', 'button')).toEqual([]);
 
-        const longDigits = '0'.repeat(4000);
+        const longDigits = '0'.repeat(40_000);
         const recTarget = Object.assign(new TraceTarget(), { Selector: '#btn', Role: 'button', Name: `Convert ${longDigits} → 1` });
         expect(ClassifyTargetIdentity(recTarget, [makeEl({ Index: 0, Selector: '#btn', Role: 'button', Name: `Convert 1 → ${longDigits}` })])).toBe('different');
         expect(ClassifyTargetIdentity(
             Object.assign(new TraceTarget(), { Selector: '#btn', Role: 'button', Name: 'Convert 10.00 → 20.00' }),
             [makeEl({ Index: 0, Selector: '#btn', Role: 'button', Name: 'Convert 20 → 10' })]
         )).toBe('different');
-        expect(performance.now() - t0).toBeLessThan(500);
+        // Attached units after decimals (1.5kg -> 1.250kg, 1.5GB -> 2.7GB) match original decimal-splitting semantics
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Selector: '#btn', Role: 'button', Name: 'Convert monthly shipment weight 1.5kg → 1.25kg' }),
+            [makeEl({ Index: 0, Selector: '#btn', Role: 'button', Name: 'Convert monthly shipment weight 1.250kg → 1.50kg' })]
+        )).toBe('different');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Selector: '#btn', Role: 'button', Name: 'Convert 1.5GB → 5GB' }),
+            [makeEl({ Index: 0, Selector: '#btn', Role: 'button', Name: 'Convert 2.7GB → 5GB' })]
+        )).toBe('similar');
+        expect(performance.now() - t0).toBeLessThan(250);
     });
 });
