@@ -33,6 +33,7 @@ class OptimizeRequest(BaseModel):
     b_ub: Optional[List[float]] = None
     A_eq: Optional[List[List[float]]] = None
     b_eq: Optional[List[float]] = None
+    mip_rel_gap: float = 0.0
 
 
 class ConstraintSlacks(BaseModel):
@@ -51,6 +52,7 @@ class OptimizeResponse(BaseModel):
     solution: Optional[List[float]] = None
     solution_by_name: Optional[Dict[str, float]] = None
     constraint_slacks: Optional[ConstraintSlacks] = None
+    mip_gap: Optional[float] = None
     message: str
 
 
@@ -167,11 +169,23 @@ def _map_scipy_status(status: int, success: bool) -> OptimizeStatus:
     return "error"
 
 
+def _extract_mip_gap(res: object) -> Optional[float]:
+    raw_gap = getattr(res, "mip_gap", None)
+    if raw_gap is None:
+        return None
+    gap_val = float(raw_gap)
+    return gap_val if math.isfinite(gap_val) else None
+
+
 def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
     """Solve a linear or mixed-integer linear optimization problem with HiGHS."""
     n_vars = len(req.objective)
     if n_vars == 0:
         raise RequestRefused("objective must contain at least one coefficient.")
+
+    mip_rel_gap = float(req.mip_rel_gap)
+    if not math.isfinite(mip_rel_gap) or mip_rel_gap < 0.0:
+        raise RequestRefused("mip_rel_gap must be a finite non-negative number.")
 
     c_raw = _assert_finite_vector(req.objective, "objective")
     names = req.variable_names if req.variable_names is not None else [f"x{i}" for i in range(n_vars)]
@@ -200,6 +214,7 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
             integrality=integ,
             bounds=Bounds(lb, ub),
             constraints=constraints if constraints else None,
+            options={"mip_rel_gap": mip_rel_gap},
         )
     else:
         scipy_bounds = [
@@ -235,6 +250,8 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
             mapped_status = "infeasible"
             message = "Problem is infeasible (confirmed infeasible with zero objective)."
 
+    mip_gap = _extract_mip_gap(res)
+
     if mapped_status != "optimal" or res.x is None or res.fun is None:
         return OptimizeResponse(
             status=mapped_status,
@@ -243,6 +260,7 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
             solution=None,
             solution_by_name=None,
             constraint_slacks=None,
+            mip_gap=mip_gap,
             message=message,
         )
 
@@ -280,5 +298,6 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
         solution=sol_list,
         solution_by_name={name: val for name, val in zip(names, sol_list)},
         constraint_slacks=ConstraintSlacks(ub_slacks=ub_slacks, eq_residuals=eq_residuals),
+        mip_gap=mip_gap,
         message=str(getattr(res, "message", "Optimization terminated successfully.")),
     )

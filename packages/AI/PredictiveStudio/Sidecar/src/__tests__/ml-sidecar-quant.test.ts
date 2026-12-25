@@ -86,6 +86,7 @@ describe('MLSidecar quant endpoints', () => {
       solution: [1, 0, 1],
       solution_by_name: { p1: 1, p2: 0, p3: 1 },
       constraint_slacks: { ub_slacks: [0], eq_residuals: [] },
+      mip_gap: 0,
       message: 'Optimization terminated successfully.',
     };
     queue(200, res);
@@ -204,6 +205,9 @@ describe('MLSidecar quant endpoints', () => {
       await expect(
         sidecar.OptimizePortfolio({ objective: [1, 2], A_eq: [[1, 1]], b_eq: [Number.NaN] })
       ).rejects.toThrow(/b_eq\[0\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], integrality: ['binary', 'binary'], mip_rel_gap: Number.NaN })
+      ).rejects.toThrow(/mip_rel_gap/);
       expect(requestLog).toHaveLength(0);
     });
 

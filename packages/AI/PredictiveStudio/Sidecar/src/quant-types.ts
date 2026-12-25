@@ -30,6 +30,8 @@ export interface QuantOptimizeRequest {
   b_ub?: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
   A_eq?: number[][]; // case-violation-ok-legacy-back-compat: sidecar wire name
   b_eq?: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Relative MIP optimality gap tolerance passed to HiGHS (defaults to `0.0` for proven global optimality). */
+  mip_rel_gap?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
 }
 
 /** Constraint slacks and residuals evaluated at the returned optimum. */
@@ -46,6 +48,8 @@ export interface QuantOptimizeResponse {
   solution: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   solution_by_name: Record<string, number> | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   constraint_slacks: QuantConstraintSlacks | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Achieved relative MIP gap reported by HiGHS (`0` at proven optimality, `null` when unavailable). */
+  mip_gap: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   message: string; // case-violation-ok-legacy-back-compat: sidecar wire name
 }
 

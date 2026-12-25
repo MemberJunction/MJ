@@ -231,6 +231,45 @@ class TestQuantOptimize:
         )
         assert overflow.status_code == 400
 
+    def test_milp_defaults_to_zero_relative_gap_for_exact_optimality(self) -> None:
+        # Regression (F-1): HiGHS default mip_rel_gap=1e-4 stops early at 532078 [1,0,1,0,1]
+        # instead of the true optimum 532098 [0,1,0,1,0].
+        payload = {
+            "sense": "maximize",
+            "objective": [335017, 132043, 63040, 400055, 134021],
+            "integrality": ["binary", "binary", "binary", "binary", "binary"],
+            "A_ub": [[335, 132, 63, 400, 134]],
+            "b_ub": [532],
+        }
+        exact_res = client.post("/quant/optimize", json=payload)
+        assert exact_res.status_code == 200, exact_res.text
+        exact_body = exact_res.json()
+        assert exact_body["status"] == "optimal"
+        assert exact_body["feasible"] is True
+        assert exact_body["objective_value"] == 532098
+        assert exact_body["solution"] == [0, 1, 0, 1, 0]
+        assert exact_body["mip_gap"] == 0.0
+
+        # Explicit non-zero mip_rel_gap is honored and the achieved mip_gap is reported.
+        relaxed_res = client.post("/quant/optimize", json={**payload, "mip_rel_gap": 1e-4})
+        assert relaxed_res.status_code == 200, relaxed_res.text
+        relaxed_body = relaxed_res.json()
+        assert relaxed_body["status"] == "optimal"
+        assert relaxed_body["mip_gap"] is not None
+        assert relaxed_body["mip_gap"] <= 1e-4
+        assert relaxed_body["mip_gap"] > 0.0
+        assert relaxed_body["objective_value"] == 532078
+
+        # Negative or non-finite mip_rel_gap is rejected with 400.
+        neg_gap = client.post("/quant/optimize", json={**payload, "mip_rel_gap": -1e-4})
+        assert neg_gap.status_code == 400
+        nan_gap = client.post(
+            "/quant/optimize",
+            content=b'{"sense":"maximize","objective":[1.0],"integrality":["binary"],"mip_rel_gap":NaN}',
+            headers={"content-type": "application/json"},
+        )
+        assert nan_gap.status_code == 400
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:
