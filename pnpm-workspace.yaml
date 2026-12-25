@@ -61,6 +61,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: mongodb@7.9.0
+  - mongodb@7.9.0
 
 packages:
   - 'packages/*'
