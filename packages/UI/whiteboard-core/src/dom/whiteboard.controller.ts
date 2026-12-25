@@ -27,6 +27,7 @@ import {
     WHITEBOARD_DEFAULTS,
     WHITEBOARD_PEN_COLORS,
     WhiteboardState,
+    type WhiteboardBounds,
     type WhiteboardChange,
     type WhiteboardConnectorItem,
     type WhiteboardHighlightItem,
@@ -828,11 +829,18 @@ export class MJWhiteboardController {
         }
         this.appendSvgArrowDefs(svg, doc);
 
+        // Render connectors first in the SVG layer so lines never slash over shape labels,
+        // while edge-clipped endpoints keep arrowheads clearly visible at target borders.
+        for (const item of items) {
+            if (item.Kind === 'connector') {
+                this.renderConnectorSvg(svg, doc, item, byId, selectedSet.has(item.ID));
+            }
+        }
+
         for (const item of items) {
             const isSelected = selectedSet.has(item.ID);
             switch (item.Kind) {
                 case 'connector':
-                    this.renderConnectorSvg(svg, doc, item, byId, isSelected);
                     break;
                 case 'shape':
                     this.renderShapeSvg(svg, doc, item, isSelected);
@@ -888,19 +896,26 @@ export class MJWhiteboardController {
 
     private appendSvgArrowDefs(svg: SVGSVGElement, doc: Document): void {
         const defs = doc.createElementNS(SVG_NS, 'defs');
-        const marker = doc.createElementNS(SVG_NS, 'marker');
-        marker.setAttribute('id', 'mj-wb-arrow');
-        marker.setAttribute('viewBox', '0 0 10 10');
-        marker.setAttribute('refX', '9');
-        marker.setAttribute('refY', '5');
-        marker.setAttribute('markerWidth', '7');
-        marker.setAttribute('markerHeight', '7');
-        marker.setAttribute('orient', 'auto-start-reverse');
-        const poly = doc.createElementNS(SVG_NS, 'path');
-        poly.setAttribute('d', 'M 0 1 L 10 5 L 0 9 z');
-        poly.setAttribute('fill', 'currentColor');
-        marker.appendChild(poly);
-        defs.appendChild(marker);
+        const variants: ReadonlyArray<{ Id: string; ClassName: string }> = [
+            { Id: 'mj-wb-arrow', ClassName: 'mj-wb-arrow-head' },
+            { Id: 'mj-wb-arrow-agent', ClassName: 'mj-wb-arrow-head mj-wb-arrow-head--agent' },
+            { Id: 'mj-wb-arrow-selected', ClassName: 'mj-wb-arrow-head mj-wb-arrow-head--selected' },
+        ];
+        for (const variant of variants) {
+            const marker = doc.createElementNS(SVG_NS, 'marker');
+            marker.setAttribute('id', variant.Id);
+            marker.setAttribute('viewBox', '0 0 10 10');
+            marker.setAttribute('refX', '9');
+            marker.setAttribute('refY', '5');
+            marker.setAttribute('markerWidth', '7');
+            marker.setAttribute('markerHeight', '7');
+            marker.setAttribute('orient', 'auto-start-reverse');
+            const poly = doc.createElementNS(SVG_NS, 'path');
+            poly.setAttribute('d', 'M 0 1 L 10 5 L 0 9 z');
+            poly.setAttribute('class', variant.ClassName);
+            marker.appendChild(poly);
+            defs.appendChild(marker);
+        }
         svg.appendChild(defs);
     }
 
@@ -913,18 +928,28 @@ export class MJWhiteboardController {
     ): void {
         const fromItem = item.FromItemID ? byId.get(item.FromItemID) : undefined;
         const toItem = item.ToItemID ? byId.get(item.ToItemID) : undefined;
-        const p1 = fromItem ? BoundsCenter(this.state.ItemBounds(fromItem)) : item.FromPoint ?? null;
-        const p2 = toItem ? BoundsCenter(this.state.ItemBounds(toItem)) : item.ToPoint ?? null;
-        if (!p1 || !p2) {
+        const fromBounds = fromItem ? this.state.ItemBounds(fromItem) : null;
+        const toBounds = toItem ? this.state.ItemBounds(toItem) : null;
+        const rawP1 = fromBounds ? BoundsCenter(fromBounds) : item.FromPoint ?? null;
+        const rawP2 = toBounds ? BoundsCenter(toBounds) : item.ToPoint ?? null;
+        if (!rawP1 || !rawP2) {
             return;
         }
+
+        const p1 = fromBounds ? clipRayToBoundsEdge(rawP1, rawP2, fromBounds, 2) : rawP1;
+        const p2 = toBounds ? clipRayToBoundsEdge(rawP2, rawP1, toBounds, 4) : rawP2;
+        const markerId = isSelected
+            ? 'mj-wb-arrow-selected'
+            : item.Author === 'agent'
+              ? 'mj-wb-arrow-agent'
+              : 'mj-wb-arrow';
 
         const line = doc.createElementNS(SVG_NS, 'line');
         line.setAttribute('x1', String(p1.X));
         line.setAttribute('y1', String(p1.Y));
         line.setAttribute('x2', String(p2.X));
         line.setAttribute('y2', String(p2.Y));
-        line.setAttribute('marker-end', 'url(#mj-wb-arrow)');
+        line.setAttribute('marker-end', `url(#${markerId})`);
         line.setAttribute(
             'class',
             `mj-wb-connector mj-wb-svg-interactive${item.Author === 'agent' ? ' mj-wb-connector--agent' : ''}${isSelected ? ' mj-wb-connector--selected' : ''}`,
@@ -1259,4 +1284,27 @@ export class MJWhiteboardController {
         this.activeInlineEditor = null;
         this.widgetHostCache.clear();
     }
+}
+
+/**
+ * Computes the point where the ray from `center` toward `toward` exits `bounds` (expanded by `pad`),
+ * capped at the midpoint so overlapping shapes never invert connector arrows.
+ */
+function clipRayToBoundsEdge(
+    center: WhiteboardPoint,
+    toward: WhiteboardPoint,
+    bounds: WhiteboardBounds,
+    pad: number,
+): WhiteboardPoint {
+    const dx = toward.X - center.X;
+    const dy = toward.Y - center.Y;
+    if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) {
+        return center;
+    }
+    const hw = Math.max(1, bounds.W / 2) + pad;
+    const hh = Math.max(1, bounds.H / 2) + pad;
+    const tx = Math.abs(dx) > 1e-6 ? hw / Math.abs(dx) : Number.POSITIVE_INFINITY;
+    const ty = Math.abs(dy) > 1e-6 ? hh / Math.abs(dy) : Number.POSITIVE_INFINITY;
+    const t = Math.min(tx, ty, 0.5);
+    return { X: center.X + dx * t, Y: center.Y + dy * t };
 }

@@ -179,6 +179,18 @@
     stroke-width: 3;
 }
 
+.mj-wb-arrow-head {
+    fill: var(--mj-border-strong);
+}
+
+.mj-wb-arrow-head--agent {
+    fill: var(--mj-text-violet);
+}
+
+.mj-wb-arrow-head--selected {
+    fill: var(--mj-brand-primary);
+}
+
 .mj-wb-highlight {
     fill: color-mix(in srgb, var(--mj-status-warning) 14%, transparent);
     stroke: var(--mj-status-warning);

@@ -197,4 +197,32 @@ describe('@memberjunction/whiteboard-core L0 geometry + L1 controller', () => {
         const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-undo"]');
         expect(undoBtn?.disabled).toBe(true);
     });
+
+    it('clips connector endpoints to item edges and renders connectors beneath shapes', () => {
+        host = document.createElement('div');
+        document.body.appendChild(host);
+
+        const state = new WhiteboardState();
+        const s1 = state.AddItem(
+            { Kind: 'shape', Shape: 'rect', X: 60, Y: 70, W: 210, H: 88, Label: 'Left' },
+            'agent',
+        );
+        const s2 = state.AddItem(
+            { Kind: 'shape', Shape: 'rect', X: 340, Y: 70, W: 210, H: 88, Label: 'Right' },
+            'agent',
+        );
+        const conn = state.AddItem(
+            { Kind: 'connector', FromItemID: s1!.ID, ToItemID: s2!.ID },
+            'agent',
+        );
+
+        controller = new MJWhiteboardController({ State: state });
+        controller.Mount(host);
+
+        const line = host.querySelector(`line[data-wb-item-id="${conn!.ID}"]`);
+        expect(line).not.toBeNull();
+        expect(Number(line?.getAttribute('x1'))).toBeGreaterThanOrEqual(270);
+        expect(Number(line?.getAttribute('x2'))).toBeLessThanOrEqual(340);
+        expect(line?.getAttribute('marker-end')).toBe('url(#mj-wb-arrow-agent)');
+    });
 });

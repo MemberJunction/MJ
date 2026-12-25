@@ -130,6 +130,12 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             return ExpandRangeAddresses(named.Range).map((a) => evalCell(named.Sheet, a, cellHops));
         }
 
+        // Function arguments that are expressions, nested calls (e.g. `COUNT(D2:D4)`), or quoted
+        // literals containing `:` / `!` must evaluate as expressions instead of bare range refs.
+        if (allowExprFallback && !looksLikeCellOrRangeRef(trimmed)) {
+            return [evaluateExpression(trimmed, currentSheet, cellHops, exprDepth + 1)];
+        }
+
         let targetSheet = currentSheet;
         let rangePart = trimmed;
         const bangIdx = findUnquotedChar(trimmed, '!');
@@ -563,6 +569,22 @@ function compareValues(left: ArtifactSheetCellValue, right: ArtifactSheetCellVal
 
 function isIdentStart(ch: string): boolean {
     return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_' || ch === '$';
+}
+
+const CELL_OR_RANGE_TOKEN_RE = /^\$?[A-Za-z]+\$?\d+(?:\s*:\s*\$?[A-Za-z0-9$]+)?$/;
+const SHEET_PREFIX_RE = /^(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.\s-]*)$/;
+
+function looksLikeCellOrRangeRef(trimmed: string): boolean {
+    if (!trimmed || trimmed.startsWith('"') || trimmed.includes('(') || trimmed.includes(')')) {
+        return false;
+    }
+    const bangIdx = findUnquotedChar(trimmed, '!');
+    if (bangIdx > 0) {
+        const sheetPart = trimmed.slice(0, bangIdx).trim();
+        const refPart = trimmed.slice(bangIdx + 1).trim();
+        return SHEET_PREFIX_RE.test(sheetPart) && CELL_OR_RANGE_TOKEN_RE.test(refPart);
+    }
+    return CELL_OR_RANGE_TOKEN_RE.test(trimmed);
 }
 
 function isIdentPart(ch: string): boolean {

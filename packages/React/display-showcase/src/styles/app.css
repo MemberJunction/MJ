@@ -155,7 +155,8 @@ body,
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 /* Status Pills */
@@ -391,8 +392,9 @@ body,
   background: var(--mj-bg-surface-hover);
 }
 
-.showcase-source-item[aria-selected='true'] {
-  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+.showcase-source-item[aria-selected='true'],
+.showcase-source-item[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
   border-color: var(--mj-brand-primary);
 }
 

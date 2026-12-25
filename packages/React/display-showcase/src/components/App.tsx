@@ -188,7 +188,13 @@ export function App(props: AppProps) {
   );
 
   useEffect(() => {
-    if ((props.AutoConnect ?? true) && !autoConnectedRef.current) {
+    const hasExplicitConnectionConfig =
+      Boolean(import.meta.env.VITE_MJAPI_URL) ||
+      Boolean(import.meta.env.VITE_MJAPI_TOKEN) ||
+      Boolean(import.meta.env.VITE_MJAPI_API_KEY) ||
+      (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mjapi'));
+    const shouldAutoConnect = props.AutoConnect ?? hasExplicitConnectionConfig;
+    if (shouldAutoConnect && !autoConnectedRef.current) {
       autoConnectedRef.current = true;
       void handleConnect(initialSettings);
     }

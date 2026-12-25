@@ -86,6 +86,8 @@ describe('@memberjunction/artifacts-core L0 engines', () => {
                         B4: { Formula: '=SUM(B2:B3)', Style: { Bold: true, NumberFormat: '$#,##0' } },
                         B5: { Formula: '=AVERAGE(B2:B3)' },
                         B6: { Formula: '=IF(B4>250000,"Beat","Miss")' },
+                        B7: { Formula: '=CONCAT(COUNT(B2:B3)," Quarters")' },
+                        B8: { Formula: '=CONCAT("Total: ",SUM(B2:B3),"!")' },
                         C1: { Formula: '=C2' },
                         C2: { Formula: '=C1' },
                     },
@@ -100,6 +102,10 @@ describe('@memberjunction/artifacts-core L0 engines', () => {
         expect(cells['B4'].DisplayValue).toBe('$300,000');
         expect(cells['B5'].ComputedValue).toBe(150000);
         expect(cells['B6'].ComputedValue).toBe('Beat');
+        expect(cells['B7'].ComputedValue).toBe('2 Quarters');
+        expect(cells['B7'].ErrorMessage).toBeNull();
+        expect(cells['B8'].ComputedValue).toBe('Total: 300000!');
+        expect(cells['B8'].ErrorMessage).toBeNull();
         expect(cells['C1'].ErrorMessage).toBe('#CIRC!');
 
         const updated = SetWorkbookCellInput(evaluated, 'summary', 'B2', '200000');

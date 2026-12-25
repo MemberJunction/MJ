@@ -130,16 +130,18 @@ export function HeaderBar(props: HeaderBarProps) {
           {Theme === 'dark' ? 'Light Theme' : 'Dark Theme'}
         </button>
 
-        <button
-          type="button"
-          className="showcase-btn"
-          aria-expanded={ShowPropertySheet}
-          aria-controls="showcase-property-sheet"
-          onClick={OnTogglePropertySheet}
-          data-testid="toggle-sheet-btn"
-        >
-          Property Sheet
-        </button>
+        {WorkspaceMode === 'displays' ? (
+          <button
+            type="button"
+            className="showcase-btn"
+            aria-expanded={ShowPropertySheet}
+            aria-controls="showcase-property-sheet"
+            onClick={OnTogglePropertySheet}
+            data-testid="toggle-sheet-btn"
+          >
+            Property Sheet
+          </button>
+        ) : null}
       </div>
     </header>
   );
