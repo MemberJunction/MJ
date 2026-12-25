@@ -315,6 +315,40 @@ describe('tvm', () => {
     );
   });
 
+  it('terminates on underflowing RATE/IRR and rejects noise roots across n=1..480 (Cycle 7 F-1 & F-2)', () => {
+    const expectNumError = (fn: () => number): void => {
+      expect(fn).toThrow(FinancialMathError);
+      try {
+        fn();
+      } catch (err) {
+        expect((err as FinancialMathError).Code).toBe('#NUM!');
+      }
+    };
+
+    // F-1: terminating log-space lower bracket search and trailing-zero IRR handling.
+    expectNumError(() => Rate(21, 0, -100));
+    expectNumError(() => Rate(60, 0, -100));
+    expectNumError(() => Rate(360, 0, -100));
+    expectNumError(() => Irr([100, -150, 100, ...Array<number>(30).fill(0)]));
+    expect(Math.abs(Irr([-100, 60, 60, ...Array<number>(30).fill(0)], -1) - 0.13066238629)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // F-2: reject rounding-noise sign changes and identically-zero RATE(1, -pv, pv, 0, 1).
+    for (const pv of [-1, -100, -1e6, -12345.67]) {
+      for (let n = 1; n <= 480; n++) {
+        expectNumError(() => Rate(n, -pv, pv, 0, 1));
+      }
+    }
+    for (let q = 5; q < 240; q++) {
+      const n = q * 0.25;
+      if (Number.isInteger(n)) continue;
+      expectNumError(() => Rate(n, 100, -100, 0, 1));
+    }
+    // Genuine large roots must still converge accurately.
+    expect(Math.abs(Rate(1, -1e18, 1) - (1e18 - 1)) / 1e18).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Rate(1, -1e20, 1) - (1e20 - 1)) / 1e20).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Irr([-1, 1e18]) - (1e18 - 1)) / 1e18).toBeLessThanOrEqual(GOLDEN_TOL);
+  }, 10_000);
+
   it('computes PMT, IPMT, PPMT, PV, FV, NPER, RATE to <= 1e-8', () => {
     const pmtVal = Pmt(0.08 / 12, 10, 10000);
     expect(Math.abs(pmtVal - -1037.032089359155)).toBeLessThanOrEqual(GOLDEN_TOL);

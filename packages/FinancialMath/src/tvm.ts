@@ -11,6 +11,8 @@ const DEFAULT_RATE_GUESS = 0.1;
 const SOLVER_CONVERGENCE_STEPS = 200;
 /** Root convergence tolerance guaranteeing better than `1e-10` accuracy across financial equations. */
 const SOLVER_TOLERANCE = 1e-12;
+/** Minimum normalized bracket endpoint residual required to distinguish a real sign change from float64 cancellation noise. */
+const BRACKET_NOISE_FLOOR = SOLVER_TOLERANCE;
 /** Relative residual tolerance accepted once a Newton-Raphson step has converged. */
 const NEWTON_RESIDUAL_TOLERANCE = 1e-8;
 /** Maximum relative Newton step `|f / f'| / (1 + |x|)` allowed for residual-based early exit. */
@@ -279,15 +281,37 @@ function solveBrent(
 function isConvergedNewtonRoot(
   evalFn: (x: number) => EvaluatedResidual,
   dfn: (x: number) => number,
-  x: number
+  x: number,
+  residualTolerance: number = SOLVER_TOLERANCE
 ): boolean {
   const { value: fx, scale } = evalFn(x);
   if (!Number.isFinite(fx) || !Number.isFinite(scale) || scale <= 0) return false;
-  if (Math.abs(fx) > SOLVER_TOLERANCE * scale) return false;
+  if (Math.abs(fx) > residualTolerance * scale) return false;
   const dfx = dfn(x);
   if (!Number.isFinite(dfx) || Math.abs(dfx) <= MIN_DERIVATIVE_SCALE * scale) return false;
   const step = fx / dfx;
   return Number.isFinite(step) && Math.abs(step) <= NEWTON_STEP_TOLERANCE * (1 + Math.abs(x));
+}
+
+/**
+ * Verify that a root returned by `solveBrent` is backed by a sign-changing bracket above
+ * the float64 noise floor and satisfies a residual check (plus a Newton-step check whenever
+ * either bracket endpoint lies within the noise floor).
+ */
+function isValidBrentRoot(
+  evalFn: (x: number) => EvaluatedResidual,
+  dfn: (x: number) => number,
+  x: number,
+  fa: number,
+  fb: number
+): boolean {
+  if (!Number.isFinite(x)) return false;
+  if (Math.max(Math.abs(fa), Math.abs(fb)) <= BRACKET_NOISE_FLOOR) return false;
+  const { value: fx, scale } = evalFn(x);
+  if (!Number.isFinite(fx) || !Number.isFinite(scale) || scale <= 0) return false;
+  if (Math.abs(fx) > BRENT_FALLBACK_TOLERANCE * scale) return false;
+  if (Math.min(Math.abs(fa), Math.abs(fb)) > BRACKET_NOISE_FLOOR) return true;
+  return isConvergedNewtonRoot(evalFn, dfn, x, BRENT_FALLBACK_TOLERANCE);
 }
 
 /**
@@ -309,10 +333,16 @@ function expandUpperBracket(
     if (!Number.isFinite(curX) || curX <= prevX) break;
     const curF = fn(curX);
     if (!Number.isFinite(curF)) break;
-    if (Math.abs(curF) <= SOLVER_TOLERANCE && isConvergedNewtonRoot(evalFn, dfn, curX)) return curX;
-    if (prevF * curF < 0) {
+    if (
+      Math.abs(curF) <= SOLVER_TOLERANCE &&
+      Math.abs(prevF) > BRACKET_NOISE_FLOOR &&
+      isConvergedNewtonRoot(evalFn, dfn, curX)
+    ) {
+      return curX;
+    }
+    if (prevF * curF < 0 && Math.max(Math.abs(prevF), Math.abs(curF)) > BRACKET_NOISE_FLOOR) {
       const root = solveBrent(fn, prevX, curX);
-      if (root !== null) return root;
+      if (root !== null && isValidBrentRoot(evalFn, dfn, root, prevF, curF)) return root;
     }
     prevX = curX;
     prevF = curF;
@@ -387,7 +417,7 @@ function evalNormalizedCashFlowLogSpace(
     num += term;
     scale += Math.abs(term);
   }
-  return scale === 0 ? 0 : num / scale;
+  return scale === 0 || !Number.isFinite(num) || !Number.isFinite(scale) ? Number.NaN : num / scale;
 }
 
 /**
@@ -400,7 +430,12 @@ function hasExactSignChangeAtLogPoint(fnU: (u: number) => number, u: number): bo
   if (lowU >= u || highU <= u) return false;
   const fLow = fnU(lowU);
   const fHigh = fnU(highU);
-  return Number.isFinite(fLow) && Number.isFinite(fHigh) && fLow * fHigh < 0;
+  return (
+    Number.isFinite(fLow) &&
+    Number.isFinite(fHigh) &&
+    fLow * fHigh < 0 &&
+    Math.max(Math.abs(fLow), Math.abs(fHigh)) > BRACKET_NOISE_FLOOR
+  );
 }
 
 /**
@@ -408,6 +443,7 @@ function hasExactSignChangeAtLogPoint(fnU: (u: number) => number, u: number): bo
  * so arbitrarily severe losses with representable rates in `(-1, -0.999999]` converge.
  */
 function solveLogLowerBracket(fnU: (u: number) => number, uStart: number): number | null {
+  if (!Number.isFinite(uStart) || uStart <= LOG_RATE_FLOOR) return null;
   let prevU = uStart;
   let prevF = fnU(prevU);
   if (prevF === 0 && hasExactSignChangeAtLogPoint(fnU, prevU)) {
@@ -415,17 +451,26 @@ function solveLogLowerBracket(fnU: (u: number) => number, uStart: number): numbe
     return Number.isFinite(r) && r > -1 ? r : null;
   }
 
-  while (prevU > LOG_RATE_FLOOR) {
+  const maxSteps = Math.ceil((uStart - LOG_RATE_FLOOR) / LOG_RATE_SCAN_STEP);
+  for (let step = 0; step < maxSteps && prevU > LOG_RATE_FLOOR; step++) {
     const curU = Math.max(LOG_RATE_FLOOR, prevU - LOG_RATE_SCAN_STEP);
+    if (curU >= prevU) break;
     const curF = fnU(curU);
     if (curF === 0) {
       if (hasExactSignChangeAtLogPoint(fnU, curU)) {
         const r = Math.expm1(curU);
         return Number.isFinite(r) && r > -1 ? r : null;
       }
+      prevU = curU;
+      prevF = curF;
       continue;
     }
-    if (Number.isFinite(prevF) && Number.isFinite(curF) && prevF * curF < 0) {
+    if (
+      Number.isFinite(prevF) &&
+      Number.isFinite(curF) &&
+      prevF * curF < 0 &&
+      Math.max(Math.abs(prevF), Math.abs(curF)) > BRACKET_NOISE_FLOOR
+    ) {
       const rootU = solveBrent(fnU, curU, prevU);
       if (rootU !== null) {
         const r = Math.expm1(rootU);
@@ -526,9 +571,15 @@ function solveHybrid(
     }
     if (Math.abs(curF) <= SOLVER_TOLERANCE && isConvergedNewtonRoot(evalFn, dfn, curX)) {
       candidates.push(curX);
-    } else if (Number.isFinite(prevF) && prevF * curF < 0) {
+    } else if (
+      Number.isFinite(prevF) &&
+      prevF * curF < 0 &&
+      Math.max(Math.abs(prevF), Math.abs(curF)) > BRACKET_NOISE_FLOOR
+    ) {
       const root = solveBrent(normFn, prevX, curX);
-      if (root !== null) candidates.push(root);
+      if (root !== null && isValidBrentRoot(evalFn, dfn, root, prevF, curF)) {
+        candidates.push(root);
+      }
     }
     prevX = curX;
     prevF = curF;
@@ -628,9 +679,17 @@ export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_
     return sum;
   };
 
-  const offsets = normClean.map((_, i) => i);
-  const maxOffset = normClean.length - 1;
-  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, normClean, offsets, maxOffset);
+  let lastNonZeroIndex = 0;
+  for (let i = normClean.length - 1; i >= 0; i--) {
+    if (normClean[i] !== 0) {
+      lastNonZeroIndex = i;
+      break;
+    }
+  }
+  const activeClean = normClean.slice(0, lastNonZeroIndex + 1);
+  const offsets = activeClean.map((_, i) => i);
+  const maxOffset = lastNonZeroIndex;
+  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, activeClean, offsets, maxOffset);
 
   const root = solveHybrid(evalFn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
@@ -918,6 +977,9 @@ export function Rate(
   const normPv = pv / maxAbs;
   const normPmt = pmtValue / maxAbs;
   const normFv = fv / maxAbs;
+  if (t === 1 && nper === 1 && normPv + normPmt === 0 && normFv === 0) {
+    throw new FinancialMathError('#NUM!', 'RATE is undefined because the cash flow equation is identically zero.');
+  }
 
   const evalFn = (r: number): EvaluatedResidual => {
     if (r === 0) {
@@ -950,8 +1012,9 @@ export function Rate(
     const ann = r === 0 ? nper : Math.expm1(nper * u) / r;
     const pvTerm = normPv * term;
     const pmtTerm = normPmt * (1 + r * t) * ann;
+    const num = pvTerm + pmtTerm + normFv;
     const scale = Math.abs(pvTerm) + Math.abs(pmtTerm) + Math.abs(normFv);
-    return scale === 0 ? 0 : (pvTerm + pmtTerm + normFv) / scale;
+    return scale === 0 || !Number.isFinite(num) || !Number.isFinite(scale) ? Number.NaN : num / scale;
   };
 
   const root = solveHybrid(evalFn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);

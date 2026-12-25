@@ -366,6 +366,48 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
     ).toBeLessThanOrEqual(GOLDEN_TOL);
   });
 
+  it('terminates and handles Cycle 7 F-1 underflow and F-2 noise-root RATE/IRR regressions', () => {
+    // F-1: RATE with pmt=0, fv=0 and nper >= 21 must return #NUM! instead of hanging.
+    expect(evalFormula('=RATE(21, 0, -100)')).toBe('#NUM!');
+    expect(evalFormula('=IFERROR(RATE(60, 0, -100), -999)')).toBe(-999);
+    expect(evalFormula('=RATE(360, 0, -100)')).toBe('#NUM!');
+
+    // F-1: IRR with 30 trailing zeros must terminate (both #NUM! and valid root with guess = -1).
+    const engine = SpreadsheetEngine.Instance;
+    const wb = engine.CreateEmptyWorkbook('ZeroPadIrr', ['Sheet1'], 40, 5);
+    const sheet = wb.Worksheets[0];
+    const noRootFlows = [100, -150, 100, ...Array<number>(30).fill(0)];
+    noRootFlows.forEach((v, i) => engine.SetCell(wb, sheet.SheetID, `A${i + 1}`, { Value: v }, false));
+    const validFlows = [-100, 60, 60, ...Array<number>(30).fill(0)];
+    validFlows.forEach((v, i) => engine.SetCell(wb, sheet.SheetID, `B${i + 1}`, { Value: v }, false));
+    engine.SetCell(wb, sheet.SheetID, 'C1', { Formula: '=IRR(A1:A33)' }, false);
+    engine.SetCell(wb, sheet.SheetID, 'C2', { Formula: '=IRR(B1:B33, -1)' }, false);
+    engine.EvaluateWorkbook(wb);
+    expect(sheet.Cells['C1']?.ComputedValue).toBe('#NUM!');
+    expect(Math.abs((sheet.Cells['C2']?.ComputedValue as number) - 0.13066238629)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // F-2: RATE(n, 100, -100, 0, 1) must return #NUM! for every integer n=1..480 and fractional n.
+    expect(evalFormula('=RATE(1, 100, -100, 0, 1)')).toBe('#NUM!');
+    expect(evalFormula('=RATE(3, 100, -100, 0, 1)')).toBe('#NUM!');
+    expect(evalFormula('=IFERROR(RATE(6, 100, -100, 0, 1), -999)')).toBe(-999);
+    const sweepWb = engine.CreateEmptyWorkbook('RateNoiseSweep', ['Sheet1'], 500, 5);
+    const sweepSheet = sweepWb.Worksheets[0];
+    for (let n = 1; n <= 480; n++) {
+      engine.SetCell(sweepWb, sweepSheet.SheetID, `A${n}`, { Formula: `=RATE(${n}, 100, -100, 0, 1)` }, false);
+    }
+    const fracNs = [1.25, 2.25, 3.5];
+    fracNs.forEach((n, idx) => {
+      engine.SetCell(sweepWb, sweepSheet.SheetID, `B${idx + 1}`, { Formula: `=RATE(${n}, 100, -100, 0, 1)` }, false);
+    });
+    engine.EvaluateWorkbook(sweepWb);
+    for (let n = 1; n <= 480; n++) {
+      expect(sweepSheet.Cells[`A${n}`]?.ComputedValue, `RATE(${n}, 100, -100, 0, 1)`).toBe('#NUM!');
+    }
+    fracNs.forEach((n, idx) => {
+      expect(sweepSheet.Cells[`B${idx + 1}`]?.ComputedValue, `RATE(${n}, 100, -100, 0, 1)`).toBe('#NUM!');
+    });
+  }, 10_000);
+
   it('treats explicit empty arguments as 0 in TVM formulas (F-3)', () => {
     expect(Math.abs((evalFormula('=FV(0.05,10,,-1000)') as number) - 1628.894626777442)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs((evalFormula('=PV(0.05,10,,1000)') as number) - -613.9132535407591)).toBeLessThanOrEqual(GOLDEN_TOL);
