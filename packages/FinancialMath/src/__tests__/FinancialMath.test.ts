@@ -101,6 +101,17 @@ describe('decimal-money', () => {
     expect(DayCountFraction('2024-07-01', '2025-07-01', 'ACT/ACT')).toBeCloseTo(184 / 366 + 181 / 365, 12);
     expect(DayCountFraction('2025-01-31', '2025-03-31', '30/360')).toBeCloseTo(60 / 360, 12);
     expect(DayCountFraction('2025-07-01', '2025-01-01', 'ACT/365')).toBeCloseTo(-181 / 365, 12);
+    expect(DayCountFraction('2024-02-29', '2024-03-01', 'ACT/365')).toBeCloseTo(1 / 365, 12);
+
+    // Regression (F-6): impossible ISO calendar dates throw #VALUE! instead of rolling over.
+    for (const badDate of ['2024-02-31', '2023-02-29', '2024-04-31', '2024-13-01']) {
+      expect(() => DayCountFraction(badDate, '2024-03-31', 'ACT/365')).toThrow(FinancialMathError);
+      try {
+        DayCountFraction(badDate, '2024-03-31', 'ACT/365');
+      } catch (err) {
+        expect((err as FinancialMathError).Code).toBe('#VALUE!');
+      }
+    }
   });
 
   it('builds an exact amortization schedule zeroing ending balance to 0.00', () => {
@@ -200,6 +211,29 @@ describe('tvm', () => {
     expect(Math.abs(Rate(1, -1000, 1) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(Rate(1, -1000, 1, 0, 0, 999) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
 
+    // Regression (F-1): severe-loss roots arbitrarily close to -1 converge in log(1 + r) space.
+    const loss5Dates = ['2025-01-01', '2025-01-06'];
+    const loss5Expected = Math.pow(0.8, 365 / 5) - 1;
+    expect(Math.abs(Xirr([-100, 80], loss5Dates) - loss5Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Xirr([-100, 80], loss5Dates, loss5Expected) - loss5Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    const loss14Dates = ['2025-01-01', '2025-01-15'];
+    const loss14Expected = Math.pow(0.5, 365 / 14) - 1;
+    expect(Math.abs(Xirr([-100, 50], loss14Dates) - loss14Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Xirr([-100, 50], loss14Dates, loss14Expected) - loss14Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    expect(Math.abs(Irr([-10_000_000, 1]) - -0.999_999_9)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Irr([-10_000_000, 1], -0.999_999_9) - -0.999_999_9)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Rate(1, 1, -10_000_000) - -0.999_999_9)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // Unrepresentable deep-loss root (1 + r rounds to 0 in float64) still throws #NUM!.
+    expect(() => Irr([-1e20, 1])).toThrow(FinancialMathError);
+    try {
+      Irr([-1e20, 1]);
+    } catch (err) {
+      expect((err as FinancialMathError).Code).toBe('#NUM!');
+    }
+
     // Cash flows with sign changes but no real root must still throw #NUM!.
     expect(() => Irr([1, -1, 1])).toThrow(FinancialMathError);
     try {
@@ -247,6 +281,26 @@ describe('tvm', () => {
     expect(Math.abs(Rate(48, -200, 8000) * 12 - 0.09241767016049825)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Pmt(0, 10, 1000)).toBe(-100);
     expect(Nper(0, -100, 1000)).toBe(10);
+
+    // Regression (F-2): tiny non-zero rates avoid catastrophic cancellation via expm1/log1p.
+    expect(Math.abs(Pmt(1e-12, 10, 1000) - -100.000_000_000_55)).toBeLessThanOrEqual(1e-11);
+    expect(Math.abs(Pv(1e-10, 120, -100) - 11_999.999_927_4)).toBeLessThanOrEqual(1e-7);
+    expect(Math.abs(Fv(1e-10, 120, -100) - 12_000.000_071_4)).toBeLessThanOrEqual(1e-7);
+    expect(Math.abs(Nper(1e-12, -100, 1000) - 10.000_000_000_045)).toBeLessThanOrEqual(1e-10);
+
+    // Chaining RATE -> PMT at near-zero effective rate remains exact.
+    const zeroRate = Rate(10, -100, 1000);
+    expect(Math.abs(zeroRate)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(Pmt(zeroRate, 10, 1000) - -100)).toBeLessThanOrEqual(1e-10);
+
+    // Machine-epsilon rates (~1e-17) match zero-rate limits cleanly.
+    const epsRate = (0.1 + 0.2 - 0.3) / 12;
+    expect(Math.abs(Pmt(epsRate, 12, 1000) - -1000 / 12)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(Pmt(1e-17, 10, 1000) - -100)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(Pv(1e-17, 120, -100) - 12_000)).toBeLessThanOrEqual(1e-10);
+    expect(Math.abs(Fv(1e-17, 120, -100) - 12_000)).toBeLessThanOrEqual(1e-10);
+    expect(Math.abs(Nper(1e-17, -100, 1000) - 10)).toBeLessThanOrEqual(1e-10);
+    expect(Math.abs(Rate(10, -100, 1000, 0, 0, 1e-12))).toBeLessThanOrEqual(1e-12);
   });
 
   it('computes SLN, DB, DDB, EFFECT, NOMINAL to <= 1e-8', () => {
@@ -276,6 +330,15 @@ describe('tvm', () => {
       Xnpv(0.1, [-100, 200], ['2025-06-01', '2025-01-01']);
     } catch (err) {
       expect((err as FinancialMathError).Code).toBe('#NUM!');
+    }
+
+    // Regression (F-6): impossible ISO calendar dates throw #VALUE! in XNPV and XIRR.
+    expect(() => Xnpv(0.1, [-100, 200], ['2024-02-31', '2024-03-31'])).toThrow(FinancialMathError);
+    expect(() => Xirr([-100, 200], ['2024-02-31', '2024-03-31'])).toThrow(FinancialMathError);
+    try {
+      Xnpv(0.1, [-100, 200], ['2024-02-31', '2024-03-31']);
+    } catch (err) {
+      expect((err as FinancialMathError).Code).toBe('#VALUE!');
     }
   });
 
@@ -661,5 +724,43 @@ describe('monte-carlo', () => {
     expect(res.Impacts[0].SpearmanRho).toBeGreaterThan(0.9);
     expect(res.Impacts[1].SpearmanRho).toBeLessThan(0);
     expect(res.RankCorrelations.map((r) => r.DriverId)).toEqual(['big', 'med', 'small']);
+  });
+
+  it('rejects non-finite simulation parameters and out-of-range CashAtRiskQuantile (F-5)', () => {
+    const baseDriver = {
+      Id: 'rev',
+      Name: 'Revenue',
+      Distribution: { Kind: 'normal' as const, Mean: 100, StdDev: 10 },
+    };
+
+    expect(() =>
+      RunCorrelatedMonteCarlo({ Paths: 10, Periods: 2, StartingCash: Number.NaN, Drivers: [baseDriver] })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunCorrelatedMonteCarlo({ Paths: 10, Periods: 2, CashFloor: Number.NaN, Drivers: [baseDriver] })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunCorrelatedMonteCarlo({ Paths: 10, Periods: 2, CashAtRiskQuantile: Number.NaN, Drivers: [baseDriver] })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunCorrelatedMonteCarlo({ Paths: 10, Periods: 2, CashAtRiskQuantile: -0.01, Drivers: [baseDriver] })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunCorrelatedMonteCarlo({ Paths: 10, Periods: 2, CashAtRiskQuantile: 1.01, Drivers: [baseDriver] })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunCorrelatedMonteCarlo({
+        Paths: 10,
+        Periods: 2,
+        Drivers: [{ ...baseDriver, Sign: Number.NaN }],
+      })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunCorrelatedMonteCarlo({
+        Paths: 10,
+        Periods: 2,
+        Drivers: [{ ...baseDriver, PeriodWeights: [1, Number.POSITIVE_INFINITY] }],
+      })
+    ).toThrow(FinancialMathError);
   });
 });

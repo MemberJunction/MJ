@@ -136,7 +136,8 @@ def _apply_marginal(u_col: np.ndarray, z_col: np.ndarray, spec: MarginalSpec) ->
     if isinstance(spec, NormalMarginal):
         return spec.mean + spec.std * z_col
     if isinstance(spec, LognormalMarginal):
-        return np.exp(spec.mu + spec.sigma * z_col)
+        with np.errstate(over="ignore", invalid="ignore"):
+            return np.exp(spec.mu + spec.sigma * z_col)
     # TriangularMarginal
     span = spec.high - spec.low
     c = (spec.mode - spec.low) / span
@@ -145,6 +146,9 @@ def _apply_marginal(u_col: np.ndarray, z_col: np.ndarray, spec: MarginalSpec) ->
 
 def sample_sobol_qmc(req: SobolRequest) -> SobolResponse:
     """Generate deterministic Sobol QMC samples with optional correlation and marginals."""
+    if req.seed is not None and req.seed < 0:
+        raise RequestRefused("seed must be a non-negative integer.")
+
     if req.correlation_matrix is not None:
         chol = _validate_cholesky(req.correlation_matrix, req.dimension)
     else:
@@ -193,6 +197,9 @@ def sample_sobol_qmc(req: SobolRequest) -> SobolResponse:
             out = u_draws
     else:
         out = base_unit
+
+    if not np.all(np.isfinite(out)):
+        raise RequestRefused("Marginal transform produced non-finite sample values.")
 
     samples = [[float(v) for v in row] for row in out.tolist()]
     return SobolResponse(

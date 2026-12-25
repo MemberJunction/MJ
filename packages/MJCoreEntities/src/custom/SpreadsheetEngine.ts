@@ -8570,15 +8570,22 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         };
 
         // Collect values distinguishing range cells (where text/booleans are ignored in SUM/AVERAGE) from direct scalar args
-        const collectAggregateNumbers = (coerceDirectScalars: boolean): number[] | string => {
+        const collectAggregateNumbers = (
+            coerceDirectScalars: boolean,
+            startIdx = 0,
+            endIdx: number = args.length,
+            preserveOrder = false
+        ): number[] | string => {
             const nums: number[] = [];
-            for (const arg of args) {
+            const limit = Math.min(endIdx, args.length);
+            for (let i = startIdx; i < limit; i++) {
+                const arg = args[i];
                 if (arg.kind === 'EmptyArg') {
                     if (coerceDirectScalars) nums.push(0);
                     continue;
                 }
                 if (isDirectRangeOrRef(arg)) {
-                    const flat = resolveNonBlankRangeValues(arg);
+                    const flat = resolveNonBlankRangeValues(arg, preserveOrder);
                     for (const v of flat) {
                         if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
                         if (typeof v === 'number' && !Number.isNaN(v)) {
@@ -11033,47 +11040,8 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                             const serial = this.toExcelDateSerialOrError(v);
                             return typeof serial === 'string' ? serial : excelSerialToUtcDate(serial);
                         },
-                        CollectRangeNumbers: (startIdx: number, endIdx: number = args.length, coerceDirectScalars = true) => {
-                            const nums: number[] = [];
-                            for (let i = startIdx; i < Math.min(endIdx, args.length); i++) {
-                                const arg = args[i];
-                                if (arg.kind === 'EmptyArg') {
-                                    if (coerceDirectScalars) nums.push(0);
-                                    continue;
-                                }
-                                if (isDirectRangeOrRef(arg)) {
-                                    for (const v of resolveNonBlankRangeValues(arg, true)) {
-                                        if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
-                                        if (typeof v === 'number' && !Number.isNaN(v)) nums.push(v);
-                                    }
-                                } else if (nodeContainsArray(arg)) {
-                                    const matrix = this.evalAstMatrix(arg, workbook, sheet, getCellVal, cellLookup, currentCellAddress);
-                                    for (const row of matrix) {
-                                        for (const v of row) {
-                                            if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
-                                            if (typeof v === 'number' && !Number.isNaN(v)) {
-                                                nums.push(v);
-                                            } else if (coerceDirectScalars) {
-                                                const n = this.toNumberOrError(v);
-                                                if (typeof n === 'string') return n;
-                                                nums.push(n);
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    const v = evalScalar(arg);
-                                    if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
-                                    if (coerceDirectScalars) {
-                                        const n = this.toNumberOrError(v);
-                                        if (typeof n === 'string') return n;
-                                        nums.push(n);
-                                    } else if (typeof v === 'number' && !Number.isNaN(v)) {
-                                        nums.push(v);
-                                    }
-                                }
-                            }
-                            return nums;
-                        },
+                        CollectRangeNumbers: (startIdx: number, endIdx: number = args.length, coerceDirectScalars = true) =>
+                            collectAggregateNumbers(coerceDirectScalars, startIdx, endIdx, true),
                         ResolveFlatValues: (idx: number) => resolveFlattenedRange(args[idx]),
                         IsErrorOrSentinel: (v) => v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)
                     });
@@ -11158,7 +11126,11 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                 const y = parseInt(isoDateMatch[1], 10);
                 const m = parseInt(isoDateMatch[2], 10);
                 const d = parseInt(isoDateMatch[3], 10);
-                return Math.round(Date.UTC(y, m - 1, d) / 86_400_000) + EXCEL_EPOCH_OFFSET_DAYS;
+                const dt = new Date(Date.UTC(y, m - 1, d));
+                if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+                    return '#VALUE!';
+                }
+                return Math.round(dt.getTime() / 86_400_000) + EXCEL_EPOCH_OFFSET_DAYS;
             }
             const parsedMs = Date.parse(trimmed);
             if (!Number.isNaN(parsedMs)) {

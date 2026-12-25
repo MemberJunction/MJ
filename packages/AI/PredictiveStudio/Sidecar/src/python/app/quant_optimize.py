@@ -179,6 +179,8 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
         raise RequestRefused(
             f"variable_names length ({len(names)}) must match objective length ({n_vars})."
         )
+    if len(set(names)) != len(names):
+        raise RequestRefused("variable_names must be unique.")
 
     lb, ub, integ = _validate_and_resolve_bounds(req, n_vars)
     a_ub, b_ub, a_eq, b_eq = _validate_constraints(req, n_vars)
@@ -215,6 +217,24 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
         )
 
     mapped_status = _map_scipy_status(int(res.status), bool(res.success))
+    message = str(getattr(res, "message", mapped_status))
+
+    # HiGHS reports status 4 ("Primal infeasible or unbounded") for unbounded MILPs;
+    # disambiguate with a zero-objective feasibility solve over the same constraints.
+    if has_integer and int(res.status) == 4 and "unbounded" in message.lower() and "infeasible" in message.lower():
+        feas_res = milp(
+            c=np.zeros(n_vars, dtype=np.float64),
+            integrality=integ,
+            bounds=Bounds(lb, ub),
+            constraints=constraints if constraints else None,
+        )
+        if bool(feas_res.success) or int(feas_res.status) == 0:
+            mapped_status = "unbounded"
+            message = "Problem is unbounded (confirmed feasible with zero objective)."
+        elif int(feas_res.status) == 2:
+            mapped_status = "infeasible"
+            message = "Problem is infeasible (confirmed infeasible with zero objective)."
+
     if mapped_status != "optimal" or res.x is None or res.fun is None:
         return OptimizeResponse(
             status=mapped_status,
@@ -223,7 +243,7 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
             solution=None,
             solution_by_name=None,
             constraint_slacks=None,
-            message=str(getattr(res, "message", mapped_status)),
+            message=message,
         )
 
     sol_arr = np.asarray(res.x, dtype=np.float64)
@@ -231,15 +251,27 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
         for i in range(n_vars):
             if integ[i] > 0:
                 sol_arr[i] = float(round(sol_arr[i]))
+    if not np.all(np.isfinite(sol_arr)):
+        raise RequestRefused("Optimization produced non-finite solution values.")
     sol_list = [float(v) for v in sol_arr.tolist()]
     obj_val = float(sign * float(res.fun))
+    if not math.isfinite(obj_val):
+        raise RequestRefused("Optimization produced a non-finite objective value.")
 
     ub_slacks: List[float] = []
     if a_ub is not None and b_ub is not None:
-        ub_slacks = [float(v) for v in (b_ub - a_ub @ sol_arr).tolist()]
+        with np.errstate(over="ignore", invalid="ignore"):
+            raw_slacks = b_ub - a_ub @ sol_arr
+        if not np.all(np.isfinite(raw_slacks)):
+            raise RequestRefused("Optimization produced non-finite constraint slacks.")
+        ub_slacks = [float(v) for v in raw_slacks.tolist()]
     eq_residuals: List[float] = []
     if a_eq is not None and b_eq is not None:
-        eq_residuals = [float(v) for v in (a_eq @ sol_arr - b_eq).tolist()]
+        with np.errstate(over="ignore", invalid="ignore"):
+            raw_residuals = a_eq @ sol_arr - b_eq
+        if not np.all(np.isfinite(raw_residuals)):
+            raise RequestRefused("Optimization produced non-finite equality residuals.")
+        eq_residuals = [float(v) for v in raw_residuals.tolist()]
 
     return OptimizeResponse(
         status="optimal",

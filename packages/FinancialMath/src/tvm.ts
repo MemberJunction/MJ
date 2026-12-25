@@ -10,8 +10,12 @@ const DEFAULT_RATE_GUESS = 0.1;
 const SOLVER_CONVERGENCE_STEPS = 200;
 /** Root convergence tolerance guaranteeing better than `1e-10` accuracy across financial equations. */
 const SOLVER_TOLERANCE = 1e-12;
-/** Lower bound just above `-1` so `(1 + r)^t` remains strictly positive and real. */
+/** Lower bound just above `-1` for the linear scan phase; deep-loss roots in `(-1, RATE_LOWER_BOUND]` are searched in `u = ln(1 + r)` space. */
 const RATE_LOWER_BOUND = -0.999_999;
+/** Step size in `u = ln(1 + r)` space when scanning downward toward `r -> -1` for deep-loss roots. */
+const LOG_RATE_SCAN_STEP = 0.5;
+/** Smallest `u = ln(1 + r)` where `Math.expm1(u)` remains strictly above `-1` in IEEE-754 float64 (`ln(EPSILON / 2)`). */
+const LOG_RATE_FLOOR = Math.log(Number.EPSILON / 2);
 /** Initial upper search bound for Brent bracketing before geometric expansion (10,000% per period). */
 const RATE_UPPER_BOUND = 100;
 /** Geometric multiplier when expanding the upper bracket beyond `RATE_UPPER_BOUND`. */
@@ -20,6 +24,12 @@ const RATE_EXPANSION_FACTOR = 2;
 const RATE_EXPANSION_MAX_STEPS = 1024;
 /** Number of bracket intervals scanned across candidate rate ranges when Newton diverges. */
 const BRACKET_SCAN_STEPS = 80;
+/** Threshold on `|r * nper|` below which the Taylor series for the annuity derivative avoids `1 / r^2` cancellation. */
+const ANNUITY_TAYLOR_PRODUCT_LIMIT = 1e-2;
+/** Threshold on `|r|` below which the Taylor series for the annuity derivative avoids `1 / r^2` cancellation. */
+const ANNUITY_TAYLOR_RATE_LIMIT = 1e-4;
+/** Number of higher-order Taylor terms evaluated for the annuity factor derivative near `r = 0`. */
+const ANNUITY_TAYLOR_TERMS = 6;
 /** Excel `DB` fixed-declining-balance rate rounding multiplier (3 decimal places). */
 const DB_RATE_PRECISION_FACTOR = 1000;
 /** Default months in first year for Excel `DB`. */
@@ -98,7 +108,14 @@ function toUtcDays(date: Date | string | number, label: string): number {
     const trimmed = date.trim();
     const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
     if (isoMatch) {
-      return Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])) / MS_PER_UTC_DAY;
+      const year = Number(isoMatch[1]);
+      const month = Number(isoMatch[2]);
+      const day = Number(isoMatch[3]);
+      const dt = new Date(Date.UTC(year, month - 1, day));
+      if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+        throw new FinancialMathError('#VALUE!', `${label} is not a valid calendar date.`);
+      }
+      return dt.getTime() / MS_PER_UTC_DAY;
     }
     const parsed = Date.parse(trimmed);
     if (Number.isNaN(parsed)) {
@@ -229,14 +246,120 @@ function expandUpperBracket(fn: (x: number) => number, startX: number, startF: n
 }
 
 /**
+ * Compute `(1 + rate)^nper - 1` without catastrophic cancellation when `rate` is tiny.
+ */
+function compoundMinusOne(rate: number, nper: number): number {
+  if (rate <= -1) {
+    return Math.pow(1 + rate, nper) - 1;
+  }
+  return Math.expm1(nper * Math.log1p(rate));
+}
+
+/**
+ * Compute `(1 + rate)^nper` using `log1p` when `rate > -1` so tiny rates retain full precision.
+ */
+function compoundFactor(rate: number, nper: number): number {
+  if (rate <= -1) {
+    return Math.pow(1 + rate, nper);
+  }
+  return Math.exp(nper * Math.log1p(rate));
+}
+
+/**
+ * Compute the ordinary annuity factor `((1 + rate)^nper - 1) / rate` safely for all rates.
+ */
+function annuityFactor(rate: number, nper: number): number {
+  if (rate === 0) return nper;
+  return compoundMinusOne(rate, nper) / rate;
+}
+
+/**
+ * Evaluate the derivative of the ordinary annuity factor `A(r, n) = ((1 + r)^n - 1) / r`.
+ * Uses a binomial Taylor series near `r = 0` to eliminate `1 / r^2` catastrophic cancellation.
+ */
+function annuityFactorDerivative(rate: number, nper: number): number {
+  if (Math.abs(rate * nper) < ANNUITY_TAYLOR_PRODUCT_LIMIT && Math.abs(rate) < ANNUITY_TAYLOR_RATE_LIMIT) {
+    let coeff = (nper * (nper - 1)) / 2;
+    let sum = coeff;
+    let rPow = 1;
+    for (let k = 1; k <= ANNUITY_TAYLOR_TERMS; k++) {
+      coeff *= (nper - (k + 1)) / (k + 2);
+      rPow *= rate;
+      sum += coeff * (k + 1) * rPow;
+    }
+    return sum;
+  }
+  const minusOne = compoundMinusOne(rate, nper);
+  const dTerm = nper * compoundFactor(rate, nper - 1);
+  return (dTerm * rate - minusOne) / (rate * rate);
+}
+
+/**
+ * Evaluate a normalized, sign-preserving cash-flow NPV in `u = ln(1 + r)` space.
+ * Shifting exponents by `maxOffset` avoids overflow as `u -> -Infinity`, and dividing
+ * by the sum of absolute discounted terms keeps the residual in `[-1, 1]`.
+ */
+function evalNormalizedCashFlowLogSpace(
+  u: number,
+  values: ReadonlyArray<number>,
+  offsets: ReadonlyArray<number>,
+  maxOffset: number
+): number {
+  let num = 0;
+  let scale = 0;
+  for (let i = 0; i < values.length; i++) {
+    const term = values[i] * Math.exp(u * (maxOffset - offsets[i]));
+    num += term;
+    scale += Math.abs(term);
+  }
+  return scale === 0 ? 0 : num / scale;
+}
+
+/**
+ * Search for a root in `u = ln(1 + r)` space from `uStart` down to `LOG_RATE_FLOOR`
+ * so arbitrarily severe losses with representable rates in `(-1, -0.999999]` converge.
+ */
+function solveLogLowerBracket(fnU: (u: number) => number, uStart: number): number | null {
+  let prevU = uStart;
+  let prevF = fnU(prevU);
+  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE) {
+    const r = Math.expm1(prevU);
+    return Number.isFinite(r) && r > -1 ? r : null;
+  }
+
+  while (prevU > LOG_RATE_FLOOR) {
+    const curU = Math.max(LOG_RATE_FLOOR, prevU - LOG_RATE_SCAN_STEP);
+    const curF = fnU(curU);
+    if (Number.isFinite(curF) && Math.abs(curF) <= SOLVER_TOLERANCE) {
+      const r = Math.expm1(curU);
+      return Number.isFinite(r) && r > -1 ? r : null;
+    }
+    if (Number.isFinite(prevF) && Number.isFinite(curF) && prevF * curF < 0) {
+      const rootU = solveBrent(fnU, curU, prevU);
+      if (rootU !== null) {
+        const r = Math.expm1(rootU);
+        if (Number.isFinite(r) && r > -1) return r;
+      }
+    }
+    prevU = curU;
+    prevF = curF;
+  }
+
+  return null;
+}
+
+/**
  * Hybrid Newton-Raphson + bracketed Brent solver for smooth 1D financial equations.
+ * When no root is found above `RATE_LOWER_BOUND` and `fnU` is supplied, also scans
+ * downward in `u = ln(1 + r)` space for representable roots arbitrarily close to `-1`.
  */
 function solveHybrid(
   fn: (x: number) => number,
   dfn: (x: number) => number,
   guess: number,
   lowerBound: number = RATE_LOWER_BOUND,
-  upperBound: number = RATE_UPPER_BOUND
+  upperBound: number = RATE_UPPER_BOUND,
+  fnU?: (u: number) => number
 ): number | null {
   let x = guess;
   if (Number.isFinite(x) && x > lowerBound) {
@@ -294,7 +417,12 @@ function solveHybrid(
     prevF = curF;
   }
 
-  return expandUpperBracket(fn, prevX, prevF);
+  const upperRoot = expandUpperBracket(fn, prevX, prevF);
+  if (upperRoot !== null) return upperRoot;
+  if (fnU) {
+    return solveLogLowerBracket(fnU, Math.log1p(lowerBound));
+  }
+  return null;
 }
 
 /**
@@ -374,7 +502,11 @@ export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_
     return sum;
   };
 
-  const root = solveHybrid(fn, dfn, guess);
+  const offsets = clean.map((_, i) => i);
+  const maxOffset = clean.length - 1;
+  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, clean, offsets, maxOffset);
+
+  const root = solveHybrid(fn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
     throw new FinancialMathError('#NUM!', 'IRR did not converge to a valid rate.');
   }
@@ -423,7 +555,10 @@ export function Xirr(
     return sum;
   };
 
-  const root = solveHybrid(fn, dfn, guess);
+  const maxOffset = yearOffsets.reduce((m, t) => (t > m ? t : m), 0);
+  const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, clean, yearOffsets, maxOffset);
+
+  const root = solveHybrid(fn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
     throw new FinancialMathError('#NUM!', 'XIRR did not converge to a valid rate.');
   }
@@ -476,8 +611,8 @@ export function Pmt(rate: number, nper: number, pv: number, fv: number = 0, type
   if (rate === 0) {
     return EnsureFiniteResult(-(pv + fv) / nper, 'PMT');
   }
-  const pvif = Math.pow(1 + rate, nper);
-  const pmtValue = (-rate * (pv * pvif + fv)) / ((1 + rate * t) * (pvif - 1));
+  const pvif = compoundFactor(rate, nper);
+  const pmtValue = -(pv * pvif + fv) / ((1 + rate * t) * annuityFactor(rate, nper));
   return EnsureFiniteResult(pmtValue, 'PMT');
 }
 
@@ -493,8 +628,8 @@ export function Fv(rate: number, nper: number, pmtValue: number, pv: number = 0,
   if (rate === 0) {
     return EnsureFiniteResult(-(pv + pmtValue * nper), 'FV');
   }
-  const term = Math.pow(1 + rate, nper);
-  const result = -pv * term - pmtValue * (1 + rate * t) * ((term - 1) / rate);
+  const term = compoundFactor(rate, nper);
+  const result = -pv * term - pmtValue * (1 + rate * t) * annuityFactor(rate, nper);
   return EnsureFiniteResult(result, 'FV');
 }
 
@@ -510,8 +645,8 @@ export function Pv(rate: number, nper: number, pmtValue: number, fv: number = 0,
   if (rate === 0) {
     return EnsureFiniteResult(-(fv + pmtValue * nper), 'PV');
   }
-  const term = Math.pow(1 + rate, nper);
-  const result = (-pmtValue * (1 + rate * t) * ((term - 1) / rate) - fv) / term;
+  const term = compoundFactor(rate, nper);
+  const result = (-pmtValue * (1 + rate * t) * annuityFactor(rate, nper) - fv) / term;
   return EnsureFiniteResult(result, 'PV');
 }
 
@@ -583,10 +718,12 @@ export function Nper(rate: number, pmtValue: number, pv: number, fv: number = 0,
   const pmtAdj = pmtValue * (1 + rate * t);
   const num = pmtAdj - fv * rate;
   const den = pv * rate + pmtAdj;
-  if (den === 0 || num / den <= 0) {
+  if (den === 0 || num / den <= 0 || rate <= -1) {
     throw new FinancialMathError('#NUM!', 'Invalid cash flows for NPER logarithm.');
   }
-  return EnsureFiniteResult(Math.log(num / den) / Math.log(1 + rate), 'NPER');
+  const delta = -(rate * (pv + fv)) / den;
+  const logNum = Math.abs(delta) < 0.5 ? Math.log1p(delta) : Math.log(num / den);
+  return EnsureFiniteResult(logNum / Math.log1p(rate), 'NPER');
 }
 
 /**
@@ -611,24 +748,32 @@ export function Rate(
   const t = type ? 1 : 0;
 
   const fn = (r: number): number => {
-    if (Math.abs(r) < 1e-12) {
+    if (r === 0) {
       return pv + pmtValue * nper + fv;
     }
-    const term = Math.pow(1 + r, nper);
-    return pv * term + pmtValue * (1 + r * t) * ((term - 1) / r) + fv;
+    const term = compoundFactor(r, nper);
+    return pv * term + pmtValue * (1 + r * t) * annuityFactor(r, nper) + fv;
   };
   const dfn = (r: number): number => {
-    if (Math.abs(r) < 1e-12) {
-      return nper * pv + pmtValue * (nper * (nper - 1) / 2 + t * nper);
+    if (r === 0) {
+      return nper * pv + pmtValue * ((nper * (nper - 1)) / 2 + t * nper);
     }
-    const term = Math.pow(1 + r, nper);
-    const dTerm = nper * Math.pow(1 + r, nper - 1);
-    const dAnnuity =
-      ((t * (term - 1) + (1 + r * t) * dTerm) * r - (1 + r * t) * (term - 1)) / (r * r);
-    return pv * dTerm + pmtValue * dAnnuity;
+    const dTerm = nper * compoundFactor(r, nper - 1);
+    const ann = annuityFactor(r, nper);
+    const dAnn = annuityFactorDerivative(r, nper);
+    return pv * dTerm + pmtValue * (t * ann + (1 + r * t) * dAnn);
+  };
+  const fnU = (u: number): number => {
+    const r = Math.expm1(u);
+    const term = Math.exp(nper * u);
+    const ann = r === 0 ? nper : Math.expm1(nper * u) / r;
+    const pvTerm = pv * term;
+    const pmtTerm = pmtValue * (1 + r * t) * ann;
+    const scale = Math.abs(pvTerm) + Math.abs(pmtTerm) + Math.abs(fv);
+    return scale === 0 ? 0 : (pvTerm + pmtTerm + fv) / scale;
   };
 
-  const root = solveHybrid(fn, dfn, guess);
+  const root = solveHybrid(fn, dfn, guess, RATE_LOWER_BOUND, RATE_UPPER_BOUND, fnU);
   if (root === null) {
     throw new FinancialMathError('#NUM!', 'RATE did not converge to a valid rate.');
   }

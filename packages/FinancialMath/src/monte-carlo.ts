@@ -1,4 +1,4 @@
-import { FinancialMathError } from './errors.js';
+import { AssertFiniteNumber, FinancialMathError } from './errors.js';
 import { NormSDist, NormSInv } from './statistics.js';
 
 /** Symmetry tolerance when validating correlation matrices for Cholesky decomposition. */
@@ -808,9 +808,12 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
   }
 
   let prngState = (config.Seed ?? DEFAULT_PRNG_SEED) >>> 0;
-  const startingCash = config.StartingCash ?? 0;
-  const cashFloor = config.CashFloor ?? 0;
-  const carQuantile = config.CashAtRiskQuantile ?? DEFAULT_CAR_QUANTILE;
+  const startingCash = AssertFiniteNumber(config.StartingCash ?? 0, 'StartingCash');
+  const cashFloor = AssertFiniteNumber(config.CashFloor ?? 0, 'CashFloor');
+  const carQuantile = AssertFiniteNumber(config.CashAtRiskQuantile ?? DEFAULT_CAR_QUANTILE, 'CashAtRiskQuantile');
+  if (carQuantile < 0 || carQuantile > 1) {
+    throw new FinancialMathError('#NUM!', 'CashAtRiskQuantile must be between 0 and 1.');
+  }
   const customEvaluator = config.EvaluatePeriod;
 
   // Pre-unpack driver metadata to eliminate object lookups inside the tight simulation loop
@@ -828,7 +831,7 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
 
   for (let d = 0; d < driverCount; d++) {
     const drv = config.Drivers[d];
-    signs[d] = drv.Sign ?? 1;
+    signs[d] = AssertFiniteNumber(drv.Sign ?? 1, `Drivers[${d}].Sign`);
     const spec = drv.Distribution;
     validateDistributionSpec(spec, `Drivers[${d}] (${drv.Id})`);
     switch (spec.Kind) {
@@ -895,7 +898,10 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
         break;
     }
     for (let t = 0; t < periods; t++) {
-      const w = drv.PeriodWeights ? (drv.PeriodWeights[t] ?? 1) : 1;
+      const w = AssertFiniteNumber(
+        drv.PeriodWeights ? (drv.PeriodWeights[t] ?? 1) : 1,
+        `Drivers[${d}].PeriodWeights[${t}]`
+      );
       weightMatrix[d * periods + t] = w;
       if (w !== 1) allWeightsOne = false;
     }

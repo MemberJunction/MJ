@@ -163,6 +163,74 @@ class TestQuantOptimize:
         assert milp_body["solution"][0] == -5.0
         assert milp_body["objective_value"] == -5.0
 
+    def test_unbounded_milp_reports_unbounded_not_error(self) -> None:
+        # Regression (F-3): HiGHS returns status 4 ("unbounded or infeasible") for unbounded MILPs.
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0],
+                "integrality": ["integer"],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "unbounded"
+        assert body["feasible"] is False
+        assert body["solution"] is None
+
+        constrained = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0, 1.0],
+                "integrality": ["integer", "continuous"],
+                "bounds": [[0, None], [0, None]],
+                "A_ub": [[1.0, -1.0]],
+                "b_ub": [5.0],
+            },
+        )
+        assert constrained.status_code == 200, constrained.text
+        assert constrained.json()["status"] == "unbounded"
+
+        infeas = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0],
+                "integrality": ["integer"],
+                "bounds": [[0, 1]],
+                "A_eq": [[1.0]],
+                "b_eq": [0.5],
+            },
+        )
+        assert infeas.status_code == 200, infeas.text
+        assert infeas.json()["status"] == "infeasible"
+
+    def test_rejects_duplicate_variable_names_and_overflow_objective_with_400(self) -> None:
+        # Regression (F-4): duplicate names must not silently drop variables from solution_by_name.
+        dup_names = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0, 2.0],
+                "variable_names": ["a", "a"],
+                "bounds": [[0, 1], [0, 1]],
+            },
+        )
+        assert dup_names.status_code == 400
+
+        # Regression (F-4): overflowing objective value returns 400 instead of 500 JSON error.
+        overflow = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1e308, 1e308],
+                "bounds": [[0, 10], [0, 10]],
+            },
+        )
+        assert overflow.status_code == 400
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:
@@ -349,3 +417,23 @@ class TestQuantSobol:
         )
         assert raw.status_code == 200, raw.text
         assert raw.json()["samples"][0] == [0.0, 0.0]
+
+    def test_rejects_negative_seed_and_overflowing_lognormal_with_400(self) -> None:
+        # Regression (F-4): negative seed and overflowing lognormal return 400 instead of 500.
+        neg_seed = client.post(
+            "/quant/sobol",
+            json={"dimension": 2, "num_samples": 8, "seed": -1},
+        )
+        assert neg_seed.status_code == 400
+
+        overflow = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 1,
+                "num_samples": 8,
+                "scramble": True,
+                "seed": 42,
+                "marginals": [{"kind": "lognormal", "mu": 1000.0, "sigma": 1.0}],
+            },
+        )
+        assert overflow.status_code == 400

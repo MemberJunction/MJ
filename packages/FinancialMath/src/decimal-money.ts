@@ -290,7 +290,11 @@ function toUtcMidnightDate(input: Date | string, label: string): Date {
       const year = Number(isoMatch[1]);
       const month = Number(isoMatch[2]);
       const day = Number(isoMatch[3]);
-      return new Date(Date.UTC(year, month - 1, day));
+      const dt = new Date(Date.UTC(year, month - 1, day));
+      if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+        throw new FinancialMathError('#VALUE!', `${label} is not a valid calendar date.`);
+      }
+      return dt;
     }
     const parsed = new Date(trimmed);
     if (Number.isNaN(parsed.getTime())) {

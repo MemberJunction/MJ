@@ -110,6 +110,44 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
     expect(Math.abs((evalFormula('=IRR(A1:A2)', { A1: -1, A2: 1000 }) as number) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs((evalFormula('=RATE(1, -1000, 1)') as number) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
 
+    // Regression (F-1): severe-loss roots near -1 converge through SpreadsheetEngine.
+    const loss5Expected = Math.pow(0.8, 365 / 5) - 1;
+    expect(
+      Math.abs(
+        (evalFormula('=XIRR(A1:A2, B1:B2)', {
+          A1: -100,
+          A2: 80,
+          B1: '2025-01-01',
+          B2: '2025-01-06',
+        }) as number) - loss5Expected
+      )
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
+    const loss14Expected = Math.pow(0.5, 365 / 14) - 1;
+    expect(
+      Math.abs(
+        (evalFormula('=XIRR(A1:A2, B1:B2)', {
+          A1: -100,
+          A2: 50,
+          B1: '2025-01-01',
+          B2: '2025-01-15',
+        }) as number) - loss14Expected
+      )
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(
+      Math.abs((evalFormula('=IRR(A1:A2)', { A1: -10_000_000, A2: 1 }) as number) - -0.999_999_9)
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // Regression (F-2): tiny non-zero rates in formulas do not cancel or throw #NUM!.
+    expect(Math.abs((evalFormula('=PMT((0.1+0.2-0.3)/12, 12, 1000)') as number) - -1000 / 12)).toBeLessThanOrEqual(
+      1e-10
+    );
+    expect(Math.abs((evalFormula('=PMT(1E-12, 10, 1000)') as number) - -100.000_000_000_55)).toBeLessThanOrEqual(1e-11);
+    expect(Math.abs((evalFormula('=PV(1E-10, 120, -100)') as number) - 11_999.999_927_4)).toBeLessThanOrEqual(1e-7);
+    expect(Math.abs((evalFormula('=FV(1E-10, 120, -100)') as number) - 12_000.000_071_4)).toBeLessThanOrEqual(1e-7);
+    expect(Math.abs((evalFormula('=NPER(1E-12, -100, 1000)') as number) - 10.000_000_000_045)).toBeLessThanOrEqual(
+      1e-10
+    );
+
     expect(evalFormula('=SLN(30000, 7500, 10)')).toBe(2250);
     expect(Math.abs((evalFormula('=DB(1000000, 100000, 6, 1, 7)') as number) - 186083.33333333334)).toBeLessThanOrEqual(
       GOLDEN_TOL
@@ -221,6 +259,11 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
     // Regression (F-13): XNPV and XIRR return #NUM! when any date precedes the first date.
     expect(evalFormula('=XNPV(0.1, A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2025-06-01', B2: '2025-01-01' })).toBe('#NUM!');
     expect(evalFormula('=XIRR(A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2025-06-01', B2: '2025-01-01' })).toBe('#NUM!');
+    // Regression (F-6): impossible ISO calendar dates return #VALUE!.
+    expect(evalFormula('=XNPV(0.1, A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2024-02-31', B2: '2024-03-31' })).toBe(
+      '#VALUE!'
+    );
+    expect(evalFormula('=XIRR(A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2024-02-31', B2: '2024-03-31' })).toBe('#VALUE!');
   });
 
   it('treats explicit empty arguments as 0 in TVM formulas (F-3)', () => {
