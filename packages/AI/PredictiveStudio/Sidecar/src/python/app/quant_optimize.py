@@ -7,8 +7,16 @@ beyond the already-pinned ``numpy`` and ``scipy`` packages.
 
 from __future__ import annotations
 
+import atexit
 import heapq
 import math
+import os
+import pickle
+import selectors
+import struct
+import subprocess
+import sys
+import threading
 import time
 from types import SimpleNamespace
 from typing import Dict, List, Literal, Optional, Tuple
@@ -48,6 +56,345 @@ LARGE_COEFF_SPAN_RATIO_THRESHOLD = 0.1
 CROSS_CHECK_REL_TOL = 1e-6
 CROSS_CHECK_ABS_TOL = 1e-6
 DIRECT_SUM_NZ_LIMIT = 64
+MAX_NOPRE_WORKERS = 4
+WORKER_KILL_WAIT_SECONDS = 2.0
+WORKER_HEADER_STRUCT = struct.Struct(">Q")
+
+_SCIPY_MILP = milp
+
+_NOPRE_WORKER_SOURCE = """
+import os
+import pickle
+import struct
+import sys
+
+_proto_fd = os.dup(1)
+_devnull_fd = os.open(os.devnull, os.O_WRONLY)
+os.dup2(_devnull_fd, 1)
+os.close(_devnull_fd)
+_proto_in = sys.stdin.buffer
+_proto_out = os.fdopen(_proto_fd, "wb", buffering=0)
+_HEADER = struct.Struct(">Q")
+
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, milp
+
+
+def _read_exact(n):
+    chunks = []
+    remaining = n
+    while remaining > 0:
+        chunk = _proto_in.read(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+while True:
+    hdr = _read_exact(_HEADER.size)
+    if hdr is None:
+        break
+    (size,) = _HEADER.unpack(hdr)
+    payload = _read_exact(size)
+    if payload is None:
+        break
+    try:
+        req = pickle.loads(payload)
+        constraints = []
+        if req["a_ub"] is not None and req["b_ub"] is not None:
+            constraints.append(LinearConstraint(req["a_ub"], -np.inf, req["b_ub"]))
+        if req["a_eq"] is not None and req["b_eq"] is not None:
+            constraints.append(LinearConstraint(req["a_eq"], req["b_eq"], req["b_eq"]))
+        res = milp(
+            c=req["c"],
+            integrality=req["integ"],
+            bounds=Bounds(req["lb"], req["ub"]),
+            constraints=constraints if constraints else None,
+            options=req["options"],
+        )
+        raw_x = getattr(res, "x", None)
+        raw_fun = getattr(res, "fun", None)
+        raw_dual = getattr(res, "mip_dual_bound", None)
+        raw_gap = getattr(res, "mip_gap", None)
+        resp = {
+            "status": int(res.status),
+            "success": bool(res.success),
+            "x": None if raw_x is None else np.asarray(raw_x, dtype=np.float64),
+            "fun": None if raw_fun is None else float(raw_fun),
+            "mip_dual_bound": None if raw_dual is None else float(raw_dual),
+            "mip_gap": None if raw_gap is None else float(raw_gap),
+            "message": str(getattr(res, "message", "")),
+        }
+    except Exception as exc:
+        resp = {
+            "status": 4,
+            "success": False,
+            "x": None,
+            "fun": None,
+            "mip_dual_bound": None,
+            "mip_gap": None,
+            "message": f"MILP subprocess error: {exc}",
+        }
+    body = pickle.dumps(resp, protocol=5)
+    _proto_out.write(_HEADER.pack(len(body)))
+    _proto_out.write(body)
+"""
+
+
+class _NopreWorker:
+    """Reusable subprocess handle for killable ``presolve=False`` MILP solves."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self.proc = proc
+
+
+_NOPRE_POOL_LOCK = threading.Lock()
+_NOPRE_WORKER_POOL: List[_NopreWorker] = []
+
+
+def _terminate_nopre_worker(worker: _NopreWorker) -> None:
+    proc = worker.proc
+    try:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=WORKER_KILL_WAIT_SECONDS)
+    except Exception:
+        pass
+    for stream in (proc.stdin, proc.stdout):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _shutdown_nopre_workers() -> None:
+    with _NOPRE_POOL_LOCK:
+        workers = list(_NOPRE_WORKER_POOL)
+        _NOPRE_WORKER_POOL.clear()
+    for worker in workers:
+        _terminate_nopre_worker(worker)
+
+
+atexit.register(_shutdown_nopre_workers)
+
+
+def _acquire_nopre_worker() -> _NopreWorker:
+    while True:
+        with _NOPRE_POOL_LOCK:
+            worker = _NOPRE_WORKER_POOL.pop() if _NOPRE_WORKER_POOL else None
+        if worker is None:
+            break
+        if worker.proc.poll() is None:
+            return worker
+        _terminate_nopre_worker(worker)
+
+    env = os.environ.copy()
+    env.setdefault("OMP_NUM_THREADS", "1")
+    env.setdefault("OPENBLAS_NUM_THREADS", "1")
+    env.setdefault("MKL_NUM_THREADS", "1")
+    env.setdefault("NUMEXPR_NUM_THREADS", "1")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _NOPRE_WORKER_SOURCE],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+        env=env,
+    )
+    return _NopreWorker(proc)
+
+
+def _release_nopre_worker(worker: _NopreWorker) -> None:
+    if worker.proc.poll() is not None:
+        _terminate_nopre_worker(worker)
+        return
+    with _NOPRE_POOL_LOCK:
+        if len(_NOPRE_WORKER_POOL) < MAX_NOPRE_WORKERS:
+            _NOPRE_WORKER_POOL.append(worker)
+            return
+    _terminate_nopre_worker(worker)
+
+
+def _write_with_deadline(fd: int, data: bytes, hard_deadline: float) -> bool:
+    view = memoryview(data)
+    written = 0
+    total = len(data)
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_WRITE)
+        while written < total:
+            rem = hard_deadline - time.monotonic()
+            if rem <= 0.0:
+                return False
+            events = sel.select(timeout=rem)
+            if not events:
+                return False
+            try:
+                n = os.write(fd, view[written:])
+            except BlockingIOError:
+                continue
+            if n == 0:
+                raise BrokenPipeError("MILP worker stdin closed unexpectedly.")
+            written += n
+    return True
+
+
+def _read_exact_with_deadline(fd: int, n_bytes: int, hard_deadline: float) -> Optional[bytes]:
+    chunks: List[bytes] = []
+    remaining = n_bytes
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while remaining > 0:
+            rem = hard_deadline - time.monotonic()
+            if rem <= 0.0:
+                return None
+            events = sel.select(timeout=rem)
+            if not events:
+                return None
+            try:
+                chunk = os.read(fd, remaining)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                raise EOFError("MILP worker stdout closed unexpectedly.")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _timeout_milp_result(message: str) -> object:
+    return SimpleNamespace(
+        status=1,
+        success=False,
+        x=None,
+        fun=None,
+        mip_dual_bound=None,
+        mip_gap=None,
+        message=message,
+    )
+
+
+def _error_milp_result(message: str) -> object:
+    return SimpleNamespace(
+        status=4,
+        success=False,
+        x=None,
+        fun=None,
+        mip_dual_bound=None,
+        mip_gap=None,
+        message=message,
+    )
+
+
+def _run_milp_presolve_disabled(
+    c: np.ndarray,
+    integ: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+    timeout: float,
+    mip_rel_gap: Optional[float] = None,
+) -> object:
+    """Run ``scipy.optimize.milp`` with ``presolve=False`` under a hard killable deadline.
+
+    HiGHS can ignore ``time_limit`` and hang indefinitely in C++ when ``presolve=False`` is
+    combined with large big-M domains. Executing these calls in a killable subprocess enforces
+    the wall-clock deadline outside HiGHS so FastAPI worker threads are never trapped.
+    """
+    options: Dict[str, object] = {"presolve": False, "time_limit": max(timeout, MIN_POSITIVE_TIME_LIMIT_SECONDS)}
+    if mip_rel_gap is not None:
+        options["mip_rel_gap"] = mip_rel_gap
+
+    # Preserve unit tests that monkeypatch `quant_optimize.milp`.
+    if milp is not _SCIPY_MILP:
+        return milp(
+            c=c,
+            integrality=integ,
+            bounds=Bounds(lb, ub),
+            constraints=_build_linear_constraints(a_ub, b_ub, a_eq, b_eq),
+            options=options,
+        )
+
+    hard_deadline = time.monotonic() + max(timeout, MIN_POSITIVE_TIME_LIMIT_SECONDS)
+    payload = pickle.dumps(
+        {
+            "c": c,
+            "integ": integ,
+            "lb": lb,
+            "ub": ub,
+            "a_ub": a_ub,
+            "b_ub": b_ub,
+            "a_eq": a_eq,
+            "b_eq": b_eq,
+            "options": options,
+        },
+        protocol=5,
+    )
+    frame = WORKER_HEADER_STRUCT.pack(len(payload)) + payload
+
+    worker: Optional[_NopreWorker] = None
+    reusable = False
+    try:
+        worker = _acquire_nopre_worker()
+        if worker.proc.stdin is None or worker.proc.stdout is None:
+            return _error_milp_result("MILP worker pipes unavailable.")
+        if os.name == "posix" and hasattr(os, "set_blocking"):
+            stdin_fd = worker.proc.stdin.fileno()
+            stdout_fd = worker.proc.stdout.fileno()
+            os.set_blocking(stdin_fd, False)
+            os.set_blocking(stdout_fd, False)
+
+            if not _write_with_deadline(stdin_fd, frame, hard_deadline):
+                return _timeout_milp_result(
+                    "MILP solve with presolve disabled exceeded wall-clock time limit and was terminated."
+                )
+            hdr = _read_exact_with_deadline(stdout_fd, WORKER_HEADER_STRUCT.size, hard_deadline)
+            if hdr is None:
+                return _timeout_milp_result(
+                    "MILP solve with presolve disabled exceeded wall-clock time limit and was terminated."
+                )
+            (resp_size,) = WORKER_HEADER_STRUCT.unpack(hdr)
+            resp_bytes = _read_exact_with_deadline(stdout_fd, resp_size, hard_deadline)
+            if resp_bytes is None:
+                return _timeout_milp_result(
+                    "MILP solve with presolve disabled exceeded wall-clock time limit and was terminated."
+                )
+            resp = pickle.loads(resp_bytes)
+            reusable = True
+            return SimpleNamespace(**resp)
+
+        # Portable fallback for non-POSIX platforms: one-shot communicate with timeout.
+        rem = hard_deadline - time.monotonic()
+        if rem <= 0.0:
+            return _timeout_milp_result(
+                "MILP solve with presolve disabled exceeded wall-clock time limit and was terminated."
+            )
+        out, _ = worker.proc.communicate(input=frame, timeout=rem)
+        if len(out) < WORKER_HEADER_STRUCT.size:
+            return _error_milp_result("MILP worker exited without returning a result.")
+        (resp_size,) = WORKER_HEADER_STRUCT.unpack(out[: WORKER_HEADER_STRUCT.size])
+        resp_bytes = out[WORKER_HEADER_STRUCT.size : WORKER_HEADER_STRUCT.size + resp_size]
+        if len(resp_bytes) != resp_size:
+            return _error_milp_result("MILP worker returned a truncated result.")
+        resp = pickle.loads(resp_bytes)
+        return SimpleNamespace(**resp)
+    except subprocess.TimeoutExpired:
+        return _timeout_milp_result(
+            "MILP solve with presolve disabled exceeded wall-clock time limit and was terminated."
+        )
+    except Exception as exc:
+        return _error_milp_result(f"MILP solve with presolve disabled failed: {exc}")
+    finally:
+        if worker is not None:
+            if reusable:
+                _release_nopre_worker(worker)
+            else:
+                _terminate_nopre_worker(worker)
 
 
 class OptimizeRequest(BaseModel):
@@ -513,14 +860,17 @@ def _crosscheck_presolve_disabled(
             "Time limit reached before cross-checking MILP with presolve disabled.",
         )
 
-    constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
-    bounds_obj = Bounds(lb, ub)
-    nopre_res = milp(
+    nopre_res = _run_milp_presolve_disabled(
         c=c,
-        integrality=integ,
-        bounds=bounds_obj,
-        constraints=constraints,
-        options={"mip_rel_gap": mip_rel_gap, "presolve": False, "time_limit": rem},
+        integ=integ,
+        lb=lb,
+        ub=ub,
+        a_ub=a_ub,
+        b_ub=b_ub,
+        a_eq=a_eq,
+        b_eq=b_eq,
+        timeout=rem,
+        mip_rel_gap=mip_rel_gap,
     )
     nopre_code = int(nopre_res.status)
     if nopre_code == 1:
@@ -864,12 +1214,16 @@ def _solve_milp_with_disambiguation(
     if rem is None:
         return "iteration_limit", res, "Time limit reached."
 
-    feas_res = milp(
+    feas_res = _run_milp_presolve_disabled(
         c=np.zeros(c.shape[0], dtype=np.float64),
-        integrality=integ,
-        bounds=bounds_obj,
-        constraints=constraints,
-        options={"presolve": False, "time_limit": rem},
+        integ=integ,
+        lb=eff_lb,
+        ub=eff_ub,
+        a_ub=a_ub,
+        b_ub=b_ub,
+        a_eq=a_eq,
+        b_eq=b_eq,
+        timeout=rem,
     )
     feas_code = int(feas_res.status)
     if feas_code == 1:
@@ -881,12 +1235,17 @@ def _solve_milp_with_disambiguation(
         rem = _remaining_time(deadline)
         if rem is None:
             return "iteration_limit", res, "Time limit reached."
-        nopre_res = milp(
+        nopre_res = _run_milp_presolve_disabled(
             c=c,
-            integrality=integ,
-            bounds=bounds_obj,
-            constraints=constraints,
-            options={"mip_rel_gap": mip_rel_gap, "presolve": False, "time_limit": rem},
+            integ=integ,
+            lb=eff_lb,
+            ub=eff_ub,
+            a_ub=a_ub,
+            b_ub=b_ub,
+            a_eq=a_eq,
+            b_eq=b_eq,
+            timeout=rem,
+            mip_rel_gap=mip_rel_gap,
         )
         nopre_code = int(nopre_res.status)
         nopre_mapped = _map_scipy_status(nopre_code, bool(nopre_res.success))
@@ -1353,11 +1712,48 @@ def _resolve_milp_solution(
                 options={"mip_rel_gap": mip_rel_gap, "time_limit": rem_fb},
             )
             child_status = int(child_res.status)
+        child_solved_nopre = False
+        if child_status in (2, 4):
+            # Confirm child infeasibility/unknown with presolve disabled under a hard deadline;
+            # HiGHS presolve can falsely declare feasible big-M children infeasible.
+            rem_confirm = _remaining_time(deadline)
+            if rem_confirm is None:
+                remaining_lb = min(pruned_dual_bound, node_lb)
+                final_gap = (
+                    None
+                    if (best_sol is None or has_unknown_dual or not math.isfinite(remaining_lb))
+                    else _compute_mip_gap(best_obj, remaining_lb)
+                )
+                return (
+                    "iteration_limit",
+                    best_sol,
+                    final_gap,
+                    "Time limit reached while resolving integer tolerance violation by branching.",
+                )
+            eff_child_lb, eff_child_ub = cur_lb, cur_ub
+            child_res = _run_milp_presolve_disabled(
+                c=c,
+                integ=integ,
+                lb=eff_child_lb,
+                ub=eff_child_ub,
+                a_ub=a_ub,
+                b_ub=b_ub,
+                a_eq=a_eq,
+                b_eq=b_eq,
+                timeout=rem_confirm,
+                mip_rel_gap=mip_rel_gap,
+            )
+            child_status = int(child_res.status)
+            child_solved_nopre = True
         if child_status == 2:
             continue
 
         saw_infeasible_only = False
-        if child_status == 0 and _has_unbounded_large_ratio_risk(eff_child_lb, eff_child_ub, a_ub, a_eq):
+        if (
+            child_status == 0
+            and not child_solved_nopre
+            and _has_unbounded_large_ratio_risk(eff_child_lb, eff_child_ub, a_ub, a_eq)
+        ):
             xc_status, xc_res, _xc_msg = _crosscheck_presolve_disabled(
                 child_res,
                 c,

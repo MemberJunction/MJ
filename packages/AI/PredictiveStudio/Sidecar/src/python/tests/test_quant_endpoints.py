@@ -1098,6 +1098,245 @@ class TestQuantOptimize:
             for slack in body["constraint_slacks"]["ub_slacks"]:
                 assert slack >= -1e-6, f"M={big_m}, slack={slack}"
 
+    def test_cycle15_f1_big_m_child_infeasibility_repro_and_fuzz(self) -> None:
+        # Cycle 14 F-1 repro: HiGHS presolve falsely declares y3=0 child infeasible at M >= 1e7.
+        # True optimum is 23.30351859 at [9, 0, 0, 0, 1, 0, 0, 0], never 400.3617.
+        obj = [2.4781687325468367, 12.0, 2.843080349868, 0.030140121283700028, 1.0, 400.0, 20.0, 400.0]
+        for big_m in (1e6, 1e7, 1e8):
+            res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": obj,
+                    "integrality": ["integer"] * 8,
+                    "bounds": [[0.0, None]] * 4 + [[0.0, 1.0]] * 4,
+                    "A_ub": [
+                        [1.0, 0.0, 0.0, 0.0, -big_m, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0, 0.0, -big_m, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -big_m, 0.0],
+                        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -big_m],
+                        [0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 12.0],
+                        [-1.0, -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+                    ],
+                    "b_ub": [0.0, 0.0, 0.0, 0.0, 0.0, -9.0],
+                },
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "optimal", f"M={big_m}, body={body}"
+            assert body["feasible"] is True
+            assert abs(body["objective_value"] - 23.30351859292153) < 1e-6, f"M={big_m}, body={body}"
+            assert body["solution"] == [9.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+            assert body["mip_gap"] == 0.0
+            for slack in body["constraint_slacks"]["ub_slacks"]:
+                assert slack >= -1e-6
+
+        def brute_force_fixed_charge_min(
+            var_costs: list[float], fixed_costs: list[float], min_lots: list[int], demand: int
+        ) -> float:
+            n = len(var_costs)
+            best = float("inf")
+            for mask in range(1, 1 << n):
+                open_idx = [i for i in range(n) if (mask >> i) & 1]
+                fc = sum(fixed_costs[i] for i in open_idx)
+                base_qty = sum(min_lots[i] for i in open_idx)
+                rem = max(0, demand - base_qty)
+                best_var = min(var_costs[i] for i in open_idx)
+                base_cost = sum(var_costs[i] * min_lots[i] for i in open_idx)
+                best = min(best, fc + base_cost + rem * best_var)
+            return best
+
+        # Seeded fixed-charge minimization fuzz (minimum-lot rows, demand >= D, M up to 1e8).
+        rng = np.random.default_rng(15001)
+        m_values = (1e3, 1e5, 1e6, 1e7, 1e8)
+        for _ in range(120):
+            n = int(rng.integers(2, 5))
+            big_m = float(m_values[int(rng.integers(0, len(m_values)))])
+            var_costs = np.round(rng.uniform(0.02, 20.0, size=n), 4).tolist()
+            fixed_costs = [float(rng.choice([1.0, 5.0, 20.0, 100.0, 400.0])) for _ in range(n)]
+            min_lots = [int(rng.choice([0, 0, 2, 5, 12])) for _ in range(n)]
+            demand = int(rng.integers(1, 45))
+            true_opt = brute_force_fixed_charge_min(var_costs, fixed_costs, min_lots, demand)
+
+            a_ub = []
+            b_ub = []
+            for i in range(n):
+                row = [0.0] * (2 * n)
+                row[i] = 1.0
+                row[n + i] = -big_m
+                a_ub.append(row)
+                b_ub.append(0.0)
+            for i in range(n):
+                if min_lots[i] > 0:
+                    row = [0.0] * (2 * n)
+                    row[i] = -1.0
+                    row[n + i] = float(min_lots[i])
+                    a_ub.append(row)
+                    b_ub.append(0.0)
+            a_ub.append([-1.0] * n + [0.0] * n)
+            b_ub.append(-float(demand))
+
+            s_res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": var_costs + fixed_costs,
+                    "integrality": ["integer"] * (2 * n),
+                    "bounds": [[0.0, None]] * n + [[0.0, 1.0]] * n,
+                    "A_ub": a_ub,
+                    "b_ub": b_ub,
+                    "time_limit": 5.0,
+                },
+            )
+            assert s_res.status_code == 200, s_res.text
+            s_body = s_res.json()
+            assert s_body["status"] == "optimal", f"M={big_m}, body={s_body}"
+            assert s_body["feasible"] is True
+            assert abs(s_body["objective_value"] - true_opt) <= 1e-5 * max(1.0, abs(true_opt)), (
+                f"M={big_m}, got={s_body['objective_value']}, true={true_opt}, sol={s_body['solution']}"
+            )
+            for slack in s_body["constraint_slacks"]["ub_slacks"]:
+                assert slack >= -1e-5
+
+    def test_cycle15_f1_child_confirmation_statuses(self, monkeypatch) -> None:
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        # Always report child status=2 with presolve=True so confirmation path runs.
+        monkeypatch.setattr(
+            qo,
+            "milp",
+            lambda *args, **kwargs: SimpleNamespace(
+                status=2, success=False, x=None, fun=None, mip_dual_bound=None, mip_gap=None, message="pre infeas"
+            ),
+        )
+        c_vec = np.array([1.0, 10.0], dtype=np.float64)
+        integ = np.array([1, 1], dtype=np.int64)
+        lb = np.array([0.0, 0.0], dtype=np.float64)
+        ub = np.array([1.0, 1.0], dtype=np.float64)
+        root_res = SimpleNamespace(status=0, success=True, mip_dual_bound=0.0, mip_gap=0.0)
+        raw_frac = np.array([0.5, 0.0], dtype=np.float64)
+        a_eq = np.array([[1.0, 1.0]], dtype=np.float64)
+        b_eq = np.array([1.0], dtype=np.float64)
+
+        # Case 1: presolve=False confirms status=2 -> pruned cleanly -> infeasible.
+        monkeypatch.setattr(
+            qo,
+            "_run_milp_presolve_disabled",
+            lambda **kwargs: SimpleNamespace(
+                status=2, success=False, x=None, fun=None, mip_dual_bound=None, mip_gap=None, message="confirmed infeas"
+            ),
+        )
+        st1, sol1, _, _ = qo._resolve_milp_solution(
+            "optimal", root_res, raw_frac, c_vec, integ, lb, ub, None, None, a_eq, b_eq, 0.0, time.monotonic() + 5.0, ""
+        )
+        assert st1 == "infeasible"
+        assert sol1 is None
+
+        # Case 2: presolve=False times out (status=1) -> iteration_limit with verified incumbent.
+        monkeypatch.setattr(
+            qo,
+            "_run_milp_presolve_disabled",
+            lambda **kwargs: SimpleNamespace(
+                status=1, success=False, x=None, fun=None, mip_dual_bound=None, mip_gap=None, message="timeout"
+            ),
+        )
+        st2, sol2, gap2, _ = qo._resolve_milp_solution(
+            "optimal",
+            SimpleNamespace(status=0, success=True, mip_dual_bound=0.0, mip_gap=0.0),
+            np.array([0.4, 0.6], dtype=np.float64),
+            c_vec,
+            integ,
+            lb,
+            ub,
+            None,
+            None,
+            a_eq,
+            b_eq,
+            0.0,
+            time.monotonic() + 5.0,
+            "",
+        )
+        assert st2 == "iteration_limit"
+        assert sol2 is not None
+        assert gap2 is not None
+
+        # Case 3: presolve=False errors (status=4) -> never claims 'optimal'.
+        monkeypatch.setattr(
+            qo,
+            "_run_milp_presolve_disabled",
+            lambda **kwargs: SimpleNamespace(
+                status=4, success=False, x=None, fun=None, mip_dual_bound=None, mip_gap=None, message="solver error"
+            ),
+        )
+        st3, _, _, _ = qo._resolve_milp_solution(
+            "optimal",
+            SimpleNamespace(status=0, success=True, mip_dual_bound=0.0, mip_gap=0.0),
+            np.array([0.4, 0.6], dtype=np.float64),
+            c_vec,
+            integ,
+            lb,
+            ub,
+            None,
+            None,
+            a_eq,
+            b_eq,
+            0.0,
+            time.monotonic() + 5.0,
+            "",
+        )
+        assert st3 == "error"
+
+    def test_cycle15_f2_presolve_disabled_hang_enforces_hard_timeout(self) -> None:
+        import time
+
+        # Cycle 14 F-2 repro: HiGHS hangs indefinitely with presolve=False and ignores time_limit.
+        # Must terminate near time_limit=2.0 with feasible=True and objective 528934.56.
+        t0 = time.monotonic()
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [1.06, 16.0, 20.0, 0.01],
+                "time_limit": 2.0,
+                "integrality": ["integer", "integer", "binary", "binary"],
+                "bounds": [[0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0]],
+                "A_ub": [
+                    [1.0, 0.0, -1e10, 0.0],
+                    [0.0, 1.0, 0.0, -1e10],
+                    [0.0, -1.0, 0.0, 3.0],
+                    [-1.0, -1.0, 0.0, 0.0],
+                ],
+                "b_ub": [0.0, 0.0, 0.0, -498976.0],
+            },
+        )
+        elapsed = time.monotonic() - t0
+        assert res.status_code == 200, res.text
+        assert elapsed < 3.5, f"presolve=False cross-check hung for {elapsed:.2f}s (time_limit=2.0)"
+        body = res.json()
+        assert body["status"] == "iteration_limit", body
+        assert body["feasible"] is True
+        assert abs(body["objective_value"] - 528934.56) < 1e-6
+        assert np.allclose(body["solution"], [498976.0, 0.0, 1.0, 0.0], atol=1e-6)
+
+        # Verify worker pool recovers cleanly immediately after killing a hung worker.
+        follow_up = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [5.0, -20.0],
+                "bounds": [[0.0, None], [0.0, 1.0]],
+                "integrality": ["continuous", "binary"],
+                "A_ub": [[1.0, -1e8], [1.0, 0.0]],
+                "b_ub": [0.0, 20.0],
+            },
+        )
+        assert follow_up.status_code == 200, follow_up.text
+        fb = follow_up.json()
+        assert fb["status"] == "optimal"
+        assert abs(fb["objective_value"] - 80.0) < 1e-6
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:
