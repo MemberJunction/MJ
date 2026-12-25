@@ -100,7 +100,7 @@ function extractUploadToken(req: Request): string {
  */
 function authenticateAndParseUploadBody(req: Request, res: Response, next: express.NextFunction): void {
   const token = extractUploadToken(req);
-  const verified = token ? MediaAccessKeyManager.Instance.VerifyUpload(token) : { Valid: false };
+  const verified = MediaAccessKeyManager.Instance.VerifyUpload(token);
   if (!verified.Valid || !verified.UserId) {
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(401).json({ Success: false, ErrorMessage: 'Authorization header with a valid Bearer upload token required.' });
