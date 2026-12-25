@@ -39,7 +39,8 @@ describe('SpreadsheetEngine and XlsxOpenXmlAdapter preserve UserInfo / IMetadata
                 ImportRangeResolver: async (req) => {
                     expectTypeOf(req).toEqualTypeOf<SpreadsheetImportRangeRequest>();
                     expectTypeOf(req.ContextUser).toEqualTypeOf<UserInfo>();
-                    expectTypeOf(req.Provider).toEqualTypeOf<IMetadataProvider | null | undefined>();
+                    expectTypeOf(req.Provider).toEqualTypeOf<IMetadataProvider>();
+                    void req.Provider.EntityByName('MJ: Artifacts');
                     return execResult;
                 },
             });

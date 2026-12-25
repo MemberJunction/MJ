@@ -160,7 +160,7 @@ export type SpreadsheetImportRangeRequest = Omit<
     'ContextUser' | 'Provider'
 > & {
     ContextUser: UserInfo;
-    Provider?: IMetadataProvider | null;
+    Provider: IMetadataProvider;
 };
 export type ParsedMjAiFormulaCall = CoreParsedMjAiFormulaCall;
 export type SpreadsheetMjEvaluationOptions = Omit<
@@ -456,7 +456,10 @@ export class SpreadsheetEngine extends CoreSpreadsheetEngine {
                             importRangeResolver({
                                 ...request,
                                 ContextUser: request.ContextUser as UserInfo,
-                                Provider: request.Provider as IMetadataProvider | null | undefined,
+                                Provider:
+                                    (request.Provider as IMetadataProvider | null | undefined) ??
+                                    provider ??
+                                    Metadata.Provider, // global-provider-ok: fallback when caller omits explicit provider parameter
                             })
                       : undefined,
               }
