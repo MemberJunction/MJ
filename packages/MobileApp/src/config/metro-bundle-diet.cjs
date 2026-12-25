@@ -61,6 +61,7 @@ const MJ_CORE_ENTITIES_STUB_PATTERNS = [
   /\/packages\/MJCoreEntities\/dist\/custom\/SlideDeckPptxEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/DocumentLiveBlockEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/DocumentDesignPresets\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/custom\/office\//,
   /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactSynthesisEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactPreviewSnapshot\.js$/,
   /\/packages\/MJCoreEntities\/dist\/custom\/ArtifactLockValidation\.js$/,
@@ -149,6 +150,8 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/AI\/CorePlus\/dist\/task-graph\//,
   /\/packages\/AI\/Vectors\//,
   /\/packages\/Actions\/Base\/dist\//,
+  // Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) unused on Hermes.
+  /\/packages\/UI\/artifacts-core\/dist\//,
   // Server-only RunQuery SQL template filter implementations inside MJCore
   // (compositeFilterSQL.js and fieldSecuritySQLGate.js MUST remain intact for GraphQLDataProvider & FLS).
   /\/packages\/MJCore\/dist\/generic\/runQuerySQLFilterImplementations\.js$/,
@@ -269,6 +272,9 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
     return EMPTY_MODULE_STUB;
   }
   if (moduleName === '@memberjunction/tours-runtime' || moduleName.startsWith('@memberjunction/tours-runtime/')) {
+    return EMPTY_MODULE_STUB;
+  }
+  if (moduleName === '@memberjunction/artifacts-core' || moduleName.startsWith('@memberjunction/artifacts-core/')) {
     return EMPTY_MODULE_STUB;
   }
 

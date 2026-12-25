@@ -3,20 +3,20 @@ import {
     SlideDeckEngine,
     SLIDE_LAYOUT_CATALOG,
     SLIDE_DECK_THEME_PRESETS
-} from '../custom/SlideDeckEngine';
+} from '../slide-deck-engine.js';
 import {
     ComputeFrozenSnapshotHash,
     DocumentBlockExecutionResult,
-    DocumentLiveBlockEngine,
+    SetFrozenSnapshotSigningSecret,
     ValidateFrozenBlockSnapshot
-} from '../custom/DocumentLiveBlockEngine';
-import { SpreadsheetEngine } from '../custom/SpreadsheetEngine';
+} from '../../docs/document-blocks.js';
+import { SpreadsheetEngine } from '../../sheets/spreadsheet-engine.js';
 
 describe('SlideDeckEngine (Wave 2 Slides Schema, Layouts, Theme Seeds, Freeze & Markdown Conversion)', () => {
-    const engine = SlideDeckEngine.Instance;
+    const engine = new SlideDeckEngine();
 
     beforeEach(() => {
-        DocumentLiveBlockEngine.Instance.SetSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
+        SetFrozenSnapshotSigningSecret('test-frozen-block-hmac-secret-at-least-32-bytes!!');
     });
 
     it('creates a default 16:9 deck and builds regions for all canonical layouts', () => {
@@ -459,7 +459,7 @@ describe('SlideDeckEngine (Wave 2 Slides Schema, Layouts, Theme Seeds, Freeze & 
 
         // Default excludes Hidden slide
         const pptxBytes = engine.ExportDeckToPptxBytes(deck);
-        const zipEntries = SpreadsheetEngine.Instance.ExtractZipArchive(pptxBytes);
+        const zipEntries = new SpreadsheetEngine().ExtractZipArchive(pptxBytes);
         const decode = (name: string): string => new TextDecoder().decode(zipEntries.get(name)!);
 
         const presXml = decode('ppt/presentation.xml');
@@ -485,7 +485,7 @@ describe('SlideDeckEngine (Wave 2 Slides Schema, Layouts, Theme Seeds, Freeze & 
 
         // IncludeHiddenSlides keeps hidden slide with show="0"
         const withHiddenBytes = engine.ExportDeckToPptxBytes(deck, { IncludeHiddenSlides: true });
-        const withHiddenEntries = SpreadsheetEngine.Instance.ExtractZipArchive(withHiddenBytes);
+        const withHiddenEntries = new SpreadsheetEngine().ExtractZipArchive(withHiddenBytes);
         const hiddenSlideXml = new TextDecoder().decode(withHiddenEntries.get('ppt/slides/slide3.xml')!);
         expect(hiddenSlideXml).toContain('show="0"');
 
@@ -500,7 +500,7 @@ describe('SlideDeckEngine (Wave 2 Slides Schema, Layouts, Theme Seeds, Freeze & 
     });
 
     it('S3: FreezeDeckLiveBlocksForPresentation does not re-sign already-Frozen blocks unless ForceRefreshFrozen is true', () => {
-        const engine = SlideDeckEngine.Instance;
+        const engine = new SlideDeckEngine();
         const secret = 'test-frozen-block-hmac-secret-at-least-32-bytes!!';
         let deck = engine.CreateDefaultDeck('Frozen Preservation');
         const originalSnap = {

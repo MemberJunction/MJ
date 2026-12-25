@@ -163,6 +163,24 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
         expect(
             bundleDiet.ResolveMobileBundleDietStub(
+                './custom/office/OfficeZipUtil.js',
+                '/repo/packages/MJCoreEntities/dist/custom/office/OfficeZipUtil.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/artifacts-core', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/artifacts-core/dom', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './sheets/spreadsheet-engine.js',
+                '/repo/packages/UI/artifacts-core/dist/sheets/spreadsheet-engine.js',
+            ),
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
                 './databaseProviderBase.js',
                 '/repo/packages/MJCore/dist/generic/databaseProviderBase.js',
             ),
