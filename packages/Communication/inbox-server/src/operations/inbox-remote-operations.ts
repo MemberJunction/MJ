@@ -35,7 +35,9 @@ import {
   type InboxArchiveOrSnoozeInput,
   type InboxAttachToRecordInput,
   type InboxAttachToRecordOutput,
+  type InboxCalendarRsvpResponseInput,
   type InboxCancelUndoOutboxInput,
+  type InboxComposeTargetInput,
   type InboxDiscardDraftInput,
   type InboxDraftReplyInput,
   type InboxDraftReplyOutput,
@@ -233,7 +235,7 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
-    const composeTargetRes = extractComposeTarget(input);
+    const composeTargetRes = normalizeComposeTargetInput(input.ComposeTarget);
     if (composeTargetRes.Ok === false) {
       return { Success: false, OutboxState: 'None', ErrorMessage: composeTargetRes.Error };
     }
@@ -267,7 +269,7 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
-    const calendarRes = extractCalendarResponse(input);
+    const calendarRes = normalizeCalendarResponseInput(input.CalendarResponse);
     if (calendarRes.Ok === false) {
       return { Success: false, OutboxState: 'None', ErrorMessage: calendarRes.Error };
     }
@@ -302,6 +304,10 @@ export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
+    const calendarRes = normalizeCalendarResponseInput(input.CalendarResponse);
+    if (calendarRes.Ok === false) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: calendarRes.Error };
+    }
     let parsedRecipients: unknown;
     try {
       parsedRecipients =
@@ -318,6 +324,7 @@ export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
       Recipients: parsedRecipients,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
+      CalendarResponse: calendarRes.Response ?? undefined,
     });
   }
 }
@@ -704,71 +711,51 @@ function normalizeMessageKind(raw: string): MJInboxMessageEntity['MessageKind'] 
   }
 }
 
-interface ExtendedSendInputShape {
-  ComposeTarget?: unknown;
-  TargetJSON?: unknown;
-}
-
-function extractComposeTarget(
-  input: InboxSendMessageInput,
+function normalizeComposeTargetInput(
+  target: InboxComposeTargetInput | undefined,
 ): { Ok: true; Target: InboxComposeTarget | null } | { Ok: false; Error: string } {
-  const ext = input as InboxSendMessageInput & ExtendedSendInputShape;
-  let raw: unknown = ext.ComposeTarget;
-  if (raw === undefined && typeof ext.TargetJSON === 'string' && ext.TargetJSON.trim()) {
-    try {
-      raw = JSON.parse(ext.TargetJSON);
-    } catch {
-      return { Ok: false, Error: 'TargetJSON is not valid JSON.' };
-    }
-  }
-  if (raw === undefined || raw === null) {
+  if (target === undefined || target === null) {
     return { Ok: true, Target: null };
   }
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
+  if (typeof target !== 'object' || Array.isArray(target)) {
     return { Ok: false, Error: 'ComposeTarget must be an object with Source (Email | Slack | Teams).' };
   }
-  const obj = raw as Record<string, unknown>;
-  if (obj.Source === 'Email') {
+  if (target.Source === 'Email') {
     return { Ok: true, Target: { Source: 'Email' } };
   }
-  if (obj.Source === 'Slack') {
-    if (typeof obj.ChannelID !== 'string' || !obj.ChannelID.trim()) {
+  if (target.Source === 'Slack') {
+    if (typeof target.ChannelID !== 'string' || !target.ChannelID.trim()) {
       return { Ok: false, Error: 'Slack ComposeTarget requires a non-empty ChannelID.' };
     }
     return {
       Ok: true,
       Target: {
         Source: 'Slack',
-        ChannelID: obj.ChannelID.trim(),
-        ThreadTs: typeof obj.ThreadTs === 'string' && obj.ThreadTs.trim() ? obj.ThreadTs.trim() : null,
+        ChannelID: target.ChannelID.trim(),
+        ThreadTs: typeof target.ThreadTs === 'string' && target.ThreadTs.trim() ? target.ThreadTs.trim() : null,
       },
     };
   }
-  if (obj.Source === 'Teams') {
-    if (typeof obj.ChatID !== 'string' || !obj.ChatID.trim()) {
+  if (target.Source === 'Teams') {
+    if (typeof target.ChatID !== 'string' || !target.ChatID.trim()) {
       return { Ok: false, Error: 'Teams ComposeTarget requires a non-empty ChatID.' };
     }
-    return { Ok: true, Target: { Source: 'Teams', ChatID: obj.ChatID.trim() } };
+    return { Ok: true, Target: { Source: 'Teams', ChatID: target.ChatID.trim() } };
   }
-  return { Ok: false, Error: `Unsupported ComposeTarget.Source '${String(obj.Source ?? '')}'.` };
+  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, or Teams.' };
 }
 
-interface ExtendedReplyInputShape {
-  CalendarResponse?: unknown;
-}
-
-function extractCalendarResponse(
-  input: InboxReplyToThreadInput,
+function normalizeCalendarResponseInput(
+  response: InboxCalendarRsvpResponseInput | undefined,
 ): { Ok: true; Response: InboxCalendarRsvpResponse | null } | { Ok: false; Error: string } {
-  const raw = (input as InboxReplyToThreadInput & ExtendedReplyInputShape).CalendarResponse;
-  if (raw === undefined || raw === null || raw === '') {
+  if (response === undefined || response === null) {
     return { Ok: true, Response: null };
   }
-  if (raw === 'Accept' || raw === 'TentativelyAccept' || raw === 'Decline') {
-    return { Ok: true, Response: raw };
+  if (response === 'Accept' || response === 'TentativelyAccept' || response === 'Decline') {
+    return { Ok: true, Response: response };
   }
   return {
     Ok: false,
-    Error: `Invalid CalendarResponse '${String(raw)}'. Expected 'Accept', 'TentativelyAccept', or 'Decline'.`,
+    Error: `Invalid CalendarResponse '${String(response)}'. Expected 'Accept', 'TentativelyAccept', or 'Decline'.`,
   };
 }

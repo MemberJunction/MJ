@@ -82,11 +82,12 @@ describe('Unified Inbox v3 — Deterministic Integration Test World & Live DB Su
             skipLiveApi: dbOnlyOptOut,
         });
         assert.equal(liveReport.passed, true);
-        assert.ok(liveReport.assertionsPassed >= 9, `Expected >= 9 core assertions, got ${liveReport.assertionsPassed}`);
+        assert.ok(liveReport.assertionsPassed >= 10, `Expected >= 10 core assertions, got ${liveReport.assertionsPassed}`);
         for (const requiredAssertion of [
             'check-1a-multi-source-sync-and-uca-binding',
             'check-1b-loom-continuous-append-preserves-state',
             'check-2-ro3-full-round-trip-and-bidirectional-writeback',
+            'check-2b-ro3-typed-slack-teams-compose-and-calendar-rsvp',
             'check-3-external-audience-guardrail-and-10s-undo-outbox',
             'check-4-3tier-monotonic-governance-and-agent-action-approval',
             'check-5-t0-self-linking-and-live-fls-rls-isolation',

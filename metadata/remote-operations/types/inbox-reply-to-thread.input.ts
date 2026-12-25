@@ -1,3 +1,6 @@
+/** Calendar RSVP decision for `Inbox.ReplyToThread` and `Inbox.SendDraft` on Calendar threads. */
+export type InboxCalendarRsvpResponseInput = 'Accept' | 'TentativelyAccept' | 'Decline';
+
 /** Input for `Inbox.ReplyToThread`. */
 export interface InboxReplyToThreadInput {
   ThreadID: string;
@@ -8,4 +11,5 @@ export interface InboxReplyToThreadInput {
   BodyHTML?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
+  CalendarResponse?: InboxCalendarRsvpResponseInput;
 }

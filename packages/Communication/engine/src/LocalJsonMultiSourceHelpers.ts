@@ -107,6 +107,43 @@ export interface LocalJsonAppendResult {
     AppendedCount: number;
 }
 
+const SLACK_TS_PATTERN = /^(\d+)(?:\.(\d+))?$/;
+
+/**
+ * Compare two Slack timestamp strings (e.g. `'1766649900.000100'`) numerically by
+ * integer seconds first and then by fractional seconds (zero-padded to equal precision).
+ * Returns `< 0` if `a < b`, `0` if numerically equal, and `> 0` if `a > b`.
+ */
+export function CompareSlackTs(a: string, b: string): number {
+    const aTrim = a.trim();
+    const bTrim = b.trim();
+    const aMatch = SLACK_TS_PATTERN.exec(aTrim);
+    const bMatch = SLACK_TS_PATTERN.exec(bTrim);
+    if (!aMatch || !bMatch) {
+        return aTrim < bTrim ? -1 : aTrim > bTrim ? 1 : 0;
+    }
+    const aSec = aMatch[1].replace(/^0+/, '') || '0';
+    const bSec = bMatch[1].replace(/^0+/, '') || '0';
+    if (aSec.length !== bSec.length) {
+        return aSec.length < bSec.length ? -1 : 1;
+    }
+    if (aSec !== bSec) {
+        return aSec < bSec ? -1 : 1;
+    }
+    const aFracRaw = aMatch[2] ?? '';
+    const bFracRaw = bMatch[2] ?? '';
+    const maxLen = Math.max(aFracRaw.length, bFracRaw.length);
+    if (maxLen === 0) {
+        return 0;
+    }
+    const aFrac = aFracRaw.padEnd(maxLen, '0');
+    const bFrac = bFracRaw.padEnd(maxLen, '0');
+    if (aFrac !== bFrac) {
+        return aFrac < bFrac ? -1 : 1;
+    }
+    return 0;
+}
+
 /**
  * Strip a trailing `.json` extension from a mailbox file path to derive its sibling
  * `.chunks/` directory and `.append.ndjson` log path.

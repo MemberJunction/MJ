@@ -18,15 +18,30 @@ import {
   MJ_MOCK_COMM_DIR_ENV,
   type LocalJsonMailboxState,
 } from '@memberjunction/communication-engine';
-import type { MJInboxAccountEntity, MJInboxChannelTypeEntity } from '@memberjunction/core-entities';
+import type {
+  InboxReplyToThreadInput,
+  InboxSendDraftInput,
+  InboxSendMessageInput,
+  MJInboxAccountEntity,
+  MJInboxChannelTypeEntity,
+} from '@memberjunction/core-entities';
 import {
+  BaseInboxAgentExtension,
   ComputeAudienceHash,
+  INBOX_HMAC_SECRET_ENV,
   InboxAIService,
   InboxChannelRegistry,
+  InboxReplyToThreadServerOperation,
+  InboxSendDraftServerOperation,
+  InboxSendMessageServerOperation,
   InboxService,
   LocalJsonMultiSourceInboxProvider,
   ParseSafeLocalJsonSyncPolicy,
+  type InboxAgentEventPayload,
+  type InboxPrincipalContext,
+  type PrincipalScopedInboxTools,
 } from '../index.js';
+import { MJGlobal, RegisterClass } from '@memberjunction/global';
 
 const TEST_SECRET = 'unit-test-multisource-hmac-secret';
 const USER_EXEC_ID = '31000000-0000-4000-8000-000000000001';
@@ -1483,5 +1498,863 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
     expect(calStarRes.Success).toBe(true);
     expect(calStarRes.PropagatedToSource).toBe(false);
     expect(calStarRes.UpdatedCount).toBe(0);
+  });
+
+  // =========================================================================
+  // CYCLE 3 F-1: CALENDAR RSVP EXTERNAL-AUDIENCE GUARDRAIL, GOVERNANCE & DIRECT RSVP
+  // =========================================================================
+  it('Cycle 3 F-1: enforces authoritative Calendar audience, AudienceHash, governance, and undo outbox on Reply, direct RespondToCalendarThread, self-organized events, and TOCTOU', async () => {
+    const fixture = buildMultiSourceFixture(mailbox);
+    fixture.Events.push(
+      {
+        ID: 'cal-ext-org',
+        SeriesID: null,
+        ICalUID: 'ical-cal-ext-org@outside.example',
+        Subject: 'External Vendor Contract Review',
+        Body: 'Walk through MSA redlines.',
+        StartTime: '2026-12-27T15:00:00.000Z',
+        EndTime: '2026-12-27T16:00:00.000Z',
+        TimeZone: 'UTC',
+        IsAllDay: false,
+        Location: 'Zoom',
+        Organizer: 'vendor@outside.example',
+        Attendees: [
+          { Email: mailbox, Name: 'Exec', Required: true, Response: 'NotResponded' },
+          { Email: 'vendor@outside.example', Name: 'External Vendor', Required: true, Response: 'Accepted' },
+        ],
+        IsCancelled: false,
+        OnlineMeetingUrl: null,
+        ShowAs: 'Busy',
+        LastModified: '2026-12-25T09:00:00.000Z',
+        IsRead: false,
+      },
+      {
+        ID: 'cal-self-org',
+        SeriesID: null,
+        ICalUID: 'ical-cal-self-org@meridian.example',
+        Subject: 'Self-Organized Partner Debrief',
+        Body: 'Follow-up hosted by exec.',
+        StartTime: '2026-12-28T15:00:00.000Z',
+        EndTime: '2026-12-28T16:00:00.000Z',
+        TimeZone: 'UTC',
+        IsAllDay: false,
+        Location: 'Room 202',
+        Organizer: mailbox,
+        Attendees: [
+          { Email: mailbox, Name: 'Exec', Required: true, Response: 'Accepted' },
+          { Email: 'ops@meridian.example', Name: 'Ops Lead', Required: true, Response: 'Accepted' },
+          { Email: 'vendor@outside.example', Name: 'External Vendor', Required: false, Response: 'Tentative' },
+        ],
+        IsCancelled: false,
+        OnlineMeetingUrl: null,
+        ShowAs: 'Busy',
+        LastModified: '2026-12-25T09:10:00.000Z',
+        IsRead: false,
+      },
+    );
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(fixture, null, 2), 'utf8');
+
+    const AGENT_ID = 'a1000000-0000-4000-8000-000000000001';
+    const AGENT_RUN_ID = 'a2000000-0000-4000-8000-000000000001';
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Strict External Org Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: true,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: AI Agent Runs': [{ ID: AGENT_RUN_ID, AgentID: AGENT_ID }],
+      'MJ: AI Agent Request Types': [{ ID: 'a3000000-0000-4000-8000-000000000001', Name: 'Approval' }],
+      'MJ: AI Agent Requests': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+    };
+
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const execUser = makeUser();
+
+    await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+    const extCalThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'cal-cal-ext-org')!;
+    const selfCalThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'cal-cal-self-org')!;
+    const intCalThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'cal-cal-init-1')!;
+
+    // GetThread resolves authoritative organizer hash for external calendar event
+    const extDetail = await svc.GetThread(provider, execUser, String(extCalThread.ID));
+    const expectedExtHash = ComputeAudienceHash(
+      [{ Address: 'vendor@outside.example', Role: 'To', IsExternal: true }],
+      TEST_SECRET,
+    );
+    expect(extDetail.AudienceHash).toBe(expectedExtHash);
+
+    // (a) Missing ExpectedAudienceHash on external organizer RSVP -> REJECTED
+    const noHashRes = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(extCalThread.ID),
+      MessageKind: 'Reply',
+      Subject: '',
+      BodyPlainText: 'Accepting without hash',
+      CalendarResponse: 'Accept',
+    });
+    expect(noHashRes.Success).toBe(false);
+    expect(noHashRes.OutboxState).toBe('None');
+
+    // (b) Internal-only recipient override on external organizer RSVP -> REJECTED (zero writes!)
+    const msgCountBefore = tables['MJ: Inbox Messages'].length;
+    const overrideRes = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(extCalThread.ID),
+      MessageKind: 'Reply',
+      Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+      Subject: '',
+      BodyPlainText: 'Sneaky comment with internal override',
+      CalendarResponse: 'Accept',
+    });
+    expect(overrideRes.Success).toBe(false);
+    expect(overrideRes.OutboxState).toBe('None');
+    expect(overrideRes.ErrorMessage).toContain('vendor@outside.example');
+    expect(tables['MJ: Inbox Messages'].length).toBe(msgCountBefore);
+    let disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Events.find((e) => e.ID === 'cal-ext-org')?.Attendees[0].Response).toBe('NotResponded');
+
+    // (c) Agent-governed RSVP with internal override -> REJECTED; with authoritative audience -> Pending Approval (NEVER Sent!)
+    const agentOverrideRes = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(extCalThread.ID),
+      MessageKind: 'Reply',
+      Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+      Subject: '',
+      BodyPlainText: 'Agent RSVP with internal override',
+      CalendarResponse: 'Accept',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(agentOverrideRes.Success).toBe(false);
+    expect(agentOverrideRes.OutboxState).toBe('None');
+
+    const agentGovRes = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(extCalThread.ID),
+      MessageKind: 'Reply',
+      Subject: '',
+      BodyPlainText: 'Agent RSVP awaiting approval',
+      CalendarResponse: 'Accept',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(agentGovRes.Success).toBe(true);
+    expect(agentGovRes.OutboxState).toBe('Pending Approval');
+    expect(agentGovRes.ApprovalRequestID).toBeTruthy();
+    const pendingRow = tables['MJ: Inbox Messages'].find((m) => m.ID === agentGovRes.MessageID)!;
+    expect(pendingRow.SourceChannelKind).toBe('Calendar');
+    expect(String(pendingRow.RecipientsJSON)).toContain('vendor@outside.example');
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Events.find((e) => e.ID === 'cal-ext-org')?.Attendees[0].Response).toBe('NotResponded');
+
+    // (d) Direct RespondToCalendarThread enforces same guardrail, undo window, and audit trail!
+    const directNoAck = await svc.RespondToCalendarThread(provider, execUser, {
+      ThreadID: String(extCalThread.ID),
+      Response: 'Accept',
+      Comment: 'Direct call missing ack',
+    });
+    expect(directNoAck.Success).toBe(false);
+    expect(directNoAck.OutboxState).toBe('None');
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Events.find((e) => e.ID === 'cal-ext-org')?.Attendees[0].Response).toBe('NotResponded');
+
+    const directQueued = await svc.RespondToCalendarThread(provider, execUser, {
+      ThreadID: String(extCalThread.ID),
+      Response: 'Accept',
+      Comment: 'Confirmed after acknowledging external organizer.',
+      ExpectedAudienceHash: expectedExtHash,
+      ExternalAcknowledged: true,
+    });
+    expect(directQueued.Success).toBe(true);
+    expect(directQueued.OutboxState).toBe('Queued Undo');
+    expect(directQueued.MessageID).toBeTruthy();
+    const auditRow = tables['MJ: Inbox Messages'].find((m) => m.ID === directQueued.MessageID)!;
+    expect(auditRow.SourceChannelKind).toBe('Calendar');
+    expect(auditRow.AudienceHash).toBe(expectedExtHash);
+    expect(auditRow.ExternalAcknowledged).toBe(true);
+    expect(String(auditRow.RecipientsJSON)).toContain('vendor@outside.example');
+    expect(auditRow.GovernanceDecisionJSON).toBeTruthy();
+    // Still inside 10s undo window -> NOT written to disk yet
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Events.find((e) => e.ID === 'cal-ext-org')?.Attendees[0].Response).toBe('NotResponded');
+
+    // Flush after undo window -> persists Accepted + comment on disk
+    const flushed = await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000));
+    expect(flushed).toBe(1);
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    const extAttendee = disk.Events.find((e) => e.ID === 'cal-ext-org')?.Attendees[0];
+    expect(extAttendee?.Response).toBe('Accepted');
+    expect(extAttendee?.ResponseComment).toBe('Confirmed after acknowledging external organizer.');
+
+    // (e) Organizer-is-self event resolves authoritative audience to non-self attendees (internal + external)
+    const selfDetail = await svc.GetThread(provider, execUser, String(selfCalThread.ID));
+    const expectedSelfHash = ComputeAudienceHash(
+      [
+        { Address: 'ops@meridian.example', Role: 'To', IsExternal: false },
+        { Address: 'vendor@outside.example', Role: 'CC', IsExternal: true },
+      ],
+      TEST_SECRET,
+    );
+    expect(selfDetail.AudienceHash).toBe(expectedSelfHash);
+    const selfInternalOverride = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(selfCalThread.ID),
+      MessageKind: 'Reply',
+      Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+      Subject: '',
+      BodyPlainText: 'Should fail because vendor@outside.example is also an attendee',
+      CalendarResponse: 'TentativelyAccept',
+    });
+    expect(selfInternalOverride.Success).toBe(false);
+    expect(selfInternalOverride.ErrorMessage).toContain('vendor@outside.example');
+
+    // (f) TOCTOU: organizer becomes external during 10s undo window -> cancelled at dispatch, 0 disk writes!
+    const queuedInternalCal = await svc.RespondToCalendarThread(provider, execUser, {
+      ThreadID: String(intCalThread.ID),
+      Response: 'Decline',
+      Comment: 'Queued while organizer was internal.',
+    });
+    expect(queuedInternalCal.Success).toBe(true);
+    expect(queuedInternalCal.OutboxState).toBe('Queued Undo');
+    // Mutate event organizer on disk to external before undo window expires
+    const rawDisk = JSON.parse(fs.readFileSync(filePath, 'utf8')) as LocalJsonMailboxState;
+    rawDisk.Events.find((e) => e.ID === 'cal-init-1')!.Organizer = 'hijacked@outside.example';
+    fs.writeFileSync(filePath, JSON.stringify(rawDisk, null, 2), 'utf8');
+
+    const flushedAfterToctou = await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000));
+    expect(flushedAfterToctou).toBe(0);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === queuedInternalCal.MessageID)?.OutboxState).toBe('Cancelled');
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Accepted');
+  });
+
+  // =========================================================================
+  // CYCLE 3 F-2: NON-FATAL GetThread / DraftReply / Auto-Draft WHEN SOURCE UNAVAILABLE
+  // =========================================================================
+  it('Cycle 3 F-2: GetThread, DraftReply, and extension auto-draft succeed non-fatally (AudienceHash=null) when account/channel is inactive or MJ_MOCK_COMM_DIR is unset, while SendOrReply and dispatch remain fail-closed', async () => {
+    const EXT_DRIVER = 'Cycle3F2AutoDraftExt';
+    class Cycle3F2AutoDraftExtension extends BaseInboxAgentExtension {
+      public readonly DriverClass = EXT_DRIVER;
+      public readonly UISlots = [];
+      public readonly SubscribedEvents = ['MessageArrived'] as const;
+      public async GetSlotContribution() {
+        return null;
+      }
+      public async OnInboxEvent(
+        _principal: InboxPrincipalContext,
+        event: InboxAgentEventPayload,
+        tools: PrincipalScopedInboxTools,
+      ): Promise<void> {
+        await tools.ProposeDraft(event.ThreadID, 'Extension auto-draft while source offline.');
+      }
+    }
+    RegisterClass(BaseInboxAgentExtension, EXT_DRIVER)(Cycle3F2AutoDraftExtension);
+
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(buildMultiSourceFixture(mailbox), null, 2), 'utf8');
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Test Org Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: true,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+      'MJ: AI Prompts': [{ ID: 'p2000000-0000-4000-8000-000000000001', Name: 'Inbox: Draft Reply', Status: 'Active' }],
+    };
+
+    const mockPromptExecutor = {
+      async ExecutePrompt() {
+        return {
+          success: true,
+          result: { subject: 'Re: Offline Draft', bodyPlainText: 'Draft generated offline.', cautions: [] },
+        };
+      },
+    };
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({
+      HmacSecret: TEST_SECRET,
+      AIService: new InboxAIService(() => mockPromptExecutor),
+    });
+    const execUser = makeUser();
+
+    await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+    const emailThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'thr-em-init-1')!;
+    const calThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'cal-cal-init-1')!;
+    const slackThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'slack-ch-exec')!;
+    const teamsThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'teams-chat-exec-cfo')!;
+
+    // Queue a Slack reply while source is online so we can test dispatch fail-closed when MJ_MOCK_COMM_DIR is unset
+    const queuedSlack = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(slackThread.ID),
+      MessageKind: 'Reply',
+      Subject: '#exec-ops',
+      BodyPlainText: 'Queued before mock dir vanished.',
+    });
+    expect(queuedSlack.Success).toBe(true);
+    expect(queuedSlack.OutboxState).toBe('Queued Undo');
+
+    const verifyUnavailableBehavior = async (label: string) => {
+      // GetThread MUST NOT throw for Slack, Teams, Calendar, or Email; conversation/calendar AudienceHash MUST be null!
+      for (const thr of [slackThread, teamsThread, calThread]) {
+        const res = await svc.GetThread(provider, execUser, String(thr.ID));
+        expect(res.Thread, `${label}: thread ${String(thr.ProviderThreadID)} should load`).toBeTruthy();
+        expect(res.Messages.length, `${label}: messages should load`).toBeGreaterThan(0);
+        expect(res.AudienceHash, `${label}: stale hash must NOT be returned`).toBeNull();
+      }
+      const emailRes = await svc.GetThread(provider, execUser, String(emailThread.ID));
+      expect(emailRes.Thread).toBeTruthy();
+
+      // DraftReply MUST NOT throw; persisted draft on unavailable Slack/Teams stores empty RecipientsJSON (never stale)
+      const draftRes = await svc.DraftReply(provider, execUser, {
+        ThreadID: String(slackThread.ID),
+        MessageKind: 'Reply',
+        PersistDraft: true,
+      });
+      expect(draftRes.Success, `${label}: DraftReply should succeed non-fatally`).toBe(true);
+      const draftRow = tables['MJ: Inbox Messages'].find((m) => m.ID === draftRes.DraftMessageID)!;
+      expect(draftRow.RecipientsJSON).toBe('[]');
+
+      // SendOrReply MUST remain strictly fail-closed!
+      const sendSlack = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(slackThread.ID),
+        MessageKind: 'Reply',
+        Subject: '#exec-ops',
+        BodyPlainText: 'Must fail closed when source unavailable.',
+      });
+      expect(sendSlack.Success, `${label}: SendOrReply must fail closed`).toBe(false);
+      expect(sendSlack.OutboxState).toBe('None');
+
+      const sendDraftFail = await svc.SendDraft(provider, execUser, draftRes.DraftMessageID!);
+      expect(sendDraftFail.Success, `${label}: SendDraft must fail closed`).toBe(false);
+    };
+
+    // Case 1: Account inactive
+    tables['MJ: Inbox Accounts'][0].IsActive = false;
+    await verifyUnavailableBehavior('inactive-account');
+    tables['MJ: Inbox Accounts'][0].IsActive = true;
+
+    // Case 2: Channel type inactive
+    tables['MJ: Inbox Channel Types'][0].IsActive = false;
+    await verifyUnavailableBehavior('inactive-channel-type');
+    tables['MJ: Inbox Channel Types'][0].IsActive = true;
+
+    // Case 3: MJ_MOCK_COMM_DIR unset (+ extension auto-draft + dispatch fail-closed)
+    delete process.env[MJ_MOCK_COMM_DIR_ENV];
+    try {
+      await verifyUnavailableBehavior('missing-mock-dir');
+
+      // Extension ProposeDraft path (via internal tool builder) MUST NOT throw when MJ_MOCK_COMM_DIR is unset
+      const extInstance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseInboxAgentExtension>(
+        BaseInboxAgentExtension,
+        EXT_DRIVER,
+      )!;
+      const tools = (svc as unknown as {
+        buildPrincipalScopedTools: (p: IMetadataProvider, u: UserInfo) => PrincipalScopedInboxTools;
+      }).buildPrincipalScopedTools(provider, execUser);
+      await expect(
+        extInstance.OnInboxEvent(
+          { UserID: execUser.ID, ContextUser: execUser, IsSystem: false },
+          { EventName: 'MessageArrived', ThreadID: String(teamsThread.ID), OccurredAt: new Date().toISOString() },
+          tools,
+        ),
+      ).resolves.toBeUndefined();
+      const autoDraft = tables['MJ: Inbox Messages'].find(
+        (m) => m.BodyPlainText === 'Extension auto-draft while source offline.',
+      );
+      expect(autoDraft).toBeTruthy();
+      expect(autoDraft?.RecipientsJSON).toBe('[]');
+
+      // Queued message dispatch MUST fail closed (cancel, 0 dispatches) when MJ_MOCK_COMM_DIR is unset!
+      const flushed = await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000));
+      expect(flushed).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === queuedSlack.MessageID)?.OutboxState).toBe('Cancelled');
+    } finally {
+      process.env[MJ_MOCK_COMM_DIR_ENV] = tempDir;
+    }
+  });
+
+  // =========================================================================
+  // CYCLE 3 F-3: TYPED RO-3 OPERATIONS (ComposeTarget + CalendarResponse + SendDraft)
+  // =========================================================================
+  it('Cycle 3 F-3: executes typed RO-3 SendMessage (Slack/Teams ComposeTarget), ReplyToThread (CalendarResponse), and DraftReply -> SendDraft (CalendarResponse)', async () => {
+    const prevHmac = process.env[INBOX_HMAC_SECRET_ENV];
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    try {
+      const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+      fs.writeFileSync(filePath, JSON.stringify(buildMultiSourceFixture(mailbox), null, 2), 'utf8');
+
+      const tables: Record<string, FakeRow[]> = {
+        'MJ: Inbox Channel Types': [
+          { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        ],
+        'MJ: Inbox Accounts': [
+          {
+            ID: ACCOUNT_ID,
+            ChannelTypeID: CH_LOCAL_ID,
+            OwnerUserID: USER_EXEC_ID,
+            AccountScope: 'Personal',
+            DisplayLabel: 'Exec Multi-Source',
+            AddressOrHandle: mailbox,
+            SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+            HealthStatus: 'Healthy',
+            IsActive: true,
+          },
+        ],
+        'MJ: Inbox Governance Policies': [
+          {
+            ID: ORG_POLICY_ID,
+            Name: 'Immediate Dispatch Org Policy',
+            ScopeLevel: 'Organization',
+            Priority: 1,
+            AllowExternalAutoSend: false,
+            AllowInternalAutoSend: true,
+            AllowAgentDrafting: true,
+            RequireApprovalForExternal: true,
+            MaxAutoSendsPerHour: 10,
+            UndoWindowSeconds: 0,
+            ReadDwellMs: 1500,
+            BusyChatCollapseThreshold: 5,
+            BodyRetentionDays: 90,
+            EnableAITriage: false,
+            ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+            IsActive: true,
+          },
+        ],
+        'MJ: Inbox Rules': [],
+        'MJ: Inbox Entity Resolvers': [],
+        'MJ: Inbox Agent Extensions': [],
+        'MJ: Inbox Threads': [],
+        'MJ: Inbox Messages': [],
+        'MJ: Inbox Entity Links': [],
+        'MJ: AI Prompts': [{ ID: 'p3000000-0000-4000-8000-000000000001', Name: 'Inbox: Draft Reply', Status: 'Active' }],
+      };
+
+      const mockPromptExecutor = {
+        async ExecutePrompt() {
+          return {
+            success: true,
+            result: { subject: 'Re: Board Prep Sync', bodyPlainText: 'Draft RSVP note.', cautions: [] },
+          };
+        },
+      };
+      const provider = makeInMemoryProvider(tables);
+      SetProvider(provider as unknown as typeof Metadata.Provider);
+      const svc = new InboxService({
+        HmacSecret: TEST_SECRET,
+        AIService: new InboxAIService(() => mockPromptExecutor),
+      });
+      const execUser = makeUser();
+
+      await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+      const calThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'cal-cal-init-1')!;
+      const emailThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'thr-em-init-1')!;
+
+      // Strongly-typed generated RO-3 inputs (zero casts!)
+      const sendOp = new InboxSendMessageServerOperation();
+      const slackInput: InboxSendMessageInput = {
+        AccountID: ACCOUNT_ID,
+        Subject: '#exec-ops',
+        BodyPlainText: 'Typed RO-3 Slack compose message!',
+        ComposeTarget: { Source: 'Slack', ChannelID: 'ch-exec' },
+      };
+      const slackOut = await sendOp.ExecuteServer(slackInput, { provider, user: execUser });
+      expect(slackOut.Success).toBe(true);
+      expect(slackOut.Output?.Success).toBe(true);
+      expect(slackOut.Output?.OutboxState).toBe('Sent');
+
+      const teamsInput: InboxSendMessageInput = {
+        AccountID: ACCOUNT_ID,
+        Subject: 'Exec / CFO 1:1',
+        BodyPlainText: 'Typed RO-3 Teams compose message!',
+        ComposeTarget: { Source: 'Teams', ChatID: 'chat-exec-cfo' },
+      };
+      const teamsOut = await sendOp.ExecuteServer(teamsInput, { provider, user: execUser });
+      expect(teamsOut.Success).toBe(true);
+      expect(teamsOut.Output?.Success).toBe(true);
+      expect(teamsOut.Output?.OutboxState).toBe('Sent');
+
+      const replyOp = new InboxReplyToThreadServerOperation();
+      const calReplyInput: InboxReplyToThreadInput = {
+        ThreadID: String(calThread.ID),
+        MessageKind: 'Reply',
+        BodyPlainText: 'Typed RO-3 Calendar RSVP reply.',
+        CalendarResponse: 'TentativelyAccept',
+      };
+      const calReplyOut = await replyOp.ExecuteServer(calReplyInput, { provider, user: execUser });
+      expect(calReplyOut.Success).toBe(true);
+      expect(calReplyOut.Output?.Success).toBe(true);
+      expect(calReplyOut.Output?.OutboxState).toBe('Sent');
+
+      // CalendarResponse on a non-Calendar (Email) thread MUST be rejected!
+      const badCalOnEmail = await replyOp.ExecuteServer(
+        {
+          ThreadID: String(emailThread.ID),
+          MessageKind: 'Reply',
+          RecipientsJSON: JSON.stringify([{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }]),
+          BodyPlainText: 'Invalid CalendarResponse on email thread.',
+          CalendarResponse: 'Accept',
+        },
+        { provider, user: execUser },
+      );
+      expect(badCalOnEmail.Output?.Success).toBe(false);
+      expect(badCalOnEmail.Output?.ErrorMessage).toContain('CalendarResponse');
+
+      // DraftReply on Calendar thread -> SendDraft WITHOUT CalendarResponse rejected -> WITH CalendarResponse succeeds!
+      const calDraft = await svc.DraftReply(provider, execUser, {
+        ThreadID: String(calThread.ID),
+        MessageKind: 'Reply',
+        PersistDraft: true,
+      });
+      expect(calDraft.Success).toBe(true);
+      expect(calDraft.DraftMessageID).toBeTruthy();
+
+      const sendDraftOp = new InboxSendDraftServerOperation();
+      const draftNoRsvp = await sendDraftOp.ExecuteServer(
+        { MessageID: calDraft.DraftMessageID! },
+        { provider, user: execUser },
+      );
+      expect(draftNoRsvp.Output?.Success).toBe(false);
+      expect(draftNoRsvp.Output?.ErrorMessage).toContain('CalendarResponse');
+
+      const draftWithRsvpInput: InboxSendDraftInput = {
+        MessageID: calDraft.DraftMessageID!,
+        CalendarResponse: 'Accept',
+      };
+      const draftWithRsvp = await sendDraftOp.ExecuteServer(draftWithRsvpInput, { provider, user: execUser });
+      expect(draftWithRsvp.Success).toBe(true);
+      expect(draftWithRsvp.Output?.Success).toBe(true);
+      expect(draftWithRsvp.Output?.OutboxState).toBe('Sent');
+
+      const disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.SlackMessages?.some((m) => m.Body === 'Typed RO-3 Slack compose message!')).toBe(true);
+      expect(disk.TeamsMessages?.some((m) => m.Body === 'Typed RO-3 Teams compose message!')).toBe(true);
+      expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Accepted');
+    } finally {
+      if (prevHmac === undefined) {
+        delete process.env[INBOX_HMAC_SECRET_ENV];
+      } else {
+        process.env[INBOX_HMAC_SECRET_ENV] = prevHmac;
+      }
+    }
+  });
+
+  // =========================================================================
+  // CYCLE 3 F-4: NON-MULTISOURCE DRIVERS REJECT SLACK/TEAMS TARGETS & CalendarResponse WITH 0 ROWS
+  // =========================================================================
+  it('Cycle 3 F-4: OutlookGraph, SharedMailbox, and MJCollaboration reject Slack/Teams ComposeTarget and CalendarResponse before thread lookup/creation with 0 rows created', async () => {
+    const CH_OUTLOOK_ID = '42000000-0000-4000-8000-000000000001';
+    const CH_SHARED_ID = '42000000-0000-4000-8000-000000000002';
+    const CH_COLLAB_ID = '42000000-0000-4000-8000-000000000003';
+    const ACCT_OUTLOOK_ID = '52000000-0000-4000-8000-000000000001';
+    const ACCT_SHARED_ID = '52000000-0000-4000-8000-000000000002';
+    const ACCT_COLLAB_ID = '52000000-0000-4000-8000-000000000003';
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true },
+        { ID: CH_SHARED_ID, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true },
+        { ID: CH_COLLAB_ID, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCT_OUTLOOK_ID,
+          ChannelTypeID: CH_OUTLOOK_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Outlook Exec',
+          AddressOrHandle: mailbox,
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+        {
+          ID: ACCT_SHARED_ID,
+          ChannelTypeID: CH_SHARED_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Shared Exec',
+          AddressOrHandle: 'shared@meridian.example',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+        {
+          ID: ACCT_COLLAB_ID,
+          ChannelTypeID: CH_COLLAB_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Native Virtual',
+          DisplayLabel: 'MJ Collaboration',
+          AddressOrHandle: mailbox,
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Test Org Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: true,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+    };
+
+    const recordedRunViews: RunViewParams[] = [];
+    const provider = makeInMemoryProvider(tables, { RecordedRunViews: recordedRunViews });
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const execUser = makeUser();
+
+    const accountsToTest = [
+      { id: ACCT_OUTLOOK_ID, driver: 'OutlookGraph' },
+      { id: ACCT_SHARED_ID, driver: 'SharedMailbox' },
+      { id: ACCT_COLLAB_ID, driver: 'MJCollaboration' },
+    ];
+
+    for (const acct of accountsToTest) {
+      recordedRunViews.length = 0;
+
+      const slackRes = await svc.SendOrReply(provider, execUser, {
+        AccountID: acct.id,
+        MessageKind: 'Original',
+        ComposeTarget: { Source: 'Slack', ChannelID: 'ch-exec' },
+        Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+        Subject: 'Should fail',
+        BodyPlainText: 'Must not create a Slack thread on non-Slack driver.',
+      });
+      expect(slackRes.Success, `${acct.driver} must reject Slack ComposeTarget`).toBe(false);
+      expect(slackRes.OutboxState).toBe('None');
+      expect(slackRes.ErrorMessage).toContain('Slack');
+      // Must fail BEFORE looking up a thread by ProviderThreadID='slack-ch-exec'!
+      expect(
+        recordedRunViews.some((rv) => rv.EntityName === 'MJ: Inbox Threads'),
+        `${acct.driver} must reject Slack ComposeTarget before looking up MJ: Inbox Threads`,
+      ).toBe(false);
+
+      const teamsRes = await svc.SendOrReply(provider, execUser, {
+        AccountID: acct.id,
+        MessageKind: 'Original',
+        ComposeTarget: { Source: 'Teams', ChatID: 'chat-exec-cfo' },
+        Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+        Subject: 'Should fail',
+        BodyPlainText: 'Must not create a Teams thread on non-Teams driver.',
+      });
+      expect(teamsRes.Success, `${acct.driver} must reject Teams ComposeTarget`).toBe(false);
+      expect(teamsRes.OutboxState).toBe('None');
+      expect(teamsRes.ErrorMessage).toContain('Teams');
+
+      const calRes = await svc.SendOrReply(provider, execUser, {
+        AccountID: acct.id,
+        MessageKind: 'Original',
+        Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+        Subject: 'Should fail',
+        BodyPlainText: 'Must reject CalendarResponse on unsupported driver.',
+        CalendarResponse: 'Accept',
+      });
+      expect(calRes.Success, `${acct.driver} must reject CalendarResponse`).toBe(false);
+      expect(calRes.OutboxState).toBe('None');
+      expect(calRes.ErrorMessage).toContain('CalendarResponse');
+    }
+
+    expect(tables['MJ: Inbox Threads']).toHaveLength(0);
+    expect(tables['MJ: Inbox Messages']).toHaveLength(0);
+  });
+
+  // =========================================================================
+  // CYCLE 3 F-5: OUT-OF-ORDER SLACK APPEND + INBOX MARKREAD WRITE-BACK
+  // =========================================================================
+  it('Cycle 3 F-5: Inbox MarkRead marks every out-of-order Slack chunk/NDJSON message read and sets LastReadTs to highest numeric Ts', async () => {
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(buildMultiSourceFixture(mailbox), null, 2), 'utf8');
+
+    // Append older Ts messages via chunk + NDJSON AFTER existing Ts='1766649900.000100'
+    AppendLocalJsonItems(
+      tempDir,
+      mailbox,
+      {
+        SlackMessages: [
+          {
+            ID: 'sl-ooo-chunk',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766649800.000200',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Out-of-order chunk message.',
+            CreatedAt: '2026-12-25T08:08:00.000Z',
+            IsRead: false,
+          },
+        ],
+      },
+      { Format: 'chunk' },
+    );
+    AppendLocalJsonItems(
+      tempDir,
+      mailbox,
+      {
+        SlackMessages: [
+          {
+            ID: 'sl-ooo-ndjson',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766649700.000300',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Out-of-order NDJSON message.',
+            CreatedAt: '2026-12-25T08:06:00.000Z',
+            IsRead: false,
+          },
+        ],
+      },
+      { Format: 'ndjson' },
+    );
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Test Org Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: true,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 0,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+    };
+
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const execUser = makeUser();
+
+    await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+    const slackThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'slack-ch-exec')!;
+    const markRes = await svc.UpdateAccessibleThread(provider, execUser, String(slackThread.ID), { IsRead: true });
+    expect(markRes.Success).toBe(true);
+
+    const disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.SlackChannels?.find((c) => c.ID === 'ch-exec')?.LastReadTs).toBe('1766649900.000100');
+    for (const id of ['sl-init-1', 'sl-ooo-chunk', 'sl-ooo-ndjson']) {
+      expect(disk.SlackMessages?.find((m) => m.ID === id)?.IsRead).toBe(true);
+    }
   });
 });

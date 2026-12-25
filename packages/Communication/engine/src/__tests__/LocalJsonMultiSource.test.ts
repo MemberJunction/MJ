@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ProcessedMessage } from '@memberjunction/communication-types';
 import {
     AppendLocalJsonItems,
+    CompareSlackTs,
     LocalJsonCommunicationProvider,
     type LocalJsonMailboxState,
 } from '../index';
@@ -542,5 +543,125 @@ describe('LocalJsonCommunicationProvider — Multi-Source, Overlay vs Disk, and 
         state = provider.LoadOrSeedMailbox(mailbox);
         expect(state.TeamsChats?.[0].SnoozedUntil).toBeNull();
         expect(state.TeamsMessages?.[0].SnoozedUntil).toBeNull();
+    });
+
+    it('F-5: CompareSlackTs compares numerically by seconds then fraction, and MarkSlackChannelRead handles out-of-order chunk + NDJSON appends without moving LastReadTs backwards', () => {
+        // Numeric comparison checks (seconds length, fraction length, missing fraction, equality)
+        expect(CompareSlackTs('999999999.999999', '1766649800.000001')).toBeLessThan(0);
+        expect(CompareSlackTs('1766649900.000100', '1766649800.000900')).toBeGreaterThan(0);
+        expect(CompareSlackTs('1766649900.000020', '1766649900.000100')).toBeLessThan(0);
+        expect(CompareSlackTs('1766649900.5', '1766649900.000100')).toBeGreaterThan(0);
+        expect(CompareSlackTs('1766649900', '1766649900.000001')).toBeLessThan(0);
+        expect(CompareSlackTs('1766649900.100', '1766649900.1')).toBe(0);
+
+        const fixture = createFixtureBundle(mailbox);
+        fixture.SlackMessages = [
+            {
+                ID: 'sl-base-high',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: null,
+                Ts: '1766649900.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Initial newer timestamp message.',
+                CreatedAt: '2026-12-25T09:15:00.000Z',
+                IsRead: false,
+            },
+        ];
+        const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+        fs.writeFileSync(filePath, JSON.stringify(fixture, null, 2), 'utf8');
+
+        // Append out-of-order messages via BOTH chunk AND NDJSON (oldest Ts ends up LAST in array!)
+        AppendLocalJsonItems(
+            tempDir,
+            mailbox,
+            {
+                SlackMessages: [
+                    {
+                        ID: 'sl-chunk-highest',
+                        ChannelID: 'sl-ch-exec',
+                        ThreadTs: null,
+                        Ts: '1766649950.000010',
+                        SenderEmail: 'ops@meridian.example',
+                        SenderName: 'Ops Lead',
+                        Body: 'Highest Ts message from chunk.',
+                        CreatedAt: '2026-12-25T09:16:00.000Z',
+                        IsRead: false,
+                    },
+                    {
+                        ID: 'sl-chunk-older',
+                        ChannelID: 'sl-ch-exec',
+                        ThreadTs: null,
+                        Ts: '1766649800.000500',
+                        SenderEmail: 'ops@meridian.example',
+                        SenderName: 'Ops Lead',
+                        Body: 'Older Ts message from chunk.',
+                        CreatedAt: '2026-12-25T09:13:00.000Z',
+                        IsRead: false,
+                    },
+                ],
+            },
+            { Format: 'chunk' }
+        );
+        AppendLocalJsonItems(
+            tempDir,
+            mailbox,
+            {
+                SlackMessages: [
+                    {
+                        ID: 'sl-ndjson-oldest',
+                        ChannelID: 'sl-ch-exec',
+                        ThreadTs: null,
+                        Ts: '1766649700.999999',
+                        SenderEmail: 'ops@meridian.example',
+                        SenderName: 'Ops Lead',
+                        Body: 'Oldest Ts message appended last via NDJSON.',
+                        CreatedAt: '2026-12-25T09:11:00.000Z',
+                        IsRead: false,
+                    },
+                ],
+            },
+            { Format: 'ndjson' }
+        );
+
+        const provider = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: true });
+        const readRes = provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+        });
+        expect(readRes.Success).toBe(true);
+        expect(readRes.UpdatedCount).toBe(4);
+        expect(readRes.LastReadTs).toBe('1766649950.000010');
+
+        let state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766649950.000010');
+        for (const id of ['sl-base-high', 'sl-chunk-highest', 'sl-chunk-older', 'sl-ndjson-oldest']) {
+            expect(state.SlackMessages?.find((m) => m.ID === id)?.IsRead).toBe(true);
+        }
+
+        // Advance cursor beyond messages, then call MarkSlackChannelRead with no explicit cursor:
+        // LastReadTs MUST NEVER move backwards!
+        provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            LastReadTs: '1766655000.000000',
+        });
+        const noRewindRes = provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+        });
+        expect(noRewindRes.LastReadTs).toBe('1766655000.000000');
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766655000.000000');
+
+        // Explicit cursor argument MAY intentionally rewind LastReadTs
+        const explicitRewindRes = provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            LastReadTs: '1766649800.000500',
+        });
+        expect(explicitRewindRes.LastReadTs).toBe('1766649800.000500');
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766649800.000500');
     });
 });

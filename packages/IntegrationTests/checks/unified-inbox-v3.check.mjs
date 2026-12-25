@@ -1157,15 +1157,72 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         );
         assert.equal(teamsReplyRowRes.Results[0]?.SourceChannelKind, 'Teams', 'Teams reply MUST persist SourceChannelKind=Teams');
 
-        // Verify F-4 on live DB: Calendar RSVP updates event attendee response in source JSON driver!
+        // Verify F-1 & F-3 on live DB: Calendar RSVP via typed RO-3 Inbox.ReplyToThread enforces
+        // authoritative external organizer audience, rejects internal overrides / missing ack, and
+        // queues through the 10s Server Undo Outbox!
         const calConflictThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'cal-uibx-cal-002');
-        assert.ok(calConflictThread, 'Calendar conflict thread must exist');
-        const calRsvpRes = await inboxService.RespondToCalendarThread(provider, execUser, {
+        const calInternalThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'cal-uibx-cal-001');
+        assert.ok(calConflictThread && calInternalThread, 'Calendar threads must exist');
+
+        const calConflictDetail = await routeOp(provider, execUser, 'Inbox.GetThread', {
             ThreadID: calConflictThread.ID,
-            Response: 'Accept',
-            Comment: 'Confirmed via live IT RSVP check.',
         });
-        assert.equal(calRsvpRes.Success, true, calRsvpRes.ErrorMessage);
+        assert.equal(calConflictDetail.Found, true);
+        const expectedCalExtHash = ComputeAudienceHash(
+            [{ Address: 'elena.vance@northstar-partner.example', Role: 'To', IsExternal: true }],
+            process.env[INBOX_HMAC_SECRET_ENV],
+        );
+        assert.equal(
+            calConflictDetail.AudienceHash,
+            expectedCalExtHash,
+            'GetThread on Calendar event must return authoritative organizer AudienceHash',
+        );
+
+        // Internal-only recipient override on external Calendar event MUST be rejected!
+        const calInternalOverrideReject = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: calConflictThread.ID,
+            MessageKind: 'Reply',
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            BodyPlainText: 'Should reject internal override on external Calendar organizer.',
+            CalendarResponse: 'Accept',
+        });
+        assert.equal(
+            calInternalOverrideReject.Success,
+            false,
+            'External Calendar RSVP with internal-only recipient override MUST be rejected',
+        );
+
+        // External Calendar RSVP without ExpectedAudienceHash/ExternalAcknowledged MUST be rejected!
+        const calNoAckReject = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: calConflictThread.ID,
+            MessageKind: 'Reply',
+            BodyPlainText: 'Should reject external Calendar RSVP without ack.',
+            CalendarResponse: 'Accept',
+        });
+        assert.equal(
+            calNoAckReject.Success,
+            false,
+            'External Calendar RSVP without AudienceHash & ExternalAcknowledged MUST be rejected',
+        );
+
+        // Valid external Calendar RSVP via typed RO-3 Inbox.ReplyToThread queues in Undo Outbox & persists Accepted!
+        const calRsvpOut = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: calConflictThread.ID,
+            MessageKind: 'Reply',
+            BodyPlainText: 'Confirmed via live RO-3 CalendarResponse RSVP check.',
+            ExpectedAudienceHash: expectedCalExtHash,
+            ExternalAcknowledged: true,
+            CalendarResponse: 'Accept',
+        });
+        assert.equal(calRsvpOut.Success, true, calRsvpOut.ErrorMessage);
+        assert.equal(calRsvpOut.OutboxState, 'Queued Undo', 'Calendar RSVP must enter 10s Server Undo Outbox');
+        const flushedCalRsvp = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(flushedCalRsvp, 1, 'Calendar RSVP must flush cleanly after undo window');
+
         const diskAfterRsvp = new LocalJsonCommunicationProvider(tempMockDir).LoadOrSeedMailbox(
             UNIFIED_INBOX_WORLD.principals.exec.Email,
         );
@@ -1238,6 +1295,98 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         assert.equal(draftOut.Success, true, draftOut.ErrorMessage);
         assert.ok(draftOut.DraftMessageID, 'DraftReply must persist a draft message ID');
         record('check-2-ro3-full-round-trip-and-bidirectional-writeback');
+
+        // Check 2b (Cycle 3 F-3): Typed RO-3 Slack compose, Teams compose, and Calendar Draft -> SendDraft(CalendarResponse)
+        const slackComposeOut = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            Subject: '#exec-alignment',
+            BodyPlainText: 'RO-3 typed Slack ComposeTarget message.',
+            ComposeTarget: { Source: 'Slack', ChannelID: 'uibx-sl-exec' },
+        });
+        assert.equal(slackComposeOut.Success, true, slackComposeOut.ErrorMessage);
+        assert.equal(slackComposeOut.OutboxState, 'Queued Undo');
+
+        const teamsComposeOut = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            Subject: 'Claire & Marcus 1:1',
+            BodyPlainText: 'RO-3 typed Teams ComposeTarget message.',
+            ComposeTarget: { Source: 'Teams', ChatID: 'uibx-tm-1on1' },
+        });
+        assert.equal(teamsComposeOut.Success, true, teamsComposeOut.ErrorMessage);
+        assert.equal(teamsComposeOut.OutboxState, 'Queued Undo');
+
+        const calDraftOut = await inboxService.DraftReply(provider, execUser, {
+            ThreadID: calInternalThread.ID,
+            MessageKind: 'Reply',
+            Instructions: 'Tentative until slides are locked.',
+            PersistDraft: true,
+        });
+        assert.equal(calDraftOut.Success, true, calDraftOut.ErrorMessage);
+        assert.ok(calDraftOut.DraftMessageID);
+
+        const calDraftNoRsvp = await routeOp(provider, execUser, 'Inbox.SendDraft', {
+            MessageID: calDraftOut.DraftMessageID,
+        });
+        assert.equal(calDraftNoRsvp.Success, false, 'Calendar SendDraft without CalendarResponse MUST be rejected');
+
+        const calDraftSent = await routeOp(provider, execUser, 'Inbox.SendDraft', {
+            MessageID: calDraftOut.DraftMessageID,
+            CalendarResponse: 'TentativelyAccept',
+        });
+        assert.equal(calDraftSent.Success, true, calDraftSent.ErrorMessage);
+        assert.equal(calDraftSent.OutboxState, 'Queued Undo');
+
+        const flushedTypedOps = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(flushedTypedOps, 3, 'Typed RO-3 Slack compose, Teams compose, and Calendar SendDraft must flush cleanly');
+
+        const diskAfterTypedOps = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email);
+        assert.equal(
+            diskAfterTypedOps.SlackMessages?.some((m) => m.Body === 'RO-3 typed Slack ComposeTarget message.'),
+            true,
+            'RO-3 Slack ComposeTarget must persist to SlackMessages on disk',
+        );
+        assert.equal(
+            diskAfterTypedOps.TeamsMessages?.some((m) => m.Body === 'RO-3 typed Teams ComposeTarget message.'),
+            true,
+            'RO-3 Teams ComposeTarget must persist to TeamsMessages on disk',
+        );
+        const typedKindsRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Messages',
+                Fields: ['ID', 'SourceChannelKind'],
+                ExtraFilter: `ID IN ('${EscapeSQLString(slackComposeOut.MessageID)}', '${EscapeSQLString(teamsComposeOut.MessageID)}', '${EscapeSQLString(calRsvpOut.MessageID)}')`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(
+            typedKindsRes.Results.find((r) => UUIDsEqual(r.ID, slackComposeOut.MessageID))?.SourceChannelKind,
+            'Slack',
+            'RO-3 Slack ComposeTarget must persist SourceChannelKind=Slack',
+        );
+        assert.equal(
+            typedKindsRes.Results.find((r) => UUIDsEqual(r.ID, teamsComposeOut.MessageID))?.SourceChannelKind,
+            'Teams',
+            'RO-3 Teams ComposeTarget must persist SourceChannelKind=Teams',
+        );
+        assert.equal(
+            typedKindsRes.Results.find((r) => UUIDsEqual(r.ID, calRsvpOut.MessageID))?.SourceChannelKind,
+            'Calendar',
+            'RO-3 Calendar RSVP must persist SourceChannelKind=Calendar',
+        );
+        assert.equal(
+            diskAfterTypedOps.Events
+                .find((e) => e.ID === 'uibx-cal-001')
+                ?.Attendees.find((a) => a.Email.toLowerCase() === UNIFIED_INBOX_WORLD.principals.exec.Email)?.Response,
+            'Tentative',
+            'RO-3 Calendar SendDraft with TentativelyAccept must persist Tentative in source JSON',
+        );
+        record('check-2b-ro3-typed-slack-teams-compose-and-calendar-rsvp');
 
         // =====================================================================
         // CHECK 3: EXTERNAL-AUDIENCE GUARDRAIL (AudienceHash) + 10s UNDO OUTBOX

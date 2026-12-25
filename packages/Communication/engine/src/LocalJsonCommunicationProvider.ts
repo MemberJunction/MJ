@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { IndexByUUID, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     CloneLocalJsonMailboxState,
+    CompareSlackTs,
     MergeExternalAppendFilesIntoState,
     MergeUnseenLocalJsonBundle,
     NormalizeLocalJsonMailboxState,
@@ -2337,18 +2338,17 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         const isRead = params.IsRead !== false;
         const threadTs = params.ThreadTs?.trim() || null;
         const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
-        const latestTs =
-            params.LastReadTs ??
-            (targetMsgs.length > 0 ? targetMsgs[targetMsgs.length - 1].Ts : null);
-
+        const maxMsgTs = this.findHighestSlackTs(targetMsgs);
         const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
+        const latestTs = this.resolveSlackLastReadTs(params.LastReadTs, isRead, threadTs, maxMsgTs, channel);
+
         // Only update channel-level LastReadTs when acting on the channel-level thread (no ThreadTs).
         if (channel && !threadTs) {
-            channel.LastReadTs = isRead ? latestTs : null;
+            channel.LastReadTs = latestTs;
         }
         let updatedCount = 0;
         for (const msg of targetMsgs) {
-            if (!isRead || !latestTs || msg.Ts <= latestTs) {
+            if (!isRead || !latestTs || CompareSlackTs(msg.Ts, latestTs) <= 0) {
                 msg.IsRead = isRead;
                 updatedCount++;
             }
@@ -2361,6 +2361,37 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             UpdatedCount: updatedCount,
             LastReadTs: threadTs ? latestTs : (channel?.LastReadTs ?? latestTs),
         };
+    }
+
+    private findHighestSlackTs(messages: ReadonlyArray<LocalJsonStoredSlackMessage>): string | null {
+        let highest: string | null = null;
+        for (const msg of messages) {
+            if (msg.Ts && (!highest || CompareSlackTs(msg.Ts, highest) > 0)) {
+                highest = msg.Ts;
+            }
+        }
+        return highest;
+    }
+
+    private resolveSlackLastReadTs(
+        explicitCursor: string | undefined,
+        isRead: boolean,
+        threadTs: string | null,
+        maxMsgTs: string | null,
+        channel: LocalJsonStoredSlackChannel | undefined
+    ): string | null {
+        if (!isRead) {
+            return explicitCursor !== undefined ? explicitCursor : null;
+        }
+        if (explicitCursor !== undefined) {
+            return explicitCursor;
+        }
+        // Never move an existing channel LastReadTs backwards when MarkRead computes the cursor.
+        const existingTs = !threadTs ? (channel?.LastReadTs ?? null) : null;
+        if (existingTs && maxMsgTs) {
+            return CompareSlackTs(existingTs, maxMsgTs) >= 0 ? existingTs : maxMsgTs;
+        }
+        return maxMsgTs ?? existingTs;
     }
 
     /**

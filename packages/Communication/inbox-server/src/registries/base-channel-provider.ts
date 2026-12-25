@@ -52,6 +52,7 @@ import {
   ParseSlackThreadProviderId,
   ParseTeamsThreadProviderId,
   RecipientAddressSetsEqual,
+  ResolveLiveCalendarEventAudience,
   ResolveLiveSlackChannelAudience,
   ResolveLiveTeamsChatAudience,
   type LocalJsonVirtualSourceKind,
@@ -591,13 +592,29 @@ export abstract class BaseInboxChannelProvider {
 
   /**
    * Optional pre-queue outbound validation hook allowing drivers to reject unsupported operations
-   * (e.g. Calendar Forward, Calendar Reply without RSVP, Slack/Teams Forward with no matching target
-   * conversation, or unknown compose targets) cleanly BEFORE queueing into the outbox.
+   * (e.g. non-Email `ComposeTarget`, `CalendarResponse`, Calendar Forward, Slack/Teams Forward with
+   * no matching target conversation, or unknown compose targets) cleanly BEFORE looking up/creating
+   * a thread or queueing into the outbox.
+   *
+   * Base default fails closed: rejects any non-Email `ComposeTarget` and any `CalendarResponse`
+   * unless a subclass explicitly overrides and supports them.
    */
   public async ValidateOutboundDispatch(
     _ctx: InboxChannelProviderContext,
-    _input: InboxOutboundValidationInput,
+    input: InboxOutboundValidationInput,
   ): Promise<InboxOutboundValidationResult> {
+    if (input.ComposeTarget && input.ComposeTarget.Source !== 'Email') {
+      return {
+        Valid: false,
+        ErrorMessage: `Channel driver '${this.DriverClass}' does not support ComposeTarget.Source '${input.ComposeTarget.Source}'.`,
+      };
+    }
+    if (input.CalendarResponse) {
+      return {
+        Valid: false,
+        ErrorMessage: `Channel driver '${this.DriverClass}' does not support CalendarResponse RSVP operations.`,
+      };
+    }
     return { Valid: true };
   }
 
@@ -2613,30 +2630,41 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     const live =
       target.Source === 'Slack'
         ? ResolveLiveSlackChannelAudience(state, target.ConversationID, mailbox, internalDomains)
-        : ResolveLiveTeamsChatAudience(state, target.ConversationID, mailbox, internalDomains);
+        : target.Source === 'Teams'
+          ? ResolveLiveTeamsChatAudience(state, target.ConversationID, mailbox, internalDomains)
+          : ResolveLiveCalendarEventAudience(state, target.ConversationID, mailbox, internalDomains);
 
     if (!live.Found) {
+      const noun = target.Source === 'Calendar' ? 'Calendar event' : `${target.Source} conversation`;
       return {
         Authoritative: true,
         Recipients: [],
-        ErrorMessage: `${target.Source} conversation '${target.ConversationID}' was not found in mailbox '${mailbox}'.`,
+        ErrorMessage: `${noun} '${target.ConversationID}' was not found in mailbox '${mailbox}'.`,
       };
     }
     if (live.Recipients.length === 0) {
+      const detail =
+        target.Source === 'Calendar'
+          ? `Calendar event '${target.ConversationID}' has no other organizer or attendees to receive the RSVP response.`
+          : `${target.Source} conversation '${target.ConversationID}' has no other participants to receive the message.`;
       return {
         Authoritative: true,
         Recipients: [],
-        ErrorMessage: `${target.Source} conversation '${target.ConversationID}' has no other participants to receive the message.`,
+        ErrorMessage: detail,
       };
     }
 
     const requested = input.RequestedRecipients ?? [];
     if (requested.length > 0 && !RecipientAddressSetsEqual(requested, live.Recipients)) {
       const liveSummary = live.Recipients.map((r) => r.Address).join(', ');
+      const detail =
+        target.Source === 'Calendar'
+          ? `Recipient override does not match the live Calendar event audience [${liveSummary}]. Calendar RSVPs are addressed to the event organizer (or attendees when you are the organizer).`
+          : `Recipient override does not match the live ${target.Source} conversation audience [${liveSummary}]. Posts to a ${target.Source} conversation are visible to every participant; use Forward to send to a different conversation.`;
       return {
         Authoritative: true,
         Recipients: live.Recipients,
-        ErrorMessage: `Recipient override does not match the live ${target.Source} conversation audience [${liveSummary}]. Posts to a ${target.Source} conversation are visible to every participant; use Forward to send to a different conversation.`,
+        ErrorMessage: detail,
       };
     }
 
@@ -2651,6 +2679,19 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     const calEventId = input.ThreadProviderID ? ParseCalendarThreadProviderId(input.ThreadProviderID) : null;
     const slackTarget = input.ThreadProviderID ? ParseSlackThreadProviderId(input.ThreadProviderID) : null;
     const teamsChatId = input.ThreadProviderID ? ParseTeamsThreadProviderId(input.ThreadProviderID) : null;
+
+    if (hasNonEmailCompose && input.CalendarResponse) {
+      return {
+        Valid: false,
+        ErrorMessage: 'CalendarResponse cannot be combined with a Slack or Teams ComposeTarget.',
+      };
+    }
+    if (input.CalendarResponse && !calEventId) {
+      return {
+        Valid: false,
+        ErrorMessage: 'CalendarResponse is only supported on Calendar event threads.',
+      };
+    }
     if (!hasNonEmailCompose && !calEventId && !slackTarget && !teamsChatId) {
       return { Valid: true };
     }
@@ -2664,7 +2705,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
 
     if (input.ThreadProviderID) {
       if (calEventId) {
-        return this.validateCalendarDispatch(state, mailbox, input.ThreadProviderID, calEventId, input);
+        return this.validateCalendarDispatch(ctx, state, mailbox, input.ThreadProviderID, calEventId, input);
       }
 
       if (slackTarget) {
@@ -2754,7 +2795,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     if (input.ThreadProviderID) {
       const calEventId = ParseCalendarThreadProviderId(input.ThreadProviderID);
       if (calEventId) {
-        return this.dispatchCalendarMessage(driver, credentials, mailbox, input.ThreadProviderID, calEventId, input);
+        return this.dispatchCalendarMessage(ctx, driver, credentials, mailbox, input.ThreadProviderID, calEventId, input);
       }
       const slackTarget = ParseSlackThreadProviderId(input.ThreadProviderID);
       if (slackTarget) {
@@ -2795,7 +2836,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     threadProviderId: string | null | undefined,
     composeTarget: InboxComposeTarget | null | undefined,
     messageKind: MJInboxMessageEntity['MessageKind'],
-  ): { Source: 'Slack' | 'Teams'; ConversationID: string } | null {
+  ): { Source: 'Slack' | 'Teams' | 'Calendar'; ConversationID: string } | null {
     if (composeTarget?.Source === 'Slack') {
       return { Source: 'Slack', ConversationID: composeTarget.ChannelID.trim() };
     }
@@ -2804,6 +2845,10 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
     if (messageKind === 'Forward' || !threadProviderId) {
       return null;
+    }
+    const calEventId = ParseCalendarThreadProviderId(threadProviderId);
+    if (calEventId) {
+      return { Source: 'Calendar', ConversationID: calEventId };
     }
     const slack = ParseSlackThreadProviderId(threadProviderId);
     if (slack) {
@@ -2844,14 +2889,15 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
   }
 
   private validateCalendarDispatch(
+    ctx: InboxChannelProviderContext,
     state: ReturnType<LocalJsonCommunicationProvider['LoadOrSeedMailbox']>,
     mailbox: string,
     threadProviderId: string,
     eventId: string,
     input: InboxOutboundValidationInput,
   ): InboxOutboundValidationResult {
-    const exists = state.Events.some((e) => UUIDsEqual(e.ID, eventId));
-    if (!exists) {
+    const live = ResolveLiveCalendarEventAudience(state, eventId, mailbox, ctx.InternalDomains ?? []);
+    if (!live.Found) {
       return {
         Valid: false,
         ErrorMessage: `Calendar event '${eventId}' was not found in mailbox '${mailbox}'.`,
@@ -2866,13 +2912,27 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     if (!input.CalendarResponse) {
       return {
         Valid: false,
-        ErrorMessage: `Calendar event thread '${threadProviderId}' requires an explicit CalendarResponse ('Accept' | 'TentativelyAccept' | 'Decline') or RespondToCalendarThread().`,
+        ErrorMessage: `Calendar event thread '${threadProviderId}' requires an explicit CalendarResponse ('Accept' | 'TentativelyAccept' | 'Decline').`,
+      };
+    }
+    if (live.Recipients.length === 0) {
+      return {
+        Valid: false,
+        ErrorMessage: `Calendar event '${eventId}' has no other organizer or attendees to receive the RSVP response.`,
+      };
+    }
+    if (input.Recipients.length === 0 || !RecipientAddressSetsEqual(input.Recipients, live.Recipients)) {
+      const liveSummary = live.Recipients.map((r) => r.Address).join(', ');
+      return {
+        Valid: false,
+        ErrorMessage: `Calendar RSVP recipients must match the live event audience [${liveSummary}].`,
       };
     }
     return { Valid: true };
   }
 
   private async dispatchCalendarMessage(
+    ctx: InboxChannelProviderContext,
     driver: LocalJsonCommunicationProvider,
     credentials: LocalJsonCommunicationCredentials,
     mailbox: string,
@@ -2890,6 +2950,22 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     if (!input.CalendarResponse) {
       throw new InboxChannelError(
         `Calendar event thread '${threadProviderId}' requires an explicit CalendarResponse ('Accept' | 'TentativelyAccept' | 'Decline').`,
+        'Disconnected',
+        'Definite',
+      );
+    }
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const live = ResolveLiveCalendarEventAudience(state, eventId, mailbox, ctx.InternalDomains ?? []);
+    if (!live.Found) {
+      throw new InboxChannelError(
+        `Calendar event '${eventId}' was not found in mailbox '${mailbox}'.`,
+        'Disconnected',
+        'Definite',
+      );
+    }
+    if (live.Recipients.length === 0 || input.Recipients.length === 0 || !RecipientAddressSetsEqual(input.Recipients, live.Recipients)) {
+      throw new InboxChannelError(
+        `Calendar RSVP blocked: recipients do not match the live event audience for event '${eventId}'.`,
         'Disconnected',
         'Definite',
       );

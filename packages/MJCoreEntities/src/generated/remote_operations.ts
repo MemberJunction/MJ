@@ -1009,6 +1009,11 @@ export interface InboxCancelUndoOutboxInput {
   MessageID: string;
 }
 
+/** Input for `Inbox.DiscardDraft`. */
+export interface InboxDiscardDraftInput {
+  MessageID: string;
+}
+
 /** Input for `Inbox.DraftReply`. */
 export interface InboxDraftReplyInput {
   ThreadID: string;
@@ -1146,6 +1151,9 @@ export interface InboxPreviewPromotionOutput {
   ErrorMessage?: string;
 }
 
+/** Calendar RSVP decision for `Inbox.ReplyToThread` and `Inbox.SendDraft` on Calendar threads. */
+export type InboxCalendarRsvpResponseInput = 'Accept' | 'TentativelyAccept' | 'Decline';
+
 /** Input for `Inbox.ReplyToThread`. */
 export interface InboxReplyToThreadInput {
   ThreadID: string;
@@ -1156,6 +1164,7 @@ export interface InboxReplyToThreadInput {
   BodyHTML?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
+  CalendarResponse?: InboxCalendarRsvpResponseInput;
 }
 
 /** Output of `Inbox.SendMessage` and `Inbox.ReplyToThread`. */
@@ -1259,39 +1268,25 @@ export interface InboxSendDraftInput {
   RecipientsJSON?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
+  CalendarResponse?: InboxCalendarRsvpResponseInput;
 }
 
-/** Input for `Inbox.DiscardDraft`. */
-export interface InboxDiscardDraftInput {
-  MessageID: string;
-}
-
-/** Input for `Inbox.UpdateDraft`. */
-export interface InboxUpdateDraftInput {
-  MessageID: string;
-  Subject?: string;
-  BodyPlainText?: string;
-  BodyHTML?: string;
-  RecipientsJSON?: string;
-}
-
-/** Output for `Inbox.UpdateDraft`. */
-export interface InboxUpdateDraftOutput {
-  Success: boolean;
-  MessageID?: string;
-  AudienceHash?: string;
-  ErrorMessage?: string;
-}
+/** Channel-specific compose target for multi-source `Inbox.SendMessage` calls. */
+export type InboxComposeTargetInput =
+  | { Source: 'Email' }
+  | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
+  | { Source: 'Teams'; ChatID: string };
 
 /** Input for `Inbox.SendMessage`. */
 export interface InboxSendMessageInput {
   AccountID: string;
-  RecipientsJSON: string;
+  RecipientsJSON?: string;
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
+  ComposeTarget?: InboxComposeTargetInput;
 }
 
 /** Input for `Inbox.SubmitLinkFeedback`. */
@@ -1314,6 +1309,23 @@ export interface InboxSyncAccountOutput {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.UpdateDraft`. */
+export interface InboxUpdateDraftInput {
+  MessageID: string;
+  Subject?: string;
+  BodyPlainText?: string;
+  BodyHTML?: string;
+  RecipientsJSON?: string;
+}
+
+/** Output for `Inbox.UpdateDraft`. */
+export interface InboxUpdateDraftOutput {
+  Success: boolean;
+  MessageID?: string;
+  AudienceHash?: string;
   ErrorMessage?: string;
 }
 
@@ -4338,7 +4350,7 @@ export class InboxReplyToThreadOperation extends BaseRemotableOperation<InboxRep
     public readonly OperationKey = "Inbox.ReplyToThread";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_9c5be8f71d3f48da";
+    public readonly ContractFingerprint = "ro_fp_4154c7b46d5d0f1d";
 }
 
 // ============================================================
@@ -4418,7 +4430,7 @@ export class InboxSendDraftOperation extends BaseRemotableOperation<InboxSendDra
     public readonly OperationKey = "Inbox.SendDraft";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_60e7804e5d66bd68";
+    public readonly ContractFingerprint = "ro_fp_a5efe9530ad801fa";
 }
 
 // ============================================================
@@ -4434,7 +4446,7 @@ export class InboxSendMessageOperation extends BaseRemotableOperation<InboxSendM
     public readonly OperationKey = "Inbox.SendMessage";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_4726c6475ea5af25";
+    public readonly ContractFingerprint = "ro_fp_6720c5bbf07463d5";
 }
 
 // ============================================================

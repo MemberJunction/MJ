@@ -1,14 +1,15 @@
 import path from 'node:path';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { MJInboxMessageEntity } from '@memberjunction/core-entities';
-import type {
-  LocalJsonMailboxState,
-  LocalJsonStoredEvent,
-  LocalJsonStoredMessage,
-  LocalJsonStoredSlackChannel,
-  LocalJsonStoredSlackMessage,
-  LocalJsonStoredTeamsChat,
-  LocalJsonStoredTeamsMessage,
+import {
+  CompareSlackTs,
+  type LocalJsonMailboxState,
+  type LocalJsonStoredEvent,
+  type LocalJsonStoredMessage,
+  type LocalJsonStoredSlackChannel,
+  type LocalJsonStoredSlackMessage,
+  type LocalJsonStoredTeamsChat,
+  type LocalJsonStoredTeamsMessage,
 } from '@memberjunction/communication-engine';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
 import type { InboxChannelCapabilities, InboxComposeTarget } from './base-channel-provider.js';
@@ -365,7 +366,9 @@ function mapSlackMessages(
     const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
     const isThreaded = Boolean(msg.ThreadTs && msg.ThreadTs.trim().length > 0);
     // Channel-level LastReadTs applies only to channel-level messages, never to separate threads.
-    const readByCursor = Boolean(!isThreaded && channel?.LastReadTs && msg.Ts <= channel.LastReadTs);
+    const readByCursor = Boolean(
+      !isThreaded && channel?.LastReadTs && CompareSlackTs(msg.Ts, channel.LastReadTs) <= 0,
+    );
     const isRead = msg.IsRead ?? (isOutbound || readByCursor);
     // Threaded messages never inherit channel-level IsArchived, and new unread inbound messages
     // always arrive as Open (IsArchived=false) unless explicitly archived on the message itself.
@@ -578,6 +581,65 @@ function buildLiveRecipientsFromParticipants(
     });
   }
   return ClassifyRecipientsServerSide(raw, internalDomains);
+}
+
+/**
+ * Resolve the authoritative live audience for a Calendar RSVP on a Fake Calendar event:
+ * - When the mailbox owner is NOT the organizer: the event organizer (normal attendee RSVP).
+ * - When the mailbox owner IS the organizer: all non-self event attendees.
+ */
+export function ResolveLiveCalendarEventAudience(
+  state: LocalJsonMailboxState,
+  eventId: string,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): { Found: boolean; Recipients: InboxRecipient[] } {
+  const evt = (state.Events ?? []).find((e) => UUIDsEqual(e.ID, eventId));
+  if (!evt) {
+    return { Found: false, Recipients: [] };
+  }
+  const normalizedSelf = mailbox.trim().toLowerCase();
+  const organizerEmail = (evt.Organizer ?? '').trim();
+  const organizerKey = organizerEmail.toLowerCase();
+
+  if (organizerEmail && organizerKey !== normalizedSelf) {
+    const organizerAttendee = (evt.Attendees ?? []).find(
+      (a) => a.Email.trim().toLowerCase() === organizerKey,
+    );
+    return {
+      Found: true,
+      Recipients: ClassifyRecipientsServerSide(
+        [
+          {
+            Address: organizerEmail,
+            Name: organizerAttendee?.Name,
+            Role: 'To',
+            IsExternal: false,
+          },
+        ],
+        internalDomains,
+      ),
+    };
+  }
+
+  const seen = new Set<string>();
+  const raw: InboxRecipient[] = [];
+  for (const attendee of evt.Attendees ?? []) {
+    const email = attendee.Email.trim();
+    const key = email.toLowerCase();
+    if (!email || key === normalizedSelf || seen.has(key)) continue;
+    seen.add(key);
+    raw.push({
+      Address: email,
+      Name: attendee.Name,
+      Role: attendee.Required ? 'To' : 'CC',
+      IsExternal: false,
+    });
+  }
+  return {
+    Found: true,
+    Recipients: ClassifyRecipientsServerSide(raw, internalDomains),
+  };
 }
 
 /**

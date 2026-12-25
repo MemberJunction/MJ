@@ -59,6 +59,7 @@ import {
 } from '../promotion/promotion-service.js';
 import { EvaluateDeterministicRules, type InboxRuleRecord } from '../rules/deterministic-rule-engine.js';
 import {
+  BaseInboxChannelProvider,
   BuildCanonicalReplyAudience,
   ClassifyProviderFailureKind,
   ClassifyRecipientsServerSide,
@@ -68,10 +69,11 @@ import {
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxCalendarRsvpResponse,
-  type InboxCalendarRsvpResult,
   type InboxChannelProviderContext,
   type InboxComposeTarget,
+  type InboxConversationAudienceResult,
   type InboxDispatchFailureKind,
+  type InboxOutboundValidationResult,
 } from '../registries/base-channel-provider.js';
 import { BuildComposeTargetProviderThreadId } from '../registries/local-json-multisource-helpers.js';
 import {
@@ -982,48 +984,21 @@ export class InboxService {
       };
     });
 
-    let canonicalReply = BuildCanonicalReplyAudience(
+    const canonicalReply = BuildCanonicalReplyAudience(
       rawMessages,
       'Reply',
       account?.AddressOrHandle ?? user.Email,
       [],
       resolvedPolicy.EffectivePolicy.InternalDomains,
     );
-
-    let audienceHash: string | null = null;
-    if (account) {
-      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
-      if (channelType) {
-        const driver = this.ChannelRegistry.ResolveDriver(channelType);
-        const channelCtx = this.buildChannelContext(
-          provider,
-          user,
-          channelType,
-          account,
-          resolvedPolicy.EffectivePolicy.InternalDomains,
-        );
-        const liveAudience =
-          typeof driver.ResolveConversationReplyAudience === 'function'
-            ? await driver.ResolveConversationReplyAudience(channelCtx, {
-                ThreadProviderID: rawThread.ProviderThreadID,
-                MessageKind: 'Reply',
-              })
-            : null;
-        if (liveAudience?.Authoritative && !liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
-          canonicalReply = liveAudience.Recipients;
-        }
-        if (canonicalReply.length > 0) {
-          audienceHash = driver.ResolveReplyAudience(
-            canonicalReply,
-            this.hmacSecret,
-            resolvedPolicy.EffectivePolicy.InternalDomains,
-          ).AudienceHash;
-        }
-      }
-    }
-    if (!audienceHash && canonicalReply.length > 0) {
-      audienceHash = ComputeAudienceHash(canonicalReply, this.hmacSecret);
-    }
+    const audienceHash = await this.resolveNonFatalThreadAudienceHash(
+      provider,
+      user,
+      account,
+      rawThread.ProviderThreadID,
+      canonicalReply,
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+    );
 
     const thread = IsSharedGrant
       ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
@@ -1108,33 +1083,26 @@ export class InboxService {
       const rawKind = input.MessageKind ?? 'Reply';
       const finalKind: MJInboxMessageEntity['MessageKind'] =
         rawKind === 'Reply All' || rawKind === 'Forward' || rawKind === 'Original' ? rawKind : 'Reply';
-      let canonicalRecipients = BuildCanonicalReplyAudience(
+      const fallbackRecipients = BuildCanonicalReplyAudience(
         data.Messages,
         finalKind,
         account?.AddressOrHandle ?? user.Email,
         [],
         policy.EffectivePolicy.InternalDomains,
       );
-      if (account && channelType && (finalKind === 'Reply' || finalKind === 'Reply All')) {
-        const driver = this.ChannelRegistry.ResolveDriver(channelType);
-        const channelCtx = this.buildChannelContext(
-          provider,
-          user,
-          channelType,
-          account,
-          policy.EffectivePolicy.InternalDomains,
-        );
-        const liveAudience =
-          typeof driver.ResolveConversationReplyAudience === 'function'
-            ? await driver.ResolveConversationReplyAudience(channelCtx, {
-                ThreadProviderID: data.Thread.ProviderThreadID,
-                MessageKind: finalKind,
-              })
-            : null;
-        if (liveAudience?.Authoritative && !liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
-          canonicalRecipients = liveAudience.Recipients;
-        }
-      }
+      const canonicalRecipients =
+        finalKind === 'Reply' || finalKind === 'Reply All'
+          ? await this.resolveNonFatalDraftAudience(
+              provider,
+              user,
+              account,
+              channelType,
+              data.Thread.ProviderThreadID,
+              finalKind,
+              fallbackRecipients,
+              policy.EffectivePolicy.InternalDomains,
+            )
+          : fallbackRecipients;
       const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
       msg.ThreadID = data.Thread.ID;
       msg.AccountID = data.Thread.AccountID;
@@ -1227,7 +1195,9 @@ export class InboxService {
 
   /**
    * Record a Calendar RSVP response (`Accept`, `TentativelyAccept`, `Decline`) for a synced
-   * Calendar thread via its registered channel provider.
+   * Calendar thread. Routes through {@link SendOrReply} so Calendar RSVPs enforce authoritative
+   * organizer/attendee audience resolution, `AudienceHash` TOCTOU verification, `ExternalAcknowledged`,
+   * 3-tier monotonic governance, Server Undo Outbox, and audit trail persistence.
    */
   public async RespondToCalendarThread(
     provider: IMetadataProvider,
@@ -1236,43 +1206,26 @@ export class InboxService {
       ThreadID: string;
       Response: InboxCalendarRsvpResponse;
       Comment?: string;
+      ExpectedAudienceHash?: string;
+      ExternalAcknowledged?: boolean;
+      TrustedAgentID?: string | null;
+      TrustedAgentRunID?: string | null;
+      ActionExecutionLogID?: string | null;
+      ForceAgentGovernance?: boolean;
     },
-  ): Promise<InboxCalendarRsvpResult> {
-    const access = await this.LoadAccessibleThread(provider, user, input.ThreadID);
-    if (!access) {
-      return { Success: false, ErrorMessage: `Thread '${input.ThreadID}' not found or not accessible to caller.` };
-    }
-    const thread = access.Thread;
-    const account = await this.loadAccount(provider, user, thread.AccountID);
-    if (!account || !account.IsActive) {
-      return { Success: false, ErrorMessage: 'Inbox account not found or inactive.' };
-    }
-    if (!this.canSendFromAccount(user, account)) {
-      return { Success: false, ErrorMessage: `Caller lacks send grant on account '${account.DisplayLabel}'.` };
-    }
-    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
-    if (!channelType || !channelType.IsActive) {
-      return { Success: false, ErrorMessage: 'Channel type not found or inactive.' };
-    }
-    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-    const driver = this.ChannelRegistry.ResolveDriver(channelType);
-    const channelCtx = this.buildChannelContext(
-      provider,
-      user,
-      channelType,
-      account,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
-    );
-    if (typeof driver.RespondToCalendarEvent !== 'function') {
-      return {
-        Success: false,
-        ErrorMessage: `Channel driver '${driver.DriverClass}' does not support Calendar RSVP responses.`,
-      };
-    }
-    return driver.RespondToCalendarEvent(channelCtx, {
-      ThreadProviderID: thread.ProviderThreadID,
-      Response: input.Response,
-      Comment: input.Comment,
+  ): Promise<InboxSendOutcome> {
+    return this.SendOrReply(provider, user, {
+      ThreadID: input.ThreadID,
+      MessageKind: 'Reply',
+      Subject: '',
+      BodyPlainText: input.Comment ?? '',
+      ExpectedAudienceHash: input.ExpectedAudienceHash,
+      ExternalAcknowledged: input.ExternalAcknowledged,
+      CalendarResponse: input.Response,
+      TrustedAgentID: input.TrustedAgentID,
+      TrustedAgentRunID: input.TrustedAgentRunID,
+      ActionExecutionLogID: input.ActionExecutionLogID,
+      ForceAgentGovernance: input.ForceAgentGovernance,
     });
   }
 
@@ -1388,15 +1341,6 @@ export class InboxService {
       return { Success: false, OutboxState: 'None', ErrorMessage: `Channel type '${channelType.Name}' is inactive.` };
     }
 
-    const composeTargetProviderThreadId = BuildComposeTargetProviderThreadId(input.ComposeTarget);
-    if (!existingThread && composeTargetProviderThreadId) {
-      existingThread = await this.findThreadByProviderThreadId(provider, user, account, composeTargetProviderThreadId);
-      if (existingThread) {
-        existingThreadIsShared = account.AccountScope === 'Org Shared';
-        threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared);
-      }
-    }
-
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
     const channelCtx = this.buildChannelContext(
@@ -1407,15 +1351,79 @@ export class InboxService {
       resolvedPolicy.EffectivePolicy.InternalDomains,
     );
 
-    const liveConversationAudience =
-      typeof driver.ResolveConversationReplyAudience === 'function'
-        ? await driver.ResolveConversationReplyAudience(channelCtx, {
-            ThreadProviderID: existingThread?.ProviderThreadID ?? null,
-            MessageKind: input.MessageKind,
-            RequestedRecipients: callerRecipients,
-            ComposeTarget: input.ComposeTarget,
-          })
-        : null;
+    // Reject unsupported non-Email ComposeTarget BEFORE looking up or creating any thread
+    // so drivers without ComposeTarget support fail closed with zero DB lookups or writes.
+    if (input.ComposeTarget && input.ComposeTarget.Source !== 'Email') {
+      let targetValidation: InboxOutboundValidationResult;
+      try {
+        targetValidation =
+          typeof driver.ValidateOutboundDispatch === 'function'
+            ? await driver.ValidateOutboundDispatch(channelCtx, {
+                ThreadProviderID: existingThread?.ProviderThreadID ?? null,
+                MessageKind: input.MessageKind,
+                Recipients: callerRecipients,
+                ComposeTarget: input.ComposeTarget,
+                CalendarResponse: input.CalendarResponse,
+              })
+            : {
+                Valid: false,
+                ErrorMessage: `Channel driver '${driver.DriverClass}' does not support ComposeTarget.Source '${input.ComposeTarget.Source}'.`,
+              };
+      } catch (err) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
+      if (!targetValidation.Valid) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage:
+            targetValidation.ErrorMessage || 'Outbound compose target is not supported by this channel.',
+        };
+      }
+    }
+
+    const composeTargetProviderThreadId = BuildComposeTargetProviderThreadId(input.ComposeTarget);
+    if (
+      existingThread &&
+      composeTargetProviderThreadId &&
+      existingThread.ProviderThreadID !== composeTargetProviderThreadId
+    ) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: 'ComposeTarget cannot be combined with a different existing ThreadID.',
+      };
+    }
+    if (!existingThread && composeTargetProviderThreadId) {
+      existingThread = await this.findThreadByProviderThreadId(provider, user, account, composeTargetProviderThreadId);
+      if (existingThread) {
+        existingThreadIsShared = account.AccountScope === 'Org Shared';
+        threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared);
+      }
+    }
+
+    let liveConversationAudience: InboxConversationAudienceResult | null = null;
+    try {
+      liveConversationAudience =
+        typeof driver.ResolveConversationReplyAudience === 'function'
+          ? await driver.ResolveConversationReplyAudience(channelCtx, {
+              ThreadProviderID: existingThread?.ProviderThreadID ?? null,
+              MessageKind: input.MessageKind,
+              RequestedRecipients: callerRecipients,
+              ComposeTarget: input.ComposeTarget,
+            })
+          : null;
+    } catch (err) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
     if (liveConversationAudience?.ErrorMessage) {
       return {
         Success: false,
@@ -1456,16 +1464,25 @@ export class InboxService {
     const hasExternal = resolvedAudience.HasExternalRecipient;
     const audienceHash = resolvedAudience.AudienceHash;
 
-    const dispatchValidation =
-      typeof driver.ValidateOutboundDispatch === 'function'
-        ? await driver.ValidateOutboundDispatch(channelCtx, {
-            ThreadProviderID: existingThread?.ProviderThreadID ?? null,
-            MessageKind: input.MessageKind,
-            Recipients: recipients,
-            ComposeTarget: input.ComposeTarget,
-            CalendarResponse: input.CalendarResponse,
-          })
-        : { Valid: true };
+    let dispatchValidation: InboxOutboundValidationResult = { Valid: true };
+    try {
+      if (typeof driver.ValidateOutboundDispatch === 'function') {
+        dispatchValidation = await driver.ValidateOutboundDispatch(channelCtx, {
+          ThreadProviderID: existingThread?.ProviderThreadID ?? null,
+          MessageKind: input.MessageKind,
+          Recipients: recipients,
+          ComposeTarget: input.ComposeTarget,
+          CalendarResponse: input.CalendarResponse,
+        });
+      }
+    } catch (err) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        AudienceHash: audienceHash,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
     if (!dispatchValidation.Valid) {
       return {
         Success: false,
@@ -1922,6 +1939,7 @@ export class InboxService {
       ExpectedAudienceHash?: string;
       ExternalAcknowledged?: boolean;
       Recipients?: unknown;
+      CalendarResponse?: InboxCalendarRsvpResponse | null;
     },
   ): Promise<InboxSendOutcome> {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
@@ -1948,6 +1966,7 @@ export class InboxService {
     if (options?.Subject !== undefined) baseWriteFields.push('Subject');
     if (options?.BodyPlainText !== undefined) baseWriteFields.push('BodyPlainText');
     if (options?.BodyHTML !== undefined) baseWriteFields.push('BodyHTML');
+    if (options?.CalendarResponse !== undefined) baseWriteFields.push('MetadataJSON');
     const initialFlsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', baseWriteFields);
     if (initialFlsErr) {
       return { Success: false, OutboxState: 'None', ErrorMessage: initialFlsErr };
@@ -2000,6 +2019,7 @@ export class InboxService {
         : [];
       const draftComposeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
       const draftCalendarResponse = parseCalendarResponseFromMetadata(msg.MetadataJSON);
+      const effectiveCalendarResponse = options?.CalendarResponse ?? draftCalendarResponse;
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const channelCtx = this.buildChannelContext(
         provider,
@@ -2023,15 +2043,20 @@ export class InboxService {
         explicitValidatedForConversation = storedRecipients;
       }
 
-      const liveConversationAudience =
-        typeof driver.ResolveConversationReplyAudience === 'function'
-          ? await driver.ResolveConversationReplyAudience(channelCtx, {
-              ThreadProviderID: draftThread?.ProviderThreadID ?? null,
-              MessageKind: msg.MessageKind,
-              RequestedRecipients: explicitValidatedForConversation,
-              ComposeTarget: draftComposeTarget,
-            })
-          : null;
+      let liveConversationAudience: InboxConversationAudienceResult | null = null;
+      try {
+        liveConversationAudience =
+          typeof driver.ResolveConversationReplyAudience === 'function'
+            ? await driver.ResolveConversationReplyAudience(channelCtx, {
+                ThreadProviderID: draftThread?.ProviderThreadID ?? null,
+                MessageKind: msg.MessageKind,
+                RequestedRecipients: explicitValidatedForConversation,
+                ComposeTarget: draftComposeTarget,
+              })
+            : null;
+      } catch (err) {
+        return { Success: false, OutboxState: 'None', ErrorMessage: err instanceof Error ? err.message : String(err) };
+      }
       if (liveConversationAudience?.ErrorMessage) {
         return { Success: false, OutboxState: 'None', ErrorMessage: liveConversationAudience.ErrorMessage };
       }
@@ -2067,16 +2092,25 @@ export class InboxService {
       const hasExternal = classified.some((r) => r.IsExternal);
       const audienceHash = ComputeAudienceHash(classified, this.hmacSecret);
 
-      const draftValidation =
-        typeof driver.ValidateOutboundDispatch === 'function'
-          ? await driver.ValidateOutboundDispatch(channelCtx, {
-              ThreadProviderID: draftThread?.ProviderThreadID ?? null,
-              MessageKind: msg.MessageKind,
-              Recipients: classified,
-              ComposeTarget: draftComposeTarget,
-              CalendarResponse: draftCalendarResponse,
-            })
-          : { Valid: true };
+      let draftValidation: InboxOutboundValidationResult = { Valid: true };
+      try {
+        if (typeof driver.ValidateOutboundDispatch === 'function') {
+          draftValidation = await driver.ValidateOutboundDispatch(channelCtx, {
+            ThreadProviderID: draftThread?.ProviderThreadID ?? null,
+            MessageKind: msg.MessageKind,
+            Recipients: classified,
+            ComposeTarget: draftComposeTarget,
+            CalendarResponse: effectiveCalendarResponse,
+          });
+        }
+      } catch (err) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          AudienceHash: audienceHash,
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
       if (!draftValidation.Valid) {
         return {
           Success: false,
@@ -2161,6 +2195,11 @@ export class InboxService {
           record.OutboxSendsAt = sendsAt;
           record.OutboxError = null;
           record.GovernanceDecisionJSON = JSON.stringify(decision);
+          if (options?.CalendarResponse !== undefined && effectiveCalendarResponse) {
+            record.MetadataJSON = MergeInboxMetadataJson(record.MetadataJSON, {
+              calendarResponse: effectiveCalendarResponse,
+            });
+          }
         },
       );
       if (!writeRes.Success) {
@@ -3748,33 +3787,23 @@ export class InboxService {
           LoadAndResolveEffectiveInboxPolicy(provider, user),
         ]);
         const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
-        let canonicalAudience = BuildCanonicalReplyAudience(
+        const fallbackAudience = BuildCanonicalReplyAudience(
           threadMessages,
           'Reply',
           account?.AddressOrHandle ?? user.Email,
           [],
           resolvedPolicy.EffectivePolicy.InternalDomains,
         );
-        if (account && channelType) {
-          const driver = this.ChannelRegistry.ResolveDriver(channelType);
-          const channelCtx = this.buildChannelContext(
-            provider,
-            user,
-            channelType,
-            account,
-            resolvedPolicy.EffectivePolicy.InternalDomains,
-          );
-          const liveAudience =
-            typeof driver.ResolveConversationReplyAudience === 'function'
-              ? await driver.ResolveConversationReplyAudience(channelCtx, {
-                  ThreadProviderID: thread.ProviderThreadID,
-                  MessageKind: 'Reply',
-                })
-              : null;
-          if (liveAudience?.Authoritative && !liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
-            canonicalAudience = liveAudience.Recipients;
-          }
-        }
+        const canonicalAudience = await this.resolveNonFatalDraftAudience(
+          provider,
+          user,
+          account,
+          channelType,
+          thread.ProviderThreadID,
+          'Reply',
+          fallbackAudience,
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+        );
         const draft = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
         draft.ThreadID = thread.ID;
         draft.AccountID = thread.AccountID;
@@ -3915,15 +3944,26 @@ export class InboxService {
 
     const rawRecipients = parseRecipientsStrict(msg.RecipientsJSON);
     let classified = ClassifyRecipientsServerSide(rawRecipients, resolvedPolicy.EffectivePolicy.InternalDomains);
-    const liveConversationAudience =
-      typeof driver.ResolveConversationReplyAudience === 'function'
-        ? await driver.ResolveConversationReplyAudience(channelCtx, {
-            ThreadProviderID: threadProviderId,
-            MessageKind: msg.MessageKind,
-            RequestedRecipients: classified,
-            ComposeTarget: composeTarget,
-          })
-        : null;
+    let liveConversationAudience: InboxConversationAudienceResult | null = null;
+    try {
+      liveConversationAudience =
+        typeof driver.ResolveConversationReplyAudience === 'function'
+          ? await driver.ResolveConversationReplyAudience(channelCtx, {
+              ThreadProviderID: threadProviderId,
+              MessageKind: msg.MessageKind,
+              RequestedRecipients: classified,
+              ComposeTarget: composeTarget,
+            })
+          : null;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${reason}`);
+      return {
+        Dispatched: false,
+        OutboxState: 'Cancelled',
+        ErrorMessage: `Dispatch blocked: ${reason}`,
+      };
+    }
     if (liveConversationAudience?.ErrorMessage) {
       await this.cancelLoadedMessage(msg, `Dispatch blocked: ${liveConversationAudience.ErrorMessage}`);
       return {
@@ -3934,6 +3974,36 @@ export class InboxService {
     }
     if (liveConversationAudience?.Authoritative) {
       classified = liveConversationAudience.Recipients;
+    }
+
+    let dispatchValidation: InboxOutboundValidationResult = { Valid: true };
+    try {
+      if (typeof driver.ValidateOutboundDispatch === 'function') {
+        dispatchValidation = await driver.ValidateOutboundDispatch(channelCtx, {
+          ThreadProviderID: threadProviderId,
+          MessageKind: msg.MessageKind,
+          Recipients: classified,
+          ComposeTarget: composeTarget,
+          CalendarResponse: calendarResponse,
+        });
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${reason}`);
+      return {
+        Dispatched: false,
+        OutboxState: 'Cancelled',
+        ErrorMessage: `Dispatch blocked: ${reason}`,
+      };
+    }
+    if (!dispatchValidation.Valid) {
+      const reason = dispatchValidation.ErrorMessage || 'Outbound operation is not supported by this channel.';
+      await this.cancelLoadedMessage(msg, `Dispatch blocked: ${reason}`);
+      return {
+        Dispatched: false,
+        OutboxState: 'Cancelled',
+        ErrorMessage: `Dispatch blocked: ${reason}`,
+      };
     }
 
     const hasExternal = classified.some((r) => r.IsExternal);
@@ -5480,6 +5550,100 @@ export class InboxService {
       return runRes.Results[0].AgentID;
     }
     return null;
+  }
+
+  /**
+   * Resolve a thread's preview `AudienceHash` for `GetThread` without ever throwing when the
+   * backing source is unavailable (inactive account, inactive channel type, or missing mock dir).
+   * Returns `null` when a live-audience lookup fails so stale stored recipients are never hashed
+   * as current; outbound sends still re-resolve fail-closed.
+   */
+  private async resolveNonFatalThreadAudienceHash(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    account: MJInboxAccountEntity | null,
+    threadProviderId: string | null | undefined,
+    fallbackRecipients: InboxRecipient[],
+    internalDomains: ReadonlyArray<string>,
+  ): Promise<string | null> {
+    let canonicalReply = fallbackRecipients;
+    let liveAudienceFailed = false;
+    let resolvedDriver: BaseInboxChannelProvider | null = null;
+
+    if (account) {
+      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+      if (channelType) {
+        try {
+          resolvedDriver = this.ChannelRegistry.ResolveDriver(channelType);
+          const channelCtx = this.buildChannelContext(provider, user, channelType, account, internalDomains);
+          const liveAudience =
+            typeof resolvedDriver.ResolveConversationReplyAudience === 'function'
+              ? await resolvedDriver.ResolveConversationReplyAudience(channelCtx, {
+                  ThreadProviderID: threadProviderId,
+                  MessageKind: 'Reply',
+                })
+              : null;
+          if (liveAudience?.Authoritative) {
+            if (!liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
+              canonicalReply = liveAudience.Recipients;
+            } else {
+              liveAudienceFailed = true;
+            }
+          }
+        } catch {
+          liveAudienceFailed = true;
+        }
+      }
+    }
+
+    if (liveAudienceFailed || canonicalReply.length === 0) {
+      return null;
+    }
+    if (resolvedDriver) {
+      return resolvedDriver.ResolveReplyAudience(canonicalReply, this.hmacSecret, internalDomains).AudienceHash;
+    }
+    return ComputeAudienceHash(canonicalReply, this.hmacSecret);
+  }
+
+  /**
+   * Resolve draft reply recipients non-fatally for `DraftReply` and extension `ProposeDraft`.
+   * When a live conversation/calendar audience lookup fails because the source is unavailable,
+   * returns `[]` instead of throwing or stamping stale stored recipients — `SendDraft` remains
+   * strictly fail-closed and re-resolves the live audience before sending.
+   */
+  private async resolveNonFatalDraftAudience(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    account: MJInboxAccountEntity | null,
+    channelType: MJInboxChannelTypeEntity | null,
+    threadProviderId: string | null | undefined,
+    messageKind: MJInboxMessageEntity['MessageKind'],
+    fallbackRecipients: InboxRecipient[],
+    internalDomains: ReadonlyArray<string>,
+  ): Promise<InboxRecipient[]> {
+    if (!account || !channelType) {
+      return fallbackRecipients;
+    }
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const channelCtx = this.buildChannelContext(provider, user, channelType, account, internalDomains);
+      const liveAudience =
+        typeof driver.ResolveConversationReplyAudience === 'function'
+          ? await driver.ResolveConversationReplyAudience(channelCtx, {
+              ThreadProviderID: threadProviderId,
+              MessageKind: messageKind,
+            })
+          : null;
+      if (!liveAudience?.Authoritative) {
+        return fallbackRecipients;
+      }
+      if (!liveAudience.ErrorMessage && liveAudience.Recipients.length > 0) {
+        return liveAudience.Recipients;
+      }
+      return [];
+    } catch {
+      return [];
+    }
   }
 
   private async loadDefaultResolver(provider: IMetadataProvider, user: UserInfo): Promise<MJInboxEntityResolverEntity | null> {
