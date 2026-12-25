@@ -362,7 +362,9 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/custom\/FormScope\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/MetadataOverride\//,
       /\/packages\/MJCoreEntities\/dist\/artifact-extraction\//,
-      /\/packages\/MJCoreEntities\/dist\/graph\//,
+      // Keep graph/index.js, BaseGraphEdgeProvider.js, and policies/AIAccessHelpers.js unstubbed so
+      // ComputeDirectAIAgentPermissions and ComputeDirectAISkillPermissions execute cleanly at runtime.
+      /\/packages\/MJCoreEntities\/dist\/graph\/(?!(?:index\.js|BaseGraphEdgeProvider\.js|policies\/AIAccessHelpers\.js)$)/,
       /\/packages\/MJCoreEntities\/dist\/engines\/VideoStudioEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/CanonGraphEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/MCPEngine\.js$/,
