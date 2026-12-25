@@ -1482,15 +1482,33 @@ function formatFacetDateUtc(rawValue: unknown): string | null {
     return null;
 }
 
-function resolveFacetCurrencyCode(row?: BrowserEntityViewRow): string {
+function resolveFacetCurrencyCode(row?: BrowserEntityViewRow): string | null {
     const candidate = row?.['CurrencyCode'] ?? row?.['Currency'];
     if (typeof candidate === 'string') {
         const upper = candidate.trim().toUpperCase();
         if (FACET_ISO_CURRENCY_CODE_PATTERN.test(upper)) {
             return upper;
         }
+        if (upper.length > 0) {
+            return null;
+        }
+    } else if (candidate !== undefined && candidate !== null) {
+        return null;
+    }
+    const currencyId = row?.['CurrencyID'];
+    if (currencyId !== undefined && currencyId !== null && String(currencyId).trim().length > 0) {
+        return null;
     }
     return 'USD';
+}
+
+function formatGroupedFacetNumber(numeric: number): string {
+    const isWhole = Number.isInteger(numeric);
+    return new Intl.NumberFormat('en-US', {
+        style: 'decimal',
+        minimumFractionDigits: isWhole ? 0 : 2,
+        maximumFractionDigits: 2,
+    }).format(numeric);
 }
 
 function formatFacetCurrency(rawValue: unknown, row?: BrowserEntityViewRow): string | null {
@@ -1510,6 +1528,9 @@ function formatFacetCurrency(rawValue: unknown, row?: BrowserEntityViewRow): str
         return null;
     }
     const currency = resolveFacetCurrencyCode(row);
+    if (!currency) {
+        return formatGroupedFacetNumber(numeric);
+    }
     const isWhole = Number.isInteger(numeric);
     try {
         return new Intl.NumberFormat('en-US', {
@@ -1519,12 +1540,7 @@ function formatFacetCurrency(rawValue: unknown, row?: BrowserEntityViewRow): str
             maximumFractionDigits: 2,
         }).format(numeric);
     } catch {
-        return new Intl.NumberFormat('en-US', {
-            style: 'currency',
-            currency: 'USD',
-            minimumFractionDigits: isWhole ? 0 : 2,
-            maximumFractionDigits: 2,
-        }).format(numeric);
+        return formatGroupedFacetNumber(numeric);
     }
 }
 

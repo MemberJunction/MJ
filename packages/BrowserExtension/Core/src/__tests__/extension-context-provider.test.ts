@@ -1832,8 +1832,8 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
     it('Cycle 2 F-3: EventsRegistrationsFacetProvider filters out past registrations via SQL Server/PostgreSQL ExtraFilter and RowFilter', async () => {
         const eventsProvider = new EventsRegistrationsFacetProvider();
         const facetSpec = eventsProvider.GetEntityFacets()[0];
-        expect(facetSpec.ExtraFilter).toContain('ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE)');
-        expect(facetSpec.ExtraFilter).toContain('ServicePeriodStart >= CAST(CURRENT_TIMESTAMP AS DATE)');
+        expect(facetSpec.ExtraFilter).toContain('ServicePeriodEnd >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)');
+        expect(facetSpec.ExtraFilter).toContain('ServicePeriodStart >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)');
         expect(facetSpec.ExtraFilter).not.toMatch(/\b(GETDATE|GETUTCDATE|NOW)\s*\(/i);
         expect(facetSpec.OrderBy).toBe('ServicePeriodStart ASC');
 
@@ -1914,7 +1914,7 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         });
         const pastPayload = await engine.ResolveBraidedContext(createPageSnapshot({}));
         expect(stage2EventFilters.length).toBe(1);
-        expect(stage2EventFilters[0]).toContain('ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE)');
+        expect(stage2EventFilters[0]).toContain('ServicePeriodEnd >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)');
         const pastEventsFacet = pastPayload.Matches[0].Facets.find(
             (f) => f.HeaderTitle === 'Upcoming Events'
         );
@@ -2084,7 +2084,7 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         const eventsProvider = new EventsRegistrationsFacetProvider();
         const facetSpec = eventsProvider.GetEntityFacets()[0];
         expect(facetSpec.ExtraFilter).toBe(
-            '(ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(CURRENT_TIMESTAMP AS DATE)))'
+            '(ServicePeriodEnd >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)))'
         );
 
         const nowMidDayMs = Date.parse('2026-12-25T15:00:00.000Z');
@@ -2291,5 +2291,180 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(subsFacet?.Items[0]?.Subtitle).not.toContain('T00:00:00');
         expect(dealsFacet?.Items[0]?.Badge).toBe('$45,000');
         expect(dealsFacet?.Items[0]?.SummaryValues['ExpectedCloseDate']).toBe('Mar 15, 2027');
+    });
+
+    it('Cycle 4 F-1: does not assume USD when a Deal row has a non-null CurrencyID without an ISO CurrencyCode, while keeping USD fallback for null CurrencyID', async () => {
+        const eurCurrencyId = 'e2b6a1c0-1111-4222-8333-444444444444';
+
+        // Direct formatter tests using the real MJ_BizApps_Sales: Deals row shape (CurrencyID only)
+        expect(
+            FormatBrowserFacetFieldValue(45000, 'currency', 'Amount', {
+                Amount: 45000,
+                CurrencyID: eurCurrencyId,
+            })
+        ).toBe('45,000');
+        expect(
+            FormatBrowserFacetFieldValue(45000.5, 'currency', 'Amount', {
+                Amount: 45000.5,
+                CurrencyID: eurCurrencyId,
+            })
+        ).toBe('45,000.50');
+        expect(
+            FormatBrowserFacetFieldValue(45000, 'currency', 'Amount', {
+                Amount: 45000,
+                CurrencyID: null,
+            })
+        ).toBe('$45,000');
+        expect(
+            FormatBrowserFacetFieldValue(45000, 'currency', 'Amount', {
+                Amount: 45000,
+                CurrencyID: eurCurrencyId,
+                CurrencyCode: 'EUR',
+            })
+        ).toBe('€45,000');
+        expect(
+            FormatBrowserFacetFieldValue(45000, 'currency', 'Amount', {
+                Amount: 45000,
+                Currency: 'Euro',
+            })
+        ).toBe('45,000');
+
+        // Engine Stage 2 braiding path with real Deals rows (CurrencyID only vs CurrencyID: null)
+        let stage = 0;
+        const runner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                stage += 1;
+                if (stage === 1) {
+                    return params.map((p) =>
+                        p.EntityName === 'MJ_BizApps_Common: Organizations'
+                            ? {
+                                  Success: true,
+                                  TotalRowCount: 1,
+                                  Results: [
+                                      {
+                                          ID: 'org-currency-1',
+                                          Name: 'Fromagerie Saint-Clair',
+                                          WebsiteDomain: 'fromageriesaintclair.fr',
+                                      },
+                                  ],
+                              }
+                            : { Success: true, TotalRowCount: 0, Results: [] }
+                    );
+                }
+                return params.map((p) => {
+                    if (p.EntityName === 'MJ_BizApps_Sales: Deals') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 2,
+                            Results: [
+                                {
+                                    ID: 'deal-eur-id-only',
+                                    Name: 'Paris Distribution Expansion',
+                                    PipelineStage: 'Proposal',
+                                    Amount: 45000,
+                                    CurrencyID: eurCurrencyId,
+                                    ExpectedCloseDate: '2027-04-01T00:00:00.000Z',
+                                },
+                                {
+                                    ID: 'deal-null-currency',
+                                    Name: 'US Default Deal',
+                                    PipelineStage: 'Negotiation',
+                                    Amount: 12000,
+                                    CurrencyID: null,
+                                    ExpectedCloseDate: '2027-05-01T00:00:00.000Z',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                });
+            },
+        };
+
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org', 'bizapps-sales'],
+            ViewRunner: runner,
+        });
+        const payload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://fromageriesaintclair.fr/',
+                Title: 'Fromagerie Saint-Clair',
+                Hostname: 'fromageriesaintclair.fr',
+            })
+        );
+        const dealsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Deals');
+        expect(dealsFacet?.Items.length).toBe(2);
+        expect(dealsFacet?.Items[0]?.Badge).toBe('45,000');
+        expect(dealsFacet?.Items[0]?.Badge).not.toContain('$');
+        expect(dealsFacet?.Items[1]?.Badge).toBe('$12,000');
+    });
+
+    it('Cycle 4 F-3: keeps same-day events upcoming through local evening hours in western non-UTC time zones and widens SQL ExtraFilter by one day', () => {
+        const eventsProvider = new EventsRegistrationsFacetProvider();
+        const facetSpec = eventsProvider.GetEntityFacets()[0];
+        expect(facetSpec.ExtraFilter).toContain(
+            'CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)'
+        );
+
+        // 18:30 Chicago time on Dec 25, 2026 = 00:30 UTC on Dec 26, 2026
+        const chicagoEveningMs = Date.parse('2026-12-26T00:30:00.000Z');
+        // 17:00 Los Angeles time on Dec 25, 2026 = 01:00 UTC on Dec 26, 2026
+        const laEveningMs = Date.parse('2026-12-26T01:00:00.000Z');
+        // 00:01 Los Angeles time on Dec 26, 2026 = 08:01 UTC on Dec 26, 2026
+        const laNextMorningMs = Date.parse('2026-12-26T08:01:00.000Z');
+        // 01:00 Tokyo time on Dec 26, 2026 = 16:00 UTC on Dec 25, 2026
+        const tokyoNextDayMs = Date.parse('2026-12-25T16:00:00.000Z');
+
+        const dec25DateOnly = {
+            ServicePeriodStart: '2026-12-25',
+            ServicePeriodEnd: '2026-12-25',
+        };
+        const dec25MidnightUtcIso = {
+            ServicePeriodStart: '2026-12-25T00:00:00.000Z',
+            ServicePeriodEnd: '2026-12-25T00:00:00.000Z',
+        };
+        const dec25MidnightUtcDate = {
+            ServicePeriodStart: new Date('2026-12-25T00:00:00.000Z'),
+            ServicePeriodEnd: new Date('2026-12-25T00:00:00.000Z'),
+        };
+        const dec25NullEnd = {
+            ServicePeriodStart: '2026-12-25T00:00:00.000Z',
+            ServicePeriodEnd: null,
+        };
+        const dec24Event = {
+            ServicePeriodStart: '2026-12-24T00:00:00.000Z',
+            ServicePeriodEnd: '2026-12-24T00:00:00.000Z',
+        };
+
+        // Chicago 18:30 on Dec 25: Dec 25 events stay upcoming; Dec 24 is past
+        expect(IsUpcomingEventOrderLineRow(dec25DateOnly, chicagoEveningMs, 'America/Chicago')).toBe(true);
+        expect(IsUpcomingEventOrderLineRow(dec25MidnightUtcIso, chicagoEveningMs, 'America/Chicago')).toBe(true);
+        expect(IsUpcomingEventOrderLineRow(dec25MidnightUtcDate, chicagoEveningMs, 'America/Chicago')).toBe(true);
+        expect(IsUpcomingEventOrderLineRow(dec25NullEnd, chicagoEveningMs, 'America/Chicago')).toBe(true);
+        expect(IsUpcomingEventOrderLineRow(dec24Event, chicagoEveningMs, 'America/Chicago')).toBe(false);
+
+        // Los Angeles 17:00 on Dec 25: Dec 25 events stay upcoming
+        expect(IsUpcomingEventOrderLineRow(dec25DateOnly, laEveningMs, 'America/Los_Angeles')).toBe(true);
+        expect(IsUpcomingEventOrderLineRow(dec25MidnightUtcIso, laEveningMs, 'America/Los_Angeles')).toBe(true);
+
+        // Los Angeles 00:01 on Dec 26: Dec 25 events are now past
+        expect(IsUpcomingEventOrderLineRow(dec25DateOnly, laNextMorningMs, 'America/Los_Angeles')).toBe(false);
+        expect(IsUpcomingEventOrderLineRow(dec25MidnightUtcIso, laNextMorningMs, 'America/Los_Angeles')).toBe(false);
+
+        // Tokyo 01:00 on Dec 26: Dec 25 event is already past even though UTC is still Dec 25
+        expect(IsUpcomingEventOrderLineRow(dec25MidnightUtcIso, tokyoNextDayMs, 'Asia/Tokyo')).toBe(false);
+
+        // Explicit non-midnight timestamps still compare exact epoch instant regardless of time zone
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: '2026-12-25T08:00:00.000Z',
+                    ServicePeriodEnd: '2026-12-25T10:00:00.000Z',
+                },
+                Date.parse('2026-12-25T15:00:00.000Z'),
+                'America/Chicago'
+            )
+        ).toBe(false);
     });
 });

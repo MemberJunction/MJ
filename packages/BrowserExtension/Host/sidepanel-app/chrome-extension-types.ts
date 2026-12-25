@@ -55,6 +55,12 @@ export interface LiveBraidedFacetGroup {
   Badge: string;
   ProviderKey?: string;
   OpenAppSlug?: string;
+  /** Optional metadata facet key (e.g. `'sales.active-deals'`, `'tasks.open-followups'`) for Connected Apps and allowlist resolution. */
+  FacetKey?: string;
+  /** Optional source application identifier from metadata (`MJ: Applications.Name` or `EntityFacet.SourceApp`). */
+  SourceApp?: string;
+  /** Optional queried facet entity name (preserved even when `Items` is empty, e.g. failed Stage 2 query). */
+  FacetEntityName?: string;
   /** Populated when the Stage 2 facet query failed, rendering an unavailable state distinct from zero rows. */
   ErrorMessage?: string;
   Items: LiveBraidedFacetItem[];

@@ -849,16 +849,26 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
     }
 }
 
-const ISO_DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_ONLY_PATTERN = /^(\d{4}-\d{2}-\d{2})$/;
 const ISO_MIDNIGHT_UTC_PATTERN = /^(\d{4}-\d{2}-\d{2})[T ]00:00:00(?:\.0+)?(?:Z|\+00:?00)$/i;
 
+type ParsedEventServiceBoundary =
+    | { Kind: 'calendar-date'; IsoDate: string }
+    | { Kind: 'instant'; EpochMs: number };
+
+function isValidIsoCalendarDate(isoDate: string): boolean {
+    const ms = Date.parse(`${isoDate}T00:00:00.000Z`);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === isoDate;
+}
+
 /**
- * Parses a date or timestamp value from an Event Order Line row into epoch milliseconds.
- * Date-only ISO strings (`YYYY-MM-DD`), midnight-UTC ISO strings (`YYYY-MM-DDT00:00:00.000Z`
- * produced by JSON-serialized SQL `DATE` columns), and midnight-UTC `Date` instances resolve
- * to end-of-day UTC so same-day events remain upcoming throughout the event day.
+ * Extracts either a timezone-free calendar date (`YYYY-MM-DD`) or an exact epoch instant
+ * from an Event Order Line boundary field. SQL `DATE` columns arrive as date-only ISO
+ * strings (`YYYY-MM-DD`), midnight-UTC ISO strings (`YYYY-MM-DDT00:00:00.000Z`), or
+ * midnight-UTC `Date` instances and are compared against the user's local calendar day
+ * so same-day events remain upcoming through local evening hours in all time zones.
  */
-function parseEventServiceBoundaryMs(raw: unknown): number | null {
+function parseEventServiceBoundary(raw: unknown): ParsedEventServiceBoundary | null {
     if (raw instanceof Date) {
         const ms = raw.getTime();
         if (!Number.isFinite(ms)) {
@@ -869,12 +879,16 @@ function parseEventServiceBoundaryMs(raw: unknown): number | null {
             raw.getUTCMinutes() === 0 &&
             raw.getUTCSeconds() === 0 &&
             raw.getUTCMilliseconds() === 0;
-        return isMidnightUtc
-            ? Date.UTC(raw.getUTCFullYear(), raw.getUTCMonth(), raw.getUTCDate(), 23, 59, 59, 999)
-            : ms;
+        if (isMidnightUtc) {
+            const year = String(raw.getUTCFullYear()).padStart(4, '0');
+            const month = String(raw.getUTCMonth() + 1).padStart(2, '0');
+            const day = String(raw.getUTCDate()).padStart(2, '0');
+            return { Kind: 'calendar-date', IsoDate: `${year}-${month}-${day}` };
+        }
+        return { Kind: 'instant', EpochMs: ms };
     }
     if (typeof raw === 'number' && Number.isFinite(raw)) {
-        return raw;
+        return { Kind: 'instant', EpochMs: raw };
     }
     if (typeof raw !== 'string') {
         return null;
@@ -883,35 +897,75 @@ function parseEventServiceBoundaryMs(raw: unknown): number | null {
     if (!trimmed) {
         return null;
     }
-    if (ISO_DATE_ONLY_PATTERN.test(trimmed)) {
-        const ms = Date.parse(`${trimmed}T23:59:59.999Z`);
-        return Number.isFinite(ms) ? ms : null;
+    const dateOnlyMatch = ISO_DATE_ONLY_PATTERN.exec(trimmed);
+    if (dateOnlyMatch && isValidIsoCalendarDate(dateOnlyMatch[1])) {
+        return { Kind: 'calendar-date', IsoDate: dateOnlyMatch[1] };
     }
     const midnightMatch = ISO_MIDNIGHT_UTC_PATTERN.exec(trimmed);
-    if (midnightMatch) {
-        const ms = Date.parse(`${midnightMatch[1]}T23:59:59.999Z`);
-        return Number.isFinite(ms) ? ms : null;
+    if (midnightMatch && isValidIsoCalendarDate(midnightMatch[1])) {
+        return { Kind: 'calendar-date', IsoDate: midnightMatch[1] };
     }
     const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) ? ms : null;
+    return Number.isFinite(ms) ? { Kind: 'instant', EpochMs: ms } : null;
+}
+
+function formatLocalCalendarDate(nowMs: number, timeZone?: string): string | null {
+    if (!Number.isFinite(nowMs)) {
+        return null;
+    }
+    const date = new Date(nowMs);
+    if (timeZone) {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(date);
+        const year = parts.find((p) => p.type === 'year')?.value;
+        const month = parts.find((p) => p.type === 'month')?.value;
+        const day = parts.find((p) => p.type === 'day')?.value;
+        if (year && month && day) {
+            return `${year}-${month}-${day}`;
+        }
+        return null;
+    }
+    const year = String(date.getFullYear()).padStart(4, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+function isEventServiceBoundaryUpcoming(
+    boundary: ParsedEventServiceBoundary,
+    nowMs: number,
+    timeZone?: string
+): boolean {
+    if (boundary.Kind === 'calendar-date') {
+        const localTodayIso = formatLocalCalendarDate(nowMs, timeZone);
+        return localTodayIso !== null && boundary.IsoDate >= localTodayIso;
+    }
+    return boundary.EpochMs >= nowMs;
 }
 
 /**
  * Returns `true` when an `MJ_BizApps_Orders: Event Order Lines` row represents an event
  * whose service period has not yet ended (`ServicePeriodEnd`, or `ServicePeriodStart` when
- * `ServicePeriodEnd` is absent, is `>= nowMs`).
+ * `ServicePeriodEnd` is absent). Date-only and midnight-UTC values are compared against
+ * the user's local calendar date (or explicit IANA `timeZone`) so same-day events stay
+ * visible throughout the event day in every time zone.
  */
 export function IsUpcomingEventOrderLineRow(
     row: Record<string, unknown>,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    timeZone?: string
 ): boolean {
-    const endMs = parseEventServiceBoundaryMs(row['ServicePeriodEnd']);
-    if (endMs !== null) {
-        return endMs >= nowMs;
+    const endBoundary = parseEventServiceBoundary(row['ServicePeriodEnd']);
+    if (endBoundary !== null) {
+        return isEventServiceBoundaryUpcoming(endBoundary, nowMs, timeZone);
     }
-    const startMs = parseEventServiceBoundaryMs(row['ServicePeriodStart']);
-    if (startMs !== null) {
-        return startMs >= nowMs;
+    const startBoundary = parseEventServiceBoundary(row['ServicePeriodStart']);
+    if (startBoundary !== null) {
+        return isEventServiceBoundaryUpcoming(startBoundary, nowMs, timeZone);
     }
     return false;
 }
@@ -940,8 +994,10 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
                 AnchorEntityName: 'MJ_BizApps_Common: People',
                 FacetEntityName: 'MJ_BizApps_Orders: Event Order Lines',
                 ForeignKeyField: 'PersonID',
+                // Widen SQL date cutoff by 1 day so UTC-hosted databases never drop same-day
+                // local events for users in western time zones; RowFilter makes the exact local decision.
                 ExtraFilter:
-                    '(ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(CURRENT_TIMESTAMP AS DATE)))',
+                    '(ServicePeriodEnd >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)))',
                 RowFilter: (row: Record<string, unknown>) => IsUpcomingEventOrderLineRow(row),
                 OrderBy: 'ServicePeriodStart ASC',
                 MaxRecords: 5,

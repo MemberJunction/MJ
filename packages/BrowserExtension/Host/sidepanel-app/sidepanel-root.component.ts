@@ -307,6 +307,7 @@ interface DynamicContextRuleEntry {
 }
 
 interface DynamicEntityFacetEntry {
+  Key?: string;
   ApplicationName?: string;
   SourceApp?: string;
   AnchorEntityName?: string;
@@ -6619,54 +6620,203 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return rules.some((rule) => MatchesBrowserContextRuleUrl(url, rule));
   }
 
-  private isFacetEnabledByConnectedApps(facet: LiveBraidedFacetGroup): boolean {
-    if (this.ConnectedApps.length === 0) {
+  private getActiveBrandProviderAllowlist(): Set<string> | null {
+    const enabledConfigKeys = this.BrandProfile.EnabledContextProviders;
+    return enabledConfigKeys && enabledConfigKeys.length > 0
+      ? ResolveContextProviderAllowlistKeys(enabledConfigKeys)
+      : null;
+  }
+
+  private normalizeApplicationNameCandidates(rawAppName: string | undefined): Set<string> {
+    const seeds: string[] = [];
+    const trimmed = (rawAppName ?? '').trim().toLowerCase();
+    if (!trimmed) {
+      return new Set<string>();
+    }
+    seeds.push(trimmed);
+    const slugified = trimmed.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (slugified && slugified !== trimmed) {
+      seeds.push(slugified);
+    }
+    // Split paired labels like "CRM / Sales" or "Events & Badges" on delimiters (not spaces inside brand names)
+    if (/[\/&,]/.test(trimmed)) {
+      for (const segment of trimmed.split(/[\/&,]+/)) {
+        const cleaned = segment.trim();
+        if (cleaned) {
+          seeds.push(cleaned);
+        }
+      }
+    }
+    return ResolveContextProviderAllowlistKeys(seeds);
+  }
+
+  private collectFacetEntityOwnershipCandidates(rawEntityName: string | undefined): Set<string> {
+    const seeds: string[] = [];
+    const entityLower = (rawEntityName ?? '').trim().toLowerCase();
+    if (!entityLower) {
+      return new Set<string>();
+    }
+    const colonIdx = entityLower.indexOf(':');
+    if (colonIdx > 0) {
+      const prefix = entityLower.slice(0, colonIdx).trim();
+      const suffix = entityLower.slice(colonIdx + 1).trim();
+      if (prefix === 'mj_bizapps_sales') {
+        seeds.push('bizapps-sales');
+      } else if (prefix === 'mj_bizapps_events') {
+        seeds.push('bizapps-events');
+      } else if (prefix === 'mj_bizapps_common') {
+        seeds.push('bizapps-common');
+      } else if (prefix === 'mj_bizapps_orders') {
+        if (suffix.includes('event')) {
+          seeds.push('bizapps-events');
+        } else if (suffix.includes('subscription')) {
+          seeds.push('bizapps-common');
+        }
+      } else if (prefix !== 'mj') {
+        seeds.push(prefix);
+      }
+    } else if (entityLower === 'deals') {
+      seeds.push('bizapps-sales');
+    } else if (entityLower === 'people' || entityLower === 'organizations') {
+      seeds.push('bizapps-common');
+    } else if (
+      entityLower === 'events' ||
+      entityLower === 'event registrations' ||
+      entityLower === 'event order lines'
+    ) {
+      seeds.push('bizapps-events');
+    }
+    return ResolveContextProviderAllowlistKeys(seeds);
+  }
+
+  private collectFacetKeyOwnershipCandidates(rawKey: string | undefined): Set<string> {
+    const seeds: string[] = [];
+    const keyLower = (rawKey ?? '').trim().toLowerCase();
+    if (!keyLower) {
+      return new Set<string>();
+    }
+    seeds.push(keyLower);
+    const dotIdx = keyLower.indexOf('.');
+    const prefix = dotIdx > 0 ? keyLower.slice(0, dotIdx) : keyLower;
+    if (prefix === 'common') {
+      seeds.push('bizapps-common');
+    } else if (prefix === 'sales') {
+      seeds.push('bizapps-sales');
+    } else if (prefix === 'events') {
+      seeds.push('bizapps-events');
+    } else if (prefix === 'inbox') {
+      seeds.push('mj-inbox');
+    } else if (prefix === 'coach-marks' || prefix === 'playbook') {
+      seeds.push('mj-coach-marks');
+    } else if (prefix) {
+      seeds.push(prefix);
+    }
+    return ResolveContextProviderAllowlistKeys(seeds);
+  }
+
+  private findConnectedAppByCandidates(candidates: ReadonlySet<string>): ConnectedAppProviderItem | null {
+    if (candidates.size === 0) {
+      return null;
+    }
+    for (const app of this.ConnectedApps) {
+      if (
+        candidates.has(app.Key.toLowerCase()) ||
+        candidates.has(app.OpenAppSlug.toLowerCase()) ||
+        app.ProviderKeys.some((pk) => candidates.has(pk.toLowerCase()))
+      ) {
+        return app;
+      }
+    }
+    return null;
+  }
+
+  private isFacetOwnershipPermittedByConnectedAppsAndPolicy(descriptor: {
+    ProviderKey?: string;
+    OpenAppSlug?: string;
+    FacetKey?: string;
+    ApplicationName?: string;
+    SourceApp?: string;
+    EntityName?: string;
+  }): boolean {
+    const allowSet = this.getActiveBrandProviderAllowlist();
+    if (this.ConnectedApps.length === 0 && !allowSet) {
       return true;
     }
-    if (facet.ProviderKey) {
-      const providerKeyLower = facet.ProviderKey.toLowerCase();
-      const matchingByProvider = this.ConnectedApps.find((app) =>
-        app.ProviderKeys.some((k) => k.toLowerCase() === providerKeyLower)
-      );
-      if (matchingByProvider) {
-        return matchingByProvider.Enabled;
+
+    const explicitProviderCandidates = new Set<string>();
+    const normalizedProviderKey = (descriptor.ProviderKey ?? '').trim().toLowerCase();
+    const normalizedOpenAppSlug = (descriptor.OpenAppSlug ?? '').trim().toLowerCase();
+    if (normalizedProviderKey) {
+      for (const c of this.normalizeDynamicRuleSourceAppCandidates(normalizedProviderKey)) {
+        explicitProviderCandidates.add(c);
       }
     }
-    if (facet.OpenAppSlug) {
-      const slugLower = facet.OpenAppSlug.toLowerCase();
-      const matchingBySlug = this.ConnectedApps.find(
-        (app) => app.OpenAppSlug.toLowerCase() === slugLower || app.Key.toLowerCase() === slugLower
-      );
-      if (matchingBySlug) {
-        return matchingBySlug.Enabled;
+    if (normalizedOpenAppSlug) {
+      for (const c of this.normalizeDynamicRuleSourceAppCandidates(normalizedOpenAppSlug)) {
+        explicitProviderCandidates.add(c);
       }
     }
-    const headerLower = (facet.Header || '').toLowerCase();
-    const appLower = (facet.App || '').toLowerCase();
-    const firstEntityLower = (facet.Items[0]?.EntityName || '').toLowerCase();
-    if (
-      headerLower.includes('deal') ||
-      appLower.includes('sales') ||
-      firstEntityLower === 'deals'
-    ) {
-      return this.IsConnectedAppEnabled('bizapps-sales');
+
+    const sourceCandidates = this.normalizeDynamicRuleSourceAppCandidates(descriptor.SourceApp);
+    const appNameCandidates = this.normalizeApplicationNameCandidates(descriptor.ApplicationName);
+    const keyCandidates = this.collectFacetKeyOwnershipCandidates(descriptor.FacetKey);
+    const entityCandidates = this.collectFacetEntityOwnershipCandidates(descriptor.EntityName);
+
+    const ownerApp =
+      this.findConnectedAppByCandidates(explicitProviderCandidates) ??
+      this.findConnectedAppByCandidates(sourceCandidates) ??
+      this.findConnectedAppByCandidates(appNameCandidates) ??
+      this.findConnectedAppByCandidates(keyCandidates) ??
+      this.findConnectedAppByCandidates(entityCandidates);
+
+    if (ownerApp) {
+      if (!ownerApp.AllowedByPolicy || !ownerApp.Enabled) {
+        return false;
+      }
+      if (normalizedProviderKey && ownerApp.AllowedProviderKeys !== undefined) {
+        return ownerApp.AllowedProviderKeys.some(
+          (allowedKey) => allowedKey.toLowerCase() === normalizedProviderKey
+        );
+      }
+      return true;
     }
-    if (
-      headerLower.includes('event') ||
-      appLower.includes('event') ||
-      firstEntityLower.includes('event')
-    ) {
-      return this.IsConnectedAppEnabled('bizapps-events');
+
+    if (allowSet) {
+      const allAllowlistCandidates = new Set<string>([
+        ...explicitProviderCandidates,
+        ...sourceCandidates,
+        ...appNameCandidates,
+        ...keyCandidates,
+        ...entityCandidates,
+      ]);
+      return Array.from(allAllowlistCandidates).some((candidate) => allowSet.has(candidate));
     }
-    if (
-      headerLower.includes('contact') ||
-      headerLower.includes('subscription') ||
-      headerLower.includes('renewal') ||
-      appLower.includes('bizapps-common')
-    ) {
-      return this.IsConnectedAppEnabled('bizapps-common');
-    }
+
     return true;
+  }
+
+  private isDynamicEntityFacetPermittedByConnectedAppsAndPolicy(
+    facet: DynamicEntityFacetEntry
+  ): boolean {
+    const entityName =
+      facet.Query?.EntityName || facet.FacetEntityName || facet.RelatedEntityName || undefined;
+    return this.isFacetOwnershipPermittedByConnectedAppsAndPolicy({
+      FacetKey: facet.Key,
+      ApplicationName: facet.ApplicationName,
+      SourceApp: facet.SourceApp,
+      EntityName: entityName,
+    });
+  }
+
+  private isFacetEnabledByConnectedApps(facet: LiveBraidedFacetGroup): boolean {
+    return this.isFacetOwnershipPermittedByConnectedAppsAndPolicy({
+      ProviderKey: facet.ProviderKey,
+      OpenAppSlug: facet.OpenAppSlug,
+      FacetKey: facet.FacetKey,
+      ApplicationName: facet.App,
+      SourceApp: facet.SourceApp ?? facet.App,
+      EntityName: facet.FacetEntityName ?? facet.Items[0]?.EntityName,
+    });
   }
 
   private buildMatchFromCurrentDossier(): BraidedEntityContextMatch | null {
@@ -10721,8 +10871,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (this.PageDossier) {
       const anchor = this.PageDossier.MatchedEntityName || this.PageDossier.TargetEntityName;
       for (const facet of this.dynamicEntityFacets) {
+        if (!this.isDynamicEntityFacetPermittedByConnectedAppsAndPolicy(facet)) {
+          continue;
+        }
         const parent = facet.AnchorEntityName || facet.ParentEntityName || '';
-        if ((parent === anchor || parent === this.PageDossier.TargetEntityName) && Array.isArray(facet.QuickActions)) {
+        const parentMatches =
+          parent === anchor ||
+          parent === this.PageDossier.TargetEntityName ||
+          (Boolean(parent) && anchor.toLowerCase().endsWith(`: ${parent.toLowerCase()}`));
+        if (parentMatches && Array.isArray(facet.QuickActions)) {
           facet.QuickActions.forEach((qa, qaIdx) => {
             if (!qa.Label || !qa.Target) {
               return;
@@ -12733,7 +12890,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         for (const f of rawFacets) {
           facets.push({
             ...f,
-            SourceApp: appName || `${this.PlatformDisplayName} App`,
+            SourceApp: f.SourceApp || appName || `${this.PlatformDisplayName} App`,
           });
         }
       }
@@ -13099,6 +13256,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               : `${facetRes.TotalCount} in ${this.PlatformDisplayName}`,
             ProviderKey: facetRes.ProviderKey,
             OpenAppSlug: facetRes.OpenAppSlug,
+            FacetEntityName: facetRes.EntityName,
             ErrorMessage: facetRes.ErrorMessage,
             Items: facetRes.Items.map((item) => ({
               RecordID: item.RecordID,
@@ -13252,12 +13410,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (existingHeaders.has(header.toLowerCase())) {
         return false;
       }
-      return this.isFacetEnabledByConnectedApps({
-        App: f.ApplicationName || f.SourceApp || '',
-        Header: header,
-        Badge: '',
-        Items: [{ RecordID: '', EntityName: facetEntity, Title: '', Subtitle: '', Badge: '' }],
-      });
+      return this.isDynamicEntityFacetPermittedByConnectedAppsAndPolicy(f);
     });
 
     if (matchingFacets.length === 0) {
@@ -13295,6 +13448,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
           Header: header,
           Badge: 'Unavailable',
+          FacetKey: spec.Key,
+          SourceApp: spec.SourceApp,
+          FacetEntityName: facetEntity,
           ErrorMessage: rv?.ErrorMessage || `Unable to load "${header}".`,
           Items: [],
         };
@@ -13308,6 +13464,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
           Header: header,
           Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
+          FacetKey: spec.Key,
+          SourceApp: spec.SourceApp,
+          FacetEntityName: facetEntity,
           Items: rv.Results.map((row) => {
             const rawSub =
               (spec.SubtitleField ? row[spec.SubtitleField] : undefined) ??

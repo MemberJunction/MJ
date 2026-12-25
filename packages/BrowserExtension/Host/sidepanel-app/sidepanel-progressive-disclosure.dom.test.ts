@@ -4336,4 +4336,512 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             vi.useRealTimers();
         }
     });
+
+    it('Cycle 4 F-1: formats real CurrencyID-only Deals as grouped numbers without $ across both engine and dynamic-facet paths while keeping USD fallback for null CurrencyID', async () => {
+        const eurCurrencyId = 'a1b2c3d4-1111-4222-8333-444444444444';
+        const orgUrl = 'https://fromageriesaintclair.fr/deals';
+        const orgSnap: BrowserPageStateSnapshot = {
+            Url: orgUrl,
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Fromagerie Saint-Clair SAS',
+            OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 71, active: true, windowId: 1, url: orgUrl }]),
+                sendMessage: vi.fn(async () => orgSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-data-explorer',
+                                                    Name: 'Data Explorer',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            EntityFacets: [
+                                                                {
+                                                                    Key: 'sales.active-deals',
+                                                                    AnchorEntityName:
+                                                                        'MJ_BizApps_Common: Organizations',
+                                                                    ApplicationName: 'CRM / Sales',
+                                                                    Title: 'Active Opportunities & Deals',
+                                                                    TitleField: 'Name',
+                                                                    SubtitleField: 'PipelineStage',
+                                                                    BadgeField: 'Amount',
+                                                                    Query: {
+                                                                        EntityName: 'Deals',
+                                                                        FilterTemplate:
+                                                                            "AccountID = '{{AnchorRecordID}}'",
+                                                                    },
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'org-currency-sidepanel-1',
+                                                    Name: 'Fromagerie Saint-Clair',
+                                                    WebsiteDomain: 'fromageriesaintclair.fr',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Sales: Deals') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 2,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-engine-eur',
+                                                    Name: 'EU Wholesale Contract',
+                                                    PipelineStage: 'Proposal',
+                                                    Amount: 45000,
+                                                    CurrencyID: eurCurrencyId,
+                                                }),
+                                            },
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-engine-usd-null',
+                                                    Name: 'US Default Contract',
+                                                    PipelineStage: 'Qualification',
+                                                    Amount: 12500,
+                                                    CurrencyID: null,
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'Deals') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 2,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-dyn-eur',
+                                                    Name: 'Lyon Catering Renewal',
+                                                    PipelineStage: 'Negotiation',
+                                                    Amount: 68000,
+                                                    CurrencyID: eurCurrencyId,
+                                                }),
+                                            },
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-dyn-usd-null',
+                                                    Name: 'US Expansion',
+                                                    PipelineStage: 'Proposal',
+                                                    Amount: 15000,
+                                                    CurrencyID: null,
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        await comp.ScanActiveTab();
+
+        const engineDealsGroup = comp.VisibleDossierFacets.find((g) => g.Header === 'Deals');
+        expect(engineDealsGroup?.Items.length).toBe(2);
+        expect(engineDealsGroup?.Items[0]?.Badge).toBe('45,000');
+        expect(engineDealsGroup?.Items[0]?.Badge).not.toContain('$');
+        expect(engineDealsGroup?.Items[1]?.Badge).toBe('$12,500');
+
+        const dynamicDealsGroup = comp.VisibleDossierFacets.find(
+            (g) => g.Header === 'Active Opportunities & Deals'
+        );
+        expect(dynamicDealsGroup?.Items.length).toBe(2);
+        expect(dynamicDealsGroup?.Items[0]?.Badge).toBe('68,000');
+        expect(dynamicDealsGroup?.Items[0]?.Badge).not.toContain('$');
+        expect(dynamicDealsGroup?.Items[1]?.Badge).toBe('$15,000');
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-2: enforces brand EnabledContextProviders allowlist and Connected Apps toggles on dynamic EntityFacets (Tasks, third-party) and removes facet QuickActions when owning app is toggled off', async () => {
+        const orgUrl = 'https://fromageriesaintclair.fr/overview';
+        const orgSnap: BrowserPageStateSnapshot = {
+            Url: orgUrl,
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Fromagerie Saint-Clair SAS',
+            OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        const queriedEntities: string[] = [];
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 72, active: true, windowId: 1, url: orgUrl }]),
+                sendMessage: vi.fn(async () => orgSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                queriedEntities.push(inp.EntityName);
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 2,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-data-explorer',
+                                                    Name: 'Data Explorer',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            EntityFacets: [
+                                                                {
+                                                                    Key: 'sales.active-deals',
+                                                                    AnchorEntityName:
+                                                                        'MJ_BizApps_Common: Organizations',
+                                                                    ApplicationName: 'CRM / Sales',
+                                                                    Title: 'Active Opportunities & Deals',
+                                                                    Query: {
+                                                                        EntityName: 'Deals',
+                                                                        FilterTemplate:
+                                                                            "AccountID = '{{AnchorRecordID}}'",
+                                                                    },
+                                                                    QuickActions: [
+                                                                        {
+                                                                            Label: 'Create Deal Opportunity',
+                                                                            Kind: 'agent-prompt',
+                                                                            Target: 'Create a Deal for {{DisplayName}} ({{AnchorRecordID}})',
+                                                                        },
+                                                                    ],
+                                                                },
+                                                                {
+                                                                    Key: 'tasks.open-followups',
+                                                                    AnchorEntityName:
+                                                                        'MJ_BizApps_Common: Organizations',
+                                                                    ApplicationName: 'Tasks & Actions',
+                                                                    Title: 'Open Follow-Up Tasks',
+                                                                    Query: {
+                                                                        EntityName: 'MJ: Tasks',
+                                                                        FilterTemplate:
+                                                                            "ParentID = '{{AnchorRecordID}}'",
+                                                                    },
+                                                                    QuickActions: [
+                                                                        {
+                                                                            Label: 'Create Follow-Up Task',
+                                                                            Kind: 'agent-prompt',
+                                                                            Target: 'Create a task for {{DisplayName}}',
+                                                                        },
+                                                                    ],
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-acme-erp',
+                                                    Name: 'Acme ERP',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            EntityFacets: [
+                                                                {
+                                                                    Key: 'erp.open-invoices',
+                                                                    SourceApp: 'acme-erp',
+                                                                    AnchorEntityName:
+                                                                        'MJ_BizApps_Common: Organizations',
+                                                                    ApplicationName: 'Acme ERP',
+                                                                    Title: 'Open ERP Invoices',
+                                                                    Query: {
+                                                                        EntityName: 'AcmeERP: Invoices',
+                                                                        FilterTemplate:
+                                                                            "AccountID = '{{AnchorRecordID}}'",
+                                                                    },
+                                                                    QuickActions: [
+                                                                        {
+                                                                            Label: 'Issue ERP Invoice',
+                                                                            Kind: 'agent-prompt',
+                                                                            Target: 'Issue invoice for {{DisplayName}}',
+                                                                        },
+                                                                    ],
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'org-f2-1',
+                                                    Name: 'Fromagerie Saint-Clair',
+                                                    WebsiteDomain: 'fromageriesaintclair.fr',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'Deals') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-f2-1',
+                                                    Name: 'Q2 Cheese Contract',
+                                                    Status: 'Proposal',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ: Tasks') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'task-f2-1',
+                                                    Name: 'Send tasting samples',
+                                                    Status: 'Open',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'AcmeERP: Invoices') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'inv-f2-1',
+                                                    Name: 'INV-2026-409',
+                                                    Status: 'Unpaid',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const win = window as unknown as {
+            __MJ_EXTENSION_BRAND_PROFILE__?: Partial<ExtensionBrandProfile>;
+        };
+
+        try {
+            // Case 1: Brand allowlist ['bizapps-common'] blocks shipped Tasks facet, Sales facet, and unrecognized third-party ERP facet (Stage 2 query, Overview, RelatedFacets, AND QuickActions!)
+            win.__MJ_EXTENSION_BRAND_PROFILE__ = {
+                EnabledContextProviders: ['bizapps-common'],
+            };
+            const allowlistComp = createComponent();
+            allowlistComp.ngOnInit();
+            await vi.waitFor(() => expect(allowlistComp.IsBootstrapped).toBe(true));
+            allowlistComp.IsSignedIn = true;
+            allowlistComp.IsProviderReady = true;
+            allowlistComp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            await allowlistComp.ScanActiveTab();
+            expect(queriedEntities).toContain('MJ_BizApps_Common: Organizations');
+            expect(queriedEntities).not.toContain('MJ: Tasks');
+            expect(queriedEntities).not.toContain('Deals');
+            expect(queriedEntities).not.toContain('AcmeERP: Invoices');
+            expect(allowlistComp.VisibleDossierFacets.map((f) => f.Header)).not.toContain(
+                'Open Follow-Up Tasks'
+            );
+            expect(allowlistComp.VisibleDossierFacets.map((f) => f.Header)).not.toContain(
+                'Open ERP Invoices'
+            );
+            const allowlistMatchedCtx = allowlistComp.AgentAppContext.AdditionalContext?.[
+                `Matched${allowlistComp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`
+            ] as { RelatedFacets?: Array<{ Header: string }> } | undefined;
+            expect((allowlistMatchedCtx?.RelatedFacets ?? []).map((f) => f.Header)).not.toContain(
+                'Open Follow-Up Tasks'
+            );
+            expect((allowlistMatchedCtx?.RelatedFacets ?? []).map((f) => f.Header)).not.toContain(
+                'Open ERP Invoices'
+            );
+            expect(allowlistComp.ContextualQuickActions.map((a) => a.Label)).not.toContain(
+                'Create Follow-Up Task'
+            );
+            expect(allowlistComp.ContextualQuickActions.map((a) => a.Label)).not.toContain(
+                'Create Deal Opportunity'
+            );
+            expect(allowlistComp.ContextualQuickActions.map((a) => a.Label)).not.toContain(
+                'Issue ERP Invoice'
+            );
+            allowlistComp.ngOnDestroy();
+
+            // Case 2: Brand allowlist explicitly includes 'acme-erp' -> third-party ERP facet allowed, Tasks & Sales still blocked
+            win.__MJ_EXTENSION_BRAND_PROFILE__ = {
+                EnabledContextProviders: ['bizapps-common', 'acme-erp'],
+            };
+            queriedEntities.length = 0;
+            const erpAllowedComp = createComponent();
+            erpAllowedComp.ngOnInit();
+            await vi.waitFor(() => expect(erpAllowedComp.IsBootstrapped).toBe(true));
+            erpAllowedComp.IsSignedIn = true;
+            erpAllowedComp.IsProviderReady = true;
+            erpAllowedComp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            await erpAllowedComp.ScanActiveTab();
+            expect(queriedEntities).toContain('AcmeERP: Invoices');
+            expect(queriedEntities).not.toContain('MJ: Tasks');
+            expect(queriedEntities).not.toContain('Deals');
+            expect(erpAllowedComp.VisibleDossierFacets.map((f) => f.Header)).toContain(
+                'Open ERP Invoices'
+            );
+            expect(erpAllowedComp.ContextualQuickActions.map((a) => a.Label)).toContain(
+                'Issue ERP Invoice'
+            );
+            expect(erpAllowedComp.ContextualQuickActions.map((a) => a.Label)).not.toContain(
+                'Create Follow-Up Task'
+            );
+            erpAllowedComp.ngOnDestroy();
+
+            // Case 3: No brand allowlist -> Tasks, ERP, and Sales facets all load; toggling Sales & Deals OFF immediately removes Sales facet AND its QuickActions from Guide!
+            delete win.__MJ_EXTENSION_BRAND_PROFILE__;
+            queriedEntities.length = 0;
+            const unrestrictedComp = createComponent();
+            unrestrictedComp.ngOnInit();
+            await vi.waitFor(() => expect(unrestrictedComp.IsBootstrapped).toBe(true));
+            unrestrictedComp.IsSignedIn = true;
+            unrestrictedComp.IsProviderReady = true;
+            unrestrictedComp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            await unrestrictedComp.ScanActiveTab();
+            expect(queriedEntities).toContain('MJ: Tasks');
+            expect(queriedEntities).toContain('AcmeERP: Invoices');
+            expect(queriedEntities).toContain('Deals');
+            expect(unrestrictedComp.VisibleDossierFacets.map((f) => f.Header)).toContain(
+                'Open Follow-Up Tasks'
+            );
+            expect(unrestrictedComp.VisibleDossierFacets.map((f) => f.Header)).toContain(
+                'Open ERP Invoices'
+            );
+            expect(unrestrictedComp.VisibleDossierFacets.map((f) => f.Header)).toContain(
+                'Active Opportunities & Deals'
+            );
+            expect(unrestrictedComp.ContextualQuickActions.map((a) => a.Label)).toContain(
+                'Create Deal Opportunity'
+            );
+            expect(unrestrictedComp.ContextualQuickActions.map((a) => a.Label)).toContain(
+                'Create Follow-Up Task'
+            );
+
+            // Toggle Sales & Deals OFF -> Sales facet QuickActions disappear immediately and Deals is no longer queried
+            queriedEntities.length = 0;
+            unrestrictedComp.OnToggleConnectedApp('bizapps-sales');
+            expect(unrestrictedComp.ContextualQuickActions.map((a) => a.Label)).not.toContain(
+                'Create Deal Opportunity'
+            );
+            expect(unrestrictedComp.VisibleDossierFacets.map((f) => f.Header)).not.toContain(
+                'Active Opportunities & Deals'
+            );
+            // Tasks & ERP remain active when only Sales & Deals is turned off
+            expect(unrestrictedComp.ContextualQuickActions.map((a) => a.Label)).toContain(
+                'Create Follow-Up Task'
+            );
+
+            await unrestrictedComp.ScanActiveTab();
+            expect(queriedEntities).not.toContain('Deals');
+            expect(queriedEntities).toContain('MJ: Tasks');
+            expect(queriedEntities).toContain('AcmeERP: Invoices');
+            expect(unrestrictedComp.ContextualQuickActions.map((a) => a.Label)).not.toContain(
+                'Create Deal Opportunity'
+            );
+            unrestrictedComp.ngOnDestroy();
+        } finally {
+            delete win.__MJ_EXTENSION_BRAND_PROFILE__;
+        }
+    });
 });
