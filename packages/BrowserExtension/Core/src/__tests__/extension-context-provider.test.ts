@@ -4838,4 +4838,287 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(compoundOrMatch.Matches[0].Anchor.RecordID).toBe('a1');
         expect(compoundOrMatch.Matches[0].Anchor.MatchConfidence).toBe('name-only');
     });
+
+    it('Cycle 3 F-1: handles comma, semicolon, and slash-separated multi-value domain columns, fails closed on annotated unparseable values on primary & fallback paths, and preserves clean mismatch rejection', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const acmeSnap = createPageSnapshot({
+            Url: 'https://www.acme.com/',
+            Hostname: 'www.acme.com',
+            Title: 'Acme Corp',
+            OpenGraph: { 'og:site_name': 'Acme Corp' },
+        });
+
+        const primaryDomainsRule: BrowserContextRuleSpec = {
+            Name: 'CustomCRM Accounts Multi-Value Domains',
+            UrlPattern: '*://*/*',
+            Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+            TargetEntityName: 'CustomCRM: Accounts',
+            LookupFilterTemplate: "Domains LIKE '%{{HostnameRoot}}%'",
+            ExactSignalMatch: {
+                Field: 'Domains',
+                SignalKey: 'HostnameRoot',
+                Normalizer: 'RegistrableDomain',
+            },
+            RequireUniquePrimaryMatch: true,
+            AllowCreateIfUnmatched: true,
+            Priority: 20,
+        };
+
+        // 1. Primary path: comma, semicolon, and slash-separated values match Acme exactly (zero LookupErrors, zero UnmatchedCandidates)
+        for (const delimitedValue of [
+            'acme.com,acme.io',
+            'acme.com; acme.io',
+            'https://www.acme.com / https://www.acme.io',
+        ]) {
+            engine.Configure({
+                ContextRules: [primaryDomainsRule],
+                EntityFacets: [],
+                ViewRunner: {
+                    RunViews: async () => [
+                        {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: 'acct-delim-1', Name: 'Acme Corp', Domains: delimitedValue }],
+                        },
+                    ],
+                },
+            });
+            const res = await engine.ResolveBraidedContext(acmeSnap);
+            expect(res.LookupErrors, delimitedValue).toEqual([]);
+            expect(res.UnmatchedCandidates, delimitedValue).toEqual([]);
+            expect(res.Matches.length, delimitedValue).toBe(1);
+            expect(res.Matches[0].Anchor.RecordID, delimitedValue).toBe('acct-delim-1');
+        }
+
+        // 2. Primary path: annotated / unparseable value ('acme.com (main)') fails closed with LookupError and zero UnmatchedCandidates
+        engine.Configure({
+            ContextRules: [primaryDomainsRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'acct-annot-1', Name: 'Acme Corp', Domains: 'acme.com (main)' }],
+                    },
+                ],
+            },
+        });
+        const annotatedPrimary = await engine.ResolveBraidedContext(acmeSnap);
+        expect(annotatedPrimary.Matches).toEqual([]);
+        expect(annotatedPrimary.UnmatchedCandidates).toEqual([]);
+        expect(annotatedPrimary.LookupErrors?.length).toBe(1);
+        expect(annotatedPrimary.LookupErrors?.[0].EntityName).toBe('CustomCRM: Accounts');
+
+        // 3. Primary path: clean mismatch (single or multi-value different domains) is still rejected as unmatched (not LookupError)
+        for (const nonMatchingValue of [
+            'superacme.com',
+            'superacme.com, otheracme.io',
+            'https://www.superacme.com/search?tags=a,b',
+        ]) {
+            engine.Configure({
+                ContextRules: [primaryDomainsRule],
+                EntityFacets: [],
+                ViewRunner: {
+                    RunViews: async () => [
+                        {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                { ID: 'acct-other-1', Name: 'SuperAcme', Domains: nonMatchingValue },
+                            ],
+                        },
+                    ],
+                },
+            });
+            const mismatchRes = await engine.ResolveBraidedContext(acmeSnap);
+            expect(mismatchRes.Matches, nonMatchingValue).toEqual([]);
+            expect(mismatchRes.LookupErrors, nonMatchingValue).toEqual([]);
+            expect(mismatchRes.UnmatchedCandidates.length, nonMatchingValue).toBe(1);
+        }
+
+        // 4. Built-in CompanyWebsiteOrgProvider fallback path on Website: comma, semicolon, slash-separated match cleanly;
+        //    annotated 'acme.com (main)' fails closed with LookupError & zero UnmatchedCandidates; superacme.com stays rejected.
+        for (const fallbackDelimited of [
+            'acme.com,acme.io',
+            'acme.com; acme.io',
+            'https://www.acme.com / https://www.acme.io',
+        ]) {
+            let pass = 0;
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: ['company-website-org'],
+                ViewRunner: {
+                    RunViews: async (params: RunViewParams[]) => {
+                        pass += 1;
+                        if (pass === 1) {
+                            return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
+                        }
+                        return params.map((p) =>
+                            p.EntityName === 'MJ_BizApps_Common: Organizations'
+                                ? {
+                                      Success: true,
+                                      TotalRowCount: 1,
+                                      Results: [
+                                          {
+                                              ID: 'org-fb-delim',
+                                              Name: 'Acme Corp',
+                                              Website: fallbackDelimited,
+                                          },
+                                      ],
+                                  }
+                                : { Success: true, TotalRowCount: 0, Results: [] }
+                        );
+                    },
+                },
+            });
+            const fbRes = await engine.ResolveBraidedContext(acmeSnap);
+            expect(fbRes.LookupErrors, fallbackDelimited).toEqual([]);
+            expect(fbRes.UnmatchedCandidates, fallbackDelimited).toEqual([]);
+            expect(fbRes.Matches.length, fallbackDelimited).toBe(1);
+            expect(fbRes.Matches[0].Anchor.RecordID, fallbackDelimited).toBe('org-fb-delim');
+        }
+
+        let fbPass = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    fbPass += 1;
+                    if (fbPass === 1) {
+                        return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
+                    }
+                    return params.map((p) =>
+                        p.EntityName === 'MJ_BizApps_Common: Organizations'
+                            ? {
+                                  Success: true,
+                                  TotalRowCount: 1,
+                                  Results: [
+                                      {
+                                          ID: 'org-fb-annot',
+                                          Name: 'Acme Corp',
+                                          Website: 'acme.com (main)',
+                                      },
+                                  ],
+                              }
+                            : { Success: true, TotalRowCount: 0, Results: [] }
+                    );
+                },
+            },
+        });
+        const annotatedFallback = await engine.ResolveBraidedContext(acmeSnap);
+        expect(annotatedFallback.Matches).toEqual([]);
+        expect(annotatedFallback.UnmatchedCandidates).toEqual([]);
+        expect(annotatedFallback.LookupErrors?.length).toBe(1);
+        expect(annotatedFallback.LookupErrors?.[0].EntityName).toBe(
+            'MJ_BizApps_Common: Organizations'
+        );
+
+        fbPass = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    fbPass += 1;
+                    if (fbPass === 1) {
+                        return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
+                    }
+                    return params.map((p) =>
+                        p.EntityName === 'MJ_BizApps_Common: Organizations'
+                            ? {
+                                  Success: true,
+                                  TotalRowCount: 1,
+                                  Results: [
+                                      {
+                                          ID: 'org-fb-super',
+                                          Name: 'SuperAcme',
+                                          Website: 'https://superacme.com',
+                                      },
+                                  ],
+                              }
+                            : { Success: true, TotalRowCount: 0, Results: [] }
+                    );
+                },
+            },
+        });
+        const cleanMismatchFallback = await engine.ResolveBraidedContext(acmeSnap);
+        expect(cleanMismatchFallback.Matches).toEqual([]);
+        expect(cleanMismatchFallback.LookupErrors).toEqual([]);
+        expect(cleanMismatchFallback.UnmatchedCandidates.length).toBe(1);
+    });
+
+    it('Cycle 3 F-2: ranks exact identity matches ahead of higher-priority name-only matches while keeping priority order within each tier', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const acmeSnap = createPageSnapshot({
+            Url: 'https://www.acme.com/',
+            Hostname: 'www.acme.com',
+            Title: 'Acme Corp',
+            OpenGraph: { 'og:site_name': 'Acme Corp' },
+        });
+
+        engine.Configure({
+            ContextRules: [
+                {
+                    Name: 'Dynamic Priority 40 Compound LIKE',
+                    UrlPattern: '*://*/*',
+                    Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+                    TargetEntityName: 'CustomCRM: Accounts',
+                    LookupFilterTemplate:
+                        "Website LIKE '%{{HostnameRoot}}%' OR Notes LIKE '%{{HostnameRoot}}%'",
+                    PrimaryMatchConfidence: 'name-only',
+                    RequireUniquePrimaryMatch: true,
+                    Priority: 40,
+                },
+                {
+                    Name: 'Built-in Priority 50 Exact Org',
+                    UrlPattern: '*://*/*',
+                    Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+                    TargetEntityName: 'MJ_BizApps_Common: Organizations',
+                    LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+                    PrimaryMatchConfidence: 'identity',
+                    RequireUniquePrimaryMatch: true,
+                    Priority: 50,
+                },
+            ],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'CustomCRM: Accounts') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'acct-superacme',
+                                        Name: 'SuperAcme',
+                                        Website: 'https://superacme.com',
+                                    },
+                                ],
+                            };
+                        }
+                        if (p.EntityName === 'MJ_BizApps_Common: Organizations') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'org-acme-exact',
+                                        Name: 'Acme Corp',
+                                        WebsiteDomain: 'acme.com',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+
+        const res = await engine.ResolveBraidedContext(acmeSnap);
+        expect(res.Matches.length).toBe(2);
+        expect(res.Matches[0].Anchor.RecordID).toBe('org-acme-exact');
+        expect(res.Matches[0].Anchor.MatchConfidence).toBe('identity');
+        expect(res.Matches[1].Anchor.RecordID).toBe('acct-superacme');
+        expect(res.Matches[1].Anchor.MatchConfidence).toBe('name-only');
+    });
 });

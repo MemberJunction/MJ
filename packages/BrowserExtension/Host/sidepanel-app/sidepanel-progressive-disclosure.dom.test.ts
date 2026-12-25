@@ -9480,4 +9480,510 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(missingColFallbackComp.CanCreateFromPage).toBe(false);
         missingColFallbackComp.ngOnDestroy();
     });
+
+    it('Cycle 3 F-1/F-2/F-3: keeps CanCreateFromPage false for delimited/annotated domain values, prefers exact identity match over higher-priority name-only match, and classifies FullName/Name/FirstName+LastName/title-selector rules as name-only', async () => {
+        const makeSnap = (
+            url: string,
+            title: string,
+            siteName?: string,
+            ogTitle?: string
+        ): BrowserPageStateSnapshot => ({
+            Url: url,
+            Hostname: new URL(url).hostname,
+            Title: title,
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: title,
+            OpenGraph: {
+                ...(siteName ? { site_name: siteName } : {}),
+                ...(ogTitle ? { 'og:title': ogTitle } : {}),
+            },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        let activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+
+        const setupHostComp = async (
+            contextRules: ReadonlyArray<Record<string, unknown>>,
+            handleQuery: (
+                entityName: string,
+                extraFilter: string,
+                callCount: number
+            ) => {
+                Success: boolean;
+                TotalRowCount: number;
+                Results: Array<{
+                    PrimaryKey: Array<{ FieldName: string; Value: string }>;
+                    Data: string;
+                }>;
+            }
+        ) => {
+            const counts = new Map<string, number>();
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [
+                        { id: 505, windowId: 1, active: true, url: activeSnapshot.Url },
+                    ]),
+                    sendMessage: vi.fn(async () => activeSnapshot),
+                    onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+                    onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+                windows: {
+                    getCurrent: vi.fn(async () => ({ id: 1 })),
+                    onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+                storage: {
+                    local: {
+                        get: vi.fn((_k: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                            cb?.({});
+                            return Promise.resolve({});
+                        }),
+                        set: vi.fn((_i: unknown, cb?: () => void) => {
+                            cb?.();
+                            return Promise.resolve();
+                        }),
+                    },
+                    session: {
+                        get: vi.fn((_k: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                            cb?.({});
+                            return Promise.resolve({});
+                        }),
+                        set: vi.fn((_i: unknown, cb?: () => void) => {
+                            cb?.();
+                            return Promise.resolve();
+                        }),
+                    },
+                    onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+            });
+
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (_url: string, init?: RequestInit) => {
+                    const body = JSON.parse(String(init?.body ?? '{}')) as {
+                        variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                    };
+                    const inputs = body.variables?.input ?? [];
+                    if (inputs.length === 1 && inputs[0].EntityName === 'MJ: Applications') {
+                        return new Response(
+                            JSON.stringify({
+                                data: {
+                                    RunViews: [
+                                        {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        Name: 'Custom CRM',
+                                                        AgentSettings: JSON.stringify({
+                                                            BrowserExtension: { ContextRules: contextRules },
+                                                        }),
+                                                    }),
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                            }),
+                            { status: 200, headers: { 'content-type': 'application/json' } }
+                        );
+                    }
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: inputs.map((inp) => {
+                                    const nextCount = (counts.get(inp.EntityName) ?? 0) + 1;
+                                    counts.set(inp.EntityName, nextCount);
+                                    return handleQuery(
+                                        inp.EntityName,
+                                        inp.ExtraFilter ?? '',
+                                        nextCount
+                                    );
+                                }),
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                })
+            );
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+            const mock = createMockAuthenticatedProvider();
+            const origEntityByName = mock.provider.EntityByName;
+            mock.provider.EntityByName = vi.fn((entityName: string) => {
+                if (
+                    entityName === 'CustomCRM: Accounts' ||
+                    entityName === 'CustomCRM: Contacts' ||
+                    entityName === 'MJ_BizApps_Common: Organizations' ||
+                    entityName === 'MJ_BizApps_Common: People'
+                ) {
+                    return {
+                        Name: entityName,
+                        PrimaryKeys: [{ Name: 'ID' }],
+                        FirstPrimaryKey: { Name: 'ID' },
+                    } as unknown as ReturnType<typeof origEntityByName>;
+                }
+                return origEntityByName(entityName);
+            });
+            comp.IsSignedIn = true;
+            comp.GraphQLProvider = mock.provider;
+            comp.Provider = mock.provider;
+            comp.CurrentUser = TEST_USER;
+            comp.IsProviderReady = true;
+            comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+            comp.ApiTokenInput = 'header.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20ifQ.sig';
+            (comp as unknown as { installedEntityNameSet: Set<string> }).installedEntityNameSet =
+                new Set([
+                    'customcrm: accounts',
+                    'customcrm: contacts',
+                    'mj_bizapps_common: organizations',
+                    'mj_bizapps_common: people',
+                ]);
+
+            await (
+                comp as unknown as { loadInstalledOpenAppMetadata: (seq: number) => Promise<void> }
+            ).loadInstalledOpenAppMetadata(Reflect.get(comp, 'sessionHydrationSeq') as number);
+            return comp;
+        };
+
+        // ── F-1 (Host): multi-value & annotated domain values MUST NEVER expose CanCreateFromPage === true ──
+        let currentDomainsVal = 'acme.com,acme.io';
+        const f1Comp = await setupHostComp(
+            [
+                {
+                    Key: 'custom.crm.accounts-domains',
+                    Name: 'CustomCRM Accounts Domains',
+                    SourceApp: 'custom-crm',
+                    Priority: 15,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate: "Domains LIKE '%{{HostnameRoot}}%'",
+                    },
+                },
+            ],
+            (entityName) => {
+                if (entityName === 'CustomCRM: Accounts') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                PrimaryKey: [{ FieldName: 'ID', Value: 'acct-f1-1' }],
+                                Data: JSON.stringify({
+                                    ID: 'acct-f1-1',
+                                    Name: 'Acme Corp',
+                                    Domains: currentDomainsVal,
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }
+        );
+
+        activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        for (const val of [
+            'acme.com,acme.io',
+            'acme.com; acme.io',
+            'https://www.acme.com / https://www.acme.io',
+        ]) {
+            currentDomainsVal = val;
+            await f1Comp.ScanActiveTab();
+            expect(f1Comp.PageDossier?.MatchedInMJ, val).toBe(true);
+            expect(f1Comp.PageDossier?.MatchedRecordID, val).toBe('acct-f1-1');
+            expect(f1Comp.CanCreateFromPage, val).toBe(false);
+        }
+
+        // Annotated unparseable value fails closed: CanCreateFromPage === false, no Create CTA
+        currentDomainsVal = 'acme.com (main)';
+        await f1Comp.ScanActiveTab();
+        expect(f1Comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(f1Comp.PageDossier?.LookupError).toBeTruthy();
+        expect(f1Comp.CanCreateFromPage).toBe(false);
+        expect(
+            f1Comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')
+        ).toBe(false);
+        f1Comp.ngOnDestroy();
+
+        // ── F-2 (Host): exact identity match from priority-50 built-in Org beats priority-40 name-only dynamic match ──
+        const f2Comp = await setupHostComp(
+            [
+                {
+                    Key: 'custom.crm.compound-like-account',
+                    Name: 'CustomCRM Account Compound LIKE',
+                    SourceApp: 'custom-crm',
+                    Priority: 40,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate:
+                            "Website LIKE '%{{HostnameRoot}}%' OR Notes LIKE '%{{HostnameRoot}}%'",
+                    },
+                },
+            ],
+            (entityName) => {
+                if (entityName === 'CustomCRM: Accounts') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                PrimaryKey: [{ FieldName: 'ID', Value: 'acct-superacme' }],
+                                Data: JSON.stringify({
+                                    ID: 'acct-superacme',
+                                    Name: 'SuperAcme',
+                                    Website: 'https://superacme.com',
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (entityName === 'MJ_BizApps_Common: Organizations') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                PrimaryKey: [{ FieldName: 'ID', Value: 'org-acme-exact' }],
+                                Data: JSON.stringify({
+                                    ID: 'org-acme-exact',
+                                    Name: 'Acme Corp',
+                                    WebsiteDomain: 'acme.com',
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (entityName === 'MJ_BizApps_Common: People') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                PrimaryKey: [{ FieldName: 'ID', Value: 'person-acme-cfo' }],
+                                Data: JSON.stringify({
+                                    ID: 'person-acme-cfo',
+                                    DisplayName: 'Claire Moreau',
+                                    Title: 'CFO',
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }
+        );
+
+        activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        await f2Comp.ScanActiveTab();
+        expect(f2Comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(f2Comp.PageDossier?.MatchedEntityName).toBe('MJ_BizApps_Common: Organizations');
+        expect(f2Comp.PageDossier?.MatchedRecordID).toBe('org-acme-exact');
+        expect(f2Comp.PageDossier?.DisplayName).toBe('Acme Corp');
+        expect(f2Comp.PageDossier?.MatchConfidence).toBe('identity');
+        expect(f2Comp.HeroSyncStatusLabel).toBe('Matched from website · Synced');
+        // Facets from the exact Acme match (Key Contacts) are preserved rather than hidden by SuperAcme
+        expect(f2Comp.VisibleDossierFacets.some((f) => f.Header === 'Key Contacts')).toBe(true);
+        f2Comp.ngOnDestroy();
+
+        // ── F-3 (Host): FullName, Name = OrgTitle, FirstName+LastName, and title-metadata selectors -> 'name-only' + write guard ──
+        const nameOnlyTemplates: Array<{
+            label: string;
+            url: string;
+            title: string;
+            siteName?: string;
+            ogTitle?: string;
+            rule: Record<string, unknown>;
+            entityName: string;
+            row: Record<string, unknown>;
+        }> = [
+            {
+                label: 'FullName equality on LinkedIn',
+                url: 'https://www.linkedin.com/in/jane-doe-99/',
+                title: 'Jane Doe - VP Sales - Acme | LinkedIn',
+                ogTitle: 'Jane Doe - VP Sales - Acme | LinkedIn',
+                entityName: 'CustomCRM: Contacts',
+                row: { ID: 'c-fn-1', FullName: 'Jane Doe' },
+                rule: {
+                    Key: 'common.person.linkedin',
+                    Name: 'CustomCRM Contact by FullName',
+                    SourceApp: 'custom-crm',
+                    Priority: 10,
+                    UrlMatch: { IncludePatterns: ['*://*.linkedin.com/in/*'] },
+                    Extractor: { DriverClass: 'LinkedInPageExtractor' },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Contacts',
+                        FilterTemplate: "FullName = '{{FullName}}'",
+                    },
+                },
+            },
+            {
+                label: 'FirstName + LastName equality on LinkedIn',
+                url: 'https://www.linkedin.com/in/jane-doe-99/',
+                title: 'Jane Doe - VP Sales - Acme | LinkedIn',
+                ogTitle: 'Jane Doe - VP Sales - Acme | LinkedIn',
+                entityName: 'CustomCRM: Contacts',
+                row: { ID: 'c-fl-1', FullName: 'Jane Doe', FirstName: 'Jane', LastName: 'Doe' },
+                rule: {
+                    Key: 'common.person.linkedin',
+                    Name: 'CustomCRM Contact by First+Last',
+                    SourceApp: 'custom-crm',
+                    Priority: 10,
+                    UrlMatch: { IncludePatterns: ['*://*.linkedin.com/in/*'] },
+                    Extractor: { DriverClass: 'LinkedInPageExtractor' },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Contacts',
+                        FilterTemplate:
+                            "FirstName = '{{FirstName}}' AND LastName = '{{LastName}}'",
+                    },
+                },
+            },
+            {
+                label: 'Name = OrgTitle equality on website',
+                url: 'https://www.acme.com/',
+                title: 'Acme Corp',
+                siteName: 'Acme Corp',
+                entityName: 'CustomCRM: Accounts',
+                row: { ID: 'a-name-1', Name: 'Acme Corp' },
+                rule: {
+                    Key: 'common.organization.by-domain',
+                    Name: 'CustomCRM Account by OrgTitle',
+                    SourceApp: 'custom-crm',
+                    Priority: 10,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate: "Name = '{{OrgTitle}}'",
+                    },
+                },
+            },
+            {
+                label: 'Selector key sourced from og:title metadata',
+                url: 'https://www.acme.com/',
+                title: 'Acme Corp',
+                ogTitle: 'Acme Corp',
+                entityName: 'CustomCRM: Accounts',
+                row: { ID: 'a-meta-1', Name: 'Acme Corp' },
+                rule: {
+                    Key: 'common.organization.by-domain',
+                    Name: 'CustomCRM Account by og:title selector',
+                    SourceApp: 'custom-crm',
+                    Priority: 10,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    Extractor: {
+                        DriverClass: 'StandardPageExtractor',
+                        Selectors: {
+                            cardLabel: { Source: 'meta', Expression: 'og:title' },
+                        },
+                    },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate: "Name = '{{cardLabel}}'",
+                    },
+                },
+            },
+        ];
+
+        for (const tc of nameOnlyTemplates) {
+            const comp = await setupHostComp([tc.rule], (entityName) => {
+                if (entityName === tc.entityName) {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                PrimaryKey: [{ FieldName: 'ID', Value: String(tc.row['ID']) }],
+                                Data: JSON.stringify(tc.row),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            });
+            activeSnapshot = makeSnap(tc.url, tc.title, tc.siteName, tc.ogTitle);
+            await comp.ScanActiveTab();
+            expect(comp.PageDossier?.MatchedInMJ, tc.label).toBe(true);
+            expect(comp.PageDossier?.MatchConfidence, tc.label).toBe('name-only');
+            expect(comp.HeroSyncStatusLabel, tc.label).not.toBe('Matched on LinkedIn · Synced');
+            expect(comp.HeroSyncStatusLabel, tc.label).not.toBe('Matched from website · Synced');
+            const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+            const matchedCtx = (comp.AgentAppContext?.AdditionalContext?.[matchedKey] ??
+                {}) as Record<string, unknown>;
+            expect(matchedCtx['MatchConfidence'], tc.label).toBe('name-only');
+            expect(matchedCtx['RequiresConfirmationBeforeWrite'], tc.label).toBe(true);
+            comp.ngOnDestroy();
+        }
+
+        // Canonical identifier template (Email) MUST stay 'identity' without write confirmation guard
+        const emailIdentityComp = await setupHostComp(
+            [
+                {
+                    Key: 'common.person.linkedin',
+                    Name: 'CustomCRM Contact by Email',
+                    SourceApp: 'custom-crm',
+                    Priority: 10,
+                    UrlMatch: { IncludePatterns: ['*://*.linkedin.com/in/*'] },
+                    Extractor: {
+                        DriverClass: 'LinkedInPageExtractor',
+                        Selectors: {
+                            WorkEmail: { Source: 'json-ld', Expression: 'Person.email' },
+                        },
+                    },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Contacts',
+                        FilterTemplate: "Email = '{{WorkEmail}}'",
+                    },
+                },
+            ],
+            (entityName) => {
+                if (entityName === 'CustomCRM: Contacts') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                PrimaryKey: [{ FieldName: 'ID', Value: 'c-email-1' }],
+                                Data: JSON.stringify({
+                                    ID: 'c-email-1',
+                                    FullName: 'Jane Doe',
+                                    Email: 'jane@acme.com',
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }
+        );
+        activeSnapshot = {
+            ...makeSnap(
+                'https://www.linkedin.com/in/jane-doe-99/',
+                'Jane Doe - VP Sales - Acme | LinkedIn',
+                undefined,
+                'Jane Doe - VP Sales - Acme | LinkedIn'
+            ),
+            SchemaOrgEntities: [{ '@type': 'Person', email: 'jane@acme.com' }],
+        };
+        await emailIdentityComp.ScanActiveTab();
+        expect(emailIdentityComp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(emailIdentityComp.PageDossier?.MatchConfidence).toBe('identity');
+        expect(emailIdentityComp.HeroSyncStatusLabel).toBe('Matched on LinkedIn · Synced');
+        const emailMatchedKey = `Matched${emailIdentityComp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+        const emailMatchedCtx = (emailIdentityComp.AgentAppContext?.AdditionalContext?.[
+            emailMatchedKey
+        ] ?? {}) as Record<string, unknown>;
+        expect(emailMatchedCtx['RequiresConfirmationBeforeWrite']).toBeUndefined();
+        emailIdentityComp.ngOnDestroy();
+    });
 });

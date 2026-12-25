@@ -7090,9 +7090,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           )
         : entry.UrlMatch?.ExcludePatterns;
 
-      const isNameOnlyPrimaryFilter =
-        (!filterTemplate && isCommonPersonKey) ||
-        /^\s*DisplayName\s*=\s*'\{\{DisplayName\}\}'\s*$/i.test(resolvedFilter);
+      const isNameOnlyPrimaryFilter = this.isNameOnlyPrimaryFilter(
+        resolvedFilter,
+        signals,
+        Boolean(filterTemplate),
+        isCommonPersonKey
+      );
       const isUnverifiedLikePrimaryFilter = /\bI?LIKE\b/i.test(resolvedFilter) && !exactSignalMatch;
       const primaryMatchConfidence: BrowserAnchorMatchConfidence =
         isNameOnlyPrimaryFilter || isUnverifiedLikePrimaryFilter ? 'name-only' : 'identity';
@@ -7171,6 +7174,246 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       current = current.slice(1, -1).trim();
     }
     return current;
+  }
+
+  private extractTemplatePlaceholders(filterTemplate: string | undefined): string[] {
+    if (!filterTemplate) {
+      return [];
+    }
+    const keys: string[] = [];
+    const regex = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+    let match: RegExpExecArray | null = regex.exec(filterTemplate);
+    while (match !== null) {
+      keys.push(match[1]);
+      match = regex.exec(filterTemplate);
+    }
+    return keys;
+  }
+
+  private splitTopLevelSqlOrBranches(filterTemplate: string): string[] {
+    const branches: string[] = [];
+    let depth = 0;
+    let inSingleQuote = false;
+    let start = 0;
+    const len = filterTemplate.length;
+    for (let i = 0; i < len; i += 1) {
+      const ch = filterTemplate[i];
+      if (ch === "'") {
+        if (inSingleQuote && filterTemplate[i + 1] === "'") {
+          i += 1;
+          continue;
+        }
+        inSingleQuote = !inSingleQuote;
+        continue;
+      }
+      if (inSingleQuote) {
+        continue;
+      }
+      if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth = Math.max(0, depth - 1);
+      } else if (depth === 0 && (ch === 'O' || ch === 'o')) {
+        const next = filterTemplate[i + 1];
+        const prev = i > 0 ? filterTemplate[i - 1] : ' ';
+        const after = i + 2 < len ? filterTemplate[i + 2] : ' ';
+        if (
+          (next === 'R' || next === 'r') &&
+          !/[A-Za-z0-9_]/.test(prev) &&
+          !/[A-Za-z0-9_]/.test(after)
+        ) {
+          branches.push(filterTemplate.slice(start, i).trim());
+          start = i + 2;
+          i += 1;
+        }
+      }
+    }
+    const tail = filterTemplate.slice(start).trim();
+    if (tail) {
+      branches.push(tail);
+    }
+    return branches.length > 0 ? branches : [filterTemplate];
+  }
+
+  private resolveSignalForPlaceholder(
+    placeholderKey: string,
+    signals: readonly BrowserContextSignalSpec[]
+  ): BrowserContextSignalSpec | undefined {
+    const keyLower = placeholderKey.toLowerCase();
+    const byKey = signals.find((s) => s.Key?.toLowerCase() === keyLower);
+    if (byKey) {
+      return byKey;
+    }
+    const indexedMatch = /^signal_(\d+)$/.exec(keyLower);
+    if (indexedMatch) {
+      return signals[Number(indexedMatch[1])];
+    }
+    return signals.find((s) => s.Source.toLowerCase() === keyLower);
+  }
+
+  private isCanonicalIdentifierPlaceholder(
+    placeholderKey: string,
+    signals: readonly BrowserContextSignalSpec[]
+  ): boolean {
+    const keyLower = placeholderKey.toLowerCase();
+    const canonicalKeys = new Set([
+      'hostnameroot',
+      'linkedinhandle',
+      'linkedinhandleencoded',
+      'fullurl',
+      'url',
+      'canonicalurl',
+      'linkedinurl',
+      'domain',
+      'websitedomain',
+      'email',
+      'primaryemail',
+      'emailaddress',
+      'workemail',
+      'personalemail',
+      'id',
+      'recordid',
+      'externalid',
+      'externalcode',
+      'handle',
+      'slug',
+      'username',
+      'phone',
+      'phonenumber',
+    ]);
+    if (canonicalKeys.has(keyLower)) {
+      return true;
+    }
+    if (
+      /(?:email|url|domain|handle|slug|uuid|guid|phone|externalcode)$/i.test(placeholderKey) ||
+      /(?:^|_)id$/i.test(placeholderKey) ||
+      /[a-z]Id$|[a-z]ID$/.test(placeholderKey)
+    ) {
+      return true;
+    }
+
+    const signal = this.resolveSignalForPlaceholder(placeholderKey, signals);
+    if (!signal) {
+      return false;
+    }
+    if (signal.Source === 'HostnameRoot' || signal.Source === 'FullUrl') {
+      return true;
+    }
+    if (signal.Source === 'UrlParam' || signal.Source === 'UrlRegexGroup') {
+      return !this.isNameOrTitleKey(placeholderKey);
+    }
+    const expr = (signal.SelectorOrPattern ?? '').trim().toLowerCase();
+    if (signal.Source === 'OpenGraph' || signal.Source === 'MetaTag') {
+      return /(?:^|:)(?:url|canonical|email|id)$/.test(expr);
+    }
+    if (signal.Source === 'SchemaOrgJsonLd') {
+      const prop = expr.includes('.') ? expr.slice(expr.lastIndexOf('.') + 1) : expr;
+      return /^(?:url|email|sameas|identifier|telephone|sku|isbn|gtin|taxid)$/.test(prop);
+    }
+    if (signal.Source === 'DomCssSelector') {
+      const attr = (signal.Attribute ?? '').trim().toLowerCase();
+      return attr === 'href' || attr === 'itemid' || /^data-.*id$/.test(attr);
+    }
+    return false;
+  }
+
+  private isNameOrTitleKey(placeholderKey: string): boolean {
+    const keyLower = placeholderKey.toLowerCase();
+    const nameKeys = new Set([
+      'displayname',
+      'fullname',
+      'firstname',
+      'lastname',
+      'orgtitle',
+      'primaryheading',
+      'name',
+      'title',
+      'headline',
+      'heading',
+      'company',
+      'companyname',
+      'organization',
+      'organizationname',
+      'orgname',
+      'personname',
+      'contactname',
+      'accountname',
+      'pagetitle',
+      'sitetitle',
+      'sitename',
+      'h1',
+    ]);
+    if (nameKeys.has(keyLower)) {
+      return true;
+    }
+    if (keyLower === 'username' || keyLower === 'hostname' || keyLower === 'domainname') {
+      return false;
+    }
+    return /(?:name|title|heading|headline)$/i.test(placeholderKey);
+  }
+
+  private isNameOrTitlePlaceholder(
+    placeholderKey: string,
+    signals: readonly BrowserContextSignalSpec[]
+  ): boolean {
+    if (this.isCanonicalIdentifierPlaceholder(placeholderKey, signals)) {
+      return false;
+    }
+    if (this.isNameOrTitleKey(placeholderKey)) {
+      return true;
+    }
+    const signal = this.resolveSignalForPlaceholder(placeholderKey, signals);
+    if (!signal) {
+      return false;
+    }
+    const expr = (signal.SelectorOrPattern ?? '').trim().toLowerCase();
+    if (signal.Source === 'OpenGraph' || signal.Source === 'MetaTag') {
+      return /title|name|author|headline|heading/.test(expr);
+    }
+    if (signal.Source === 'SchemaOrgJsonLd') {
+      const prop = expr.includes('.') ? expr.slice(expr.lastIndexOf('.') + 1) : expr;
+      return !prop || /^(?:name|givenname|familyname|alternatename|legalname|title|headline)$/.test(prop);
+    }
+    if (signal.Source === 'DomCssSelector') {
+      return (
+        /(?:^|[\s>+~,])(?:h[1-6]|title)(?:$|[.#:\[\s>+~,])/i.test(expr) ||
+        /title|name|heading|headline/i.test(expr)
+      );
+    }
+    return false;
+  }
+
+  private isNameOnlyPrimaryFilter(
+    filterTemplate: string,
+    signals: readonly BrowserContextSignalSpec[],
+    hasExplicitFilterTemplate: boolean,
+    isCommonPersonKey: boolean
+  ): boolean {
+    if (!hasExplicitFilterTemplate && isCommonPersonKey) {
+      return true;
+    }
+    const unwrapped = this.unwrapBalancedOuterParens(filterTemplate);
+    const allPlaceholders = this.extractTemplatePlaceholders(unwrapped);
+    if (allPlaceholders.length === 0) {
+      return false;
+    }
+    const orBranches = this.splitTopLevelSqlOrBranches(unwrapped);
+    for (const branch of orBranches) {
+      const branchPlaceholders = this.extractTemplatePlaceholders(branch);
+      if (branchPlaceholders.length === 0) {
+        continue;
+      }
+      const allNameOrTitle = branchPlaceholders.every((key) =>
+        this.isNameOrTitlePlaceholder(key, signals)
+      );
+      const hasCanonicalIdentifier = branchPlaceholders.some((key) =>
+        this.isCanonicalIdentifierPlaceholder(key, signals)
+      );
+      if (allNameOrTitle || !hasCanonicalIdentifier) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private templateContainsPlaceholder(
@@ -14391,7 +14634,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
 
       if (braided.Matches.length > 0) {
-        const primary = braided.Matches[0];
+        const primary =
+          braided.Matches.find((m) => (m.Anchor.MatchConfidence ?? 'identity') === 'identity') ??
+          braided.Matches[0];
         dossier.MatchedInMJ = true;
         dossier.MatchedRecordID = primary.Anchor.RecordID || null;
         dossier.MatchedEntityName = primary.Anchor.EntityName;

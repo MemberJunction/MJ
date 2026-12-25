@@ -378,7 +378,11 @@ interface RowWithPrimaryKey {
 interface ExactSignalFilterResult {
     Rows: RowWithPrimaryKey[];
     MissingFieldName?: string;
+    IndeterminateCount?: number;
+    IndeterminateFieldName?: string;
 }
+
+type ExactSignalTokenOutcome = 'match' | 'mismatch' | 'indeterminate';
 
 type Stage1RuleMatchOutcome =
     | { Status: 'matched' | 'ambiguous' | 'unmatched' }
@@ -1005,6 +1009,14 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             });
         }
 
+        // Prefer exact 'identity' matches over 'name-only' matches while preserving ascending
+        // rule priority order within each confidence tier (stable sort).
+        resolvedAnchors.sort((a, b) => {
+            const rankA = a.Anchor.MatchConfidence === 'name-only' ? 1 : 0;
+            const rankB = b.Anchor.MatchConfidence === 'name-only' ? 1 : 0;
+            return rankA - rankB;
+        });
+
         // Stage 2: Collect target-row hydrations for anchors resolved solely via RelatedLookup
         // alongside all matching BrowserEntityFacetSpec across all resolved Anchor Entities,
         // executing both in a single batched RunViews() call.
@@ -1354,6 +1366,16 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     ErrorMessage: `Exact signal match column "${primaryFilter.MissingFieldName}" was absent from returned "${rule.TargetEntityName}" row(s).`,
                 };
             }
+            if (
+                primaryFilter.IndeterminateCount &&
+                (primaryFilter.Rows.length === 0 || rule.RequireUniquePrimaryMatch)
+            ) {
+                return {
+                    Status: 'lookup-error',
+                    EntityName: rule.TargetEntityName,
+                    ErrorMessage: `Exact signal match column "${primaryFilter.IndeterminateFieldName ?? primaryMatchSpec?.Field ?? ''}" contained value(s) that could not be normalized on "${rule.TargetEntityName}".`,
+                };
+            }
             return this.appendPrimaryLookupMatches(
                 rule,
                 extracted,
@@ -1375,6 +1397,17 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     Status: 'lookup-error',
                     EntityName: relatedSpec.EntityName,
                     ErrorMessage: `Exact signal match column "${relatedFilter.MissingFieldName}" was absent from returned "${relatedSpec.EntityName}" row(s).`,
+                };
+            }
+            if (
+                relatedSpec &&
+                relatedFilter.IndeterminateCount &&
+                (relatedFilter.Rows.length === 0 || rule.RequireUniquePrimaryMatch)
+            ) {
+                return {
+                    Status: 'lookup-error',
+                    EntityName: relatedSpec.EntityName,
+                    ErrorMessage: `Exact signal match column "${relatedFilter.IndeterminateFieldName ?? relatedSpec.ExactSignalMatch?.Field ?? ''}" contained value(s) that could not be normalized on "${relatedSpec.EntityName}".`,
                 };
             }
             return this.appendRelatedLookupMatches(
@@ -1479,6 +1512,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         }
         const matchedRows: RowWithPrimaryKey[] = [];
         let missingField = false;
+        let indeterminateCount = 0;
         for (const entry of rows) {
             const resolved = this.resolveRowFieldCaseInsensitive(entry.Row, spec.Field);
             if (!resolved.Found) {
@@ -1488,18 +1522,115 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             if (resolved.Value === null) {
                 continue;
             }
-            const normalizedActual = this.normalizeExactMatchValue(
-                String(resolved.Value),
-                spec.Normalizer
+            const rawString = String(resolved.Value).trim();
+            if (rawString.length === 0) {
+                continue;
+            }
+            const outcome = this.evaluateExactSignalFieldValue(
+                rawString,
+                spec.Normalizer,
+                normalizedExpected
             );
-            if (normalizedActual.length > 0 && normalizedActual === normalizedExpected) {
+            if (outcome === 'match') {
                 matchedRows.push(entry);
+            } else if (outcome === 'indeterminate') {
+                indeterminateCount += 1;
             }
         }
         return {
             Rows: matchedRows,
             MissingFieldName: missingField ? spec.Field : undefined,
+            IndeterminateCount: indeterminateCount > 0 ? indeterminateCount : undefined,
+            IndeterminateFieldName: indeterminateCount > 0 ? spec.Field : undefined,
         };
+    }
+
+    private splitDelimitedExactMatchTokens(
+        rawTrimmed: string,
+        normalizer: BrowserContextExactSignalMatchSpec['Normalizer']
+    ): string[] {
+        if (normalizer === 'Lowercase') {
+            return [rawTrimmed];
+        }
+        // Preserve a single valid HTTP(S) URL whose query/path contains commas or semicolons
+        // (e.g. "https://www.superacme.com/search?tags=a,b") rather than splitting its query.
+        if (!/\s/.test(rawTrimmed) && /^https?:\/\//i.test(rawTrimmed)) {
+            const schemeCount = rawTrimmed.match(/:\/\//g)?.length ?? 0;
+            if (schemeCount === 1) {
+                const afterScheme = rawTrimmed.slice(rawTrimmed.indexOf('://') + 3);
+                const firstPathSep = afterScheme.search(/[/?#]/);
+                const hostPart =
+                    firstPathSep >= 0 ? afterScheme.slice(0, firstPathSep) : afterScheme;
+                if (!/[,;|]/.test(hostPart)) {
+                    return [rawTrimmed];
+                }
+            }
+        }
+        return rawTrimmed
+            .split(/(?:[,;\r\n|]+|\s+\/\s*|\s*\/\s+)/)
+            .map((token) => token.trim())
+            .filter((token) => token.length > 0);
+    }
+
+    private evaluateExactSignalFieldValue(
+        rawTrimmed: string,
+        normalizer: BrowserContextExactSignalMatchSpec['Normalizer'],
+        normalizedExpected: string
+    ): ExactSignalTokenOutcome {
+        const tokens = this.splitDelimitedExactMatchTokens(rawTrimmed, normalizer);
+        if (tokens.length === 0) {
+            return 'indeterminate';
+        }
+        let hasIndeterminateToken = false;
+        for (const token of tokens) {
+            if (normalizer !== 'Lowercase' && /\s/.test(token)) {
+                hasIndeterminateToken = true;
+                continue;
+            }
+            const normalizedToken = this.normalizeExactMatchValue(token, normalizer);
+            if (!normalizedToken) {
+                if (normalizer === 'LinkedInHandle' && this.isProvableNonLinkedInUrl(token)) {
+                    continue;
+                }
+                hasIndeterminateToken = true;
+                continue;
+            }
+            if (normalizedToken === normalizedExpected) {
+                return 'match';
+            }
+        }
+        return hasIndeterminateToken ? 'indeterminate' : 'mismatch';
+    }
+
+    private isProvableNonLinkedInUrl(token: string): boolean {
+        if (/\s/.test(token)) {
+            return false;
+        }
+        try {
+            let parsed: URL;
+            if (token.includes('://')) {
+                parsed = new URL(token);
+            } else if (token.startsWith('/')) {
+                parsed = new URL(`https://www.linkedin.com${token}`);
+            } else {
+                return false;
+            }
+            const host = parsed.hostname.toLowerCase();
+            if (!host) {
+                return false;
+            }
+            if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) {
+                return true;
+            }
+            const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
+            return (
+                segments.length > 0 &&
+                segments[0].toLowerCase() !== 'in' &&
+                segments[0].toLowerCase() !== 'company'
+            );
+        } catch {
+            return false;
+        }
     }
 
     private normalizeExactMatchValue(
