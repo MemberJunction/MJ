@@ -70,6 +70,65 @@ const GRAPH_SYNC_EXCLUDED_FOLDERS: ReadonlyArray<string> = ['Drafts', 'Deleted I
 /** Step back from the earliest failed message when rewinding a cursor so inclusive >= / ge filters always re-fetch it even at 1-second timestamp granularity. */
 const RETRY_CURSOR_LOOKBACK_MS = 1000; // 1 second strictly before earliestFailedMs for inclusive provider filters
 
+/** Maximum time delta between a 202 placeholder outbound row and its synced sent copy during fallback reconciliation. */
+const SENT_RECONCILE_WINDOW_MS = 10 * 60 * 1000; // 10-minute send-time window for delayed Sent Items visibility
+
+/** Normalize UUID-backed provider IDs (e.g. MJCollaboration) to lowercase on write and lookup across CS_AS SQL Server and PostgreSQL. */
+function normalizeCollaborationProviderId(id: string): string {
+  return id.trim().toLowerCase();
+}
+
+/** Repeatedly strip leading Re:/FW:/Fwd: prefixes and normalize case for subject reconciliation. */
+function stripSubjectReplyForwardPrefixes(subject: string): string {
+  let out = NormalizeCanonicalText(subject).trim();
+  while (/^(?:re|fw|fwd)\s*:/i.test(out)) {
+    out = out.replace(/^(?:re|fw|fwd)\s*:\s*/i, '').trim();
+  }
+  return out.toLowerCase();
+}
+
+function normalizeRecipientAddressSet(recipients: ReadonlyArray<Pick<InboxRecipient, 'Address'>>): string[] {
+  const unique = new Set<string>();
+  for (const r of recipients) {
+    const cleaned = r.Address.trim().toLowerCase();
+    if (cleaned) unique.add(cleaned);
+  }
+  return [...unique].sort();
+}
+
+function recipientsMatch(
+  left: ReadonlyArray<Pick<InboxRecipient, 'Address'>>,
+  right: ReadonlyArray<Pick<InboxRecipient, 'Address'>>,
+): boolean {
+  const a = normalizeRecipientAddressSet(left);
+  const b = normalizeRecipientAddressSet(right);
+  if (a.length !== b.length) return false;
+  return a.every((addr, idx) => addr === b[idx]);
+}
+
+function sentBodyMatchesPlaceholder(syncedBody: string, placeholderBody: string): boolean {
+  const syncedNorm = NormalizeCanonicalText(syncedBody).trim();
+  const placeholderNorm = NormalizeCanonicalText(placeholderBody).trim();
+  if (syncedNorm === placeholderNorm) return true;
+  if (placeholderNorm.length === 0) return false;
+  return syncedNorm.startsWith(placeholderNorm);
+}
+
+function extractRawMessageRecipients(msg: GetMessageMessage): InboxRecipient[] {
+  const out: InboxRecipient[] = [];
+  const toList = msg.ToRecipients && msg.ToRecipients.length > 0 ? msg.ToRecipients : msg.To ? [msg.To] : [];
+  for (const addr of toList) {
+    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'To', IsExternal: false });
+  }
+  for (const addr of msg.CCRecipients ?? []) {
+    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'CC', IsExternal: false });
+  }
+  for (const addr of msg.BCCRecipients ?? []) {
+    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'BCC', IsExternal: false });
+  }
+  return out;
+}
+
 /**
  * Truncate a string to the entity field's metadata `MaxLength` (falling back to the
  * schema column length when lightweight metadata stubs omit `MaxLength`), avoiding
@@ -181,6 +240,7 @@ export interface InboxDispatchInput {
 export interface InboxDispatchReceipt {
   ProviderMessageID: string;
   ProviderThreadID: string;
+  InternetMessageID?: string | null;
   SentAt: string;
 }
 
@@ -438,7 +498,10 @@ function escapeSqlLikePattern(raw: string): string {
     .replace(/\[/g, '\\[');
 }
 
-function mergeMetadataJson(existing: string | null | undefined, patch: Record<string, unknown>): string {
+/**
+ * Merge JSON patch fields into an existing `MetadataJSON` column value safely.
+ */
+export function MergeInboxMetadataJson(existing: string | null | undefined, patch: Record<string, unknown>): string {
   let base: Record<string, unknown> = {};
   if (existing && existing.trim()) {
     try {
@@ -522,6 +585,161 @@ async function reconcileByInternetMessageId(
   return match.ID;
 }
 
+async function loadThreadsByIds(
+  rv: RunView,
+  lookupUser: InboxPrincipalContext['ContextUser'],
+  threadIds: ReadonlyArray<string>,
+): Promise<UUIDMap<MJInboxThreadEntity>> {
+  const threadsById = new UUIDMap<MJInboxThreadEntity>();
+  if (threadIds.length === 0) {
+    return threadsById;
+  }
+  const inList = threadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+  const thrRes = await rv.RunView<MJInboxThreadEntity>(
+    {
+      EntityName: 'MJ: Inbox Threads',
+      ExtraFilter: `ID IN (${inList})`,
+      ResultType: 'entity_object',
+    },
+    lookupUser,
+  );
+  if (thrRes.Success) {
+    for (const thr of thrRes.Results) {
+      threadsById.Set(thr.ID, thr);
+    }
+  }
+  return threadsById;
+}
+
+function isPlaceholderProviderThreadId(threadId: string | null | undefined): boolean {
+  return !threadId || threadId.startsWith('graph-sent-') || threadId.startsWith('local-thr-');
+}
+
+function findBestPlaceholderCandidate(
+  candidates: ReadonlyArray<MJInboxMessageEntity>,
+  threadsById: UUIDMap<MJInboxThreadEntity>,
+  data: {
+    ProviderThreadID: string;
+    Recipients: InboxRecipient[];
+    SentAt?: Date | null;
+    ReceivedAt?: Date | null;
+  },
+  normalizedSubject: string,
+  normalizedBody: string,
+  bodyDigest: string,
+): { Row: MJInboxMessageEntity; Thread: MJInboxThreadEntity } | null {
+  const syncedMs = (data.SentAt ?? data.ReceivedAt ?? new Date()).getTime();
+  const syncedCoreSubject = stripSubjectReplyForwardPrefixes(normalizedSubject);
+  const scored: Array<{
+    Row: MJInboxMessageEntity;
+    Thread: MJInboxThreadEntity;
+    ExactThread: boolean;
+    DeltaMs: number;
+  }> = [];
+
+  for (const row of candidates) {
+    const thr = threadsById.Get(row.ThreadID);
+    if (!thr) continue;
+    const exactThread = thr.ProviderThreadID === data.ProviderThreadID;
+    if (!exactThread && !isPlaceholderProviderThreadId(thr.ProviderThreadID)) continue;
+    const storedRecipients = parseStoredRecipients(row.RecipientsJSON);
+    if (storedRecipients.length > 0) {
+      if (!recipientsMatch(storedRecipients, data.Recipients)) continue;
+    } else if (row.CanonicalDigest !== bodyDigest) {
+      continue;
+    }
+    const rowTime = row.SentAt ?? row.ReceivedAt;
+    const deltaMs = rowTime ? Math.abs(syncedMs - new Date(rowTime).getTime()) : 0;
+    if (deltaMs > SENT_RECONCILE_WINDOW_MS) continue;
+    if (stripSubjectReplyForwardPrefixes(row.Subject ?? '') !== syncedCoreSubject) continue;
+    if (!sentBodyMatchesPlaceholder(normalizedBody, row.BodyPlainText ?? '')) continue;
+    scored.push({ Row: row, Thread: thr, ExactThread: exactThread, DeltaMs: deltaMs });
+  }
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => (a.ExactThread !== b.ExactThread ? (a.ExactThread ? -1 : 1) : a.DeltaMs - b.DeltaMs));
+  return { Row: scored[0].Row, Thread: scored[0].Thread };
+}
+
+/**
+ * Fallback reconciliation for outbound rows left with a `graph-sent-<uuid>` placeholder
+ * by a 202-only provider whose sent copy was not visible immediately at send time.
+ * Matches by account, conversationId (or placeholder thread), recipients, send-time window,
+ * prefix-stripped subject (RE/FW/Fwd), and body starting with the sent text (tolerating
+ * quoted reply/forward history appended by Exchange/Graph).
+ */
+async function reconcileOutboundPlaceholderMessage(
+  ctx: InboxChannelProviderContext,
+  rv: RunView,
+  lookupUser: InboxPrincipalContext['ContextUser'],
+  data: {
+    ProviderThreadID: string;
+    ProviderMessageID: string;
+    InternetMessageID?: string | null;
+    Recipients: InboxRecipient[];
+    BodyHTML?: string | null;
+    SentAt?: Date | null;
+    ReceivedAt?: Date | null;
+  },
+  normalizedSubject: string,
+  normalizedBody: string,
+  bodyDigest: string,
+): Promise<string | null> {
+  const sentinelRes = await rv.RunView<MJInboxMessageEntity>(
+    {
+      EntityName: 'MJ: Inbox Messages',
+      ExtraFilter:
+        `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+        `ProviderMessageID LIKE 'graph-sent-%'`,
+      MaxRows: 25,
+      ResultType: 'entity_object',
+    },
+    lookupUser,
+  );
+  if (!sentinelRes.Success || sentinelRes.Results.length === 0) {
+    return null;
+  }
+
+  const threadIds = [...new UUIDSet(sentinelRes.Results.map((r) => r.ThreadID).filter(Boolean))];
+  const threadsById = await loadThreadsByIds(rv, lookupUser, threadIds);
+  const best = findBestPlaceholderCandidate(
+    sentinelRes.Results,
+    threadsById,
+    data,
+    normalizedSubject,
+    normalizedBody,
+    bodyDigest,
+  );
+  if (!best) {
+    return null;
+  }
+
+  const sentinelMatch = best.Row;
+  sentinelMatch.ProviderMessageID = data.ProviderMessageID;
+  if (data.InternetMessageID) {
+    sentinelMatch.MetadataJSON = MergeInboxMetadataJson(sentinelMatch.MetadataJSON, {
+      internetMessageId: data.InternetMessageID,
+    });
+  }
+  if (data.SentAt) sentinelMatch.SentAt = data.SentAt;
+  if (data.BodyHTML && !sentinelMatch.BodyHTML) sentinelMatch.BodyHTML = data.BodyHTML;
+  const reconciled = await RunInInboxServerWriteScope(
+    ctx.Principal.UserID,
+    ['MJ: Inbox Messages'],
+    () => sentinelMatch.Save(),
+  );
+  if (!reconciled) {
+    throw new InboxChannelError(
+      `Failed to reconcile sentinel message '${sentinelMatch.ID}': ${sentinelMatch.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+    );
+  }
+  if (isPlaceholderProviderThreadId(best.Thread.ProviderThreadID)) {
+    best.Thread.ProviderThreadID = data.ProviderThreadID;
+    await best.Thread.Save();
+  }
+  return sentinelMatch.ID;
+}
+
 /** Shared persistence helper for upserting synced messages into `MJ: Inbox Threads` & `MJ: Inbox Messages`. */
 async function upsertSyncedMessage(
   ctx: InboxChannelProviderContext,
@@ -553,17 +771,20 @@ async function upsertSyncedMessage(
     : ctx.Principal.UserID;
 
   if (!data.SkipDedupeCheck) {
-    const existingMsgRes = await rv.RunView<{ ID: string }>(
+    const existingMsgRes = await rv.RunView<{ ID: string; ProviderMessageID: string }>(
       {
         EntityName: 'MJ: Inbox Messages',
-        Fields: ['ID'],
+        Fields: ['ID', 'ProviderMessageID'],
         ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderMessageID = '${EscapeSQLString(data.ProviderMessageID)}'`,
-        MaxRows: 1,
+        MaxRows: 10,
         ResultType: 'simple',
       },
       lookupUser,
     );
-    if (existingMsgRes.Success && existingMsgRes.Results.length > 0) {
+    if (
+      existingMsgRes.Success &&
+      existingMsgRes.Results.some((row) => row.ProviderMessageID === data.ProviderMessageID)
+    ) {
       return { CreatedThread: false, CreatedMessage: false };
     }
     if (data.InternetMessageID) {
@@ -625,58 +846,21 @@ async function upsertSyncedMessage(
   );
   const bodyDigest = ComputeCanonicalDigest(normalizedBody, ctx.HmacSecret);
 
-  // M-1: Reconcile any placeholder `graph-sent-<uuid>` outbound row instead of importing a duplicate.
+  // Fallback reconciliation for any 202-only provider that stored a `graph-sent-<uuid>` placeholder:
+  // matches by account, conversationId (or placeholder thread), recipients, send-time window,
+  // prefix-stripped subject (RE/FW/Fwd), and body starting with the sent text (quoted history safe).
   if (data.Direction === 'Outbound') {
-    const sentinelRes = await rv.RunView<MJInboxMessageEntity>(
-      {
-        EntityName: 'MJ: Inbox Messages',
-        ExtraFilter:
-          `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
-          `ProviderMessageID LIKE 'graph-sent-%' AND ` +
-          `CanonicalDigest = '${EscapeSQLString(bodyDigest)}'`,
-        MaxRows: 5,
-        ResultType: 'entity_object',
-      },
+    const reconciledId = await reconcileOutboundPlaceholderMessage(
+      ctx,
+      rv,
       lookupUser,
+      data,
+      normalizedSubject,
+      normalizedBody,
+      bodyDigest,
     );
-    const sentinelMatch = (sentinelRes.Success ? sentinelRes.Results : []).find((row) => {
-      const storedSubject = NormalizeCanonicalText(row.Subject ?? '').toLowerCase();
-      return storedSubject === messageSubject.toLowerCase() || storedSubject === normalizedSubject.toLowerCase();
-    });
-    if (sentinelMatch) {
-      sentinelMatch.ProviderMessageID = data.ProviderMessageID;
-      if (data.InternetMessageID) {
-        sentinelMatch.MetadataJSON = mergeMetadataJson(sentinelMatch.MetadataJSON, {
-          internetMessageId: data.InternetMessageID,
-        });
-      }
-      if (data.SentAt) sentinelMatch.SentAt = data.SentAt;
-      if (data.BodyHTML && !sentinelMatch.BodyHTML) sentinelMatch.BodyHTML = data.BodyHTML;
-      const reconciled = await RunInInboxServerWriteScope(
-        ctx.Principal.UserID,
-        ['MJ: Inbox Messages'],
-        () => sentinelMatch.Save(),
-      );
-      if (!reconciled) {
-        throw new InboxChannelError(
-          `Failed to reconcile sentinel message '${sentinelMatch.ID}': ${sentinelMatch.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
-      }
-      const thrRes = await rv.RunView<MJInboxThreadEntity>(
-        {
-          EntityName: 'MJ: Inbox Threads',
-          ExtraFilter: `ID = '${EscapeSQLString(sentinelMatch.ThreadID)}'`,
-          MaxRows: 1,
-          ResultType: 'entity_object',
-        },
-        lookupUser,
-      );
-      const thr = thrRes.Success && thrRes.Results.length > 0 ? thrRes.Results[0] : null;
-      if (thr && (!thr.ProviderThreadID || thr.ProviderThreadID.startsWith('graph-sent-') || thr.ProviderThreadID.startsWith('local-thr-'))) {
-        thr.ProviderThreadID = data.ProviderThreadID;
-        await thr.Save();
-      }
-      return { CreatedThread: false, CreatedMessage: false, MessageID: sentinelMatch.ID };
+    if (reconciledId) {
+      return { CreatedThread: false, CreatedMessage: false, MessageID: reconciledId };
     }
   }
 
@@ -705,12 +889,14 @@ async function upsertSyncedMessage(
       {
         EntityName: 'MJ: Inbox Threads',
         ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(data.ProviderThreadID)}'`,
-        MaxRows: 1,
+        MaxRows: 10,
         ResultType: 'entity_object',
       },
       lookupUser,
     );
-    const existingThread = threadRes.Success && threadRes.Results.length > 0 ? threadRes.Results[0] : null;
+    const existingThread = threadRes.Success
+      ? (threadRes.Results.find((t) => t.ProviderThreadID === data.ProviderThreadID) ?? null)
+      : null;
     let createdThread = false;
     let thread: MJInboxThreadEntity;
 
@@ -762,7 +948,7 @@ async function upsertSyncedMessage(
     msg.IsDraft = false;
     msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
     if (data.InternetMessageID) {
-      msg.MetadataJSON = mergeMetadataJson(msg.MetadataJSON, {
+      msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
         internetMessageId: data.InternetMessageID,
       });
     }
@@ -1377,7 +1563,10 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, true);
-    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input, true);
+    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input, {
+      UseImmutableId: true,
+      UseDraftSend: true,
+    });
   }
 }
 
@@ -1557,13 +1746,16 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     // older conversations backfill their full message history even during incremental sync (F-2).
     const trackedConvIdSet = new UUIDSet();
     if (receivedAfter) {
+      const normalizedCollabInList = collabConversations
+        .map((c) => `'${EscapeSQLString(normalizeCollaborationProviderId(c.ID))}'`)
+        .join(', ');
       const existingThreadsRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ProviderThreadID'>>(
         {
           EntityName: 'MJ: Inbox Threads',
           Fields: ['ProviderThreadID'],
           ExtraFilter:
             `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
-            `ProviderThreadID IN (${collabInList})`,
+            `ProviderThreadID IN (${normalizedCollabInList})`,
           ResultType: 'simple',
         },
         ctx.Principal.ContextUser,
@@ -1647,8 +1839,10 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       };
     }
 
-    // Batch-dedupe existing ProviderMessageIDs in one query (F-21).
-    const detailIdInList = completedDetails.map((d) => `'${EscapeSQLString(d.ID)}'`).join(', ');
+    // Batch-dedupe existing ProviderMessageIDs in one query (F-21), normalized to lowercase for CS_AS / PG parity.
+    const detailIdInList = completedDetails
+      .map((d) => `'${EscapeSQLString(normalizeCollaborationProviderId(d.ID))}'`)
+      .join(', ');
     const existingRes = await rv.RunView<{ ProviderMessageID: string }>(
       {
         EntityName: 'MJ: Inbox Messages',
@@ -1659,7 +1853,9 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       ctx.Principal.ContextUser,
     );
     const existingIds = new Set(
-      (existingRes.Success ? existingRes.Results : []).map((r) => r.ProviderMessageID).filter(Boolean),
+      (existingRes.Success ? existingRes.Results : [])
+        .map((r) => (r.ProviderMessageID ? normalizeCollaborationProviderId(r.ProviderMessageID) : ''))
+        .filter(Boolean),
     );
 
     // Batch-load all participant users across all collaboration conversations in one query (F-21).
@@ -1700,14 +1896,16 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       const conv = collabConversationsById.Get(detail.ConversationID);
       if (!conv) continue;
 
+      const normalizedConvId = normalizeCollaborationProviderId(conv.ID);
+      const normalizedDetailId = normalizeCollaborationProviderId(detail.ID);
       const msgTime = detail.__mj_CreatedAt ? new Date(detail.__mj_CreatedAt) : new Date();
       const rawCursorTime = detail.__mj_UpdatedAt ?? detail.__mj_CreatedAt;
       const cursorMs = rawCursorTime != null ? new Date(rawCursorTime).getTime() : Number.NaN;
 
-      if (existingIds.has(detail.ID)) {
+      if (existingIds.has(normalizedDetailId)) {
         syncItems.push({
-          ProviderThreadID: conv.ID,
-          ProviderMessageID: detail.ID,
+          ProviderThreadID: normalizedConvId,
+          ProviderMessageID: normalizedDetailId,
           Direction: 'Inbound',
           Recipients: [],
           Subject: conv.Name ?? 'MJ Collaboration',
@@ -1753,8 +1951,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       }
 
       syncItems.push({
-        ProviderThreadID: conv.ID,
-        ProviderMessageID: detail.ID,
+        ProviderThreadID: normalizedConvId,
+        ProviderMessageID: normalizedDetailId,
         Direction: isOutbound ? 'Outbound' : 'Inbound',
         AuthoredBy: authoredBy,
         SenderName: senderName,
@@ -1768,7 +1966,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         SkipDedupeCheck: true,
         CursorTimestampMs: Number.isFinite(cursorMs) ? cursorMs : null,
       });
-      existingIds.add(detail.ID);
+      existingIds.add(normalizedDetailId);
     }
 
     return persistNormalizedSyncItems(ctx, syncItems, 'MJCollaborationInboxProvider.SyncAccount');
@@ -1859,6 +2057,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           'Definite',
         );
       }
+      conversationId = convRes.Results[0].ID;
       convOwnerId = convRes.Results[0].UserID ?? null;
       if (convOwnerId) existingMemberIds.Add(convOwnerId);
       for (const p of permRes.Success ? permRes.Results : []) {
@@ -1939,8 +2138,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     }
 
     return {
-      ProviderMessageID: detail.ID,
-      ProviderThreadID: conversationId,
+      ProviderMessageID: normalizeCollaborationProviderId(detail.ID),
+      ProviderThreadID: normalizeCollaborationProviderId(conversationId),
       SentAt: new Date().toISOString(),
     };
   }
@@ -1990,7 +2189,10 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, true);
-    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input, true);
+    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input, {
+      UseImmutableId: true,
+      UseDraftSend: true,
+    });
   }
 }
 
@@ -2335,13 +2537,17 @@ async function persistFetchedMessages(
   return persistNormalizedSyncItems(ctx, items, 'persistFetchedMessages');
 }
 
+interface DispatchCommunicationOptions {
+  UseImmutableId?: boolean;
+  UseDraftSend?: boolean;
+}
+
 async function lookupSentMessageReceipt(
   driver: BaseCommunicationProvider,
   credentials: ProviderCredentialsBase,
   mailbox: string,
-  subject: string,
+  input: InboxDispatchInput,
   sentAfter: Date,
-  fallbackThreadId: string | null | undefined,
   useImmutableId: boolean = false,
 ): Promise<InboxDispatchReceipt> {
   const sentIso = new Date().toISOString();
@@ -2359,20 +2565,36 @@ async function lookupSentMessageReceipt(
     );
     if (res.Success && Array.isArray(res.Messages)) {
       const sourceArr = Array.isArray(res.SourceData) ? res.SourceData : [];
-      const normalizedSubject = subject.trim().toLowerCase();
-      const match = res.Messages.find(
-        (m, idx) =>
-          !isDraftSourceItem(sourceArr[idx]) &&
-          m.Direction === 'Outbound' &&
-          m.ExternalSystemRecordID &&
-          (!normalizedSubject || (m.Subject ?? '').trim().toLowerCase() === normalizedSubject),
-      );
-      if (match?.ExternalSystemRecordID) {
-        return {
-          ProviderMessageID: match.ExternalSystemRecordID,
-          ProviderThreadID: match.ThreadID || fallbackThreadId || match.ExternalSystemRecordID,
-          SentAt: match.SentAt ? new Date(match.SentAt).toISOString() : sentIso,
-        };
+      const expectedCoreSubject = stripSubjectReplyForwardPrefixes(input.Subject);
+      const matchIdx = res.Messages.findIndex((m, idx) => {
+        if (isDraftSourceItem(sourceArr[idx])) return false;
+        if (m.Direction !== 'Outbound' || !m.ExternalSystemRecordID) return false;
+        if (input.ThreadProviderID && m.ThreadID && m.ThreadID !== input.ThreadProviderID) {
+          return false;
+        }
+        if (expectedCoreSubject && stripSubjectReplyForwardPrefixes(m.Subject ?? '') !== expectedCoreSubject) {
+          return false;
+        }
+        const mRecipients = extractRawMessageRecipients(m);
+        if (mRecipients.length > 0 && input.Recipients.length > 0 && !recipientsMatch(mRecipients, input.Recipients)) {
+          return false;
+        }
+        const mBody = m.Body ?? '';
+        if (mBody.trim().length > 0 && input.BodyPlainText.trim().length > 0 && !sentBodyMatchesPlaceholder(mBody, input.BodyPlainText)) {
+          return false;
+        }
+        return true;
+      });
+      if (matchIdx >= 0) {
+        const match = res.Messages[matchIdx];
+        if (match?.ExternalSystemRecordID) {
+          return {
+            ProviderMessageID: match.ExternalSystemRecordID,
+            ProviderThreadID: match.ThreadID || input.ThreadProviderID || match.ExternalSystemRecordID,
+            InternetMessageID: extractInternetMessageIdFromSourceItem(sourceArr[matchIdx]),
+            SentAt: match.SentAt ? new Date(match.SentAt).toISOString() : sentIso,
+          };
+        }
       }
     }
   } catch {
@@ -2381,7 +2603,7 @@ async function lookupSentMessageReceipt(
   const sentinelId = `graph-sent-${randomUUID()}`;
   return {
     ProviderMessageID: sentinelId,
-    ProviderThreadID: fallbackThreadId || sentinelId,
+    ProviderThreadID: input.ThreadProviderID || sentinelId,
     SentAt: sentIso,
   };
 }
@@ -2391,13 +2613,17 @@ async function dispatchViaCommunicationProvider(
   credentials: ProviderCredentialsBase,
   mailbox: string,
   input: InboxDispatchInput,
-  useImmutableId: boolean = false,
+  options: DispatchCommunicationOptions = {},
 ): Promise<InboxDispatchReceipt> {
   const now = new Date();
   const nowIso = now.toISOString();
-  const baseContextData: Record<string, unknown> = useImmutableId
-    ? { Email: mailbox, UseImmutableId: true }
-    : { Email: mailbox };
+  const useImmutableId = options.UseImmutableId === true;
+  const useDraftSend = options.UseDraftSend === true;
+  const baseContextData: Record<string, unknown> = {
+    Email: mailbox,
+    ...(useImmutableId ? { UseImmutableId: true } : {}),
+    ...(useDraftSend ? { UseDraftSend: true } : {}),
+  };
   if (input.MessageKind === 'Forward' && input.ReplyToProviderMessageID) {
     const to = input.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => r.Address);
     const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address);
@@ -2406,6 +2632,8 @@ async function dispatchViaCommunicationProvider(
       {
         MessageID: input.ReplyToProviderMessageID,
         Message: input.BodyPlainText,
+        HTMLMessage: input.BodyHTML ?? undefined,
+        Subject: input.Subject || undefined,
         ToRecipients: to.length > 0 ? to : input.Recipients.map((r) => r.Address),
         CCRecipients: cc.length > 0 ? cc : undefined,
         BCCRecipients: bcc.length > 0 ? bcc : undefined,
@@ -2417,16 +2645,17 @@ async function dispatchViaCommunicationProvider(
       const errMsg = res.ErrorMessage || 'ForwardMessage failed.';
       throw new InboxChannelError(errMsg, 'Disconnected', ClassifyProviderFailureKind(errMsg));
     }
-    const resultObj = res.Result as { MessageID?: string; ThreadID?: string } | undefined;
+    const resultObj = res.Result as { MessageID?: string; ThreadID?: string; InternetMessageID?: string } | undefined;
     if (resultObj?.MessageID) {
       return {
         ProviderMessageID: resultObj.MessageID,
         ProviderThreadID: resultObj.ThreadID || input.ThreadProviderID || resultObj.MessageID,
+        InternetMessageID: resultObj.InternetMessageID ?? null,
         SentAt: nowIso,
       };
     }
-    // Graph /forward returns 202 empty body: treat accepted send as Sent and look up real ID best-effort.
-    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID, useImmutableId);
+    // 202 empty-body fallback: treat accepted send as Sent and look up real ID best-effort.
+    return lookupSentMessageReceipt(driver, credentials, mailbox, input, now, useImmutableId);
   }
 
   if ((input.MessageKind === 'Reply' || input.MessageKind === 'Reply All') && input.ReplyToProviderMessageID) {
@@ -2435,7 +2664,10 @@ async function dispatchViaCommunicationProvider(
       {
         MessageID: input.ReplyToProviderMessageID,
         Message: message,
-        ContextData: baseContextData,
+        ContextData: {
+          ...baseContextData,
+          ...(input.MessageKind === 'Reply All' ? { ReplyAll: true } : {}),
+        },
       },
       credentials,
     );
@@ -2443,20 +2675,24 @@ async function dispatchViaCommunicationProvider(
       const errMsg = res.ErrorMessage || 'ReplyToMessage failed.';
       throw new InboxChannelError(errMsg, 'Disconnected', ClassifyProviderFailureKind(errMsg));
     }
-    const resultObj = res.Result as { MessageID?: string; ThreadID?: string } | undefined;
+    const resultObj = res.Result as { MessageID?: string; ThreadID?: string; InternetMessageID?: string } | undefined;
     if (resultObj?.MessageID) {
       return {
         ProviderMessageID: resultObj.MessageID,
         ProviderThreadID: resultObj.ThreadID || input.ThreadProviderID || resultObj.MessageID,
+        InternetMessageID: resultObj.InternetMessageID ?? null,
         SentAt: nowIso,
       };
     }
-    // Graph /reply returns 202 empty body: treat accepted send as Sent and look up real ID best-effort.
-    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID, useImmutableId);
+    // 202 empty-body fallback: treat accepted send as Sent and look up real ID best-effort.
+    return lookupSentMessageReceipt(driver, credentials, mailbox, input, now, useImmutableId);
   }
 
   const message = buildProcessedMessage(mailbox, input);
-  message.ContextData = { Email: mailbox, saveToSentItems: true };
+  message.ContextData = {
+    ...baseContextData,
+    saveToSentItems: true,
+  };
   const res = await driver.SendSingleMessage(message, credentials);
   if (!res.Success) {
     const errMsg = res.Error || 'SendSingleMessage failed.';
@@ -2466,10 +2702,11 @@ async function dispatchViaCommunicationProvider(
   if (providerId) {
     return {
       ProviderMessageID: providerId,
-      ProviderThreadID: input.ThreadProviderID || providerId,
+      ProviderThreadID: res.ProviderThreadID || input.ThreadProviderID || providerId,
+      InternetMessageID: res.InternetMessageID ?? null,
       SentAt: nowIso,
     };
   }
-  // Graph /sendMail returns 202 empty body: NEVER throw after accepted send (avoids double-sends).
-  return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID, useImmutableId);
+  // 202 empty-body fallback: NEVER throw after accepted send (avoids double-sends).
+  return lookupSentMessageReceipt(driver, credentials, mailbox, input, now, useImmutableId);
 }

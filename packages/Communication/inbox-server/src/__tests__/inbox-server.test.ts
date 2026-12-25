@@ -357,7 +357,7 @@ function createStrictInMemoryProvider(opts: {
             (r) =>
               String(r.ID).toLowerCase() !== recIdLower &&
               String(r.AccountID ?? '').toLowerCase() === String(rec.AccountID ?? '').toLowerCase() &&
-              String(r.ProviderThreadID ?? '').toLowerCase() === String(rec.ProviderThreadID ?? '').toLowerCase(),
+              String(r.ProviderThreadID ?? '') === String(rec.ProviderThreadID ?? ''),
           );
           if (dup) {
             rec.LatestResult = { CompleteMessage: `UNIQUE constraint violation: UQ_InboxThread_Account_ProviderThread (${String(rec.AccountID)}, ${String(rec.ProviderThreadID)})` };
@@ -368,7 +368,7 @@ function createStrictInMemoryProvider(opts: {
             (r) =>
               String(r.ID).toLowerCase() !== recIdLower &&
               String(r.AccountID ?? '').toLowerCase() === String(rec.AccountID ?? '').toLowerCase() &&
-              String(r.ProviderMessageID ?? '').toLowerCase() === String(rec.ProviderMessageID ?? '').toLowerCase(),
+              String(r.ProviderMessageID ?? '') === String(rec.ProviderMessageID ?? ''),
           );
           if (dup) {
             rec.LatestResult = { CompleteMessage: `UNIQUE constraint violation: UQ_InboxMessage_Account_ProviderMessage (${String(rec.AccountID)}, ${String(rec.ProviderMessageID)})` };
@@ -565,7 +565,7 @@ function createStrictInMemoryProvider(opts: {
         const pmsgEq = f.match(/ProviderMessageID\s*=\s*'([^']+)'/i);
         if (pmsgEq) {
           recognized = true;
-          filtered = filtered.filter((r) => String(r.ProviderMessageID ?? '').toLowerCase() === pmsgEq[1].toLowerCase());
+          filtered = filtered.filter((r) => String(r.ProviderMessageID ?? '') === pmsgEq[1]);
         }
         const pmsgLike = f.match(/ProviderMessageID\s+LIKE\s+'graph-sent-%'/i);
         if (pmsgLike) {
@@ -589,13 +589,13 @@ function createStrictInMemoryProvider(opts: {
         const pthrEq = f.match(/ProviderThreadID\s*=\s*'([^']+)'/i);
         if (pthrEq) {
           recognized = true;
-          filtered = filtered.filter((r) => String(r.ProviderThreadID ?? '').toLowerCase() === pthrEq[1].toLowerCase());
+          filtered = filtered.filter((r) => String(r.ProviderThreadID ?? '') === pthrEq[1]);
         }
         const pthrIn = f.match(/ProviderThreadID\s+IN\s*\(([^)]+)\)/i);
         if (pthrIn) {
           recognized = true;
-          const allowed = new Set(pthrIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
-          filtered = filtered.filter((r) => allowed.has(String(r.ProviderThreadID ?? '').toLowerCase()));
+          const allowed = new Set(pthrIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')));
+          filtered = filtered.filter((r) => allowed.has(String(r.ProviderThreadID ?? '')));
         }
         const convEq = f.match(/ConversationID\s*=\s*'([^']+)'/i);
         if (convEq) {
@@ -635,8 +635,8 @@ function createStrictInMemoryProvider(opts: {
         const pmsgIn = f.match(/ProviderMessageID\s+IN\s*\(([^)]+)\)/i);
         if (pmsgIn) {
           recognized = true;
-          const allowed = new Set(pmsgIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
-          filtered = filtered.filter((r) => allowed.has(String(r.ProviderMessageID ?? '').toLowerCase()));
+          const allowed = new Set(pmsgIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')));
+          filtered = filtered.filter((r) => allowed.has(String(r.ProviderMessageID ?? '')));
         }
         const resRecIn = f.match(/ResourceRecordID\s+IN\s*\(([^)]+)\)/i);
         if (resRecIn) {
@@ -1119,6 +1119,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect(fakeGraph.ReplyToMessage.mock.calls[0][0].ContextData).toEqual({
       Email: 'orgbox@example.org',
       UseImmutableId: true,
+      UseDraftSend: true,
     });
   });
 
@@ -9609,6 +9610,633 @@ describe('Cycle 18 MasterReviewer Fixes — Older-Failure Retry Cursor, Graph Im
       expect(localTables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'local-thr-f3-unread')?.IsRead).toBe(false);
     } finally {
       delete process.env[MJ_MOCK_COMM_DIR_ENV];
+    }
+  });
+});
+
+describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 Outlook Reply/Forward Dedupe)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('F-1: persists and ingests two distinct Outlook messages and threads whose case-sensitive Graph IDs differ only by letter case', async () => {
+    const t1 = new Date('2026-12-25T09:00:00Z');
+    const t2 = new Date('2026-12-25T09:05:00Z');
+    const msgIdLower = 'AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0Aabc=';
+    const msgIdUpper = 'AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0AABC=';
+    const thrIdLower = 'AAQkADThreadAbc=';
+    const thrIdUpper = 'AAQkADThreadABC=';
+
+    const fakeGraph = {
+      GetMessages: vi.fn(async () => ({
+        Success: true,
+        Messages: [
+          {
+            ExternalSystemRecordID: msgIdLower,
+            ThreadID: thrIdLower,
+            Direction: 'Inbound' as const,
+            From: 'sender1@external.test',
+            To: 'alice@example.org',
+            ToRecipients: ['alice@example.org'],
+            Subject: 'Invoice 101',
+            Body: 'Please review invoice 101.',
+            ReceivedAt: t1,
+            SentAt: t1,
+            CreatedAt: t1,
+          },
+          {
+            ExternalSystemRecordID: msgIdUpper,
+            ThreadID: thrIdUpper,
+            Direction: 'Inbound' as const,
+            From: 'sender2@external.test',
+            To: 'alice@example.org',
+            ToRecipients: ['alice@example.org'],
+            Subject: 'Invoice 102',
+            Body: 'Please review invoice 102.',
+            ReceivedAt: t2,
+            SentAt: t2,
+            CreatedAt: t2,
+          },
+        ],
+        SourceData: [
+          { id: msgIdLower, isRead: false, internetMessageId: '<inv-101@external.test>' },
+          { id: msgIdUpper, isRead: false, internetMessageId: '<inv-102@external.test>' },
+        ],
+      })),
+    };
+
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-c19-f1',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Outlook',
+          UserConnectedAccountID: 'uca-c19-f1',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'rule-c19-f1',
+          Name: 'Flag Invoices',
+          Scope: 'User',
+          OwnerUserID: USER_ALICE_ID,
+          Priority: 10,
+          IsActive: true,
+          ConditionsJSON: JSON.stringify({ SubjectContains: 'Invoice' }),
+          ActionsJSON: JSON.stringify({ MarkNeedsReply: true }),
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables, enforceUniqueKeys: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // First sync MUST persist and ingest BOTH case-colliding messages and threads
+    const res1 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(res1).toMatchObject({ Success: true, SyncedThreads: 2, SyncedMessages: 2 });
+    expect(tables['MJ: Inbox Messages'].map((m) => m.ProviderMessageID)).toEqual([msgIdLower, msgIdUpper]);
+    expect(tables['MJ: Inbox Threads'].map((t) => t.ProviderThreadID)).toEqual([thrIdLower, thrIdUpper]);
+    // Both threads must have been ingested by deterministic rules
+    expect(tables['MJ: Inbox Threads'].every((t) => t.NeedsReply === true)).toBe(true);
+
+    // Re-syncing the exact same batch must dedupe both cleanly without creating duplicates
+    const res2 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(res2).toMatchObject({ Success: true, SyncedThreads: 0, SyncedMessages: 0 });
+    expect(tables['MJ: Inbox Messages']).toHaveLength(2);
+    expect(tables['MJ: Inbox Threads']).toHaveLength(2);
+  });
+
+  it('F-1: MJCollaboration normalizes uppercase SQL Server UUIDs to lowercase on write and lookup so dispatch + re-sync stay deduplicated under case-sensitive columns', async () => {
+    const convUpper = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+    const detailUpper = '11111111-2222-4333-8444-555555555555';
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_COLLAB,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Native Virtual',
+          DisplayLabel: 'MJ Collaboration',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Users': [
+        { ID: USER_ALICE_ID, Name: 'Alice Example', Email: 'alice@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_BOB_ID, Name: 'Bob Example', Email: 'bob@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Conversations': [
+        {
+          ID: convUpper,
+          UserID: USER_ALICE_ID,
+          Name: 'Budget Review',
+          IsArchived: false,
+          __mj_UpdatedAt: new Date('2026-12-25T09:00:00Z'),
+          Save: async () => true,
+        },
+      ],
+      'MJ: Resource Permissions': [
+        {
+          ID: 'perm-c19-collab',
+          ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427',
+          ResourceRecordID: convUpper,
+          Type: 'User',
+          UserID: USER_BOB_ID,
+          Status: 'Approved',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Conversation Details': [
+        {
+          ID: detailUpper,
+          ConversationID: convUpper,
+          UserID: USER_BOB_ID,
+          Role: 'User',
+          Message: 'Initial budget note',
+          HiddenToUser: false,
+          Status: 'Complete',
+          __mj_CreatedAt: new Date('2026-12-25T09:00:00Z'),
+          __mj_UpdatedAt: new Date('2026-12-25T09:00:00Z'),
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0 }) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables, enforceUniqueKeys: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const sync1 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(sync1).toMatchObject({ Success: true, SyncedThreads: 1, SyncedMessages: 1 });
+    expect(tables['MJ: Inbox Threads'][0].ProviderThreadID).toBe(convUpper.toLowerCase());
+    expect(tables['MJ: Inbox Messages'][0].ProviderMessageID).toBe(detailUpper.toLowerCase());
+
+    // Subsequent incremental sync with uppercase DB IDs must recognize existing thread & message cleanly
+    const sync2 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(sync2).toMatchObject({ Success: true, SyncedThreads: 0, SyncedMessages: 0 });
+    expect(tables['MJ: Inbox Threads']).toHaveLength(1);
+    expect(tables['MJ: Inbox Messages']).toHaveLength(1);
+  });
+
+  it('F-2: Outlook Reply and Forward via draft-send capture stable ImmutableId + internetMessageId + edited subject, preventing duplicates on sync', async () => {
+    const tOrig = new Date('2026-12-25T09:00:00Z');
+    const tReply = new Date('2026-12-25T09:05:00Z');
+    const tFwd = new Date('2026-12-25T09:10:00Z');
+    const convId = 'AAQkConvDraftSend=';
+    const origMsgId = 'AAkOrigDraftSend=';
+    const replyImmId = 'AAkReplyImm1=';
+    const fwdImmId = 'AAkFwdImm1=';
+
+    const replySpy = vi.fn(async () => ({
+      Success: true,
+      Result: { MessageID: replyImmId, ThreadID: convId, InternetMessageID: '<reply-imm-1@example.org>' },
+    }));
+    const fwdSpy = vi.fn(async () => ({
+      Success: true,
+      Result: { MessageID: fwdImmId, ThreadID: convId, InternetMessageID: '<fwd-imm-1@example.org>' },
+    }));
+    const fakeGraph = {
+      ReplyToMessage: replySpy,
+      ForwardMessage: fwdSpy,
+      GetMessages: vi.fn(async () => ({
+        Success: true,
+        Messages: [
+          {
+            ExternalSystemRecordID: replyImmId,
+            ThreadID: convId,
+            Direction: 'Outbound' as const,
+            From: 'alice@example.org',
+            To: 'bob@example.org',
+            ToRecipients: ['bob@example.org'],
+            Subject: 'RE: Custom Reply Subject',
+            Body: 'Thanks Bob!\n\nFrom: Bob\nOriginal question here.',
+            SentAt: tReply,
+            ReceivedAt: tReply,
+            CreatedAt: tReply,
+          },
+          {
+            ExternalSystemRecordID: fwdImmId,
+            ThreadID: convId,
+            Direction: 'Outbound' as const,
+            From: 'alice@example.org',
+            To: 'carol@example.org',
+            ToRecipients: ['carol@example.org'],
+            Subject: 'FW: Q4 Plan',
+            Body: 'FYI Carol\n\n--- Forwarded message ---\nOriginal question here.',
+            SentAt: tFwd,
+            ReceivedAt: tFwd,
+            CreatedAt: tFwd,
+          },
+        ],
+        SourceData: [
+          { id: replyImmId, isRead: true, internetMessageId: '<reply-imm-1@example.org>' },
+          { id: fwdImmId, isRead: true, internetMessageId: '<fwd-imm-1@example.org>' },
+        ],
+      })),
+    };
+
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-c19-f2-draft',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Outlook',
+          AddressOrHandle: 'alice@example.org',
+          UserConnectedAccountID: 'uca-c19-f2-draft',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0 }) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [
+        {
+          ID: 'thr-c19-f2-draft',
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: convId,
+          Subject: 'Q4 Plan',
+          Snippet: 'Original question here.',
+          LastMessageAt: tOrig,
+          MessageCount: 1,
+          UnreadCount: 0,
+          IsRead: true,
+          IsArchived: false,
+          DeletionState: 'Active',
+          Status: 'Open',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: 'msg-c19-f2-orig',
+          ThreadID: 'thr-c19-f2-draft',
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: origMsgId,
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SenderAddress: 'bob@example.org',
+          RecipientsJSON: JSON.stringify([{ Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Q4 Plan',
+          BodyPlainText: 'Original question here.',
+          ReceivedAt: tOrig,
+          OutboxState: 'None',
+          IsDraft: false,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables, enforceUniqueKeys: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // 1. Reply with edited Subject -> passes UseDraftSend + UseImmutableId + edited Subject
+    const replyOut = await svc.SendOrReply(provider, makeUser(), {
+      AccountID: ACCOUNT_ID,
+      ThreadID: 'thr-c19-f2-draft',
+      MessageKind: 'Reply',
+      Subject: 'Custom Reply Subject',
+      BodyPlainText: 'Thanks Bob!',
+      Recipients: [{ Address: 'bob@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(replyOut.Success).toBe(true);
+    expect(replyOut.ProviderMessageID).toBe(replyImmId);
+    expect(replySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        MessageID: origMsgId,
+        ContextData: expect.objectContaining({ UseImmutableId: true, UseDraftSend: true }),
+      }),
+      expect.anything(),
+    );
+    const replyMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === replyOut.MessageID)!;
+    expect(replyMsgRow.ProviderMessageID).toBe(replyImmId);
+    expect(JSON.parse(String(replyMsgRow.MetadataJSON))).toMatchObject({ internetMessageId: '<reply-imm-1@example.org>' });
+
+    // 2. Forward with default Subject -> SendOrReply defaults to 'Fwd: Q4 Plan' (NOT 'Re: Q4 Plan') and passes Subject to ForwardMessage
+    const fwdOut = await svc.SendOrReply(provider, makeUser(), {
+      AccountID: ACCOUNT_ID,
+      ThreadID: 'thr-c19-f2-draft',
+      MessageKind: 'Forward',
+      BodyPlainText: 'FYI Carol',
+      Recipients: [{ Address: 'carol@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(fwdOut.Success).toBe(true);
+    expect(fwdOut.ProviderMessageID).toBe(fwdImmId);
+    expect(fwdSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        MessageID: replyImmId,
+        Subject: 'Fwd: Q4 Plan',
+        ContextData: expect.objectContaining({ UseImmutableId: true, UseDraftSend: true }),
+      }),
+      expect.anything(),
+    );
+    const fwdMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === fwdOut.MessageID)!;
+    expect(fwdMsgRow.Subject).toBe('Fwd: Q4 Plan');
+    expect(fwdMsgRow.ProviderMessageID).toBe(fwdImmId);
+    expect(JSON.parse(String(fwdMsgRow.MetadataJSON))).toMatchObject({ internetMessageId: '<fwd-imm-1@example.org>' });
+    expect(tables['MJ: Inbox Threads'][0].MessageCount).toBe(3);
+
+    // 3. Sync returns both sent copies with quoted history + Graph prefixes -> ZERO duplicates, MessageCount stays 3
+    const syncRes = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(syncRes).toMatchObject({ Success: true, SyncedMessages: 0 });
+    expect(tables['MJ: Inbox Messages']).toHaveLength(3);
+    expect(tables['MJ: Inbox Threads'][0].MessageCount).toBe(3);
+  });
+
+  it('F-2: 202 fallback reconciles Reply and Forward sent copies with quoted history and Graph RE:/FW: prefixes both when visible at lookup and when delayed until next sync', async () => {
+    const convId = 'AAQkConvFallback=';
+    const origMsgId = 'AAkOrigFallback=';
+    const fwdVisibleId = 'AAkFwdVisible202=';
+    const replyDelayedId = 'AAkReplyDelayed202=';
+    const fwdDelayedId = 'AAkFwdDelayed202=';
+
+    const makeBaseTables = (thrId: string, ucaId: string): Record<string, FakeRecord[]> => {
+      const tOrig = new Date(Date.now() - 60_000);
+      return {
+        'MJ: Inbox Channel Types': [
+          { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        ],
+        'MJ: Inbox Accounts': [
+          {
+            ID: ACCOUNT_ID,
+            ChannelTypeID: CH_OUTLOOK,
+            OwnerUserID: USER_ALICE_ID,
+            AccountScope: 'Personal',
+            DisplayLabel: 'Alice Outlook',
+            AddressOrHandle: 'alice@example.org',
+            UserConnectedAccountID: ucaId,
+            IsActive: true,
+            Save: async () => true,
+          },
+        ],
+        'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0 }) as unknown as FakeRecord],
+        'MJ: Inbox Threads': [
+          {
+            ID: thrId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderThreadID: convId,
+            Subject: 'Quarterly Review',
+            Snippet: 'Original message',
+            LastMessageAt: tOrig,
+            MessageCount: 1,
+            UnreadCount: 0,
+            IsRead: true,
+            IsArchived: false,
+            DeletionState: 'Active',
+            Status: 'Open',
+            Save: async () => true,
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: `${thrId}-orig`,
+            ThreadID: thrId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderMessageID: origMsgId,
+            Direction: 'Inbound',
+            MessageKind: 'Original',
+            SenderAddress: 'bob@example.org',
+            RecipientsJSON: JSON.stringify([{ Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+            Subject: 'Quarterly Review',
+            BodyPlainText: 'Original message',
+            ReceivedAt: tOrig,
+            OutboxState: 'None',
+            IsDraft: false,
+            Save: async () => true,
+          },
+        ],
+        'MJ: Inbox Rules': [],
+        'MJ: Inbox Entity Resolvers': [],
+        'MJ: Inbox Agent Extensions': [],
+      };
+    };
+
+    // --- Scenario A: Forward with default subject where sent copy IS visible at lookup (Graph sets 'FW: ...' + quoted body) ---
+    {
+      const now = new Date();
+      const sentFwdMessage = {
+        ExternalSystemRecordID: fwdVisibleId,
+        ThreadID: convId,
+        Direction: 'Outbound' as const,
+        From: 'alice@example.org',
+        To: 'carol@example.org',
+        ToRecipients: ['carol@example.org'],
+        Subject: 'FW: Quarterly Review',
+        Body: 'Please see below.\n\nFrom: Bob\nOriginal message',
+        SentAt: now,
+        ReceivedAt: now,
+        CreatedAt: now,
+      };
+      const fakeGraph = {
+        ForwardMessage: vi.fn(async () => ({ Success: true, Result: undefined })),
+        GetMessages: vi.fn(async () => ({
+          Success: true,
+          Messages: [sentFwdMessage],
+          SourceData: [{ id: fwdVisibleId, isRead: true, internetMessageId: '<fwd-vis@example.org>' }],
+        })),
+      };
+      const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+      vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+        if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+          return fakeGraph as unknown as ReturnType<typeof origCreate>;
+        }
+        return origCreate(base, key, ...rest);
+      });
+      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+        Provider: 'Microsoft 365',
+        TypeID: UCA_TYPE_M365,
+        ConnectedAccountID: 'uca-c19-f2-vis',
+        ExternalEmail: 'alice@example.org',
+        AccessToken: 'tok',
+        ExpiresAt: null,
+      });
+
+      const tables = makeBaseTables('thr-c19-f2-vis', 'uca-c19-f2-vis');
+      const provider = createStrictInMemoryProvider({ tables, enforceUniqueKeys: true });
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+      const fwdOut = await svc.SendOrReply(provider, makeUser(), {
+        AccountID: ACCOUNT_ID,
+        ThreadID: 'thr-c19-f2-vis',
+        MessageKind: 'Forward',
+        BodyPlainText: 'Please see below.',
+        Recipients: [{ Address: 'carol@example.org', Role: 'To', IsExternal: false }],
+      });
+      expect(fwdOut.Success).toBe(true);
+      expect(fwdOut.ProviderMessageID).toBe(fwdVisibleId);
+
+      const syncRes = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+      expect(syncRes).toMatchObject({ Success: true, SyncedMessages: 0 });
+      const outboundRows = tables['MJ: Inbox Messages'].filter((m) => m.Direction === 'Outbound');
+      expect(outboundRows).toHaveLength(1);
+      expect(outboundRows[0].ID).toBe(fwdOut.MessageID);
+      expect(outboundRows[0].ProviderMessageID).toBe(fwdVisibleId);
+      expect(tables['MJ: Inbox Threads'][0].MessageCount).toBe(2);
+      vi.restoreAllMocks();
+    }
+
+    // --- Scenario B: Reply AND Forward where sent copy is NOT visible at lookup -> placeholder reconciled on next sync ---
+    {
+      let lookupVisible = false;
+      const now = new Date();
+      const delayedSentMessages = [
+        {
+          ExternalSystemRecordID: replyDelayedId,
+          ThreadID: convId,
+          Direction: 'Outbound' as const,
+          From: 'alice@example.org',
+          To: 'bob@example.org',
+          ToRecipients: ['bob@example.org'],
+          Subject: 'RE: Quarterly Review',
+          Body: 'Approved, moving forward.\n\nFrom: Bob\nOriginal message',
+          SentAt: new Date(now.getTime() + 1000),
+          ReceivedAt: new Date(now.getTime() + 1000),
+          CreatedAt: new Date(now.getTime() + 1000),
+        },
+        {
+          ExternalSystemRecordID: fwdDelayedId,
+          ThreadID: convId,
+          Direction: 'Outbound' as const,
+          From: 'alice@example.org',
+          To: 'carol@example.org',
+          ToRecipients: ['carol@example.org'],
+          Subject: 'FW: Quarterly Review',
+          Body: 'Sharing with you.\n\nFrom: Bob\nOriginal message',
+          SentAt: new Date(now.getTime() + 2000),
+          ReceivedAt: new Date(now.getTime() + 2000),
+          CreatedAt: new Date(now.getTime() + 2000),
+        },
+      ];
+      const fakeGraph = {
+        ReplyToMessage: vi.fn(async () => ({ Success: true, Result: undefined })),
+        ForwardMessage: vi.fn(async () => ({ Success: true, Result: undefined })),
+        GetMessages: vi.fn(async () => ({
+          Success: true,
+          Messages: lookupVisible ? delayedSentMessages : [],
+          SourceData: lookupVisible
+            ? [
+                { id: replyDelayedId, isRead: true, internetMessageId: '<reply-del@example.org>' },
+                { id: fwdDelayedId, isRead: true, internetMessageId: '<fwd-del@example.org>' },
+              ]
+            : [],
+        })),
+      };
+      const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+      vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+        if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+          return fakeGraph as unknown as ReturnType<typeof origCreate>;
+        }
+        return origCreate(base, key, ...rest);
+      });
+      vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+        Provider: 'Microsoft 365',
+        TypeID: UCA_TYPE_M365,
+        ConnectedAccountID: 'uca-c19-f2-del',
+        ExternalEmail: 'alice@example.org',
+        AccessToken: 'tok',
+        ExpiresAt: null,
+      });
+
+      const tables = makeBaseTables('thr-c19-f2-del', 'uca-c19-f2-del');
+      const provider = createStrictInMemoryProvider({ tables, enforceUniqueKeys: true });
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+      const replyOut = await svc.SendOrReply(provider, makeUser(), {
+        AccountID: ACCOUNT_ID,
+        ThreadID: 'thr-c19-f2-del',
+        MessageKind: 'Reply',
+        BodyPlainText: 'Approved, moving forward.',
+        Recipients: [{ Address: 'bob@example.org', Role: 'To', IsExternal: false }],
+      });
+      expect(replyOut.Success).toBe(true);
+      expect(replyOut.ProviderMessageID).toMatch(/^graph-sent-/);
+
+      const fwdOut = await svc.SendOrReply(provider, makeUser(), {
+        AccountID: ACCOUNT_ID,
+        ThreadID: 'thr-c19-f2-del',
+        MessageKind: 'Forward',
+        BodyPlainText: 'Sharing with you.',
+        Recipients: [{ Address: 'carol@example.org', Role: 'To', IsExternal: false }],
+      });
+      expect(fwdOut.Success).toBe(true);
+      expect(fwdOut.ProviderMessageID).toMatch(/^graph-sent-/);
+      expect(tables['MJ: Inbox Threads'][0].MessageCount).toBe(3);
+
+      // Sent copies become visible on the next sync -> reconcile BOTH placeholders in place!
+      lookupVisible = true;
+      const syncRes = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+      expect(syncRes).toMatchObject({ Success: true, SyncedMessages: 0 });
+
+      const outboundRows = tables['MJ: Inbox Messages'].filter((m) => m.Direction === 'Outbound');
+      expect(outboundRows).toHaveLength(2);
+      const replyRow = outboundRows.find((m) => m.ID === replyOut.MessageID)!;
+      const fwdRow = outboundRows.find((m) => m.ID === fwdOut.MessageID)!;
+      expect(replyRow.ProviderMessageID).toBe(replyDelayedId);
+      expect(JSON.parse(String(replyRow.MetadataJSON))).toMatchObject({ internetMessageId: '<reply-del@example.org>' });
+      expect(fwdRow.ProviderMessageID).toBe(fwdDelayedId);
+      expect(JSON.parse(String(fwdRow.MetadataJSON))).toMatchObject({ internetMessageId: '<fwd-del@example.org>' });
+      expect(tables['MJ: Inbox Threads'][0].MessageCount).toBe(3);
     }
   });
 });

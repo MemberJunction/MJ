@@ -65,6 +65,7 @@ import {
   DeriveSourceChannelKind,
   InboxChannelError,
   InboxChannelRegistry,
+  MergeInboxMetadataJson,
   TruncateToEntityFieldMaxLength,
   type InboxChannelProviderContext,
   type InboxDispatchFailureKind,
@@ -293,6 +294,27 @@ function constantTimeDigestEquals(leftHex: string, rightHex: string): boolean {
   const a = Buffer.from(leftHex.toLowerCase(), 'utf8');
   const b = Buffer.from(rightHex.toLowerCase(), 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function buildDefaultOutboundSubject(
+  explicitSubject: string | undefined,
+  threadSubject: string | null | undefined,
+  messageKind: MJInboxMessageEntity['MessageKind'],
+): string {
+  if (explicitSubject && explicitSubject.trim().length > 0) {
+    return NormalizeCanonicalText(explicitSubject);
+  }
+  const base = threadSubject ? NormalizeCanonicalText(threadSubject).trim() : '';
+  if (!base) {
+    return '';
+  }
+  if (messageKind === 'Forward') {
+    return /^(?:fw|fwd)\s*:/i.test(base) ? base : `Fwd: ${base}`;
+  }
+  if (messageKind === 'Reply' || messageKind === 'Reply All') {
+    return /^re\s*:/i.test(base) ? base : `Re: ${base}`;
+  }
+  return base;
 }
 
 function isRealProviderReplyTarget(msg: MJInboxMessageEntity, currentMessageId: string): boolean {
@@ -1297,7 +1319,7 @@ export class InboxService {
     const recipients = resolvedAudience.Recipients;
     const hasExternal = resolvedAudience.HasExternalRecipient;
     const audienceHash = resolvedAudience.AudienceHash;
-    const normalizedSubject = NormalizeCanonicalText(input.Subject || (existingThread?.Subject ? `Re: ${existingThread.Subject}` : ''));
+    const normalizedSubject = buildDefaultOutboundSubject(input.Subject, existingThread?.Subject, input.MessageKind);
     const normalizedBody = NormalizeCanonicalText(input.BodyPlainText);
 
     const isAgentInitiated = Boolean(input.TrustedAgentRunID || input.TrustedAgentID || input.ForceAgentGovernance);
@@ -3665,6 +3687,11 @@ export class InboxService {
     }
 
     msg.ProviderMessageID = receipt.ProviderMessageID;
+    if (receipt.InternetMessageID) {
+      msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
+        internetMessageId: receipt.InternetMessageID,
+      });
+    }
     msg.OutboxState = 'Sent';
     msg.IsDraft = false;
     msg.SentAt = new Date(receipt.SentAt);
@@ -3690,7 +3717,12 @@ export class InboxService {
     }
     if (thread) {
       let threadDirty = false;
-      if (receipt.ProviderThreadID && (!thread.ProviderThreadID || thread.ProviderThreadID.startsWith('local-thr-'))) {
+      if (
+        receipt.ProviderThreadID &&
+        (!thread.ProviderThreadID ||
+          thread.ProviderThreadID.startsWith('local-thr-') ||
+          thread.ProviderThreadID.startsWith('graph-sent-'))
+      ) {
         thread.ProviderThreadID = receipt.ProviderThreadID;
         threadDirty = true;
       }

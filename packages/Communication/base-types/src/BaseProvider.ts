@@ -237,6 +237,14 @@ export class MessageResult {
      */
     public ProviderMessageID?: string;
     /**
+     * Optional provider-assigned thread/conversation identifier (for example Microsoft Graph `conversationId`).
+     */
+    public ProviderThreadID?: string;
+    /**
+     * Optional RFC 5322 Message-ID (for example Microsoft Graph `internetMessageId`) captured at send time.
+     */
+    public InternetMessageID?: string;
+    /**
      * ID of the `MJ: Communication Logs` row created for this send, when logging was performed.
      */
     public CommunicationLogID?: string;
@@ -707,6 +715,14 @@ export type ForwardMessageParams = {
      * An optional message to go along with the forwarded message
      */
     Message?: string;
+    /**
+     * Optional HTML message body to prepend when forwarding.
+     */
+    HTMLMessage?: string;
+    /**
+     * Optional subject override for the forwarded message.
+     */
+    Subject?: string;
     /*
     * The recipients to forward the message to
     */

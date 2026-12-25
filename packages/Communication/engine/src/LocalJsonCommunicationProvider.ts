@@ -895,8 +895,11 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 ToRecipients: [...params.ToRecipients],
                 CCRecipients: params.CCRecipients ? [...params.CCRecipients] : [],
                 BCCRecipients: params.BCCRecipients ? [...params.BCCRecipients] : [],
-                Subject: original.Subject.startsWith('Fwd:') ? original.Subject : `Fwd: ${original.Subject}`,
+                Subject:
+                    params.Subject?.trim() ||
+                    (/^(?:fw|fwd)\s*:/i.test(original.Subject) ? original.Subject : `Fwd: ${original.Subject}`),
                 Body: `${params.Message ? `${params.Message}\n\n` : ''}--- Forwarded message ---\n${original.Body}`,
+                HTMLBody: params.HTMLMessage || undefined,
                 IsRead: true,
                 CreatedAt: nowIso,
                 SentAt: nowIso,
@@ -907,7 +910,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
 
             return {
                 Success: true,
-                Result: { MessageID: forwardedId },
+                Result: { MessageID: forwardedId, ThreadID: original.ThreadID },
             };
         } catch (error) {
             return {
