@@ -2825,11 +2825,19 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
 
         // Default TeamSharingEnabled = false -> Share With Team quick action is omitted
         expect(inboxProvider.TeamSharingEnabled).toBe(false);
+        expect(inboxProvider.IsTeamSharingAvailable).toBe(false);
         const defaultActions = inboxProvider.GetQuickActions({ Snapshot: snap, Match: null });
         expect(defaultActions.map((a) => a.ActionKey)).toEqual(['inbox-save-private']);
 
-        // When capability is enabled -> Share With Team quick action is included
+        // TeamSharingEnabled = true WITHOUT PersistSharedCapture -> fails closed (still omitted!)
         inboxProvider.TeamSharingEnabled = true;
+        expect(inboxProvider.IsTeamSharingAvailable).toBe(false);
+        const flagOnlyActions = inboxProvider.GetQuickActions({ Snapshot: snap, Match: null });
+        expect(flagOnlyActions.map((a) => a.ActionKey)).toEqual(['inbox-save-private']);
+
+        // When BOTH TeamSharingEnabled = true AND PersistSharedCapture is configured -> Share With Team is included
+        inboxProvider.PersistSharedCapture = async () => ({ Success: true, RecordID: 'team-1' });
+        expect(inboxProvider.IsTeamSharingAvailable).toBe(true);
         const enabledActions = inboxProvider.GetQuickActions({ Snapshot: snap, Match: null });
         expect(enabledActions.map((a) => a.ActionKey)).toEqual([
             'inbox-save-private',
@@ -3190,6 +3198,184 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             expect(
                 warnSpy.mock.calls.some((args) =>
                     String(args[0]).includes('third-party-throwing-config')
+                )
+            ).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('Cycle 4 F-1: isolates throwing provider Extract() and RowFilter() during ResolveBraidedContext so healthy matches and facets survive without exposing unfiltered rows', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            class BoomPageExtractor extends BaseBrowserPageExtractor {
+                public override Extract(): ExtractedPageSignals {
+                    throw new Error('boom extract');
+                }
+            }
+
+            class ThrowingExtractorProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'third-party-throwing-extractor';
+                public readonly OpenAppSlug = 'third-party-bad-extract';
+                public readonly FriendlyName = 'Bad Extractor App';
+                public readonly FriendlyDescription = 'Throws during Extract()';
+                public readonly DisplayName = 'Bad Extractor';
+                public readonly Priority = 5;
+
+                private readonly badExtractor = new BoomPageExtractor();
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    return [
+                        {
+                            Name: 'Bad Extractor Wildcard Rule',
+                            UrlPattern: '*://*/*',
+                            Signals: [{ Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+                            TargetEntityName: 'Custom_Bad: Items',
+                            LookupFilterTemplate: "Domain = '{{HostnameRoot}}'",
+                            Priority: 5,
+                        },
+                    ];
+                }
+
+                public override GetCustomExtractor(): BaseBrowserPageExtractor {
+                    return this.badExtractor;
+                }
+            }
+
+            class ThrowingRowFilterFacetProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'third-party-throwing-rowfilter';
+                public readonly OpenAppSlug = 'third-party-bad-facet';
+                public readonly FriendlyName = 'Bad Facet App';
+                public readonly FriendlyDescription = 'Throws during RowFilter()';
+                public readonly DisplayName = 'Bad Facet';
+                public readonly Priority = 45;
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    return [];
+                }
+
+                public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                    return [
+                        {
+                            AnchorEntityName: 'MJ_BizApps_Common: Organizations',
+                            FacetEntityName: 'Custom_Bad: SecretRows',
+                            ForeignKeyField: 'OrganizationID',
+                            MaxRecords: 5,
+                            ProviderKey: this.ProviderKey,
+                            OpenAppSlug: this.OpenAppSlug,
+                            RowFilter: (row) => {
+                                // Intentionally dereference a missing nested property -> TypeError
+                                const missing = row['MissingColumn'] as unknown as {
+                                    NestedProp: string;
+                                };
+                                return missing.NestedProp.length > 0;
+                            },
+                            CardTemplate: {
+                                HeaderTitle: 'Broken Filtered Facet',
+                                Icon: 'fa-solid fa-triangle-exclamation',
+                                TitleField: 'Name',
+                            },
+                        },
+                    ];
+                }
+            }
+
+            const registry = ExtensionContextProviderRegistry.Instance;
+            registry.RegisterProvider(new ThrowingExtractorProvider());
+            registry.RegisterProvider(new ThrowingRowFilterFacetProvider());
+
+            const engine = BrowserContextEngine.Instance;
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: [
+                    'third-party-throwing-extractor',
+                    'third-party-throwing-rowfilter',
+                    'company-website-org',
+                ],
+                ExactProviderKeys: true,
+                ViewRunner: {
+                    RunViews: async (params: RunViewParams[]) =>
+                        params.map((p) => {
+                            if (p.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [
+                                        {
+                                            ID: 'org-healthy-1',
+                                            Name: 'Acme Corp',
+                                            Website: 'https://www.acme.com',
+                                        },
+                                    ],
+                                };
+                            }
+                            if (p.EntityName === 'MJ_BizApps_Common: People') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [
+                                        {
+                                            ID: 'person-key-1',
+                                            DisplayName: 'Jane Founder',
+                                            Title: 'CEO',
+                                        },
+                                    ],
+                                };
+                            }
+                            if (p.EntityName === 'Custom_Bad: SecretRows') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 2,
+                                    Results: [
+                                        { ID: 'secret-1', Name: 'Unfiltered Row Should Never Leak 1' },
+                                        { ID: 'secret-2', Name: 'Unfiltered Row Should Never Leak 2' },
+                                    ],
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        }),
+                },
+            });
+
+            const res = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: 'https://www.acme.com/about',
+                    Hostname: 'www.acme.com',
+                    Title: 'Acme Corp',
+                })
+            );
+
+            // 1. Healthy Organization match survives despite ThrowingExtractorProvider
+            expect(res.Matches.length).toBe(1);
+            expect(res.Matches[0].Anchor.EntityName).toBe('MJ_BizApps_Common: Organizations');
+            expect(res.Matches[0].Anchor.RecordID).toBe('org-healthy-1');
+
+            // 2. Healthy Key Contacts facet survives with its row intact
+            const keyContactsFacet = res.Matches[0].Facets.find(
+                (f) => f.HeaderTitle === 'Key Contacts'
+            );
+            expect(keyContactsFacet).toBeDefined();
+            expect(keyContactsFacet!.ErrorMessage).toBeUndefined();
+            expect(keyContactsFacet!.Items.length).toBe(1);
+            expect(keyContactsFacet!.Items[0].Title).toBe('Jane Founder');
+
+            // 3. Throwing RowFilter facet returns ErrorMessage 'Unavailable' and 0 unfiltered rows
+            const brokenFacet = res.Matches[0].Facets.find(
+                (f) => f.HeaderTitle === 'Broken Filtered Facet'
+            );
+            expect(brokenFacet).toBeDefined();
+            expect(brokenFacet!.ErrorMessage).toBe('Unavailable');
+            expect(brokenFacet!.Items).toEqual([]);
+            expect(brokenFacet!.TotalCount).toBe(0);
+
+            // 4. Warnings were logged for both the bad extractor rule and bad RowFilter facet
+            expect(
+                warnSpy.mock.calls.some((args) =>
+                    String(args[0]).includes('Bad Extractor Wildcard Rule')
+                )
+            ).toBe(true);
+            expect(
+                warnSpy.mock.calls.some((args) =>
+                    String(args[0]).includes('Broken Filtered Facet')
                 )
             ).toBe(true);
         } finally {

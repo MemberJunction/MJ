@@ -3668,11 +3668,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   /**
    * Real capability flag resolved from the active {@link InboxCaptureProvider} indicating whether
-   * shared team Inbox persistence is supported on the connected workspace. Defaults to `false`
-   * until a workspace enables `TeamSharingEnabled = true` on its registered `InboxCaptureProvider`.
+   * shared team Inbox persistence is supported on the connected workspace. Fails closed: returns
+   * `true` ONLY when `TeamSharingEnabled === true` AND `PersistSharedCapture` is a function.
    */
   public get IsTeamInboxSharingAvailable(): boolean {
-    return Boolean(this.getActiveInboxCaptureProvider()?.TeamSharingEnabled);
+    const active = this.getActiveInboxCaptureProvider();
+    return Boolean(active?.TeamSharingEnabled && typeof active.PersistSharedCapture === 'function');
   }
 
   public get VisibleProviderQuickActions(): ExtensionQuickAction[] {
@@ -5522,6 +5523,39 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private async findExistingInboxCaptureId(
+    draft: InboxCaptureDraft,
+    provider: GraphQLDataProvider,
+    user: UserInfo
+  ): Promise<{ Checked: boolean; ExistingRecordID: string | null; ErrorMessage?: string }> {
+    if (draft.VisibilityMode === 'shared') {
+      const activeInboxProvider = this.getActiveInboxCaptureProvider();
+      if (typeof activeInboxProvider?.FindExistingSharedCapture === 'function') {
+        try {
+          const res = await activeInboxProvider.FindExistingSharedCapture(draft.CaptureID, {
+            Provider: provider,
+            ContextUser: user,
+          });
+          return {
+            Checked: Boolean(res.Checked),
+            ExistingRecordID: res.ExistingRecordID ?? null,
+            ErrorMessage: res.ErrorMessage,
+          };
+        } catch (err) {
+          return {
+            Checked: false,
+            ExistingRecordID: null,
+            ErrorMessage: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      // Shared captures are never stored in per-user MJ: User Notifications; rely on
+      // PersistSharedCapture being idempotent on draft.CaptureID when FindExistingSharedCapture is omitted.
+      return { Checked: true, ExistingRecordID: null };
+    }
+    return this.findExistingInboxNotificationId(draft.CaptureID, provider, user);
+  }
+
   private ensurePendingInboxItemInList(draft: InboxCaptureDraft): void {
     if (!this.CapturedInboxItems.some((item) => item.CaptureID === draft.CaptureID)) {
       this.CapturedInboxItems = [
@@ -5642,7 +5676,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       (claimResult.Status === 'claimed' && claimResult.ReclaimedFromOtherPanel) ||
       claimResult.Status === 'not-found';
     if (needsServerDedupeCheck) {
-      const dedupe = await this.findExistingInboxNotificationId(draft.CaptureID, provider, user);
+      const dedupe = await this.findExistingInboxCaptureId(draft, provider, user);
       if (
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch
@@ -5769,47 +5803,48 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const safeSourceUrl = this.sanitizeInboxCaptureUrlForPrivacy(draft.SourceUrl);
       if (draft.VisibilityMode === 'shared') {
         const activeInboxProvider = this.getActiveInboxCaptureProvider();
-        if (!activeInboxProvider?.TeamSharingEnabled) {
+        if (
+          !activeInboxProvider?.TeamSharingEnabled ||
+          typeof activeInboxProvider.PersistSharedCapture !== 'function'
+        ) {
           this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
-          this.showToast('Inbox save failed: Team sharing is not enabled on this workspace.');
+          this.showToast('Inbox save failed: Team sharing is not configured on this workspace.');
           this.cdr.markForCheck();
           return false;
         }
-        if (typeof activeInboxProvider.PersistSharedCapture === 'function') {
-          const sanitizedDraft: InboxCaptureDraft = {
-            ...draft,
-            SourceUrl: safeSourceUrl,
-          };
-          const sharedRes = await activeInboxProvider.PersistSharedCapture(sanitizedDraft, {
-            Provider: provider,
-            ContextUser: user,
-          });
-          if (sharedRes.Success) {
-            await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
-          }
-          if (
-            expectedSignOutEpoch !== this.signOutEpoch ||
-            expectedWorkspaceEpoch !== this.userWorkspaceEpoch
-          ) {
-            return sharedRes.Success;
-          }
-          if (!sharedRes.Success) {
-            const errMsg = sharedRes.ErrorMessage || 'Failed to share item with team Inbox.';
-            this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
-            this.showToast(`Inbox save failed: ${errMsg}`);
-            this.cdr.markForCheck();
-            return false;
-          }
-          this.updateInboxCaptureItemStatus(
-            draft.CaptureID,
-            'saved',
-            'Saved',
-            sharedRes.RecordID ?? null
-          );
-          this.showToast(`Saved to Unified Inbox (${draft.VisibilityLabel}).`);
-          this.cdr.markForCheck();
-          return true;
+        const sanitizedDraft: InboxCaptureDraft = {
+          ...draft,
+          SourceUrl: safeSourceUrl,
+        };
+        const sharedRes = await activeInboxProvider.PersistSharedCapture(sanitizedDraft, {
+          Provider: provider,
+          ContextUser: user,
+        });
+        if (sharedRes.Success) {
+          await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
         }
+        if (
+          expectedSignOutEpoch !== this.signOutEpoch ||
+          expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+        ) {
+          return sharedRes.Success;
+        }
+        if (!sharedRes.Success) {
+          const errMsg = sharedRes.ErrorMessage || 'Failed to share item with team Inbox.';
+          this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
+          this.showToast(`Inbox save failed: ${errMsg}`);
+          this.cdr.markForCheck();
+          return false;
+        }
+        this.updateInboxCaptureItemStatus(
+          draft.CaptureID,
+          'saved',
+          'Saved',
+          sharedRes.RecordID ?? null
+        );
+        this.showToast(`Saved to Unified Inbox (${draft.VisibilityLabel}).`);
+        this.cdr.markForCheck();
+        return true;
       }
       const notification = await provider.GetEntityObject<MJUserNotificationEntity>(
         'MJ: User Notifications',
@@ -8803,7 +8838,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const baseDossier = this.extractLivePageSignals(outcome.Snapshot);
-    const resolvedDossier = await this.resolveLiveMjBraiding(baseDossier, scanSeq, this.sessionHydrationSeq);
+    let resolvedDossier: LivePageContextDossier = baseDossier;
+    try {
+      resolvedDossier = await this.resolveLiveMjBraiding(baseDossier, scanSeq, this.sessionHydrationSeq);
+    } catch (err: unknown) {
+      console.warn('[ExtensionSidePanel] Context braiding failed during active tab scan:', err);
+      resolvedDossier = {
+        ...baseDossier,
+        MatchedInMJ: false,
+        MatchedRecordID: null,
+        MatchedEntityName: null,
+        LookupError: err instanceof Error ? err.message : String(err),
+        Facets: [],
+      };
+    }
     if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
@@ -13532,14 +13580,28 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         },
       });
 
-      const braided = await BrowserContextEngine.Instance.ResolveBraidedContext(
-        this.PageSnapshot,
-        {
-          ShouldQueryRule: (rule) => this.IsFacetEntityInstalled(rule.TargetEntityName),
-          ShouldQueryEntity: (entityName) => this.IsFacetEntityInstalled(entityName),
-          ShouldQueryFacet: (facet) => this.IsFacetEntityInstalled(facet.FacetEntityName),
+      let braided: Awaited<ReturnType<typeof BrowserContextEngine.Instance.ResolveBraidedContext>>;
+      try {
+        braided = await BrowserContextEngine.Instance.ResolveBraidedContext(
+          this.PageSnapshot,
+          {
+            ShouldQueryRule: (rule) => this.IsFacetEntityInstalled(rule.TargetEntityName),
+            ShouldQueryEntity: (entityName) => this.IsFacetEntityInstalled(entityName),
+            ShouldQueryFacet: (facet) => this.IsFacetEntityInstalled(facet.FacetEntityName),
+          }
+        );
+      } catch (err: unknown) {
+        console.warn('[ExtensionSidePanel] BrowserContextEngine.ResolveBraidedContext failed:', err);
+        if (isBraidingStale()) {
+          return dossier;
         }
-      );
+        dossier.MatchedInMJ = false;
+        dossier.MatchedRecordID = null;
+        dossier.MatchedEntityName = null;
+        dossier.LookupError = err instanceof Error ? err.message : String(err);
+        dossier.Facets = [];
+        return dossier;
+      }
       if (isBraidingStale()) {
         return dossier;
       }

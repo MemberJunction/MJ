@@ -578,7 +578,16 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
 
         for (const rule of matchingRules) {
             const extractor = this.resolveExtractor(rule.CustomExtractorClass, rule.Name);
-            const extracted = extractor.Extract(snapshot, rule);
+            let extracted: ExtractedPageSignals;
+            try {
+                extracted = extractor.Extract(snapshot, rule);
+            } catch (err: unknown) {
+                console.warn(
+                    `[BrowserContextEngine] Extractor failed for rule "${rule.Name}":`,
+                    err
+                );
+                continue;
+            }
             const primaryFilter = this.interpolateFilterTemplate(
                 rule.LookupFilterTemplate,
                 extracted.SignalsByKey
@@ -867,24 +876,39 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     }
                     const failed = !res || !res.Success;
                     const rawRows = !failed ? res.Results : [];
-                    const filteredRows =
-                        !failed && planItem.FacetSpec.RowFilter
-                            ? rawRows.filter((row) => planItem.FacetSpec.RowFilter!(row))
-                            : rawRows;
-                    const visibleRows = filteredRows.slice(0, planItem.DisplayLimit);
+                    let rowFilterFailed = false;
+                    let filteredRows = rawRows;
+                    if (!failed && planItem.FacetSpec.RowFilter) {
+                        try {
+                            filteredRows = rawRows.filter((row) => planItem.FacetSpec.RowFilter!(row));
+                        } catch (err: unknown) {
+                            console.warn(
+                                `[BrowserContextEngine] RowFilter failed for facet "${planItem.FacetSpec.CardTemplate.HeaderTitle}" (${planItem.FacetSpec.FacetEntityName}):`,
+                                err
+                            );
+                            rowFilterFailed = true;
+                            filteredRows = [];
+                        }
+                    }
+                    const effectiveFailed = failed || rowFilterFailed;
+                    const visibleRows = effectiveFailed
+                        ? []
+                        : filteredRows.slice(0, planItem.DisplayLimit);
                     const filteredOutCount = rawRows.length - filteredRows.length;
-                    const totalCount = failed
+                    const totalCount = effectiveFailed
                         ? 0
                         : planItem.FacetSpec.RowFilter
                           ? rawRows.length < planItem.FetchLimit
                               ? filteredRows.length
                               : Math.max(filteredRows.length, (res.TotalRowCount ?? rawRows.length) - filteredOutCount)
                           : (res.TotalRowCount ?? rawRows.length);
-                    const errorMessage = failed
-                        ? res?.ErrorMessage ||
-                          `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
-                        : undefined;
-                    return { planItem, failed, visibleRows, totalCount, errorMessage };
+                    const errorMessage = rowFilterFailed
+                        ? 'Unavailable'
+                        : failed
+                          ? res?.ErrorMessage ||
+                            `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
+                          : undefined;
+                    return { planItem, failed: effectiveFailed, visibleRows, totalCount, errorMessage };
                 })
                 .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 

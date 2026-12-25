@@ -6,6 +6,7 @@ import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
 import {
+    BaseBrowserPageExtractor,
     BaseExtensionContextProvider,
     BrowserContextEngine,
     ExtensionContextProviderRegistry,
@@ -15,6 +16,8 @@ import {
     type BrowserPageStateSnapshot,
     type ExtensionBrandProfile,
     type ExtensionQuickAction,
+    type ExtractedPageSignals,
+    type InboxCaptureDraft,
 } from '@memberjunction/browser-extension-core';
 import { WebExtensionBrowserBridge } from '../src/web-extension-bridge.js';
 import type { SidePanelWindowGlobals } from './chrome-extension-ambient.js';
@@ -5759,19 +5762,460 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(comp.CapturedInboxItems[0].PersistedRecordID).toBe('team-inbox-rec-42');
         expect(mock.createdEntities.length).toBe(0);
 
-        // 4. Without custom PersistSharedCapture (TeamSharingEnabled still true), falls back to MJ: User Notifications SharedSnapshot
+        // 4. Fail-closed (Cycle 4 F-2): without PersistSharedCapture (even when TeamSharingEnabled === true),
+        // team sharing is unavailable, inbox-share-team is hidden, OnCaptureCurrentPageToInbox refuses,
+        // and even a direct commitInboxCaptureToMJ call creates 0 MJ: User Notifications rows.
         customInbox.PersistSharedCapture = undefined;
-        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
-        await vi.advanceTimersByTimeAsync(10_500);
-        expect(mock.createdEntities.length).toBe(1);
-        expect(mock.createdEntities[0].EntityName).toBe('MJ: User Notifications');
-        const cfg = JSON.parse(mock.createdEntities[0].Entity.ResourceConfiguration ?? '{}') as Record<
-            string,
-            unknown
-        >;
-        expect(cfg['VisibilityMode']).toBe('shared');
-        expect(cfg['PayloadStrategy']).toBe('SharedSnapshot');
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        expect(comp.IsTeamInboxSharingAvailable).toBe(false);
+        expect(comp.CanCaptureToInbox).toBe(false);
+        expect(
+            comp.VisibleProviderQuickActions.some((a) => a.ActionKey === 'inbox-share-team')
+        ).toBe(false);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+
+        const straySharedDraft: InboxCaptureDraft = {
+            CaptureID: 'cap-stray-shared-no-hook',
+            Channel: 'Web',
+            SourceUrl: 'https://fromageriesaintclair.fr/catalog',
+            Subject: 'Should Not Fall Back To Private Notification',
+            SenderOrSite: 'fromageriesaintclair.fr',
+            LinkedEntityName: null,
+            LinkedRecordID: null,
+            LinkedRecordDisplayName: null,
+            VisibilityMode: 'shared',
+            VisibilityLabel: 'Share With Team',
+            PayloadStrategy: 'SharedSnapshot',
+            CapturedAtIso: new Date().toISOString(),
+            UndoExpiresAtIso: new Date(Date.now() + 10_000).toISOString(),
+            UndoWindowMs: 10_000,
+        };
+        const directCommitted = await (
+            comp as unknown as {
+                commitInboxCaptureToMJ: (
+                    draft: InboxCaptureDraft,
+                    provider: GraphQLDataProvider,
+                    user: UserInfo,
+                    signOutEpoch: number
+                ) => Promise<boolean>;
+            }
+        ).commitInboxCaptureToMJ(straySharedDraft, mock.provider, TEST_USER, 0);
+        expect(directCommitted).toBe(false);
+        expect(mock.createdEntities.length).toBe(0);
 
         comp.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-1 (Host): scanActiveTabInternal still populates PageDossier with healthy match and facets when a third-party provider throws in Extract() and RowFilter()', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            class HostBoomExtractor extends BaseBrowserPageExtractor {
+                public override Extract(): ExtractedPageSignals {
+                    throw new Error('boom extract in host');
+                }
+            }
+
+            class HostBadExtractorProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'host-bad-extractor';
+                public readonly OpenAppSlug = 'host-bad-extract';
+                public readonly FriendlyName = 'Host Bad Extractor';
+                public readonly FriendlyDescription = 'Throws in Extract';
+                public readonly DisplayName = 'Host Bad Extractor';
+                public readonly Priority = 4;
+
+                private readonly ext = new HostBoomExtractor();
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    return [
+                        {
+                            Name: 'Host Bad Extractor Rule',
+                            UrlPattern: '*://*/*',
+                            Signals: [{ Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+                            TargetEntityName: 'Custom_HostBad: Items',
+                            LookupFilterTemplate: "Domain = '{{HostnameRoot}}'",
+                            Priority: 4,
+                        },
+                    ];
+                }
+
+                public override GetCustomExtractor(): BaseBrowserPageExtractor {
+                    return this.ext;
+                }
+            }
+
+            class HostBadRowFilterProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'host-bad-rowfilter';
+                public readonly OpenAppSlug = 'host-bad-facet';
+                public readonly FriendlyName = 'Host Bad Facet';
+                public readonly FriendlyDescription = 'Throws in RowFilter';
+                public readonly DisplayName = 'Host Bad Facet';
+                public readonly Priority = 46;
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    return [];
+                }
+
+                public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                    return [
+                        {
+                            AnchorEntityName: 'MJ_BizApps_Common: Organizations',
+                            FacetEntityName: 'Custom_HostBad: Filtered',
+                            ForeignKeyField: 'OrganizationID',
+                            MaxRecords: 5,
+                            ProviderKey: this.ProviderKey,
+                            OpenAppSlug: this.OpenAppSlug,
+                            RowFilter: (row) => {
+                                const missing = row['MissingCol'] as unknown as { Flag: string };
+                                return missing.Flag.toUpperCase() === 'Y';
+                            },
+                            CardTemplate: {
+                                HeaderTitle: 'Host Broken Facet',
+                                Icon: 'fa-solid fa-bug',
+                                TitleField: 'Name',
+                            },
+                        },
+                    ];
+                }
+            }
+
+            ExtensionContextProviderRegistry.Instance.RegisterProvider(new HostBadExtractorProvider());
+            ExtensionContextProviderRegistry.Instance.RegisterProvider(new HostBadRowFilterProvider());
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+            const mock = createMockAuthenticatedProvider();
+            attachSignedInProvider(comp, mock.provider);
+
+            // Seed installed entities so Organizations, Relationships, and Custom_HostBad entities are queried
+            (comp as unknown as { installedAppNames: string[] }).installedAppNames = [
+                'MJ_BizApps_Common',
+                'Custom_HostBad',
+            ];
+            (comp as unknown as { installedEntityNameSet: Set<string> }).installedEntityNameSet =
+                new Set([
+                    'mj_bizapps_common: organizations',
+                    'mj_bizapps_common: people',
+                    'custom_hostbad: items',
+                    'custom_hostbad: filtered',
+                ]);
+
+            const snapshot: BrowserPageStateSnapshot = {
+                Url: 'https://www.acme.com/about',
+                Title: 'Acme Corp',
+                Hostname: 'www.acme.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Acme Corp overview',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+            comp.ActiveTabUrl = snapshot.Url;
+            comp.ActiveHostLabel = snapshot.Hostname;
+            comp.PageSnapshot = snapshot;
+
+            vi.spyOn(
+                comp as unknown as {
+                    readActiveTabPageSnapshot: () => Promise<{
+                        Status: 'ok';
+                        Snapshot: BrowserPageStateSnapshot;
+                    }>;
+                },
+                'readActiveTabPageSnapshot'
+            ).mockResolvedValue({ Status: 'ok', Snapshot: snapshot });
+
+            vi.spyOn(
+                comp as unknown as {
+                    runViewsViaGraphQL: (
+                        inputs: Array<{ EntityName: string }>
+                    ) => Promise<
+                        Array<{
+                            Success: boolean;
+                            Results: Array<Record<string, unknown>>;
+                            TotalRowCount: number;
+                        }>
+                    >;
+                },
+                'runViewsViaGraphQL'
+            ).mockImplementation(async (inputs) =>
+                inputs.map((inp) => {
+                    if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                {
+                                    ID: TEST_RECORD_ID_A,
+                                    Name: 'Acme Corp',
+                                    Website: 'https://www.acme.com',
+                                },
+                            ],
+                        };
+                    }
+                    if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                {
+                                    ID: 'person-host-1',
+                                    DisplayName: 'Jane Founder',
+                                    Title: 'CEO',
+                                },
+                            ],
+                        };
+                    }
+                    if (inp.EntityName === 'Custom_HostBad: Filtered') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: 'leak-1', Name: 'Unfiltered Row Must Not Show' }],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                })
+            );
+
+            await (comp as unknown as { scanActiveTabInternal: () => Promise<void> }).scanActiveTabInternal();
+
+            expect(comp.PageDossier).not.toBeNull();
+            expect(comp.PageDossier!.MatchedInMJ).toBe(true);
+            expect(comp.PageDossier!.MatchedRecordID).toBe(TEST_RECORD_ID_A);
+            expect(comp.PageDossier!.DisplayName).toBe('Acme Corp');
+
+            const healthyFacet = comp.PageDossier!.Facets.find((f) => f.Header === 'Key Contacts');
+            expect(healthyFacet).toBeDefined();
+            expect(healthyFacet!.Items.length).toBe(1);
+            expect(healthyFacet!.Items[0].Title).toBe('Jane Founder');
+
+            const brokenFacet = comp.PageDossier!.Facets.find(
+                (f) => f.Header === 'Host Broken Facet'
+            );
+            expect(brokenFacet).toBeDefined();
+            expect(brokenFacet!.ErrorMessage).toBe('Unavailable');
+            expect(brokenFacet!.Badge).toBe('Unavailable');
+            expect(brokenFacet!.Items).toEqual([]);
+
+            comp.ngOnDestroy();
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('Cycle 4 F-3: reclaimed shared captures dedupe via FindExistingSharedCapture (never querying User Notifications) and pass original CaptureID for idempotency when omitted', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keyOrKeys: string | string[], cb: (items: Record<string, unknown>) => void) => {
+                        const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = structuredClone(sessionStore[k]);
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        for (const [k, v] of Object.entries(items)) {
+                            sessionStore[k] = structuredClone(v);
+                        }
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const makeAbandonedSharedEntry = (captureId: string, subject: string) => ({
+            UserID: TEST_USER.ID,
+            ClaimedByInstanceId: 'panel-closed-after-team-post',
+            ClaimedAtIso: new Date(Date.now() - 5_000).toISOString(),
+            Draft: {
+                CaptureID: captureId,
+                Channel: 'Web' as const,
+                SourceUrl: `https://fromageriesaintclair.fr/deals/${captureId}`,
+                Subject: subject,
+                SenderOrSite: 'fromageriesaintclair.fr',
+                LinkedEntityName: null,
+                LinkedRecordID: null,
+                LinkedRecordDisplayName: null,
+                VisibilityMode: 'shared' as const,
+                VisibilityLabel: 'Share With Team' as const,
+                PayloadStrategy: 'SharedSnapshot' as const,
+                CapturedAtIso: new Date(Date.now() - 20_000).toISOString(),
+                UndoExpiresAtIso: new Date(Date.now() - 10_000).toISOString(),
+                UndoWindowMs: 10_000,
+            },
+        });
+
+        const persistShared = vi.fn(async (draft: InboxCaptureDraft) => ({
+            Success: true,
+            RecordID: `team-persisted-${draft.CaptureID}`,
+        }));
+        const findShared = vi.fn(async () => ({
+            Checked: true,
+            ExistingRecordID: 'existing-team-rec-77' as string | null,
+        }));
+
+        const customInbox = new InboxCaptureProvider();
+        customInbox.TeamSharingEnabled = true;
+        customInbox.PersistSharedCapture = persistShared;
+        customInbox.FindExistingSharedCapture = findShared;
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(customInbox);
+
+        // (a) Reclaimed shared capture ALREADY persisted on team backend -> FindExistingSharedCapture
+        // finds it, marks item saved, writes committed tombstone, and NEVER re-invokes PersistSharedCapture
+        // or queries MJ: User Notifications for dedupe.
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedSharedEntry('cap-shared-already-posted', 'Already Posted To Team'),
+        ];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [];
+        const panelFound = createComponent();
+        const mockFound = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelFound, mockFound.provider);
+        await (
+            panelFound as unknown as {
+                hydrateUserExtensionWorkspaceData: (
+                    p: GraphQLDataProvider,
+                    u: UserInfo,
+                    seq: number
+                ) => Promise<void>;
+            }
+        ).hydrateUserExtensionWorkspaceData(mockFound.provider, TEST_USER, 0);
+        mockFound.runView.mockClear();
+
+        await vi.advanceTimersByTimeAsync(56_000);
+        expect(findShared).toHaveBeenCalledTimes(1);
+        expect(findShared).toHaveBeenCalledWith(
+            'cap-shared-already-posted',
+            expect.objectContaining({ Provider: mockFound.provider, ContextUser: TEST_USER })
+        );
+        expect(persistShared).toHaveBeenCalledTimes(0);
+        expect(mockFound.runView).toHaveBeenCalledTimes(0);
+        expect(mockFound.createdEntities.length).toBe(0);
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+        const foundItem = panelFound.CapturedInboxItems.find(
+            (i) => i.CaptureID === 'cap-shared-already-posted'
+        );
+        expect(foundItem?.Status).toBe('saved');
+        expect(foundItem?.PersistedRecordID).toBe('existing-team-rec-77');
+        panelFound.ngOnDestroy();
+
+        // (b) Reclaimed shared capture NOT yet on team backend -> FindExistingSharedCapture returns null,
+        // so PersistSharedCapture runs once with the original CaptureID.
+        findShared.mockClear();
+        findShared.mockResolvedValue({ Checked: true, ExistingRecordID: null });
+        persistShared.mockClear();
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedSharedEntry('cap-shared-not-yet-posted', 'Needs Replay To Team'),
+        ];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [];
+        const panelReplay = createComponent();
+        const mockReplay = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelReplay, mockReplay.provider);
+        await (
+            panelReplay as unknown as {
+                hydrateUserExtensionWorkspaceData: (
+                    p: GraphQLDataProvider,
+                    u: UserInfo,
+                    seq: number
+                ) => Promise<void>;
+            }
+        ).hydrateUserExtensionWorkspaceData(mockReplay.provider, TEST_USER, 0);
+        mockReplay.runView.mockClear();
+
+        await vi.advanceTimersByTimeAsync(56_000);
+        expect(findShared).toHaveBeenCalledTimes(1);
+        expect(persistShared).toHaveBeenCalledTimes(1);
+        expect(persistShared).toHaveBeenCalledWith(
+            expect.objectContaining({ CaptureID: 'cap-shared-not-yet-posted', VisibilityMode: 'shared' }),
+            expect.objectContaining({ Provider: mockReplay.provider, ContextUser: TEST_USER })
+        );
+        expect(mockReplay.runView).toHaveBeenCalledTimes(0);
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+        panelReplay.ngOnDestroy();
+
+        // (c) FindExistingSharedCapture fails (Checked: false) -> marks failed, releases claim, 0 PersistSharedCapture calls.
+        findShared.mockClear();
+        findShared.mockResolvedValue({
+            Checked: false,
+            ExistingRecordID: null,
+            ErrorMessage: 'Team store timeout',
+        });
+        persistShared.mockClear();
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedSharedEntry('cap-shared-lookup-fail', 'Team Lookup Timeout'),
+        ];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [];
+        const panelErr = createComponent();
+        const mockErr = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelErr, mockErr.provider);
+        await (
+            panelErr as unknown as {
+                hydrateUserExtensionWorkspaceData: (
+                    p: GraphQLDataProvider,
+                    u: UserInfo,
+                    seq: number
+                ) => Promise<void>;
+            }
+        ).hydrateUserExtensionWorkspaceData(mockErr.provider, TEST_USER, 0);
+
+        await vi.advanceTimersByTimeAsync(56_000);
+        expect(findShared).toHaveBeenCalledTimes(1);
+        expect(persistShared).toHaveBeenCalledTimes(0);
+        const errItem = panelErr.CapturedInboxItems.find(
+            (i) => i.CaptureID === 'cap-shared-lookup-fail'
+        );
+        expect(errItem?.Status).toBe('failed');
+        panelErr.ngOnDestroy();
+
+        // (d) When FindExistingSharedCapture is omitted -> skips querying MJ: User Notifications and
+        // calls idempotent PersistSharedCapture with the exact original CaptureID.
+        customInbox.FindExistingSharedCapture = undefined;
+        persistShared.mockClear();
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedSharedEntry('cap-shared-idempotent', 'Idempotent Team Capture'),
+        ];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [];
+        const panelIdem = createComponent();
+        const mockIdem = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelIdem, mockIdem.provider);
+        await (
+            panelIdem as unknown as {
+                hydrateUserExtensionWorkspaceData: (
+                    p: GraphQLDataProvider,
+                    u: UserInfo,
+                    seq: number
+                ) => Promise<void>;
+            }
+        ).hydrateUserExtensionWorkspaceData(mockIdem.provider, TEST_USER, 0);
+        mockIdem.runView.mockClear();
+
+        await vi.advanceTimersByTimeAsync(56_000);
+        expect(mockIdem.runView).toHaveBeenCalledTimes(0);
+        expect(persistShared).toHaveBeenCalledTimes(1);
+        expect(persistShared).toHaveBeenCalledWith(
+            expect.objectContaining({ CaptureID: 'cap-shared-idempotent', VisibilityMode: 'shared' }),
+            expect.objectContaining({ Provider: mockIdem.provider, ContextUser: TEST_USER })
+        );
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+        panelIdem.ngOnDestroy();
     });
 });

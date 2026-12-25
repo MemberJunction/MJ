@@ -168,11 +168,22 @@ export interface InboxSharedCapturePersistenceResult {
 }
 
 /**
- * Runtime context passed to {@link InboxCaptureProvider.PersistSharedCapture}.
+ * Runtime context passed to {@link InboxCaptureProvider.PersistSharedCapture} and
+ * {@link InboxCaptureProvider.FindExistingSharedCapture}.
  */
 export interface InboxSharedCapturePersistenceContext {
     Provider: IMetadataProvider;
     ContextUser: UserInfo;
+}
+
+/**
+ * Result returned by {@link InboxCaptureProvider.FindExistingSharedCapture} during
+ * cross-panel crash recovery of a reclaimed `'shared'` capture.
+ */
+export interface InboxSharedCaptureLookupResult {
+    Checked: boolean;
+    ExistingRecordID: string | null;
+    ErrorMessage?: string;
 }
 
 /**
@@ -635,22 +646,49 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     public override readonly DriverClassName = 'InboxCaptureProvider';
     /**
      * Capability flag indicating whether shared team Inbox capture persistence is enabled
-     * on the connected workspace. Defaults to `false` so `Share With Team` is unavailable
-     * until a workspace explicitly enables team sharing on its registered {@link InboxCaptureProvider}.
+     * on the connected workspace. Defaults to `false`. Team sharing fails closed unless
+     * BOTH `TeamSharingEnabled === true` AND {@link PersistSharedCapture} is configured.
      */
     public TeamSharingEnabled = false;
 
     /**
-     * Optional custom persistence hook invoked by the Side Panel when committing a `'shared'`
-     * (`Share With Team`) capture while {@link TeamSharingEnabled} is `true`. Downstream apps
-     * can override or assign this hook to route shared captures to a team-scoped entity or channel;
-     * when omitted with `TeamSharingEnabled = true`, the Side Panel falls back to persisting the
-     * `SharedSnapshot` capture payload via `MJ: User Notifications`.
+     * Team persistence hook invoked by the Side Panel when committing a `'shared'`
+     * (`Share With Team`) capture while {@link TeamSharingEnabled} is `true`.
+     *
+     * **Fail-closed contract:** Team sharing is available ONLY when `TeamSharingEnabled` is `true`
+     * AND `PersistSharedCapture` is a function; shared captures NEVER fall back to per-user
+     * `MJ: User Notifications`.
+     *
+     * **Idempotency contract:** Implementations MUST be idempotent on `draft.CaptureID` (or pair
+     * with {@link FindExistingSharedCapture}) because cross-panel crash recovery can re-invoke
+     * persistence for a reclaimed capture if the prior panel tore down after remote persistence
+     * succeeded but before the local committed tombstone was written.
      */
     public PersistSharedCapture?: (
         draft: InboxCaptureDraft,
         context: InboxSharedCapturePersistenceContext
     ) => Promise<InboxSharedCapturePersistenceResult>;
+
+    /**
+     * Optional lookup hook invoked during cross-panel crash recovery of a reclaimed `'shared'`
+     * capture to verify whether `captureId` was already persisted to the team backend before
+     * re-invoking {@link PersistSharedCapture}. When omitted, recovery skips querying
+     * `MJ: User Notifications` and relies on {@link PersistSharedCapture} being idempotent on
+     * `draft.CaptureID`.
+     */
+    public FindExistingSharedCapture?: (
+        captureId: string,
+        context: InboxSharedCapturePersistenceContext
+    ) => Promise<InboxSharedCaptureLookupResult>;
+
+    /**
+     * Returns `true` only when team sharing is explicitly enabled (`TeamSharingEnabled === true`)
+     * AND a {@link PersistSharedCapture} hook is configured. Fails closed so shared captures can
+     * never silently write to a single user's private notifications.
+     */
+    public get IsTeamSharingAvailable(): boolean {
+        return Boolean(this.TeamSharingEnabled && typeof this.PersistSharedCapture === 'function');
+    }
 
     private captureCounter = 0;
 
@@ -803,7 +841,7 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
             },
         ];
 
-        if (this.TeamSharingEnabled) {
+        if (this.IsTeamSharingAvailable) {
             actions.push({
                 ActionKey: 'inbox-share-team',
                 Label: 'Share With Team',
