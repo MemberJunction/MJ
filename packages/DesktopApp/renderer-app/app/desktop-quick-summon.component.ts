@@ -11,10 +11,14 @@ import {
 } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { UUIDsEqual } from '@memberjunction/global';
-import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
+import type {
+  CompanionRecentItem,
+  DesktopCompanionSummaryState,
+} from '../../src/main/desktop-companion-windows';
 import {
   BuildQuickJumpSubmitPayload,
   DEFAULT_QUICK_JUMPS,
+  FilterQuickJumpPresets,
   type QuickJumpPreset,
 } from '../../src/main/desktop-quick-summon-presets';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
@@ -141,7 +145,7 @@ import { DesktopCompanionBridgeService } from './desktop-companion-bridge.servic
             <section class="mj-qs-section">
               <div class="mj-qs-section-label">Quick Actions</div>
               <div class="mj-qs-list">
-                @for (preset of FilteredPresets; track preset.Id) {
+                @for (preset of GetFilteredPresets(summary); track preset.Id) {
                   <button
                     type="button"
                     class="mj-qs-row"
@@ -521,13 +525,13 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
   }
 
   public get FilteredPresets(): readonly QuickJumpPreset[] {
-    const query = this.PromptText.trim().toLowerCase();
-    if (!query) {
-      return DEFAULT_QUICK_JUMPS;
-    }
-    return DEFAULT_QUICK_JUMPS.filter(
-      (p) => p.Label.toLowerCase().includes(query) || p.Description.toLowerCase().includes(query)
-    );
+    return this.GetFilteredPresets(this.companion.CurrentSummary);
+  }
+
+  public GetFilteredPresets(summary: DesktopCompanionSummaryState): readonly QuickJumpPreset[] {
+    return FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS, this.PromptText, {
+      InboxAvailable: summary.InboxAvailable,
+    });
   }
 
   public ngOnInit(): void {

@@ -89,6 +89,11 @@ export interface DesktopCompanionSummaryState {
     readonly RecentThreads: readonly CompanionRecentItem[];
     readonly RecentNotifications: readonly CompanionRecentItem[];
     readonly UnreadNotificationCount: number;
+    /**
+     * Whether the connected workspace exposes the Unified Inbox application (`/app/inbox`).
+     * `undefined` indicates capabilities have not been reported yet (e.g., disconnected).
+     */
+    readonly InboxAvailable?: boolean;
 }
 
 /** Configuration options for {@link DesktopRealtimeMiniBarController}. */
@@ -201,6 +206,9 @@ export function SerializeCompanionSummaryState(summary: DesktopCompanionSummaryS
     if (summary.SelectedAgentName !== undefined) {
         obj.SelectedAgentName = summary.SelectedAgentName;
     }
+    if (summary.InboxAvailable !== undefined) {
+        obj.InboxAvailable = summary.InboxAvailable;
+    }
     return obj;
 }
 
@@ -273,13 +281,22 @@ export class DesktopRealtimeMiniBarController {
 
     /** Updates shared companion summary (connection status, agents, recent threads/notifications). */
     public UpdateCompanionSummary(partial: Partial<DesktopCompanionSummaryState>): DesktopCompanionSummaryState {
-        this.summary = {
+        const merged: DesktopCompanionSummaryState = {
             ...this.summary,
             ...partial,
             ...(partial.AvailableAgents ? { AvailableAgents: [...partial.AvailableAgents] } : {}),
             ...(partial.RecentThreads ? { RecentThreads: [...partial.RecentThreads] } : {}),
             ...(partial.RecentNotifications ? { RecentNotifications: [...partial.RecentNotifications] } : {}),
         };
+        const shouldClearInboxAvailability =
+            ('InboxAvailable' in partial && partial.InboxAvailable === undefined) ||
+            (partial.ConnectionStatus === 'disconnected' && partial.InboxAvailable === undefined);
+        if (shouldClearInboxAvailability) {
+            const { InboxAvailable: _dropped, ...withoutInbox } = merged;
+            this.summary = withoutInbox;
+        } else {
+            this.summary = merged;
+        }
         return this.CompanionSummary;
     }
 

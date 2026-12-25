@@ -2357,6 +2357,9 @@ function wireDesktopShell(
         OnWorkspaceChanged: (ws) => {
             authAdapter.SetActiveScope(ws?.PartitionId ?? null);
             controlAuditSink.ResetCache();
+            const resetSummary = miniBarController.UpdateCompanionSummary({ InboxAvailable: undefined });
+            trayController.SetInboxAvailable(resetSummary.InboxAvailable !== false);
+            routerRef?.EmitCompanionStateChanged(resetSummary);
             shellOptions.OnWorkspaceChanged?.(ws);
         },
         OnClearPartitionStorage: (partitionId) => adapters.SessionPermissionsHost.ClearPartitionStorage?.(partitionId),

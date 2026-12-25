@@ -50,6 +50,8 @@ import { DesktopBrandLogoComponent } from '../../renderer-app/app/desktop-brand-
 import {
     BuildQuickJumpSubmitPayload,
     DEFAULT_QUICK_JUMPS,
+    FilterQuickJumpPresets,
+    HasInboxApplication,
 } from '../main/desktop-quick-summon-presets.js';
 import {
     FakeApplicationMenuHost,
@@ -1815,5 +1817,146 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         } finally {
             booted.Dispose();
         }
+    });
+
+    it('Cycle 2 F-1: hides Inbox quick-launch entries when a connected workspace lacks an active Inbox app and restores them when available or disconnected', async () => {
+        // Pure workspace application catalog detection
+        expect(
+            HasInboxApplication([
+                { Name: 'Home', Path: 'home', Status: 'Active' },
+                { Name: 'Data Explorer', Path: 'data-explorer', Status: 'Active' },
+                { Name: 'Notetaker', Path: 'notetaker', Status: 'Active' },
+            ])
+        ).toBe(false);
+        expect(
+            HasInboxApplication([{ Name: 'Inbox', Path: 'inbox', Status: 'Disabled' }])
+        ).toBe(false);
+        expect(
+            HasInboxApplication([{ Name: 'Unified Inbox', Path: 'inbox', Status: 'Active' }])
+        ).toBe(true);
+        expect(
+            HasInboxApplication([{ Name: 'Inbox', Path: 'custom-inbox', Status: 'Active' }])
+        ).toBe(true);
+
+        // Quick Summon preset filtering hides jump-inbox only when InboxAvailable === false
+        expect(FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS).map((p) => p.Id)).toContain('jump-inbox');
+        expect(
+            FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS, '', { InboxAvailable: true }).map((p) => p.Id)
+        ).toContain('jump-inbox');
+        expect(
+            FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS, '', { InboxAvailable: false }).map((p) => p.Id)
+        ).not.toContain('jump-inbox');
+        expect(
+            FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS, 'inbox', { InboxAvailable: false })
+        ).toEqual([]);
+        expect(
+            FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS, 'notetaker', { InboxAvailable: false }).map((p) => p.Id)
+        ).toEqual(['jump-notetaker']);
+
+        // End-to-end main-process IPC + Tray menu gating
+        const fixture = createMoreCheeseBrandFixture();
+        const userDataDir = join(fixture.RootDir, 'userdata-inbox-gating');
+        const harness = createRawElectronMock(userDataDir);
+        const booted = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: fixture.StampedPath,
+            ElectronModule: harness.ElectronMod,
+            UserDataDir: userDataDir,
+        });
+        try {
+            const getLatestTrayIds = (): string[] =>
+                (harness.TrayMenus.at(-1) ?? []).map((item) => String(Reflect.get(item, 'id') ?? ''));
+
+            // Initial disconnected state exposes Open Inbox until workspace capabilities say otherwise
+            expect(getLatestTrayIds()).toContain('tray-open-inbox');
+
+            // Invalid non-boolean InboxAvailable payload is rejected
+            await expect(
+                booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.CompanionUpdateSummary, {
+                    ConnectionStatus: 'connected',
+                    InboxAvailable: 'no',
+                })
+            ).rejects.toThrow(/InboxAvailable/i);
+
+            // Connected workspace without Inbox hides tray-open-inbox and broadcasts InboxAvailable: false
+            const hiddenSummary = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.CompanionUpdateSummary,
+                {
+                    ConnectionStatus: 'connected',
+                    InboxAvailable: false,
+                }
+            )) as Record<string, unknown>;
+            expect(hiddenSummary['InboxAvailable']).toBe(false);
+            expect(getLatestTrayIds()).not.toContain('tray-open-inbox');
+
+            // Connected workspace with Inbox restores tray-open-inbox
+            const shownSummary = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.CompanionUpdateSummary,
+                {
+                    ConnectionStatus: 'connected',
+                    InboxAvailable: true,
+                }
+            )) as Record<string, unknown>;
+            expect(shownSummary['InboxAvailable']).toBe(true);
+            expect(getLatestTrayIds()).toContain('tray-open-inbox');
+
+            // Hide again, then disconnect: InboxAvailable clears back to unknown (tray-open-inbox restored)
+            await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.CompanionUpdateSummary, {
+                ConnectionStatus: 'connected',
+                InboxAvailable: false,
+            });
+            expect(getLatestTrayIds()).not.toContain('tray-open-inbox');
+
+            const disconnectedSummary = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.CompanionUpdateSummary,
+                {
+                    ConnectionStatus: 'disconnected',
+                }
+            )) as Record<string, unknown>;
+            expect(disconnectedSummary['InboxAvailable']).toBeUndefined();
+            expect(getLatestTrayIds()).toContain('tray-open-inbox');
+
+            // Hide again, then switch workspace: OnWorkspaceChanged resets InboxAvailable cleanly
+            await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.CompanionUpdateSummary, {
+                ConnectionStatus: 'connected',
+                InboxAvailable: false,
+            });
+            expect(getLatestTrayIds()).not.toContain('tray-open-inbox');
+
+            await booted.AppShell.SwitchWorkspace();
+            const afterSwitchState = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.CompanionGetState
+            )) as { Summary?: Record<string, unknown> };
+            expect(afterSwitchState.Summary?.['InboxAvailable']).toBeUndefined();
+            expect(getLatestTrayIds()).toContain('tray-open-inbox');
+        } finally {
+            booted.Dispose();
+        }
+
+        // Verify Quick Summon, Tray Popover, and Shell App wire capability gating cleanly
+        const quickSummonSrc = readFileSync(
+            join(pkgRoot, 'renderer-app', 'app', 'desktop-quick-summon.component.ts'),
+            'utf8'
+        );
+        expect(quickSummonSrc).toContain('FilterQuickJumpPresets');
+        expect(quickSummonSrc).toContain('InboxAvailable: summary.InboxAvailable');
+
+        const trayPopoverSrc = readFileSync(
+            join(pkgRoot, 'renderer-app', 'app', 'desktop-tray-popover.component.ts'),
+            'utf8'
+        );
+        expect(trayPopoverSrc).toContain('summary.InboxAvailable !== false');
+
+        const shellAppSrc = readFileSync(
+            join(pkgRoot, 'renderer-app', 'app', 'desktop-shell-app.component.ts'),
+            'utf8'
+        );
+        expect(shellAppSrc).toContain('HasInboxApplication(state.Applications)');
+
+        const presetsSrc = readFileSync(
+            join(pkgRoot, 'src', 'main', 'desktop-quick-summon-presets.ts'),
+            'utf8'
+        );
+        expect(presetsSrc).not.toContain('Every entry targets a real MemberJunction Explorer route');
     });
 });

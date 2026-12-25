@@ -190,6 +190,8 @@ export class DesktopTrayController {
 
     private popoverWindow: ElectronBrowserWindow | null = null;
     private readonly unsubscribers: Array<() => void> = [];
+    private inboxAvailable = true;
+    private initialized = false;
 
     constructor(options: DesktopTrayControllerOptions) {
         this.trayHost = options.TrayHost;
@@ -224,8 +226,32 @@ export class DesktopTrayController {
 
     /** Initializes the OS tray tooltip, context menu, and click-to-toggle handler. */
     public Initialize(): void {
+        this.initialized = true;
         this.trayHost.SetToolTip(this.appName);
-        const menuItems: ElectronTrayMenuItem[] = [
+        this.trayHost.SetContextMenu(this.buildContextMenuItems());
+        this.unsubscribers.push(
+            this.trayHost.OnClick((bounds) => {
+                void this.TogglePopover(bounds);
+            })
+        );
+    }
+
+    /**
+     * Shows or hides the "Open Inbox" tray context-menu entry based on whether the connected
+     * workspace exposes the Unified Inbox application (`/app/inbox`).
+     */
+    public SetInboxAvailable(available: boolean): void {
+        if (this.inboxAvailable === available) {
+            return;
+        }
+        this.inboxAvailable = available;
+        if (this.initialized) {
+            this.trayHost.SetContextMenu(this.buildContextMenuItems());
+        }
+    }
+
+    private buildContextMenuItems(): ElectronTrayMenuItem[] {
+        return [
             ...(this.onStartVoiceCall
                 ? [
                       {
@@ -244,7 +270,7 @@ export class DesktopTrayController {
                       },
                   ]
                 : []),
-            ...(this.onOpenInbox
+            ...(this.onOpenInbox && this.inboxAvailable
                 ? [
                       {
                           Id: 'tray-open-inbox',
@@ -274,12 +300,6 @@ export class DesktopTrayController {
                   ]
                 : []),
         ];
-        this.trayHost.SetContextMenu(menuItems);
-        this.unsubscribers.push(
-            this.trayHost.OnClick((bounds) => {
-                void this.TogglePopover(bounds);
-            })
-        );
     }
 
     /** Opens or hides the tray popover anchored near the tray icon bounds. */

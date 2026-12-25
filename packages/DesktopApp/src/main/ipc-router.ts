@@ -824,6 +824,7 @@ function registerCompanionIpcHandlers(
             return {};
         }
         const updated = options.MiniBarController.UpdateCompanionSummary(patch);
+        options.TrayController?.SetInboxAvailable(updated.InboxAvailable !== false);
         const serialized = SerializeCompanionSummaryState(updated);
         broadcast(DESKTOP_IPC_CHANNELS.CompanionStateChanged, serialized);
         return serialized;
@@ -1869,6 +1870,10 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
     const threadsRaw = Reflect.get(payload, 'RecentThreads');
     const notificationsRaw = Reflect.get(payload, 'RecentNotifications');
     const brandLogosRaw = Reflect.get(payload, 'BrandLogos');
+    const inboxAvailableRaw = Reflect.get(payload, 'InboxAvailable');
+    if (inboxAvailableRaw !== undefined && typeof inboxAvailableRaw !== 'boolean') {
+        throw new DesktopSecurityError('Invalid IPC payload: "InboxAvailable" must be a boolean.');
+    }
     return {
         ...(connectionStatus ? { ConnectionStatus: connectionStatus } : {}),
         ...(theme ? { Theme: theme } : {}),
@@ -1894,6 +1899,7 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
             ? { RecentNotifications: parseCompanionRecentItems(notificationsRaw, 'RecentNotifications') }
             : {}),
         ...(unread !== undefined ? { UnreadNotificationCount: unread } : {}),
+        ...(typeof inboxAvailableRaw === 'boolean' ? { InboxAvailable: inboxAvailableRaw } : {}),
     };
 }
 

@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@
 import { Subscription } from 'rxjs';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import type { SupportPermissionLevel } from '@memberjunction/ai-control-security-core';
+import { HasInboxApplication } from '../../src/main/desktop-quick-summon-presets';
 import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopConnectScreenComponent } from './desktop-connect-screen.component';
@@ -963,6 +964,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     if (state.EffectiveLogos.monochromeURL) {
       brandLogos['monochromeURL'] = state.EffectiveLogos.monochromeURL;
     }
+    const hasAppCatalog = state.ConnectionStatus === 'connected' && state.Applications.length > 0;
     await this.CompanionBridge.UpdateCompanionSummary({
       ConnectionStatus: state.ConnectionStatus,
       Theme: state.Theme,
@@ -990,6 +992,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
         ...(n.DeepLinkUrl ? { DeepLinkUrl: n.DeepLinkUrl } : {}),
       })),
       UnreadNotificationCount: state.UnreadNotificationCount,
+      ...(hasAppCatalog ? { InboxAvailable: HasInboxApplication(state.Applications) } : {}),
     });
   }
 }

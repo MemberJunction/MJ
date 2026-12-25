@@ -72,15 +72,17 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
               <span>Quick Summon</span>
               <kbd>{{ ShortcutLabel }}</kbd>
             </button>
-            <button
-              type="button"
-              class="mj-tray-secondary-btn mj-tray-inbox-btn"
-              data-testid="tray-inbox-btn"
-              (click)="OnOpenInbox()"
-            >
-              <i class="fa-solid fa-inbox" aria-hidden="true"></i>
-              <span>Open Inbox</span>
-            </button>
+            @if (summary.InboxAvailable !== false) {
+              <button
+                type="button"
+                class="mj-tray-secondary-btn mj-tray-inbox-btn"
+                data-testid="tray-inbox-btn"
+                (click)="OnOpenInbox()"
+              >
+                <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+                <span>Open Inbox</span>
+              </button>
+            }
           </div>
 
           @if (MiniBar$ | async; as miniBar) {

@@ -594,6 +594,7 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
   const selectedAgentId = Reflect.get(raw, 'SelectedAgentId');
   const selectedAgentName = Reflect.get(raw, 'SelectedAgentName');
   const unread = Reflect.get(raw, 'UnreadNotificationCount');
+  const inboxAvailable = Reflect.get(raw, 'InboxAvailable');
   return {
     ConnectionStatus: connectionStatus,
     ...(theme ? { Theme: theme } : {}),
@@ -607,6 +608,7 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
     RecentThreads: parseRecentItems(Reflect.get(raw, 'RecentThreads')),
     RecentNotifications: parseRecentItems(Reflect.get(raw, 'RecentNotifications')),
     UnreadNotificationCount: typeof unread === 'number' && Number.isFinite(unread) ? unread : 0,
+    ...(typeof inboxAvailable === 'boolean' ? { InboxAvailable: inboxAvailable } : {}),
   };
 }
 
