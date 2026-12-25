@@ -413,6 +413,19 @@ export {
     LoadGetBenchmarkLeaderboardOperation,
 } from './operations/GetBenchmarkLeaderboardOperation.js';
 export {
+    EntityBulkUpdateFieldServerOperation,
+    LoadEntityBulkUpdateFieldOperation,
+} from './operations/EntityBulkUpdateFieldOperation.js';
+export {
+    EntityBulkExecuteFieldRulesServerOperation,
+    LoadEntityBulkExecuteFieldRulesOperation,
+} from './operations/EntityBulkExecuteFieldRulesOperation.js';
+export {
+    BulkEditSuggestRulesServerOperation,
+    LoadBulkEditSuggestRulesOperation,
+    SetBulkEditSuggestRulesRunnerForTest,
+} from './operations/BulkEditSuggestRulesOperation.js';
+export {
     AI_EXPERIMENT_ENQUEUE_SCORE_OP,
     AI_EXPERIMENT_CLAIM_SCORE_OP,
     AI_EXPERIMENT_RECORD_SCORE_OP,
@@ -555,6 +568,9 @@ import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.
 import { LoadCanaryOperations } from './operations/CanaryOperations.js';
 import { LoadGetCanaryReportOperation } from './operations/GetCanaryReportOperation.js';
 import { LoadGetBenchmarkLeaderboardOperation } from './operations/GetBenchmarkLeaderboardOperation.js';
+import { LoadEntityBulkUpdateFieldOperation } from './operations/EntityBulkUpdateFieldOperation.js';
+import { LoadEntityBulkExecuteFieldRulesOperation } from './operations/EntityBulkExecuteFieldRulesOperation.js';
+import { LoadBulkEditSuggestRulesOperation } from './operations/BulkEditSuggestRulesOperation.js';
 import { LoadAIExperimentScoring, StartAIExperimentScoreReconciler } from './services/AIExperimentScoringService.js';
 import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
@@ -576,6 +592,9 @@ LoadMessagingAppOperations();
 LoadCanaryOperations();
 LoadGetCanaryReportOperation();
 LoadGetBenchmarkLeaderboardOperation();
+LoadEntityBulkUpdateFieldOperation();
+LoadEntityBulkExecuteFieldRulesOperation();
+LoadBulkEditSuggestRulesOperation();
 LoadAIExperimentScoring();
 InstallAIExperimentRuntime();
 MessagingAppServerContext.Instance.Configure({

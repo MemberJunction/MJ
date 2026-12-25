@@ -1,31 +1,32 @@
 @if (TotalRowCount > 0 && TotalPages > 1) {
-  <div class="pagination">
-    <span class="pager-summary">
+  <nav class="pagination" role="navigation" [attr.aria-label]="AriaLabel" (keydown)="OnNavKeyDown($event)">
+    <span class="pager-summary" aria-live="polite">
       {{ DisplayFrom | number }}-{{ DisplayTo | number }} of {{ TotalRowCount | number }}
     </span>
+    <span class="mj-sr-only" aria-live="polite">{{ LiveAnnouncement }}</span>
 
     <div class="pager-controls">
-      <button class="pager-btn" [disabled]="!CanGoBack" (click)="GoToFirst()" title="First page">
-        <i class="fa-solid fa-angles-left"></i>
+      <button type="button" class="pager-btn" [disabled]="!CanGoBack" (click)="GoToFirst()" title="First page" aria-label="First page">
+        <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
       </button>
-      <button class="pager-btn" [disabled]="!CanGoBack" (click)="GoToPrevious()" title="Previous page">
-        <i class="fa-solid fa-angle-left"></i>
+      <button type="button" class="pager-btn" [disabled]="!CanGoBack" (click)="GoToPrevious()" title="Previous page" aria-label="Previous page">
+        <i class="fa-solid fa-angle-left" aria-hidden="true"></i>
       </button>
 
-      <span class="pager-page-info">
+      <span class="pager-page-info" aria-current="page">
         Page {{ PageNumber }} of {{ TotalPages }}
       </span>
 
-      <button class="pager-btn" [disabled]="!CanGoForward" (click)="GoToNext()" title="Next page">
-        <i class="fa-solid fa-angle-right"></i>
+      <button type="button" class="pager-btn" [disabled]="!CanGoForward" (click)="GoToNext()" title="Next page" aria-label="Next page">
+        <i class="fa-solid fa-angle-right" aria-hidden="true"></i>
       </button>
-      <button class="pager-btn" [disabled]="!CanGoForward" (click)="GoToLast()" title="Last page">
-        <i class="fa-solid fa-angles-right"></i>
+      <button type="button" class="pager-btn" [disabled]="!CanGoForward" (click)="GoToLast()" title="Last page" aria-label="Last page">
+        <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
       </button>
 
       @if (IsLoading) {
-        <i class="fa-solid fa-spinner fa-spin pager-loading"></i>
+        <i class="fa-solid fa-spinner fa-spin pager-loading" aria-label="Loading page" role="status"></i>
       }
     </div>
-  </div>
+  </nav>
 }

@@ -18,7 +18,7 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { ComponentSpec, ComponentCallbacks, ComponentStyles, ComponentObject, BaseEventArgs, StyleOverrides, OpenUserViewOptions } from '@memberjunction/interactive-component-types';
+import { ComponentSpec, ComponentCallbacks, ComponentStyles, ComponentObject, BaseEventArgs, StyleOverrides, OpenUserViewOptions, ResolveAllowedOperations } from '@memberjunction/interactive-component-types';
 import { ReactBridgeService } from '../services/react-bridge.service';
 import { AngularAdapterService } from '../services/angular-adapter.service';
 import {
@@ -50,6 +50,7 @@ import { ComponentFrameHost, SandboxTransportFactory } from '../sandbox/componen
 import { SandboxHostOperationExecutor } from '../sandbox/bridge-data-provider';
 import { SandboxFrameConfigOptions } from '../sandbox/sandbox-frame-config';
 import { SandboxErrorPayload, SandboxEventPayload } from '../sandbox/sandbox-protocol';
+import { BuildHostDisplayRegistry, BuildHostPrimitiveRegistry } from '../displays/host-registries';
 
 /**
  * Execution isolation mode for `<mj-react-component>`:
@@ -357,7 +358,10 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     // Lazy initialization - only create default utilities when needed
     if (!this._utilities) {
       const runtimeUtils = createRuntimeUtilities();
-      this._utilities = runtimeUtils.buildUtilities(this.EnableLogging, this.ProviderToUse);
+      const allowedOperations = ResolveAllowedOperations(this.Component?.dataRequirements).map((op) => op.operationKey);
+      this._utilities = runtimeUtils.BuildUtilities(this.EnableLogging, this.ProviderToUse, {
+        AllowedOperations: allowedOperations,
+      });
       if (this.EnableLogging) {
         console.log('MJReactComponent: Auto-initialized utilities using createRuntimeUtilities()');
       }
@@ -780,6 +784,7 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     this.HasError = false;
     this.IsInitialized = false;
     this.capturedData = [];
+    this._utilities = undefined;
 
     // Unmount existing React root if present
     if (this.reactRootId) {
@@ -1253,14 +1258,18 @@ export class MJReactComponent extends BaseAngularComponent implements AfterViewI
     
     // Build props — wrap utilities with data capture for fallback snapshot support.
     // Host-supplied componentProps spread first so platform-provided keys
-    // (utilities, callbacks, components, styles, libraries, savedUserSettings,
-    // onSaveUserSettings) always win — the contract stays stable regardless of
-    // what a host passes in.
+    // (utilities, callbacks, primitives, displays, components, styles, libraries,
+    // savedUserSettings, onSaveUserSettings) always win — the contract stays stable
+    // and user entries cannot shadow host primitives or display widgets.
     const wrappedUtilities = this.wrapUtilitiesWithCapture(this.utilities);
+    const hostPrimitives = BuildHostPrimitiveRegistry();
+    const hostDisplays = BuildHostDisplayRegistry(React);
     const props = {
       ...this._componentProps,
       utilities: wrappedUtilities,
       callbacks: this.currentCallbacks,
+      primitives: hostPrimitives,
+      displays: hostDisplays,
       components,
       styles: this.Styles as any,
       libraries, // Pass the loaded libraries to components

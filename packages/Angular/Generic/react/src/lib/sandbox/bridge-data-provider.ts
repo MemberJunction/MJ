@@ -21,6 +21,7 @@ import {
   OmitDeniedFieldKeys,
   PlatformSQL,
   ProjectEntityValueRowsForUser,
+  QueryInfo,
   RunQuery,
   RunQueryParams,
   RunQueryResult,
@@ -47,19 +48,37 @@ import {
   OpenUserViewOptions,
   RuntimeValue,
   SimpleCompositeFilterDescriptor,
+  SimpleDatasetSchemaSummary,
+  SimpleDisplayConfiguration,
+  SimpleExecuteQueryParams,
+  SimpleExecuteQueryResult,
   SimpleExecuteViewParams,
   SimpleExecuteViewResult,
+  SimpleListQueriesParams,
   SimpleMetadata,
+  SimpleQueryInfo,
+  SimpleQuerySearchParams,
+  SimpleQuerySelector,
   SimpleRunQuery,
   SimpleRunView,
   SimpleUserViewInfo,
   SimpleViewColumnInfo,
   SimpleViewingFilterAstNode,
   SimpleViewingRecord,
+  SimpleViewSearchParams,
   SimpleViewSelector,
 } from '@memberjunction/interactive-component-types';
 import {
+  BuildQueryDatasetSchema,
+  CreateQueryingUtilities,
   CreateViewingUtilities,
+  NormalizeQuerySearchParams,
+  NormalizeQuerySelector,
+  NormalizeQueryWireRows,
+  QueryingMetadataSource,
+  ScrubDeniedFieldsFromDisplayConfig,
+  SerializeDatasetSchemaSummary,
+  SerializeQueryInfo,
   SerializeUserViewEntity,
 } from '@memberjunction/react-runtime';
 import {
@@ -209,7 +228,10 @@ export type SandboxPolicyDenialCallback = (method: SandboxRpcMethod, error: Comp
  * Minimal provider surface required by {@link BridgeHostDispatcher}. Every
  * `IMetadataProvider` satisfies this contract directly.
  */
-export type SandboxHostMetadataProvider = Pick<IMetadataProvider, 'Entities' | 'CurrentUser' | 'EntityByName' | 'GetEntityObject'>;
+export type SandboxHostMetadataProvider = Pick<IMetadataProvider, 'Entities' | 'CurrentUser' | 'EntityByName' | 'GetEntityObject'> & {
+  readonly Queries?: readonly QueryInfo[];
+  EntityByID?: (id: string) => EntityInfo | undefined;
+};
 
 /**
  * Options configuring {@link BridgeHostDispatcher}.
@@ -766,9 +788,26 @@ function parseBridgeUserViewInfo(obj: JsonObject): SimpleUserViewInfo {
           Object.entries(enabledRaw).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'),
         )
       : undefined;
+    const rawViewTypeConfigs = Array.isArray(obj['DisplayState']['viewTypeConfigs'])
+      ? obj['DisplayState']['viewTypeConfigs']
+          .filter((entry): entry is JsonObject => IsJsonObject(entry) && typeof entry['viewTypeId'] === 'string' && IsJsonObject(entry['config']))
+          .map((entry) => ({
+            viewTypeId: String(entry['viewTypeId']),
+            config: entry['config'] as JsonObject,
+          }))
+      : undefined;
+    const rawEnabledIds = Array.isArray(obj['DisplayState']['enabledViewTypeIds'])
+      ? obj['DisplayState']['enabledViewTypeIds'].filter((id): id is string => typeof id === 'string')
+      : undefined;
+    const rawUniversal = IsJsonObject(obj['DisplayState']['universalSettings'])
+      ? obj['DisplayState']['universalSettings']
+      : undefined;
     displayState = {
-      defaultMode: typeof obj['DisplayState']['defaultMode'] === 'string' ? obj['DisplayState']['defaultMode'] : undefined,
-      enabledModes,
+      ...(typeof obj['DisplayState']['defaultMode'] === 'string' ? { defaultMode: obj['DisplayState']['defaultMode'] } : {}),
+      ...(enabledModes ? { enabledModes } : {}),
+      ...(rawViewTypeConfigs ? { viewTypeConfigs: rawViewTypeConfigs } : {}),
+      ...(rawEnabledIds ? { enabledViewTypeIds: rawEnabledIds } : {}),
+      ...(rawUniversal ? { universalSettings: rawUniversal } : {}),
     };
   }
 
@@ -799,6 +838,7 @@ function parseBridgeUserViewInfo(obj: JsonObject): SimpleUserViewInfo {
     OrderByClause: typeof obj['OrderByClause'] === 'string' ? obj['OrderByClause'] : null,
     GridState: gridState,
     DisplayState: displayState,
+    ViewTypeID: typeof obj['ViewTypeID'] === 'string' ? obj['ViewTypeID'] : null,
     SortState: sortState,
     AlternateBaseView: typeof obj['AlternateBaseView'] === 'string' ? obj['AlternateBaseView'] : null,
   };
@@ -833,11 +873,9 @@ function serializeUserViewInfoToJson(view: SimpleUserViewInfo): JsonObject {
         })
       : null,
     DisplayState: view.DisplayState
-      ? toJsonObject({
-          defaultMode: view.DisplayState.defaultMode,
-          enabledModes: view.DisplayState.enabledModes as RuntimeValue,
-        })
+      ? toJsonObject(view.DisplayState as Record<string, RuntimeValue | Date>)
       : null,
+    ViewTypeID: view.ViewTypeID ?? null,
     SortState: view.SortState as RuntimeValue,
     AlternateBaseView: view.AlternateBaseView ?? null,
   });
@@ -935,6 +973,185 @@ export class BridgeDataProvider {
   }
 
   /**
+   * Searches accessible saved `MJ: User Views` across the sandbox RPC bridge.
+   */
+  public async SearchViews(queryOrParams: string | SimpleViewSearchParams): Promise<SimpleUserViewInfo[]> {
+    const params: SimpleViewSearchParams =
+      typeof queryOrParams === 'string' ? { searchText: queryOrParams } : queryOrParams;
+    if (this.accessPolicy) {
+      this.accessPolicy.AssertViewSearchAccess(params.entityName);
+    }
+    const raw = await this.sendRpcRequest(
+      'SearchViews',
+      toJsonObject({
+        searchText: params.searchText,
+        entityName: params.entityName,
+        categoryId: params.categoryId,
+        viewTypeId: params.viewTypeId,
+        scope: params.scope,
+        maxResults: params.maxResults,
+      }),
+    );
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const out: SimpleUserViewInfo[] = [];
+    for (const item of raw) {
+      if (IsJsonObject(item)) {
+        out.push(parseBridgeUserViewInfo(item));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Resolves metadata for a single saved `MJ: Queries` record across the sandbox RPC bridge.
+   */
+  public async GetQuery(selector: SimpleQuerySelector | string): Promise<SimpleQueryInfo | null> {
+    const normalized = NormalizeQuerySelector(selector);
+    if (this.accessPolicy) {
+      this.accessPolicy.AssertQueryAccess(normalized.queryName, normalized.categoryPath, {
+        queryId: normalized.queryId,
+      });
+    }
+    const raw = await this.sendRpcRequest(
+      'GetQuery',
+      toJsonObject({
+        queryId: normalized.queryId,
+        queryName: normalized.queryName,
+        categoryPath: normalized.categoryPath,
+      }),
+    );
+    if (raw === null || raw === undefined) {
+      return null;
+    }
+    return IsJsonObject(raw) ? (raw as unknown as SimpleQueryInfo) : null;
+  }
+
+  /**
+   * Lists permitted saved `MJ: Queries` records across the sandbox RPC bridge.
+   */
+  public async ListQueries(params?: SimpleListQueriesParams): Promise<SimpleQueryInfo[]> {
+    if (this.accessPolicy) {
+      this.accessPolicy.AssertQueryListAccess();
+    }
+    const raw = await this.sendRpcRequest(
+      'ListQueries',
+      toJsonObject({
+        categoryId: params?.categoryId,
+        viewTypeId: params?.viewTypeId,
+        status: params?.status,
+        maxResults: params?.maxResults,
+      }),
+    );
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter((item): item is JsonObject => IsJsonObject(item)) as unknown as SimpleQueryInfo[];
+  }
+
+  /**
+   * Searches permitted saved `MJ: Queries` records across the sandbox RPC bridge.
+   */
+  public async SearchQueries(queryOrParams: string | SimpleQuerySearchParams): Promise<SimpleQueryInfo[]> {
+    const params = NormalizeQuerySearchParams(queryOrParams);
+    if (this.accessPolicy) {
+      this.accessPolicy.AssertQueryListAccess();
+    }
+    const raw = await this.sendRpcRequest(
+      'SearchQueries',
+      toJsonObject({
+        searchText: params.searchText,
+        categoryId: params.categoryId,
+        viewTypeId: params.viewTypeId,
+        status: params.status,
+        maxResults: params.maxResults,
+      }),
+    );
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter((item): item is JsonObject => IsJsonObject(item)) as unknown as SimpleQueryInfo[];
+  }
+
+  /**
+   * Executes a permitted saved `MJ: Queries` record across the sandbox RPC bridge,
+   * returning wire rows plus FLS-filtered `Schema` and `DisplayConfiguration`.
+   */
+  public async ExecuteQuery(params: SimpleExecuteQueryParams): Promise<SimpleExecuteQueryResult> {
+    if (this.accessPolicy) {
+      const decision = this.accessPolicy.CheckQueryAccess(params.queryName, params.categoryPath, {
+        queryId: params.queryId,
+        requireExecute: true,
+      });
+      if (!decision.Allowed) {
+        return {
+          Query: null,
+          RunQueryResult: buildEmptyRunQueryFailure(
+            { QueryID: params.queryId, QueryName: params.queryName, CategoryPath: params.categoryPath },
+            decision.Reason ?? 'Query execution denied.',
+          ),
+          Schema: null,
+          DisplayConfiguration: null,
+          TotalRowCount: 0,
+        };
+      }
+    }
+    try {
+      const raw = await this.sendRpcRequest(
+        'ExecuteQuery',
+        toJsonObject({
+          queryId: params.queryId,
+          queryName: params.queryName,
+          categoryPath: params.categoryPath,
+          parameters: params.parameters,
+          maxRows: params.maxRows,
+          startRow: params.startRow,
+          cacheLocal: params.cacheLocal,
+        }),
+      );
+      if (!IsJsonObject(raw)) {
+        return {
+          Query: null,
+          RunQueryResult: buildEmptyRunQueryFailure(
+            { QueryID: params.queryId, QueryName: params.queryName, CategoryPath: params.categoryPath },
+            'Malformed ExecuteQuery RPC response payload.',
+          ),
+          Schema: null,
+          DisplayConfiguration: null,
+          TotalRowCount: 0,
+        };
+      }
+      const parsedResult = NormalizeBridgeRunQueryResult(
+        parseRunQueryResult(
+          { QueryID: params.queryId, QueryName: params.queryName, CategoryPath: params.categoryPath },
+          raw['RunQueryResult'],
+        ),
+      );
+      return {
+        Query: IsJsonObject(raw['Query']) ? (raw['Query'] as unknown as SimpleQueryInfo) : null,
+        RunQueryResult: parsedResult,
+        Schema: IsJsonObject(raw['Schema']) ? (raw['Schema'] as unknown as SimpleDatasetSchemaSummary) : null,
+        DisplayConfiguration: IsJsonObject(raw['DisplayConfiguration'])
+          ? (raw['DisplayConfiguration'] as unknown as SimpleDisplayConfiguration)
+          : null,
+        TotalRowCount: typeof raw['TotalRowCount'] === 'number' ? raw['TotalRowCount'] : parsedResult.TotalRowCount ?? 0,
+      };
+    } catch (err) {
+      return {
+        Query: null,
+        RunQueryResult: buildEmptyRunQueryFailure(
+          { QueryID: params.queryId, QueryName: params.queryName, CategoryPath: params.categoryPath },
+          err instanceof Error ? err.message : String(err),
+        ),
+        Schema: null,
+        DisplayConfiguration: null,
+        TotalRowCount: 0,
+      };
+    }
+  }
+
+  /**
    * Executes a saved or ad-hoc entity view via the host `ViewerQueryPlanner` + FLS-scrubbed bridge.
    */
   public async ExecuteView(params: SimpleExecuteViewParams): Promise<SimpleExecuteViewResult> {
@@ -957,6 +1174,7 @@ export class BridgeDataProvider {
             ? serializePlatformSqlOrString(params.extraFilter)
             : undefined,
         draftFilter: params.draftFilter as RuntimeValue,
+        replaceViewWhereClause: params.replaceViewWhereClause,
         orderBy: typeof params.orderBy === 'string'
           ? params.orderBy
           : params.orderBy
@@ -1080,7 +1298,10 @@ export class BridgeDataProvider {
    */
   public async RunQuery(params: RunQueryParams): Promise<RunQueryResult> {
     if (this.accessPolicy) {
-      const check = this.accessPolicy.CheckQueryAccess(params.QueryName, params.CategoryPath);
+      const check = this.accessPolicy.CheckQueryAccess(params.QueryName, params.CategoryPath, {
+        queryId: params.QueryID,
+        requireExecute: true,
+      });
       if (!check.Allowed) {
         return buildEmptyRunQueryFailure(params, check.Reason ?? 'Query execution denied.');
       }
@@ -1258,10 +1479,17 @@ export class BridgeDataProvider {
     const views = CreateViewingUtilities({
       GetView: (selector) => this.GetView(selector),
       ListViewsForEntity: (entityName) => this.ListViewsForEntity(entityName),
+      SearchViews: (queryOrParams) => this.SearchViews(queryOrParams),
       ExecuteView: (params) => this.ExecuteView(params),
     });
+    const queries = CreateQueryingUtilities({
+      GetQuery: (selector) => this.GetQuery(selector),
+      ListQueries: (params) => this.ListQueries(params),
+      SearchQueries: (queryOrParams) => this.SearchQueries(queryOrParams),
+      ExecuteQuery: (params) => this.ExecuteQuery(params),
+    });
 
-    return { md, rv, rq, ops, views };
+    return { md, rv, rq, ops, views, queries };
   }
 
   /**
@@ -1592,10 +1820,20 @@ export class BridgeHostDispatcher {
         return this.handleGetView(params);
       case 'ListViewsForEntity':
         return this.handleListViewsForEntity(params);
+      case 'SearchViews':
+        return this.handleSearchViews(params);
       case 'ExecuteView':
         return this.handleExecuteView(params);
       case 'OpenUserView':
         return this.handleOpenUserView(params);
+      case 'GetQuery':
+        return this.handleGetQuery(params);
+      case 'ListQueries':
+        return this.handleListQueries(params);
+      case 'SearchQueries':
+        return this.handleSearchQueries(params);
+      case 'ExecuteQuery':
+        return this.handleExecuteQuery(params);
       default:
         throw new Error(`Unsupported sandbox RPC method "${method}".`);
     }
@@ -1673,8 +1911,48 @@ export class BridgeHostDispatcher {
 
   private async handleRunQuery(params: JsonObject): Promise<JsonValue> {
     const queryParams = this.extractRunQueryParams(params['Params']);
-    this.policy.AssertQueryAccess(queryParams.QueryName, queryParams.CategoryPath);
-    const result = await this.runQueryRunner.RunQuery(queryParams);
+    this.policy.AssertQueryAccess(queryParams.QueryName, queryParams.CategoryPath, {
+      queryId: queryParams.QueryID,
+      requireExecute: true,
+    });
+    const resolvedQuery = this.findHostQuery({
+      queryId: queryParams.QueryID,
+      queryName: queryParams.QueryName,
+      categoryPath: queryParams.CategoryPath,
+    });
+    if (resolvedQuery) {
+      this.policy.AssertQueryAccess(resolvedQuery.Name, resolvedQuery.CategoryPath, {
+        queryId: resolvedQuery.ID,
+        requireExecute: true,
+      });
+      const currentUser = this.provider?.CurrentUser;
+      if (
+        currentUser &&
+        typeof resolvedQuery.UserHasRunPermissions === 'function' &&
+        !resolvedQuery.UserHasRunPermissions(currentUser)
+      ) {
+        return toJsonObject({
+          QueryID: resolvedQuery.ID,
+          QueryName: resolvedQuery.Name,
+          Success: false,
+          Results: [],
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: 0,
+          ErrorMessage: 'Requested Saved Query is not accessible to the current user.',
+        });
+      }
+    }
+    const result = await this.runQueryRunner.RunQuery(
+      resolvedQuery
+        ? {
+            ...queryParams,
+            QueryID: resolvedQuery.ID,
+            QueryName: resolvedQuery.Name,
+            CategoryPath: queryParams.CategoryPath ?? resolvedQuery.CategoryPath,
+          }
+        : queryParams,
+    );
     const normalized = NormalizeBridgeRunQueryResult(result);
     return toJsonObject({
       QueryID: normalized.QueryID,
@@ -1798,6 +2076,235 @@ export class BridgeHostDispatcher {
     );
   }
 
+  private async handleSearchViews(params: JsonObject): Promise<JsonValue> {
+    const searchText = typeof params['searchText'] === 'string' ? params['searchText'].trim().toLowerCase() : '';
+    const entityName = typeof params['entityName'] === 'string' ? params['entityName'] : undefined;
+    const categoryId = typeof params['categoryId'] === 'string' ? params['categoryId'] : undefined;
+    const viewTypeId = typeof params['viewTypeId'] === 'string' ? params['viewTypeId'] : undefined;
+    const scope = params['scope'] === 'mine' || params['scope'] === 'shared' ? params['scope'] : 'all';
+    const maxResults = typeof params['maxResults'] === 'number' && params['maxResults'] > 0 ? params['maxResults'] : undefined;
+
+    this.policy.AssertViewSearchAccess(entityName);
+
+    const currentUser = this.provider?.CurrentUser;
+    await UserViewEngine.Instance.Config(false, currentUser);
+    const targetEntity = entityName ? this.provider?.EntityByName(entityName) : undefined;
+
+    const results: JsonValue[] = [];
+    for (const view of UserViewEngine.Instance.AllViews) {
+      if (!view.UserCanView) continue;
+      if (scope === 'mine' && currentUser && !UUIDsEqual(view.UserID, currentUser.ID)) continue;
+      if (scope === 'shared' && !view.IsShared) continue;
+      if (categoryId && !UUIDsEqual(view.CategoryID, categoryId)) continue;
+      if (viewTypeId && !UUIDsEqual(view.ViewTypeID, viewTypeId)) continue;
+      if (targetEntity && !UUIDsEqual(view.EntityID, targetEntity.ID)) continue;
+
+      const resolvedEntityName = view.Entity || entityName;
+      if (!this.policy.CheckViewAccess({ viewId: view.ID, viewName: view.Name, entityName: resolvedEntityName }).Allowed) {
+        continue;
+      }
+
+      if (searchText.length > 0) {
+        const hay = `${view.Name} ${view.Description ?? ''} ${view.Entity ?? ''}`.toLowerCase();
+        if (!hay.includes(searchText)) continue;
+      }
+
+      const entityInfo = this.resolveEntityForView(view.EntityID, resolvedEntityName);
+      if (entityInfo && currentUser && !entityInfo.GetUserPermisions(currentUser).CanRead) {
+        continue;
+      }
+      const denied = entityInfo && currentUser ? entityInfo.GetEffectiveDeniedReadFields(currentUser) : undefined;
+      results.push(serializeUserViewInfoToJson(SerializeUserViewEntity(view, denied)));
+      if (maxResults !== undefined && results.length >= maxResults) {
+        break;
+      }
+    }
+
+    return results;
+  }
+
+  private getQueryMetadataSource(): QueryingMetadataSource {
+    const prov = this.provider;
+    return {
+      CurrentUser: prov?.CurrentUser as UserInfo,
+      Queries: prov?.Queries ? [...prov.Queries] : [],
+      Entities: prov?.Entities ? [...prov.Entities] : [],
+      EntityByName: (name: string) => prov?.EntityByName(name),
+      EntityByID: (id: string) =>
+        prov?.EntityByID
+          ? prov.EntityByID(id)
+          : prov?.Entities.find((e) => UUIDsEqual(e.ID, id)),
+    };
+  }
+
+  private findHostQuery(selector: { queryId?: string; queryName?: string; categoryPath?: string }): QueryInfo | null {
+    const queries = this.provider?.Queries ?? [];
+    if (selector.queryId) {
+      return queries.find((q) => UUIDsEqual(q.ID, selector.queryId)) ?? null;
+    }
+    if (!selector.queryName) {
+      return null;
+    }
+    const targetName = selector.queryName.trim().toLowerCase();
+    const targetCategory = selector.categoryPath?.trim().toLowerCase();
+    for (const q of queries) {
+      if (q.Name.trim().toLowerCase() !== targetName) continue;
+      if (targetCategory && (q.CategoryPath ?? '').trim().toLowerCase() !== targetCategory) continue;
+      return q;
+    }
+    return null;
+  }
+
+  private serializeHostQueryForUser(query: QueryInfo): { serialized: SimpleQueryInfo; denied: Set<string> } {
+    const mdSource = this.getQueryMetadataSource();
+    const schema = BuildQueryDatasetSchema(query, mdSource);
+    const denied = new Set((schema.DeniedFieldNames ?? []).map((n) => n.trim().toLowerCase()));
+    const currentUser = this.provider?.CurrentUser;
+    const canRun = !currentUser || typeof query.UserHasRunPermissions !== 'function' || query.UserHasRunPermissions(currentUser);
+    return {
+      serialized: SerializeQueryInfo(query, { UserCanRun: canRun, DeniedFields: denied }),
+      denied,
+    };
+  }
+
+  private async handleGetQuery(params: JsonObject): Promise<JsonValue> {
+    const queryId = typeof params['queryId'] === 'string' ? params['queryId'] : undefined;
+    const queryName = typeof params['queryName'] === 'string' ? params['queryName'] : undefined;
+    const categoryPath = typeof params['categoryPath'] === 'string' ? params['categoryPath'] : undefined;
+    this.policy.AssertQueryAccess(queryName, categoryPath, { queryId });
+
+    const query = this.findHostQuery({ queryId, queryName, categoryPath });
+    if (!query) {
+      return null;
+    }
+    const currentUser = this.provider?.CurrentUser;
+    if (currentUser && typeof query.UserHasRunPermissions === 'function' && !query.UserHasRunPermissions(currentUser)) {
+      return null;
+    }
+    this.policy.AssertQueryAccess(query.Name, query.CategoryPath, { queryId: query.ID });
+    return toJsonObject(this.serializeHostQueryForUser(query).serialized as unknown as Record<string, RuntimeValue | Date>);
+  }
+
+  private async handleListQueries(params: JsonObject): Promise<JsonValue> {
+    this.policy.AssertQueryListAccess();
+    const categoryId = typeof params['categoryId'] === 'string' ? params['categoryId'] : undefined;
+    const viewTypeId = typeof params['viewTypeId'] === 'string' ? params['viewTypeId'] : undefined;
+    const status = typeof params['status'] === 'string' ? params['status'] : 'Approved';
+    const maxResults = typeof params['maxResults'] === 'number' && params['maxResults'] > 0 ? params['maxResults'] : undefined;
+    const currentUser = this.provider?.CurrentUser;
+
+    const out: JsonValue[] = [];
+    for (const query of this.provider?.Queries ?? []) {
+      if ((query.Status ?? '').trim().toLowerCase() !== status.trim().toLowerCase()) continue;
+      if (categoryId && !UUIDsEqual(query.CategoryID, categoryId)) continue;
+      const qViewTypeId = Reflect.get(query, 'ViewTypeID');
+      if (viewTypeId && !UUIDsEqual(typeof qViewTypeId === 'string' ? qViewTypeId : null, viewTypeId)) continue;
+      if (currentUser && typeof query.UserHasRunPermissions === 'function' && !query.UserHasRunPermissions(currentUser)) continue;
+      if (!this.policy.CheckQueryAccess(query.Name, query.CategoryPath, { queryId: query.ID }).Allowed) continue;
+
+      out.push(toJsonObject(this.serializeHostQueryForUser(query).serialized as unknown as Record<string, RuntimeValue | Date>));
+      if (maxResults !== undefined && out.length >= maxResults) break;
+    }
+    return out;
+  }
+
+  private async handleSearchQueries(params: JsonObject): Promise<JsonValue> {
+    this.policy.AssertQueryListAccess();
+    const searchText = typeof params['searchText'] === 'string' ? params['searchText'].trim().toLowerCase() : '';
+    const categoryId = typeof params['categoryId'] === 'string' ? params['categoryId'] : undefined;
+    const viewTypeId = typeof params['viewTypeId'] === 'string' ? params['viewTypeId'] : undefined;
+    const status = typeof params['status'] === 'string' ? params['status'] : 'Approved';
+    const maxResults = typeof params['maxResults'] === 'number' && params['maxResults'] > 0 ? params['maxResults'] : undefined;
+    const currentUser = this.provider?.CurrentUser;
+
+    const out: JsonValue[] = [];
+    for (const query of this.provider?.Queries ?? []) {
+      if ((query.Status ?? '').trim().toLowerCase() !== status.trim().toLowerCase()) continue;
+      if (categoryId && !UUIDsEqual(query.CategoryID, categoryId)) continue;
+      const qViewTypeId = Reflect.get(query, 'ViewTypeID');
+      if (viewTypeId && !UUIDsEqual(typeof qViewTypeId === 'string' ? qViewTypeId : null, viewTypeId)) continue;
+      if (currentUser && typeof query.UserHasRunPermissions === 'function' && !query.UserHasRunPermissions(currentUser)) continue;
+      if (!this.policy.CheckQueryAccess(query.Name, query.CategoryPath, { queryId: query.ID }).Allowed) continue;
+      if (searchText.length > 0) {
+        const userQuestion = Reflect.get(query, 'UserQuestion');
+        const hay = `${query.Name} ${query.Description ?? ''} ${typeof userQuestion === 'string' ? userQuestion : ''} ${query.CategoryPath ?? ''}`.toLowerCase();
+        if (!hay.includes(searchText)) continue;
+      }
+
+      out.push(toJsonObject(this.serializeHostQueryForUser(query).serialized as unknown as Record<string, RuntimeValue | Date>));
+      if (maxResults !== undefined && out.length >= maxResults) break;
+    }
+    return out;
+  }
+
+  private async handleExecuteQuery(params: JsonObject): Promise<JsonValue> {
+    const queryId = typeof params['queryId'] === 'string' ? params['queryId'] : undefined;
+    const queryName = typeof params['queryName'] === 'string' ? params['queryName'] : undefined;
+    const categoryPath = typeof params['categoryPath'] === 'string' ? params['categoryPath'] : undefined;
+    this.policy.AssertQueryAccess(queryName, categoryPath, { queryId, requireExecute: true });
+
+    const query = this.findHostQuery({ queryId, queryName, categoryPath });
+    const currentUser = this.provider?.CurrentUser;
+    if (!query || (currentUser && typeof query.UserHasRunPermissions === 'function' && !query.UserHasRunPermissions(currentUser))) {
+      return toJsonObject({
+        Query: null,
+        RunQueryResult: toJsonObject(
+          buildEmptyRunQueryFailure(
+            { QueryID: queryId, QueryName: queryName, CategoryPath: categoryPath },
+            'Requested Saved Query was not found or is not accessible to the current user.',
+          ) as unknown as Record<string, RuntimeValue | Date>,
+        ),
+        Schema: null,
+        DisplayConfiguration: null,
+        TotalRowCount: 0,
+      });
+    }
+
+    this.policy.AssertQueryAccess(query.Name, query.CategoryPath, { queryId: query.ID, requireExecute: true });
+
+    const rawResult = await this.runQueryRunner.RunQuery({
+      QueryID: query.ID,
+      QueryName: query.Name,
+      CategoryPath: categoryPath ?? query.CategoryPath,
+      Parameters: IsJsonObject(params['parameters']) ? params['parameters'] : undefined,
+      MaxRows: typeof params['maxRows'] === 'number' ? params['maxRows'] : undefined,
+      StartRow: typeof params['startRow'] === 'number' ? params['startRow'] : undefined,
+      CacheLocal: typeof params['cacheLocal'] === 'boolean' ? params['cacheLocal'] : undefined,
+    });
+
+    const normalized = NormalizeBridgeRunQueryResult(rawResult);
+    const mdSource = this.getQueryMetadataSource();
+    const schema = BuildQueryDatasetSchema(
+      query,
+      mdSource,
+      rawResult.Fields,
+      normalized.Results as Record<string, unknown>[],
+    );
+    const denied = new Set((schema.DeniedFieldNames ?? []).map((n) => n.trim().toLowerCase()));
+    const scrubbedRows = NormalizeQueryWireRows(
+      (normalized.Results ?? []).map((row) => OmitDeniedFieldKeys(row as Record<string, unknown>, denied)),
+    );
+    const serializedQuery = SerializeQueryInfo(query, { UserCanRun: true, DeniedFields: denied });
+    const displayConfig = ScrubDeniedFieldsFromDisplayConfig(serializedQuery.DisplayState, denied);
+
+    return toJsonObject({
+      Query: serializedQuery as unknown as Record<string, RuntimeValue | Date>,
+      RunQueryResult: {
+        QueryID: normalized.QueryID,
+        QueryName: normalized.QueryName,
+        Success: normalized.Success,
+        Results: scrubbedRows as unknown as JsonArray,
+        RowCount: normalized.RowCount,
+        TotalRowCount: normalized.TotalRowCount,
+        ExecutionTime: normalized.ExecutionTime,
+        ErrorMessage: normalized.ErrorMessage,
+      } as unknown as Record<string, RuntimeValue | Date>,
+      Schema: SerializeDatasetSchemaSummary(schema) as unknown as Record<string, RuntimeValue | Date>,
+      DisplayConfiguration: displayConfig as unknown as Record<string, RuntimeValue | Date>,
+      TotalRowCount: normalized.TotalRowCount ?? scrubbedRows.length,
+    });
+  }
+
   private async handleExecuteView(params: JsonObject): Promise<JsonValue> {
     const viewId = typeof params['viewId'] === 'string' ? params['viewId'] : undefined;
     const viewName = typeof params['viewName'] === 'string' ? params['viewName'] : undefined;
@@ -1859,6 +2366,7 @@ export class BridgeHostDispatcher {
     const draftFilter = IsJsonObject(params['draftFilter'])
       ? (parseBridgeCompositeFilter(params['draftFilter']) as CompositeFilterDescriptor)
       : null;
+    const replaceViewWhereClause = params['replaceViewWhereClause'] === true;
     const extraFilter = deserializePlatformSqlOrString(params['extraFilter']);
     const orderBy = deserializePlatformSqlOrString(params['orderBy']);
     const userSearchString = typeof params['userSearchString'] === 'string' ? params['userSearchString'] : null;
@@ -1876,6 +2384,7 @@ export class BridgeHostDispatcher {
         HostColumnFields: requestedFields ?? null,
         DraftFilter: draftFilter,
         ExtraFilter: extraFilter ?? null,
+        ReplaceViewWhereClause: replaceViewWhereClause,
         OrderBy: orderBy ?? null,
         UserSearchString: userSearchString,
         MaxRows: maxRows,
@@ -1908,14 +2417,18 @@ export class BridgeHostDispatcher {
     const scrubbedResult = this.scrubRowsHostSide(rawResult, entityInfo, denied);
     const serializedView = resolvedView ? SerializeUserViewEntity(resolvedView, denied) : null;
 
+    const effectiveFilterObj = replaceViewWhereClause
+      ? draftFilter
+      : (draftFilter ?? serializedView?.FilterState ?? null);
+
     return toJsonObject({
       View: serializedView ? serializeUserViewInfoToJson(serializedView) : null,
       RunViewResult: this.serializeRunViewResult(scrubbedResult),
       TotalRowCount: scrubbedResult.TotalRowCount ?? scrubbedResult.Results.length,
-      EffectiveFilter: serializedView?.FilterState
+      EffectiveFilter: effectiveFilterObj
         ? toJsonObject({
-            logic: serializedView.FilterState.logic,
-            filters: serializedView.FilterState.filters as RuntimeValue,
+            logic: effectiveFilterObj.logic,
+            filters: effectiveFilterObj.filters as RuntimeValue,
           })
         : null,
     });

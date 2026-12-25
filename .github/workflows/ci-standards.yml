@@ -88,6 +88,8 @@ jobs:
       # `set -o pipefail` so the gate's exit code survives the pipe into tee. Without it the step
       # would report the exit code of `tee`, which is always 0, and the gate would never fail.
       - name: Check adopted standards
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: |
           set -o pipefail
           node packages/Standards/bin/run.js check --json standards-findings.json 2>&1 | tee /tmp/mj-standards.log

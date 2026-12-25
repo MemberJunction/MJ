@@ -8,7 +8,8 @@ This guide covers patterns and best practices for building dashboards in MemberJ
 
 1. [Architecture Overview](#architecture-overview)
 2. [Unified Dashboard Platform (1 Platform / 2 Canvas Renderers)](#unified-dashboard-platform-1-platform--2-canvas-renderers)
-3. [Naming Conventions](#naming-conventions)
+3. [Entity-Bound Record Dashboards](#entity-bound-record-dashboards)
+4. [Naming Conventions](#naming-conventions)
 3. [Navigation Patterns](#navigation-patterns)
 4. [Component Structure](#component-structure)
 5. [State Management with Getter/Setters](#state-management-with-gettersetters)
@@ -101,6 +102,47 @@ To make a compiled Angular `BaseDashboardPart` (or runtime `ComponentSpec` part)
 ```
 
 Pair that metadata row with `@RegisterClass(BaseDashboardPart, 'MyAppSummaryWidget')` in a lazy-loadable Angular subpath module (see [Lazy Loading Guide](LAZY_LOADING_GUIDE.md)). When a user picks the part in the Unified Part Gallery on Home, an executive Card Grid dashboard, or a Golden Layout workspace, `ClassFactory.GetRegistrationAsync(BaseDashboardPart, 'MyAppSummaryWidget')` loads the chunk on demand and binds `Specification.properties` into `PartInputsEditor`.
+
+---
+
+## Entity-Bound Record Dashboards
+
+An **Entity-Bound Record Dashboard** binds a reusable multi-part dashboard layout (Card Grid or Golden Layout) to a single entity's primary key (`CompositeKey` — supporting both single-column and multi-column composite PKs), turning any record into an instant 360-degree analytical workspace.
+
+### Declaring `BoundEntityName` (`@memberjunction/dashboards-core`)
+
+Set `BoundEntityName` at the top level of `DashboardConfig` (`UIConfigDetails` JSON, also editable in `<mj-dashboard-properties-dialog>`):
+
+```json
+{
+  "layoutMode": "card-grid",
+  "BoundEntityName": "MJ_BizApps_Common: People",
+  "parts": [ ... ]
+}
+```
+
+- **Automatic Gallery Separation**: Entity-bound dashboards are automatically excluded from top-level **Home** and **`All dashboards`** galleries (`dashboard-library-filter.ts`) so top-level workspaces stay uncluttered, and appear instead under the dedicated **`Record dashboards`** tab in the Dashboards Library.
+- **Generic Entity Record Picker When Opened Unbound**: Opening a Record Dashboard directly without a record key automatically displays the **Generic Entity Record Picker**, allowing users to search and pick any record of `BoundEntityName` (for example, *Henri Dubois*) to hydrate every bound part immediately.
+- **Compact Embedded `ViewPart` Chrome**: Inside Record Dashboards (and embedded Grid Row Expansions), `ViewPartComponent` renders compact card headers without redundant toolbar chrome so Charts, Pivots, Grids, and Form Contributions sit cleanly side by side.
+- **`Scope = 'Global'` Read-Only Sharing**: In `DashboardEngine.GetUserPermissions`, dashboards with `Scope = 'Global'` automatically grant `CanRead: true` (`PermissionSource: 'global'`) to every authenticated user, while keeping `CanEdit`, `CanDelete`, and `CanShare` strictly restricted to the owner or explicit permission rows. (Individual parts still enforce each user's entity permissions, RLS, and FLS.)
+
+![Dashboards Library — Automatic separation between All dashboards (top-level only) and the dedicated Record dashboards tab](assets/viewing-and-queries/dashboards-library-record-tab.png)
+
+![Entity-Bound Record Dashboard Opened Directly — Generic Entity Record Picker hydrated for Henri Dubois](assets/viewing-and-queries/record-dashboard-entity-picker.png)
+
+### Dropping Any Record Dashboard Into Grid Row Expansion
+
+Any Record Dashboard can be attached directly inside a Grid's Master-Detail row expansion (`GridDetailDashboardPanelConfig`, `type: 'dashboard'` / `kind: 'dashboard'`) via `MatchDashboardsForEntity` (`@memberjunction/dashboards-core`, honoring FLS `DeniedFieldNames`):
+
+- **Direct PK Match**: Attach *Member 360* to `People` or *Organization 360* to `Organizations` — the expanded row's `CompositeKey` binds directly.
+- **Outbound FK Match (`sourceForeignKeyField`)**: Attach *Customer 360 Insights* to `Order Headers` via `sourceForeignKeyField: 'BillToPersonID'` — `ViewerQueryPlanner` automatically projects the hidden FK field so the bound dashboard resolves even when `BillToPersonID` is hidden from the grid columns.
+- **Cycle Protection & Resize Persistence**: `DashboardDetailHostComponent` threads `visitedDashboardIds` (`UUIDSet`) to prevent recursive loops, and users can drag the bottom splitter to resize expanded rows with heights persisted per entity in `UserInfoEngine.Instance`.
+
+![Member 360 Record Dashboard Inside Grid Row Expansion (Dark)](assets/viewing-and-queries/row-expansion-member360-dashboard-dark.png)
+
+![Organization 360 Insights Record Dashboard Inside Grid Row Expansion](assets/viewing-and-queries/row-expansion-org360-dashboard.png)
+
+![Order Headers FK-Bound Customer 360 Record Dashboard Inside Grid Row Expansion (BillToPersonID)](assets/viewing-and-queries/row-expansion-order-customer360-fk.png)
 
 ---
 

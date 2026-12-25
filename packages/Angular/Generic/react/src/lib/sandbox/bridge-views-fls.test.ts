@@ -273,6 +273,7 @@ describe('Sandbox bridge User Views, FLS stripping, and OpenUserView', () => {
         sortSettings: [{ field: 'InternalMarginPct', dir: 'desc' }, { field: 'Amount', dir: 'desc' }],
       }),
       DisplayState: JSON.stringify({ defaultMode: 'grid' }),
+      ViewTypeID: 'bbbbbbbb-2222-2222-2222-222222222222',
       SortState: null,
       AlternateBaseView: null,
     } as MJUserViewEntityExtended;
@@ -402,6 +403,7 @@ describe('Sandbox bridge User Views, FLS stripping, and OpenUserView', () => {
       expect(fetchedView?.WhereClause).toBeNull();
       expect(fetchedView?.FilterState?.filters).toHaveLength(1);
       expect(fetchedView?.GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name', 'Stage']);
+      expect(fetchedView?.ViewTypeID).toBe('bbbbbbbb-2222-2222-2222-222222222222');
       expect(await utilities.views!.GetView({ viewId: deniedView.ID, entityName: 'Deals' })).toBeNull();
 
       // 6. utilities.views.ListViewsForEntity respects UserCanView

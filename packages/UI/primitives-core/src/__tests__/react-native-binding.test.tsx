@@ -1,4 +1,4 @@
-import { Text } from 'react-native';
+import { Text } from 'react-native'; // mj-ui-layers-allow: tests ./react-native tracer binding
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { describe, expect, it, vi } from 'vitest';
 import {

@@ -27,6 +27,7 @@ import {
   BuildPkString,
   BuildPolymorphicCompositeKey,
   BuildUsablePkString,
+  type BulkExecuteFieldRulesOutput,
   BulkFieldEditResult,
   CanInlineEditField,
   CanonicalizeColumnFields,
@@ -53,7 +54,7 @@ import {
   ViewingRecord,
   type GridDensityMode,
 } from '@memberjunction/viewing-core';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation, ResolvePlatformKey } from '@memberjunction/core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, type IMetadataProvider, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation, ResolvePlatformKey } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -250,6 +251,11 @@ const VALID_CONDITIONAL_TONES: ReadonlySet<GridConditionalFormatTone> = new Set(
   'info',
 ]);
 
+/**
+ * @deprecated For entity views and general grid surfaces, use `<mj-entity-viewer>` / `<mj-data-viewer>`
+ * backed by `@memberjunction/display-core` (`GridController`). Kept exported solely for backwards
+ * compatibility with existing CodeGen-generated related-entity form tabs until CodeGen migrates them.
+ */
 @Component({
   standalone: false,
   selector: 'mj-entity-data-grid',
@@ -6653,8 +6659,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return Boolean(this._entityInfo.GetUserPermisions(user).CanDelete);
   }
 
-  public get MutationProvider(): GridMutationProvider | null {
-    return (this.ProviderToUse as GridMutationProvider) ?? null;
+  public get MutationProvider(): (GridMutationProvider & IMetadataProvider) | null {
+    return (this.ProviderToUse as (GridMutationProvider & IMetadataProvider) | null) ?? null;
   }
 
   public get CurrentGridUser() {
@@ -7041,15 +7047,44 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     this.cdr.markForCheck();
   }
 
-  public async OnBulkEditCompleted(result: BulkFieldEditResult): Promise<void> {
+  public async OnBulkEditCompleted(result: BulkExecuteFieldRulesOutput | BulkFieldEditResult): Promise<void> {
     this.ShowBulkEditDialog = false;
     this.cdr.markForCheck();
-    MJNotificationService.Instance.CreateSimpleNotification(
-      `Updated ${result.updatedCount} ${result.updatedCount === 1 ? 'record' : 'records'}.`,
+    const updatedCount = 'UpdatedCount' in result ? result.UpdatedCount : result.updatedCount;
+    MJNotificationService.Instance?.CreateSimpleNotification(
+      `Updated ${updatedCount} ${updatedCount === 1 ? 'record' : 'records'}.`,
       'success',
       3500
     );
+    const hasPagination = Boolean(this.gridApi && !this.gridApi.isDestroyed() && this.gridApi.getGridOption('pagination'));
+    const prevPage = hasPagination && this.gridApi ? this.gridApi.paginationGetCurrentPage() : null;
+    const viewport = this.elementRef.nativeElement.querySelector('.ag-body-viewport') as HTMLElement | null;
+    const prevScrollTop = viewport ? viewport.scrollTop : 0;
+
     await this.Refresh();
+
+    if (this.gridApi && !this.gridApi.isDestroyed()) {
+      if (prevPage !== null && prevPage > 0 && this.gridApi.getGridOption('pagination')) {
+        const totalPages = Math.max(1, this.gridApi.paginationGetTotalPages());
+        const clampedPage = Math.min(prevPage, totalPages - 1);
+        if (clampedPage > 0) {
+          this.gridApi.paginationGoToPage(clampedPage);
+        }
+      }
+      if (prevScrollTop > 0) {
+        const restoreScroll = (): void => {
+          if (!this.gridApi || this.gridApi.isDestroyed()) {
+            return;
+          }
+          const nextViewport = this.elementRef.nativeElement.querySelector('.ag-body-viewport') as HTMLElement | null;
+          if (nextViewport) {
+            nextViewport.scrollTop = prevScrollTop;
+          }
+        };
+        restoreScroll();
+        queueMicrotask(restoreScroll);
+      }
+    }
   }
 
   public OnClearBulkSelection(): void {

@@ -1,12 +1,15 @@
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
+import {
+  TagCloudEngine,
+  type DisplayRecord,
+} from '@memberjunction/display-core';
 import type { TagCloudColorScheme, TagCloudWeightOp } from '../types/view-config-schemas.js';
-import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
+import type { ViewingRecord } from '../types/view-metadata.types.js';
 import { NormalizeViewingRecordKey } from '../utils/record.util.js';
+import { ToDisplayRecord } from '../schema/sql-type-mapping.util.js';
 
 /** Default maximum distinct tags rendered in a Tag Cloud. */
 const DEFAULT_MAX_TAGS = 60; // UX density: keeps word-cloud layout legible and non-overlapping
-/** Default delimiters splitting multi-value tag strings. */
-const DEFAULT_SPLIT_DELIMITERS = ',;|';
 
 /** Configuration for {@link TagCloudAggregatorEngine.Build}. */
 export interface TagCloudConfig {
@@ -80,17 +83,38 @@ export interface AuthorizedTaggedRecordSource {
   PkFieldNames: readonly string[];
 }
 
-interface TagAccumulator {
-  DisplayLabel: string;
-  Count: number;
-  NumericCount: number;
-  Sum: number;
-  Records: ViewingRecord[];
+function buildDisplayRecordLookup(records: readonly ViewingRecord[]): {
+  DisplayRecords: DisplayRecord[];
+  OriginByDisplay: WeakMap<DisplayRecord, ViewingRecord>;
+} {
+  const displayRecords: DisplayRecord[] = [];
+  const originByDisplay = new WeakMap<DisplayRecord, ViewingRecord>();
+  for (const rec of records) {
+    const dr = ToDisplayRecord(rec as Record<string, unknown>);
+    displayRecords.push(dr);
+    originByDisplay.set(dr, rec);
+  }
+  return { DisplayRecords: displayRecords, OriginByDisplay: originByDisplay };
+}
+
+function restoreProjection(
+  projection: ReturnType<typeof TagCloudEngine.Build>,
+  originByDisplay: WeakMap<DisplayRecord, ViewingRecord>,
+): TagCloudProjection {
+  return {
+    ...projection,
+    Items: projection.Items.map((item) => ({
+      ...item,
+      MatchingRecords: item.MatchingRecords.map(
+        (dr) => originByDisplay.get(dr) ?? (dr as ViewingRecord),
+      ),
+    })),
+  };
 }
 
 /**
- * Framework-agnostic L0 engine aggregating entity field values or `MJ: Tagged Items` links
- * into normalized weighted tag clouds with FLS protection and instant drill-down record sets.
+ * MJ viewing-core delegating facade over `@memberjunction/display-core`'s `TagCloudEngine`.
+ * Adds `EntityInfo`/`UserInfo` FLS denial resolution and `MJ: Tagged Items` composite-PK indexing.
  */
 export class TagCloudAggregatorEngine {
   /**
@@ -102,104 +126,10 @@ export class TagCloudAggregatorEngine {
     entityInfo?: EntityInfo | null,
     user?: UserInfo | null
   ): TagCloudProjection {
-    const fieldName = config.FieldName?.trim();
-    const weightOp: TagCloudWeightOp = config.WeightOp ?? 'count';
-    if (!fieldName) {
-      return {
-        FieldName: '',
-        WeightOp: weightOp,
-        Items: [],
-        TotalRecords: records.length,
-        DistinctTagCount: 0,
-        RestrictedByFls: false,
-      };
-    }
-
-    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : new Set<string>();
-    const weightField = config.WeightField?.trim();
-    if (
-      denied.has(fieldName.toLowerCase()) ||
-      (weightField && denied.has(weightField.toLowerCase()))
-    ) {
-      return {
-        FieldName: fieldName,
-        ...(weightField ? { WeightField: weightField } : {}),
-        WeightOp: weightOp,
-        Items: [],
-        TotalRecords: 0,
-        DistinctTagCount: 0,
-        RestrictedByFls: true,
-      };
-    }
-
-    const delimiters = config.SplitDelimiters ?? DEFAULT_SPLIT_DELIMITERS;
-    const splitRegex = delimiters.length > 0
-      ? new RegExp(`[${delimiters.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}]+`)
-      : null;
-
-    const accMap = new Map<string, TagAccumulator>();
-
-    for (const rec of records) {
-      const tokens = this.extractTokens(rec[fieldName], splitRegex);
-      if (tokens.length === 0) continue;
-
-      const weightNum = weightField ? this.toFiniteNumber(rec[weightField]) : null;
-      const seenInRecord = new Set<string>();
-
-      for (const token of tokens) {
-        const normKey = token.toLowerCase();
-        if (seenInRecord.has(normKey)) continue;
-        seenInRecord.add(normKey);
-
-        let acc = accMap.get(normKey);
-        if (!acc) {
-          acc = { DisplayLabel: token, Count: 0, NumericCount: 0, Sum: 0, Records: [] };
-          accMap.set(normKey, acc);
-        }
-        acc.Count++;
-        acc.Records.push(rec);
-        if (weightNum !== null) {
-          acc.NumericCount++;
-          acc.Sum += weightNum;
-        }
-      }
-    }
-
-    const minFreq = Math.max(1, config.MinFrequency ?? 1);
-    const maxTags = Math.max(1, config.MaxTags ?? DEFAULT_MAX_TAGS);
-
-    const scored = Array.from(accMap.values())
-      .filter((a) => a.Count >= minFreq)
-      .map((a) => ({
-        Acc: a,
-        Weight: this.computeWeight(a, weightOp, Boolean(weightField)),
-      }))
-      .filter((entry) => entry.Weight > 0)
-      .sort((a, b) => b.Weight - a.Weight || a.Acc.DisplayLabel.localeCompare(b.Acc.DisplayLabel));
-
-    const totalDistinct = scored.length;
-    const sliced = scored.slice(0, maxTags);
-    const maxW = sliced.reduce((m, e) => Math.max(m, e.Weight), 0);
-    const minW = sliced.reduce((m, e) => Math.min(m, e.Weight), Infinity);
-    const span = maxW - minW;
-
-    const items: TagCloudItem[] = sliced.map((entry) => ({
-      Tag: entry.Acc.DisplayLabel,
-      Weight: entry.Weight,
-      NormalizedWeight: span > 0 ? (entry.Weight - minW) / span : 1,
-      RecordCount: entry.Acc.Count,
-      MatchingRecords: entry.Acc.Records,
-    }));
-
-    return {
-      FieldName: fieldName,
-      ...(weightField ? { WeightField: weightField } : {}),
-      WeightOp: weightOp,
-      Items: items,
-      TotalRecords: records.length,
-      DistinctTagCount: totalDistinct,
-      RestrictedByFls: false,
-    };
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : undefined;
+    const { DisplayRecords, OriginByDisplay } = buildDisplayRecordLookup(records);
+    const result = TagCloudEngine.Build(DisplayRecords, config, denied);
+    return restoreProjection(result, OriginByDisplay);
   }
 
   /**
@@ -214,11 +144,8 @@ export class TagCloudAggregatorEngine {
   ): TagCloudProjection {
     const opts: TaggedItemsAggregationOptions =
       typeof maxTagsOrOptions === 'number' ? { MaxTags: maxTagsOrOptions } : maxTagsOrOptions;
-    const maxTags = Math.max(1, opts.MaxTags ?? DEFAULT_MAX_TAGS);
-    const minFreq = Math.max(1, opts.MinFrequency ?? 1);
     const weightField = opts.WeightField?.trim();
-    const explicitWeightOp = opts.WeightOp;
-    const weightOp: TagCloudWeightOp = explicitWeightOp ?? 'count';
+    const weightOp: TagCloudWeightOp = opts.WeightOp ?? 'count';
 
     if (weightField && opts.EntityInfo && opts.User) {
       const denied = opts.EntityInfo.GetEffectiveDeniedReadFields(opts.User);
@@ -235,91 +162,39 @@ export class TagCloudAggregatorEngine {
       }
     }
 
-    // Normalize keys: lowercase ONLY RFC-4122 UUIDs (SQL Server uppercase vs Postgres lowercase)
-    // while preserving exact case sensitivity on non-UUID string primary keys (e.g. 'abc' !== 'ABC').
-    const normalizedRecordsById = new Map<string, ViewingRecord>();
-    const distinctAuthorizedRecords = new Set<ViewingRecord>();
+    const displayByKey = new Map<string, DisplayRecord>();
+    const originByDisplay = new WeakMap<DisplayRecord, ViewingRecord>();
+    const displayByOrigin = new WeakMap<ViewingRecord, DisplayRecord>();
+
     for (const [rawKey, rec] of recordsById.entries()) {
       const normKey = NormalizeViewingRecordKey(rawKey);
-      if (normKey) {
-        normalizedRecordsById.set(normKey, rec);
+      if (!normKey) continue;
+      let dr = displayByOrigin.get(rec);
+      if (!dr) {
+        dr = ToDisplayRecord(rec as Record<string, unknown>);
+        displayByOrigin.set(rec, dr);
+        originByDisplay.set(dr, rec);
       }
-      distinctAuthorizedRecords.add(rec);
+      displayByKey.set(normKey, dr);
     }
 
-    const accMap = new Map<string, TagAccumulator>();
-    const seenRecordsPerTag = new Map<string, Set<ViewingRecord>>();
-
+    const normalizedLinks: TaggedItemRecordLink[] = [];
     for (const link of links) {
-      const rawRecordId = typeof link.RecordID === 'string' ? NormalizeViewingRecordKey(link.RecordID) : '';
-      if (!rawRecordId) continue;
-
-      // STRICT INTERSECTION: ignore any link whose record is not in the authorized loaded record set
-      const matched = normalizedRecordsById.get(rawRecordId);
-      if (!matched) continue;
-
-      const label = link.TagName?.trim();
-      if (!label) continue;
-
-      const key = label.toLowerCase();
-      let seenRecords = seenRecordsPerTag.get(key);
-      if (!seenRecords) {
-        seenRecords = new Set<ViewingRecord>();
-        seenRecordsPerTag.set(key, seenRecords);
-      }
-      if (seenRecords.has(matched)) {
-        continue;
-      }
-      seenRecords.add(matched);
-
-      let acc = accMap.get(key);
-      if (!acc) {
-        acc = { DisplayLabel: label, Count: 0, NumericCount: 0, Sum: 0, Records: [] };
-        accMap.set(key, acc);
-      }
-      acc.Count++;
-      acc.Records.push(matched);
-
-      const numericWeight = weightField
-        ? this.toFiniteNumber(matched[weightField])
-        : typeof link.Weight === 'number' && Number.isFinite(link.Weight)
-          ? link.Weight
-          : null;
-      if (numericWeight !== null) {
-        acc.NumericCount++;
-        acc.Sum += numericWeight;
-      }
+      const normId = typeof link.RecordID === 'string' ? NormalizeViewingRecordKey(link.RecordID) : '';
+      if (!normId) continue;
+      normalizedLinks.push({ ...link, RecordID: normId });
     }
 
-    const scored = Array.from(accMap.values())
-      .filter((a) => a.Count >= minFreq)
-      .map((a) => ({
-        Acc: a,
-        Weight: this.resolveTaggedItemWeight(a, explicitWeightOp, Boolean(weightField)),
-      }))
-      .filter((entry) => entry.Weight > 0)
-      .sort((a, b) => b.Weight - a.Weight || a.Acc.DisplayLabel.localeCompare(b.Acc.DisplayLabel));
+    const effectiveWeightOp: TagCloudWeightOp =
+      opts.WeightOp ?? (weightField || normalizedLinks.some((l) => typeof l.Weight === 'number') ? 'sum' : 'count');
 
-    const sliced = scored.slice(0, maxTags);
-    const maxW = sliced.reduce((m, e) => Math.max(m, e.Weight), 0);
-    const minW = sliced.reduce((m, e) => Math.min(m, e.Weight), Infinity);
-    const span = maxW - minW;
-
-    return {
-      FieldName: '__tagged_items__',
-      ...(weightField ? { WeightField: weightField } : {}),
-      WeightOp: weightOp,
-      Items: sliced.map((entry) => ({
-        Tag: entry.Acc.DisplayLabel,
-        Weight: entry.Weight,
-        NormalizedWeight: span > 0 ? (entry.Weight - minW) / span : 1,
-        RecordCount: entry.Acc.Count,
-        MatchingRecords: entry.Acc.Records,
-      })),
-      TotalRecords: distinctAuthorizedRecords.size,
-      DistinctTagCount: scored.length,
-      RestrictedByFls: false,
-    };
+    const result = TagCloudEngine.BuildFromTaggedItems(normalizedLinks, displayByKey, {
+      MaxTags: opts.MaxTags,
+      MinFrequency: opts.MinFrequency,
+      WeightOp: effectiveWeightOp,
+      WeightField: weightField,
+    });
+    return restoreProjection(result, originByDisplay);
   }
 
   /**
@@ -361,52 +236,5 @@ export class TagCloudAggregatorEngine {
       }
     }
     return this.BuildFromTaggedItems(links, byId, options);
-  }
-
-  private static resolveTaggedItemWeight(
-    acc: TagAccumulator,
-    explicitWeightOp: TagCloudWeightOp | undefined,
-    hasWeightField: boolean
-  ): number {
-    if (explicitWeightOp === 'count') {
-      return acc.Count;
-    }
-    if (explicitWeightOp === 'avg') {
-      return acc.NumericCount > 0 ? acc.Sum / acc.NumericCount : 0;
-    }
-    if (explicitWeightOp === 'sum') {
-      return acc.NumericCount > 0 ? acc.Sum : 0;
-    }
-    // Backward-compatible default when WeightOp is omitted: sum numeric weights if present, else count
-    if (hasWeightField) {
-      return acc.NumericCount > 0 ? acc.Sum : 0;
-    }
-    return acc.NumericCount > 0 ? acc.Sum : acc.Count;
-  }
-
-  private static extractTokens(raw: ViewingFieldValue, splitRegex: RegExp | null): string[] {
-    if (raw === null || raw === undefined) return [];
-    if (Array.isArray(raw)) {
-      return raw.map((v) => String(v ?? '').trim()).filter((s) => s.length > 0);
-    }
-    const str = String(raw).trim();
-    if (!str) return [];
-    if (!splitRegex) return [str];
-    return str
-      .split(splitRegex)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-  }
-
-  private static computeWeight(acc: TagAccumulator, op: TagCloudWeightOp, hasWeightField: boolean): number {
-    if (!hasWeightField || op === 'count') return acc.Count;
-    if (acc.NumericCount === 0) return 0;
-    return op === 'avg' ? acc.Sum / acc.NumericCount : acc.Sum;
-  }
-
-  private static toFiniteNumber(raw: ViewingFieldValue): number | null {
-    if (raw === null || raw === undefined || raw === '') return null;
-    const num = typeof raw === 'number' ? raw : Number(raw);
-    return Number.isFinite(num) ? num : null;
   }
 }

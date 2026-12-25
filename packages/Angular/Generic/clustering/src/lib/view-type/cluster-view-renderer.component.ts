@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectorRef, OnInit, OnDestroy, ViewEncapsulation, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
-import { EntityInfo, IMetadataProvider, PickPreferredEntityDocument } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, IMetadataProvider, PickPreferredEntityDocument } from '@memberjunction/core';
 import { MJListDetailEntity, MJListEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
@@ -136,6 +136,7 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
           [EntityName]="entity?.Name ?? null"
           [FieldPriority]="fieldPriority"
           [FieldDisplayNames]="fieldDisplayNames"
+          [HideTableToggle]="true"
           [IsLoading]="isLoading"
           (PointClicked)="onPointClicked($event)"
           (OpenRecordRequested)="onOpenRecordRequested($event)"
@@ -409,7 +410,9 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
   // ---- IViewRenderer outputs ----
 
+  /** Emits the matched loaded record or a minimal canonical PK object `{ [pkField]: value }` for off-page records. */
   @Output() recordSelected = new EventEmitter<unknown>();
+  /** Emits the matched loaded record or a minimal canonical PK object `{ [pkField]: value }` for off-page records. */
   @Output() recordOpened = new EventEmitter<unknown>();
   @Output() configChanged = new EventEmitter<Record<string, unknown>>();
 
@@ -1283,7 +1286,10 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   // ================================================================
 
   OnPointClicked(point: ClusterPoint): void {
-    this.recordSelected.emit(this.recordForPoint(point) ?? { ID: point.VectorKey });
+    const record = this.recordForPoint(point);
+    if (record) {
+      this.recordSelected.emit(record);
+    }
   }
 
   /** @deprecated Use {@link OnPointClicked}. */
@@ -1292,7 +1298,10 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   OnOpenRecordRequested(point: ClusterPoint): void {
-    this.recordOpened.emit(this.recordForPoint(point) ?? { ID: point.VectorKey });
+    const record = this.recordForPoint(point);
+    if (record) {
+      this.recordOpened.emit(record);
+    }
   }
 
   /** @deprecated Use {@link OnOpenRecordRequested}. */
@@ -1340,7 +1349,7 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     const validRecordIds: string[] = [];
     let missingRecordIdCount = 0;
     for (const pt of membersSnapshot) {
-      const recordId = this.extractValidEntityRecordId(pt);
+      const recordId = this.normalizeRecordIdForList(pt, entity);
       if (recordId) {
         validRecordIds.push(recordId);
       } else {
@@ -1442,22 +1451,127 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   /**
-   * Resolve the host record corresponding to a scatter point. The vector key is the Entity
-   * Record Document ID, so match on the point metadata's `RecordID` (the underlying entity
-   * record's primary key) first, then fall back to a direct key match.
+   * Normalizes a point's `Metadata.RecordID` into the compact form expected by `MJ: List Details`
+   * (bare primary key value for single-column keys, `F1|v1||F2|v2` for composite keys).
+   * Returns `null` when the RecordID is missing or malformed for the entity's primary keys.
    */
-  private recordForPoint(point: ClusterPoint): Record<string, unknown> | null {
-    const meta = (point.Metadata ?? {}) as Record<string, unknown>;
-    const recordID = typeof meta['RecordID'] === 'string' ? (meta['RecordID'] as string) : null;
-    const key = recordID ?? point.VectorKey;
-    if (!key) {
+  private normalizeRecordIdForList(point: ClusterPoint, entity: EntityInfo): string | null {
+    const resolved = this.resolveRecordKey(point, entity);
+    if (!resolved) {
       return null;
     }
-    return (
-      this.records.find((r) => {
-        const id = r['ID'];
-        return typeof id === 'string' && UUIDsEqual(id, key);
-      }) ?? null
-    );
+    return resolved.compositeKey ? resolved.compositeKey.ToCompactURLSegment() : null;
+  }
+
+  /**
+   * Strips a leading `<pkFieldName>|` prefix from a single-column RecordID segment
+   * (e.g. `ID|<uuid>` → `<uuid>`). Returns `null` when the prefix names a different column
+   * or the value after `|` is empty.
+   */
+  private stripSingleColumnKeyPrefix(rawRecordId: string, pkFieldName: string): string | null {
+    if (rawRecordId.includes('||')) {
+      return null;
+    }
+    const pipeIdx = rawRecordId.indexOf('|');
+    if (pipeIdx === -1) {
+      return rawRecordId;
+    }
+    const prefix = rawRecordId.slice(0, pipeIdx).trim().toLowerCase();
+    const value = rawRecordId.slice(pipeIdx + 1).trim();
+    if (value.length === 0 || prefix !== pkFieldName.trim().toLowerCase()) {
+      return null;
+    }
+    return value;
+  }
+
+  /**
+   * Parses a scatter point's `Metadata.RecordID` into a canonical primary-key map and
+   * {@link CompositeKey} ordered to match `entity.PrimaryKeys` so `CompositeKey.Equals()`
+   * matches regardless of segment ordering or field casing. Never falls back to `point.VectorKey`.
+   */
+  private resolveRecordKey(
+    point: ClusterPoint,
+    entityOverride: EntityInfo | null = this._entity
+  ): { pkObj: Record<string, unknown>; compositeKey: CompositeKey | null } | null {
+    const rawRecordId = this.extractValidEntityRecordId(point);
+    if (!rawRecordId) {
+      return null;
+    }
+
+    const entity = entityOverride;
+    if (entity) {
+      if (entity.PrimaryKeys.length === 0) {
+        return null;
+      }
+      try {
+        const parsed = CompositeKey.FromRecordID(entity, rawRecordId);
+        if (parsed.HasValue) {
+          const byLowerName = new Map<string, unknown>();
+          for (const kv of parsed.KeyValuePairs) {
+            byLowerName.set(kv.FieldName.trim().toLowerCase(), kv.Value);
+          }
+          const pkObj: Record<string, unknown> = {};
+          const canonicalKey = new CompositeKey();
+          canonicalKey.KeyValuePairs = entity.PrimaryKeys.map((pk) => {
+            const val = byLowerName.get(pk.Name.trim().toLowerCase());
+            pkObj[pk.Name] = val;
+            return { FieldName: pk.Name, Value: val };
+          });
+          const hasEmptyKeyPart = canonicalKey.KeyValuePairs.some(
+            (kv) => kv.Value === null || kv.Value === undefined || String(kv.Value).trim().length === 0
+          );
+          if (hasEmptyKeyPart) {
+            return null;
+          }
+          return { pkObj, compositeKey: canonicalKey };
+        }
+      } catch {
+        if (entity.PrimaryKeys.length > 1) {
+          return null;
+        }
+      }
+
+      if (entity.PrimaryKeys.length !== 1) {
+        return null;
+      }
+      const pkName = entity.FirstPrimaryKey.Name; // first-pk-ok: single-column key guarded on line above
+      const stripped = this.stripSingleColumnKeyPrefix(rawRecordId, pkName);
+      if (!stripped) {
+        return null;
+      }
+      return {
+        pkObj: { [pkName]: stripped },
+        compositeKey: CompositeKey.FromKeyValuePair(pkName, stripped),
+      };
+    }
+
+    const stripped = this.stripSingleColumnKeyPrefix(rawRecordId, 'ID');
+    return stripped ? { pkObj: { ID: stripped }, compositeKey: null } : null;
+  }
+
+  /**
+   * Resolve the host record corresponding to a scatter point from its `Metadata.RecordID`.
+   * Returns the matching loaded record from `this.records` when present, otherwise a minimal
+   * primary-key record object `{ [pkFieldName]: recordId }` so Data Explorer's inspector loads
+   * the real entity record even when it is outside the current loaded page. Never falls back to
+   * `point.VectorKey` (which is the `EntityRecordDocument.ID`, not the entity record's PK).
+   */
+  private recordForPoint(point: ClusterPoint): Record<string, unknown> | null {
+    const resolved = this.resolveRecordKey(point);
+    if (!resolved) {
+      return null;
+    }
+    const entity = this._entity;
+    if (entity && resolved.compositeKey) {
+      const targetKey = resolved.compositeKey;
+      const matched = this.records.find((r) => CompositeKey.FromEntityRecord(entity, r).Equals(targetKey));
+      return matched ?? resolved.pkObj;
+    }
+    const fallbackId = resolved.pkObj['ID'];
+    if (typeof fallbackId === 'string') {
+      const matched = this.records.find((r) => typeof r['ID'] === 'string' && UUIDsEqual(r['ID'], fallbackId));
+      return matched ?? resolved.pkObj;
+    }
+    return resolved.pkObj;
   }
 }

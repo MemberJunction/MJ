@@ -7,18 +7,17 @@
       Select Query
       <span class="required">*</span>
     </label>
-    <mj-tree-dropdown
-      #queryDropdown
-      [BranchConfig]="QueryCategoryConfig"
-      [LeafConfig]="QueryLeafConfig"
-      [Value]="QueryIdAsKey"
-      [SelectableTypes]="'leaf'"
-      [SelectionMode]="'single'"
-      [Placeholder]="'Search or browse queries...'"
-      [EnableSearch]="true"
-      (SelectionChange)="onQuerySelection($event)"
+    <mj-view-query-picker
+      Mode="queries"
+      [Provider]="Provider"
+      [SelectedItemId]="QueryId || null"
+      [SelectedItemKind]="'query'"
+      [Placeholder]="'Search approved queries by name or meaning...'"
+      [AriaLabel]="'Search and select an approved query'"
+      (ItemSelected)="OnPickerQuerySelected($event)"
+      (SelectionCleared)="OnPickerQueryCleared()"
       [class.error]="queryError">
-    </mj-tree-dropdown>
+    </mj-view-query-picker>
     @if (queryError) {
       <span class="form-error">{{ queryError }}</span>
     }

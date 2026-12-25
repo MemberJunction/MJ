@@ -534,6 +534,9 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         }
         // Verbatim product refusal messages MUST be recognized:
         for (const realRefusalMessage of [
+            'The view query failed. Details are in the server log.',
+            'No read-only data source available for ad-hoc query execution',
+            'Read-only data source is not available. TestQuerySQL requires a read-only connection for security.',
             'Invalid Extra Filter: 1=1; DROP TABLE x, contains one more for forbidden keywords',
             "Invalid view WhereClause for view 'v': contains one or more forbidden keywords",
             "AlternateBaseView '../../__mj.z_neg' is not registered on entity 'MJ: Entities'.",

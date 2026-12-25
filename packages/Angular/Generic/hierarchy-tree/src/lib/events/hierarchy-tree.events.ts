@@ -1,35 +1,30 @@
+import { MJCancellableEventArgs } from '@memberjunction/display-core';
 import { HierarchyNodeData } from '../models/hierarchy-tree.types';
 
 /**
  * Base class for all cancelable hierarchy tree events.
- * Provides standard cancellation lifecycle semantics.
+ * Extends canonical L0 `MJCancellableEventArgs` while preserving legacy
+ * `Cancel(reason)` / `IsCanceled` methods for backward compatibility.
  */
-export class CancelableHierarchyEvent {
-    private _isCanceled = false;
-    private _cancelReason?: string;
+export class CancelableHierarchyEvent extends MJCancellableEventArgs<unknown> {
+    constructor(source: unknown = null) {
+        super(source);
+    }
 
-    /**
-     * Whether the event was canceled by a subscriber.
-     */
+    /** Whether the event was canceled by a subscriber. */
     public get IsCanceled(): boolean {
-        return this._isCanceled;
+        return this.Cancel;
     }
 
-    /**
-     * Optional reason provided when the event was canceled.
-     */
-    public get CancelReason(): string | undefined {
-        return this._cancelReason;
+    /** Optional helper method setting `Cancel = true` and `CancelReason`. */
+    public CancelOperation(reason?: string): void {
+        this.Cancel = true;
+        this.CancelReason = reason;
     }
 
-    /**
-     * Cancels the pending action, preventing the component from proceeding.
-     *
-     * @param reason - Optional diagnostic message explaining why the action was canceled
-     */
-    public Cancel(reason?: string): void {
-        this._isCanceled = true;
-        this._cancelReason = reason;
+    /** @deprecated Prefer setting `args.Cancel = true` directly (canonical `MJCancellableEventArgs`). */
+    public CancelWithReason(reason?: string): void {
+        this.CancelOperation(reason);
     }
 }
 

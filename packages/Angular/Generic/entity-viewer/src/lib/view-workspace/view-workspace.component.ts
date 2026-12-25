@@ -15,6 +15,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
+import type { PlatformSQL } from '@memberjunction/core';
 import { IndexByUUID, MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
@@ -33,6 +34,7 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
+import type { DataViewerDrilldownNavigateEventArgs } from '@memberjunction/ng-data-viewer';
 import {
   BuildPkString,
   ColumnLayoutCore,
@@ -68,6 +70,10 @@ import {
   ViewTypeEngine,
 } from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
+import {
+  HasSeenMasterDetailDiscovery,
+  OnMasterDetailDiscoverySeen,
+} from '../view-types/renderers/grid-view-prop-sheet.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
 import { DuplicateViewEvent } from '../duplicate-view-dialog/duplicate-view-dialog.component';
@@ -341,6 +347,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * Optional semantic name (`EntityAlternateBaseView.Name`) of an alternate base view to read from
    * when no saved view is active or to override the active view's `AlternateBaseView`.
    */
+  /** Optional additive SQL/PlatformSQL filter forwarded to `<mj-entity-viewer>`. */
+  @Input() ExtraFilter?: string | PlatformSQL;
+
   @Input()
   get AlternateBaseView(): string | null {
     return this._alternateBaseView;
@@ -443,6 +452,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * record on a (possibly different) entity — e.g. a grid foreign-key drill-through. The host routes.
    */
   @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  /** Bubbled from inner viewer when user clicks "Open Full View" or "Open Query" on a detail/drilldown panel. */
+  @Output() DrilldownNavigateRequested = new EventEmitter<DataViewerDrilldownNavigateEventArgs>();
 
   /**
    * Emitted when a record is selected (single click) in the viewer.
@@ -936,6 +947,19 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   public ShowFallbackExportButton: boolean = false;
 
+  private masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();
+  private unsubscribeDiscoverySeen: (() => void) | null = null;
+
+  /** True when viewing a Grid and the user has not yet seen the Master-Detail discovery callout. */
+  public get ShowMasterDetailDiscoveryDot(): boolean {
+    if (this.masterDetailDiscoverySeen) {
+      return false;
+    }
+    const activeKey = this.entityViewerRef?.ActiveViewTypeKey ?? null;
+    const isGridActive = activeKey === 'GridViewType' || activeKey === 'Grid';
+    return isGridActive;
+  }
+
   /** Recomputes {@link ShowFallbackExportButton} when the inner viewer resolves or switches view types. */
   public OnActiveViewTypeResolved(): void {
     const next = !!this.entityViewerRef && !this.entityViewerRef.ActiveViewTypeHasOwnExport;
@@ -1121,6 +1145,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /** Initializes the workspace and loads the per-user default grid state and layout preferences. */
   ngOnInit(): void {
+    this.masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();
+    this.unsubscribeDiscoverySeen = OnMasterDetailDiscoverySeen(() => {
+      this.masterDetailDiscoverySeen = true;
+      this.cdr.markForCheck();
+    });
     this._initialized = true;
     this.loadPersonalAutoSavePreference();
     const prefs = ReadDataExplorerLayoutPrefs();
@@ -1139,6 +1168,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   ngOnDestroy(): void {
+    this.unsubscribeDiscoverySeen?.();
+    this.unsubscribeDiscoverySeen = null;
     this.cancelPendingPersonalAutoSave();
     this.clearJustAskUpdatingState();
     this.destroyCustomDrawerDriver();
@@ -2159,12 +2190,20 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.ViewModified) {
       this.schedulePersonalAutoSave('immediate');
     }
+    const hasRemainingFilters = Boolean(updated && Array.isArray(updated.filters) && updated.filters.length > 0);
+    if (!hasRemainingFilters) {
+      this.LastJustAskPrompt = '';
+      this.LastJustAskExplanation = '';
+      this.restorePreDrilldownViewTypeIfNeeded();
+    }
     this.cdr.detectChanges();
   }
 
   public OnClearAllFilterPills(): void {
     this.FilterDialogState = null;
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.SupersededCustomOrSmartFilter = Boolean(
       this.CurrentViewEntity?.SmartFilterEnabled || this.CurrentViewEntity?.CustomWhereClause
     );
@@ -2174,12 +2213,22 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.ViewModified) {
       this.schedulePersonalAutoSave('immediate');
     }
+    this.restorePreDrilldownViewTypeIfNeeded();
     this.cdr.detectChanges();
+  }
+
+  private restorePreDrilldownViewTypeIfNeeded(): void {
+    const restoreKey = this.preDrilldownViewTypeKey;
+    if (!restoreKey) return;
+    this.preDrilldownViewTypeKey = null;
+    this.entityViewerRef?.SelectViewTypeByName(restoreKey);
   }
 
   public OnClearCustomOrSmartFilter(): void {
     this.FilterDialogState = null;
     this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
     this.SupersededCustomOrSmartFilter = true;
     this.ViewModified = this.HasAnyDraftChanges;
     if (this.ViewModified) {
@@ -2205,10 +2254,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cdr.detectChanges();
   }
 
+  /** Remembers the analytical view type (e.g. Chart, Pivot, Map) active before opening a Grid drilldown filter. */
+  private preDrilldownViewTypeKey: string | null = null;
+
   public OnDrilldownToGridRequested(request: ViewDrilldownFilterRequest): void {
     const composite = this.buildDrilldownCompositeFilter(request);
     if (!composite) {
       return;
+    }
+    const prevKey = this.entityViewerRef?.ActiveViewTypeKey ?? null;
+    if (prevKey && prevKey.trim().toLowerCase() !== 'grid') {
+      this.preDrilldownViewTypeKey = prevKey;
     }
     this.OnFilterPillChanged(composite);
     this.entityViewerRef?.SelectViewTypeByName('Grid');

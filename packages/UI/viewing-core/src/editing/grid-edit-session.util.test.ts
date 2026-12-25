@@ -14,6 +14,11 @@ import {
   NormalizeViewingRecordKey,
 } from '../utils/record.util.js';
 import {
+  ENTITY_BULK_UPDATE_FIELD_KEY,
+  type BulkUpdateEntityFieldInput,
+  type BulkUpdateEntityFieldOutput,
+} from './bulk-update.operation.js';
+import {
   BuildEntityFieldEditEligibilityCache,
   CanInlineEditField,
   DescribeFieldReadonlyReason,
@@ -586,6 +591,121 @@ describe('GridEditSessionCore & grid-edit-session.util', () => {
       expect(AreViewingRecordKeysEqual('abc', 'ABC')).toBe(false);
       expect(AreViewingRecordKeysEqual('Code|abc', 'Code|ABC')).toBe(false);
       expect(AreViewingRecordKeysEqual('abc', 'abc')).toBe(true);
+    });
+
+    it('routes ExecuteBulkFieldEdit through Entity.BulkUpdateField Remote Operation when RouteOperation is available', async () => {
+      const entity = createMockEntity({ name: 'MJ_BizApps_Common: People' });
+      const user = createMockUser();
+      const rows: ViewingRecord[] = [
+        { ID: '11111111-1111-4111-8111-111111111111', Name: 'Dubois' },
+        { ID: '22222222-2222-4222-8222-222222222222', Name: 'Dubois' },
+        { ID: '33333333-3333-4333-8333-333333333333', Name: 'Dubois' },
+      ];
+
+      const routeSpy = vi.fn().mockImplementation(async (opKey: string, input: BulkUpdateEntityFieldInput) => {
+        expect(opKey).toBe(ENTITY_BULK_UPDATE_FIELD_KEY);
+        expect(input.EntityName).toBe('MJ_BizApps_Common: People');
+        expect(input.FieldName).toBe('Name');
+        expect(input.NewValue).toBe('Dubois-y');
+        expect(input.RecordKeys).toEqual([
+          'ID|11111111-1111-4111-8111-111111111111',
+          'ID|22222222-2222-4222-8222-222222222222',
+          'ID|33333333-3333-4333-8333-333333333333',
+        ]);
+        const output: BulkUpdateEntityFieldOutput = {
+          Success: true,
+          TotalAttempted: 3,
+          UpdatedCount: 3,
+          BatchCount: 1,
+          FailedBatchIndices: [],
+          FailedRecordKeys: [],
+        };
+        return { Success: true, ResultCode: 'SUCCESS', Output: output };
+      });
+      const createTgSpy = vi.fn();
+
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        GetEntityObject: vi.fn(),
+        CreateTransactionGroup: createTgSpy,
+        RouteOperation: routeSpy,
+      };
+
+      const res = await ExecuteBulkFieldEdit({
+        entityInfo: entity,
+        user,
+        provider,
+        rows,
+        fieldName: 'Name',
+        newValue: 'Dubois-y',
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.executedRemotely).toBe(true);
+      expect(res.totalAttempted).toBe(3);
+      expect(res.updatedCount).toBe(3);
+      expect(routeSpy).toHaveBeenCalledTimes(1);
+      expect(createTgSpy).not.toHaveBeenCalled();
+    });
+
+    it('falls back seamlessly to chunked TransactionGroup when server reports UNKNOWN_OPERATION and fails loudly if Save() returns false', async () => {
+      const entity = createMockEntity({ name: 'MJ_BizApps_Common: People' });
+      const user = createMockUser();
+      const rows: ViewingRecord[] = [
+        { ID: '11111111-1111-4111-8111-111111111111', Name: 'Dubois' },
+        { ID: '22222222-2222-4222-8222-222222222222', Name: 'Dubois' },
+        { ID: '33333333-3333-4333-8333-333333333333', Name: 'Dubois' },
+      ];
+
+      const submitSpy = vi.fn().mockResolvedValue(true);
+      const savedEntities: MockEditableEntity[] = [];
+      const provider: GridMutationProvider = {
+        CurrentUser: user,
+        RouteOperation: vi.fn().mockResolvedValue({
+          Success: false,
+          ResultCode: 'UNKNOWN_OPERATION',
+          ErrorMessage: 'Not registered',
+        }),
+        CreateTransactionGroup: vi.fn().mockResolvedValue({ Submit: submitSpy }),
+        GetEntityObject: vi.fn().mockImplementation(async () => {
+          const mock = new MockEditableEntity(entity, { initialName: 'Dubois', saveResult: true });
+          savedEntities.push(mock);
+          return mock;
+        }),
+      };
+
+      const fallbackRes = await ExecuteBulkFieldEdit({
+        entityInfo: entity,
+        user,
+        provider,
+        rows,
+        fieldName: 'Name',
+        newValue: 'Dubois-y',
+      });
+
+      expect(fallbackRes.success).toBe(true);
+      expect(fallbackRes.executedRemotely).toBe(false);
+      expect(fallbackRes.updatedCount).toBe(3);
+      expect(savedEntities.length).toBe(3);
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+
+      // Verify Save() returning false fails the batch instead of silently reporting success
+      const failingProvider: GridMutationProvider = {
+        CurrentUser: user,
+        CreateTransactionGroup: vi.fn().mockResolvedValue({ Submit: vi.fn().mockResolvedValue(true) }),
+        GetEntityObject: vi.fn().mockImplementation(async () => new MockEditableEntity(entity, { initialName: 'Dubois', saveResult: false })),
+      };
+      const failRes = await ExecuteBulkFieldEdit({
+        entityInfo: entity,
+        user,
+        provider: failingProvider,
+        rows,
+        fieldName: 'Name',
+        newValue: 'Dubois-y',
+      });
+      expect(failRes.success).toBe(false);
+      expect(failRes.updatedCount).toBe(0);
+      expect(failRes.failedBatchIndices).toEqual([0]);
     });
   });
 });

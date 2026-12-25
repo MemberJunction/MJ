@@ -1450,6 +1450,8 @@ mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs 
 mj test estate-certify --ref=HEAD --tier=edge --dry-run
 mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
 mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
+# Verify publish targets against an untampered, passed estate certification receipt and immutable release-manifest.json
+mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
 
 # Check publish targets against a passed certification receipt and its release manifest (exits 1 if they differ)
 mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json

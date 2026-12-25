@@ -108,6 +108,14 @@ export const DEFAULT_PATH_ALLOWLIST = new Map([
         },
     ],
     [
+        'packages/UI/display-core/src/catalog/cli.ts',
+        {
+            specifiers: new Set(['node:fs', 'node:path', 'node:url']),
+            reason:
+                'Build/CI CLI entrypoint (catalog:generate / gates:run); not exported by src/index.ts or src/catalog/index.ts and never bundled into browser apps.',
+        },
+    ],
+    [
         'packages/AI/ComputerUse/src/browser/HeadlessBrowserEngine.ts',
         {
             specifiers: new Set(['node:fs/promises', 'node:path']),

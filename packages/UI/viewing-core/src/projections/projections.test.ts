@@ -92,6 +92,22 @@ describe('KanbanGroupingEngine', () => {
     expect(board.RestrictedByFls).toBe(true);
     expect(board.Columns).toEqual([]);
   });
+
+  it('includes non-PK uniqueidentifier FK fields matching Kanban keywords while excluding PKs and FLS-denied fields', () => {
+    const fields: EntityFieldInfo[] = [
+      new EntityFieldInfo({ Name: 'CategoryID', IsPrimaryKey: true, Sequence: 1, TSType: 'string', Type: 'uniqueidentifier', ValueListType: EntityFieldValueListType.None }),
+      new EntityFieldInfo({ Name: 'TypeID', IsPrimaryKey: false, Sequence: 2, TSType: 'string', Type: 'uniqueidentifier', RelatedEntityID: 'ent-types', ValueListType: EntityFieldValueListType.None }),
+      new EntityFieldInfo({ Name: 'SecondaryCategoryID', IsPrimaryKey: false, Sequence: 3, TSType: 'string', Type: 'uniqueidentifier', RelatedEntityID: 'ent-cats', ValueListType: EntityFieldValueListType.None }),
+      new EntityFieldInfo({ Name: 'PriorityID', IsPrimaryKey: false, Sequence: 4, TSType: 'string', Type: 'uniqueidentifier', RelatedEntityID: 'ent-prios', ValueListType: EntityFieldValueListType.None }),
+      new EntityFieldInfo({ Name: 'OwnerID', IsPrimaryKey: false, Sequence: 5, TSType: 'string', Type: 'uniqueidentifier', RelatedEntityID: 'ent-users', ValueListType: EntityFieldValueListType.None }),
+    ];
+    const entity = new EntityInfo({ ID: 'ent-tickets', Name: 'Tickets' });
+    Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+    entity.GetDeniedReadFields = () => new Set(['priorityid']);
+
+    const groupable = KanbanGroupingEngine.ResolveGroupableFields(entity, { ID: 'u-1' } as UserInfo);
+    expect(groupable.map((f) => f.Name)).toEqual(['TypeID', 'SecondaryCategoryID']);
+  });
 });
 
 describe('PivotAggregatorEngine', () => {

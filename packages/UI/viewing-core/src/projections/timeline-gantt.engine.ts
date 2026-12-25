@@ -1,21 +1,41 @@
-import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
-import type { TimelineZoomLevel } from '../types/view-config-schemas.js';
-import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
+import { EntityFieldInfo, EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import {
   AddDays,
-  ClampShiftedIntervalEnd,
+  BARE_DATE_PATTERN,
   FormatRescheduledDateValue,
-  ShiftDatePreservingTime,
+  MS_PER_DAY,
+  ShiftDatePreservingTime as DisplayShiftDatePreservingTime,
   StartOfDay,
-  ToCalendarDate,
-} from './calendar-placement.js';
+  TimelineProjectionEngine,
+} from '@memberjunction/display-core';
+import type { TimelineZoomLevel } from '../types/view-config-schemas.js';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
+import { ComputeRescheduledDates, ToCalendarDate } from './calendar-placement.js';
 
-/** Milliseconds in a standard 24-hour calendar day. */
-const MS_PER_DAY = 86_400_000; // Time invariant: 24 * 60 * 60 * 1000 ms
 /** Minimum visual bar width percentage so single-day milestones remain clickable. */
 const MIN_BAR_WIDTH_PCT = 1.5; // UX accessibility: ensures 1-day bars remain selectable on wide zoom scales
 /** Default duration in days when an entity has no EndDate field. */
 const DEFAULT_SINGLE_POINT_DURATION_DAYS = 1; // Schedule invariant: 1-day default duration for point events
+/** Default empty-projection window length in days when FLS denies the start field. */
+const EMPTY_WINDOW_SPAN_DAYS = 30; // UX default: 1-month empty timeline window
+/** Leading days padded before anchor when no valid records exist. */
+const EMPTY_WINDOW_LEAD_DAYS = 7; // UX default: 1-week lookback before anchor date
+/** Padding days around data min/max dates per zoom level. */
+const DATA_PAD_DAYS_BY_ZOOM: Readonly<Record<TimelineZoomLevel, number>> = {
+  day: 2, // UX: 2-day breathing margin on daily scale
+  week: 7, // UX: 1-week breathing margin on weekly scale
+  month: 14, // UX: 2-week breathing margin on monthly scale
+  quarter: 30, // UX: 1-month breathing margin on quarterly scale
+  year: 30, // UX: 1-month breathing margin on yearly scale
+};
+/** Forward horizon days when no bars are present, keyed by zoom level. */
+const EMPTY_HORIZON_DAYS_BY_ZOOM: Readonly<Record<TimelineZoomLevel, number>> = {
+  day: 7, // UX: 1-week empty horizon on daily scale
+  week: 28, // UX: 4-week empty horizon on weekly scale
+  month: 90, // UX: 1-quarter empty horizon on monthly scale
+  quarter: 180, // UX: 6-month empty horizon on quarterly scale
+  year: 180, // UX: 6-month empty horizon on yearly scale
+};
 
 /** Configuration for {@link TimelineGanttEngine.Build}. */
 export interface TimelineGanttConfig {
@@ -149,9 +169,47 @@ export interface ProjectToChartItemsOptions {
   IncludeSwimlaneParents?: boolean;
 }
 
+interface ResolvedBuildFields {
+  StartName: string;
+  StartMeta?: EntityFieldInfo;
+  StartDateOnly: boolean;
+  EndName?: string;
+  EndMeta?: EntityFieldInfo;
+  EndDateOnly: boolean;
+  SwimlaneField?: string;
+  ColorField?: string;
+  ProgressField?: string;
+  TitleField?: string;
+}
+
+interface ParsedBarItem {
+  Record: ViewingRecord;
+  Title: string;
+  SwimlaneKey: string;
+  ColorKey: string | null;
+  StartDate: Date;
+  VisualEndDate: Date;
+  HasExplicitEndDate: boolean;
+  PersistedEndDate: Date | null;
+  StartDateOnly: boolean;
+  EndDateOnly: boolean;
+  ProgressPct: number | null;
+  IsMilestone: boolean;
+}
+
+function isBareDateString(val: ViewingFieldValue | undefined): boolean {
+  return typeof val === 'string' && BARE_DATE_PATTERN.test(val.trim());
+}
+
+function trimNonEmpty(val: ViewingFieldValue | undefined): string | null {
+  if (val === null || val === undefined) return null;
+  const trimmed = String(val).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
- * Framework-agnostic L0 engine for zoomable Gantt timeline swimlanes, duration bar placement,
- * Today marker calculation, and drag-to-reschedule / edge-resize date delta patches.
+ * MJ viewing-core Gantt & timeline projection engine backed by `@memberjunction/display-core`'s
+ * `TimelineProjectionEngine` and DST-safe date utilities, layered with MJ FLS and SQL date semantics.
  */
 export class TimelineGanttEngine {
   /**
@@ -161,7 +219,7 @@ export class TimelineGanttEngine {
     records: readonly ViewingRecord[],
     config: TimelineGanttConfig,
     entityInfo?: EntityInfo | null,
-    user?: UserInfo | null
+    user?: UserInfo | null,
   ): TimelineGanttProjection {
     const zoom: TimelineZoomLevel = config.ZoomLevel ?? 'month';
     const now = StartOfDay(config.AnchorDate ?? new Date());
@@ -174,7 +232,7 @@ export class TimelineGanttEngine {
     if (!startName || denied.has(startName.toLowerCase())) {
       return {
         WindowStart: now,
-        WindowEnd: AddDays(now, 30),
+        WindowEnd: AddDays(now, EMPTY_WINDOW_SPAN_DAYS),
         ZoomLevel: zoom,
         Ticks: [],
         Swimlanes: [],
@@ -184,159 +242,13 @@ export class TimelineGanttEngine {
       };
     }
 
-    const startMeta = entityInfo?.Fields.find((f) => f.Name.toLowerCase() === startName.toLowerCase());
-    const startDateOnly = Boolean(startMeta && IsDateOnlySQLType(startMeta.Type));
-    const endName = config.EndDateField?.trim();
-    const endAllowed = Boolean(endName && !denied.has(endName.toLowerCase()));
-    const endMeta = endAllowed
-      ? entityInfo?.Fields.find((f) => f.Name.toLowerCase() === endName!.toLowerCase())
-      : undefined;
-    const endDateOnly = Boolean(endMeta && IsDateOnlySQLType(endMeta.Type));
-
-    const swimlaneField =
-      config.SwimlaneField && !denied.has(config.SwimlaneField.toLowerCase())
-        ? config.SwimlaneField
-        : undefined;
-    const colorField =
-      config.ColorByField && !denied.has(config.ColorByField.toLowerCase())
-        ? config.ColorByField
-        : undefined;
-    const progressField =
-      config.ProgressField && !denied.has(config.ProgressField.toLowerCase())
-        ? config.ProgressField
-        : undefined;
-    const titleField = this.resolveAllowedTitleField(config.TitleField, entityInfo, denied, startName, endName);
-
-    interface ParsedBar {
-      Record: ViewingRecord;
-      Title: string;
-      SwimlaneKey: string;
-      ColorKey: string | null;
-      StartDate: Date;
-      VisualEndDate: Date;
-      HasExplicitEndDate: boolean;
-      PersistedEndDate: Date | null;
-      StartDateOnly: boolean;
-      EndDateOnly: boolean;
-      ProgressPct: number | null;
-      IsMilestone: boolean;
-    }
-
-    const parsed: ParsedBar[] = [];
-    let minMs = Infinity;
-    let maxMs = -Infinity;
-
-    const isBareDateString = (val: ViewingFieldValue): boolean =>
-      typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
-
-    for (const rec of records) {
-      const effectiveStartDateOnly = startDateOnly || (!startMeta && isBareDateString(rec[startName]));
-      const startDate = ToCalendarDate(rec[startName], effectiveStartDateOnly);
-      if (!startDate) continue;
-      const effectiveEndDateOnly = endAllowed && endName
-        ? (endDateOnly || (!endMeta && isBareDateString(rec[endName])))
-        : false;
-      const rawEnd = endAllowed && endName
-        ? ToCalendarDate(rec[endName], effectiveEndDateOnly)
-        : null;
-      const hasExplicitEndDate = rawEnd !== null;
-      const isMilestone = !rawEnd || rawEnd.getTime() <= startDate.getTime();
-      const visualEndDate = isMilestone
-        ? ShiftDatePreservingTime(startDate, DEFAULT_SINGLE_POINT_DURATION_DAYS, {
-            DateOnly: effectiveStartDateOnly,
-            SqlType: startMeta?.Type,
-            OriginalRawValue: rec[startName],
-          })
-        : rawEnd;
-
-      const sMs = startDate.getTime();
-      const eMs = visualEndDate.getTime();
-      if (sMs < minMs) minMs = sMs;
-      if (eMs > maxMs) maxMs = eMs;
-
-      const rawSwim = swimlaneField ? rec[swimlaneField] : null;
-      const swimKey =
-        rawSwim !== null && rawSwim !== undefined && String(rawSwim).trim().length > 0
-          ? String(rawSwim).trim()
-          : 'All Items';
-
-      const rawColor = colorField ? rec[colorField] : null;
-      const colorKey =
-        rawColor !== null && rawColor !== undefined && String(rawColor).trim().length > 0
-          ? String(rawColor).trim()
-          : null;
-
-      const progressPct = progressField ? this.parseProgressPct(rec[progressField]) : null;
-      const rawTitle = titleField && !denied.has(titleField.toLowerCase()) ? rec[titleField] : null;
-      const title =
-        rawTitle !== null && rawTitle !== undefined && String(rawTitle).trim().length > 0
-          ? String(rawTitle).trim()
-          : titleField
-            ? 'Untitled'
-            : 'Record';
-
-      parsed.push({
-        Record: rec,
-        Title: title,
-        SwimlaneKey: swimKey,
-        ColorKey: colorKey,
-        StartDate: startDate,
-        VisualEndDate: visualEndDate,
-        HasExplicitEndDate: hasExplicitEndDate,
-        PersistedEndDate: rawEnd,
-        StartDateOnly: effectiveStartDateOnly,
-        EndDateOnly: effectiveEndDateOnly,
-        ProgressPct: progressPct,
-        IsMilestone: isMilestone,
-      });
-    }
-
+    const fields = this.resolveBuildFields(startName, config, entityInfo, denied);
+    const { parsed, minMs, maxMs } = this.parseRecords(records, fields);
     const { windowStart, windowEnd } = this.computeWindow(minMs, maxMs, zoom, now);
     const spanMs = Math.max(MS_PER_DAY, windowEnd.getTime() - windowStart.getTime());
 
-    const ticks = this.buildAxisTicks(windowStart, windowEnd, zoom);
-    const laneMap = new Map<string, TimelineGanttBar[]>();
-
-    for (const item of parsed) {
-      const rawLeft = ((item.StartDate.getTime() - windowStart.getTime()) / spanMs) * 100;
-      const rawRight = ((item.VisualEndDate.getTime() - windowStart.getTime()) / spanMs) * 100;
-      const clampedLeft = Math.max(0, Math.min(100 - MIN_BAR_WIDTH_PCT, rawLeft));
-      const clampedWidth = Math.max(MIN_BAR_WIDTH_PCT, Math.min(100 - clampedLeft, rawRight - clampedLeft));
-
-      const bar: TimelineGanttBar = {
-        Record: item.Record,
-        Title: item.Title,
-        SwimlaneKey: item.SwimlaneKey,
-        ColorKey: item.ColorKey,
-        StartDate: item.StartDate,
-        EndDate: item.VisualEndDate,
-        HasExplicitEndDate: item.HasExplicitEndDate,
-        PersistedEndDate: item.PersistedEndDate,
-        OriginalEndDate: item.PersistedEndDate,
-        StartDateOnly: item.StartDateOnly,
-        EndDateOnly: item.EndDateOnly,
-        ...(startMeta?.Type ? { StartFieldSqlType: startMeta.Type } : {}),
-        ...(endMeta?.Type ? { EndFieldSqlType: endMeta.Type } : {}),
-        LeftPct: Number(clampedLeft.toFixed(2)),
-        WidthPct: Number(clampedWidth.toFixed(2)),
-        ProgressPct: item.ProgressPct,
-        IsMilestone: item.IsMilestone,
-      };
-      let list = laneMap.get(item.SwimlaneKey);
-      if (!list) {
-        list = [];
-        laneMap.set(item.SwimlaneKey, list);
-      }
-      list.push(bar);
-    }
-
-    const swimlanes: TimelineGanttSwimlane[] = Array.from(laneMap.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, bars]) => ({
-        Key: key,
-        Label: key,
-        Bars: bars.sort((a, b) => a.StartDate.getTime() - b.StartDate.getTime()),
-      }));
+    const ticks = TimelineProjectionEngine.BuildAxisTicks(windowStart, windowEnd, zoom);
+    const swimlanes = this.buildSwimlanes(parsed, fields, windowStart, spanMs);
 
     const todayMs = now.getTime();
     const todayMarkerPct =
@@ -361,29 +273,21 @@ export class TimelineGanttEngine {
    * independently per field SQL type and keeping `NewEnd` as `null` for milestones with no explicit end date.
    */
   public static ComputeShiftedDates(params: TimelineShiftDatesParams): TimelineComputedDates {
-    const delta = Math.round(params.DeltaDays);
     const { startDateOnly, endDateOnly, startSqlType, endSqlType } = this.resolveFieldDateModes(params);
-    const rawStart = params.StartDateField ? params.Bar.Record[params.StartDateField] : undefined;
-    const rawEnd = params.EndDateField ? params.Bar.Record[params.EndDateField] : undefined;
-
-    const newStart = ShiftDatePreservingTime(params.Bar.StartDate, delta, {
-      DateOnly: startDateOnly,
-      SqlType: startSqlType,
-      OriginalRawValue: rawStart,
-    });
-
     const persistedEnd = this.resolvePersistedEndDate(params.Bar);
-    if (!persistedEnd) {
-      return { NewStart: newStart, NewEnd: null };
-    }
-
-    const shiftedEnd = ShiftDatePreservingTime(persistedEnd, delta, {
-      DateOnly: endDateOnly,
-      SqlType: endSqlType,
-      OriginalRawValue: rawEnd,
+    const rescheduled = ComputeRescheduledDates({
+      StartDate: params.Bar.StartDate,
+      EndDate: persistedEnd,
+      DeltaDays: params.DeltaDays,
+      StartDateOnly: startDateOnly,
+      EndDateOnly: endDateOnly,
+      StartFieldSqlType: startSqlType,
+      EndFieldSqlType: endSqlType,
     });
-    const newEnd = ClampShiftedIntervalEnd(params.Bar.StartDate, persistedEnd, newStart, shiftedEnd, endDateOnly);
-    return { NewStart: newStart, NewEnd: newEnd };
+    if (!rescheduled) {
+      return { NewStart: new Date(params.Bar.StartDate.getTime()), NewEnd: persistedEnd };
+    }
+    return { NewStart: rescheduled.NewStart, NewEnd: rescheduled.NewEnd };
   }
 
   /**
@@ -393,17 +297,11 @@ export class TimelineGanttEngine {
    */
   public static ComputeResizedDates(params: TimelineResizeDatesParams): TimelineComputedDates {
     const delta = Math.round(params.DeltaDays);
-    const { startDateOnly, endDateOnly, startSqlType, endSqlType } = this.resolveFieldDateModes(params);
-    const rawStart = params.StartDateField ? params.Bar.Record[params.StartDateField] : undefined;
-    const rawEnd = params.EndDateField ? params.Bar.Record[params.EndDateField] : undefined;
+    const { startDateOnly, endDateOnly } = this.resolveFieldDateModes(params);
     const persistedEnd = this.resolvePersistedEndDate(params.Bar);
 
     if (params.Mode === 'resize_start') {
-      const candidate = ShiftDatePreservingTime(params.Bar.StartDate, delta, {
-        DateOnly: startDateOnly,
-        SqlType: startSqlType,
-        OriginalRawValue: rawStart,
-      });
+      const candidate = DisplayShiftDatePreservingTime(params.Bar.StartDate, delta, startDateOnly);
       const clampedStart =
         persistedEnd && candidate.getTime() > persistedEnd.getTime()
           ? new Date(persistedEnd.getTime())
@@ -411,19 +309,16 @@ export class TimelineGanttEngine {
       return { NewStart: clampedStart, NewEnd: persistedEnd };
     }
 
-    // resize_end: only produce NewEnd when EndDateField is configured
     if (!params.EndDateField) {
       return { NewStart: new Date(params.Bar.StartDate.getTime()), NewEnd: null };
     }
     const baseEnd = persistedEnd ?? params.Bar.StartDate;
-    const candidate = ShiftDatePreservingTime(baseEnd, delta, {
-      DateOnly: endDateOnly,
-      SqlType: endSqlType,
-      OriginalRawValue: rawEnd,
-    });
+    const candidate = DisplayShiftDatePreservingTime(baseEnd, delta, endDateOnly);
     const clampedEnd =
       candidate.getTime() < params.Bar.StartDate.getTime()
-        ? (endDateOnly ? StartOfDay(params.Bar.StartDate) : new Date(params.Bar.StartDate.getTime()))
+        ? endDateOnly
+          ? StartOfDay(params.Bar.StartDate)
+          : new Date(params.Bar.StartDate.getTime())
         : candidate;
     return { NewStart: new Date(params.Bar.StartDate.getTime()), NewEnd: clampedEnd };
   }
@@ -431,12 +326,9 @@ export class TimelineGanttEngine {
   /**
    * Computes shifted Start/End date field patches when a user drags a Gantt bar by `DeltaDays`
    * (`Mode === 'move'`) or resizes its start/end edge (`Mode === 'resize_start' | 'resize_end'`).
-   * Preserves time-of-day on datetime columns, respects each field's SQL type independently,
-   * and never synthesizes an end date when moving a milestone without an explicit end date.
    */
   public static ComputeDragDatePatch(params: TimelineDragDatePatchParams): Record<string, string> {
-    const delta = Math.round(params.DeltaDays);
-    if (delta === 0) return {};
+    if (Math.round(params.DeltaDays) === 0) return {};
 
     const { startDateOnly, endDateOnly } = this.resolveFieldDateModes(params);
     const computed =
@@ -460,12 +352,10 @@ export class TimelineGanttEngine {
    */
   public static ProjectToChartItems(
     projection: TimelineGanttProjection,
-    options?: ProjectToChartItemsOptions
+    options?: ProjectToChartItemsOptions,
   ): GanttChartItemProjection[] {
     const lanes = projection.Swimlanes;
-    if (lanes.length === 0) {
-      return [];
-    }
+    if (lanes.length === 0) return [];
 
     const shouldGroupByLane = this.shouldEmitSwimlaneParents(lanes, options?.IncludeSwimlaneParents);
     const items: GanttChartItemProjection[] = [];
@@ -487,14 +377,133 @@ export class TimelineGanttEngine {
           IsSwimlaneGroup: true,
         });
       }
-
       for (const bar of lane.Bars) {
-        items.push(this.buildChartBarItem(bar, barIndex, laneId, options));
-        barIndex++;
+        items.push(this.buildChartBarItem(bar, barIndex++, laneId, options));
       }
     }
-
     return items;
+  }
+
+  private static resolveBuildFields(
+    startName: string,
+    config: TimelineGanttConfig,
+    entityInfo: EntityInfo | null | undefined,
+    denied: ReadonlySet<string>,
+  ): ResolvedBuildFields {
+    const findField = (name?: string): EntityFieldInfo | undefined =>
+      name ? entityInfo?.Fields.find((f) => f.Name.toLowerCase() === name.toLowerCase()) : undefined;
+    const allow = (name?: string): string | undefined => {
+      const trimmed = name?.trim();
+      return trimmed && !denied.has(trimmed.toLowerCase()) ? trimmed : undefined;
+    };
+
+    const startMeta = findField(startName);
+    const endName = allow(config.EndDateField);
+    const endMeta = findField(endName);
+    return {
+      StartName: startName,
+      StartMeta: startMeta,
+      StartDateOnly: Boolean(startMeta && IsDateOnlySQLType(startMeta.Type)),
+      EndName: endName,
+      EndMeta: endMeta,
+      EndDateOnly: Boolean(endMeta && IsDateOnlySQLType(endMeta.Type)),
+      SwimlaneField: allow(config.SwimlaneField),
+      ColorField: allow(config.ColorByField),
+      ProgressField: allow(config.ProgressField),
+      TitleField: this.resolveAllowedTitleField(config.TitleField, entityInfo, denied, startName, config.EndDateField?.trim()),
+    };
+  }
+
+  private static parseRecords(
+    records: readonly ViewingRecord[],
+    fields: ResolvedBuildFields,
+  ): { parsed: ParsedBarItem[]; minMs: number; maxMs: number } {
+    const parsed: ParsedBarItem[] = [];
+    let minMs = Infinity;
+    let maxMs = -Infinity;
+
+    for (const rec of records) {
+      const effectiveStartDateOnly = fields.StartDateOnly || (!fields.StartMeta && isBareDateString(rec[fields.StartName]));
+      const startDate = ToCalendarDate(rec[fields.StartName], effectiveStartDateOnly);
+      if (!startDate) continue;
+
+      const effectiveEndDateOnly = fields.EndName
+        ? fields.EndDateOnly || (!fields.EndMeta && isBareDateString(rec[fields.EndName]))
+        : false;
+      const rawEnd = fields.EndName ? ToCalendarDate(rec[fields.EndName], effectiveEndDateOnly) : null;
+      const isMilestone = !rawEnd || rawEnd.getTime() <= startDate.getTime();
+      const visualEndDate = isMilestone
+        ? DisplayShiftDatePreservingTime(startDate, DEFAULT_SINGLE_POINT_DURATION_DAYS, effectiveStartDateOnly)
+        : rawEnd;
+
+      if (startDate.getTime() < minMs) minMs = startDate.getTime();
+      if (visualEndDate.getTime() > maxMs) maxMs = visualEndDate.getTime();
+
+      parsed.push({
+        Record: rec,
+        Title: (fields.TitleField ? trimNonEmpty(rec[fields.TitleField]) : null) ?? (fields.TitleField ? 'Untitled' : 'Record'),
+        SwimlaneKey: (fields.SwimlaneField ? trimNonEmpty(rec[fields.SwimlaneField]) : null) ?? 'All Items',
+        ColorKey: fields.ColorField ? trimNonEmpty(rec[fields.ColorField]) : null,
+        StartDate: startDate,
+        VisualEndDate: visualEndDate,
+        HasExplicitEndDate: rawEnd !== null,
+        PersistedEndDate: rawEnd,
+        StartDateOnly: effectiveStartDateOnly,
+        EndDateOnly: effectiveEndDateOnly,
+        ProgressPct: fields.ProgressField ? this.parseProgressPct(rec[fields.ProgressField]) : null,
+        IsMilestone: isMilestone,
+      });
+    }
+    return { parsed, minMs, maxMs };
+  }
+
+  private static buildSwimlanes(
+    parsed: readonly ParsedBarItem[],
+    fields: ResolvedBuildFields,
+    windowStart: Date,
+    spanMs: number,
+  ): TimelineGanttSwimlane[] {
+    const laneMap = new Map<string, TimelineGanttBar[]>();
+    for (const item of parsed) {
+      const rawLeft = ((item.StartDate.getTime() - windowStart.getTime()) / spanMs) * 100;
+      const rawRight = ((item.VisualEndDate.getTime() - windowStart.getTime()) / spanMs) * 100;
+      const clampedLeft = Math.max(0, Math.min(100 - MIN_BAR_WIDTH_PCT, rawLeft));
+      const clampedWidth = Math.max(MIN_BAR_WIDTH_PCT, Math.min(100 - clampedLeft, rawRight - clampedLeft));
+
+      const bar: TimelineGanttBar = {
+        Record: item.Record,
+        Title: item.Title,
+        SwimlaneKey: item.SwimlaneKey,
+        ColorKey: item.ColorKey,
+        StartDate: item.StartDate,
+        EndDate: item.VisualEndDate,
+        HasExplicitEndDate: item.HasExplicitEndDate,
+        PersistedEndDate: item.PersistedEndDate,
+        OriginalEndDate: item.PersistedEndDate,
+        StartDateOnly: item.StartDateOnly,
+        EndDateOnly: item.EndDateOnly,
+        ...(fields.StartMeta?.Type ? { StartFieldSqlType: fields.StartMeta.Type } : {}),
+        ...(fields.EndMeta?.Type ? { EndFieldSqlType: fields.EndMeta.Type } : {}),
+        LeftPct: Number(clampedLeft.toFixed(2)),
+        WidthPct: Number(clampedWidth.toFixed(2)),
+        ProgressPct: item.ProgressPct,
+        IsMilestone: item.IsMilestone,
+      };
+      let list = laneMap.get(item.SwimlaneKey);
+      if (!list) {
+        list = [];
+        laneMap.set(item.SwimlaneKey, list);
+      }
+      list.push(bar);
+    }
+
+    return Array.from(laneMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, bars]) => ({
+        Key: key,
+        Label: key,
+        Bars: bars.sort((a, b) => a.StartDate.getTime() - b.StartDate.getTime()),
+      }));
   }
 
   private static isFallbackSwimlaneKey(key: string): boolean {
@@ -504,23 +513,16 @@ export class TimelineGanttEngine {
 
   private static shouldEmitSwimlaneParents(
     lanes: readonly TimelineGanttSwimlane[],
-    includeSwimlaneParents?: boolean
+    includeSwimlaneParents?: boolean,
   ): boolean {
-    if (includeSwimlaneParents === false) {
-      return false;
-    }
-    if (lanes.length > 1) {
-      return true;
-    }
-    if (includeSwimlaneParents === true && lanes.length === 1) {
-      return !this.isFallbackSwimlaneKey(lanes[0].Key);
-    }
-    return false;
+    if (includeSwimlaneParents === false) return false;
+    if (lanes.length > 1) return true;
+    return includeSwimlaneParents === true && lanes.length === 1 && !this.isFallbackSwimlaneKey(lanes[0].Key);
   }
 
   private static computeLaneBounds(
     lane: TimelineGanttSwimlane,
-    projection: TimelineGanttProjection
+    projection: TimelineGanttProjection,
   ): { minStart: Date; maxEnd: Date } {
     if (lane.Bars.length === 0) {
       return { minStart: projection.WindowStart, maxEnd: projection.WindowEnd };
@@ -529,84 +531,51 @@ export class TimelineGanttEngine {
     let maxEnd = lane.Bars[0].PersistedEndDate ?? lane.Bars[0].EndDate;
     for (let i = 1; i < lane.Bars.length; i++) {
       const bar = lane.Bars[i];
-      if (bar.StartDate.getTime() < minStart.getTime()) {
-        minStart = bar.StartDate;
-      }
+      if (bar.StartDate.getTime() < minStart.getTime()) minStart = bar.StartDate;
       const barEnd = bar.PersistedEndDate ?? bar.EndDate;
-      if (barEnd.getTime() > maxEnd.getTime()) {
-        maxEnd = barEnd;
-      }
+      if (barEnd.getTime() > maxEnd.getTime()) maxEnd = barEnd;
     }
-    if (maxEnd.getTime() < minStart.getTime()) {
-      maxEnd = minStart;
-    }
-    return { minStart, maxEnd };
+    return { minStart, maxEnd: maxEnd.getTime() < minStart.getTime() ? minStart : maxEnd };
   }
 
   private static buildChartBarItem(
     bar: TimelineGanttBar,
     index: number,
     parentId: string | undefined,
-    options?: ProjectToChartItemsOptions
+    options?: ProjectToChartItemsOptions,
   ): GanttChartItemProjection {
     const id = this.resolveChartItemId(bar.Record, index, options?.RecordIdResolver);
     const colorKey = bar.ColorKey ?? (!this.isFallbackSwimlaneKey(bar.SwimlaneKey) ? bar.SwimlaneKey : null);
     const color = colorKey && options?.ColorResolver ? options.ColorResolver(colorKey) : undefined;
 
-    const item: GanttChartItemProjection = {
+    return {
       ID: id,
       Name: bar.Title,
       StartDate: bar.StartDate,
       Type: bar.IsMilestone ? 'milestone' : 'task',
       Bar: bar,
+      ...(bar.IsMilestone ? { Duration: 0 } : { EndDate: bar.PersistedEndDate ?? bar.EndDate }),
+      ...(bar.ProgressPct !== null ? { Progress: bar.ProgressPct, ProgressScale: 'percent' as const } : {}),
+      ...(parentId !== undefined ? { ParentID: parentId } : {}),
+      ...(color !== undefined ? { Color: color } : {}),
     };
-
-    if (bar.IsMilestone) {
-      item.Duration = 0;
-    } else {
-      item.EndDate = bar.PersistedEndDate ?? bar.EndDate;
-    }
-    if (bar.ProgressPct !== null) {
-      item.Progress = bar.ProgressPct;
-      item.ProgressScale = 'percent';
-    }
-    if (parentId !== undefined) {
-      item.ParentID = parentId;
-    }
-    if (color !== undefined) {
-      item.Color = color;
-    }
-    return item;
   }
 
   private static resolveChartItemId(
     record: ViewingRecord,
     index: number,
-    resolver?: (record: ViewingRecord, index: number) => string
+    resolver?: (record: ViewingRecord, index: number) => string,
   ): string {
-    if (resolver) {
-      const resolved = resolver(record, index);
-      if (resolved && resolved.trim().length > 0) {
-        return resolved;
-      }
-    }
-    const rawId = record['ID'] ?? record['Id'] ?? record['id'];
-    if (rawId !== null && rawId !== undefined && String(rawId).trim().length > 0) {
-      return String(rawId);
-    }
-    return `gantt-item-${index}`;
+    const custom = resolver ? resolver(record, index) : undefined;
+    if (custom && custom.trim().length > 0) return custom;
+    const rawId = trimNonEmpty(record['ID'] ?? record['Id'] ?? record['id']);
+    return rawId ?? `gantt-item-${index}`;
   }
 
   private static resolvePersistedEndDate(bar: TimelineGanttBar): Date | null {
-    if (bar.HasExplicitEndDate === false) {
-      return null;
-    }
-    if (bar.PersistedEndDate !== undefined) {
-      return bar.PersistedEndDate;
-    }
-    if (bar.OriginalEndDate !== undefined) {
-      return bar.OriginalEndDate;
-    }
+    if (bar.HasExplicitEndDate === false) return null;
+    if (bar.PersistedEndDate !== undefined) return bar.PersistedEndDate;
+    if (bar.OriginalEndDate !== undefined) return bar.OriginalEndDate;
     return bar.IsMilestone ? null : bar.EndDate;
   }
 
@@ -618,30 +587,24 @@ export class TimelineGanttEngine {
   } {
     const startSqlType = params.StartFieldSqlType ?? params.Bar.StartFieldSqlType;
     const endSqlType = params.EndFieldSqlType ?? params.Bar.EndFieldSqlType;
-    const rawStart = params.StartDateField ? params.Bar.Record[params.StartDateField] : undefined;
-    const rawEnd = params.EndDateField ? params.Bar.Record[params.EndDateField] : undefined;
-    const isBareDate = (val: ViewingFieldValue | undefined): boolean =>
-      typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
-
-    const startDateOnly = startSqlType
-      ? IsDateOnlySQLType(startSqlType)
-      : params.StartDateOnly !== undefined
-        ? params.StartDateOnly
-        : params.Bar.StartDateOnly !== undefined
-          ? params.Bar.StartDateOnly
-          : params.DateOnly !== undefined
-            ? params.DateOnly
-            : isBareDate(rawStart);
-    const endDateOnly = endSqlType
-      ? IsDateOnlySQLType(endSqlType)
-      : params.EndDateOnly !== undefined
-        ? params.EndDateOnly
-        : params.Bar.EndDateOnly !== undefined
-          ? params.Bar.EndDateOnly
-          : params.DateOnly !== undefined
-            ? params.DateOnly
-            : isBareDate(rawEnd);
-    return { startDateOnly, endDateOnly, startSqlType, endSqlType };
+    const resolveFlag = (
+      sqlType: string | undefined,
+      paramFlag: boolean | undefined,
+      barFlag: boolean | undefined,
+      fieldName: string | undefined,
+    ): boolean => {
+      if (sqlType) return IsDateOnlySQLType(sqlType);
+      if (paramFlag !== undefined) return paramFlag;
+      if (barFlag !== undefined) return barFlag;
+      if (params.DateOnly !== undefined) return params.DateOnly;
+      return isBareDateString(fieldName ? params.Bar.Record[fieldName] : undefined);
+    };
+    return {
+      startDateOnly: resolveFlag(startSqlType, params.StartDateOnly, params.Bar.StartDateOnly, params.StartDateField),
+      endDateOnly: resolveFlag(endSqlType, params.EndDateOnly, params.Bar.EndDateOnly, params.EndDateField),
+      startSqlType,
+      endSqlType,
+    };
   }
 
   private static resolveAllowedTitleField(
@@ -649,56 +612,40 @@ export class TimelineGanttEngine {
     entityInfo: EntityInfo | null | undefined,
     denied: ReadonlySet<string>,
     startName: string,
-    endName?: string
+    endName?: string,
   ): string | undefined {
     const isAllowed = (name: string | undefined | null): name is string => {
       const trimmed = name?.trim();
       return Boolean(trimmed && !denied.has(trimmed.toLowerCase()));
     };
 
-    if (isAllowed(configuredTitleField)) {
-      return configuredTitleField.trim();
-    }
-    if (isAllowed(entityInfo?.NameField?.Name)) {
-      return entityInfo!.NameField!.Name;
-    }
-    if (!entityInfo) {
-      return isAllowed('Name') ? 'Name' : undefined;
-    }
+    if (isAllowed(configuredTitleField)) return configuredTitleField.trim();
+    if (isAllowed(entityInfo?.NameField?.Name)) return entityInfo!.NameField!.Name;
+    if (!entityInfo) return isAllowed('Name') ? 'Name' : undefined;
 
-    const excluded = new Set<string>([startName.toLowerCase()]);
-    if (endName) {
-      excluded.add(endName.toLowerCase());
-    }
-
-    const isReadableTextField = (field: { Name: string; Type: string; IsPrimaryKey: boolean }): boolean => {
+    const excluded = new Set<string>([startName.toLowerCase(), ...(endName ? [endName.toLowerCase()] : [])]);
+    const isReadableText = (field: EntityFieldInfo): boolean => {
       const lower = field.Name.toLowerCase();
-      if (denied.has(lower) || excluded.has(lower) || field.IsPrimaryKey || lower.startsWith('__mj_')) {
-        return false;
-      }
-      return /(char|text|string)/i.test(field.Type);
+      return (
+        !denied.has(lower) &&
+        !excluded.has(lower) &&
+        !field.IsPrimaryKey &&
+        !lower.startsWith('__mj_') &&
+        /(char|text|string)/i.test(field.Type)
+      );
     };
 
-    const defaultViewTextField = entityInfo.Fields.find((f) => f.DefaultInView && isReadableTextField(f));
-    if (defaultViewTextField) {
-      return defaultViewTextField.Name;
-    }
-    const anyTextField = entityInfo.Fields.find((f) => isReadableTextField(f));
-    if (anyTextField) {
-      return anyTextField.Name;
-    }
-    const readablePk = entityInfo.PrimaryKeys.find((pk) => isAllowed(pk.Name));
-    if (readablePk) {
-      return readablePk.Name;
-    }
-    return undefined;
+    return (
+      entityInfo.Fields.find((f) => f.DefaultInView && isReadableText(f))?.Name ??
+      entityInfo.Fields.find(isReadableText)?.Name ??
+      entityInfo.PrimaryKeys.find((pk) => isAllowed(pk.Name))?.Name
+    );
   }
 
   private static parseProgressPct(raw: ViewingFieldValue): number | null {
     if (raw === null || raw === undefined || raw === '') return null;
     const num = typeof raw === 'number' ? raw : Number(raw);
     if (!Number.isFinite(num)) return null;
-    // Accept both 0..1 fractional progress and 0..100 percentage progress
     const normalized = num > 0 && num <= 1 ? num * 100 : num;
     return Math.max(0, Math.min(100, Math.round(normalized)));
   }
@@ -707,66 +654,18 @@ export class TimelineGanttEngine {
     minMs: number,
     maxMs: number,
     zoom: TimelineZoomLevel,
-    anchor: Date
+    anchor: Date,
   ): { windowStart: Date; windowEnd: Date } {
     if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) {
-      const padDays = zoom === 'day' ? 7 : zoom === 'week' ? 28 : zoom === 'month' ? 90 : 180;
-      return { windowStart: AddDays(anchor, -7), windowEnd: AddDays(anchor, padDays) };
+      return {
+        windowStart: AddDays(anchor, -EMPTY_WINDOW_LEAD_DAYS),
+        windowEnd: AddDays(anchor, EMPTY_HORIZON_DAYS_BY_ZOOM[zoom]),
+      };
     }
-    const padDays = zoom === 'day' ? 2 : zoom === 'week' ? 7 : zoom === 'month' ? 14 : 30;
-    const windowStart = AddDays(StartOfDay(new Date(minMs)), -padDays);
-    const windowEnd = AddDays(StartOfDay(new Date(maxMs)), padDays);
-    return { windowStart, windowEnd };
-  }
-
-  private static buildAxisTicks(
-    windowStart: Date,
-    windowEnd: Date,
-    zoom: TimelineZoomLevel
-  ): TimelineAxisTick[] {
-    const ticks: TimelineAxisTick[] = [];
-    const spanMs = Math.max(MS_PER_DAY, windowEnd.getTime() - windowStart.getTime());
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-    let cursor = new Date(windowStart);
-    /** Safety ceiling preventing infinite loops on corrupted date ranges spanning millennia. */
-    const MAX_TICKS = 120; // UX cap: avoids rendering thousands of overlapping header ticks
-
-    for (let i = 0; i < MAX_TICKS && cursor < windowEnd; i++) {
-      let next: Date;
-      let label: string;
-
-      if (zoom === 'day') {
-        next = AddDays(cursor, 1);
-        label = `${monthNames[cursor.getMonth()]} ${cursor.getDate()}`;
-      } else if (zoom === 'week') {
-        next = AddDays(cursor, 7);
-        label = `Wk ${monthNames[cursor.getMonth()]} ${cursor.getDate()}`;
-      } else if (zoom === 'quarter') {
-        const qMonth = Math.floor(cursor.getMonth() / 3) * 3;
-        next = new Date(cursor.getFullYear(), qMonth + 3, 1);
-        label = `Q${Math.floor(cursor.getMonth() / 3) + 1} ${cursor.getFullYear()}`;
-      } else if (zoom === 'year') {
-        next = new Date(cursor.getFullYear() + 1, 0, 1);
-        label = String(cursor.getFullYear());
-      } else {
-        next = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
-        label = `${monthNames[cursor.getMonth()]} ${cursor.getFullYear()}`;
-      }
-
-      const clampedEnd = next > windowEnd ? windowEnd : next;
-      const leftPct = ((cursor.getTime() - windowStart.getTime()) / spanMs) * 100;
-      const widthPct = ((clampedEnd.getTime() - cursor.getTime()) / spanMs) * 100;
-
-      ticks.push({
-        Label: label,
-        StartDate: new Date(cursor),
-        LeftPct: Number(leftPct.toFixed(2)),
-        WidthPct: Number(widthPct.toFixed(2)),
-      });
-      cursor = next;
-    }
-
-    return ticks;
+    const padDays = DATA_PAD_DAYS_BY_ZOOM[zoom];
+    return {
+      windowStart: AddDays(StartOfDay(new Date(minMs)), -padDays),
+      windowEnd: AddDays(StartOfDay(new Date(maxMs)), padDays),
+    };
   }
 }

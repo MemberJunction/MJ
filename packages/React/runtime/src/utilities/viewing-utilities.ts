@@ -16,7 +16,7 @@ import {
   RunViewParams,
   UserInfo,
 } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import {
   MJUserViewEntityExtended,
   UserViewEngine,
@@ -43,8 +43,13 @@ import {
   SimpleViewingFilterAstNode,
   SimpleViewingRecord,
   SimpleViewingUtilities,
+  SimpleViewSearchParams,
   SimpleViewSelector,
 } from '@memberjunction/interactive-component-types';
+import {
+  ParseDisplayConfiguration,
+  ScrubDeniedFieldsFromDisplayConfig,
+} from './querying-utilities';
 import {
   CardTemplateEngine,
   ExtendedCompositeFilterDescriptor,
@@ -65,6 +70,7 @@ import {
 export interface ViewingHostTransport {
   GetView: (selector: SimpleViewSelector | string) => Promise<SimpleUserViewInfo | null>;
   ListViewsForEntity: (entityName: string) => Promise<SimpleUserViewInfo[]>;
+  SearchViews: (queryOrParams: string | SimpleViewSearchParams) => Promise<SimpleUserViewInfo[]>;
   ExecuteView: (params: SimpleExecuteViewParams) => Promise<SimpleExecuteViewResult>;
 }
 
@@ -142,108 +148,6 @@ function filterOutDeniedFieldsInAst(
 }
 
 /**
- * Known JSON keys inside `DisplayState` (including `viewTypeConfigs`) that carry entity field
- * names and must be scrubbed of FLS-denied fields before crossing a React sandbox boundary.
- */
-const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
-  'datefieldname',
-  'datefield',
-  'startdatefield',
-  'enddatefield',
-  'latitudefield',
-  'longitudefield',
-  'latfield',
-  'lngfield',
-  'locationfield',
-  'groupbyfield',
-  'tagfield',
-  'colorfield',
-  'labelfield',
-  'titlefield',
-  'subtitlefield',
-  'descriptionfield',
-  'field',
-  'fieldname',
-  'sortfield',
-  'sortbyfield',
-  'dimensionfields',
-  'dimensions',
-  'displayfields',
-  'fields',
-  'columns',
-  'valuefield',
-  'categoryfield',
-  'seriesfield',
-  'rowfields',
-  'columnfields',
-  'metricfields',
-  'values',
-  'badgefield',
-  'cardfields',
-  'titlefields',
-  'thumbnailfields',
-  'xfield',
-  'yfield',
-  'sizefield',
-]);
-
-function scrubDeniedFieldsInDisplayNode(
-  node: RuntimeValue,
-  deniedLower: ReadonlySet<string>,
-): RuntimeValue {
-  if (Array.isArray(node)) {
-    const out: RuntimeValue[] = [];
-    for (const item of node) {
-      out.push(scrubDeniedFieldsInDisplayNode(item, deniedLower));
-    }
-    return out;
-  }
-  if (!IsPlainObject(node)) {
-    return node;
-  }
-
-  const out: Record<string, RuntimeValue> = {};
-  for (const [key, value] of Object.entries(node)) {
-    const keyLower = key.trim().toLowerCase();
-    if (DISPLAY_STATE_FIELD_KEYS.has(keyLower)) {
-      if (typeof value === 'string') {
-        if (deniedLower.has(value.trim().toLowerCase())) {
-          continue;
-        }
-        out[key] = value;
-        continue;
-      }
-      if (Array.isArray(value)) {
-        const filtered: RuntimeValue[] = [];
-        for (const item of value) {
-          if (typeof item === 'string') {
-            if (!deniedLower.has(item.trim().toLowerCase())) {
-              filtered.push(item);
-            }
-          } else if (IsPlainObject(item)) {
-            const candidate =
-              Reflect.get(item, 'Name') ??
-              Reflect.get(item, 'field') ??
-              Reflect.get(item, 'fieldName') ??
-              Reflect.get(item, 'FieldName');
-            if (typeof candidate === 'string' && deniedLower.has(candidate.trim().toLowerCase())) {
-              continue;
-            }
-            filtered.push(scrubDeniedFieldsInDisplayNode(item, deniedLower));
-          } else {
-            filtered.push(item);
-          }
-        }
-        out[key] = filtered;
-        continue;
-      }
-    }
-    out[key] = scrubDeniedFieldsInDisplayNode(value, deniedLower);
-  }
-  return out;
-}
-
-/**
  * Strips FLS-denied read fields from a serialized {@link SimpleUserViewInfo} object
  * (columns, sort settings, filter AST nodes, DisplayState field references, and raw SQL clauses)
  * before crossing a component boundary.
@@ -289,7 +193,7 @@ export function StripDeniedFieldsFromUserViewInfo(
     : view.SortState ?? null;
 
   const nextDisplayState = view.DisplayState
-    ? (scrubDeniedFieldsInDisplayNode(view.DisplayState as RuntimeValue, deniedLower) as SimpleUserViewInfo['DisplayState'])
+    ? ScrubDeniedFieldsFromDisplayConfig(view.DisplayState, deniedLower)
     : null;
 
   return {
@@ -318,10 +222,7 @@ export function SerializeUserViewEntity(
     columnSettings?: SimpleViewColumnInfo[];
     sortSettings?: Array<{ field: string; dir: 'asc' | 'desc' }>;
   } | null;
-  const parsedDisplay = parseJsonRecord(view.DisplayState) as {
-    defaultMode?: string;
-    enabledModes?: Record<string, boolean>;
-  } | null;
+  const parsedDisplay = ParseDisplayConfiguration(view.DisplayState);
 
   let parsedSort: Array<{ field: string; direction: 'asc' | 'desc' }> | null = null;
   if (view.SortState && typeof view.SortState === 'string') {
@@ -361,6 +262,7 @@ export function SerializeUserViewEntity(
     OrderByClause: view.OrderByClause ?? null,
     GridState: parsedGrid,
     DisplayState: parsedDisplay,
+    ViewTypeID: view.ViewTypeID ?? null,
     SortState: parsedSort,
     AlternateBaseView: view.AlternateBaseView ?? null,
   };
@@ -497,6 +399,7 @@ export function CreateViewingUtilities(
     ...pure,
     GetView: (selector: SimpleViewSelector | string) => transport.GetView(selector),
     ListViewsForEntity: (entityName: string) => transport.ListViewsForEntity(entityName),
+    SearchViews: (queryOrParams: string | SimpleViewSearchParams) => transport.SearchViews(queryOrParams),
     ExecuteView: (params: SimpleExecuteViewParams) => transport.ExecuteView(params),
   };
 }
@@ -522,6 +425,7 @@ export interface ViewingUserViewSource {
   readonly OrderByClause?: string | null;
   readonly GridState?: string | null;
   readonly DisplayState?: string | null;
+  readonly ViewTypeID?: string | null;
   readonly SortState?: string | null;
   readonly AlternateBaseView?: string | null;
 }
@@ -639,6 +543,69 @@ export function CreateInRealmViewingTransport(
       return accessible.map((v) => SerializeUserViewEntity(v, denied));
     },
 
+    SearchViews: async (queryOrParams: string | SimpleViewSearchParams): Promise<SimpleUserViewInfo[]> => {
+      await ensureEngineLoaded();
+      const params: SimpleViewSearchParams =
+        typeof queryOrParams === 'string' ? { searchText: queryOrParams } : queryOrParams;
+      const needle = (params.searchText ?? '').trim().toLowerCase();
+      const targetEntity = params.entityName ? md.EntityByName(params.entityName) : undefined;
+      const entitiesById = IndexByUUID(md.Entities);
+      const scored: Array<{ view: MJUserViewEntityExtended; entity: EntityInfo | null; score: number }> = [];
+
+      for (const view of UserViewEngine.Instance.AllViews) {
+        if (!view.UserCanView) {
+          continue;
+        }
+        if (params.scope === 'mine' && currentUser && !UUIDsEqual(view.UserID, currentUser.ID)) {
+          continue;
+        }
+        if (params.scope === 'shared' && !view.IsShared) {
+          continue;
+        }
+        if (params.categoryId && !UUIDsEqual(view.CategoryID, params.categoryId)) {
+          continue;
+        }
+        if (params.viewTypeId && !UUIDsEqual(view.ViewTypeID, params.viewTypeId)) {
+          continue;
+        }
+        if (targetEntity && !UUIDsEqual(view.EntityID, targetEntity.ID)) {
+          continue;
+        }
+        if (params.entityName && !targetEntity && (view.Entity ?? '').trim().toLowerCase() !== params.entityName.trim().toLowerCase()) {
+          continue;
+        }
+        const entity = entitiesById.Get(view.EntityID) ?? null;
+        if (entity && currentUser && !entity.GetUserPermisions(currentUser).CanRead) {
+          continue;
+        }
+
+        let score = 1;
+        if (needle.length > 0) {
+          const name = view.Name.toLowerCase();
+          const desc = (view.Description ?? '').toLowerCase();
+          const entityLabel = (view.Entity ?? '').toLowerCase();
+          if (name === needle) score = 100;
+          else if (name.startsWith(needle)) score = 80;
+          else if (name.includes(needle)) score = 60;
+          else if (desc.includes(needle)) score = 35;
+          else if (entityLabel.includes(needle)) score = 20;
+          else score = 0;
+        }
+        if (score > 0) {
+          scored.push({ view, entity, score });
+        }
+      }
+
+      scored.sort((a, b) => b.score - a.score || a.view.Name.localeCompare(b.view.Name));
+      const limited = typeof params.maxResults === 'number' && params.maxResults > 0
+        ? scored.slice(0, params.maxResults)
+        : scored;
+      return limited.map(({ view, entity }) => {
+        const denied = entity && currentUser ? entity.GetEffectiveDeniedReadFields(currentUser) : undefined;
+        return SerializeUserViewEntity(view, denied);
+      });
+    },
+
     ExecuteView: async (params: SimpleExecuteViewParams): Promise<SimpleExecuteViewResult> => {
       const hasSelector = Boolean(params.viewId || params.viewName);
       let viewEntity: MJUserViewEntityExtended | null = null;
@@ -717,6 +684,7 @@ export function CreateInRealmViewingTransport(
         HostColumnFields: requestedFields ?? null,
         DraftFilter: params.draftFilter as ExtendedCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
         ExtraFilter: params.extraFilter ?? null,
+        ReplaceViewWhereClause: params.replaceViewWhereClause,
         OrderBy: params.orderBy ?? null,
         UserSearchString: params.userSearchString ?? null,
         MaxRows: params.maxRows,
@@ -750,11 +718,14 @@ export function CreateInRealmViewingTransport(
       };
 
       const serializedView = viewEntity ? SerializeUserViewEntity(viewEntity, denied) : null;
+      const effectiveFilter = params.replaceViewWhereClause
+        ? (params.draftFilter ?? null)
+        : (params.draftFilter ?? serializedView?.FilterState ?? null);
       return {
         View: serializedView,
         RunViewResult: sanitizedResult,
         TotalRowCount: sanitizedResult.TotalRowCount ?? sanitizedRows.length,
-        EffectiveFilter: serializedView?.FilterState ?? (params.draftFilter ?? null),
+        EffectiveFilter: effectiveFilter,
       };
     },
   };

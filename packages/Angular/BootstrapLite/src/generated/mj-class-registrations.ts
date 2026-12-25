@@ -815,12 +815,15 @@ import {
     AngularGraphQLDataProvider,
 } from '@memberjunction/ng-shared-generic';
 
-// @memberjunction/ng-entity-viewer (9 classes)
+// @memberjunction/ng-entity-viewer (12 classes)
 import {
     CalendarViewType,
     CardsViewType,
     ChartViewType,
+    GanttViewType,
+    GraphViewType,
     GridViewType,
+    HierarchyViewType,
     KanbanViewType,
     MapViewType,
     PivotViewType,
@@ -828,8 +831,9 @@ import {
     TimelineViewType,
 } from '@memberjunction/ng-entity-viewer';
 
-// @memberjunction/ng-base-forms (2 classes)
+// @memberjunction/ng-base-forms (3 classes)
 import {
+    AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
@@ -860,8 +864,9 @@ import {
     ClusterViewType,
 } from '@memberjunction/ng-clustering';
 
-// @memberjunction/ng-dashboard-viewer (10 classes)
+// @memberjunction/ng-dashboard-viewer (11 classes)
 import {
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -1682,12 +1687,16 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CalendarViewType,
     CardsViewType,
     ChartViewType,
+    GanttViewType,
+    GraphViewType,
     GridViewType,
+    HierarchyViewType,
     KanbanViewType,
     MapViewType,
     PivotViewType,
     TagCloudViewType,
     TimelineViewType,
+    AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
     AudioArtifactViewerComponent,
@@ -1708,6 +1717,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     VideoProductionViewerComponent,
     XlsxArtifactViewerComponent,
     ClusterViewType,
+    AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -1726,15 +1736,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ChoiceStepRenderer,
     EmbeddedTourPresenterComponent,
     ModalStepRenderer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     OverlayTourPresenterComponent,
     SidePanelTourPresenterComponent,
     SpotlightStepRenderer,
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     EntityRecordResource,
     FileBrowserResource,
     ListDetailResource,
@@ -1761,7 +1771,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 811;
+export const CLASS_REGISTRATIONS_COUNT = 816;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

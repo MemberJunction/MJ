@@ -8,7 +8,7 @@
  * (`GetEffectiveDeniedReadFields`) carries the column, so every test fails if its call site reads
  * `GetDeniedReadFields` instead.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 import { FilterPillAdapter } from '../filters/filter-pill.adapter.js';
 import { ValidateTypedViewConfig } from '../types/view-config-schemas.js';
@@ -20,6 +20,7 @@ import { KanbanGroupingEngine } from '../projections/kanban-grouping.engine.js';
 import { PivotAggregatorEngine } from '../projections/pivot-aggregator.engine.js';
 import { TimelineGanttEngine } from '../projections/timeline-gantt.engine.js';
 import { ViewerQueryPlanner } from '../query/viewer-query-planner.js';
+import { EntitySchemaAdapter } from '../schema/entity-schema.adapter.js';
 import type { ViewingRecord } from '../types/view-metadata.types.js';
 
 const DECLARED_COLUMN = 'RecordName';
@@ -72,6 +73,15 @@ describe('the fixture withholds the declared column through the effective set on
 });
 
 describe('viewing-core omits a withheld declared column', () => {
+  it('EntitySchemaAdapter marks the column denied, which is what the data renderers read', () => {
+    const column = (e: EntityInfo) => {
+      vi.spyOn(e, 'GetUserPermisions').mockReturnValue({ ID: 'p', Entity: e, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
+      return EntitySchemaAdapter.FromEntity(e, { User: user }).Fields.find((f) => f.Name === DECLARED_COLUMN);
+    };
+    expect(column(declaredEntity(false))?.MJ?.IsDeniedByFLS).toBe(false);
+    expect(column(declaredEntity(true))?.MJ?.IsDeniedByFLS).toBe(true);
+  });
+
   it('FilterPillAdapter.ToPills drops a pill on the column', () => {
     const filter = { logic: 'and' as const, filters: [{ field: DECLARED_COLUMN, operator: 'eq', value: SECRET_NAME }, { field: 'Label', operator: 'eq', value: 'a' }] };
     expect(FilterPillAdapter.ToPills(filter, { EntityInfo: declaredEntity(false), User: user }).map((p) => p.Field)).toEqual([DECLARED_COLUMN, 'Label']);

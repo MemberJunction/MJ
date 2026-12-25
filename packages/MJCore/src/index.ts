@@ -115,4 +115,4 @@ export function SetProvider(provider) {
     RunView.Provider = provider;
     RunQuery.Provider = provider;
 }
-
+export * from './generic/bulkEditRequirements';

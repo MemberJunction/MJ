@@ -16,7 +16,7 @@ import {
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
-import { ViewTypeEngine } from '@memberjunction/ng-entity-viewer';
+import { ViewTypeEngine, type ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   BaseResourceComponent,
@@ -109,6 +109,9 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
 
   /** Currently inspected view shown in the right-side Preview Drawer, or null when closed. */
   public PreviewedView: SavedViewCardModel | null = null;
+
+  /** Controls the inline semantic hybrid finder panel (`<mj-view-query-picker>`). */
+  public ShowSemanticFinder = false;
 
   /** Controls the `+ New View` entity-picker dialog. */
   public ShowNewViewDialog = false;
@@ -440,6 +443,23 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
   // ========================================
   // Preview Drawer & View Actions
   // ========================================
+
+  public ToggleSemanticFinder(): void {
+    this.ShowSemanticFinder = !this.ShowSemanticFinder;
+    this.cdr.markForCheck();
+  }
+
+  public OnSemanticViewPicked(event: ViewQueryPickerSelectionEvent): void {
+    if (!event || event.Kind !== 'view') {
+      return;
+    }
+    const match = this.AllViews.find((v) => UUIDsEqual(v.ID, event.Id));
+    if (match) {
+      this.SelectViewForPreview(match);
+      this.ShowSemanticFinder = false;
+      this.cdr.markForCheck();
+    }
+  }
 
   public SelectViewForPreview(view: SavedViewCardModel): void {
     this.PreviewedView = view;

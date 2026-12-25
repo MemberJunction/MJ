@@ -2,7 +2,16 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IsAllowed, ParseImports, ProbeUndeclaredPackages, StripComments, UILayersCheck } from '../checks/ui-layers.js';
+import {
+    IsAllowed,
+    IsValidUILayer,
+    ParseCanonicalUILayer,
+    ParseImports,
+    ProbeUndeclaredPackages,
+    StripComments,
+    UILayersCheck,
+    type CanonicalUILayer,
+} from '../checks/ui-layers.js';
 
 describe('StripComments', () => {
     it('blanks line comments while preserving line numbers', () => {
@@ -241,5 +250,377 @@ describe('ProbeUndeclaredPackages', () => {
     it('ignores packages that already declare a layer', async () => {
         writePackage('declared', { mjUILayer: 'widgets' }, { 'a.ts': 'export const x = 1;' });
         expect(ProbeUndeclaredPackages(repo, ['packages'])).toEqual([]);
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// L0–L5 framework-suffix taxonomy & mjUILayerExports subpath enforcement
+// ─────────────────────────────────────────────────────────────────────────────
+
+function writeMultiEntryPackage(
+    name: string,
+    manifest: Record<string, unknown>,
+    files: Record<string, string>,
+): string {
+    const dir = join(repo, 'packages', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@demo/${name}`, ...manifest }, null, 2));
+    for (const [relPath, content] of Object.entries(files)) {
+        const full = join(dir, relPath);
+        mkdirSync(join(full, '..'), { recursive: true });
+        writeFileSync(full, content);
+    }
+    return dir;
+}
+
+describe('L0–L5 framework-suffix taxonomy', () => {
+    const allCanonical: CanonicalUILayer[] = [
+        'L0',
+        'L1',
+        'L1A',
+        'L1R',
+        'L1RN',
+        'L2',
+        'L2A',
+        'L2R',
+        'L2RN',
+        'L3',
+        'L3A',
+        'L3R',
+        'L3RN',
+        'L4A',
+        'L4R',
+        'L5A',
+        'L5R',
+        'L5RN',
+    ];
+
+    it('accepts every canonical L0–L5 layer and legacy alias', () => {
+        for (const layer of allCanonical) {
+            expect(IsValidUILayer(layer)).toBe(true);
+            const parsed = ParseCanonicalUILayer(layer);
+            expect(parsed).not.toBeNull();
+            expect(parsed?.Raw).toBe(layer);
+        }
+        for (const legacy of ['runtime', 'widgets', 'surface', 'shell']) {
+            expect(IsValidUILayer(legacy)).toBe(true);
+            expect(ParseCanonicalUILayer(legacy)).toBeNull();
+        }
+    });
+
+    it('rejects malformed or out-of-taxonomy layer strings', () => {
+        for (const bad of ['L0A', 'L0R', 'L4', 'L4RN', 'L5', 'L6', 'L1X', 'l1a', 'widgetz']) {
+            expect(IsValidUILayer(bad)).toBe(false);
+            expect(ParseCanonicalUILayer(bad)).toBeNull();
+        }
+    });
+
+    it('L0 forbids Angular, React, React Native, @memberjunction/core*, core-entities, and global', async () => {
+        writePackage(
+            'l0-bad',
+            { mjUILayer: 'L0' },
+            {
+                'a.ts': [
+                    `import { Component } from '@angular/core';`,
+                    `import React from 'react';`,
+                    `import { View } from 'react-native';`,
+                    `import { BaseEntity } from '@memberjunction/core';`,
+                    `import { MJQueryEntity } from '@memberjunction/core-entities';`,
+                    `import { UUIDsEqual } from '@memberjunction/global';`,
+                ].join('\n'),
+            },
+        );
+        const result = await run();
+        const messages = result.Violations.map((v) => v.Message);
+        expect(messages.some((m) => m.includes('@angular/core'))).toBe(true);
+        expect(messages.some((m) => m.includes('"react"'))).toBe(true);
+        expect(messages.some((m) => m.includes('"react-native"'))).toBe(true);
+        expect(messages.some((m) => m.includes('@memberjunction/core"'))).toBe(true);
+        expect(messages.some((m) => m.includes('@memberjunction/core-entities'))).toBe(true);
+        expect(messages.some((m) => m.includes('@memberjunction/global'))).toBe(true);
+    });
+
+    it('L1 allows pure TS (and optional global) but forbids frameworks and MJ core', async () => {
+        writePackage('l1-ok', { mjUILayer: 'L1' }, { 'a.ts': `import { MJGlobal } from '@memberjunction/global';\nexport const x = MJGlobal;` });
+        writePackage(
+            'l1-bad',
+            { mjUILayer: 'L1' },
+            {
+                'a.ts': [
+                    `import { Component } from '@angular/core';`,
+                    `import { RunView } from '@memberjunction/core';`,
+                ].join('\n'),
+            },
+        );
+        const result = await run();
+        expect(result.Violations.filter((v) => v.Package === '@demo/l1-ok')).toEqual([]);
+        const badMsgs = result.Violations.filter((v) => v.Package === '@demo/l1-bad').map((v) => v.Message);
+        expect(badMsgs.some((m) => m.includes('@angular/core'))).toBe(true);
+        expect(badMsgs.some((m) => m.includes('@memberjunction/core'))).toBe(true);
+    });
+
+    it('L1A allows @angular/core but forbids React, MJ core, ng-base-*, Router, Explorer, and zero-arg RunView', async () => {
+        writePackage('l1a-ok', { mjUILayer: 'L1A' }, { 'a.ts': `import { Component } from '@angular/core';\nexport class X {}` });
+        writePackage(
+            'l1a-bad',
+            { mjUILayer: 'L1A' },
+            {
+                'a.ts': [
+                    `import React from 'react';`,
+                    `import { Router } from '@angular/router';`,
+                    `import { BaseEntity } from '@memberjunction/core';`,
+                    `import { BaseFormComponent } from '@memberjunction/ng-base-forms';`,
+                    `import { SharedService } from '@memberjunction/ng-shared';`,
+                    `const rv = new RunView();`,
+                ].join('\n'),
+            },
+        );
+        const result = await run();
+        expect(result.Violations.filter((v) => v.Package === '@demo/l1a-ok')).toEqual([]);
+        const badMsgs = result.Violations.filter((v) => v.Package === '@demo/l1a-bad').map((v) => v.Message);
+        expect(badMsgs.some((m) => m.includes('"react"'))).toBe(true);
+        expect(badMsgs.some((m) => m.includes('@angular/router'))).toBe(true);
+        expect(badMsgs.some((m) => m.includes('@memberjunction/core'))).toBe(true);
+        expect(badMsgs.some((m) => m.includes('@memberjunction/ng-base-forms'))).toBe(true);
+        expect(badMsgs.some((m) => m.includes('@memberjunction/ng-shared'))).toBe(true);
+        expect(badMsgs.some((m) => m.includes('new RunView()'))).toBe(true);
+    });
+
+    it('L1R and L1RN allow React/RN but forbid Angular and MJ core', async () => {
+        writePackage('l1r-ok', { mjUILayer: 'L1R' }, { 'a.tsx': `import React from 'react';\nexport const C = () => null;` });
+        writePackage(
+            'l1r-bad',
+            { mjUILayer: 'L1R' },
+            { 'a.tsx': `import { Component } from '@angular/core';\nimport { RunView } from '@memberjunction/core';` },
+        );
+        writePackage(
+            'l1rn-bad',
+            { mjUILayer: 'L1RN' },
+            { 'a.tsx': `import { Component } from '@angular/core';\nimport { MJQueryEntity } from '@memberjunction/core-entities';` },
+        );
+        const result = await run();
+        expect(result.Violations.filter((v) => v.Package === '@demo/l1r-ok')).toEqual([]);
+        expect(result.Violations.filter((v) => v.Package === '@demo/l1r-bad').length).toBeGreaterThanOrEqual(2);
+        expect(result.Violations.filter((v) => v.Package === '@demo/l1rn-bad').length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('L2/L2A/L2R/L2RN allow MJ core while enforcing framework & Explorer bans', async () => {
+        writePackage('l2-ok', { mjUILayer: 'L2' }, { 'a.ts': `import { BaseEntity } from '@memberjunction/core';\nexport class X {}` });
+        writePackage('l2-bad', { mjUILayer: 'L2' }, { 'a.ts': `import { Component } from '@angular/core';` });
+        writePackage('l2a-ok', { mjUILayer: 'L2A' }, { 'a.ts': `import { BaseEntity } from '@memberjunction/core';\nconst rv = new RunView(this.ProviderToUse);` });
+        writePackage('l2a-bad', { mjUILayer: 'L2A' }, { 'a.ts': `import { Router } from '@angular/router';\nimport React from 'react';` });
+        writePackage('l2r-ok', { mjUILayer: 'L2R' }, { 'a.tsx': `import React from 'react';\nimport { BaseEntity } from '@memberjunction/core';` });
+        writePackage('l2r-bad', { mjUILayer: 'L2R' }, { 'a.tsx': `import { Component } from '@angular/core';` });
+        writePackage('l2rn-bad', { mjUILayer: 'L2RN' }, { 'a.tsx': `import { Component } from '@angular/core';` });
+        const result = await run();
+        for (const ok of ['@demo/l2-ok', '@demo/l2a-ok', '@demo/l2r-ok']) {
+            expect(result.Violations.filter((v) => v.Package === ok)).toEqual([]);
+        }
+        for (const bad of ['@demo/l2-bad', '@demo/l2a-bad', '@demo/l2r-bad', '@demo/l2rn-bad']) {
+            expect(result.Violations.filter((v) => v.Package === bad).length).toBeGreaterThanOrEqual(1);
+        }
+    });
+
+    it('L3/L3A/L3R/L3RN allow MJ core & domain code while keeping Router/Explorer banned', async () => {
+        writePackage('l3-ok', { mjUILayer: 'L3' }, { 'a.ts': `import { RunView } from '@memberjunction/core';` });
+        writePackage('l3-bad', { mjUILayer: 'L3' }, { 'a.ts': `import React from 'react';` });
+        writePackage('l3a-bad', { mjUILayer: 'L3A' }, { 'a.ts': `import { NavigationService } from '@memberjunction/ng-shared';\nconst rq = new RunQuery();` });
+        writePackage('l3r-bad', { mjUILayer: 'L3R' }, { 'a.tsx': `import { Component } from '@angular/core';` });
+        writePackage('l3rn-bad', { mjUILayer: 'L3RN' }, { 'a.tsx': `import { Component } from '@angular/core';` });
+        const result = await run();
+        expect(result.Violations.filter((v) => v.Package === '@demo/l3-ok')).toEqual([]);
+        for (const bad of ['@demo/l3-bad', '@demo/l3a-bad', '@demo/l3r-bad', '@demo/l3rn-bad']) {
+            expect(result.Violations.filter((v) => v.Package === bad).length).toBeGreaterThanOrEqual(1);
+        }
+    });
+
+    it('L4A/L4R allow NavigationService and RouterModule but ban imperative Router/ActivatedRoute/NavigationEnd', async () => {
+        writePackage('l4a-ok', { mjUILayer: 'L4A' }, { 'a.ts': `import { NavigationService } from '@memberjunction/ng-shared';\nimport { RouterModule } from '@angular/router';` });
+        writePackage('l4a-bad', { mjUILayer: 'L4A' }, { 'a.ts': `import { Router, ActivatedRoute, NavigationEnd } from '@angular/router';` });
+        writePackage('l4r-bad', { mjUILayer: 'L4R' }, { 'a.tsx': `import { Router } from 'next/router';` });
+        const result = await run();
+        expect(result.Violations.filter((v) => v.Package === '@demo/l4a-ok')).toEqual([]);
+        expect(result.Violations.filter((v) => v.Package === '@demo/l4a-bad')).toHaveLength(3);
+        expect(result.Violations.filter((v) => v.Package === '@demo/l4r-bad')).toHaveLength(1);
+    });
+
+    it('L5A/L5R/L5RN allow full shell routing and framework imports', async () => {
+        writePackage('l5a', { mjUILayer: 'L5A' }, { 'a.ts': `import { Router } from '@angular/router';` });
+        writePackage('l5r', { mjUILayer: 'L5R' }, { 'a.tsx': `import React from 'react';\nimport { Router } from 'next/router';` });
+        writePackage('l5rn', { mjUILayer: 'L5RN' }, { 'a.tsx': `import { View } from 'react-native';` });
+        const result = await run();
+        expect(result.Violations).toEqual([]);
+    });
+});
+
+describe('mjUILayerExports per-subpath enforcement', () => {
+    const multiExports = {
+        './core': { types: './dist/core/index.d.ts', default: './dist/core/index.js' },
+        './angular': { types: './dist/angular/index.d.ts', default: './dist/angular/index.js' },
+        './react': { types: './dist/react/index.d.ts', default: './dist/react/index.js' },
+        './react-native': { types: './dist/react-native/index.d.ts', default: './dist/react-native/index.js' },
+        './component-spec': { types: './dist/component-spec/index.d.ts', default: './dist/component-spec/index.js' },
+    };
+
+    const multiLayerMap = {
+        './core': 'L0',
+        './angular': 'L1A',
+        './react': 'L1R',
+        './react-native': 'L1RN',
+        './component-spec': 'L1R',
+    };
+
+    it('passes a clean multi-entrypoint package with shared framework peerDependencies', async () => {
+        writeMultiEntryPackage(
+            'primitives',
+            {
+                mjUILayer: 'L0',
+                exports: multiExports,
+                mjUILayerExports: multiLayerMap,
+                peerDependencies: { '@angular/core': '^21.0.0', react: '^19.0.0', 'react-native': '^0.76.0' },
+            },
+            {
+                'src/core/index.ts': `export const token = '--mj-brand-primary';`,
+                'src/angular/index.ts': `import { Component } from '@angular/core';\nexport class Btn {}`,
+                'src/react/index.tsx': `import React from 'react';\nexport const Btn = () => null;`,
+                'src/react-native/index.tsx': `import { View } from 'react-native';\nexport const Btn = () => View;`,
+                'src/component-spec/index.tsx': `import React from 'react';\nexport const Spec = () => null;`,
+            },
+        );
+        const result = await run();
+        expect(result.Violations).toEqual([]);
+    });
+
+    it('catches @angular/core leaking into ./core (L0) and @memberjunction/core leaking into ./react (L1R)', async () => {
+        writeMultiEntryPackage(
+            'primitives-leak',
+            {
+                mjUILayer: 'L0',
+                exports: multiExports,
+                mjUILayerExports: multiLayerMap,
+                peerDependencies: { '@angular/core': '^21.0.0', react: '^19.0.0' },
+            },
+            {
+                'src/core/index.ts': `import { Component } from '@angular/core';\nexport const x = Component;`,
+                'src/angular/index.ts': `import { Component } from '@angular/core';\nexport class Btn {}`,
+                'src/react/index.tsx': `import { RunView } from '@memberjunction/core';\nexport const rv = RunView;`,
+                'src/react-native/index.tsx': `import { View } from 'react-native';\nexport const Btn = () => View;`,
+                'src/component-spec/index.tsx': `import React from 'react';\nexport const Spec = () => null;`,
+            },
+        );
+        const result = await run();
+        const messages = result.Violations.map((v) => v.Message);
+        expect(messages.some((m) => m.includes('export "./core" (L0)') && m.includes('@angular/core'))).toBe(true);
+        expect(messages.some((m) => m.includes('export "./react" (L1R)') && m.includes('@memberjunction/core'))).toBe(true);
+        // Manifest peerDependencies allowed because ./angular (L1A) and ./react (L1R) permit them
+        expect(messages.some((m) => m.includes('declares "@angular/core"'))).toBe(false);
+        expect(messages.some((m) => m.includes('declares "react"'))).toBe(false);
+    });
+
+    it('still flags a manifest dependency forbidden by EVERY active export layer', async () => {
+        writeMultiEntryPackage(
+            'primitives-bad-dep',
+            {
+                mjUILayer: 'L0',
+                exports: { './core': './dist/core/index.js', './react': './dist/react/index.js' },
+                mjUILayerExports: { './core': 'L0', './react': 'L1R' },
+                dependencies: { '@memberjunction/core': '6.0.0' },
+            },
+            {
+                'src/core/index.ts': `export const x = 1;`,
+                'src/react/index.tsx': `import React from 'react';\nexport const R = () => null;`,
+            },
+        );
+        const result = await run();
+        expect(result.Violations).toHaveLength(1);
+        expect(result.Violations[0].Message).toContain('declares "@memberjunction/core"');
+    });
+
+    it('fails clearly on invalid layer values or unmapped/missing subpath keys in mjUILayerExports', async () => {
+        writeMultiEntryPackage(
+            'primitives-invalid',
+            {
+                exports: { './core': './dist/core/index.js' },
+                mjUILayerExports: {
+                    './core': 'L9Z',
+                    './missing': 'L1R',
+                    '../escape': 'L0',
+                },
+            },
+            {
+                'src/core/index.ts': `export const x = 1;`,
+            },
+        );
+        const result = await run();
+        const messages = result.Violations.map((v) => v.Message);
+        expect(messages.some((m) => m.includes('invalid layer "L9Z"'))).toBe(true);
+        expect(messages.some((m) => m.includes('not declared in package.json "exports"'))).toBe(true);
+        expect(messages.some((m) => m.includes('must be "." or start with "./"'))).toBe(true);
+    });
+});
+
+describe('Svelte UI layers (L1S-L5S)', () => {
+    it('recognizes L1S through L5S as valid canonical UI layers', () => {
+        for (const layer of ['L1S', 'L2S', 'L3S', 'L4S', 'L5S'] as const) {
+            expect(IsValidUILayer(layer)).toBe(true);
+            const parsed = ParseCanonicalUILayer(layer);
+            expect(parsed).not.toBeNull();
+            expect(parsed?.Suffix).toBe('S');
+        }
+    });
+});
+
+describe('ui-layers downward-only dependency direction', () => {
+    it('flags an upward workspace dependency (e.g. L2A depending on L3A)', async () => {
+        writeMultiEntryPackage(
+            'higher-l3a',
+            {
+                name: '@memberjunction/test-l3a',
+                mjUILayer: 'L3A',
+            },
+            { 'src/index.ts': 'export const a = 1;' },
+        );
+        writeMultiEntryPackage(
+            'lower-l2a',
+            {
+                name: '@memberjunction/test-l2a',
+                mjUILayer: 'L2A',
+                dependencies: { '@memberjunction/test-l3a': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const b = 2;' },
+        );
+        const result = await run();
+        expect(result.Violations.some((v) => v.Message.includes('@memberjunction/test-l3a') && v.Message.includes('L3A'))).toBe(true);
+    });
+
+    it('allows downward and same-layer workspace dependencies (L3A -> L2A, L2A -> L1A)', async () => {
+        writeMultiEntryPackage(
+            'base-l1a',
+            {
+                name: '@memberjunction/test-base-l1a',
+                mjUILayer: 'L1A',
+            },
+            { 'src/index.ts': 'export const a = 1;' },
+        );
+        writeMultiEntryPackage(
+            'mid-l2a',
+            {
+                name: '@memberjunction/test-mid-l2a',
+                mjUILayer: 'L2A',
+                dependencies: { '@memberjunction/test-base-l1a': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const b = 2;' },
+        );
+        writeMultiEntryPackage(
+            'top-l3a',
+            {
+                name: '@memberjunction/test-top-l3a',
+                mjUILayer: 'L3A',
+                dependencies: { '@memberjunction/test-mid-l2a': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const c = 3;' },
+        );
+        const result = await run();
+        expect(result.Violations).toHaveLength(0);
     });
 });

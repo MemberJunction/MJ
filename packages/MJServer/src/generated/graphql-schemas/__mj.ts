@@ -80432,6 +80432,13 @@ export class MJQuery_ {
     @MaxLength(36)
     OwnerUserID?: string;
         
+    @Field({nullable: true, description: "Foreign key to the query's default / active ViewType (Grid, Cards, Timeline, Gantt, Map, Cluster, Tag Cloud, Graph, Hierarchy, ...). Mirrors UserView.ViewTypeID. NULL means the system default (Grid). The set of enabled view types and each type's configuration live in the DisplayState JSON column."}) 
+    @MaxLength(36)
+    ViewTypeID?: string;
+        
+    @Field({nullable: true, description: "JSON configuration storing canonical display settings (universalSettings, enabledViewTypeIds, and per-view-type viewTypeConfigs[]) for rendering query results across all ViewTypes. Mirrors UserView.DisplayState 1:1. Query.Configuration remains dedicated to AI, semantic, and execution policies."}) 
+    DisplayState?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(50)
     Category?: string;
@@ -80455,6 +80462,10 @@ export class MJQuery_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ViewType?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -80571,6 +80582,12 @@ export class CreateMJQueryInput {
     @Field({ nullable: true })
     OwnerUserID?: string;
 
+    @Field({ nullable: true })
+    ViewTypeID: string | null;
+
+    @Field({ nullable: true })
+    DisplayState: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -80685,6 +80702,12 @@ export class UpdateMJQueryInput {
 
     @Field({ nullable: true })
     OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    ViewTypeID?: string | null;
+
+    @Field({ nullable: true })
+    DisplayState?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -107800,6 +107823,14 @@ export class MJUserView_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     EntityBaseView?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Category?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ViewType?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];

@@ -53,7 +53,7 @@ export class FieldRulesProcessor implements IRecordProcessor {
             if (typeof obj === 'string') {
                 return { Status: 'Failed', ErrorMessage: obj, DurationMs: Date.now() - started };
             }
-            const rules = new EntityFieldRules(context.ContextUser, this.buildPromptResolver(context), this.buildEntityDocumentResolver(context));
+            const rules = new EntityFieldRules(context.ContextUser, this.buildPromptResolver(context), this.buildEntityDocumentResolver(context), context.Provider);
             // A dry-run context previews too, whatever this processor was built with
             const result = await rules.ApplyToEntity(obj, this.options.RuleSet, { DryRun: this.options.DryRun === true || context.DryRun === true });
             return this.toRecordResult(result, started);
@@ -106,7 +106,7 @@ export class FieldRulesProcessor implements IRecordProcessor {
      */
     private buildPromptResolver(context: RecordProcessorContext): PromptResolver {
         return async ({ PromptID, Data }) => {
-            await AIEngine.Instance.Config(false, context.ContextUser);
+            await AIEngine.Instance.Config(false, context.ContextUser, context.Provider);
             const prompt = AIEngine.Instance.Prompts.find((p) => UUIDsEqual(p.ID, PromptID));
             if (!prompt) {
                 throw new Error(`AI Prompt '${PromptID}' not found`);

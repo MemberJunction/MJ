@@ -2,6 +2,7 @@ import { CompositeKey, DataSnapshot } from "@memberjunction/core";
 import { BaseEventArgs } from "./component-events";
 import { SimpleAITools, SimpleDataContext, SimpleGeoDataEngine, SimpleMetadata, SimpleMLTools, SimpleRunQuery, SimpleRunView, SimpleSearch } from "./shared";
 import { SimpleViewingUtilities } from "./viewing-types";
+import { SimpleQueryUtilities, SimpleRemoteOperations } from "./querying-types";
 
 /**
  * Parameters passed to {@link ComponentCallbacks.OpenUserView} when a component requests
@@ -350,5 +351,15 @@ export interface ComponentUtilities {
      * Access to host-mediated MemberJunction User View discovery, execution, and `@memberjunction/viewing-core`
      * projection/formatting helpers. May be undefined in minimal containers that do not expose viewing utilities.
      */
-    views?: SimpleViewingUtilities
+    views?: SimpleViewingUtilities,
+    /**
+     * Access to host-mediated MemberJunction Saved Query discovery, execution (returning rows +
+     * `IMJDatasetSchema` + `IDisplayConfiguration`), and permission/FLS enforcement.
+     */
+    queries?: SimpleQueryUtilities,
+    /**
+     * Policy-gated `BaseRemotableOperation` execution surface (`utilities.ops.Execute`).
+     * Enforces default-deny against `dataRequirements.operations` in both in-realm and sandboxed hosts.
+     */
+    ops?: SimpleRemoteOperations
 }
