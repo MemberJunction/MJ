@@ -4399,6 +4399,28 @@ export class InboxService {
     return WellKnownUserSource.Instance.GetSystemUserOr(provider, fallback);
   }
 
+  private async executeGuardedOutboxProc(
+    provider: DatabaseProviderBase,
+    executionUser: UserInfo,
+    procName: 'spInboxClaimMessageForSend' | 'spInboxCancelMessageByState',
+    params: ReadonlyArray<{ Name: string; Value: string | null }>,
+  ): Promise<boolean> {
+    const schema = provider.MJCoreSchemaName ?? '__mj';
+    const isPostgres = provider.PlatformKey === 'postgresql';
+    const placeholders = params.map((param, index) =>
+      isPostgres ? `$${index + 1}` : `@${param.Name}=@p${index}`,
+    );
+    const callSql = provider.Dialect.ProcedureCallSyntax(schema, procName, placeholders);
+    const result = await provider.ExecuteSQL<{ AffectedRows?: number | string }>(
+      callSql,
+      params.map((param) => param.Value),
+      { isMutation: true, description: `Inbox ${procName}` },
+      executionUser,
+    );
+    const rows = Array.isArray(result) ? result : [];
+    return rows.length > 0 && Number(rows[0]?.AffectedRows ?? 0) === 1;
+  }
+
   private async atomicallyClaimMessageForSend(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -4406,22 +4428,12 @@ export class InboxService {
     expectedState: MJInboxMessageEntity['OutboxState'],
   ): Promise<boolean> {
     if (provider instanceof DatabaseProviderBase) {
-      const schema = provider.MJCoreSchemaName ?? '__mj';
-      const isPostgres = provider.PlatformKey === 'postgresql';
-      const claimSql = isPostgres
-        ? `UPDATE "${schema}"."InboxMessage"
-           SET "OutboxState" = 'Sending', "IsDraft" = FALSE, "OutboxClaimedAt" = NOW(), "OutboxError" = NULL
-           WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = $3
-           RETURNING "ID"`
-        : `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-           UPDATE [${schema}].[InboxMessage]
-           SET [OutboxState] = N'Sending', [IsDraft] = 0, [OutboxClaimedAt] = SYSDATETIMEOFFSET(), [OutboxError] = NULL
-           OUTPUT INSERTED.ID INTO @Claimed
-           WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = @p2;
-           SELECT ID FROM @Claimed;`;
-      const result = await provider.ExecuteSQL(claimSql, [msg.ID, user.ID, expectedState], undefined, user);
-      const claimedRows = Array.isArray(result) ? result : [];
-      if (claimedRows.length !== 1) {
+      const claimed = await this.executeGuardedOutboxProc(provider, user, 'spInboxClaimMessageForSend', [
+        { Name: 'ID', Value: msg.ID },
+        { Name: 'OwnerUserID', Value: user.ID },
+        { Name: 'ExpectedState', Value: expectedState },
+      ]);
+      if (!claimed) {
         return false;
       }
       msg.OutboxState = 'Sending';
@@ -4448,22 +4460,13 @@ export class InboxService {
     msg: MJInboxMessageEntity,
   ): Promise<boolean> {
     if (provider instanceof DatabaseProviderBase) {
-      const schema = provider.MJCoreSchemaName ?? '__mj';
-      const isPostgres = provider.PlatformKey === 'postgresql';
-      const cancelSql = isPostgres
-        ? `UPDATE "${schema}"."InboxMessage"
-           SET "OutboxState" = 'Cancelled', "IsDraft" = TRUE
-           WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = 'Queued Undo'
-           RETURNING "ID"`
-        : `DECLARE @Cancelled TABLE (ID UNIQUEIDENTIFIER);
-           UPDATE [${schema}].[InboxMessage]
-           SET [OutboxState] = N'Cancelled', [IsDraft] = 1
-           OUTPUT INSERTED.ID INTO @Cancelled
-           WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = N'Queued Undo';
-           SELECT ID FROM @Cancelled;`;
-      const result = await provider.ExecuteSQL(cancelSql, [msg.ID, user.ID], undefined, user);
-      const cancelledRows = Array.isArray(result) ? result : [];
-      if (cancelledRows.length !== 1) {
+      const cancelled = await this.executeGuardedOutboxProc(provider, user, 'spInboxCancelMessageByState', [
+        { Name: 'ID', Value: msg.ID },
+        { Name: 'OwnerUserID', Value: user.ID },
+        { Name: 'ExpectedState', Value: 'Queued Undo' },
+        { Name: 'Reason', Value: null },
+      ]);
+      if (!cancelled) {
         return false;
       }
       msg.OutboxState = 'Cancelled';
@@ -4592,27 +4595,18 @@ export class InboxService {
       return false;
     }
     if (provider instanceof DatabaseProviderBase) {
-      const schema = provider.MJCoreSchemaName ?? '__mj';
-      const isPostgres = provider.PlatformKey === 'postgresql';
-      const cancelSql = isPostgres
-        ? `UPDATE "${schema}"."InboxMessage"
-           SET "OutboxState" = 'Cancelled', "IsDraft" = TRUE, "OutboxError" = $3
-           WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = '${expectedState}'
-           RETURNING "ID"`
-        : `DECLARE @Cancelled TABLE (ID UNIQUEIDENTIFIER);
-           UPDATE [${schema}].[InboxMessage]
-           SET [OutboxState] = N'Cancelled', [IsDraft] = 1, [OutboxError] = @p2
-           OUTPUT INSERTED.ID INTO @Cancelled
-           WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = N'${expectedState}';
-           SELECT ID FROM @Cancelled;`;
-      const result = await provider.ExecuteSQL(
-        cancelSql,
-        [msg.ID, ownerUserId, reason],
-        undefined,
+      const cancelled = await this.executeGuardedOutboxProc(
+        provider,
         executionUser,
+        'spInboxCancelMessageByState',
+        [
+          { Name: 'ID', Value: msg.ID },
+          { Name: 'OwnerUserID', Value: ownerUserId },
+          { Name: 'ExpectedState', Value: expectedState },
+          { Name: 'Reason', Value: reason },
+        ],
       );
-      const cancelledRows = Array.isArray(result) ? result : [];
-      if (cancelledRows.length !== 1) {
+      if (!cancelled) {
         return false;
       }
       msg.OutboxState = 'Cancelled';

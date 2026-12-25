@@ -98,6 +98,20 @@
   {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Categories",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Categories&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Categories",
       "RoleID": "@lookup:MJ: Roles.Name=System",
       "Type": "Allow",
       "CanRead": true,
@@ -451,6 +465,20 @@
   {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Channel Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Channel Types&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Channel Types",
       "RoleID": "@lookup:MJ: Roles.Name=System",
       "Type": "Allow",
       "CanRead": true,
@@ -488,6 +516,20 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Resolvers&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Resolvers",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Resolvers&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
     }
   },
   {
@@ -535,6 +577,20 @@
   {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Promotion Sinks",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Promotion Sinks&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Promotion Sinks",
       "RoleID": "@lookup:MJ: Roles.Name=System",
       "Type": "Allow",
       "CanRead": true,
@@ -572,6 +628,20 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Agent Extensions&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Inbox Agent Extensions",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Agent Extensions&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
     }
   },
   {

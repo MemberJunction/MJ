@@ -2964,8 +2964,11 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect(await typedLink.Save()).toBe(false);
     expect(typedLink.LatestResult?.Message).toMatch(/Shared Snapshot/i);
 
-    // 6. Dialect-specific SQL claim & cancel queries on DatabaseProviderBase doubles (SQL Server & PostgreSQL)
-    const runSqlClaimAndCancel = async (platformKey: 'sqlserver' | 'postgresql', returnRows: Array<{ ID: string }>) => {
+    // 6. Dialect-specific guarded stored-procedure claim & cancel calls on DatabaseProviderBase doubles (SQL Server & PostgreSQL)
+    const runSqlClaimAndCancel = async (
+      platformKey: 'sqlserver' | 'postgresql',
+      returnRows: Array<{ AffectedRows: number }>,
+    ) => {
       const executed: Array<{ sql: string; params: unknown[] }> = [];
       const tables: Record<string, FakeRecord[]> = {
         'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 10, AllowInternalAutoSend: true }) as unknown as FakeRecord],
@@ -2997,7 +3000,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       };
       const baseFake = createStrictInMemoryProvider({ tables });
       const dbDouble = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
-        ExecuteSQL: (sql: string, params?: unknown[]) => Promise<Array<{ ID: string }>>;
+        ExecuteSQL: (sql: string, params?: unknown[]) => Promise<Array<{ AffectedRows: number }>>;
         PlatformKey: string;
         MJCoreSchemaName: string;
       };
@@ -3021,21 +3024,25 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       return { executed, cancelRes, flushCount, msg: tables['MJ: Inbox Messages'][0] };
     };
 
-    // SQL Server claimed
-    const mssqlOk = await runSqlClaimAndCancel('sqlserver', [{ ID: 'msg-sql-1' }]);
+    // SQL Server claimed via static guarded stored procedures (no raw InboxMessage UPDATE)
+    const mssqlOk = await runSqlClaimAndCancel('sqlserver', [{ AffectedRows: 1 }]);
     expect(mssqlOk.cancelRes.Success).toBe(true);
-    expect(mssqlOk.executed[0].sql).toContain('[IsDraft] = 1');
-    expect(mssqlOk.executed[0].params).toEqual(['msg-sql-1', USER_ALICE_ID]);
-    expect(mssqlOk.executed[1].sql).toContain('[IsDraft] = 0');
+    expect(mssqlOk.executed[0].sql).toBe(
+      'EXEC [__mj].[spInboxCancelMessageByState] @ID=@p0, @OwnerUserID=@p1, @ExpectedState=@p2, @Reason=@p3',
+    );
+    expect(mssqlOk.executed[0].params).toEqual(['msg-sql-1', USER_ALICE_ID, 'Queued Undo', null]);
+    expect(mssqlOk.executed[1].sql).toBe(
+      'EXEC [__mj].[spInboxClaimMessageForSend] @ID=@p0, @OwnerUserID=@p1, @ExpectedState=@p2',
+    );
     expect(mssqlOk.executed[1].params).toEqual(['msg-sql-1', USER_ALICE_ID, 'Queued Undo']);
 
-    // PostgreSQL not-claimed (0 rows returned)
-    const pgMiss = await runSqlClaimAndCancel('postgresql', []);
+    // PostgreSQL not-claimed (AffectedRows: 0 returned)
+    const pgMiss = await runSqlClaimAndCancel('postgresql', [{ AffectedRows: 0 }]);
     expect(pgMiss.cancelRes.Success).toBe(false);
-    expect(pgMiss.executed[0].sql).toContain('"IsDraft" = TRUE');
-    expect(pgMiss.executed[0].params).toEqual(['msg-sql-1', USER_ALICE_ID]);
+    expect(pgMiss.executed[0].sql).toBe('SELECT * FROM __mj."spInboxCancelMessageByState"($1, $2, $3, $4)');
+    expect(pgMiss.executed[0].params).toEqual(['msg-sql-1', USER_ALICE_ID, 'Queued Undo', null]);
     expect(pgMiss.flushCount).toBe(0);
-    expect(pgMiss.executed[1].sql).toContain('"IsDraft" = FALSE');
+    expect(pgMiss.executed[1].sql).toBe('SELECT * FROM __mj."spInboxClaimMessageForSend"($1, $2, $3)');
     expect(pgMiss.executed[1].params).toEqual(['msg-sql-1', USER_ALICE_ID, 'Queued Undo']);
   });
 
@@ -3992,7 +3999,7 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
       ExecuteSQL: async (sql: string, params: unknown[] = []) => {
         sqlCalls.push({ sql, params });
         // Simulate Replica A having already flipped OutboxState to 'Sending' -> 0 rows cancelled!
-        return [];
+        return [{ AffectedRows: 0 }];
       },
     });
     const cancelPrivate = svcReplicaB as unknown as {
@@ -4001,7 +4008,10 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
     const cancelRes = await cancelPrivate.cancelMessageWithReason(sqlProvider, alice, msg.ID, 'stale approval check');
     expect(cancelRes.Success).toBe(false);
     expect(sqlCalls).toHaveLength(1);
-    expect(sqlCalls[0].sql).toMatch(/WHERE\s+\[ID\]\s*=\s*@p0\s+AND\s+\[OwnerUserID\]\s*=\s*@p1\s+AND\s+\[OutboxState\]\s*=\s*N'Pending Approval'/i);
+    expect(sqlCalls[0].sql).toBe(
+      'EXEC [__mj].[spInboxCancelMessageByState] @ID=@p0, @OwnerUserID=@p1, @ExpectedState=@p2, @Reason=@p3',
+    );
+    expect(sqlCalls[0].params).toEqual([msg.ID, USER_ALICE_ID, 'Pending Approval', 'stale approval check']);
 
     // 3. Even if Replica B observes an already-consumed approval for the SAME message while it is still
     // in Pending Approval, it MUST NOT cancel it.
