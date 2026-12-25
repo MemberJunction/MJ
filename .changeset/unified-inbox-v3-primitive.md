@@ -1,6 +1,7 @@
 ---
 "@memberjunction/actions": minor
 "@memberjunction/actions-base": minor
+"@memberjunction/ai-agents": minor
 "@memberjunction/communication-engine": minor
 "@memberjunction/communication-ms-graph": minor
 "@memberjunction/communication-types": minor

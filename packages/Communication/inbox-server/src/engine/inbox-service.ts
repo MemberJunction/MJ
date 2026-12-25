@@ -55,11 +55,13 @@ import {
 import { EvaluateDeterministicRules, type InboxRuleRecord } from '../rules/deterministic-rule-engine.js';
 import {
   BuildCanonicalReplyAudience,
+  ClassifyProviderFailureKind,
   ClassifyRecipientsServerSide,
   DeriveSourceChannelKind,
   InboxChannelError,
   InboxChannelRegistry,
   type InboxChannelProviderContext,
+  type InboxDispatchFailureKind,
 } from '../registries/base-channel-provider.js';
 import {
   DeterministicT0Resolver,
@@ -1086,10 +1088,10 @@ export class InboxService {
       if (msg.OutboxState !== 'Failed') {
         return { Success: false, ErrorMessage: `Only Failed messages can be reverted to draft (current state '${msg.OutboxState}').` };
       }
-      if (msg.OutboxError && /ambiguous/i.test(msg.OutboxError)) {
+      if (getStoredDispatchFailureKind(msg) !== 'Definite') {
         return {
           Success: false,
-          ErrorMessage: 'Cannot revert a message with an ambiguous post-dispatch failure; verify delivery in the channel first.',
+          ErrorMessage: 'Cannot revert a message with an unknown or ambiguous dispatch failure; verify delivery in the channel first.',
         };
       }
       msg.OutboxState = 'None';
@@ -1124,7 +1126,7 @@ export class InboxService {
         return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft message not found.' };
       }
       const isRetryableFailure =
-        msg.OutboxState === 'Failed' && !(msg.OutboxError && /ambiguous/i.test(msg.OutboxError));
+        msg.OutboxState === 'Failed' && getStoredDispatchFailureKind(msg) === 'Definite';
       if (!msg.IsDraft && msg.OutboxState !== 'Cancelled' && !isRetryableFailure) {
         return { Success: false, OutboxState: msg.OutboxState, ErrorMessage: `Message is not a sendable draft (state '${msg.OutboxState}').` };
       }
@@ -2326,8 +2328,18 @@ export class InboxService {
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
+      const failureKind: InboxDispatchFailureKind =
+        err instanceof InboxChannelError
+          ? err.FailureKind
+          : ClassifyProviderFailureKind(errorMessage);
+      const existingDecision = parseJsonObject(msg.GovernanceDecisionJSON);
       msg.OutboxState = 'Failed';
-      msg.OutboxError = errorMessage;
+      msg.OutboxError = `[${failureKind.toUpperCase()}] ${errorMessage}`;
+      msg.GovernanceDecisionJSON = JSON.stringify({
+        ...existingDecision,
+        DispatchFailureKind: failureKind,
+        DispatchFailedAt: new Date().toISOString(),
+      });
       const failSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
       if (!failSaved) {
         LogError(
@@ -2675,8 +2687,17 @@ export class InboxService {
     msg: MJInboxMessageEntity,
     user: UserInfo,
   ): { Valid: boolean; Reason?: string } {
+    if (req.Status !== 'Approved') {
+      return { Valid: false, Reason: `Approval request is not approved (status '${req.Status}').` };
+    }
     if (req.RequestForUserID && !UUIDsEqual(req.RequestForUserID, user.ID)) {
       return { Valid: false, Reason: 'Approval request belongs to a different user.' };
+    }
+    if (!req.ResponseByUserID || !UUIDsEqual(req.ResponseByUserID, user.ID)) {
+      return {
+        Valid: false,
+        Reason: 'Approval request lacks a verified human responder matching the owning user.',
+      };
     }
     const rawRequest = req.Request ?? '';
     const tagMatch = APPROVAL_BINDING_TAG_REGEX.exec(rawRequest);
@@ -3014,6 +3035,21 @@ function parseTextQuoteAnchor(raw: string | null | undefined): TextQuoteAnchor |
   } catch {
     return null;
   }
+}
+
+function getStoredDispatchFailureKind(msg: Pick<MJInboxMessageEntity, 'GovernanceDecisionJSON' | 'OutboxError'>): InboxDispatchFailureKind {
+  const decision = parseJsonObject(msg.GovernanceDecisionJSON);
+  if (decision.DispatchFailureKind === 'Definite') {
+    return 'Definite';
+  }
+  if (decision.DispatchFailureKind === 'Unknown') {
+    return 'Unknown';
+  }
+  // Fail-closed fallback: only explicit [DEFINITE] prefix permits retry when JSON marker is absent.
+  if (typeof msg.OutboxError === 'string' && msg.OutboxError.startsWith('[DEFINITE]')) {
+    return 'Definite';
+  }
+  return 'Unknown';
 }
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {

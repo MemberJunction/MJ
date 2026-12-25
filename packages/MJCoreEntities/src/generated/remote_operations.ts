@@ -991,6 +991,7 @@ export interface InboxAttachToRecordInput {
   Mode: string;
   SinkDriverClass?: string;
   RedactionSpansJSON?: string;
+  SubjectRedactionSpansJSON?: string;
   AcknowledgeWarnings?: boolean;
 }
 
@@ -1133,6 +1134,7 @@ export interface InboxPreviewPromotionInput {
   TargetEntityID: string;
   TargetRecordID: string;
   RedactionSpansJSON?: string;
+  SubjectRedactionSpansJSON?: string;
 }
 
 /** Output of `Inbox.PreviewPromotion`. */
@@ -4103,7 +4105,7 @@ export class InboxAttachToRecordOperation extends BaseRemotableOperation<InboxAt
     public readonly OperationKey = "Inbox.AttachToRecord";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_043d43245a5ee138";
+    public readonly ContractFingerprint = "ro_fp_1d8a483522cc3901";
 }
 
 // ============================================================
@@ -4279,7 +4281,7 @@ export class InboxPreviewPromotionOperation extends BaseRemotableOperation<Inbox
     public readonly OperationKey = "Inbox.PreviewPromotion";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_8d374c6c397ebb41";
+    public readonly ContractFingerprint = "ro_fp_0181134509ba7408";
 }
 
 // ============================================================

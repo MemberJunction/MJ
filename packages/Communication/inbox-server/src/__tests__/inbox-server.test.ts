@@ -1208,13 +1208,33 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     // N-6: Tampering with body AFTER approval MUST fail dispatch and cancel message!
     const msg = tables['MJ: Inbox Messages'][0];
     req.Status = 'Approved';
+    req.ResponseByUserID = USER_ALICE_ID;
     msg.BodyPlainText = 'TAMPERED BODY!';
     const tamperedOutcome = await svc.ProcessApprovedSendRequests(provider, alice);
     expect(tamperedOutcome.SentCount).toBe(0);
     expect(tamperedOutcome.CancelledCount).toBe(1);
     expect(msg.OutboxState).toBe('Cancelled');
 
-    // N-6: Valid approval is single-use (second message referencing consumed approval is blocked!)
+    // N-6: Valid approval is single-use (missing ResponseByUserID is rejected!)
+    const noResponderRes = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'client@outside.io', IsExternal: true }],
+      Subject: 'No Responder Bound',
+      BodyPlainText: 'Exact Body',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    const reqNoResp = tables['MJ: AI Agent Requests'][1];
+    reqNoResp.Status = 'Approved';
+    reqNoResp.ResponseByUserID = null;
+    const noRespOutcome = await svc.ProcessApprovedSendRequests(provider, alice);
+    expect(noRespOutcome.SentCount).toBe(0);
+    expect(noRespOutcome.CancelledCount).toBe(1);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === noResponderRes.MessageID)!.OutboxState).toBe('Cancelled');
+
+    // N-6: Valid approval with verified human responder succeeds once (single-use)
     const validRes = await svc.SendOrReply(provider, alice, {
       AccountID: ACCOUNT_ID,
       MessageKind: 'Original',
@@ -1225,8 +1245,9 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       TrustedAgentRunID: AGENT_RUN_ID,
       ForceAgentGovernance: true,
     });
-    const req2 = tables['MJ: AI Agent Requests'][1];
+    const req2 = tables['MJ: AI Agent Requests'][2];
     req2.Status = 'Approved';
+    req2.ResponseByUserID = USER_ALICE_ID;
     const sentOnce = await svc.ProcessApprovedSendRequests(provider, alice);
     expect(sentOnce.SentCount).toBe(1);
     expect(req2.ResponseData).toContain('consumedAt');
@@ -1245,7 +1266,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       TrustedAgentRunID: AGENT_RUN_ID,
       ForceAgentGovernance: true,
     });
-    tables['MJ: AI Agent Requests'][2].Status = 'Responded';
+    tables['MJ: AI Agent Requests'][3].Status = 'Responded';
     const respOutcome = await svc.ProcessApprovedSendRequests(provider, alice);
     expect(respOutcome.CancelledCount).toBe(1);
     expect(tables['MJ: Inbox Messages'].find((m) => m.ID === respPending.MessageID)!.OutboxState).toBe('Cancelled');
@@ -1690,7 +1711,8 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect(externalThr.IsExternalAudience).toBe(true);
   });
 
-  it('N-3: MJCollaboration grants ResourcePermission so Bob can sync, read, and reply with no RecipientsJSON', async () => {
+  it('N-3: MJCollaboration enforces owner-only ResourcePermission sharing so Bob can reply to Alice, Alice can sync it, and Bob cannot add Charlie', async () => {
+    const USER_CHARLIE_ID = '33333333-3333-4333-8333-333333333333';
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowInternalAutoSend: true }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
@@ -1703,6 +1725,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       'MJ: Users': [
         { ID: USER_ALICE_ID, Name: 'Alice Example', Email: 'alice@example.org', IsActive: true, Save: async () => true },
         { ID: USER_BOB_ID, Name: 'Bob Example', Email: 'bob@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_CHARLIE_ID, Name: 'Charlie Example', Email: 'charlie@example.org', IsActive: true, Save: async () => true },
       ],
       'MJ: Conversations': [],
       'MJ: Conversation Details': [],
@@ -1713,7 +1736,18 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       'MJ: Inbox Entity Resolvers': [],
       'MJ: Inbox Agent Extensions': [],
     };
-    const provider = createStrictInMemoryProvider({ tables });
+    // Enforce MJResourcePermissionEntityServer's owner-only sharing rule on the fake!
+    const provider = createStrictInMemoryProvider({
+      tables,
+      onSave: (entityName, rec) => {
+        if (entityName === 'MJ: Resource Permissions') {
+          const conv = tables['MJ: Conversations'].find((c) => c.ID === rec.ResourceRecordID);
+          if (!conv || conv.UserID !== rec.SharedByUserID) {
+            return 'Only the conversation owner can share, modify permissions, or revoke access for this conversation.';
+          }
+        }
+      },
+    });
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     const alice = makeUser(USER_ALICE_ID);
     const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob Example', Email: 'bob@example.org' });
@@ -1737,7 +1771,7 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect(bobMsg.Direction).toBe('Inbound');
     expect(bobMsg.SenderAddress).toBe('alice@example.org');
 
-    // Bob replies with NO RecipientsJSON!
+    // Bob replies to Alice (conversation owner) with NO RecipientsJSON -> MUST succeed without creating any share row!
     const bobReply = await svc.SendOrReply(provider, bob, {
       ThreadID: bobMsg.ThreadID as string,
       MessageKind: 'Reply',
@@ -1746,6 +1780,192 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     });
     expect(bobReply.Success).toBe(true);
     expect(bobReply.OutboxState).toBe('Sent');
+    expect(tables['MJ: Resource Permissions']).toHaveLength(1);
+
+    // Alice syncs and receives Bob's reply!
+    const aliceSync = await svc.SyncAccount(provider, alice, ACCOUNT_ID, true);
+    expect(aliceSync.Success).toBe(true);
+    const aliceGotReply = tables['MJ: Inbox Messages'].find(
+      (m) => m.OwnerUserID === USER_ALICE_ID && m.BodyPlainText === 'Looks great, Alice!',
+    );
+    expect(aliceGotReply).toBeDefined();
+    expect(aliceGotReply!.Direction).toBe('Inbound');
+    expect(aliceGotReply!.SenderAddress).toBe('bob@example.org');
+
+    // Non-owner Bob trying to add a NEW recipient (Charlie) MUST be rejected cleanly!
+    const bobAddCharlie = await svc.SendOrReply(provider, bob, {
+      ThreadID: bobMsg.ThreadID as string,
+      MessageKind: 'Reply',
+      Recipients: [
+        { Address: 'alice@example.org', Role: 'To', IsExternal: false },
+        { Address: 'charlie@example.org', Role: 'CC', IsExternal: false },
+      ],
+      Subject: 'Re: Shared Plan',
+      BodyPlainText: 'Looping in Charlie.',
+    });
+    expect(bobAddCharlie.Success).toBe(false);
+    expect(bobAddCharlie.ErrorMessage).toMatch(/only the conversation owner/i);
+    expect(tables['MJ: Resource Permissions']).toHaveLength(1);
+  });
+
+  it('F-20: preserves angle-bracket addresses and URLs in plain text and sets BodyHTML only from declared HTML', async () => {
+    const quotedText = 'John Smith <john@acme.com> wrote: See <https://acme.com/contract> for details.';
+    const rawHtml = '<html><body><p>Hello <b>World</b></p></body></html>';
+    const ts = new Date('2026-12-21T10:00:00.000Z');
+    const fakeGraph = {
+      GetMessages: vi.fn(async () => ({
+        Success: true,
+        Messages: [
+          {
+            ExternalSystemRecordID: 'p-text-1',
+            ThreadID: 'pt-1',
+            Direction: 'Inbound' as const,
+            From: 'john@acme.com',
+            ToRecipients: ['alice@example.org'],
+            Subject: 'Plain With Brackets',
+            Body: quotedText,
+            ReceivedAt: ts,
+            SentAt: ts,
+            CreatedAt: ts,
+          },
+          {
+            ExternalSystemRecordID: 'p-html-converted-2',
+            ThreadID: 'pt-2',
+            Direction: 'Inbound' as const,
+            From: 'john@acme.com',
+            ToRecipients: ['alice@example.org'],
+            Subject: 'Graph Pre-Converted HTML',
+            Body: quotedText,
+            ReceivedAt: ts,
+            SentAt: ts,
+            CreatedAt: ts,
+          },
+          {
+            ExternalSystemRecordID: 'p-html-raw-3',
+            ThreadID: 'pt-3',
+            Direction: 'Inbound' as const,
+            From: 'john@acme.com',
+            ToRecipients: ['alice@example.org'],
+            Subject: 'Raw Declared HTML',
+            Body: rawHtml,
+            ReceivedAt: ts,
+            SentAt: ts,
+            CreatedAt: ts,
+          },
+        ],
+        SourceData: [
+          { id: 'p-text-1', body: { contentType: 'text', content: quotedText } },
+          { id: 'p-html-converted-2', body: { contentType: 'html', content: '<p>John Smith &lt;john@acme.com&gt;</p>' } },
+          { id: 'p-html-raw-3', body: { contentType: 'html', content: rawHtml } },
+        ],
+      })),
+    };
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-1',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const res = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(res.Success).toBe(true);
+    expect(res.SyncedMessages).toBe(3);
+
+    const m1 = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'p-text-1')!;
+    expect(m1.BodyPlainText).toBe(quotedText);
+    expect(m1.BodyHTML).toBeUndefined();
+
+    const m2 = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'p-html-converted-2')!;
+    expect(m2.BodyPlainText).toBe(quotedText);
+    expect(m2.BodyHTML).toBe('<p>John Smith &lt;john@acme.com&gt;</p>');
+
+    const m3 = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'p-html-raw-3')!;
+    expect(m3.BodyPlainText).toBe('Hello World');
+    expect(m3.BodyHTML).toBe(rawHtml);
+  });
+
+  it('F-21: MJCollaboration sync attributes AI/Error rows safely, skips In-Progress, excludes solo AI chats, and batches queries', async () => {
+    const oldTime = new Date('2026-12-19T10:00:00.000Z');
+    const newTime = new Date('2026-12-21T10:00:00.000Z');
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_COLLAB, OwnerUserID: USER_ALICE_ID, AccountScope: 'Native Virtual', DisplayLabel: 'Alice Collab', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Users': [
+        { ID: USER_ALICE_ID, Name: 'Alice Example', Email: 'alice@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_BOB_ID, Name: 'Bob Example', Email: 'bob@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Conversations': [
+        { ID: 'conv-shared', UserID: USER_ALICE_ID, Name: 'Team Discussion', IsArchived: false, __mj_UpdatedAt: newTime, Save: async () => true },
+        { ID: 'conv-solo-ai', UserID: USER_ALICE_ID, Name: 'Solo AI Chat', IsArchived: false, __mj_UpdatedAt: newTime, Save: async () => true },
+      ],
+      'MJ: Resource Permissions': [
+        { ID: 'rp-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: 'conv-shared', Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
+      ],
+      'MJ: Conversation Details': [
+        { ID: 'cd-user-alice', ConversationID: 'conv-shared', UserID: USER_ALICE_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Alice message', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-ai', ConversationID: 'conv-shared', UserID: null, Role: 'AI', Status: 'Complete', HiddenToUser: false, Message: 'AI summary reply', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-inprog', ConversationID: 'conv-shared', UserID: null, Role: 'AI', Status: 'In-Progress', HiddenToUser: false, Message: '⏳ Starting...', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-solo', ConversationID: 'conv-solo-ai', UserID: USER_ALICE_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Private solo prompt', __mj_CreatedAt: newTime, Save: async () => true },
+        { ID: 'cd-old', ConversationID: 'conv-shared', UserID: USER_BOB_ID, Role: 'User', Status: 'Complete', HiddenToUser: false, Message: 'Old message before cursor', __mj_CreatedAt: oldTime, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const alice = makeUser(USER_ALICE_ID);
+    tables['MJ: Inbox Accounts'][0].SyncCursorJSON = JSON.stringify({ syncedAt: '2026-12-20T00:00:00.000Z' });
+
+    const res = await svc.SyncAccount(provider, alice, ACCOUNT_ID, false);
+    expect(res.Success).toBe(true);
+    expect(res.SyncedMessages).toBe(2);
+
+    const aiMsg = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'cd-ai')!;
+    expect(aiMsg.Direction).toBe('Inbound');
+    expect(aiMsg.SenderName).toBe('AI Assistant');
+    expect(aiMsg.SenderAddress).toBeNull();
+    expect(aiMsg.AuthoredBy).toBe('External Sender');
+    expect(aiMsg.OutboxState).toBe('None');
+
+    const aliceMsg = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'cd-user-alice')!;
+    expect(aliceMsg.Direction).toBe('Outbound');
+    expect(aliceMsg.SenderAddress).toBe('alice@example.org');
+
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'cd-inprog')).toBeUndefined();
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'cd-solo')).toBeUndefined();
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'cd-old')).toBeUndefined();
   });
 
   it('F-4, M-3: fails closed on malformed RedactionSpansJSON, supports SubjectRedactionSpansJSON, and enforces AcknowledgeWarnings', async () => {
@@ -1910,8 +2130,9 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       ],
       'MJ: Inbox Messages': [
         { ID: 'msg-sent', ThreadID: 'thr-sent', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'graph-sent-old', Direction: 'Outbound', Subject: 'Reconcile Me', BodyPlainText: bodyText, CanonicalDigest: digest, OutboxState: 'Sent', Save: async () => true },
-        { ID: 'msg-fail-def', ThreadID: 'thr-sent', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'pending-1', OutboxState: 'Failed', OutboxError: '503 Service Unavailable', IsDraft: false, Save: async () => true },
-        { ID: 'msg-fail-amb', ThreadID: 'thr-sent', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'pending-2', OutboxState: 'Failed', OutboxError: 'Ambiguous post-dispatch persistence failure', IsDraft: false, Save: async () => true },
+        { ID: 'msg-fail-def', ThreadID: 'thr-sent', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'pending-1', OutboxState: 'Failed', OutboxError: '[DEFINITE] 400 Invalid recipient address', GovernanceDecisionJSON: JSON.stringify({ DispatchFailureKind: 'Definite' }), IsDraft: false, Save: async () => true },
+        { ID: 'msg-fail-503', ThreadID: 'thr-sent', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'pending-503', OutboxState: 'Failed', OutboxError: '[UNKNOWN] 503 Service Unavailable', GovernanceDecisionJSON: JSON.stringify({ DispatchFailureKind: 'Unknown' }), IsDraft: false, Save: async () => true },
+        { ID: 'msg-fail-legacy', ThreadID: 'thr-sent', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'pending-2', OutboxState: 'Failed', OutboxError: 'ETIMEDOUT resetting socket', IsDraft: false, Save: async () => true },
       ],
     };
     const provider = createStrictInMemoryProvider({ tables });
@@ -1921,8 +2142,83 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     expect(tables['MJ: Inbox Messages'].filter((m) => m.Subject === 'Reconcile Me')).toHaveLength(1);
     expect(tables['MJ: Inbox Messages'].find((m) => m.ID === 'msg-sent')!.ProviderMessageID).toBe('real-graph-id-999');
 
+    // Only explicit Definite pre-acceptance failure may be reverted/retried; Unknown & legacy refuse!
     expect((await svc.RevertFailedMessageToDraft(provider, alice, 'msg-fail-def')).Success).toBe(true);
     expect(tables['MJ: Inbox Messages'].find((m) => m.ID === 'msg-fail-def')!.IsDraft).toBe(true);
-    expect((await svc.RevertFailedMessageToDraft(provider, alice, 'msg-fail-amb')).Success).toBe(false);
+    expect((await svc.RevertFailedMessageToDraft(provider, alice, 'msg-fail-503')).Success).toBe(false);
+    expect((await svc.RevertFailedMessageToDraft(provider, alice, 'msg-fail-legacy')).Success).toBe(false);
+    expect((await svc.SendDraft(provider, alice, 'msg-fail-503')).Success).toBe(false);
+    expect((await svc.SendDraft(provider, alice, 'msg-fail-legacy')).Success).toBe(false);
+  });
+
+  it('M-1: live dispatch classifies timeouts/network errors as Unknown (non-retryable) and pre-acceptance rejections as Definite (retryable)', async () => {
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowInternalAutoSend: true }) as unknown as FakeRecord],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const alice = makeUser();
+
+    let nextError: Error = new Error('Request timed out (ETIMEDOUT) after socket hang up');
+    const fakeGraph = {
+      SendSingleMessage: vi.fn(async () => {
+        throw nextError;
+      }),
+    };
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-1',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+
+    // 1. Timeout / socket reset -> stored as Unknown, refuses retry & revert
+    const timeoutRes = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'peer@example.org', Role: 'To', IsExternal: false }],
+      Subject: 'Timeout Case',
+      BodyPlainText: 'Body',
+    });
+    expect(timeoutRes.Success).toBe(false);
+    expect(timeoutRes.OutboxState).toBe('Failed');
+    const timeoutMsg = tables['MJ: Inbox Messages'].find((m) => m.ID === timeoutRes.MessageID)!;
+    expect(String(timeoutMsg.OutboxError)).toMatch(/^\[UNKNOWN\]/);
+    expect(JSON.parse(String(timeoutMsg.GovernanceDecisionJSON)).DispatchFailureKind).toBe('Unknown');
+    expect((await svc.RevertFailedMessageToDraft(provider, alice, String(timeoutMsg.ID))).Success).toBe(false);
+    expect((await svc.SendDraft(provider, alice, String(timeoutMsg.ID))).Success).toBe(false);
+
+    // 2. Definite pre-acceptance rejection (400 Bad Request) -> stored as Definite, allows revert
+    nextError = new Error('400 Bad Request: invalid recipient address');
+    const defRes = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'bad@example.org', Role: 'To', IsExternal: false }],
+      Subject: 'Definite Case',
+      BodyPlainText: 'Body',
+    });
+    expect(defRes.Success).toBe(false);
+    expect(defRes.OutboxState).toBe('Failed');
+    const defMsg = tables['MJ: Inbox Messages'].find((m) => m.ID === defRes.MessageID)!;
+    expect(String(defMsg.OutboxError)).toMatch(/^\[DEFINITE\]/);
+    expect(JSON.parse(String(defMsg.GovernanceDecisionJSON)).DispatchFailureKind).toBe('Definite');
+    expect((await svc.RevertFailedMessageToDraft(provider, alice, String(defMsg.ID))).Success).toBe(true);
   });
 });

@@ -438,8 +438,7 @@ export class InboxPreviewPromotionServerOperation extends InboxPreviewPromotionO
     if (bodySpans.Ok === false) {
       return { Success: false, RedactedText: '', WarningsJSON: '[]', HasBlockingWarnings: true, ErrorMessage: bodySpans.Error };
     }
-    const subjectSpansRaw = (input as { SubjectRedactionSpansJSON?: string }).SubjectRedactionSpansJSON;
-    const subjectSpans = parseRedactionSpans(subjectSpansRaw, 'SubjectRedactionSpansJSON');
+    const subjectSpans = parseRedactionSpans(input.SubjectRedactionSpansJSON, 'SubjectRedactionSpansJSON');
     if (subjectSpans.Ok === false) {
       return { Success: false, RedactedText: '', WarningsJSON: '[]', HasBlockingWarnings: true, ErrorMessage: subjectSpans.Error };
     }
@@ -472,8 +471,7 @@ export class InboxAttachToRecordServerOperation extends InboxAttachToRecordOpera
     if (bodySpans.Ok === false) {
       return { Success: false, ErrorMessage: bodySpans.Error };
     }
-    const subjectSpansRaw = (input as { SubjectRedactionSpansJSON?: string }).SubjectRedactionSpansJSON;
-    const subjectSpans = parseRedactionSpans(subjectSpansRaw, 'SubjectRedactionSpansJSON');
+    const subjectSpans = parseRedactionSpans(input.SubjectRedactionSpansJSON, 'SubjectRedactionSpansJSON');
     if (subjectSpans.Ok === false) {
       return { Success: false, ErrorMessage: subjectSpans.Error };
     }
