@@ -357,6 +357,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJCollectionPermissionEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJDashboardPermissionEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJAccessControlRuleEntityExtended\.js$/,
+      /\/packages\/MJCoreEntities\/dist\/custom\/PermissionProviders\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/MessagingApps\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/operations\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/FormScope\//,
@@ -381,6 +382,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/GeoDataEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/TypeTablesCache\.js$/,
+      /\/packages\/MJCoreEntities\/dist\/engines\/PermissionEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/generated\/queries\//,
       // Server-only generated remote operation classes and engine (never executed in MobileApp).
       /\/packages\/MJCoreEntities\/dist\/engines\/RemoteOperationEngineBase\.js$/,
