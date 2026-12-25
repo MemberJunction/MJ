@@ -1150,7 +1150,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   </div>
                 }
 
-                <!-- Inline Log Note Composer -->
+                <!-- Inline Log Note Composer (Private Panel Notes) -->
                 @if (LogNoteOpen) {
                   <form id="mj-inline-note-form" class="mj-inline-note-form" (submit)="OnSubmitInlineNote($event)">
                     <input
@@ -1160,7 +1160,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                       [value]="InlineNoteDraft"
                       [disabled]="!CanPersistWorkspaceActions || IsSavingNote"
                       (input)="OnInlineNoteInput($event)"
-                      [placeholder]="CanPersistWorkspaceActions ? 'Add a quick note about this record…' : 'Sign in to save notes…'"
+                      [placeholder]="CanPersistWorkspaceActions ? 'Add a private note (only visible to you in this panel)…' : 'Sign in to save private notes…'"
                     />
                     <button
                       id="mj-btn-save-inline-note"
@@ -1171,9 +1171,13 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                       {{ IsSavingNote ? 'Saving…' : 'Save' }}
                     </button>
                   </form>
-                  @if (!CanPersistWorkspaceActions) {
+                  @if (CanPersistWorkspaceActions) {
+                    <p id="mj-inline-note-privacy-hint" class="mj-card-body-copy mj-top-gap">
+                      Private to you — saved in your personal panel notes, not posted on the shared record.
+                    </p>
+                  } @else {
                     <p class="mj-card-body-copy mj-top-gap">
-                      Sign in to {{ PlatformDisplayName }} to save notes to your workspace.
+                      Sign in to {{ PlatformDisplayName }} to save private notes in this panel.
                     </p>
                   }
                 }
@@ -1309,17 +1313,20 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                       <span>Recent Notes</span>
                       <span class="mj-disc-count">({{ CurrentContextRecentNotes.length }})</span>
                     </span>
-                    <span class="mj-disc-preview">{{ CurrentContextRecentNotes[0]?.CreatedAtLabel || 'Add a note' }}</span>
+                    <span class="mj-disc-preview">{{ CurrentContextRecentNotes[0] ? ('Private · ' + CurrentContextRecentNotes[0].CreatedAtLabel) : 'Private to you' }}</span>
                   </summary>
                   <div class="mj-disc-body">
                     @if (CurrentContextRecentNotes.length === 0) {
                       <p class="mj-card-body-copy">
-                        No notes logged for this record yet. Click <strong>Log Note</strong> above to capture a quick takeaway.
+                        No private notes saved here yet. Notes logged with <strong>Log Note</strong> are private to you and only visible in this panel.
                       </p>
                     } @else {
+                      <p class="mj-card-body-copy">
+                        Private notes — visible only to you in this panel.
+                      </p>
                       @for (note of CurrentContextRecentNotes; track note.Id) {
                         <div class="mj-disc-item">
-                          <div class="mj-note-meta">{{ note.CreatedAtLabel }} · {{ note.EntityLabel }}</div>
+                          <div class="mj-note-meta">{{ note.CreatedAtLabel }} · {{ note.EntityLabel }} · Private</div>
                           <div class="mj-note-text">{{ note.Text }}</div>
                         </div>
                       }
@@ -1579,11 +1586,18 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   <button
                     type="button"
                     class="mj-inline-seg-btn"
+                    [class.mj-inline-seg-unavailable]="!IsTeamInboxSharingAvailable"
                     data-capture-mode="shared"
+                    [disabled]="!IsTeamInboxSharingAvailable"
+                    [attr.aria-disabled]="!IsTeamInboxSharingAvailable ? 'true' : null"
+                    [title]="IsTeamInboxSharingAvailable ? 'Share this capture with your workspace team' : 'Team sharing is not yet available on this workspace'"
                     [attr.aria-pressed]="InboxCaptureMode === 'shared' ? 'true' : 'false'"
                     (click)="SetInboxCaptureMode('shared')"
                   >
-                    Share With Team
+                    <span>Share With Team</span>
+                    @if (!IsTeamInboxSharingAvailable) {
+                      <span class="mj-seg-unavailable-tag">Unavailable</span>
+                    }
                   </button>
                 </div>
 
@@ -3163,11 +3177,30 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         font-weight: 600;
         color: var(--mj-text-secondary);
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
       }
       .mj-inline-seg-btn[aria-pressed='true'] {
         background: var(--mj-bg-surface);
         color: var(--mj-text-primary);
         box-shadow: var(--mj-shadow-sm);
+      }
+      .mj-inline-seg-btn.mj-inline-seg-unavailable,
+      .mj-inline-seg-btn:disabled {
+        color: var(--mj-text-disabled);
+        cursor: not-allowed;
+        opacity: 0.78;
+      }
+      .mj-seg-unavailable-tag {
+        font-size: 9.5px;
+        font-weight: 600;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-subtle);
+        color: var(--mj-text-muted);
       }
       .mj-inbox-item-card {
         padding: 10px 12px;
@@ -3614,13 +3647,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return BuildProviderQuickActionCompositeKey(action.ProviderKey, action.ActionKey);
   }
 
+  /**
+   * Real capability flag indicating whether shared team Inbox persistence is supported on the
+   * connected workspace. Remains `false` until a shared Inbox persistence backend is available,
+   * gating both the Overview hero action and the Inbox `Share With Team` segmented toggle.
+   */
+  public get IsTeamInboxSharingAvailable(): boolean {
+    return this.inboxCaptureProvider.TeamSharingEnabled;
+  }
+
   public get VisibleProviderQuickActions(): ExtensionQuickAction[] {
-    return this.ActiveProviderQuickActions.filter(
-      (action) =>
-        !ExtensionSidePanelRootComponent.HERO_NATIVE_ACTION_COMPOSITE_KEYS.has(
-          this.GetProviderQuickActionKey(action)
-        )
-    );
+    return this.ActiveProviderQuickActions.filter((action) => {
+      const compositeKey = this.GetProviderQuickActionKey(action);
+      if (ExtensionSidePanelRootComponent.HERO_NATIVE_ACTION_COMPOSITE_KEYS.has(compositeKey)) {
+        return false;
+      }
+      if (
+        !this.IsTeamInboxSharingAvailable &&
+        compositeKey === BuildProviderQuickActionCompositeKey('inbox-capture', 'inbox-share-team')
+      ) {
+        return false;
+      }
+      return true;
+    });
   }
 
   public get CanPersistWorkspaceActions(): boolean {
@@ -4566,7 +4615,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return false;
     }
     if (!this.CanPersistWorkspaceActions || !this.GraphQLProvider || !this.CurrentUser) {
-      this.showToast(`Sign in to ${this.PlatformDisplayName} to save notes to your workspace.`);
+      this.showToast(`Sign in to ${this.PlatformDisplayName} to save private notes in this panel.`);
       this.cdr.markForCheck();
       return false;
     }
@@ -4610,7 +4659,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.InlineNoteDraft = '';
       this.LogNoteOpen = false;
       this.RecentNotesExpanded = true;
-      this.showToast(`Note saved to ${entityLabel}.`);
+      this.showToast(`Private note saved for ${entityLabel} (only visible to you in this panel).`);
       return true;
     } finally {
       if (startSignOutEpoch === this.signOutEpoch && startWorkspaceEpoch === this.userWorkspaceEpoch) {

@@ -8,18 +8,27 @@
  * @module @memberjunction/browser-extension-core
  */
 
+import { parse as parsePublicSuffixDomain } from 'psl';
 import type {
     BrowserContextRuleSpec,
     BrowserContextSignalSpec,
     BrowserPageStateSnapshot,
 } from '../types/extension-types.js';
 
-const MULTI_PART_TLDS = new Set(['co.uk', 'org.uk', 'gov.uk', 'com.au', 'co.jp', 'co.nz', 'com.br']);
+const IPV4_OR_NUMERIC_HOST_PATTERN = /^\d+(?:\.\d+)*$/;
 
 /**
- * Extracts the normalized lowercase registrable root domain from a URL or hostname
- * (e.g. `'https://www.x.com/about'` -> `'x.com'`, `'app.hubspot.com'` -> `'hubspot.com'`,
- * `'www.acme.co.uk/team'` -> `'acme.co.uk'`).
+ * Extracts the normalized lowercase registrable root domain (eTLD+1) from a URL or hostname
+ * using the Public Suffix List (`psl`), e.g.:
+ * - `'https://www.x.com/about'` -> `'x.com'`
+ * - `'app.hubspot.com'` -> `'hubspot.com'`
+ * - `'www.acme.co.za/team'` -> `'acme.co.za'`
+ * - `'asae.org.au'` -> `'asae.org.au'`
+ * - `'ox.ac.uk'` -> `'ox.ac.uk'`
+ *
+ * Returns `''` when the input is empty, an IP address, `localhost`, or a bare public suffix
+ * (such as `'co.za'`, `'org.au'`, `'com.sg'`, `'ac.uk'`, or `'com'`) so downstream filters
+ * and exact-match checks fail closed.
  */
 export function ExtractRegistrableDomain(hostnameOrUrl: string): string {
     const trimmed = (hostnameOrUrl ?? '').trim().toLowerCase();
@@ -45,18 +54,22 @@ export function ExtractRegistrableDomain(hostnameOrUrl: string): string {
             host = host.slice(0, colonIdx);
         }
     }
-    if (host.startsWith('www.')) {
-        host = host.slice(4);
+    while (host.endsWith('.')) {
+        host = host.slice(0, -1);
     }
-    const parts = host.split('.').filter((p) => p.length > 0);
-    if (parts.length <= 2) {
-        return parts.join('.');
+    if (
+        !host ||
+        host.includes(':') ||
+        host.startsWith('[') ||
+        IPV4_OR_NUMERIC_HOST_PATTERN.test(host)
+    ) {
+        return '';
     }
-    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-    if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
-        return `${parts[parts.length - 3]}.${lastTwo}`;
+    const parsed = parsePublicSuffixDomain(host);
+    if ('error' in parsed || !parsed.domain) {
+        return '';
     }
-    return lastTwo;
+    return parsed.domain.toLowerCase();
 }
 
 /**

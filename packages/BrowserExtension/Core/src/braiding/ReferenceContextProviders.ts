@@ -284,7 +284,7 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
                 Tone: 'Secondary',
                 Execute: async (execCtx: ExtensionActionExecutionContext) => {
                     await execCtx.OpenInboxCapture({
-                        Mode: 'shared',
+                        Mode: 'private',
                         EntityName: entityName,
                         RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
                     });
@@ -614,6 +614,12 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     public readonly Priority = 20;
     public override readonly IconClass = 'fa-solid fa-envelope';
     public override readonly DriverClassName = 'InboxCaptureProvider';
+    /**
+     * Capability flag indicating whether shared team Inbox capture persistence is enabled
+     * on the connected workspace. Defaults to `false` so `Share With Team` is not offered
+     * as a hero quick action until team-shared persistence is available.
+     */
+    public TeamSharingEnabled = false;
 
     private captureCounter = 0;
 
@@ -750,7 +756,7 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
         const entityName = context.Match?.Anchor.EntityName;
         const recordId = context.Match?.Anchor.RecordID;
 
-        return [
+        const actions: ExtensionQuickAction[] = [
             {
                 ActionKey: 'inbox-save-private',
                 Label: 'Save to Inbox (Only Me)',
@@ -764,7 +770,10 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
                     });
                 },
             },
-            {
+        ];
+
+        if (this.TeamSharingEnabled) {
+            actions.push({
                 ActionKey: 'inbox-share-team',
                 Label: 'Share With Team',
                 Icon: 'fa-solid fa-users',
@@ -776,8 +785,10 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
                         RecordID: execCtx.Match?.Anchor.RecordID ?? recordId,
                     });
                 },
-            },
-        ];
+            });
+        }
+
+        return actions;
     }
 }
 

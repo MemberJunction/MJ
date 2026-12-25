@@ -8,6 +8,7 @@ import {
     CompanyWebsiteOrgProvider,
     EventsRegistrationsFacetProvider,
     ExtensionContextProviderRegistry,
+    ExtractRegistrableDomain,
     FormatBrowserFacetFieldValue,
     InboxCaptureProvider,
     IsUpcomingEventOrderLineRow,
@@ -2645,5 +2646,226 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(eventsFacet?.TotalCount).toBe(1);
         expect(eventsFacet?.Items[0].RecordID).toBe('future-next-month-1');
         expect(eventsFacet?.Items[0].Title).toBe('Next Month Leadership Forum');
+    });
+
+    it('Cycle 2 F-1: derives registrable domains via Public Suffix List (.co.za, .org.au, .com.sg, .ac.uk), fails closed on bare suffixes/IPs, and avoids cross-org collisions or false ambiguity', async () => {
+        // 1. Direct ExtractRegistrableDomain assertions on multi-part public suffixes & fail-closed inputs
+        expect(ExtractRegistrableDomain('https://www.acme.co.za/about')).toBe('acme.co.za');
+        expect(ExtractRegistrableDomain('https://asae.org.au/members')).toBe('asae.org.au');
+        expect(ExtractRegistrableDomain('https://portal.x.com.sg/login')).toBe('x.com.sg');
+        expect(ExtractRegistrableDomain('https://www.ox.ac.uk/admissions')).toBe('ox.ac.uk');
+        expect(ExtractRegistrableDomain('https://www.acme.co.za./team')).toBe('acme.co.za');
+
+        // Bare public suffixes, TLDs, localhost, and IP literals MUST return '' (fail closed)
+        expect(ExtractRegistrableDomain('https://co.za/')).toBe('');
+        expect(ExtractRegistrableDomain('co.za')).toBe('');
+        expect(ExtractRegistrableDomain('org.au')).toBe('');
+        expect(ExtractRegistrableDomain('com.sg')).toBe('');
+        expect(ExtractRegistrableDomain('ac.uk')).toBe('');
+        expect(ExtractRegistrableDomain('com')).toBe('');
+        expect(ExtractRegistrableDomain('http://localhost:4201/')).toBe('');
+        expect(ExtractRegistrableDomain('http://127.0.0.1:4000/graphql')).toBe('');
+        expect(ExtractRegistrableDomain('http://[::1]:4000/')).toBe('');
+
+        const suffixCases = [
+            {
+                suffix: 'co.za',
+                orgA: { ID: 'org-za-1', Name: 'Acme SA', Website: 'https://www.acme.co.za', WebsiteDomain: 'acme.co.za' },
+                orgB: { ID: 'org-za-2', Name: 'Bank SA', Website: 'https://www.bank.co.za', WebsiteDomain: 'bank.co.za' },
+                visitOwnUrl: 'https://www.acme.co.za/team',
+                visitUnrelatedUrl: 'https://www.unrelated-bank.co.za/',
+                expectedOwnDomain: 'acme.co.za',
+                expectedUnrelatedDomain: 'unrelated-bank.co.za',
+            },
+            {
+                suffix: 'org.au',
+                orgA: { ID: 'org-au-1', Name: 'ASAE Australia', Website: 'https://asae.org.au', WebsiteDomain: 'asae.org.au' },
+                orgB: { ID: 'org-au-2', Name: 'Red Cross AU', Website: 'https://redcross.org.au', WebsiteDomain: 'redcross.org.au' },
+                visitOwnUrl: 'https://portal.asae.org.au/events',
+                visitUnrelatedUrl: 'https://www.unrelated-charity.org.au/',
+                expectedOwnDomain: 'asae.org.au',
+                expectedUnrelatedDomain: 'unrelated-charity.org.au',
+            },
+            {
+                suffix: 'com.sg',
+                orgA: { ID: 'org-sg-1', Name: 'X Singapore', Website: 'https://x.com.sg', WebsiteDomain: 'x.com.sg' },
+                orgB: { ID: 'org-sg-2', Name: 'SingTel Corp', Website: 'https://singtel.com.sg', WebsiteDomain: 'singtel.com.sg' },
+                visitOwnUrl: 'https://www.x.com.sg/products',
+                visitUnrelatedUrl: 'https://www.unrelated-corp.com.sg/',
+                expectedOwnDomain: 'x.com.sg',
+                expectedUnrelatedDomain: 'unrelated-corp.com.sg',
+            },
+            {
+                suffix: 'ac.uk',
+                orgA: { ID: 'org-uk-1', Name: 'University of Oxford', Website: 'https://www.ox.ac.uk', WebsiteDomain: 'ox.ac.uk' },
+                orgB: { ID: 'org-uk-2', Name: 'University of Cambridge', Website: 'https://www.cam.ac.uk', WebsiteDomain: 'cam.ac.uk' },
+                visitOwnUrl: 'https://www.ox.ac.uk/research',
+                visitUnrelatedUrl: 'https://www.imperial.ac.uk/',
+                expectedOwnDomain: 'ox.ac.uk',
+                expectedUnrelatedDomain: 'imperial.ac.uk',
+            },
+        ];
+
+        const engine = BrowserContextEngine.Instance;
+
+        for (const tc of suffixCases) {
+            // (a) Single org in DB with Website only (exercising FallbackExactSignalMatch) -> unrelated site gives NO match
+            const observedFiltersA: string[] = [];
+            const fallbackOnlyRunner: IBrowserEntityViewRunner = {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        observedFiltersA.push(p.ExtraFilter ?? '');
+                        if (p.ExtraFilter?.startsWith('WebsiteDomain =')) {
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        }
+                        // Return orgA on broad fallback LIKE even if DB had permissive matching
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: tc.orgA.ID, Name: tc.orgA.Name, Website: tc.orgA.Website }],
+                        };
+                    }),
+            };
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: ['company-website-org'],
+                ViewRunner: fallbackOnlyRunner,
+            });
+            const unrelatedRes = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: tc.visitUnrelatedUrl,
+                    Hostname: new URL(tc.visitUnrelatedUrl).hostname,
+                    Title: 'Unrelated Site',
+                })
+            );
+            expect(observedFiltersA[0]).toBe(`WebsiteDomain = '${tc.expectedUnrelatedDomain}'`);
+            expect(unrelatedRes.Matches).toEqual([]);
+            expect(unrelatedRes.AmbiguousCandidates).toEqual([]);
+
+            // (b) Correct site matches uniquely via fallback with 'identity' confidence
+            const ownFallbackRes = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: tc.visitOwnUrl,
+                    Hostname: new URL(tc.visitOwnUrl).hostname,
+                    Title: tc.orgA.Name,
+                })
+            );
+            expect(ownFallbackRes.Matches.length).toBe(1);
+            expect(ownFallbackRes.Matches[0].Anchor.RecordID).toBe(tc.orgA.ID);
+            expect(ownFallbackRes.Matches[0].Anchor.MatchConfidence).toBe('identity');
+            expect(ownFallbackRes.AmbiguousCandidates).toEqual([]);
+
+            // (c) Two orgs sharing the same multi-part public suffix -> primary WebsiteDomain lookup is unique, NOT ambiguous
+            const observedFiltersC: string[] = [];
+            const twoOrgRunner: IBrowserEntityViewRunner = {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        const filter = p.ExtraFilter ?? '';
+                        observedFiltersC.push(filter);
+                        if (filter === `WebsiteDomain = '${tc.orgA.WebsiteDomain}'`) {
+                            return { Success: true, TotalRowCount: 1, Results: [tc.orgA] };
+                        }
+                        if (filter === `WebsiteDomain = '${tc.orgB.WebsiteDomain}'`) {
+                            return { Success: true, TotalRowCount: 1, Results: [tc.orgB] };
+                        }
+                        // If a buggy caller ever queried WebsiteDomain = 'co.za', both rows would be returned
+                        if (filter === `WebsiteDomain = '${tc.suffix}'`) {
+                            return { Success: true, TotalRowCount: 2, Results: [tc.orgA, tc.orgB] };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            };
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: ['company-website-org'],
+                ViewRunner: twoOrgRunner,
+            });
+            const uniquePrimaryRes = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: tc.visitOwnUrl,
+                    Hostname: new URL(tc.visitOwnUrl).hostname,
+                    Title: tc.orgA.Name,
+                })
+            );
+            expect(observedFiltersC[0]).toBe(`WebsiteDomain = '${tc.expectedOwnDomain}'`);
+            expect(uniquePrimaryRes.Matches.length).toBe(1);
+            expect(uniquePrimaryRes.Matches[0].Anchor.RecordID).toBe(tc.orgA.ID);
+            expect(uniquePrimaryRes.Matches[0].Anchor.MatchConfidence).toBe('identity');
+            expect(uniquePrimaryRes.AmbiguousCandidates).toEqual([]);
+
+            // (d) Visiting the bare public suffix itself (e.g. https://co.za/) builds ZERO queries and fails closed
+            let bareSuffixCalls = 0;
+            const bareSuffixRunner: IBrowserEntityViewRunner = {
+                RunViews: async () => {
+                    bareSuffixCalls += 1;
+                    return [];
+                },
+            };
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: ['company-website-org'],
+                ViewRunner: bareSuffixRunner,
+            });
+            const bareRes = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: `https://${tc.suffix}/`,
+                    Hostname: tc.suffix,
+                    Title: tc.suffix,
+                })
+            );
+            expect(bareSuffixCalls).toBe(0);
+            expect(bareRes.Matches).toEqual([]);
+        }
+    });
+
+    it('Cycle 2 F-2: InboxCaptureProvider gates Share With Team quick action behind TeamSharingEnabled capability flag and LinkedIn Attach opens private mode', async () => {
+        const inboxProvider = new InboxCaptureProvider();
+        const snap = createPageSnapshot({
+            Url: 'https://fromageriesaintclair.fr/',
+            Hostname: 'fromageriesaintclair.fr',
+        });
+
+        // Default TeamSharingEnabled = false -> Share With Team quick action is omitted
+        expect(inboxProvider.TeamSharingEnabled).toBe(false);
+        const defaultActions = inboxProvider.GetQuickActions({ Snapshot: snap, Match: null });
+        expect(defaultActions.map((a) => a.ActionKey)).toEqual(['inbox-save-private']);
+
+        // When capability is enabled -> Share With Team quick action is included
+        inboxProvider.TeamSharingEnabled = true;
+        const enabledActions = inboxProvider.GetQuickActions({ Snapshot: snap, Match: null });
+        expect(enabledActions.map((a) => a.ActionKey)).toEqual([
+            'inbox-save-private',
+            'inbox-share-team',
+        ]);
+
+        // LinkedInPersonContextProvider Attach action defaults to private mode (never dead-end shared)
+        const linkedIn = new LinkedInPersonContextProvider();
+        const openInboxSpy = vi.fn();
+        const attachAction = linkedIn
+            .GetQuickActions({
+                Snapshot: createPageSnapshot({}),
+                Match: {
+                    Anchor: {
+                        RuleName: 'LinkedIn',
+                        EntityName: 'MJ_BizApps_Common: People',
+                        RecordID: 'person-1',
+                        RecordDisplayName: 'Henri Dubois',
+                        RecordFields: {},
+                        ExtractedPageSignals: {},
+                        MatchConfidence: 'identity',
+                    },
+                    Facets: [],
+                    FieldDiffs: [],
+                },
+            })
+            .find((a) => a.ActionKey === 'attach');
+        expect(attachAction).toBeDefined();
+        await attachAction!.Execute({
+            Snapshot: createPageSnapshot({}),
+            Match: null,
+            OpenPortalUrl: vi.fn(),
+            OpenInboxCapture: openInboxSpy,
+            LaunchPlaybook: vi.fn(),
+        });
+        expect(openInboxSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ Mode: 'private' })
+        );
     });
 });

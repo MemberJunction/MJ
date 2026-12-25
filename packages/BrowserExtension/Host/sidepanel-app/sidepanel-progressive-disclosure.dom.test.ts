@@ -5150,4 +5150,75 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             delete win.__MJ_EXTENSION_BRAND_PROFILE__;
         }
     });
+
+    it('Cycle 2 F-2 & F-3: gates Share With Team hero action behind IsTeamInboxSharingAvailable while keeping save guard, and labels Log Note toast clearly as private panel note', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // F-2: Team Inbox sharing capability is false by default -> Share With Team is omitted from hero quick actions
+        expect(comp.IsTeamInboxSharingAvailable).toBe(false);
+        comp.ActiveTabUrl = 'https://fromageriesaintclair.fr/';
+        comp.PageSnapshot = {
+            Url: 'https://fromageriesaintclair.fr/',
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: '',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        // Even if ActiveProviderQuickActions receives an inbox-share-team action, VisibleProviderQuickActions gates it out
+        comp.ActiveProviderQuickActions = [
+            {
+                ProviderKey: 'inbox-capture',
+                ActionKey: 'inbox-share-team',
+                Label: 'Share With Team',
+                Icon: 'fa-solid fa-users',
+                Tone: 'Secondary',
+                Execute: vi.fn(),
+            },
+        ];
+        expect(comp.VisibleProviderQuickActions.some((a) => a.ActionKey === 'inbox-share-team')).toBe(
+            false
+        );
+
+        // Guard in CanCaptureToInbox & OnCaptureCurrentPageToInbox remains enforced if shared mode is forced programmatically
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+        comp.SetInboxCaptureMode('shared');
+        expect(comp.CanCaptureToInbox).toBe(false);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+
+        // F-3: Log Note toast clearly communicates private panel-only visibility (not posted to shared record)
+        comp.PageDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: '',
+            SearchQuery: 'Henri',
+            DisplayName: 'Henri Dubois',
+            Subtitle: 'Master Affineur',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            Fields: {},
+            FieldEntries: [],
+            Facets: [],
+        };
+        comp.InlineNoteDraft = 'Remember to ask about Normandy aging room';
+        expect(await comp.OnSubmitInlineNote(new Event('submit'))).toBe(true);
+        expect(comp.ToastMessage).toContain('Private note saved');
+        expect(comp.ToastMessage).toContain('only visible to you in this panel');
+        expect(comp.ToastMessage).not.toBe('Note saved to Henri Dubois.');
+        comp.ngOnDestroy();
+    });
 });

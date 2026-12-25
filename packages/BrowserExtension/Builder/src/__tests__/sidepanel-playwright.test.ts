@@ -1379,4 +1379,106 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 2 F-2 & F-3: hides Share With Team on Overview hero, marks Share With Team unavailable/disabled on Inbox tab, and labels Log Note composer and empty state as private panel notes',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-c2-f2-f3-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: {
+                                get: (_k: string[], cb: (v: object) => void) => cb({}),
+                                set: () => {},
+                                remove: () => {},
+                            },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                { id: 1, active: true, url: 'https://www.acme.co.za/about' },
+                            ],
+                            sendMessage: async () => ({
+                                Url: 'https://www.acme.co.za/about',
+                                Title: 'Acme South Africa',
+                                Hostname: 'www.acme.co.za',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Acme South Africa',
+                                OpenGraph: { 'og:site_name': 'Acme South Africa' },
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: {},
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            }),
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: {
+                            getURL: (p: string) => `chrome-extension://test/${p}`,
+                            onMessage: { addListener: () => {} },
+                        },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('.mj-hero-card', { timeout: 10000 });
+
+                // F-2: Overview hero card MUST NOT render a dead-end "Share With Team" button
+                const heroText = await page.locator('.mj-hero-card').innerText();
+                expect(heroText).not.toContain('Share With Team');
+                expect(await page.locator('[data-provider-action="inbox-share-team"]').count()).toBe(0);
+
+                // F-3: Log Note composer & Recent Notes disclosure clearly indicate private panel-only notes
+                await page.click('#mj-btn-log-note');
+                await page.waitForSelector('#mj-input-inline-note', { timeout: 5000 });
+                const placeholder = await page.locator('#mj-input-inline-note').getAttribute('placeholder');
+                expect(placeholder?.toLowerCase()).toContain('private note');
+
+                await page.locator('details[data-disclosure="notes"] summary').click();
+                const notesDisclosureText = await page.locator('details[data-disclosure="notes"]').innerText();
+                expect(notesDisclosureText.toLowerCase()).toContain('private to you');
+                expect(notesDisclosureText.toLowerCase()).toContain('only visible in this panel');
+
+                // F-2: Inbox tab marks Share With Team segmented button disabled & Unavailable before click
+                await page.click('button[data-tab="inbox"]');
+                await page.waitForSelector('[data-capture-mode="shared"]', { timeout: 5000 });
+                const sharedBtn = page.locator('[data-capture-mode="shared"]');
+                expect(await sharedBtn.isDisabled()).toBe(true);
+                expect(await sharedBtn.getAttribute('aria-disabled')).toBe('true');
+                expect(await sharedBtn.innerText()).toContain('Unavailable');
+
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });
