@@ -6,8 +6,8 @@ import type { EntityInfo, IDeclaredColumnField, IDeclaredColumnRecord } from '@m
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { DeclaredColumnRun } from './declared-column-run';
-import type { FieldRow } from './field-settings';
-import { PlanCombinedRecords, PlanEntityFieldSync, SQLLiteral, type EntityFieldPlan, type FieldSyncResult } from './field-sync';
+import { MergeFieldConfiguration, type FieldRow } from './field-settings';
+import { PlanCombinedRecords, PlanEntityFieldSync, SQLLiteral, UpdateFieldSQL, type EntityFieldPlan, type FieldSyncResult } from './field-sync';
 import { OrderViews, type ViewDependency } from './view-order';
 
 const lower = (name: string): string => name.toLowerCase();
@@ -64,18 +64,77 @@ export function CombinedRecordStatements(
     return entities.flatMap(e => PlanCombinedRecords(rows.get(NormalizeUUID(e.ID)) ?? [], FieldPlanFor(run, e.Name), schema, dialect));
 }
 
-/** The statements that finish the fields of every entity whose view was written. */
+/** The `Configuration` a new column's field row is created with. */
+export interface NewFieldConfiguration {
+    DeclaredColumn: IDeclaredColumnRecord;
+    [key: string]: unknown;
+}
+
+/**
+ * The update that saves a new column's record wherever the field already exists. It finds nothing
+ * on this database, which has no such field. On another one the logged insert is skipped for that
+ * field, so without this the new expression would be live before its sources are recorded.
+ */
+export function NewRecordSQL(entity: EntityInfo, field: string, configuration: NewFieldConfiguration, schema: string, dialect: SQLDialect): string {
+    return UpdateFieldSQL({ EntityID: entity.ID, Name: field }, { Configuration: JSON.stringify(configuration) }, schema, dialect);
+}
+
+/**
+ * The entities whose stored records are not the planned ones: a declared column of the view is new,
+ * or its SQL changed. Its columns alone do not always show that the view must be written again.
+ */
+export function EntitiesWithChangedRecords(run: DeclaredColumnRun, entities: EntityInfo[], rows: ReadonlyMap<string, FieldRow[]>): EntityInfo[] {
+    const added = new Set(NewDeclaredFields(run, entities, rows).map(f => f.Entity));
+    return entities.filter(entity => {
+        const { Records } = FieldPlanFor(run, entity.Name);
+        return added.has(entity) || (rows.get(NormalizeUUID(entity.ID)) ?? []).some(row => {
+            const record = Records.get(lower(String(row.Name)));
+            const stored = typeof row.Configuration === 'string' ? row.Configuration : null;
+            return record !== undefined && MergeFieldConfiguration(stored, { DeclaredColumn: record }) !== undefined;
+        });
+    });
+}
+
+/** A field that is about to be created, with its record. */
+export interface NewDeclaredField {
+    Entity: EntityInfo;
+    Name: string;
+    ID?: string;
+    Configuration: NewFieldConfiguration;
+}
+
+/** The declared columns of `entities`, and the copies of declared columns, that have no field row yet. */
+export function NewDeclaredFields(run: DeclaredColumnRun, entities: EntityInfo[], rows: ReadonlyMap<string, FieldRow[]>): NewDeclaredField[] {
+    const copies = run.CopiesOfDeclared();
+    return entities.flatMap(entity => {
+        const plan = FieldPlanFor(run, entity.Name);
+        const present = new Set((rows.get(NormalizeUUID(entity.ID)) ?? []).map(r => lower(String(r.Name))));
+        const names = [...plan.Columns, ...copies.filter(c => lower(c.EntityName) === lower(entity.Name)).map(c => c.Alias)];
+        const missing = new Map(names.filter(n => !present.has(lower(n))).map(n => [lower(n), n]));
+        return [...missing].flatMap(([key, Name]) => {
+            const record = plan.Records.get(key);
+            const settings = plan.Settings.get(key);
+            return record ? [{ Entity: entity, Name, ID: settings?.ID, Configuration: { ...settings?.Configuration, DeclaredColumn: record } }] : [];
+        });
+    });
+}
+
+/**
+ * The statements that finish the fields of every entity whose view was written. `unfinished` gives
+ * the fields of an entity whose record must stay as it is.
+ */
 export function FieldSyncStatements(
     run: DeclaredColumnRun,
     entities: EntityInfo[],
     failedViews: ReadonlySet<string>,
+    unfinished: (entity: EntityInfo) => ReadonlySet<string>,
     rows: ReadonlyMap<string, FieldRow[]>,
     schema: string,
     dialect: SQLDialect
 ): FieldSyncResult {
     const results = entities
         .filter(e => !failedViews.has(e.Name))
-        .map(e => PlanEntityFieldSync(rows.get(NormalizeUUID(e.ID)) ?? [], FieldPlanFor(run, e.Name), schema, dialect));
+        .map(e => PlanEntityFieldSync(rows.get(NormalizeUUID(e.ID)) ?? [], { ...FieldPlanFor(run, e.Name), Unfinished: unfinished(e) }, schema, dialect));
     return { Statements: results.flatMap(r => r.Statements), Failures: results.flatMap(r => r.Failures) };
 }
 

@@ -10,7 +10,7 @@ import { DeclarationError, type ColumnPlatform } from '../Database/declared-colu
 import { ComposeColumnSQL, UniqueSources, type ColumnSQLContext, type SourceEntity, type ViewColumn } from '../Database/declared-columns/column-sql';
 import { ColumnKindOf, EntityForTable, SourceEntityOf } from '../Database/declared-columns/view-columns';
 import {
-    AlterStatements, ExpressionTypeSQL, PlanComputedColumns, SQLServerChangeSQL, TableColumnsSQL,
+    AlterStatements, ExpressionTypeSQL, PlanComputedColumns, TableColumnsSQL,
     type ColumnChange, type ComputedColumnInputs,
 } from '../Database/declared-columns/computed-columns';
 import { restoreMetadata, useMetadata } from './fixtures/declared-columns';
@@ -224,7 +224,7 @@ describe('PlanComputedColumns', () => {
     const applied = (c: IDeclaredColumn): [string, IDeclaredColumnRecord] => [c.Name, { Declaration: c, Sources: [] }];
     const table = (Name: string, IsComputed = true) => ({ Name, IsComputed, Type: 'nvarchar' });
     const plan = (inputs: Partial<ComputedColumnInputs>) => PlanComputedColumns({
-        EntityName: 'Cats', Platform: 'sqlserver', Declared: [], Removed: [], TableColumns: [], Fields: [], Records: new Map(), ...inputs,
+        EntityName: 'Cats', Platform: 'sqlserver', Declared: [], TableColumns: [], Fields: [], Records: new Map(), ...inputs,
     });
 
     it('adds a column the table does not have; a view column is not the table\'s concern', () => {
@@ -257,27 +257,6 @@ describe('PlanComputedColumns', () => {
         expect(result.Actions).toEqual([]);
         expect(result.Errors[0].message).toContain('matches a column the table already has');
     });
-
-    it('drops a removed computed column and one that moved to the view', () => {
-        const result = plan({
-            Declared: [column('Moved', 'Name', false)],
-            Removed: ['Gone'],
-            TableColumns: [table('Moved'), table('GONE')],
-            Records: new Map([applied(column('Gone')), applied(column('Moved'))]),
-        });
-        expect(result.Actions).toEqual([{ Kind: 'drop', Name: 'GONE' }, { Kind: 'drop', Name: 'Moved' }]);
-    });
-
-    it('never drops a column it did not add, or one still declared Computed', () => {
-        const result = plan({
-            Declared: [column('Kept')],
-            Removed: ['Theirs', 'Plain', 'ViewOnly', 'Kept'],
-            TableColumns: [table('Theirs'), table('Plain', false), table('Kept')],
-            Fields: ['Kept'],
-            Records: new Map([applied(column('Plain')), applied(column('ViewOnly')), applied(column('Kept'))]),
-        });
-        expect(result.Actions).toEqual([]);
-    });
 });
 
 describe('computed column statements', () => {
@@ -300,14 +279,6 @@ describe('computed column statements', () => {
 
     it('a drop alone adds nothing', () => {
         expect(AlterStatements({ ...change, Add: undefined }, 'sqlserver', tsql)).toEqual(['ALTER TABLE [app].[Cat] DROP COLUMN [Label]']);
-    });
-
-    it('SQL Server runs one statement as it is, and two in one transaction with quotes doubled', () => {
-        expect(SQLServerChangeSQL(['A'])).toBe('A');
-        const sql = SQLServerChangeSQL(AlterStatements(change, 'sqlserver', tsql));
-        expect(sql).toMatch(/^SET XACT_ABORT ON;\nBEGIN TRANSACTION;/);
-        expect(sql).toContain("EXEC(N'ALTER TABLE [app].[Cat] ADD [Label] AS (N''a'')');");
-        expect(sql.endsWith('COMMIT TRANSACTION')).toBe(true);
     });
 
     it('reads the catalog of each database, escaping the table name', () => {

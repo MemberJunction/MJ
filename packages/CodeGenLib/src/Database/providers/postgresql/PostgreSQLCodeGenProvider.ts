@@ -1,4 +1,4 @@
-import { AlterStatements, type ColumnChange } from '../../declared-columns/computed-columns';
+import type { ColumnChange, ColumnTarget, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -11,7 +11,7 @@ import {
     MaterializedColumnSpec,
     PhasedExecutionResult,
     DataSourceResult,
-    ExcludedBaseViewFieldNames,
+    OmittedTableColumns,
     OrderAlternateBaseViewsTopologically,
 } from '../../codeGenDatabaseProvider';
 import { configInfo, MjCoreSchema } from '../../../Config/config';
@@ -35,7 +35,8 @@ import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
 import path from 'path';
-import { AlterColumnUnderViews, ExecuteWithFallback } from './viewFallback';
+import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL } from './computedColumnChange';
+import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
 
 const pgDialect = new PostgreSQLDialect();
@@ -272,22 +273,12 @@ WHERE con.contype = 'f'
 
     // ─── BASE VIEWS ──────────────────────────────────────────────────────
 
-    override async ApplyComputedColumnChange(_pool: CodeGenConnection, change: ColumnChange, regeneratedViews: ReadonlySet<string>): Promise<void> {
-        const statements = AlterStatements(change, 'postgresql', pgDialect);
-        const client = await this.acquireCodeGenClient();
-        try {
-            await AlterColumnUnderViews({
-                Client: client,
-                Schema: change.Schema,
-                Table: change.Table,
-                Column: change.Column,
-                Statements: statements,
-                Regenerated: regeneratedViews,
-            });
-        } finally {
-            client.release();
-        }
-        await SQLLogging.AppendToSQLLogFile(statements.map(s => `${s};`).join('\n'), `SQL text for declared computed column ${change.Schema}.${change.Table}.${change.Column}`);
+    override ComputedColumnChangeSQL(change: ColumnChange): string {
+        return PostgreSQLColumnChangeSQL(change);
+    }
+
+    override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
+        return PostgreSQLColumnBlockerSQL(target, writtenViews);
     }
 
     override GenerateDeclaredViewProbeSQL(context: BaseViewGenerationContext): string | null {
@@ -3557,13 +3548,9 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     private buildBaseViewSelectParts(context: BaseViewGenerationContext, alias: string): string {
         // parentFieldsSelect and rootFieldsSelect have leading commas (e.g. ",\n    Field AS Alias").
         // relatedFieldsSelect does NOT have a leading comma for the first field (starts with "\n    Field...").
-        // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
-        // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
-        let select = this.baseTableSelectList(
-            context.entity,
-            alias,
-            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? [])
-        );
+        // `alias.*` unless the view leaves out a column of the base table, in which case the others
+        // are enumerated instead. See baseTableSelectList / OmittedTableColumns.
+        let select = this.baseTableSelectList(context.entity, alias, OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []));
         if (context.parentFieldsSelect) select += context.parentFieldsSelect;
         if (context.relatedFieldsSelect) select += `,${context.relatedFieldsSelect}`;
         if (context.rootFieldsSelect) select += context.rootFieldsSelect;

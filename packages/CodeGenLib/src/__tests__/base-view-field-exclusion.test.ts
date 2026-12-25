@@ -144,6 +144,22 @@ describe('base view emission — the star survives unless something is excluded'
         expect(sql).toContain('i."Number"');
     });
 
+    it('keeps a computed column of the table, and leaves out one an IS-A parent has', () => {
+        SetBaseViewExclusionsPermitted(true);
+        configInfo.baseViewExcludedFields = [SNAPSHOT];
+        const computed = { IsVirtual: true, IsComputed: true };
+        const spec = (id: string, name: string, extra: Record<string, unknown>, fields: Record<string, unknown>[]) => new EntityInfo({
+            ID: id, Name: name, SchemaName: 'app', BaseTable: name, BaseTableCodeName: name, BaseView: `vw${name}`, EntityFields: [field('ID', 1, { IsPrimaryKey: true }), ...fields], ...extra,
+        });
+        const parent = spec('p-1', 'Papers', {}, [field('Slug', 2, computed)]);
+        const child = spec('c-1', 'Bills', {}, [field(SNAPSHOT, 2), field('Upper', 3, computed), field('Slug', 4, computed)]);
+        vi.spyOn(child, 'ParentChain', 'get').mockReturnValue([parent]);
+        const sql = new SQLServerCodeGenProvider().generateBaseView(emptyContext(child));
+        expect(sql).toContain('[Upper]');
+        expect(sql).not.toContain('[Slug]');
+        expect(sql).not.toContain(SNAPSHOT);
+    });
+
     it('falls back to alias.* rather than emitting a zero-column view', () => {
         SetBaseViewExclusionsPermitted(true);
         configInfo.baseViewExcludedFields = ['ID', 'Number', 'Total', SNAPSHOT];

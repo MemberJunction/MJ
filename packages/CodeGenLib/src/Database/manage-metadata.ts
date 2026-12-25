@@ -49,7 +49,8 @@ import { CanonicalJSONStringify, DeepEqualJSON } from "../Misc/util";
 import { TrimTrailingStatementTerminators } from "../Misc/sql_text";
 import { SQLLogging } from "../Misc/sql_logging";
 import { DeclaredColumnRun } from './declared-columns/declared-column-run';
-import { ApplyComputedColumns, ApplyFieldSettings, WriteColumnRecords, type DeclaredMetadataContext } from './declared-columns/metadata-pass';
+import { ViewsWithTableOf } from './declared-columns/computed-removals';
+import { ApplyComputedColumns, ApplyFieldSettings, type DeclaredMetadataContext } from './declared-columns/metadata-pass';
 import type { FieldRow } from './declared-columns/field-settings';
 import { ConfigEntityIndex, DedupeRelatedEntities, DesiredOrganicKey, OrganicKeyNeedsUpdate, OrganicKeyRelatedRowKey, OrganicKeyRelatedRowNeedsUpdate, OrganicKeyRelatedRowValues, OrganicKeyRowKey, OrganicKeyRowValues } from "./organic-key-sync";
 import { AIEngine } from "@memberjunction/aiengine";
@@ -504,7 +505,7 @@ type SchemaInfoRecord = {
 /**
  * Reason why an entity requires late-phase view regeneration.
  */
-export type ViewRegenReason = 'Geocoding';
+export type ViewRegenReason = 'Geocoding' | 'InheritedComputedColumn';
 
 /**
  * Entry in the late-phase view regeneration list.
@@ -3418,7 +3419,6 @@ export class ManageMetadataBase {
       if (run.IsEmpty) {
          return null;
       }
-      const regenerated = new Set(md.Entities.filter(e => e.BaseViewGenerated || e.HasLayeredBaseView).map(e => `${e.SchemaName}.${e.GeneratedViewName}`));
       return {
          Run: run,
          Schema: MjCoreSchema(),
@@ -3426,25 +3426,37 @@ export class ManageMetadataBase {
          Database: {
             Query: async sql => (await pool.query(sql)).recordset as FieldRow[],
             Execute: async (sql, description) => { await SQLLogging.LogSQLAndExecute(pool, sql, description); },
-            ApplyColumnChange: change => this.dbProvider.ApplyComputedColumnChange(pool, change, regenerated),
+            ApplyColumnChange: change => this.dbProvider.ApplyComputedColumnChange(pool, change),
          },
       };
    }
 
-   /** Returns false, with every problem logged, when a declaration cannot be applied. */
+   /**
+    * Puts the declared computed columns in their tables, and logs every problem. Returns false when a
+    * declaration cannot work, so nothing was changed. When only the change of a table failed, the
+    * others are in place and the pass must go on: their fields still need records.
+    */
    protected async applyDeclaredComputedColumns(context: DeclaredMetadataContext): Promise<boolean> {
       const computed = await ApplyComputedColumns(context);
-      if (context.Run.Errors.length > 0) {
-         for (const error of context.Run.Errors) logError(error.message);
-         return false;
-      }
+      for (const error of context.Run.Errors) logError(error.message);
+      if (computed === null) return false;
       // A new column's field row is inserted with its record.
       ManageMetadataBase.PendingDeclaredFields = new Map(computed.Records.map(({ Entity, Field, Record }) => [
          ManageMetadataBase.DeclaredFieldKey(Entity.ID, Field),
          { Configuration: JSON.stringify({ DeclaredColumn: Record }) },
       ]));
-      const rewritten = await WriteColumnRecords(context, computed);
-      ManageMetadataBase.addNewEntitiesToModifiedList([...computed.Changed, ...rewritten]);
+      // An IS-A child's view selects the column from the same table.
+      const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+      for (const { Entity } of computed.Records) {
+         const views = ViewsWithTableOf(Entity, md.Entities)
+            .filter(e => !configInfo.excludeSchemas?.some(s => s.toLowerCase() === e.SchemaName.toLowerCase())).map(e => e.Name);
+         ManageMetadataBase.AddNewEntitiesToModifiedList(views);
+         // Where views do not follow their table, the parent gets the field only once its own view is written.
+         if (this.dbProvider.NeedsViewRefresh) continue;
+         for (const child of views.filter(name => name !== Entity.Name)) {
+            ManageMetadataBase.AddEntityRequiringViewRegen(child, 'InheritedComputedColumn');
+         }
+      }
       return true;
    }
 
@@ -3575,6 +3587,9 @@ export class ManageMetadataBase {
       const declared = await this.createDeclaredMetadataContext(pool);
       if (declared && !await this.applyDeclaredComputedColumns(declared)) {
          return false;
+      }
+      if (declared && declared.Run.Errors.length > 0) {
+         bSuccess = false;
       }
       logStatus('   Managing entity fields...');
       // note that we skip Advanced Generation here because we do it again later when the manageSQLScriptsAndExecution occurs in SQLCodeGen class

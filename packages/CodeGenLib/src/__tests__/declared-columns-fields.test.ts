@@ -9,7 +9,7 @@ import type { IDeclaredColumnField, IDeclaredColumnRecord } from '@memberjunctio
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
 import { CanonicalJSON, MergeFieldConfiguration, PlanFieldChanges } from '../Database/declared-columns/field-settings';
 import {
-    PlanCombinedRecords, PlanEntityFieldSync, SQLLiteral, UpdateFieldSQL, type EntityFieldPlan,
+    ClearRecordSQL, PlanCombinedRecords, PlanEntityFieldSync, SQLLiteral, UpdateFieldSQL, type EntityFieldPlan,
 } from '../Database/declared-columns/field-sync';
 import { OrderViews, ViewCycleError, type ViewDependency } from '../Database/declared-columns/view-order';
 import { fieldRow, record } from './fixtures/declared-columns';
@@ -112,8 +112,9 @@ describe('field statements', () => {
     });
 
     it('builds the UPDATE for each database', () => {
-        expect(UpdateFieldSQL('id1', { IsNameField: true }, '__mj', tsql)).toBe("UPDATE [__mj].[EntityField] SET [IsNameField] = 1 WHERE [ID] = 'id1'");
-        expect(UpdateFieldSQL('id1', { IsNameField: true }, '__mj', pg)).toContain('"IsNameField" = true WHERE "ID" = \'id1\'');
+        const key = { EntityID: 'e1', Name: "It's" };
+        expect(UpdateFieldSQL(key, { IsNameField: true }, '__mj', tsql)).toBe("UPDATE [__mj].[EntityField] SET [IsNameField] = 1 WHERE [EntityID] = 'e1' AND [Name] = 'It''s'");
+        expect(UpdateFieldSQL(key, { IsNameField: true }, '__mj', pg)).toContain('"IsNameField" = true WHERE "EntityID" = \'e1\' AND "Name" = \'It\'\'s\'');
     });
 });
 
@@ -150,18 +151,27 @@ describe('PlanEntityFieldSync', () => {
         const rows = [fieldRow('Label'), fieldRow('Title', { IsNameField: true }), fieldRow('Pinned', { IsNameField: 1, AutoUpdateIsNameField: 0 })];
         const result = sync(rows, plan({ Settings: new Map([['label', { IsNameField: true }]]) }));
         expect(result.Statements).toHaveLength(2);
-        expect(result.Statements[1]).toContain("[IsNameField] = 0 WHERE [ID] = 'row-Title'");
+        expect(result.Statements[1]).toContain("[IsNameField] = 0 WHERE [EntityID] = 'e' AND [Name] = 'Title'");
     });
 
     it('moves the name from one declared column to another, leaving one name field', () => {
         const rows = [fieldRow('Old', { IsNameField: true, AutoUpdateIsNameField: false }), fieldRow('Label')];
         const result = sync(rows, plan({ Columns: ['Old', 'Label'], Settings: new Map([['label', { IsNameField: true }]]) }));
-        expect(result.Statements[0]).toContain("[IsNameField] = 0 WHERE [ID] = 'row-Old'");
+        expect(result.Statements[0]).toContain("[IsNameField] = 0 WHERE [EntityID] = 'e' AND [Name] = 'Old'");
     });
 
     it('removes a record nothing plans any more', () => {
         const result = sync([fieldRow('Agent', { Configuration: record([['Agents', 'Label']]) })], plan());
         expect(result.Statements[0]).toContain('[Configuration] = NULL');
+    });
+
+    it('leaves the record of a removed declared column, and of a column whose change is not finished', () => {
+        const old = record([['Cats', 'Secret']], { Declaration: newRecord.Declaration });
+        expect(sync([fieldRow('Gone', { Configuration: old })], plan()).Statements).toEqual([]);
+        const half = plan({ Settings: new Map([['label', { Description: 'd' }]]), Records: new Map([['label', newRecord]]), Unfinished: new Set(['label']) });
+        const [statement] = sync([fieldRow('Label', { Configuration: old })], half).Statements;
+        expect(statement).toContain('[Description]');
+        expect(statement).not.toContain('[Configuration]');
     });
 
     it('merges the declaration\'s other Configuration keys and reports an unreadable stored value', () => {
@@ -193,6 +203,15 @@ describe('PlanCombinedRecords (saved before a view is rewritten)', () => {
 
     it('stops rather than overwrite an unreadable Configuration', () => {
         expect(() => run([fieldRow('Label', { Configuration: '{bad' })])).toThrow('not a JSON object');
+    });
+});
+
+describe('ClearRecordSQL', () => {
+    it('takes only the record away, and writes nothing when there is none', () => {
+        const row = fieldRow('Label', { Configuration: JSON.stringify({ Clone: {}, DeclaredColumn: newRecord }) });
+        expect(ClearRecordSQL(row, '__mj', tsql)).toBe(`UPDATE [__mj].[EntityField] SET [Configuration] = '{"Clone":{}}' WHERE [EntityID] = 'e' AND [Name] = 'Label'`);
+        expect(ClearRecordSQL(fieldRow('Label', { Configuration: JSON.stringify({ DeclaredColumn: newRecord }) }), '__mj', tsql)).toContain('[Configuration] = NULL');
+        expect(ClearRecordSQL(fieldRow('Label'), '__mj', tsql)).toBeNull();
     });
 });
 

@@ -12,8 +12,9 @@ EXEC [${flyway:defaultSchema}].spUpdateSchemaInfoFromDatabase @ExcludedSchemaNam
 
 /* The prune procedure is defined here, not in a versioned migration: versioned migrations must not
    name it (check-migration-no-prune.mjs), and this script runs after all of them, just before the call.
-   It keeps the EntityField row of a column declared in additionalSchemaInfo.json, which CodeGen records
-   in EntityField.Configuration (DeclaredColumn.DeclaredIn); CodeGen, and so the file, may be absent. */
+   It keeps the EntityField row of every declared column. CodeGen records the declaration in
+   EntityField.Configuration (DeclaredColumn.Declaration) and clears it when it has finished removing
+   the column; until then a migrate must not delete the field and its permission rules. */
 GO
 CREATE OR ALTER PROC [${flyway:defaultSchema}].[spDeleteUnneededEntityFields]
     @ExcludedSchemaNames NVARCHAR(MAX),
@@ -88,9 +89,8 @@ SELECT ef.* INTO #DeletedFields
       ef.Name = actual.EntityFieldName
     WHERE
       actual.column_id IS NULL AND
-      -- A column declared in additionalSchemaInfo.json keeps its field: a migrate runs without that
-      -- file. CodeGen clears the record when the declaration is retracted.
-      NOT (ISJSON(ef.Configuration) = 1 AND ISNULL(JSON_VALUE(ef.Configuration, '$.DeclaredColumn.DeclaredIn'), '') = 'File')
+      -- Only CASE guarantees that text that is not JSON is never read as JSON.
+      CASE WHEN ISJSON(ef.Configuration) = 1 THEN JSON_QUERY(ef.Configuration, '$.DeclaredColumn.Declaration') END IS NULL
 
 UPDATE ${flyway:defaultSchema}.Entity SET __mj_UpdatedAt=GETUTCDATE() WHERE ID IN
 (

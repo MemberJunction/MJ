@@ -1,23 +1,25 @@
 /**
- * What declarations need before entity fields are read and views are written: computed columns in
- * the tables, removed columns' records cleared, and the `Fields` settings that shape views.
+ * What declarations need before entity fields are read and views are written: computed columns added
+ * to the tables or changed there, and the `Fields` settings that shape views. A column that leaves is
+ * left alone here: its views go first (`computed-removals.ts`).
  */
 import type { EntityInfo, IDeclaredColumnRecord } from '@memberjunction/core';
+import { NormalizeUUID } from '@memberjunction/global';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import {
     DROP_COMPUTED_ADVICE,
     ExpressionTypeSQL,
     PlanComputedColumns,
-    TableColumnsSQL,
+    LoadTableColumns,
     type ColumnChange,
     type ComputedColumnAction,
     type TableColumn,
 } from './computed-columns';
 import type { ViewColumn } from './column-sql';
-import type { DeclaredColumnRun, EntityColumns } from './declared-column-run';
-import { LoadFieldRows } from './declared-column-pass';
-import { MergeFieldConfiguration, PlanFieldChanges, type FieldRow } from './field-settings';
-import { UpdateFieldSQL } from './field-sync';
+import { RecordsOf, type DeclaredColumnRun, type EntityColumns } from './declared-column-run';
+import { LoadFieldRows, NewRecordSQL } from './declared-column-pass';
+import { PlanFieldChanges, type FieldRow } from './field-settings';
+import { CombinedRecordSQL, UpdateFieldSQL } from './field-sync';
 import { ColumnKindOf } from './view-columns';
 
 /** The database work this step needs, so it can run against a stand-in. */
@@ -39,18 +41,14 @@ export interface DeclaredMetadataContext {
 interface PreparedChange {
     Entity: EntityInfo;
     Change: ColumnChange;
-    Record?: IDeclaredColumnRecord;
+    Record: IDeclaredColumnRecord;
 }
 
 const lower = (name: string): string => name.toLowerCase();
 
 const hasTable = (entity: EntityInfo): boolean => !entity.VirtualEntity && !entity.ExternalDataSourceID;
 
-const recordsOf = (entity: EntityInfo): Map<string, IDeclaredColumnRecord> =>
-    new Map(entity.Fields.flatMap(f => {
-        const record = f.ConfigurationObject?.DeclaredColumn;
-        return record ? [[f.Name, record] as const] : [];
-    }));
+const textOf = (e: unknown): string => e instanceof Error ? e.message : String(e);
 
 /** A computed expression reads bare table columns; other computed columns are not readable. */
 function tableViewColumns(context: DeclaredMetadataContext, entity: EntityInfo, columns: TableColumn[]): Map<string, ViewColumn> {
@@ -76,7 +74,6 @@ async function prepareChange(
 ): Promise<PreparedChange | null> {
     const { Entity: entity } = declared;
     const target = { Schema: entity.SchemaName, Table: entity.BaseTable };
-    if (action.Kind === 'drop') return { Entity: entity, Change: { ...target, Column: action.Name, Drop: true } };
     const name = action.Column.Name;
     const resolved = declared.Columns.find(c => c.Column === action.Column)!;
     const errorsBefore = context.Run.Errors.length;
@@ -101,28 +98,22 @@ async function prepareChange(
         };
     }
     catch (e) {
-        context.Run.AddError(entity.Name, name, `${e instanceof Error ? e.message : String(e)} ${DROP_COMPUTED_ADVICE}`);
+        context.Run.AddError(entity.Name, name, `${textOf(e)} ${DROP_COMPUTED_ADVICE}`);
         return null;
     }
 }
 
 async function prepareEntity(context: DeclaredMetadataContext, declared: EntityColumns): Promise<PreparedChange[]> {
     const { Entity: entity } = declared;
-    if (!hasTable(entity) || (declared.Columns.length === 0 && declared.Removed.length === 0)) return [];
-    const sql = TableColumnsSQL(entity.SchemaName, entity.BaseTable, context.Run.Platform, context.Dialect);
-    const columns = (await context.Database.Query(sql)).map(row => ({
-        Name: String(row.Name),
-        IsComputed: row.IsComputed === true || row.IsComputed === 1,
-        Type: String(row.Type),
-    }));
+    if (!hasTable(entity) || !declared.Columns.some(c => c.Column.Computed)) return [];
+    const columns = await LoadTableColumns(sql => context.Database.Query(sql), entity.SchemaName, entity.BaseTable, context.Run.Platform, context.Dialect);
     const plan = PlanComputedColumns({
         EntityName: entity.Name,
         Platform: context.Run.Platform,
         Declared: declared.Columns.map(c => c.Column),
-        Removed: declared.Removed,
         TableColumns: columns,
         Fields: entity.Fields.map(f => f.Name),
-        Records: recordsOf(entity),
+        Records: RecordsOf(entity),
     });
     for (const error of plan.Errors) context.Run.AddError(error.EntityName, error.ColumnName, error.Reason);
     const prepared: PreparedChange[] = [];
@@ -134,64 +125,56 @@ async function prepareEntity(context: DeclaredMetadataContext, declared: EntityC
 }
 
 export interface ComputedColumnResult {
-    /** Entities whose table changed. */
-    Changed: string[];
-    /** The records the new columns' field rows are to be created with. */
+    /** The columns added or changed, each with the record its field row is created with when it is new. */
     Records: { Entity: EntityInfo; Field: string; Record: IDeclaredColumnRecord }[];
 }
 
+const rowOf = (rows: ReadonlyMap<string, FieldRow[]>, entity: EntityInfo, field: string): FieldRow | undefined =>
+    rows.get(NormalizeUUID(entity.ID))?.find(r => lower(String(r.Name)) === lower(field));
+
 /**
- * Brings the tables' computed columns in line with the declarations. Every declaration is composed
- * first, so one that cannot work leaves every table as it was. Problems are kept in `Run.Errors`.
+ * Makes one change. The record goes first, because the new expression is live as soon as the table
+ * has it: the old sources stay in the record until the view is written (design §4).
  */
-export async function ApplyComputedColumns(context: DeclaredMetadataContext): Promise<ComputedColumnResult> {
-    const result: ComputedColumnResult = { Changed: [], Records: [] };
-    const prepared: PreparedChange[] = [];
-    for (const declared of context.Run.Declaring) prepared.push(...await prepareEntity(context, declared));
-    if (context.Run.Errors.length > 0) return result;
-    for (const { Entity: entity, Change: change, Record: record } of prepared) {
-        try {
-            await context.Database.ApplyColumnChange(change);
-        }
-        catch (e) {
-            context.Run.AddError(entity.Name, change.Column, `${e instanceof Error ? e.message : String(e)} ${DROP_COMPUTED_ADVICE}`);
-            continue;
-        }
-        result.Changed.push(entity.Name);
-        if (record) result.Records.push({ Entity: entity, Field: change.Column, Record: record });
+async function applyChange(context: DeclaredMetadataContext, prepared: PreparedChange, row: FieldRow | undefined): Promise<void> {
+    const { Entity: entity, Change: change, Record: record } = prepared;
+    const save = async (sql: string | null, description: string): Promise<void> => {
+        if (sql !== null) await context.Database.Execute(sql, description);
+    };
+    const before = row
+        ? CombinedRecordSQL(row, record, 'stored', context.Schema, context.Dialect)
+        : NewRecordSQL(entity, change.Column, { DeclaredColumn: record }, context.Schema, context.Dialect);
+    await save(before, `SQL text to save the sources of ${entity.Name}.${change.Column} before its table changes`);
+    await context.Database.ApplyColumnChange(change);
+    if (row) {
+        await save(CombinedRecordSQL(row, record, 'next', context.Schema, context.Dialect), `SQL text to record the new declaration of ${entity.Name}.${change.Column}`);
     }
-    return result;
 }
 
 /**
- * Writes the records of replaced computed columns, and clears the record of every removed column:
- * a record is what keeps a file-declared field from being deleted.
+ * Adds the declared computed columns to the tables, and changes those whose expression changed.
+ * Every declaration is composed first: when one cannot work, the result is null and every table is as
+ * it was. After that a failed change does not stop the others. Problems are kept in `Run.Errors`.
  */
-export async function WriteColumnRecords(context: DeclaredMetadataContext, computed: ComputedColumnResult): Promise<string[]> {
-    const changes = new Map<EntityInfo, Map<string, IDeclaredColumnRecord | null>>();
-    const set = (entity: EntityInfo, field: string, record: IDeclaredColumnRecord | null): void => {
-        const forEntity = changes.get(entity) ?? new Map<string, IDeclaredColumnRecord | null>();
-        forEntity.set(lower(field), record);
-        changes.set(entity, forEntity);
-    };
-    for (const { Entity, Removed } of context.Run.Declaring) for (const name of Removed) set(Entity, name, null);
-    for (const { Entity, Field, Record } of computed.Records) set(Entity, Field, Record);
-    const rows = await LoadFieldRows(sql => context.Database.Query(sql), [...changes.keys()], context.Schema, context.Dialect);
-    const changed: string[] = [];
-    for (const [entity, records] of changes) {
-        for (const row of [...rows.values()].flat().filter(r => lower(String(r.EntityID)) === lower(entity.ID))) {
-            const record = records.get(lower(String(row.Name)));
-            if (record === undefined) continue;
-            const stored = typeof row.Configuration === 'string' ? row.Configuration : null;
-            const merged = MergeFieldConfiguration(stored, { DeclaredColumn: record });
-            if (merged === undefined) continue;
-            await context.Database.Execute(
-                UpdateFieldSQL(String(row.ID), { Configuration: merged }, context.Schema, context.Dialect),
-                'SQL text to update a declared column record');
-            changed.push(entity.Name);
+export async function ApplyComputedColumns(context: DeclaredMetadataContext): Promise<ComputedColumnResult | null> {
+    const result: ComputedColumnResult = { Records: [] };
+    const prepared: PreparedChange[] = [];
+    for (const declared of context.Run.Declaring) prepared.push(...await prepareEntity(context, declared));
+    if (context.Run.Errors.length > 0) return null;
+    const entities = [...new Set(prepared.map(p => p.Entity))];
+    const rows = await LoadFieldRows(sql => context.Database.Query(sql), entities, context.Schema, context.Dialect);
+    for (const change of prepared) {
+        const { Entity: entity, Change: { Column: field }, Record: record } = change;
+        try {
+            await applyChange(context, change, rowOf(rows, entity, field));
         }
+        catch (e) {
+            context.Run.AddError(entity.Name, field, `${textOf(e)} ${DROP_COMPUTED_ADVICE}`);
+            continue;
+        }
+        result.Records.push({ Entity: entity, Field: field, Record: record });
     }
-    return changed;
+    return result;
 }
 
 /**
@@ -210,7 +193,7 @@ export async function ApplyFieldSettings(context: DeclaredMetadataContext): Prom
             const { Sets } = PlanFieldChanges(row, setting.Field);
             if (Object.keys(Sets).length === 0) continue;
             await context.Database.Execute(
-                UpdateFieldSQL(String(row.ID), Sets, context.Schema, context.Dialect),
+                UpdateFieldSQL({ EntityID: entity.ID, Name: String(row.Name) }, Sets, context.Schema, context.Dialect),
                 `SQL text to apply declared settings of ${entity.Name}.${setting.Name}`);
             changed.push(entity.Name);
         }
