@@ -343,10 +343,12 @@ export function ScoreLogprobDistribution(
     if (!firstToken) {
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }
-    // Validate the emitted token's own logprob independently of top_logprobs (M4).
+    // Validate the emitted token's own logprob independently of top_logprobs (M4) —
+    // reject missing, null, non-numeric, NaN, Infinity, or positive emitted logprobs.
     if (
-        typeof firstToken.logprob === 'number' &&
-        (!Number.isFinite(firstToken.logprob) || firstToken.logprob > LOGPROB_POSITIVE_TOLERANCE)
+        typeof firstToken.logprob !== 'number' ||
+        !Number.isFinite(firstToken.logprob) ||
+        firstToken.logprob > LOGPROB_POSITIVE_TOLERANCE
     ) {
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }

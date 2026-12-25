@@ -283,12 +283,13 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 /** How the live element at a recorded selector compares with the recorded element. */
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
-/** Semantic operator/directional symbols that invert meaning when swapped (e.g. "Zoom +" vs "Zoom -", "Add ⬆" vs "Add ⬇"). */
+/** Semantic operator/directional symbols that invert meaning when swapped on both sides (e.g. "Zoom +" vs "Zoom -", "Sort ⬆" vs "Sort ⬇"). */
 const IDENTITY_OPERATOR_SYMBOL_RE = /\p{S}+|[+\-#*/<>=%&!?]+/gu;
 
-/** Return semantic operator/directional symbol tokens present in a control label. */
+/** Return semantic operator/directional symbol tokens present in a control label, ignoring numeric signs like "-3%". */
 function extractIdentityOperatorSymbols(text: string): string[] {
-    return text.match(IDENTITY_OPERATOR_SYMBOL_RE) ?? [];
+    const withoutSignedNumbers = text.replace(/[+-](?=\d)/g, '');
+    return withoutSignedNumbers.match(IDENTITY_OPERATOR_SYMBOL_RE) ?? [];
 }
 
 /** Share of words two names have in common, from 0 to 1. Numbers and time-of-day markers do not count when other words exist. */
@@ -340,11 +341,12 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     if (!target.Name || fold(live.Name) === fold(target.Name)) {
         return 'confirmed';
     }
-    // Preserve semantic operator/directional symbol agreement (H5): "Zoom +" and "Zoom -"
-    // or "Sort ⬆" and "Sort ⬇" are distinct opposite controls, never "similar".
+    // Preserve semantic operator/directional symbol agreement when BOTH labels carry symbols (H5/M2):
+    // "Zoom +" vs "Zoom -" or "Sort ⬆" vs "Sort ⬇" are opposite controls, while one-sided
+    // sort/dirty markers ("Name" -> "Name ↑", "Save" -> "Save *") and numeric signs ("5%" -> "-3%") stay similar.
     const liveOps = extractIdentityOperatorSymbols(live.Name ?? '');
     const targetOps = extractIdentityOperatorSymbols(target.Name);
-    if ((liveOps.length > 0 || targetOps.length > 0) && (liveOps.length !== targetOps.length || liveOps.some((op, i) => op !== targetOps[i]))) {
+    if (liveOps.length > 0 && targetOps.length > 0 && (liveOps.length !== targetOps.length || liveOps.some((op, i) => op !== targetOps[i]))) {
         return 'different';
     }
     return nameSimilarity(live.Name ?? '', target.Name) >= SIMILAR_NAME_THRESHOLD ? 'similar' : 'different';

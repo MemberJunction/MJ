@@ -256,12 +256,14 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
     return result;
 }
 
-/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's token stream (rejecting split phrases like "Alice Wong and Bob Chen" for "Alice Chen"). */
+/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's filtered token stream (matching `ExtractAnchorTokens` stop-word/length filtering so "Bank of America", "Women's Health", and "John Q Smith" match while "Alice Wong and Bob Chen" is still rejected for "Alice Chen"). */
 function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
     if (!fieldText?.trim() || anchorTokens.length === 0) {
         return false;
     }
-    const fieldTokens = TokenizeControlText(fieldText);
+    const fieldTokens = TokenizeControlText(fieldText).filter(
+        token => (token.length >= MIN_MEANINGFUL_TOKEN_LENGTH || /^\p{N}+$/u.test(token)) && !ANCHOR_STOP_WORDS.has(token)
+    );
     if (fieldTokens.length < anchorTokens.length) {
         return false;
     }
@@ -275,6 +277,38 @@ function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, ancho
             }
         }
         if (matched) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * True when `targetEl` already shares a horizontal row band with an element in `allElements`
+ * that coherently matches the discriminating row-anchor tokens extracted from `anchorContext`.
+ */
+export function ElementHasRowAnchorMatch(
+    targetEl: InteractiveElement,
+    allElements: readonly InteractiveElement[],
+    anchorContext: string,
+    targetName?: string,
+    targetRole?: string
+): boolean {
+    if (!targetEl.BoundingBox || !anchorContext.trim()) {
+        return false;
+    }
+    const anchorTokens = ExtractAnchorTokens(anchorContext, targetName, targetRole);
+    if (anchorTokens.length === 0) {
+        return false;
+    }
+    for (const candidate of allElements) {
+        if (candidate.Selector === targetEl.Selector || !candidate.BoundingBox) {
+            continue;
+        }
+        if (!scopesAreCompatible(targetEl.Scope, candidate.Scope)) {
+            continue;
+        }
+        if (boxesShareRowBand(targetEl.BoundingBox, candidate.BoundingBox) && elementMatchesRowAnchor(candidate, anchorTokens)) {
             return true;
         }
     }

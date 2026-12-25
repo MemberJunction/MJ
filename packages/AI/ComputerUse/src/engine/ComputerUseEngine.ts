@@ -84,7 +84,7 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
-import { SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
+import { ElementHasRowAnchorMatch, ExtractAnchorTokens, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
 import { EvaluateVetoOnlySafety, MAX_DIALOG_SCAN_CHARS } from '../grounding/VetoOnlySafetyGate.js';
 import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
 import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
@@ -2435,7 +2435,8 @@ export class ComputerUseEngine {
             const reresolveOpts = this.buildReresolveOptions(undefined, traceStep.Instruction);
 
             // H2: When a positional selector still matches an identical twin's role+name (e.g. "Edit"
-            // after table sorting), verify strong row-anchor evidence before accepting it as confirmed.
+            // after table sorting), verify strong row-anchor evidence before accepting it as confirmed —
+            // including when the stale row is visible and the real row moved offscreen.
             if (identity === 'confirmed' && heal !== 'off' && recorded && reresolveOpts.EnableRowProximity && traceStep.Instruction) {
                 const reordered = this.settleConfirmedTwinByRow(recorded, elements, traceStep.Instruction);
                 if (reordered) {
@@ -2445,6 +2446,23 @@ export class ComputerUseEngine {
                     );
                     recorded.Selector = reordered.Selector;
                     return { elements, repointed: true, identity: 'confirmed' };
+                }
+                const liveConfirmed = recorded.Selector
+                    ? elements.find(e => e.Selector === recorded.Selector)
+                    : undefined;
+                const hasAnchorTokens = ExtractAnchorTokens(traceStep.Instruction, recorded.Name, recorded.Role).length > 0;
+                if (
+                    liveConfirmed &&
+                    hasAnchorTokens &&
+                    !ElementHasRowAnchorMatch(liveConfirmed, elements, traceStep.Instruction, recorded.Name, recorded.Role)
+                ) {
+                    const offscreenTwin = await this.findTargetInWholePage(recorded, traceStep.Instruction, true);
+                    if (offscreenTwin && offscreenTwin !== 'recorded-selector-valid' && offscreenTwin !== recorded.Selector) {
+                        const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+                        this.log(`Replay step ${stepNumber} — "${label}" moved to an offscreen row; re-pointed by row proximity`);
+                        recorded.Selector = offscreenTwin;
+                        return { elements, repointed: true, identity: 'confirmed' };
+                    }
                 }
             }
 
@@ -2710,8 +2728,8 @@ export class ComputerUseEngine {
             this.logControllerResponse(stepNumber, response);
 
             // Cancellation checkpoint: if Stop() aborted the controller
-            // call, don't execute its (now-stale, possibly empty) actions.
-            this.ensureNotCancelled();
+            // call (or a new run superseded this invocation), don't execute stale tools/actions.
+            this.ensureContextActive(context);
 
             // Strict policy: reject mixed tool-call + browser-action responses before executing anything (Plan §2)
             if (context.Params.StrictControlPolicy && response.ToolCalls.length > 0 && response.Actions.length > 0) {
@@ -2866,7 +2884,7 @@ export class ComputerUseEngine {
         // Execute tool calls
         if (response.ToolCalls.length > 0) {
             this.log(`Step ${stepNumber} — executing ${response.ToolCalls.length} tool calls`);
-            step.ToolCalls = await this.executeToolCalls(response.ToolCalls);
+            step.ToolCalls = await this.executeToolCalls(response.ToolCalls, context);
 
             // Log tool call results so failures are visible
             for (const tc of step.ToolCalls) {
@@ -3309,10 +3327,16 @@ export class ComputerUseEngine {
      * Tool failures are captured in the ToolCallRecord, not thrown.
      */
     private async executeToolCalls(
-        toolCalls: ControllerPromptResponse['ToolCalls']
+        toolCalls: ControllerPromptResponse['ToolCalls'],
+        context?: RunContext
     ): Promise<ToolCallRecord[]> {
         const records: ToolCallRecord[] = [];
         for (const call of toolCalls) {
+            if (context) {
+                this.ensureContextActive(context);
+            } else {
+                this.ensureNotCancelled();
+            }
             const record = await this.toolProvider.ExecuteToolCall(call);
             records.push(record);
         }
@@ -3339,12 +3363,13 @@ export class ComputerUseEngine {
         const results: ActionExecutionResult[] = [];
         const maxActions = context.Params.MaxActionsPerStep ?? DEFAULT_MAX_ACTIONS_PER_BATCH;
 
+        const adapter = context.Adapter ?? this.browserAdapter;
         for (const action of actions) {
             // Cancellation checkpoint: stop between actions so a Stop()
             // during a multi-action step releases the slot without running the rest.
-            this.ensureNotCancelled();
+            this.ensureContextActive(context);
 
-            const urlBefore = this.browserAdapter.CurrentUrl;
+            const urlBefore = adapter.CurrentUrl;
             const result = await this.executeSingleBrowserAction(action, context);
             results.push(result);
 
@@ -3353,7 +3378,7 @@ export class ComputerUseEngine {
             // Type can't fire into the wrong place), a mid-batch route change, a
             // page-changing action, or the per-step cap. Partial results are kept
             // and the reason is surfaced to the next step's summary.
-            const urlChanged = this.browserAdapter.CurrentUrl !== urlBefore;
+            const urlChanged = adapter.CurrentUrl !== urlBefore;
             const stop = EvaluateBatchStop({
                 actionType: action.Type,
                 success: result.Success,
@@ -3647,17 +3672,21 @@ export class ComputerUseEngine {
             return result;
         }
 
+        const adapter = context.Adapter ?? this.browserAdapter;
+
         // Apply auth for the target domain before navigating
         await this.authHandler.ApplyAuthForDomain(
             navDecision.Domain,
-            this.browserAdapter
+            adapter
         );
+        // Recheck originating run context after async auth before dispatching navigation (H1).
+        this.ensureContextActive(context);
 
-        const result = await this.browserAdapter.ExecuteAction(action);
+        const result = await adapter.ExecuteAction(action);
         result.DurationMs = performance.now() - startTime;
 
         // Update context URL after navigation
-        context.CurrentUrl = this.browserAdapter.CurrentUrl;
+        context.CurrentUrl = adapter.CurrentUrl;
 
         return result;
     }

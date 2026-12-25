@@ -1382,11 +1382,36 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         });
         expect(SettleTwinByRowProximity(orderEdits, [splitPhraseAnchor, ...orderEdits], 'Click Edit for Alice Chen', 'Edit')).toBeUndefined();
 
-        // H5: directional Unicode symbols & ClassifyTargetIdentity operator preservation
+        // Opus H1: row names containing stop-words or single-letter initials still match contiguously
+        for (const [label, instr] of [
+            ['Bank of America', 'Click Edit for Bank of America'],
+            ["Women's Health", "Click Edit for Women's Health"],
+            ['Smith and Jones', 'Click Edit for Smith and Jones'],
+            ['John Q Smith', 'Click Edit for John Q Smith'],
+            ['University of Texas', 'Click Edit for University of Texas'],
+        ] as const) {
+            const rowAnchor = makeEl({ Index: 0, Role: 'link', Name: label, Selector: '#org', BoundingBox: makeBox(10, 60, 220, 80) });
+            const matched = SettleTwinByRowProximity(orderEdits, [rowAnchor, ...orderEdits], instr, 'Edit');
+            expect(matched?.Element.Selector, label).toBe('#edit-8');
+        }
+
+        // H5 / Opus M2: opposing operators on both sides => 'different'; one-sided markers & numeric signs => 'similar'
         expect(AreControlNamesSynonymous('Add ⬆', 'Insert ⬇')).toBe(false);
         expect(AreControlNamesSynonymous('Add ⬆', 'Insert ⬆')).toBe(true);
         const zoomTarget = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Zoom +', Selector: '#zoom' });
         expect(ClassifyTargetIdentity(zoomTarget, [makeEl({ Index: 0, Role: 'button', Name: 'Zoom -', Selector: '#zoom' })])).toBe('different');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Name', Selector: '#col' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Name ↑', Selector: '#col' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Save', Selector: '#save' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Save *', Selector: '#save' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Revenue 5%', Selector: '#rev' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Revenue -3%', Selector: '#rev' })]
+        )).toBe('similar');
 
         // M3 & M4: conservative runner-up margin accounts for unobserved mass accumulating in B's bucket; emitted NaN rejected even with valid top_logprobs
         const idMap = new Map<string, InteractiveElement>([['A', orderEdits[0]], ['B', orderEdits[1]]]);
@@ -1406,6 +1431,18 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             idMap
         );
         expect(badEmitted.HasLogProbs).toBe(false);
+        for (const badVal of [null, undefined, '-0.01'] as unknown[]) {
+            const nonNumericEmitted = ScoreLogprobDistribution(
+                {
+                    token: 'A',
+                    logprob: badVal as number,
+                    bytes: null,
+                    top_logprobs: [{ token: 'A', logprob: -0.01, bytes: null }, { token: 'none', logprob: -6.0, bytes: null }],
+                },
+                idMap
+            );
+            expect(nonNumericEmitted.HasLogProbs, `logprob=${String(badVal)}`).toBe(false);
+        }
 
         // M6: zero maxChars returns empty string
         expect(SerializeInteractiveElements(orderEdits, undefined, 0, { TaskContext: 'Edit' })).toBe('');
@@ -1484,6 +1521,42 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         offStep.Precondition.WaitForTarget = true;
         await offEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'H2-offscreen', Steps: [offStep] }), makeFastParams(1700));
         expect(offAdapter.Clicked).toEqual(['#row60']);
+
+        // Astra H2 / Opus M1: mixed visible stale row (Bob #row40) + offscreen target row (Alice #row60) still re-points to #row60
+        const mixedAdapter = new OffscreenSortAdapter();
+        mixedAdapter.Visible = offAdapter.WholePage.slice(0, 2);
+        mixedAdapter.WholePage = offAdapter.WholePage;
+        const mixedEngine = new ComputerUseEngine();
+        mixedEngine.SetBrowserAdapter(mixedAdapter);
+        const mixedStep = new TraceStep();
+        mixedStep.Instruction = 'Click Delete for Alice Chen';
+        mixedStep.Action.Method = 'click';
+        mixedStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#row40' });
+        mixedStep.Precondition.WaitForTarget = true;
+        await mixedEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'H2-mixed', Steps: [mixedStep] }), makeFastParams(1700));
+        expect(mixedAdapter.Clicked).toEqual(['#row60']);
+
+        // Astra H1: Stop() during Navigate CustomCallback auth prevents Navigate ExecuteAction dispatch
+        const navAdapter = new OffscreenSortAdapter();
+        const navDispatchSpy = vi.spyOn(navAdapter, 'ExecuteAction');
+        const navEngine = new ComputerUseEngine();
+        navEngine.SetBrowserAdapter(navAdapter);
+        const navStep = new TraceStep();
+        navStep.Action.Method = 'navigate';
+        navStep.Action.Url = 'https://example.test/';
+        const navParams = makeFastParams(200);
+        navParams.Auth = {
+            Bindings: [{
+                Domains: ['*'],
+                Method: {
+                    Type: 'CustomCallback',
+                    Callback: async () => { navEngine.Stop(); },
+                },
+            }],
+        };
+        const navRes = await navEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'H1-nav', Steps: [navStep] }), navParams);
+        expect(navRes.Status).toBe('Cancelled');
+        expect(navDispatchSpy).not.toHaveBeenCalled();
 
         // M2 default llm mode: 40ms timeout + declining LLM must NOT fall back to premature synonym Preferences
         const llmGraceAdapter = new OffscreenSortAdapter();
