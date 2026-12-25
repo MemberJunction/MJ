@@ -699,16 +699,17 @@ async function runVerification() {
             if (notetakerInitial?.Status !== 'idle') {
                 throw new Error(`[notetaker] Expected initial Status="idle", got ${JSON.stringify(notetakerInitial)}`);
             }
+            const scratchpadWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
             const notetakerHudOpened = await page.evaluate(() => window.mjDesktopBridge.Notetaker.ToggleScratchpadHud());
             if (notetakerHudOpened !== true) {
                 throw new Error(`[notetaker] Expected ToggleScratchpadHud() === true, got ${notetakerHudOpened}`);
             }
-            const scratchpadPage = await waitForWindowMatching(
-                electronApp,
-                (p) => p.url().includes('/widget/notetaker-scratchpad-hud'),
-                LAUNCH_TIMEOUT_MS
-            );
-            attachCompanionDiagnostics(scratchpadPage, 'notetaker-scratchpad-hud');
+            const scratchpadPage = await scratchpadWindowPromise;
+            attachWindowCollectors(scratchpadPage, 'notetaker-scratchpad-hud');
+            await scratchpadPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            if (!scratchpadPage.url().includes('/widget/notetaker-scratchpad-hud')) {
+                throw new Error(`[notetaker] Unexpected Scratchpad HUD URL "${scratchpadPage.url()}"`);
+            }
             await scratchpadPage.waitForSelector('[data-testid="notetaker-scratchpad-hud"]', {
                 timeout: LAUNCH_TIMEOUT_MS,
             });
