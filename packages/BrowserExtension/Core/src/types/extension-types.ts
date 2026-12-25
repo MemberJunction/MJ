@@ -580,6 +580,22 @@ export interface BrowserContextRuleSpec {
 export type BrowserFacetCardFieldFormat = 'text' | 'date' | 'currency';
 
 /**
+ * Optional batched lookup resolved after Stage 2 facet rows return (for example,
+ * resolving `ProductID` -> `Name` on `MJ_BizApps_Orders: Event Products` when the facet view
+ * exposes only the foreign key ID).
+ */
+export interface BrowserFacetTitleLookupSpec {
+    /** Target entity to query in one batched `IN (...)` lookup (e.g. `'MJ_BizApps_Orders: Event Products'`). */
+    EntityName: string;
+    /** Column on each Stage 2 facet row holding the lookup key (e.g. `'ProductID'`). */
+    RowForeignKeyField: string;
+    /** Match column on the target lookup entity (e.g. `'ID'`). */
+    LookupKeyField: string;
+    /** Field on the target lookup entity containing the human-readable display title (e.g. `'Name'`). */
+    LookupTitleField: string;
+}
+
+/**
  * Declarative Cross-App Entity Facet (`BrowserEntityFacetSpec`) braided onto a matched Anchor Entity.
  */
 export interface BrowserEntityFacetSpec {
@@ -589,6 +605,8 @@ export interface BrowserEntityFacetSpec {
     ExtraFilter?: string;
     /** Optional client-side row filter applied after Stage 2 RunViews (defense-in-depth alongside ExtraFilter). */
     RowFilter?: (row: Record<string, unknown>) => boolean;
+    /** Optional batched lookup to resolve human-readable titles from a foreign key column on Stage 2 rows. */
+    TitleLookup?: BrowserFacetTitleLookupSpec;
     OrderBy?: string;
     MaxRecords?: number;
     /** Optional owning context provider key (e.g. `'bizapps-sales'`). */
@@ -598,7 +616,10 @@ export interface BrowserEntityFacetSpec {
     CardTemplate: {
         HeaderTitle: string;
         Icon?: string;
-        TitleField: string;
+        /** Column on the facet row holding the card title; may be omitted when `TitleLookup` resolves titles. */
+        TitleField?: string;
+        /** Plain-English fallback title used when neither `TitleLookup` nor `TitleField` yields a value (avoids showing raw GUIDs). */
+        FallbackTitle?: string;
         SubtitleField?: string;
         SubtitleFormat?: BrowserFacetCardFieldFormat;
         BadgeField?: string;

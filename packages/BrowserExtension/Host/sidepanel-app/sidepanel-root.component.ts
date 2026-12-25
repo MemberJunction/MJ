@@ -310,6 +310,8 @@ interface DynamicEntityFacetEntry {
   Key?: string;
   ApplicationName?: string;
   SourceApp?: string;
+  /** True when metadata explicitly declared `SourceApp` (suppresses key/entity ownership fallbacks). */
+  HasExplicitSourceApp?: boolean;
   AnchorEntityName?: string;
   ParentEntityName?: string;
   HeaderLabel?: string;
@@ -340,6 +342,15 @@ interface DynamicEntityFacetEntry {
 interface DynamicPlaybookEntry extends BrowserPlaybookDefinition {
   UrlPatterns?: string[];
   SourceApp?: string;
+  ApplicationName?: string;
+  HasExplicitSourceApp?: boolean;
+}
+
+interface DynamicAgentPromptInstructionEntry {
+  Instruction: string;
+  SourceApp?: string;
+  ApplicationName?: string;
+  HasExplicitSourceApp?: boolean;
 }
 
 const BROWSER_EXTENSION_TOOL_MANIFEST: ClientToolMetadata[] = [
@@ -3366,7 +3377,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private installedAppNames: string[] = [];
   private dynamicContextRules: DynamicContextRuleEntry[] = [];
   private dynamicEntityFacets: DynamicEntityFacetEntry[] = [];
-  private dynamicAgentPromptInstructions: string[] = [];
+  private dynamicAgentPromptInstructions: DynamicAgentPromptInstructionEntry[] = [];
   private instructionTemplateOverrides: SidePanelInstructionTemplateOverrides = {};
 
   /**
@@ -6736,6 +6747,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     FacetKey?: string;
     ApplicationName?: string;
     SourceApp?: string;
+    HasExplicitSourceApp?: boolean;
     EntityName?: string;
   }): boolean {
     const allowSet = this.getActiveBrandProviderAllowlist();
@@ -6757,10 +6769,25 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
     }
 
-    const sourceCandidates = this.normalizeDynamicRuleSourceAppCandidates(descriptor.SourceApp);
-    const appNameCandidates = this.normalizeApplicationNameCandidates(descriptor.ApplicationName);
-    const keyCandidates = this.collectFacetKeyOwnershipCandidates(descriptor.FacetKey);
-    const entityCandidates = this.collectFacetEntityOwnershipCandidates(descriptor.EntityName);
+    const sourceCandidates = new Set<string>([
+      ...this.normalizeDynamicRuleSourceAppCandidates(descriptor.SourceApp),
+      ...this.normalizeApplicationNameCandidates(descriptor.SourceApp),
+    ]);
+    const hasExplicitSource =
+      descriptor.HasExplicitSourceApp !== undefined
+        ? descriptor.HasExplicitSourceApp
+        : Boolean((descriptor.SourceApp ?? '').trim());
+    // Only use application-name, key, and entity ownership fallbacks when metadata did NOT declare
+    // an explicit SourceApp (maintaining strict fail-closed parity with dynamic context rules).
+    const appNameCandidates = hasExplicitSource
+      ? new Set<string>()
+      : this.normalizeApplicationNameCandidates(descriptor.ApplicationName);
+    const keyCandidates = hasExplicitSource
+      ? new Set<string>()
+      : this.collectFacetKeyOwnershipCandidates(descriptor.FacetKey);
+    const entityCandidates = hasExplicitSource
+      ? new Set<string>()
+      : this.collectFacetEntityOwnershipCandidates(descriptor.EntityName);
 
     const ownerApp =
       this.findConnectedAppByCandidates(explicitProviderCandidates) ??
@@ -6804,6 +6831,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       FacetKey: facet.Key,
       ApplicationName: facet.ApplicationName,
       SourceApp: facet.SourceApp,
+      HasExplicitSourceApp: facet.HasExplicitSourceApp,
       EntityName: entityName,
     });
   }
@@ -6815,6 +6843,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       FacetKey: facet.FacetKey,
       ApplicationName: facet.App,
       SourceApp: facet.SourceApp ?? facet.App,
+      HasExplicitSourceApp: facet.HasExplicitSourceApp,
       EntityName: facet.FacetEntityName ?? facet.Items[0]?.EntityName,
     });
   }
@@ -10624,13 +10653,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
 
     const matchConfidence = dossier?.MatchedInMJ ? (dossier.MatchConfidence ?? 'identity') : undefined;
+    const permittedDynamicInstructions = this.dynamicAgentPromptInstructions
+      .filter((entry) =>
+        this.isFacetOwnershipPermittedByConnectedAppsAndPolicy({
+          SourceApp: entry.SourceApp,
+          ApplicationName: entry.ApplicationName,
+          HasExplicitSourceApp: entry.HasExplicitSourceApp,
+        })
+      )
+      .map((entry) => entry.Instruction);
     const effectiveDynamicInstructions =
       !perceptionSuppressed && matchConfidence === 'name-only'
         ? [
-            ...this.dynamicAgentPromptInstructions,
+            ...permittedDynamicInstructions,
             `IMPORTANT: The record in ${matchedRecordContextKey} was matched by display name only (MatchConfidence: "name-only"), not a unique identifier. Confirm with the user that this is the right record before updating, linking, or writing any data.`,
           ]
-        : this.dynamicAgentPromptInstructions;
+        : permittedDynamicInstructions;
 
     const basePromptInstructions = RenderSidePanelBasePromptInstructions(
       {
@@ -10915,11 +10953,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
-    // Filter metadata-configured playbooks when present; otherwise use active provider playbooks
+    // Filter metadata-configured playbooks by Connected Apps ownership/policy and URL patterns;
+    // otherwise use active provider playbooks
     const activeUrlLower = (this.ActiveTabUrl || '').toLowerCase();
     const matchingPlaybooks: BrowserPlaybookDefinition[] =
       this.allConfiguredPlaybooks.length > 0
         ? this.allConfiguredPlaybooks.filter((pb) => {
+            if (
+              !this.isFacetOwnershipPermittedByConnectedAppsAndPolicy({
+                SourceApp: pb.SourceApp,
+                ApplicationName: pb.ApplicationName,
+                HasExplicitSourceApp: pb.HasExplicitSourceApp,
+              })
+            ) {
+              return false;
+            }
             if (Array.isArray(pb.UrlPatterns) && pb.UrlPatterns.length > 0) {
               return pb.UrlPatterns.some((pat) => {
                 const clean = pat.replace(/\*/g, '').trim().toLowerCase();
@@ -12853,7 +12901,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     const rules: DynamicContextRuleEntry[] = [];
     const facets: DynamicEntityFacetEntry[] = [];
-    const promptInstructions: string[] = [];
+    const promptInstructions: DynamicAgentPromptInstructionEntry[] = [];
     const playbooks: DynamicPlaybookEntry[] = [];
     const names: string[] = [];
 
@@ -12873,7 +12921,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         continue;
       }
       if (typeof ext.AgentPromptInstructions === 'string' && ext.AgentPromptInstructions.trim().length > 0) {
-        promptInstructions.push(`[${appName || `${this.PlatformDisplayName} App`}]: ${ext.AgentPromptInstructions.trim()}`);
+        const trimmedApp = appName.trim();
+        promptInstructions.push({
+          Instruction: `[${trimmedApp || `${this.PlatformDisplayName} App`}]: ${ext.AgentPromptInstructions.trim()}`,
+          SourceApp: trimmedApp || undefined,
+          ApplicationName: trimmedApp || undefined,
+          HasExplicitSourceApp: Boolean(trimmedApp),
+        });
       }
       const rawRules = ext.ContextRules as Array<DynamicContextRuleEntry & { Key?: string; Name?: string }> | null | undefined;
       if (Array.isArray(rawRules)) {
@@ -12888,15 +12942,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const rawFacets = ext.EntityFacets as DynamicEntityFacetEntry[] | null | undefined;
       if (Array.isArray(rawFacets)) {
         for (const f of rawFacets) {
+          const explicitSourceApp =
+            typeof f.SourceApp === 'string' && f.SourceApp.trim().length > 0
+              ? f.SourceApp.trim()
+              : undefined;
           facets.push({
             ...f,
-            SourceApp: f.SourceApp || appName || `${this.PlatformDisplayName} App`,
+            ApplicationName: f.ApplicationName || appName || undefined,
+            SourceApp: explicitSourceApp || appName || `${this.PlatformDisplayName} App`,
+            HasExplicitSourceApp: Boolean(explicitSourceApp),
           });
         }
       }
       if (Array.isArray(ext.Playbooks)) {
         for (const pb of ext.Playbooks) {
           if (pb && pb.Id && pb.Name && Array.isArray(pb.Steps) && pb.Steps.length > 0) {
+            const pbRecord = pb as { SourceApp?: string };
+            const explicitPbSource =
+              typeof pbRecord.SourceApp === 'string' && pbRecord.SourceApp.trim().length > 0
+                ? pbRecord.SourceApp.trim()
+                : undefined;
+            const trimmedApp = appName.trim();
             playbooks.push({
               Id: pb.Id,
               Name: pb.Name,
@@ -12905,7 +12971,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               UrlPatterns: pb.UrlPatterns,
               PreferredBackend: pb.PreferredBackend,
               Steps: pb.Steps,
-              SourceApp: appName || `${this.PlatformDisplayName} App`,
+              SourceApp: explicitPbSource || trimmedApp || `${this.PlatformDisplayName} App`,
+              ApplicationName: trimmedApp || undefined,
+              HasExplicitSourceApp: Boolean(explicitPbSource || trimmedApp),
             });
           }
         }
@@ -13450,6 +13518,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Badge: 'Unavailable',
           FacetKey: spec.Key,
           SourceApp: spec.SourceApp,
+          HasExplicitSourceApp: spec.HasExplicitSourceApp,
           FacetEntityName: facetEntity,
           ErrorMessage: rv?.ErrorMessage || `Unable to load "${header}".`,
           Items: [],
@@ -13466,6 +13535,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
           FacetKey: spec.Key,
           SourceApp: spec.SourceApp,
+          HasExplicitSourceApp: spec.HasExplicitSourceApp,
           FacetEntityName: facetEntity,
           Items: rv.Results.map((row) => {
             const rawSub =

@@ -59,6 +59,8 @@ export interface LiveBraidedFacetGroup {
   FacetKey?: string;
   /** Optional source application identifier from metadata (`MJ: Applications.Name` or `EntityFacet.SourceApp`). */
   SourceApp?: string;
+  /** True when metadata explicitly declared `SourceApp` (preventing fallback to key/entity ownership). */
+  HasExplicitSourceApp?: boolean;
   /** Optional queried facet entity name (preserved even when `Items` is empty, e.g. failed Stage 2 query). */
   FacetEntityName?: string;
   /** Populated when the Stage 2 facet query failed, rendering an unavailable state distinct from zero rows. */

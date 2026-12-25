@@ -1814,7 +1814,14 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(eventFacets.length).toBe(1);
         expect(eventFacets[0].FacetEntityName).toBe('MJ_BizApps_Orders: Event Order Lines');
         expect(eventFacets[0].ForeignKeyField).toBe('PersonID');
-        expect(eventFacets[0].CardTemplate.TitleField).toBe('Description');
+        expect(eventFacets[0].TitleLookup).toEqual({
+            EntityName: 'MJ_BizApps_Orders: Event Products',
+            RowForeignKeyField: 'ProductID',
+            LookupKeyField: 'ID',
+            LookupTitleField: 'Name',
+        });
+        expect(eventFacets[0].CardTemplate.TitleField).toBeUndefined();
+        expect(eventFacets[0].CardTemplate.FallbackTitle).toBe('Event registration');
         expect(eventFacets[0].CardTemplate.SubtitleField).toBe('TicketTier');
         expect(eventFacets[0].CardTemplate.BadgeField).toBe('AttendanceStatus');
 
@@ -2466,5 +2473,177 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                 'America/Chicago'
             )
         ).toBe(false);
+    });
+
+    it('Cycle 8 F-1: resolves Upcoming Events titles from MJ_BizApps_Orders: Event Products via batched ProductID lookup, never rendering raw GUIDs or checkout-style "Name (email)" descriptions', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const eventProductLookupQueries: RunViewParams[] = [];
+        const prodIdResolved = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const prodIdMissing = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+        const lineUuidNullDesc = '11111111-1111-4111-8111-111111111111';
+        const lineUuidCheckoutDesc = '22222222-2222-4222-8222-222222222222';
+        const lineUuidUnresolved = '33333333-3333-4333-8333-333333333333';
+
+        const runner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                return params.map((p) => {
+                    if (p.EntityName === 'MJ_BizApps_Common: People') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: 'person-events-1', DisplayName: 'Jane Doe' }],
+                        };
+                    }
+                    if (p.EntityName === 'MJ_BizApps_Orders: Event Order Lines') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 3,
+                            Results: [
+                                {
+                                    ID: lineUuidNullDesc,
+                                    ProductID: prodIdResolved,
+                                    Description: null,
+                                    TicketTier: 'VIP Pass',
+                                    AttendanceStatus: 'Registered',
+                                    ServicePeriodStart: '2028-06-15',
+                                    ServicePeriodEnd: '2028-06-17',
+                                },
+                                {
+                                    ID: lineUuidCheckoutDesc,
+                                    ProductID: prodIdResolved.toUpperCase(),
+                                    Description: 'Jane Doe (jane@x.com)',
+                                    TicketTier: 'Speaker',
+                                    AttendanceStatus: 'Registered',
+                                    ServicePeriodStart: '2028-06-15',
+                                    ServicePeriodEnd: '2028-06-17',
+                                },
+                                {
+                                    ID: lineUuidUnresolved,
+                                    ProductID: prodIdMissing,
+                                    Description: 'Jane Doe (jane@x.com)',
+                                    TicketTier: 'General',
+                                    AttendanceStatus: 'Registered',
+                                    ServicePeriodStart: '2028-07-01',
+                                    ServicePeriodEnd: '2028-07-02',
+                                },
+                            ],
+                        };
+                    }
+                    if (p.EntityName === 'MJ_BizApps_Orders: Event Products') {
+                        eventProductLookupQueries.push(p);
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                {
+                                    ID: prodIdResolved,
+                                    Name: 'ICF Summit 2028 — Lyon',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                });
+            },
+        };
+
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-events'],
+            ViewRunner: runner,
+        });
+
+        const payload = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        const eventsFacet = payload.Matches[0]?.Facets.find((f) => f.HeaderTitle === 'Upcoming Events');
+        expect(eventsFacet).toBeDefined();
+        expect(eventProductLookupQueries.length).toBe(1);
+        expect(eventProductLookupQueries[0].ExtraFilter).toContain(prodIdResolved);
+        expect(eventProductLookupQueries[0].ExtraFilter).toContain(prodIdMissing);
+
+        expect(eventsFacet?.Items.length).toBe(3);
+        // 1. Null Description resolves real Event Products Name (never UUID!)
+        expect(eventsFacet?.Items[0].Title).toBe('ICF Summit 2028 — Lyon');
+        expect(eventsFacet?.Items[0].Title).not.toBe(lineUuidNullDesc);
+        // 2. Checkout-style "Jane Doe (jane@x.com)" Description still resolves real Event Products Name (case-insensitive GUID match)
+        expect(eventsFacet?.Items[1].Title).toBe('ICF Summit 2028 — Lyon');
+        expect(eventsFacet?.Items[1].Title).not.toContain('jane@x.com');
+        // 3. Unresolvable ProductID degrades to plain fallback label "Event registration" (never raw UUID or attendee email!)
+        expect(eventsFacet?.Items[2].Title).toBe('Event registration');
+        expect(eventsFacet?.Items[2].Title).not.toBe(lineUuidUnresolved);
+        expect(eventsFacet?.Items[2].Title).not.toContain('jane@x.com');
+    });
+
+    it('Cycle 8 F-2: over-fetches Stage 2 rows when RowFilter is configured so 5 lines that ended yesterday do not crowd out a future upcoming event', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const yesterdayIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const nextMonthIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const futureProdId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3';
+        let requestedMaxRows = 0;
+
+        const allDbRows = [
+            ...Array.from({ length: 5 }, (_, i) => ({
+                ID: `past-yesterday-${i + 1}`,
+                ProductID: `past-prod-${i + 1}`,
+                Description: `Attendee (${i + 1}@x.com)`,
+                TicketTier: 'Standard',
+                AttendanceStatus: 'Attended',
+                ServicePeriodStart: yesterdayIso,
+                ServicePeriodEnd: yesterdayIso,
+            })),
+            {
+                ID: 'future-next-month-1',
+                ProductID: futureProdId,
+                Description: 'Henri Dubois (henri@x.com)',
+                TicketTier: 'VIP Speaker',
+                AttendanceStatus: 'Registered',
+                ServicePeriodStart: nextMonthIso,
+                ServicePeriodEnd: nextMonthIso,
+            },
+        ];
+
+        const runner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) =>
+                params.map((p) => {
+                    if (p.EntityName === 'MJ_BizApps_Common: People') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: 'person-overfetch-1', DisplayName: 'Henri Dubois' }],
+                        };
+                    }
+                    if (p.EntityName === 'MJ_BizApps_Orders: Event Order Lines') {
+                        requestedMaxRows = p.MaxRows ?? 0;
+                        // Simulate SQL enforcing TOP(MaxRows) ordered by ServicePeriodStart ASC
+                        const sliced = allDbRows.slice(0, requestedMaxRows);
+                        return {
+                            Success: true,
+                            TotalRowCount: allDbRows.length,
+                            Results: sliced,
+                        };
+                    }
+                    if (p.EntityName === 'MJ_BizApps_Orders: Event Products') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: futureProdId, Name: 'Next Month Leadership Forum' }],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                }),
+        };
+
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-events'],
+            ViewRunner: runner,
+        });
+
+        const payload = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        // Over-fetch must request strictly more than MaxRecords (5) when RowFilter is present
+        expect(requestedMaxRows).toBeGreaterThan(5);
+        const eventsFacet = payload.Matches[0]?.Facets.find((f) => f.HeaderTitle === 'Upcoming Events');
+        expect(eventsFacet).toBeDefined();
+        expect(eventsFacet?.Items.length).toBe(1);
+        expect(eventsFacet?.TotalCount).toBe(1);
+        expect(eventsFacet?.Items[0].RecordID).toBe('future-next-month-1');
+        expect(eventsFacet?.Items[0].Title).toBe('Next Month Leadership Forum');
     });
 });

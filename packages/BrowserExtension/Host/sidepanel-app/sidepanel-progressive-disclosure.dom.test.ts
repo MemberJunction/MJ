@@ -4844,4 +4844,310 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             delete win.__MJ_EXTENSION_BRAND_PROFILE__;
         }
     });
+
+    it('Cycle 8 F-3: gates metadata AgentPromptInstructions and Playbooks by Connected Apps toggles and Brand EnabledContextProviders allowlist', async () => {
+        const liUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'Henri Dubois | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 83, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(async () => liSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 2,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-sales-f3',
+                                                    Name: 'BizApps Sales',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            AgentPromptInstructions:
+                                                                'SALES_SECRET_INSTRUCTION: Always inspect open deals first.',
+                                                            Playbooks: [
+                                                                {
+                                                                    Id: 'pb-sales-qualify',
+                                                                    Name: 'Sales Deal Qualification Guide',
+                                                                    Description: 'Qualify LinkedIn prospects',
+                                                                    UrlPatterns: ['*linkedin.com*'],
+                                                                    Steps: [
+                                                                        {
+                                                                            StepId: 's1',
+                                                                            Instruction: 'Review profile',
+                                                                            TargetSelector: 'h1',
+                                                                        },
+                                                                    ],
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-common-f3',
+                                                    Name: 'BizApps Common',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            AgentPromptInstructions:
+                                                                'COMMON_CONTACT_INSTRUCTION: Verify organization links.',
+                                                            Playbooks: [
+                                                                {
+                                                                    Id: 'pb-common-verify',
+                                                                    Name: 'Common Contact Verification Guide',
+                                                                    Description: 'Verify contact details',
+                                                                    UrlPatterns: ['*linkedin.com*'],
+                                                                    Steps: [
+                                                                        {
+                                                                            StepId: 'c1',
+                                                                            Instruction: 'Check title',
+                                                                            TargetSelector: 'h1',
+                                                                        },
+                                                                    ],
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const win = window as unknown as SidePanelWindowGlobals;
+        try {
+            // 1. Toggle-off: With both apps allowed, toggling Sales & Deals OFF removes Sales prompt instructions AND Sales playbooks while keeping Common
+            delete win.__MJ_EXTENSION_BRAND_PROFILE__;
+            const compToggle = createComponent();
+            compToggle.ngOnInit();
+            await vi.waitFor(() => expect(compToggle.IsBootstrapped).toBe(true));
+            compToggle.IsSignedIn = true;
+            compToggle.IsProviderReady = true;
+            compToggle.ConnectedServerUrl = 'https://api.example.com/graphql';
+            await (compToggle as unknown as { loadInstalledOpenAppMetadata: () => Promise<void> }).loadInstalledOpenAppMetadata();
+            compToggle.ActiveTabUrl = liUrl;
+            (compToggle as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+
+            const instrBefore = String(compToggle.AgentAppContext?.AdditionalContext?.['SpecialAgentInstructions'] ?? '');
+            expect(instrBefore).toContain('SALES_SECRET_INSTRUCTION');
+            expect(instrBefore).toContain('COMMON_CONTACT_INSTRUCTION');
+            expect(compToggle.AvailablePlaybooks.map((p) => p.Id)).toContain('pb-sales-qualify');
+            expect(compToggle.AvailablePlaybooks.map((p) => p.Id)).toContain('pb-common-verify');
+
+            compToggle.OnToggleConnectedApp('bizapps-sales');
+            const instrAfterSalesOff = String(compToggle.AgentAppContext?.AdditionalContext?.['SpecialAgentInstructions'] ?? '');
+            expect(instrAfterSalesOff).not.toContain('SALES_SECRET_INSTRUCTION');
+            expect(instrAfterSalesOff).toContain('COMMON_CONTACT_INSTRUCTION');
+            expect(compToggle.AvailablePlaybooks.map((p) => p.Id)).not.toContain('pb-sales-qualify');
+            expect(compToggle.AvailablePlaybooks.map((p) => p.Id)).toContain('pb-common-verify');
+            compToggle.ngOnDestroy();
+
+            // 2. Allowlist exclusion: Brand allowlist permits ONLY bizapps-common + mj-coach-marks (excludes bizapps-sales)
+            win.__MJ_EXTENSION_BRAND_PROFILE__ = {
+                ...createComponent().BrandProfile,
+                BrandSlug: 'common-only-brand',
+                EnabledContextProviders: ['bizapps-common', 'mj-coach-marks'],
+            };
+            const compAllow = createComponent();
+            compAllow.ngOnInit();
+            await vi.waitFor(() => expect(compAllow.IsBootstrapped).toBe(true));
+            compAllow.IsSignedIn = true;
+            compAllow.IsProviderReady = true;
+            compAllow.ConnectedServerUrl = 'https://api.example.com/graphql';
+            await (compAllow as unknown as { loadInstalledOpenAppMetadata: () => Promise<void> }).loadInstalledOpenAppMetadata();
+            compAllow.ActiveTabUrl = liUrl;
+            (compAllow as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+
+            const instrAllow = String(compAllow.AgentAppContext?.AdditionalContext?.['SpecialAgentInstructions'] ?? '');
+            expect(instrAllow).not.toContain('SALES_SECRET_INSTRUCTION');
+            expect(instrAllow).toContain('COMMON_CONTACT_INSTRUCTION');
+            expect(compAllow.AvailablePlaybooks.map((p) => p.Id)).not.toContain('pb-sales-qualify');
+            expect(compAllow.AvailablePlaybooks.map((p) => p.Id)).toContain('pb-common-verify');
+            compAllow.ngOnDestroy();
+        } finally {
+            delete win.__MJ_EXTENSION_BRAND_PROFILE__;
+        }
+    });
+
+    it('Cycle 8 F-4: fails closed with rule/facet parity when an explicit unrecognized SourceApp targets MJ_BizApps_Common: People under EnabledContextProviders ["bizapps-common"]', async () => {
+        const orgUrl = 'https://fromageriesaintclair.fr/';
+        const orgSnap: BrowserPageStateSnapshot = {
+            Url: orgUrl,
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Fromagerie Saint-Clair',
+            OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 84, active: true, windowId: 1, url: orgUrl }]),
+                sendMessage: vi.fn(async () => orgSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        const queriedStage2: Array<{ EntityName?: string; ExtraFilter?: string }> = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName?: string; ExtraFilter?: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-custom-crm',
+                                                    Name: 'BizApps Common',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            ContextRules: [
+                                                                {
+                                                                    Key: 'custom.people.rule',
+                                                                    SourceApp: 'custom-crm',
+                                                                    UrlPatterns: ['*://custom-crm.example.com/*'],
+                                                                    EntityResolution: {
+                                                                        EntityName: 'MJ_BizApps_Common: People',
+                                                                        FilterTemplate: "DisplayName = '{{FullUrl}}'",
+                                                                    },
+                                                                },
+                                                            ],
+                                                            EntityFacets: [
+                                                                {
+                                                                    Key: 'common.custom-crm-people',
+                                                                    SourceApp: 'custom-crm',
+                                                                    AnchorEntityName:
+                                                                        'MJ_BizApps_Common: Organizations',
+                                                                    Title: 'Custom CRM Contacts',
+                                                                    TitleField: 'DisplayName',
+                                                                    Query: {
+                                                                        EntityName: 'MJ_BizApps_Common: People',
+                                                                        FilterTemplate:
+                                                                            "CurrentOrganizationID = '{{AnchorRecordID}}' AND CustomCrmFlag = 1",
+                                                                    },
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'org-parity-1',
+                                                    Name: 'Fromagerie Saint-Clair',
+                                                    WebsiteDomain: 'fromageriesaintclair.fr',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    queriedStage2.push(inp);
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const win = window as unknown as SidePanelWindowGlobals;
+        try {
+            win.__MJ_EXTENSION_BRAND_PROFILE__ = {
+                ...createComponent().BrandProfile,
+                BrandSlug: 'bizapps-common-allowlist',
+                EnabledContextProviders: ['bizapps-common'],
+            };
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+            comp.IsSignedIn = true;
+            comp.IsProviderReady = true;
+            comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            await comp.ScanActiveTab();
+
+            // Parity check 1: Dynamic context rule with SourceApp 'custom-crm' is excluded from engine rules
+            const activeRuleNames = BrowserContextEngine.Instance.GetContextRules().map((r) => r.Name);
+            expect(activeRuleNames).not.toContain('custom.people.rule');
+
+            // Parity check 2: Dynamic entity facet with explicit SourceApp 'custom-crm' over MJ_BizApps_Common: People
+            // MUST ALSO fail closed (never falling back to key/entity/appName ownership!)
+            expect(queriedStage2.some((q) => q.ExtraFilter?.includes('CustomCrmFlag'))).toBe(false);
+            expect(comp.VisibleDossierFacets.map((f) => f.Header)).not.toContain('Custom CRM Contacts');
+            comp.ngOnDestroy();
+        } finally {
+            delete win.__MJ_EXTENSION_BRAND_PROFILE__;
+        }
+    });
 });

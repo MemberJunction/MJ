@@ -687,9 +687,15 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         // alongside all matching BrowserEntityFacetSpec across all resolved Anchor Entities,
         // executing both in a single batched RunViews() call.
         const targetHydrationPlan = this.buildTargetHydrationPlan(resolvedAnchors);
+        const DEFAULT_FACET_MAX_RECORDS = 5; // Default display cap per Stage 2 facet group
+        const ROW_FILTER_OVERFETCH_MULTIPLIER = 5; // Over-fetch factor when client-side RowFilter narrows a widened SQL cutoff
+        const ROW_FILTER_MAX_FETCH_ROWS = 50; // Upper bound for Stage 2 over-fetch when RowFilter is configured
+
         const stage2Plan: Array<{
             AnchorIndex: number;
             FacetSpec: BrowserEntityFacetSpec;
+            DisplayLimit: number;
+            FetchLimit: number;
             Params: RunViewParams;
         }> = [];
 
@@ -705,15 +711,24 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 const extraFilter = facet.ExtraFilter
                     ? `(${fkFilter}) AND (${facet.ExtraFilter})`
                     : fkFilter;
+                const displayLimit = facet.MaxRecords ?? DEFAULT_FACET_MAX_RECORDS;
+                const fetchLimit = facet.RowFilter
+                    ? Math.min(
+                          ROW_FILTER_MAX_FETCH_ROWS,
+                          Math.max(displayLimit * ROW_FILTER_OVERFETCH_MULTIPLIER, displayLimit)
+                      )
+                    : displayLimit;
 
                 stage2Plan.push({
                     AnchorIndex: anchorIdx,
                     FacetSpec: facet,
+                    DisplayLimit: displayLimit,
+                    FetchLimit: fetchLimit,
                     Params: {
                         EntityName: facet.FacetEntityName,
                         ExtraFilter: extraFilter,
                         OrderBy: facet.OrderBy,
-                        MaxRows: facet.MaxRecords ?? 5,
+                        MaxRows: fetchLimit,
                         ResultType: 'simple',
                     },
                 });
@@ -740,31 +755,41 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 );
             }
 
-            stage2Plan.forEach((planItem, idx) => {
+            const preparedFacets = stage2Plan.map((planItem, idx) => {
                 const res = combinedResults[hydrationCount + idx];
                 const failed = !res || !res.Success;
                 const rawRows = !failed ? res.Results : [];
-                const rows =
+                const filteredRows =
                     !failed && planItem.FacetSpec.RowFilter
                         ? rawRows.filter((row) => planItem.FacetSpec.RowFilter!(row))
                         : rawRows;
-                const filteredOutCount = rawRows.length - rows.length;
+                const visibleRows = filteredRows.slice(0, planItem.DisplayLimit);
+                const filteredOutCount = rawRows.length - filteredRows.length;
                 const totalCount = failed
                     ? 0
                     : planItem.FacetSpec.RowFilter
-                      ? Math.max(rows.length, (res.TotalRowCount ?? rawRows.length) - filteredOutCount)
+                      ? rawRows.length < planItem.FetchLimit
+                          ? filteredRows.length
+                          : Math.max(filteredRows.length, (res.TotalRowCount ?? rawRows.length) - filteredOutCount)
                       : (res.TotalRowCount ?? rawRows.length);
                 const errorMessage = failed
                     ? res?.ErrorMessage ||
                       `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
                     : undefined;
+                return { planItem, failed, visibleRows, totalCount, errorMessage };
+            });
+
+            const resolvedTitlesByFacetIndex = await this.resolveFacetTitleLookups(preparedFacets);
+
+            preparedFacets.forEach((entry, idx) => {
                 const facetResult = this.mapRowsToFacetResult(
-                    planItem.FacetSpec,
-                    rows,
-                    totalCount,
-                    errorMessage
+                    entry.planItem.FacetSpec,
+                    entry.visibleRows,
+                    entry.totalCount,
+                    entry.errorMessage,
+                    resolvedTitlesByFacetIndex.get(idx)
                 );
-                facetsByAnchorIndex.get(planItem.AnchorIndex)?.push(facetResult);
+                facetsByAnchorIndex.get(entry.planItem.AnchorIndex)?.push(facetResult);
             });
         }
 
@@ -1372,15 +1397,121 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         return out;
     }
 
+    private async resolveFacetTitleLookups(
+        preparedFacets: Array<{
+            planItem: { FacetSpec: BrowserEntityFacetSpec };
+            failed: boolean;
+            visibleRows: BrowserEntityViewRow[];
+        }>
+    ): Promise<Map<number, Map<string, string>>> {
+        const resultByFacetIdx = new Map<number, Map<string, string>>();
+        interface BatchedLookupGroup {
+            EntityName: string;
+            LookupKeyField: string;
+            LookupTitleField: string;
+            Keys: Set<string>;
+            FacetIndices: number[];
+        }
+        const groupsBySignature = new Map<string, BatchedLookupGroup>();
+
+        preparedFacets.forEach((entry, facetIdx) => {
+            const lookup = entry.planItem.FacetSpec.TitleLookup;
+            if (entry.failed || !lookup || entry.visibleRows.length === 0) {
+                return;
+            }
+            const sig = `${lookup.EntityName.toLowerCase()}|${lookup.LookupKeyField.toLowerCase()}|${lookup.LookupTitleField.toLowerCase()}`;
+            let group = groupsBySignature.get(sig);
+            for (const row of entry.visibleRows) {
+                const rawKey = row[lookup.RowForeignKeyField];
+                const strKey = rawKey != null ? String(rawKey).trim() : '';
+                if (!strKey) {
+                    continue;
+                }
+                if (!group) {
+                    group = {
+                        EntityName: lookup.EntityName,
+                        LookupKeyField: lookup.LookupKeyField,
+                        LookupTitleField: lookup.LookupTitleField,
+                        Keys: new Set<string>(),
+                        FacetIndices: [],
+                    };
+                    groupsBySignature.set(sig, group);
+                }
+                group.Keys.add(strKey);
+            }
+            if (group && !group.FacetIndices.includes(facetIdx)) {
+                group.FacetIndices.push(facetIdx);
+            }
+        });
+
+        const groups = Array.from(groupsBySignature.values()).filter((g) => g.Keys.size > 0);
+        if (groups.length === 0) {
+            return resultByFacetIdx;
+        }
+
+        const params: RunViewParams[] = groups.map((g) => {
+            const keyList = Array.from(g.Keys);
+            const inClause = keyList.map((k) => `'${EscapeSQLString(k)}'`).join(', ');
+            return {
+                EntityName: g.EntityName,
+                ExtraFilter: `${g.LookupKeyField} IN (${inClause})`,
+                Fields: [g.LookupKeyField, g.LookupTitleField],
+                MaxRows: keyList.length,
+                ResultType: 'simple',
+            };
+        });
+
+        try {
+            const lookupResults = await this.viewRunner.RunViews(params);
+            groups.forEach((g, idx) => {
+                const res = lookupResults[idx];
+                if (!res?.Success || !Array.isArray(res.Results)) {
+                    return;
+                }
+                const titleMap = new Map<string, string>();
+                for (const row of res.Results) {
+                    const keyRaw = row[g.LookupKeyField];
+                    const titleRaw = row[g.LookupTitleField];
+                    const normKey = keyRaw != null ? String(keyRaw).trim().toLowerCase() : '';
+                    const cleanTitle = titleRaw != null ? String(titleRaw).trim() : '';
+                    if (normKey && cleanTitle) {
+                        titleMap.set(normKey, cleanTitle);
+                    }
+                }
+                for (const facetIdx of g.FacetIndices) {
+                    resultByFacetIdx.set(facetIdx, titleMap);
+                }
+            });
+        } catch {
+            // Degrade gracefully to CardTemplate.FallbackTitle when title lookup fails
+        }
+        return resultByFacetIdx;
+    }
+
     private mapRowsToFacetResult(
         facet: BrowserEntityFacetSpec,
         rows: BrowserEntityViewRow[],
         totalCount: number,
-        errorMessage?: string
+        errorMessage?: string,
+        resolvedTitles?: ReadonlyMap<string, string>
     ): BraidedEntityFacetResult {
         const items: BraidedEntityFacetItem[] = rows.map((row) => {
             const recordId = String(row['ID'] ?? row['Id'] ?? row['id'] ?? '');
-            const title = String(row[facet.CardTemplate.TitleField] ?? recordId);
+            const lookupFkVal =
+                facet.TitleLookup && row[facet.TitleLookup.RowForeignKeyField] != null
+                    ? String(row[facet.TitleLookup.RowForeignKeyField]).trim().toLowerCase()
+                    : '';
+            const lookedUpTitle =
+                lookupFkVal && resolvedTitles ? resolvedTitles.get(lookupFkVal)?.trim() : undefined;
+            const rawFieldTitle = facet.CardTemplate.TitleField
+                ? row[facet.CardTemplate.TitleField]
+                : undefined;
+            const fieldTitle =
+                rawFieldTitle != null && String(rawFieldTitle).trim().length > 0
+                    ? String(rawFieldTitle).trim()
+                    : undefined;
+            const fallbackTitle = facet.CardTemplate.FallbackTitle?.trim() || recordId;
+            const title = lookedUpTitle || fieldTitle || fallbackTitle;
             const subtitleField = facet.CardTemplate.SubtitleField;
             const subtitle =
                 subtitleField && row[subtitleField] != null

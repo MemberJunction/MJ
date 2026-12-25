@@ -999,6 +999,12 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
                 ExtraFilter:
                     '(ServicePeriodEnd >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(DATEADD(day, -1, CURRENT_TIMESTAMP) AS DATE)))',
                 RowFilter: (row: Record<string, unknown>) => IsUpcomingEventOrderLineRow(row),
+                TitleLookup: {
+                    EntityName: 'MJ_BizApps_Orders: Event Products',
+                    RowForeignKeyField: 'ProductID',
+                    LookupKeyField: 'ID',
+                    LookupTitleField: 'Name',
+                },
                 OrderBy: 'ServicePeriodStart ASC',
                 MaxRecords: 5,
                 ProviderKey: this.ProviderKey,
@@ -1006,7 +1012,7 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
                 CardTemplate: {
                     HeaderTitle: 'Upcoming Events',
                     Icon: 'fa-solid fa-calendar-check',
-                    TitleField: 'Description',
+                    FallbackTitle: 'Event registration',
                     SubtitleField: 'TicketTier',
                     BadgeField: 'AttendanceStatus',
                     SummaryFields: ['ServicePeriodStart', 'BadgeName'],
