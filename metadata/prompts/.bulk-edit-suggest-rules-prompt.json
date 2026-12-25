@@ -1,0 +1,48 @@
+[
+  {
+    "fields": {
+      "Name": "Bulk Edit: Suggest Field Rules",
+      "Description": "Governed prompt used by BulkEdit.SuggestRules to translate natural-language bulk edit requests into AST-validated, FLS-filtered FieldRule drafts for human dry-run review.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/bulk-edit/suggest-field-rules.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Lowest",
+      "ParallelizationMode": "None",
+      "MaxRetries": 1,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10
+          },
+          "primaryKey": {
+            "ID": "07E1F6E5-0904-4EEE-86D5-0B771FBAEBBE"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 9
+          },
+          "primaryKey": {
+            "ID": "C01B81B5-1487-4592-B06B-B62099000719"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "370C6864-6409-4AF8-B78A-58F10D15BEBC"
+    }
+  }
+]

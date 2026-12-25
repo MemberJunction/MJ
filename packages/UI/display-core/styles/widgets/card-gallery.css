@@ -1,0 +1,532 @@
+/* ============================================================================
+   L1 Shared Card Gallery & Record Card Stylesheet
+   (`MJCardGalleryController` + `RenderRecordCardDom`)
+   Lifted from production `EntityCardsComponent` + `EntityCardComponent`.
+   STRICT OVERFLOW PROTECTION on every text element — 100% `--mj-*` tokens.
+   Zero hardcoded hex / rgb / hsl / named colors.
+   ============================================================================ */
+
+.mj-card-gallery {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.mj-card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mj-card-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.mj-card-group-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-card-group-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+/* ── Responsive Auto-Fill, Masonry & Compact Layouts ──────────────────────── */
+
+.mj-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 18px;
+  min-width: 0;
+}
+
+.mj-card-grid--masonry {
+  display: block;
+  column-width: 290px;
+  column-gap: 18px;
+}
+
+.mj-card-grid--masonry .mj-card {
+  break-inside: avoid;
+  margin-bottom: 18px;
+}
+
+.mj-card-grid--compact {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ── Card Shell & Strict Overflow Containment ─────────────────────────────── */
+
+.mj-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color var(--mj-display-transition-ms, 160ms) ease,
+              box-shadow var(--mj-display-transition-ms, 160ms) ease,
+              transform var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-card:hover {
+  border-color: var(--mj-border-strong);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--mj-text-primary) 10%, transparent);
+  transform: translateY(-2px);
+}
+
+.mj-card.is-selected,
+.mj-card[data-selected="true"] {
+  border-color: var(--mj-brand-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
+}
+
+.mj-card.is-selected .mj-card-title,
+.mj-card[data-selected="true"] .mj-card-title {
+  color: var(--mj-brand-primary);
+}
+
+.mj-card:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mj-card:hover {
+    transform: none;
+  }
+}
+
+/* ── Optional Cover Banner ────────────────────────────────────────────────── */
+
+.mj-card-cover {
+  width: 100%;
+  height: 140px;
+  overflow: hidden;
+  background: var(--mj-bg-surface-sunken);
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.mj-card-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* ── Card Header ──────────────────────────────────────────────────────────── */
+
+.mj-card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  min-width: 0;
+}
+
+.mj-card--compact .mj-card-header {
+  align-items: center;
+  padding: 10px 14px;
+  gap: 10px;
+}
+
+.mj-card-checkbox {
+  width: 16px;
+  height: 16px;
+  margin-top: 4px;
+  accent-color: var(--mj-brand-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.35;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-card:hover .mj-card-checkbox,
+.mj-card.is-selected .mj-card-checkbox,
+.mj-card-checkbox:focus-visible,
+.mj-card-checkbox:checked {
+  opacity: 1;
+}
+
+.mj-card-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mj-text-inverse);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.mj-card-thumbnail {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--mj-bg-surface-sunken);
+  flex-shrink: 0;
+}
+
+.mj-card-thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mj-card--compact .mj-card-avatar,
+.mj-card--compact .mj-card-thumbnail {
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+}
+
+.mj-card-header-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.mj-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  line-height: 1.3;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-card-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--mj-text-muted);
+  line-height: 1.35;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── KPI Value + Label Pill ───────────────────────────────────────────────── */
+
+.mj-card-kpi-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 24%, transparent);
+  flex-shrink: 0;
+  max-width: 44%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mj-card-kpi-value {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--mj-brand-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-card-kpi-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--mj-text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Hover Quick Actions ──────────────────────────────────────────────────── */
+
+.mj-card-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mj-card-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--mj-display-transition-ms, 160ms) ease,
+              background-color var(--mj-display-transition-ms, 160ms) ease,
+              color var(--mj-display-transition-ms, 160ms) ease;
+}
+
+.mj-card:hover .mj-card-action-btn,
+.mj-card:focus-within .mj-card-action-btn,
+.mj-card-action-btn:focus-visible {
+  opacity: 1;
+}
+
+.mj-card-action-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-brand-primary);
+}
+
+/* ── Card Body, Descriptions & Typed Fields ───────────────────────────────── */
+
+.mj-card-body {
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.mj-card--compact .mj-card-body {
+  padding: 0 14px 10px;
+  gap: 8px;
+}
+
+.mj-card-description {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mj-text-secondary);
+  line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.mj-card-fields {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--mj-border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mj-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.mj-card-field--text {
+  flex: 1 1 100%;
+  max-width: 100%;
+}
+
+.mj-card-field--boolean {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.mj-card-field-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mj-text-muted);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-card-field--boolean .mj-card-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--mj-text-secondary);
+}
+
+.mj-card-field-value {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-card-field-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.mj-card-field-text-value {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mj-text-secondary);
+  line-height: 1.4;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mj-card-field-sr-val {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.mj-card-bool-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.mj-card-bool-true {
+  background: color-mix(in srgb, var(--mj-status-success) 16%, var(--mj-bg-surface));
+  color: var(--mj-status-success);
+}
+
+.mj-card-bool-false {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+}
+
+/* ── Search Highlighting ──────────────────────────────────────────────────── */
+
+.mj-card-highlight {
+  background: color-mix(in srgb, var(--mj-status-warning) 36%, var(--mj-bg-surface));
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+/* ── Card Footer & Custom Slots ───────────────────────────────────────────── */
+
+.mj-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--mj-bg-surface-card);
+  border-top: 1px solid var(--mj-border-subtle);
+  min-width: 0;
+}
+
+.mj-card-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-card-custom-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-card);
+}
+
+.mj-card-custom-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+/* Phase 4 visual & WCAG 2.1 AA contrast polish */
+.mj-card-title-group { min-width: 0; flex: 1 1 auto; }
+.mj-card-kpi-badge { max-width: 112px; flex-shrink: 0; }
+.mj-card-kpi-label { color: var(--mj-text-secondary) !important; }
+.mj-card-pill { color: var(--mj-text-primary) !important; }

@@ -234,6 +234,10 @@ export class AiFilterBarComponent extends BaseAngularComponent implements OnChan
 
   public OnPromptInputChanged(): void {
     this.ActivePopoverIndex = -1;
+    if (this.PromptText.trim().length === 0 && !this.CurrentWhereClause?.trim() && this.ActiveExplanation) {
+      this.ErrorMessage = null;
+      this.PreviewCleared.emit();
+    }
     if (!this.HistoryOpen && this.PopoverOptions.length > 0) {
       this.openHistoryPopover();
     }

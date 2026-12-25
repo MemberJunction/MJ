@@ -17,7 +17,8 @@ import { PinnedVendorPromptRunner } from './PinnedVendorPromptRunner';
 import type { AIPromptParams, AIPromptRunResult, ExecuteAgentParams, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { ChatMessage, ChatToolChoice } from '@memberjunction/ai';
 import { BaseTestDriver } from './BaseTestDriver';
-import { DriverExecutionContext, DriverExecutionResult, OracleInput, ValidationResult } from '../types';
+import { BenchmarkDiagnosticInfo, DriverExecutionContext, DriverExecutionResult, OracleInput, ValidationResult } from '../types';
+import { BuildErrorInfoDiagnostics, BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
 import type { OracleResult } from '@memberjunction/testing-engine-base';
 import type { PromptEvalActualOutput } from '../oracles/AgentDecisionOracle';
 import { OraclesWithNamedRubric } from '../oracles/rubric-resolution.js';
@@ -113,6 +114,33 @@ export interface PromptEvalInput {
 }
 
 /**
+ * Builds typed {@link BenchmarkDiagnosticInfo} from an {@link AIPromptRunResult}
+ * (provider HTTP status, AI error type, requested-vs-actual model substitution,
+ * and execution-error flag).
+ */
+export function BuildPromptRunDiagnostics(
+    result: AIPromptRunResult,
+    expectedModelId?: string,
+    expectedModelName?: string,
+): BenchmarkDiagnosticInfo | undefined {
+    const errorDiag = !result.success ? BuildErrorInfoDiagnostics(result.chatResult?.errorInfo) : undefined;
+    const modelDiag = BuildModelSubstitutionDiagnostics(
+        expectedModelId || expectedModelName
+            ? { Id: expectedModelId, Name: expectedModelName }
+            : undefined,
+        {
+            Id: result.modelInfo?.modelId ?? result.promptRun?.ModelID,
+            Name: result.modelInfo?.modelName ?? result.promptRun?.Model,
+        },
+    );
+    return MergeDiagnostics(
+        errorDiag,
+        modelDiag,
+        !result.success ? { IsExecutionError: true } : undefined,
+    );
+}
+
+/**
  * Runs ONE prompt and evaluates the single decision it produced.
  *
  * This is the corpus workhorse (test plan §3.1). Given frozen mid-loop state — a payload, a
@@ -161,6 +189,11 @@ export class PromptEvalDriver extends BaseTestDriver {
 
         const actualOutput = this.extractTurn(result, toolNameMap, controlToolMap, this.protocolOf(config));
         const oracleResults = await this.runOracles(config, actualOutput, result, expected, context);
+        const requestedModelId = built.override?.modelId ?? context.options.modelOverrideId ?? config.modelId;
+        const requestedModelName = requestedModelId
+            ? AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, requestedModelId))?.Name ?? undefined
+            : undefined;
+        const diagnostics = BuildPromptRunDiagnostics(result, requestedModelId, requestedModelName);
 
         const passedChecks = oracleResults.filter((r) => r.passed).length;
         const resolvedModel = result.promptRun?.Model?.trim() || result.modelInfo?.modelName?.trim();
@@ -182,6 +215,8 @@ export class PromptEvalDriver extends BaseTestDriver {
             inputData: input,
             expectedOutput: expected,
             actualOutput,
+            errorMessage: result.success ? undefined : (result.errorMessage ?? 'prompt execution failed'),
+            ...(diagnostics ? { diagnostics } : {}),
             totalCost: result.promptRun?.TotalCost ?? 0,
             durationMs,
             ...(resolvedModel ? { resolvedModels: [resolvedModel] } : {})
@@ -315,8 +350,15 @@ export class PromptEvalDriver extends BaseTestDriver {
         config: PromptEvalConfig,
         context: DriverExecutionContext
     ): AIPromptParams {
-        if (config.modelId || config.vendorId) {
-            params.override = { modelId: config.modelId, vendorId: config.vendorId };
+        const hasBenchmarkModelPin = Boolean(context.options.modelOverrideId);
+        const effectiveModelId = context.options.modelOverrideId ?? config.modelId;
+        const effectiveVendorId = hasBenchmarkModelPin ? undefined : config.vendorId;
+        if (effectiveModelId || effectiveVendorId) {
+            params.override = {
+                ...(params.override ?? {}),
+                ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
+                ...(effectiveVendorId ? { vendorId: effectiveVendorId } : {}),
+            };
         }
         if (config.effortLevel !== undefined) {
             params.effortLevel = config.effortLevel;

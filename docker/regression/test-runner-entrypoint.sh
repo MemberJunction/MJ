@@ -40,6 +40,36 @@ fi
 # Register ComputerUseTestDriver with ClassFactory before the CLI runs.
 export NODE_OPTIONS="--import /app/bootstrap.mjs"
 
+# Optional world-manifest.json validation & env substitution (fails closed on invalid manifest
+# or unknown {{world.*}} keys; completely inert when WORLD_MANIFEST_PATH is unset).
+WORLD_VARS_HELPER="$SCRIPTS/lib/world-vars.mjs"
+WORLD_SUB_TMP=""
+if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+    echo "Validating world manifest: ${WORLD_MANIFEST_PATH}"
+    node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --validate
+    if [ -n "${MJ_TEST_VAR_baseUrl:-}" ]; then
+        MJ_TEST_VAR_baseUrl="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${MJ_TEST_VAR_baseUrl}")"
+        export MJ_TEST_VAR_baseUrl
+    fi
+    if [ -n "${TEST_NAMES:-}" ]; then
+        TEST_NAMES="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${TEST_NAMES}")"
+        export TEST_NAMES
+    fi
+    WORLD_SUB_TMP="$(mktemp -d)"
+fi
+
+prepare_metadata_dir() {
+    local src_dir="$1"
+    if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+        local out_dir
+        out_dir="$(mktemp -d -p "$WORLD_SUB_TMP")" || return 1
+        node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --dir "$src_dir" --out-dir "$out_dir" >/dev/null || return 1
+        echo "$out_dir"
+    else
+        echo "$src_dir"
+    fi
+}
+
 echo ""
 echo "  MJ Regression Test Runner"
 echo "  ─────────────────────────────────────────"
@@ -144,8 +174,9 @@ echo ""
 # Regression tests + suite live in the opt-in metadata-optional sibling root
 # (kept out of the base instance, like integration-test). directoryOrder pushes
 # tests before the suite so @lookup suite members resolve.
-echo "Syncing regression tests + suite from metadata-optional/regression-test..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata-optional/regression-test 2>&1 || {
+REGRESSION_META_DIR="$(prepare_metadata_dir "metadata-optional/regression-test")"
+echo "Syncing regression tests + suite from ${REGRESSION_META_DIR}..."
+node /app/packages/MJCLI/bin/run.js sync push --dir="$REGRESSION_META_DIR" 2>&1 || {
     echo "  WARNING: Regression metadata sync failed"
 }
 echo ""
@@ -162,9 +193,10 @@ if [ -n "${EXTRA_METADATA_DIRS:-}" ]; then
     for EXTRA_DIR in "${EXTRA_DIRS[@]}"; do
         EXTRA_DIR_TRIMMED="$(echo "$EXTRA_DIR" | xargs)"
         if [ -d "$EXTRA_DIR_TRIMMED" ]; then
-            echo "Syncing extra metadata from $EXTRA_DIR_TRIMMED..."
-            node /app/packages/MJCLI/bin/run.js sync push --dir="$EXTRA_DIR_TRIMMED" 2>&1 || {
-                echo "  WARNING: Extra metadata sync from $EXTRA_DIR_TRIMMED failed"
+            PUSH_EXTRA_DIR="$(prepare_metadata_dir "$EXTRA_DIR_TRIMMED")"
+            echo "Syncing extra metadata from $PUSH_EXTRA_DIR..."
+            node /app/packages/MJCLI/bin/run.js sync push --dir="$PUSH_EXTRA_DIR" 2>&1 || {
+                echo "  WARNING: Extra metadata sync from $PUSH_EXTRA_DIR failed"
             }
             echo ""
         else
@@ -235,6 +267,11 @@ echo ""
 # suite — e.g., TEST_SUITE_NAME="BYO Regression Suite".
 WORKERS=${MAX_PARALLEL_WORKERS:-4}
 SUITE_NAME="${TEST_SUITE_NAME:-MJ Explorer Regression Suite}"
+
+# Optional world-manifest.json variable substitution (fails closed on invalid manifest or unknown {{world.*}} keys).
+if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+    SUITE_NAME="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${SUITE_NAME}")"
+fi
 echo "Running '${SUITE_NAME}' (${WORKERS} parallel workers)..."
 
 # Optional --oracles-module arg (Phase 5). Lets BYO Mode D / Mode C adopters

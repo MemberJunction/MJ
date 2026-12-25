@@ -1,4 +1,5 @@
-<div class="filter-builder" [class.disabled]="disabled">
+<div class="filter-builder" [class.disabled]="disabled" role="region" [attr.aria-label]="AriaLabel">
+  <span class="mj-sr-only" aria-live="polite">{{ LiveAnnouncement }}</span>
   <!-- Header with summary and actions -->
   <div class="filter-header">
     <div class="filter-summary">

@@ -1,0 +1,54 @@
+{
+  "name": "@memberjunction/react-display-showcase",
+  "version": "6.3.0-edge.7",
+  "description": "Lightweight L5R Vite + React showcase app connecting to live MJAPI to exercise all 13 @memberjunction/display-react modalities across MJ Entities and MJ Queries with a live canonical IDisplayConfiguration Property Sheet, light/dark --mj-* theme toggle, and Playwright + axe-core E2E harness.",
+  "type": "module",
+  "private": true,
+  "mjUILayer": "L5R",
+  "license": "BUSL-1.1",
+  "scripts": {
+    "dev": "vite --port 4385",
+    "start": "vite --port 4385",
+    "build": "pnpm run test:types && vite build",
+    "preview": "vite preview --port 4385",
+    "clean": "rimraf dist test-results",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@fortawesome/fontawesome-free": "6.7.2",
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/display-react": "6.3.0-edge.7",
+    "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
+    "@memberjunction/viewing-core": "6.3.0-edge.7",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "@memberjunction/forms-core": "6.3.0-edge.7",
+    "@memberjunction/forms-react": "6.3.0-edge.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "24.10.11",
+    "@types/react": "^19.2.13",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^4.4.1",
+    "axe-core": "^4.12.1",
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vite": "^6.3.5",
+    "vitest": "^4.0.18"
+  },
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

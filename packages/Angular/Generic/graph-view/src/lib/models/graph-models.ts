@@ -265,3 +265,25 @@ export interface GraphPhysicsConfig {
     /** Maximum simulation iterations before settling (default 300) */
     MaxIterations: number;
 }
+
+/**
+ * Serializable snapshot of interactive graph view state for `GetState()` / `ApplyState()`.
+ */
+export interface GraphViewState {
+    LayoutMode: GraphLayoutMode;
+    ActiveCategoryFilter: string | null;
+    SearchQuery: string;
+    SelectedNodeId: string | null;
+    NeighborhoodFocusNodeId: string | null;
+    NeighborhoodMaxHops: number | null;
+    Viewport: GraphViewportTransform;
+}
+
+/**
+ * Template context provided to custom tooltip / toolbar / empty-state slots.
+ */
+export interface GraphNodeTemplateContext {
+    $implicit: GraphNode;
+    Node: GraphNode;
+}
+

@@ -11,7 +11,29 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "combo",
+              "categoryField": "ModelID",
+              "valueField": "TotalRuns",
+              "op": "sum",
+              "secondaryValueField": "ErrorRatePct",
+              "secondaryOp": "avg",
+              "secondaryLabel": "Error Rate (%)",
+              "sortBy": "value_desc",
+              "topN": 12,
+              "showDataLabels": false,
+              "legendPosition": "bottom",
+              "valueFormat": "integer"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

@@ -1,0 +1,1039 @@
+<div class="mj-dcp-sheet" data-testid="display-config-prop-sheet">
+  <!-- View Type Header Bar -->
+  <div class="mj-dcp-section">
+    <div class="mj-dcp-section-header">
+      <h5 class="mj-dcp-section-title">
+        <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+        Visualization Modality
+      </h5>
+      <button
+        type="button"
+        class="mj-dcp-reset-btn"
+        data-testid="dcp-reset-btn"
+        [disabled]="Disabled"
+        (click)="ResetActiveModalityConfig()"
+        title="Reset display options for this modality">
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+        Reset
+      </button>
+    </div>
+    @if (AllowViewTypeSwitch) {
+      <div class="mj-dcp-field">
+        <label class="mj-dcp-label" for="mj-dcp-view-type">View Type</label>
+        <select
+          id="mj-dcp-view-type"
+          class="mj-dcp-select"
+          data-testid="dcp-view-type-select"
+          [disabled]="Disabled"
+          [ngModel]="ViewType"
+          (ngModelChange)="OnViewTypeSelect($event)">
+          @for (vt of BuiltInViewTypes; track vt) {
+            <option [value]="vt">{{ ViewTypeLabel(vt) }}</option>
+          }
+        </select>
+      </div>
+    }
+  </div>
+
+  <!-- Modality-Specific Live Controls -->
+  @switch (ViewType) {
+    <!-- ==================== CHART ==================== -->
+    @case ('Chart') {
+      <div class="mj-dcp-section" data-testid="dcp-chart-section">
+        <h5 class="mj-dcp-section-title">Chart Type &amp; Orientation</h5>
+        <div class="mj-dcp-pill-grid" role="radiogroup" aria-label="Chart type">
+          @for (opt of ChartTypeOptions; track opt.Value) {
+            <button
+              type="button"
+              class="mj-dcp-pill"
+              [class.mj-dcp-pill--active]="(ChartConfig.chartType || 'bar') === opt.Value"
+              [attr.data-testid]="'dcp-chart-type-' + opt.Value"
+              [disabled]="Disabled"
+              (click)="PatchActiveConfig({ chartType: opt.Value })">
+              @if (opt.Icon) {
+                <i [class]="opt.Icon" aria-hidden="true"></i>
+              }
+              <span>{{ opt.Label }}</span>
+            </button>
+          }
+        </div>
+        @if ((ChartConfig.chartType || 'bar') === 'bar') {
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-orientation">Bar Orientation</label>
+            <select
+              id="mj-dcp-chart-orientation"
+              class="mj-dcp-select"
+              data-testid="dcp-chart-orientation"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.orientation || 'vertical'"
+              (ngModelChange)="PatchActiveConfig({ orientation: $event })">
+              <option value="vertical">Vertical Columns</option>
+              <option value="horizontal">Horizontal Bars</option>
+            </select>
+          </div>
+        }
+      </div>
+
+      <div class="mj-dcp-section">
+        <h5 class="mj-dcp-section-title">Axes &amp; Series</h5>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-chart-cat">Category (X Axis)</label>
+          <select
+            id="mj-dcp-chart-cat"
+            class="mj-dcp-select"
+            data-testid="dcp-chart-category-field"
+            [disabled]="Disabled"
+            [ngModel]="ChartConfig.categoryField || ''"
+            (ngModelChange)="PatchActiveConfig({ categoryField: $event })">
+            <option value="">Auto-detect</option>
+            @for (f of AllFields; track f.Name) {
+              <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+            }
+          </select>
+        </div>
+
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-val">Value (Y Axis)</label>
+            <select
+              id="mj-dcp-chart-val"
+              class="mj-dcp-select"
+              data-testid="dcp-chart-value-field"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.valueField || ''"
+              (ngModelChange)="PatchActiveConfig({ valueField: $event })">
+              <option value="">Auto-detect (Count)</option>
+              @for (f of AllFields; track f.Name) {
+                <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+              }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-op">Aggregation</label>
+            <select
+              id="mj-dcp-chart-op"
+              class="mj-dcp-select"
+              data-testid="dcp-chart-op"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.op || 'sum'"
+              (ngModelChange)="PatchActiveConfig({ op: $event })">
+              @for (op of ChartAggregateOptions; track op.Value) {
+                <option [value]="op.Value">{{ op.Label }}</option>
+              }
+            </select>
+          </div>
+        </div>
+
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-chart-series">Group Series By</label>
+          <select
+            id="mj-dcp-chart-series"
+            class="mj-dcp-select"
+            data-testid="dcp-chart-series-field"
+            [disabled]="Disabled"
+            [ngModel]="ChartConfig.seriesField || ''"
+            (ngModelChange)="PatchActiveConfig({ seriesField: $event })">
+            <option value="">None (Single Series)</option>
+            @for (f of AllFields; track f.Name) {
+              <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+            }
+          </select>
+        </div>
+
+        @if (ChartConfig.chartType === 'combo') {
+          <div class="mj-dcp-two-col">
+            <div class="mj-dcp-field">
+              <label class="mj-dcp-label" for="mj-dcp-chart-sec-val">Secondary Y Value</label>
+              <select
+                id="mj-dcp-chart-sec-val"
+                class="mj-dcp-select"
+                [disabled]="Disabled"
+                [ngModel]="ChartConfig.secondaryValueField || ''"
+                (ngModelChange)="PatchActiveConfig({ secondaryValueField: $event })">
+                <option value="">None</option>
+                @for (f of AllFields; track f.Name) {
+                  <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+                }
+              </select>
+            </div>
+            <div class="mj-dcp-field">
+              <label class="mj-dcp-label" for="mj-dcp-chart-sec-op">Secondary Op</label>
+              <select
+                id="mj-dcp-chart-sec-op"
+                class="mj-dcp-select"
+                [disabled]="Disabled"
+                [ngModel]="ChartConfig.secondaryOp || 'avg'"
+                (ngModelChange)="PatchActiveConfig({ secondaryOp: $event })">
+                @for (op of ChartAggregateOptions; track op.Value) {
+                  <option [value]="op.Value">{{ op.Label }}</option>
+                }
+              </select>
+            </div>
+          </div>
+        }
+      </div>
+
+      <div class="mj-dcp-section">
+        <h5 class="mj-dcp-section-title">Appearance &amp; Bucketing</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-legend">Legend</label>
+            <select
+              id="mj-dcp-chart-legend"
+              class="mj-dcp-select"
+              data-testid="dcp-chart-legend"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.legendPosition || 'bottom'"
+              (ngModelChange)="PatchActiveConfig({ legendPosition: $event })">
+              @for (opt of ChartLegendOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-format">Value Format</label>
+            <select
+              id="mj-dcp-chart-format"
+              class="mj-dcp-select"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.valueFormat || 'number'"
+              (ngModelChange)="PatchActiveConfig({ valueFormat: $event })">
+              @for (opt of NumberFormatOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-sort">Category Sort</label>
+            <select
+              id="mj-dcp-chart-sort"
+              class="mj-dcp-select"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.sortBy || 'category'"
+              (ngModelChange)="PatchActiveConfig({ sortBy: $event })">
+              @for (opt of ChartSortOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-chart-bucket">Date Bucket</label>
+            <select
+              id="mj-dcp-chart-bucket"
+              class="mj-dcp-select"
+              [disabled]="Disabled"
+              [ngModel]="ChartConfig.dateBucket || ''"
+              (ngModelChange)="PatchActiveConfig({ dateBucket: $event })">
+              <option value="">Auto</option>
+              @for (opt of ChartDateBucketOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              data-testid="dcp-chart-stacked"
+              [disabled]="Disabled"
+              [ngModel]="!!ChartConfig.stacked"
+              (ngModelChange)="PatchActiveConfig({ stacked: $event })" />
+            <span>Stacked series</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              data-testid="dcp-chart-datalabels"
+              [disabled]="Disabled"
+              [ngModel]="!!ChartConfig.showDataLabels"
+              (ngModelChange)="PatchActiveConfig({ showDataLabels: $event })" />
+            <span>Show data labels</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              [disabled]="Disabled"
+              [ngModel]="!!ChartConfig.showTrendline"
+              (ngModelChange)="PatchActiveConfig({ showTrendline: $event })" />
+            <span>Show trendline</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              [disabled]="Disabled"
+              [ngModel]="!!ChartConfig.groupOther"
+              (ngModelChange)="PatchActiveConfig({ groupOther: $event })" />
+            <span>Group overflow into "Other"</span>
+          </label>
+        </div>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-chart-topn">Max Categories (Top N)</label>
+          <input
+            id="mj-dcp-chart-topn"
+            type="number"
+            min="2"
+            max="200"
+            class="mj-dcp-input"
+            placeholder="All categories"
+            [disabled]="Disabled"
+            [ngModel]="ChartConfig.topN ?? ''"
+            (ngModelChange)="PatchOptionalNumber('topN', $event)" />
+        </div>
+      </div>
+    }
+
+    <!-- ==================== PIVOT ==================== -->
+    @case ('Pivot') {
+      <div class="mj-dcp-section" data-testid="dcp-pivot-section">
+        <h5 class="mj-dcp-section-title">Rows &amp; Columns</h5>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label">Row Fields</label>
+          <div class="mj-dcp-chip-list">
+            @for (rf of (PivotConfig.rowFields || []); track rf) {
+              <span class="mj-dcp-chip">
+                {{ rf }}
+                <button type="button" class="mj-dcp-chip-remove" [disabled]="Disabled" (click)="RemovePivotRowField(rf)" [attr.aria-label]="'Remove row field ' + rf">×</button>
+              </span>
+            }
+          </div>
+          <div class="mj-dcp-add-row">
+            <select
+              class="mj-dcp-select"
+              data-testid="dcp-pivot-add-row-select"
+              [disabled]="Disabled"
+              [(ngModel)]="PendingPivotRowField">
+              <option value="">Add row field…</option>
+              @for (f of AvailablePivotRowFields; track f.Name) {
+                <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              class="mj-dcp-small-btn"
+              data-testid="dcp-pivot-add-row-btn"
+              [disabled]="Disabled || !PendingPivotRowField"
+              (click)="AddPivotRowField(PendingPivotRowField)">
+              + Add
+            </button>
+          </div>
+        </div>
+
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label">Column Fields</label>
+          <div class="mj-dcp-chip-list">
+            @for (cf of (PivotConfig.columnFields || []); track cf) {
+              <span class="mj-dcp-chip">
+                {{ cf }}
+                <button type="button" class="mj-dcp-chip-remove" [disabled]="Disabled" (click)="RemovePivotColumnField(cf)" [attr.aria-label]="'Remove column field ' + cf">×</button>
+              </span>
+            }
+          </div>
+          <div class="mj-dcp-add-row">
+            <select
+              class="mj-dcp-select"
+              data-testid="dcp-pivot-add-col-select"
+              [disabled]="Disabled"
+              [(ngModel)]="PendingPivotColField">
+              <option value="">Add column field…</option>
+              @for (f of AvailablePivotColFields; track f.Name) {
+                <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              class="mj-dcp-small-btn"
+              data-testid="dcp-pivot-add-col-btn"
+              [disabled]="Disabled || !PendingPivotColField"
+              (click)="AddPivotColumnField(PendingPivotColField)">
+              + Add
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mj-dcp-section">
+        <h5 class="mj-dcp-section-title">Value Measures</h5>
+        @for (val of (PivotConfig.values || []); track $index) {
+          <div class="mj-dcp-measure-card">
+            <div class="mj-dcp-measure-top">
+              <span class="mj-dcp-measure-name">{{ val.label || val.field }}</span>
+              <button type="button" class="mj-dcp-chip-remove" [disabled]="Disabled" (click)="RemovePivotValueMeasure($index)" aria-label="Remove measure">×</button>
+            </div>
+            <div class="mj-dcp-two-col">
+              <select
+                class="mj-dcp-select"
+                [disabled]="Disabled"
+                [ngModel]="val.op"
+                (ngModelChange)="UpdatePivotValueMeasure($index, { op: $event })">
+                @for (op of PivotAggregateOptions; track op.Value) {
+                  <option [value]="op.Value">{{ op.Label }}</option>
+                }
+              </select>
+              <select
+                class="mj-dcp-select"
+                [disabled]="Disabled"
+                [ngModel]="val.format || 'number'"
+                (ngModelChange)="UpdatePivotValueMeasure($index, { format: $event })">
+                @for (fmt of NumberFormatOptions; track fmt.Value) {
+                  <option [value]="fmt.Value">{{ fmt.Label }}</option>
+                }
+              </select>
+            </div>
+            <select
+              class="mj-dcp-select"
+              [disabled]="Disabled"
+              [ngModel]="val.showAs || 'value'"
+              (ngModelChange)="UpdatePivotValueMeasure($index, { showAs: $event })">
+              @for (sa of PivotShowAsOptions; track sa.Value) {
+                <option [value]="sa.Value">{{ sa.Label }}</option>
+              }
+            </select>
+          </div>
+        }
+        <div class="mj-dcp-add-row">
+          <select class="mj-dcp-select" [disabled]="Disabled" [(ngModel)]="PendingPivotValueField">
+            <option value="">Measure field…</option>
+            @for (f of AllFields; track f.Name) {
+              <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option>
+            }
+          </select>
+          <select class="mj-dcp-select mj-dcp-select--compact" [disabled]="Disabled" [(ngModel)]="PendingPivotValueOp">
+            @for (op of PivotAggregateOptions; track op.Value) {
+              <option [value]="op.Value">{{ op.Label }}</option>
+            }
+          </select>
+          <button type="button" class="mj-dcp-small-btn" data-testid="dcp-pivot-add-value-btn" [disabled]="Disabled" (click)="AddPivotValueMeasure()">+ Add</button>
+        </div>
+      </div>
+
+      <div class="mj-dcp-section">
+        <h5 class="mj-dcp-section-title">Conditional Visualization &amp; Totals</h5>
+        <div class="mj-dcp-pill-grid" role="radiogroup" aria-label="Cell visualization mode">
+          @for (opt of PivotCellVizOptions; track opt.Value) {
+            <button
+              type="button"
+              class="mj-dcp-pill"
+              [class.mj-dcp-pill--active]="EffectivePivotCellViz === opt.Value"
+              [attr.data-testid]="'dcp-pivot-viz-' + opt.Value"
+              [disabled]="Disabled"
+              (click)="SetPivotCellVisualization(opt.Value)">
+              @if (opt.Icon) {
+                <i [class]="opt.Icon" aria-hidden="true"></i>
+              }
+              <span>{{ opt.Label }}</span>
+            </button>
+          }
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-pivot-scale">Color Scale</label>
+            <select
+              id="mj-dcp-pivot-scale"
+              class="mj-dcp-select"
+              data-testid="dcp-pivot-color-scale"
+              [disabled]="Disabled"
+              [ngModel]="PivotConfig.colorScale || 'brand'"
+              (ngModelChange)="PatchActiveConfig({ colorScale: $event })">
+              @for (opt of PivotColorScaleOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-pivot-icons">Icon Set</label>
+            <select
+              id="mj-dcp-pivot-icons"
+              class="mj-dcp-select"
+              data-testid="dcp-pivot-icon-set"
+              [disabled]="Disabled"
+              [ngModel]="PivotConfig.iconSet || 'none'"
+              (ngModelChange)="PatchActiveConfig({ iconSet: $event })">
+              @for (opt of PivotIconSetOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+        </div>
+        @if (PivotConfig.iconSet && PivotConfig.iconSet !== 'none') {
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-pivot-icon-pos">Icon Position</label>
+            <select
+              id="mj-dcp-pivot-icon-pos"
+              class="mj-dcp-select"
+              [disabled]="Disabled"
+              [ngModel]="PivotConfig.iconPosition || 'start'"
+              (ngModelChange)="PatchActiveConfig({ iconPosition: $event })">
+              @for (opt of PivotIconPosOptions; track opt.Value) {
+                <option [value]="opt.Value">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+        }
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              data-testid="dcp-pivot-color-by-col"
+              [disabled]="Disabled"
+              [ngModel]="!!PivotConfig.colorByColumn"
+              (ngModelChange)="PatchActiveConfig({ colorByColumn: $event })" />
+            <span>Color scale independently by column</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              [disabled]="Disabled"
+              [ngModel]="PivotConfig.showGrandTotals !== false"
+              (ngModelChange)="PatchActiveConfig({ showGrandTotals: $event })" />
+            <span>Show grand totals</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input
+              type="checkbox"
+              [disabled]="Disabled"
+              [ngModel]="PivotConfig.showSubtotals !== false"
+              (ngModelChange)="PatchActiveConfig({ showSubtotals: $event })" />
+            <span>Show subtotals</span>
+          </label>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== MAP ==================== -->
+    @case ('Map') {
+      <div class="mj-dcp-section" data-testid="dcp-map-section">
+        <h5 class="mj-dcp-section-title">Map Render Mode</h5>
+        <div class="mj-dcp-pill-grid" role="radiogroup" aria-label="Map render mode">
+          @for (opt of MapRenderModeOptions; track opt.Value) {
+            <button
+              type="button"
+              class="mj-dcp-pill"
+              [class.mj-dcp-pill--active]="(MapConfig.renderMode || 'point') === opt.Value"
+              [attr.data-testid]="'dcp-map-mode-' + opt.Value"
+              [disabled]="Disabled"
+              (click)="PatchActiveConfig({ renderMode: opt.Value })">
+              @if (opt.Icon) {
+                <i [class]="opt.Icon" aria-hidden="true"></i>
+              }
+              <span>{{ opt.Label }}</span>
+            </button>
+          }
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-map-lat">Latitude Field</label>
+            <select id="mj-dcp-map-lat" class="mj-dcp-select" data-testid="dcp-map-lat" [disabled]="Disabled" [ngModel]="MapConfig.latitudeField || ''" (ngModelChange)="PatchActiveConfig({ latitudeField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-map-lng">Longitude Field</label>
+            <select id="mj-dcp-map-lng" class="mj-dcp-select" data-testid="dcp-map-lng" [disabled]="Disabled" [ngModel]="MapConfig.longitudeField || ''" (ngModelChange)="PatchActiveConfig({ longitudeField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-map-region">Region / Country / State Field</label>
+          <select id="mj-dcp-map-region" class="mj-dcp-select" data-testid="dcp-map-region" [disabled]="Disabled" [ngModel]="MapConfig.regionField || ''" (ngModelChange)="PatchActiveConfig({ regionField: $event })">
+            <option value="">Auto-detect</option>
+            @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+          </select>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-map-label">Label Field</label>
+            <select id="mj-dcp-map-label" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="MapConfig.labelField || ''" (ngModelChange)="PatchActiveConfig({ labelField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-map-metric">Metric Field</label>
+            <select id="mj-dcp-map-metric" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="MapConfig.metricField || ''" (ngModelChange)="PatchActiveConfig({ metricField: $event })">
+              <option value="">Count</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-map-color">Color By Field</label>
+          <select id="mj-dcp-map-color" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="MapConfig.colorByField || ''" (ngModelChange)="PatchActiveConfig({ colorByField: $event })">
+            <option value="">None</option>
+            @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+          </select>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="MapConfig.clusterEnabled !== false" (ngModelChange)="PatchActiveConfig({ clusterEnabled: $event })" />
+            <span>Cluster nearby markers</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="MapConfig.showUnmappedIndicator !== false" (ngModelChange)="PatchActiveConfig({ showUnmappedIndicator: $event })" />
+            <span>Show unmapped record indicator</span>
+          </label>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== TIMELINE ==================== -->
+    @case ('Timeline') {
+      <div class="mj-dcp-section" data-testid="dcp-timeline-section">
+        <h5 class="mj-dcp-section-title">Timeline Layout &amp; Fields</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-layout">Layout</label>
+            <select id="mj-dcp-tl-layout" class="mj-dcp-select" data-testid="dcp-timeline-layout" [disabled]="Disabled" [ngModel]="TimelineConfig.layoutMode || 'feed'" (ngModelChange)="PatchActiveConfig({ layoutMode: $event })">
+              <option value="feed">Feed</option>
+              <option value="gantt">Gantt Strip</option>
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-orient">Orientation</label>
+            <select id="mj-dcp-tl-orient" class="mj-dcp-select" data-testid="dcp-timeline-orientation" [disabled]="Disabled" [ngModel]="TimelineConfig.orientation || 'vertical'" (ngModelChange)="PatchActiveConfig({ orientation: $event })">
+              <option value="vertical">Vertical</option>
+              <option value="horizontal">Horizontal</option>
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-date">Date Field</label>
+            <select id="mj-dcp-tl-date" class="mj-dcp-select" data-testid="dcp-timeline-date-field" [disabled]="Disabled" [ngModel]="TimelineConfig.dateFieldName || ''" (ngModelChange)="PatchActiveConfig({ dateFieldName: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-end">End Date Field</label>
+            <select id="mj-dcp-tl-end" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TimelineConfig.endDateFieldName || ''" (ngModelChange)="PatchActiveConfig({ endDateFieldName: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-swimlane">Swimlane Field</label>
+            <select id="mj-dcp-tl-swimlane" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TimelineConfig.swimlaneField || ''" (ngModelChange)="PatchActiveConfig({ swimlaneField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-color">Color By</label>
+            <select id="mj-dcp-tl-color" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TimelineConfig.colorByField || ''" (ngModelChange)="PatchActiveConfig({ colorByField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-seg">Grouping</label>
+            <select id="mj-dcp-tl-seg" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TimelineConfig.segmentGrouping || 'month'" (ngModelChange)="PatchActiveConfig({ segmentGrouping: $event })">
+              @for (opt of TimelineSegmentOptions; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tl-sort">Sort Order</label>
+            <select id="mj-dcp-tl-sort" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TimelineConfig.sortOrder || 'desc'" (ngModelChange)="PatchActiveConfig({ sortOrder: $event })">
+              <option value="desc">Newest First</option>
+              <option value="asc">Oldest First</option>
+            </select>
+          </div>
+        </div>
+        <label class="mj-dcp-checkbox">
+          <input type="checkbox" [disabled]="Disabled" [ngModel]="TimelineConfig.showTodayMarker !== false" (ngModelChange)="PatchActiveConfig({ showTodayMarker: $event })" />
+          <span>Show today marker</span>
+        </label>
+      </div>
+    }
+
+    <!-- ==================== KANBAN ==================== -->
+    @case ('Kanban') {
+      <div class="mj-dcp-section" data-testid="dcp-kanban-section">
+        <h5 class="mj-dcp-section-title">Board Lanes &amp; Cards</h5>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-kb-group">Group Columns By</label>
+          <select id="mj-dcp-kb-group" class="mj-dcp-select" data-testid="dcp-kanban-group-field" [disabled]="Disabled" [ngModel]="KanbanConfig.groupByField || ''" (ngModelChange)="PatchActiveConfig({ groupByField: $event })">
+            <option value="">Auto-detect</option>
+            @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+          </select>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-kb-title">Card Title</label>
+            <select id="mj-dcp-kb-title" class="mj-dcp-select" data-testid="dcp-kanban-title-field" [disabled]="Disabled" [ngModel]="KanbanConfig.titleField || ''" (ngModelChange)="PatchActiveConfig({ titleField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-kb-sub">Card Subtitle</label>
+            <select id="mj-dcp-kb-sub" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="KanbanConfig.subtitleField || ''" (ngModelChange)="PatchActiveConfig({ subtitleField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-kb-swim">Swimlane Field</label>
+            <select id="mj-dcp-kb-swim" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="KanbanConfig.swimlaneField || ''" (ngModelChange)="PatchActiveConfig({ swimlaneField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-kb-badge">Badge Field</label>
+            <select id="mj-dcp-kb-badge" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="KanbanConfig.badgeField || ''" (ngModelChange)="PatchActiveConfig({ badgeField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-kb-sum">Summary Field</label>
+            <select id="mj-dcp-kb-sum" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="KanbanConfig.summaryField || ''" (ngModelChange)="PatchActiveConfig({ summaryField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-kb-sumop">Summary Op</label>
+            <select id="mj-dcp-kb-sumop" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="KanbanConfig.summaryOp || 'sum'" (ngModelChange)="PatchActiveConfig({ summaryOp: $event })">
+              @for (op of KanbanSummaryOps; track op.Value) { <option [value]="op.Value">{{ op.Label }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="KanbanConfig.includeUnassignedColumn !== false" (ngModelChange)="PatchActiveConfig({ includeUnassignedColumn: $event })" />
+            <span>Include Unassigned column</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="!!KanbanConfig.compactMode" (ngModelChange)="PatchActiveConfig({ compactMode: $event })" />
+            <span>Compact card density</span>
+          </label>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== CARDS ==================== -->
+    @case ('Cards') {
+      <div class="mj-dcp-section" data-testid="dcp-cards-section">
+        <h5 class="mj-dcp-section-title">Card Gallery Layout</h5>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-cards-layout">Layout Mode</label>
+          <select id="mj-dcp-cards-layout" class="mj-dcp-select" data-testid="dcp-cards-layout" [disabled]="Disabled" [ngModel]="CardsConfig.layout || 'magazine'" (ngModelChange)="PatchActiveConfig({ layout: $event })">
+            @for (opt of CardsLayoutOptions; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+          </select>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cards-title">Title Field</label>
+            <select id="mj-dcp-cards-title" class="mj-dcp-select" data-testid="dcp-cards-title-field" [disabled]="Disabled" [ngModel]="CardsConfig.titleField || ''" (ngModelChange)="PatchActiveConfig({ titleField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cards-sub">Subtitle Field</label>
+            <select id="mj-dcp-cards-sub" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CardsConfig.subtitleField || ''" (ngModelChange)="PatchActiveConfig({ subtitleField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cards-badge">Badge Field</label>
+            <select id="mj-dcp-cards-badge" class="mj-dcp-select" data-testid="dcp-cards-badge-field" [disabled]="Disabled" [ngModel]="CardsConfig.badgeField || ''" (ngModelChange)="PatchActiveConfig({ badgeField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cards-metric">Metric Field</label>
+            <select id="mj-dcp-cards-metric" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CardsConfig.metricField || ''" (ngModelChange)="PatchActiveConfig({ metricField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-cards-desc">Description Field</label>
+          <select id="mj-dcp-cards-desc" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CardsConfig.descriptionField || ''" (ngModelChange)="PatchActiveConfig({ descriptionField: $event })">
+            <option value="">Auto-detect</option>
+            @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+          </select>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== GRID ==================== -->
+    @case ('Grid') {
+      <div class="mj-dcp-section" data-testid="dcp-grid-section">
+        <h5 class="mj-dcp-section-title">Grid Display Options</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-grid-density">Row Density</label>
+            <select id="mj-dcp-grid-density" class="mj-dcp-select" data-testid="dcp-grid-density" [disabled]="Disabled" [ngModel]="GridConfig.density || 'comfortable'" (ngModelChange)="PatchActiveConfig({ density: $event })">
+              <option value="compact">Compact</option>
+              <option value="comfortable">Comfortable</option>
+              <option value="spacious">Spacious</option>
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-grid-pagesize">Page Size</label>
+            <input id="mj-dcp-grid-pagesize" type="number" min="10" max="1000" class="mj-dcp-input" placeholder="Auto" [disabled]="Disabled" [ngModel]="GridConfig.pageSize ?? ''" (ngModelChange)="PatchOptionalNumber('pageSize', $event)" />
+          </div>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="GridConfig.showColumnFilters !== false" (ngModelChange)="PatchActiveConfig({ showColumnFilters: $event })" />
+            <span>Show column filters</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="!!GridConfig.showTotalsFooter" (ngModelChange)="PatchActiveConfig({ showTotalsFooter: $event })" />
+            <span>Show totals footer</span>
+          </label>
+          <label class="mj-dcp-checkbox">
+            <input type="checkbox" [disabled]="Disabled" [ngModel]="GridConfig.showDensitySelector !== false" (ngModelChange)="PatchActiveConfig({ showDensitySelector: $event })" />
+            <span>Show density selector</span>
+          </label>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== GANTT ==================== -->
+    @case ('Gantt') {
+      <div class="mj-dcp-section" data-testid="dcp-gantt-section">
+        <h5 class="mj-dcp-section-title">Schedule &amp; Task Fields</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-gantt-start">Start Date</label>
+            <select id="mj-dcp-gantt-start" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GanttConfig.startDateField || ''" (ngModelChange)="PatchActiveConfig({ startDateField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-gantt-end">End Date</label>
+            <select id="mj-dcp-gantt-end" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GanttConfig.endDateField || ''" (ngModelChange)="PatchActiveConfig({ endDateField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-gantt-title">Task Title</label>
+            <select id="mj-dcp-gantt-title" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GanttConfig.titleField || ''" (ngModelChange)="PatchActiveConfig({ titleField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-gantt-zoom">Zoom Level</label>
+            <select id="mj-dcp-gantt-zoom" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GanttConfig.zoomLevel || 'week'" (ngModelChange)="PatchActiveConfig({ zoomLevel: $event })">
+              @for (opt of GanttZoomOptions; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="!!GanttConfig.showCriticalPath" (ngModelChange)="PatchActiveConfig({ showCriticalPath: $event })" /><span>Highlight critical path</span></label>
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="GanttConfig.showDependencies !== false" (ngModelChange)="PatchActiveConfig({ showDependencies: $event })" /><span>Show dependency links</span></label>
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="GanttConfig.showTodayMarker !== false" (ngModelChange)="PatchActiveConfig({ showTodayMarker: $event })" /><span>Show today marker</span></label>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== CALENDAR ==================== -->
+    @case ('Calendar') {
+      <div class="mj-dcp-section" data-testid="dcp-calendar-section">
+        <h5 class="mj-dcp-section-title">Calendar Settings</h5>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-cal-mode">Calendar Mode</label>
+          <select id="mj-dcp-cal-mode" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CalendarConfig.mode || 'month'" (ngModelChange)="PatchActiveConfig({ mode: $event })">
+            @for (opt of CalendarModeOptions; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+          </select>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cal-start">Start Date Field</label>
+            <select id="mj-dcp-cal-start" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CalendarConfig.startFieldName || ''" (ngModelChange)="PatchActiveConfig({ startFieldName: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cal-end">End Date Field</label>
+            <select id="mj-dcp-cal-end" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CalendarConfig.endFieldName || ''" (ngModelChange)="PatchActiveConfig({ endFieldName: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cal-title">Title Field</label>
+            <select id="mj-dcp-cal-title" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CalendarConfig.titleField || ''" (ngModelChange)="PatchActiveConfig({ titleField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cal-color">Color By</label>
+            <select id="mj-dcp-cal-color" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="CalendarConfig.colorByField || ''" (ngModelChange)="PatchActiveConfig({ colorByField: $event })">
+              <option value="">None</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <label class="mj-dcp-checkbox">
+          <input type="checkbox" [disabled]="Disabled" [ngModel]="CalendarConfig.showMiniMonth !== false" (ngModelChange)="PatchActiveConfig({ showMiniMonth: $event })" />
+          <span>Show mini-month sidebar</span>
+        </label>
+      </div>
+    }
+
+    <!-- ==================== TAG CLOUD ==================== -->
+    @case ('TagCloud') {
+      <div class="mj-dcp-section" data-testid="dcp-tagcloud-section">
+        <h5 class="mj-dcp-section-title">Tag Cloud Settings</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tc-field">Text Field</label>
+            <select id="mj-dcp-tc-field" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TagCloudConfig.fieldName || ''" (ngModelChange)="PatchActiveConfig({ fieldName: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tc-weight">Weight Field</label>
+            <select id="mj-dcp-tc-weight" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TagCloudConfig.weightField || ''" (ngModelChange)="PatchActiveConfig({ weightField: $event })">
+              <option value="">Frequency</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tc-op">Weight Op</label>
+            <select id="mj-dcp-tc-op" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TagCloudConfig.weightOp || 'count'" (ngModelChange)="PatchActiveConfig({ weightOp: $event })">
+              @for (opt of TagCloudWeightOps; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-tc-scheme">Color Scheme</label>
+            <select id="mj-dcp-tc-scheme" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="TagCloudConfig.colorScheme || 'brand'" (ngModelChange)="PatchActiveConfig({ colorScheme: $event })">
+              @for (opt of TagCloudSchemes; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+            </select>
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== HIERARCHY ==================== -->
+    @case ('Hierarchy') {
+      <div class="mj-dcp-section" data-testid="dcp-hierarchy-section">
+        <h5 class="mj-dcp-section-title">Hierarchy Layout</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-hr-parent">Parent Field</label>
+            <select id="mj-dcp-hr-parent" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="HierarchyConfig.parentField || ''" (ngModelChange)="PatchActiveConfig({ parentField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-hr-name">Node Name Field</label>
+            <select id="mj-dcp-hr-name" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="HierarchyConfig.nameField || ''" (ngModelChange)="PatchActiveConfig({ nameField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-hr-orient">Orientation</label>
+            <select id="mj-dcp-hr-orient" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="HierarchyConfig.orientation || 'top-to-bottom'" (ngModelChange)="PatchActiveConfig({ orientation: $event })">
+              @for (opt of HierarchyOrientations; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-hr-style">Node Style</label>
+            <select id="mj-dcp-hr-style" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="HierarchyConfig.nodeStyle || 'card'" (ngModelChange)="PatchActiveConfig({ nodeStyle: $event })">
+              @for (opt of HierarchyNodeStyles; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+            </select>
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== GRAPH ==================== -->
+    @case ('Graph') {
+      <div class="mj-dcp-section" data-testid="dcp-graph-section">
+        <h5 class="mj-dcp-section-title">Network Graph</h5>
+        <div class="mj-dcp-field">
+          <label class="mj-dcp-label" for="mj-dcp-gr-layout">Layout Algorithm</label>
+          <select id="mj-dcp-gr-layout" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GraphConfig.layoutMode || 'force'" (ngModelChange)="PatchActiveConfig({ layoutMode: $event })">
+            @for (opt of GraphLayouts; track opt.Value) { <option [value]="opt.Value">{{ opt.Label }}</option> }
+          </select>
+        </div>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-gr-src">Source Field</label>
+            <select id="mj-dcp-gr-src" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GraphConfig.sourceField || ''" (ngModelChange)="PatchActiveConfig({ sourceField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-gr-tgt">Target Field</label>
+            <select id="mj-dcp-gr-tgt" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="GraphConfig.targetField || ''" (ngModelChange)="PatchActiveConfig({ targetField: $event })">
+              <option value="">Auto-detect</option>
+              @for (f of AllFields; track f.Name) { <option [value]="f.Name">{{ f.DisplayName || f.Name }}</option> }
+            </select>
+          </div>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="!!GraphConfig.directedEdges" (ngModelChange)="PatchActiveConfig({ directedEdges: $event })" /><span>Directed edges</span></label>
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="!!GraphConfig.showEdgeLabels" (ngModelChange)="PatchActiveConfig({ showEdgeLabels: $event })" /><span>Show edge labels</span></label>
+        </div>
+      </div>
+    }
+
+    <!-- ==================== CLUSTER ==================== -->
+    @case ('Cluster') {
+      <div class="mj-dcp-section" data-testid="dcp-cluster-section">
+        <h5 class="mj-dcp-section-title">Cluster Scatter</h5>
+        <div class="mj-dcp-two-col">
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cl-alg">Algorithm</label>
+            <select id="mj-dcp-cl-alg" class="mj-dcp-select" [disabled]="Disabled" [ngModel]="ClusterConfig.algorithm || 'kmeans'" (ngModelChange)="PatchActiveConfig({ algorithm: $event })">
+              <option value="kmeans">K-Means</option>
+              <option value="dbscan">DBSCAN</option>
+            </select>
+          </div>
+          <div class="mj-dcp-field">
+            <label class="mj-dcp-label" for="mj-dcp-cl-k">Clusters (K)</label>
+            <input id="mj-dcp-cl-k" type="number" min="2" max="20" class="mj-dcp-input" [disabled]="Disabled" [ngModel]="ClusterConfig.k ?? 5" (ngModelChange)="PatchOptionalNumber('k', $event)" />
+          </div>
+        </div>
+        <div class="mj-dcp-toggle-list">
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="ClusterConfig.showConvexHulls !== false" (ngModelChange)="PatchActiveConfig({ showConvexHulls: $event })" /><span>Show convex hulls</span></label>
+          <label class="mj-dcp-checkbox"><input type="checkbox" [disabled]="Disabled" [ngModel]="ClusterConfig.showSemanticLabels !== false" (ngModelChange)="PatchActiveConfig({ showSemanticLabels: $event })" /><span>Show semantic cluster labels</span></label>
+        </div>
+      </div>
+    }
+  }
+</div>

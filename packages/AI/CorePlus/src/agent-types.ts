@@ -1811,6 +1811,17 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     TrustReservedRunData?: boolean;
     /**
+     * **Server-only — never populate from client input.** The principal that owns client-tool
+     * sessions and requests for this run, separated from {@link contextUser} when a host elevates
+     * execution (for example, a public widget guest runs as the system user while its client-tool
+     * subscription, tool definitions, and responses remain bound to the guest).
+     *
+     * Mirrors `PushStatusResolver`'s `StatusUpdateOwnerID` (`userPayload.ElevatedFrom ?? userPayload.userRecord`).
+     * Propagated automatically to sub-agents, handoffs, and realtime delegation targets.
+     * When omitted, client-tool ownership falls back to {@link contextUser}.
+     */
+    clientToolOwnerUser?: UserInfo;
+    /**
      * Optional input artifacts for this run. Consumed by the agent's
      * ArtifactToolManager: each artifact is registered, surfaced in the
      * `_ARTIFACT_MANIFEST` template variable, and reached by the LLM via

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memberjunction.org/schemas/mj-bench/calibration-report.schema.json",
+  "title": "MJ Bench Empirical Variance Calibration Report",
+  "description": "Empirical variance and false-positive rate calibration across N repeated identical-commit benchmark runs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "generatedAt",
+    "benchmarkVersion",
+    "mjVersion",
+    "gitSha",
+    "configSlug",
+    "aiConfigurationName",
+    "scores",
+    "calibration"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "generatedAt": { "type": "string" },
+    "benchmarkVersion": { "type": "string" },
+    "mjVersion": { "type": "string" },
+    "gitSha": { "type": "string" },
+    "configSlug": { "type": "string" },
+    "aiConfigurationName": { "type": "string" },
+    "configKind": {
+      "type": "string",
+      "enum": ["single-model", "model-family", "blended-config"]
+    },
+    "vendor": { "type": "string" },
+    "modelFamily": { "type": "string" },
+    "scores": {
+      "type": "array",
+      "items": { "type": "number" }
+    },
+    "runArtifacts": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "SampleCount",
+        "Mean",
+        "StdDev",
+        "Min",
+        "Max",
+        "Median",
+        "MaxObservedDrop",
+        "HeadlineDropThreshold",
+        "CriticalDropThreshold",
+        "HeadlineFalsePositiveRate",
+        "CriticalFalsePositiveRate",
+        "RecommendedHeadlineFloor",
+        "RecommendedCriticalFloor",
+        "ThresholdValidated"
+      ],
+      "properties": {
+        "SampleCount": { "type": "integer", "minimum": 0 },
+        "Mean": { "type": "number" },
+        "StdDev": { "type": "number", "minimum": 0 },
+        "Min": { "type": "number" },
+        "Max": { "type": "number" },
+        "Median": { "type": "number" },
+        "MaxObservedDrop": { "type": "number", "minimum": 0 },
+        "HeadlineDropThreshold": { "type": "number", "minimum": 0 },
+        "CriticalDropThreshold": { "type": "number", "minimum": 0 },
+        "HeadlineFalsePositiveRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "CriticalFalsePositiveRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "RecommendedHeadlineFloor": { "type": "number", "minimum": 0 },
+        "RecommendedCriticalFloor": { "type": "number", "minimum": 0 },
+        "ThresholdValidated": { "type": "boolean" },
+        "ExcludedFailedRuns": { "type": "integer", "minimum": 0 },
+        "ExcludedInconclusiveRuns": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

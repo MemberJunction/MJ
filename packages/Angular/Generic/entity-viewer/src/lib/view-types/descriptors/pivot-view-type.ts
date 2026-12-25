@@ -1,7 +1,7 @@
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { PivotViewRendererComponent } from '../renderers/pivot-view-renderer.component';
+import { PivotDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { PivotViewPropSheetComponent } from '../renderers/pivot-view-prop-sheet.component';
 
 /**
@@ -16,7 +16,7 @@ export class PivotViewType extends BaseViewTypeDescriptor {
   readonly Name = 'PivotViewType';
   readonly DisplayName = 'Pivot';
   readonly Icon = 'fa-solid fa-table-cells';
-  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = PivotViewRendererComponent;
+  readonly RendererComponent: BaseViewTypeDescriptor['RendererComponent'] = PivotDataRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> = PivotViewPropSheetComponent;
   /** Pivots cross-tabulate across the full dataset; load all records on the very first RunView. */
   override readonly RequiresAllRecords = true;

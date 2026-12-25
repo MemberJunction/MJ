@@ -118,4 +118,4 @@ export class YourComponent {}
 
 - [@memberjunction/core](../../../MJCore/readme.md) -- Core framework
 - [@memberjunction/core-entities](../../../MJCoreEntities/readme.md) -- TaskEntity
-- `frappe-gantt` -- Gantt chart rendering (peer dependency)
+- `@memberjunction/ng-gantt` -- Pure MJ L1A Gantt chart rendering

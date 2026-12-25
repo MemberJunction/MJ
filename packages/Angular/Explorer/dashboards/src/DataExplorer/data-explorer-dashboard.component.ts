@@ -1,3 +1,4 @@
+import type { DrilldownNavigateRequest } from '@memberjunction/ng-shared';
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, Output, EventEmitter, HostListener, ElementRef, ViewChild, NgZone, inject } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 
@@ -107,6 +108,7 @@ const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
 @Component({
   standalone: false,
   selector: 'mj-data-explorer-dashboard',
+  host: { 'data-mj-ui-layer': 'L5', 'data-mj-ui-name': 'Data Explorer' },
   templateUrl: './data-explorer-dashboard.component.html',
   styleUrls: ['./data-explorer-dashboard.component.css'],
   animations: [
@@ -2193,6 +2195,11 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       (typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null) ??
       null
     );
+  }
+
+  /** Opens a drill-down target View or Query in a full Explorer tab. */
+  public OnDrilldownNavigateRequested(event: DrilldownNavigateRequest): void {
+    this.navigationService.OpenDrilldownTarget(event);
   }
 
   /** Handles related-record navigation from a plug-in renderer by opening the target record tab. */

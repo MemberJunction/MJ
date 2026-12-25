@@ -1,3 +1,4 @@
+// @world-module core-mj/brand-core
 /**
  * Deterministic multi-brand domain seed fixtures for Slice 1 cross-stack verification:
  * BrandKitEngine multi-entity caching + versioning + pin-vs-follow-latest resolution,

@@ -6,10 +6,18 @@ import {
   ResolveMapLatitudeField,
   ResolveMapLongitudeField,
 } from '@memberjunction/core';
-import { MapDisplayState } from '@memberjunction/ng-map-view';
-import { MapViewRenderMode } from '@memberjunction/viewing-core';
+import { MapDisplayState, MapRenderMode } from '@memberjunction/ng-map-view';
+import { MapViewConfigSpec, MapViewRenderMode } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
-import { MapViewConfig } from './map-view-renderer.component';
+
+/**
+ * Persisted configuration for the Map view type, extending the shared {@link MapViewConfigSpec}
+ * with typed `<mj-map-view>` display state and backward-compatible `boundary` render mode.
+ */
+export interface MapViewConfig extends Omit<MapViewConfigSpec, 'renderMode' | 'displayState'> {
+  renderMode?: MapViewRenderMode | MapRenderMode; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  displayState?: MapDisplayState; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
 
 interface MapPropDropdownOption {
   Value: string;

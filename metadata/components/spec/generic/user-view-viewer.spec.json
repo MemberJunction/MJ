@@ -122,23 +122,7 @@
       ]
     }
   ],
-  "dependencies": [
-    {
-      "name": "EntityDataGrid",
-      "namespace": "Generic/UI/Table",
-      "location": "registry",
-      "language": "tsx",
-      "description": "Entity data grid handling saved-view execution, caching, filter pills, and multi-mode rendering"
-    },
-    {
-      "name": "ViewingQueryHelpers",
-      "namespace": "Generic/Viewing",
-      "location": "registry",
-      "language": "ts",
-      "type": "utility",
-      "description": "Pure-TS display mode normalizer and view metadata helpers"
-    }
-  ],
+  "dependencies": [],
   "code": "@file:../../code/generic/user-view-viewer.tsx",
   "exampleUsage": "<UserViewViewer viewName=\"Open Deals\" entityName=\"Deals\" viewMode=\"kanban\" showFilterPills={true} />"
 }

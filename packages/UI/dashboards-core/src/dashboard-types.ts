@@ -105,6 +105,13 @@ export interface DashboardConfig {
     cardGrid?: CardGridLayoutConfig; // case-violation-ok-legacy-back-compat: persisted UIConfigDetails JSON schema
     /** Dashboard-level settings (not per-panel). */
     settings: DashboardSettings; // case-violation-ok-legacy-back-compat: persisted UIConfigDetails JSON schema
+    /**
+     * Optional MJ entity name (`EntityInfo.Name`) binding this dashboard to a specific entity's
+     * primary key (`CompositeKey`, supporting both single-column and composite primary keys).
+     * Entity-bound dashboards are hidden from top-level galleries and Home pickers by default and
+     * can be embedded inside Grid Row Expansion panels or previewed via the generic Entity Record Picker.
+     */
+    BoundEntityName?: string;
     /** Dashboard properties shared across parts. */
     Properties?: DashboardProperty[];
     /** Wires: a part's event sets a dashboard property. */
