@@ -8,6 +8,7 @@ const { shared, calls, setResponse, mockGraphApi, mockInitWithMiddleware, mockCl
             path: string;
             method?: string;
             body?: unknown;
+            headers: Record<string, string>;
         }> = [];
         const state: { response: unknown } = { response: { value: [] } };
         const setResponse = (response: unknown) => {
@@ -15,10 +16,16 @@ const { shared, calls, setResponse, mockGraphApi, mockInitWithMiddleware, mockCl
         };
 
         const mockGraphApi = vi.fn().mockImplementation((path: string) => {
-            const call: { path: string; method?: string; body?: unknown } = { path };
+            const call: { path: string; method?: string; body?: unknown; headers: Record<string, string> } = {
+                path,
+                headers: {},
+            };
             calls.push(call);
             const chain = {
-                header: () => chain,
+                header: (name: string, value: string) => {
+                    call.headers[name] = value;
+                    return chain;
+                },
                 query: () => chain,
                 orderby: () => chain,
                 filter: () => chain,
@@ -465,5 +472,77 @@ describe('MSGraphProvider Per-User Delegated Access Token (/me)', () => {
         );
         expect(traversalRes.Success).toBe(false);
         expect(calls).toHaveLength(0);
+    });
+
+    it('sends Prefer: IdType="ImmutableId" on GetMessages, ReplyToMessage, and ForwardMessage only when ContextData.UseImmutableId is true', async () => {
+        const creds = {
+            delegatedAccessToken: 'alice-delegated-token',
+            allowDelegatedSend: true,
+            disableEnvironmentFallback: true,
+        };
+        const replyMsg = {
+            From: 'alice@contoso.com',
+            To: 'bob@contoso.com',
+            Subject: 'Re: Status',
+            ProcessedSubject: 'Re: Status',
+            ProcessedBody: 'Thanks!',
+            ProcessedHTMLBody: '',
+        } as unknown as ProcessedMessage;
+
+        // Default (UseImmutableId omitted): no Prefer header so existing callers are unaffected.
+        setResponse({ value: [] });
+        await provider.GetMessages({ NumMessages: 5, ContextData: { Email: 'alice@contoso.com' } }, creds);
+        expect(calls[0].headers['Prefer']).toBeUndefined();
+
+        calls.length = 0;
+        await provider.ReplyToMessage(
+            { MessageID: 'msg-default', Message: replyMsg, ContextData: { Email: 'alice@contoso.com' } },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBeUndefined();
+
+        calls.length = 0;
+        await provider.ForwardMessage(
+            {
+                MessageID: 'msg-default',
+                Message: 'FYI',
+                ToRecipients: ['carol@contoso.com'],
+                ContextData: { Email: 'alice@contoso.com' },
+            },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBeUndefined();
+
+        // Opt-in (UseImmutableId: true): sends Prefer: IdType="ImmutableId" on GetMessages, ReplyToMessage, ForwardMessage.
+        calls.length = 0;
+        setResponse({ value: [] });
+        await provider.GetMessages(
+            { NumMessages: 5, ContextData: { Email: 'alice@contoso.com', UseImmutableId: true } },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBe('IdType="ImmutableId"');
+
+        calls.length = 0;
+        await provider.ReplyToMessage(
+            {
+                MessageID: 'msg-imm-1',
+                Message: replyMsg,
+                ContextData: { Email: 'alice@contoso.com', UseImmutableId: true },
+            },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBe('IdType="ImmutableId"');
+
+        calls.length = 0;
+        await provider.ForwardMessage(
+            {
+                MessageID: 'msg-imm-1',
+                Message: 'FYI',
+                ToRecipients: ['carol@contoso.com'],
+                ContextData: { Email: 'alice@contoso.com', UseImmutableId: true },
+            },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBe('IdType="ImmutableId"');
     });
 });

@@ -67,6 +67,9 @@ const DEFAULT_SENDER_ADDRESS_MAX_LENGTH = 320; // Matches InboxMessage.SenderAdd
 /** Mail folders excluded from Graph and shared-mailbox sync so unsent drafts, deleted items, and junk are never ingested. */
 const GRAPH_SYNC_EXCLUDED_FOLDERS: ReadonlyArray<string> = ['Drafts', 'Deleted Items', 'Junk Email'];
 
+/** Step back from the earliest failed message when rewinding a cursor so inclusive >= / ge filters always re-fetch it even at 1-second timestamp granularity. */
+const RETRY_CURSOR_LOOKBACK_MS = 1000; // 1 second strictly before earliestFailedMs for inclusive provider filters
+
 /**
  * Truncate a string to the entity field's metadata `MaxLength` (falling back to the
  * schema column length when lightweight metadata stubs omit `MaxLength`), avoiding
@@ -427,12 +430,105 @@ async function cleanupOrphanEntity(
   }
 }
 
+function escapeSqlLikePattern(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_')
+    .replace(/\[/g, '\\[');
+}
+
+function mergeMetadataJson(existing: string | null | undefined, patch: Record<string, unknown>): string {
+  let base: Record<string, unknown> = {};
+  if (existing && existing.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(existing);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      base = {};
+    }
+  }
+  return JSON.stringify({ ...base, ...patch });
+}
+
+function readInternetMessageIdFromMetadata(metadataJson: string | null | undefined): string | null {
+  if (!metadataJson || !metadataJson.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(metadataJson);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { internetMessageId?: unknown }).internetMessageId === 'string'
+    ) {
+      const val = (parsed as { internetMessageId: string }).internetMessageId.trim();
+      return val.length > 0 ? val : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Fallback dedupe for providers (notably Exchange/Graph without or before ImmutableId) whose
+ * message IDs change when a user moves a message between folders. Matches per account on the
+ * persisted RFC 5322 `internetMessageId` in `MetadataJSON` and updates `ProviderMessageID`
+ * in place so no duplicate row is inserted and archived/read threads never reopen.
+ */
+async function reconcileByInternetMessageId(
+  ctx: InboxChannelProviderContext,
+  rv: RunView,
+  lookupUser: InboxPrincipalContext['ContextUser'],
+  internetMessageId: string,
+  newProviderMessageId: string,
+): Promise<string | null> {
+  const escapedLiteral = EscapeSQLString(escapeSqlLikePattern(JSON.stringify(internetMessageId)));
+  const candidatesRes = await rv.RunView<MJInboxMessageEntity>(
+    {
+      EntityName: 'MJ: Inbox Messages',
+      ExtraFilter:
+        `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+        `MetadataJSON LIKE '%${escapedLiteral}%' ESCAPE '\\'`,
+      MaxRows: 10,
+      ResultType: 'entity_object',
+    },
+    lookupUser,
+  );
+  if (!candidatesRes.Success || candidatesRes.Results.length === 0) {
+    return null;
+  }
+  const needleLower = internetMessageId.toLowerCase();
+  const match = candidatesRes.Results.find(
+    (row) => readInternetMessageIdFromMetadata(row.MetadataJSON)?.toLowerCase() === needleLower,
+  );
+  if (!match) {
+    return null;
+  }
+  if (match.ProviderMessageID !== newProviderMessageId) {
+    match.ProviderMessageID = newProviderMessageId;
+    const updated = await RunInInboxServerWriteScope(
+      ctx.Principal.UserID,
+      ['MJ: Inbox Messages'],
+      () => match.Save(),
+    );
+    if (!updated) {
+      throw new InboxChannelError(
+        `Failed to update moved message '${match.ID}' ProviderMessageID: ${match.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
+  }
+  return match.ID;
+}
+
 /** Shared persistence helper for upserting synced messages into `MJ: Inbox Threads` & `MJ: Inbox Messages`. */
 async function upsertSyncedMessage(
   ctx: InboxChannelProviderContext,
   data: {
     ProviderThreadID: string;
     ProviderMessageID: string;
+    InternetMessageID?: string | null;
     Direction: MJInboxMessageEntity['Direction'];
     AuthoredBy?: MJInboxMessageEntity['AuthoredBy'];
     SenderName?: string | null;
@@ -469,6 +565,18 @@ async function upsertSyncedMessage(
     );
     if (existingMsgRes.Success && existingMsgRes.Results.length > 0) {
       return { CreatedThread: false, CreatedMessage: false };
+    }
+    if (data.InternetMessageID) {
+      const movedMatchId = await reconcileByInternetMessageId(
+        ctx,
+        rv,
+        lookupUser,
+        data.InternetMessageID,
+        data.ProviderMessageID,
+      );
+      if (movedMatchId) {
+        return { CreatedThread: false, CreatedMessage: false, MessageID: movedMatchId };
+      }
     }
   }
 
@@ -537,6 +645,11 @@ async function upsertSyncedMessage(
     });
     if (sentinelMatch) {
       sentinelMatch.ProviderMessageID = data.ProviderMessageID;
+      if (data.InternetMessageID) {
+        sentinelMatch.MetadataJSON = mergeMetadataJson(sentinelMatch.MetadataJSON, {
+          internetMessageId: data.InternetMessageID,
+        });
+      }
       if (data.SentAt) sentinelMatch.SentAt = data.SentAt;
       if (data.BodyHTML && !sentinelMatch.BodyHTML) sentinelMatch.BodyHTML = data.BodyHTML;
       const reconciled = await RunInInboxServerWriteScope(
@@ -648,6 +761,11 @@ async function upsertSyncedMessage(
     msg.IsRead = Boolean(data.IsRead);
     msg.IsDraft = false;
     msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
+    if (data.InternetMessageID) {
+      msg.MetadataJSON = mergeMetadataJson(msg.MetadataJSON, {
+        internetMessageId: data.InternetMessageID,
+      });
+    }
 
     let saved = false;
     try {
@@ -811,9 +929,61 @@ function isDraftSourceItem(sourceItem: unknown): boolean {
   return obj.isDraft === true || obj.IsDraft === true;
 }
 
+function extractInternetMessageIdFromSourceItem(sourceItem: unknown): string | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as {
+    internetMessageId?: unknown;
+    InternetMessageID?: unknown;
+    internetMessageHeaders?: unknown;
+  };
+  if (typeof obj.internetMessageId === 'string' && obj.internetMessageId.trim().length > 0) {
+    return obj.internetMessageId.trim();
+  }
+  if (typeof obj.InternetMessageID === 'string' && obj.InternetMessageID.trim().length > 0) {
+    return obj.InternetMessageID.trim();
+  }
+  if (Array.isArray(obj.internetMessageHeaders)) {
+    for (const h of obj.internetMessageHeaders) {
+      if (
+        h &&
+        typeof h === 'object' &&
+        typeof (h as { name?: unknown }).name === 'string' &&
+        (h as { name: string }).name.toLowerCase() === 'message-id' &&
+        typeof (h as { value?: unknown }).value === 'string' &&
+        (h as { value: string }).value.trim().length > 0
+      ) {
+        return (h as { value: string }).value.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function extractReadStateFromSourceItem(sourceItem: unknown): boolean | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as { isRead?: unknown; IsRead?: unknown };
+  if (typeof obj.isRead === 'boolean') {
+    return obj.isRead;
+  }
+  if (typeof obj.IsRead === 'boolean') {
+    return obj.IsRead;
+  }
+  return null;
+}
+
+interface ExtractedSourceItemMetadata {
+  DeclaredBody: DeclaredSourceBody;
+  InternetMessageID: string | null;
+  IsRead: boolean | null;
+}
+
 interface PagedFetchResult {
   Messages: GetMessageMessage[];
-  SourceBodiesByMessageId: Map<string, DeclaredSourceBody>;
+  SourceMetadataByMessageId: Map<string, ExtractedSourceItemMetadata>;
 }
 
 /**
@@ -832,7 +1002,7 @@ async function fetchAllMessagesPaged(
 ): Promise<PagedFetchResult> {
   const seen = new Set<string>();
   const collected: GetMessageMessage[] = [];
-  const sourceBodiesByMessageId = new Map<string, DeclaredSourceBody>();
+  const sourceMetadataByMessageId = new Map<string, ExtractedSourceItemMetadata>();
   let receivedBefore: Date | undefined;
 
   for (let page = 0; page < MAX_SYNC_PAGES; page++) {
@@ -879,8 +1049,14 @@ async function fetchAllMessagesPaged(
       }
       collected.push(raw);
       const declaredBody = extractDeclaredBodyFromSourceItem(sourceArr[i]);
-      if (declaredBody.ContentType !== 'unknown') {
-        sourceBodiesByMessageId.set(id, declaredBody);
+      const internetMessageId = extractInternetMessageIdFromSourceItem(sourceArr[i]);
+      const isRead = extractReadStateFromSourceItem(sourceArr[i]);
+      if (declaredBody.ContentType !== 'unknown' || internetMessageId !== null || isRead !== null) {
+        sourceMetadataByMessageId.set(id, {
+          DeclaredBody: declaredBody,
+          InternetMessageID: internetMessageId,
+          IsRead: isRead,
+        });
       }
     }
 
@@ -893,24 +1069,124 @@ async function fetchAllMessagesPaged(
     receivedBefore = new Date(oldestMs);
   }
 
-  return { Messages: collected, SourceBodiesByMessageId: sourceBodiesByMessageId };
+  return { Messages: collected, SourceMetadataByMessageId: sourceMetadataByMessageId };
+}
+
+interface ParsedSyncCursor {
+  SyncedAtMs: number | null;
+  RetryFromMs: number | null;
+  RetryFullSync: boolean;
+}
+
+function parseIsoTimestampMs(value: unknown): number | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function parseStoredSyncCursor(cursorJson: string | null | undefined): ParsedSyncCursor {
+  if (!cursorJson) {
+    return { SyncedAtMs: null, RetryFromMs: null, RetryFullSync: false };
+  }
+  try {
+    const parsed: unknown = JSON.parse(cursorJson);
+    if (!parsed || typeof parsed !== 'object') {
+      return { SyncedAtMs: null, RetryFromMs: null, RetryFullSync: false };
+    }
+    const obj = parsed as { syncedAt?: unknown; retryFrom?: unknown; retryFullSync?: unknown };
+    return {
+      SyncedAtMs: parseIsoTimestampMs(obj.syncedAt),
+      RetryFromMs: parseIsoTimestampMs(obj.retryFrom),
+      RetryFullSync: obj.retryFullSync === true,
+    };
+  } catch {
+    return { SyncedAtMs: null, RetryFromMs: null, RetryFullSync: false };
+  }
 }
 
 function parseCursorReceivedAfter(cursorJson: string | null | undefined, forceFullSync: boolean): Date | undefined {
   if (forceFullSync || !cursorJson) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(cursorJson);
-    if (parsed && typeof parsed === 'object' && 'syncedAt' in parsed) {
-      const value = (parsed as { syncedAt?: unknown }).syncedAt;
-      if (typeof value === 'string') {
-        const ms = Date.parse(value);
-        if (!Number.isNaN(ms)) return new Date(ms);
-      }
-    }
-    return undefined;
-  } catch {
+  const parsed = parseStoredSyncCursor(cursorJson);
+  if (parsed.RetryFullSync) {
     return undefined;
   }
+  if (parsed.SyncedAtMs !== null && parsed.RetryFromMs !== null) {
+    return new Date(Math.min(parsed.SyncedAtMs, parsed.RetryFromMs));
+  }
+  if (parsed.RetryFromMs !== null) {
+    return new Date(parsed.RetryFromMs);
+  }
+  if (parsed.SyncedAtMs !== null) {
+    return new Date(parsed.SyncedAtMs);
+  }
+  return undefined;
+}
+
+function clearPendingRetryCursor(cursorJson: string | null | undefined): string | null | undefined {
+  if (!cursorJson) return cursorJson ?? undefined;
+  const parsed = parseStoredSyncCursor(cursorJson);
+  if (!parsed.RetryFullSync && parsed.RetryFromMs === null) {
+    return cursorJson;
+  }
+  return parsed.SyncedAtMs !== null
+    ? JSON.stringify({ syncedAt: new Date(parsed.SyncedAtMs).toISOString() })
+    : null;
+}
+
+/**
+ * Compute the next persisted `SyncCursorJSON` given the previous stored cursor and the
+ * timestamps of handled and failed messages in the current batch.
+ *
+ * When a failure is at or older than the stored `syncedAt` high-water mark (for example,
+ * an MJCollaboration backfill of a newly shared older conversation or a `forceFullSync`
+ * failing on an older message), preserves `syncedAt` and records `retryFrom` (or
+ * `retryFullSync`) so the next normal incremental sync widens its fetch to retry the
+ * failure until it succeeds.
+ */
+function computeNextSyncCursorJson(
+  storedCursorJson: string | null | undefined,
+  handledTimestampsMs: ReadonlyArray<number>,
+  earliestFailedMs: number | null,
+  hasFailedWithoutTimestamp: boolean,
+): string | null {
+  const stored = parseStoredSyncCursor(storedCursorJson);
+  const storedSyncedAtMs = stored.SyncedAtMs;
+
+  if (hasFailedWithoutTimestamp) {
+    return storedSyncedAtMs !== null
+      ? JSON.stringify({ syncedAt: new Date(storedSyncedAtMs).toISOString(), retryFullSync: true })
+      : null;
+  }
+
+  if (earliestFailedMs === null) {
+    const maxHandledMs = handledTimestampsMs.length > 0 ? Math.max(...handledTimestampsMs) : null;
+    const finalSyncedAtMs =
+      maxHandledMs !== null
+        ? storedSyncedAtMs !== null
+          ? Math.max(storedSyncedAtMs, maxHandledMs)
+          : maxHandledMs
+        : storedSyncedAtMs;
+    return finalSyncedAtMs !== null
+      ? JSON.stringify({ syncedAt: new Date(finalSyncedAtMs).toISOString() })
+      : null;
+  }
+
+  const eligible = handledTimestampsMs.filter((t) => t < earliestFailedMs);
+  const candidate = eligible.length > 0 ? Math.max(...eligible) : null;
+
+  if (storedSyncedAtMs === null) {
+    return candidate !== null ? JSON.stringify({ syncedAt: new Date(candidate).toISOString() }) : null;
+  }
+  if (storedSyncedAtMs < earliestFailedMs) {
+    const advanced = candidate !== null && candidate > storedSyncedAtMs ? candidate : storedSyncedAtMs;
+    return JSON.stringify({ syncedAt: new Date(advanced).toISOString() });
+  }
+
+  const retryFromMs = candidate !== null ? candidate : earliestFailedMs - RETRY_CURSOR_LOOKBACK_MS;
+  return JSON.stringify({
+    syncedAt: new Date(storedSyncedAtMs).toISOString(),
+    retryFrom: new Date(retryFromMs).toISOString(),
+  });
 }
 
 function buildProcessedMessage(
@@ -1089,11 +1365,11 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       credentials,
       mailbox,
       receivedAfter,
-      { Email: mailbox, ReturnAsPlainText: true },
+      { Email: mailbox, ReturnAsPlainText: true, UseImmutableId: true },
       SYNC_PAGE_SIZE,
       GRAPH_SYNC_EXCLUDED_FOLDERS,
     );
-    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceBodiesByMessageId, receivedAfter);
+    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceMetadataByMessageId);
   }
 
   public async DispatchMessage(
@@ -1101,7 +1377,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, true);
-    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input);
+    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input, true);
   }
 }
 
@@ -1230,7 +1506,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       return {
         SyncedThreads: 0,
         SyncedMessages: 0,
-        NextCursorJSON: ctx.Account.SyncCursorJSON ?? undefined,
+        NextCursorJSON: clearPendingRetryCursor(ctx.Account.SyncCursorJSON),
         NewMessageIDs: [],
       };
     }
@@ -1270,7 +1546,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       return {
         SyncedThreads: 0,
         SyncedMessages: 0,
-        NextCursorJSON: ctx.Account.SyncCursorJSON ?? undefined,
+        NextCursorJSON: clearPendingRetryCursor(ctx.Account.SyncCursorJSON),
         NewMessageIDs: [],
       };
     }
@@ -1366,7 +1642,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       return {
         SyncedThreads: 0,
         SyncedMessages: 0,
-        NextCursorJSON: ctx.Account.SyncCursorJSON ?? undefined,
+        NextCursorJSON: clearPendingRetryCursor(ctx.Account.SyncCursorJSON),
         NewMessageIDs: [],
       };
     }
@@ -1495,7 +1771,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       existingIds.add(detail.ID);
     }
 
-    return persistNormalizedSyncItems(ctx, syncItems, receivedAfter, 'MJCollaborationInboxProvider.SyncAccount');
+    return persistNormalizedSyncItems(ctx, syncItems, 'MJCollaborationInboxProvider.SyncAccount');
   }
 
   public async DispatchMessage(
@@ -1702,11 +1978,11 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       credentials,
       mailbox,
       receivedAfter,
-      { Email: mailbox, ReturnAsPlainText: true },
+      { Email: mailbox, ReturnAsPlainText: true, UseImmutableId: true },
       SYNC_PAGE_SIZE,
       GRAPH_SYNC_EXCLUDED_FOLDERS,
     );
-    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceBodiesByMessageId, receivedAfter);
+    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceMetadataByMessageId);
   }
 
   public async DispatchMessage(
@@ -1714,7 +1990,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, true);
-    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input);
+    return dispatchViaCommunicationProvider(driver, credentials, mailbox, input, true);
   }
 }
 
@@ -1794,7 +2070,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       { Email: mailbox },
       100,
     );
-    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceBodiesByMessageId, receivedAfter);
+    return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceMetadataByMessageId);
   }
 
   public async DispatchMessage(
@@ -1891,6 +2167,7 @@ function sortMessagesChronologically(messages: ReadonlyArray<GetMessageMessage>)
 interface NormalizedSyncItem {
   ProviderThreadID: string;
   ProviderMessageID: string;
+  InternetMessageID?: string | null;
   Direction: MJInboxMessageEntity['Direction'];
   AuthoredBy?: MJInboxMessageEntity['AuthoredBy'];
   SenderName?: string | null;
@@ -1912,13 +2189,13 @@ interface NormalizedSyncItem {
  * `MJCollaborationInboxProvider.SyncAccount`.
  *
  * On per-message persistence failure, records the error and continues persisting subsequent
- * items so one bad message never permanently blocks newer mail, while holding the incremental
- * cursor strictly before the earliest failed message's timestamp so dedupe handles re-fetch.
+ * items so one bad message never permanently blocks newer mail, while holding or rewinding
+ * the incremental cursor strictly before the earliest failed message's timestamp so dedupe
+ * handles re-fetch and retries succeed on the next incremental sync.
  */
 async function persistNormalizedSyncItems(
   ctx: InboxChannelProviderContext,
   items: ReadonlyArray<NormalizedSyncItem>,
-  receivedAfter: Date | undefined,
   logContext: string,
 ): Promise<InboxChannelSyncResult> {
   let syncedThreads = 0;
@@ -1942,6 +2219,7 @@ async function persistNormalizedSyncItems(
       const outcome = await upsertSyncedMessage(ctx, {
         ProviderThreadID: item.ProviderThreadID,
         ProviderMessageID: item.ProviderMessageID,
+        InternetMessageID: item.InternetMessageID,
         Direction: item.Direction,
         AuthoredBy: item.AuthoredBy,
         SenderName: item.SenderName,
@@ -1983,26 +2261,17 @@ async function persistNormalizedSyncItems(
     }
   }
 
-  const existingCursorMs = receivedAfter ? receivedAfter.getTime() : null;
-  let nextCursorMs: number | null = null;
-  if (!hasFailedWithoutTimestamp) {
-    const eligible =
-      earliestFailedMs !== null
-        ? handledTimestampsMs.filter((t) => t < earliestFailedMs!)
-        : handledTimestampsMs;
-    const candidate = eligible.length > 0 ? Math.max(...eligible) : null;
-    if (candidate !== null && (existingCursorMs === null || candidate > existingCursorMs)) {
-      nextCursorMs = candidate;
-    }
-  }
+  const nextCursorJson = computeNextSyncCursorJson(
+    ctx.Account.SyncCursorJSON,
+    handledTimestampsMs,
+    earliestFailedMs,
+    hasFailedWithoutTimestamp,
+  );
 
   return {
     SyncedThreads: syncedThreads,
     SyncedMessages: syncedMessages,
-    NextCursorJSON:
-      nextCursorMs !== null
-        ? JSON.stringify({ syncedAt: new Date(nextCursorMs).toISOString() })
-        : ctx.Account.SyncCursorJSON ?? undefined,
+    NextCursorJSON: nextCursorJson,
     NewMessageIDs: newMessageIds,
     ...(errorMessages.length > 0
       ? {
@@ -2016,8 +2285,7 @@ async function persistNormalizedSyncItems(
 async function persistFetchedMessages(
   ctx: InboxChannelProviderContext,
   messages: ReadonlyArray<GetMessageMessage>,
-  sourceBodiesByMessageId?: Map<string, DeclaredSourceBody>,
-  receivedAfter?: Date,
+  sourceMetadataByMessageId?: Map<string, ExtractedSourceItemMetadata>,
 ): Promise<InboxChannelSyncResult> {
   const internalDomains = ctx.InternalDomains ?? [];
 
@@ -2032,7 +2300,8 @@ async function persistFetchedMessages(
     }
     const providerThreadId = raw.ThreadID?.trim() || providerMessageId;
     const rawBody = raw.Body ?? '';
-    const declared = sourceBodiesByMessageId?.get(providerMessageId);
+    const sourceMeta = sourceMetadataByMessageId?.get(providerMessageId);
+    const declared = sourceMeta?.DeclaredBody;
     const isDeclaredHtml = declared?.ContentType === 'html' && declared.Content !== null;
     const extractedHtml = isDeclaredHtml ? declared.Content : null;
     const plainBody =
@@ -2042,11 +2311,14 @@ async function persistFetchedMessages(
     const rawTime = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt;
     const receivedAt = rawTime ?? new Date();
     const receivedMs = rawTime != null ? new Date(rawTime).getTime() : Number.NaN;
+    const direction = raw.Direction ?? 'Inbound';
+    const isRead = direction === 'Outbound' ? true : (sourceMeta?.IsRead ?? false);
 
     items.push({
       ProviderThreadID: providerThreadId,
       ProviderMessageID: providerMessageId,
-      Direction: raw.Direction ?? 'Inbound',
+      InternetMessageID: sourceMeta?.InternetMessageID ?? null,
+      Direction: direction,
       SenderName: raw.From,
       SenderAddress: raw.From,
       Recipients: toInboxRecipients(raw, internalDomains),
@@ -2055,12 +2327,12 @@ async function persistFetchedMessages(
       BodyHTML: extractedHtml,
       SentAt: raw.SentAt ?? null,
       ReceivedAt: receivedAt,
-      IsRead: raw.Direction === 'Outbound',
+      IsRead: isRead,
       CursorTimestampMs: Number.isFinite(receivedMs) ? receivedMs : null,
     });
   }
 
-  return persistNormalizedSyncItems(ctx, items, receivedAfter, 'persistFetchedMessages');
+  return persistNormalizedSyncItems(ctx, items, 'persistFetchedMessages');
 }
 
 async function lookupSentMessageReceipt(
@@ -2070,6 +2342,7 @@ async function lookupSentMessageReceipt(
   subject: string,
   sentAfter: Date,
   fallbackThreadId: string | null | undefined,
+  useImmutableId: boolean = false,
 ): Promise<InboxDispatchReceipt> {
   const sentIso = new Date().toISOString();
   try {
@@ -2080,7 +2353,7 @@ async function lookupSentMessageReceipt(
         NumMessages: 10,
         ReceivedAfter: lookback,
         ExcludeFolders: [...GRAPH_SYNC_EXCLUDED_FOLDERS],
-        ContextData: { Email: mailbox },
+        ContextData: useImmutableId ? { Email: mailbox, UseImmutableId: true } : { Email: mailbox },
       },
       credentials,
     );
@@ -2118,9 +2391,13 @@ async function dispatchViaCommunicationProvider(
   credentials: ProviderCredentialsBase,
   mailbox: string,
   input: InboxDispatchInput,
+  useImmutableId: boolean = false,
 ): Promise<InboxDispatchReceipt> {
   const now = new Date();
   const nowIso = now.toISOString();
+  const baseContextData: Record<string, unknown> = useImmutableId
+    ? { Email: mailbox, UseImmutableId: true }
+    : { Email: mailbox };
   if (input.MessageKind === 'Forward' && input.ReplyToProviderMessageID) {
     const to = input.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => r.Address);
     const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address);
@@ -2132,7 +2409,7 @@ async function dispatchViaCommunicationProvider(
         ToRecipients: to.length > 0 ? to : input.Recipients.map((r) => r.Address),
         CCRecipients: cc.length > 0 ? cc : undefined,
         BCCRecipients: bcc.length > 0 ? bcc : undefined,
-        ContextData: { Email: mailbox },
+        ContextData: baseContextData,
       },
       credentials,
     );
@@ -2149,7 +2426,7 @@ async function dispatchViaCommunicationProvider(
       };
     }
     // Graph /forward returns 202 empty body: treat accepted send as Sent and look up real ID best-effort.
-    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID);
+    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID, useImmutableId);
   }
 
   if ((input.MessageKind === 'Reply' || input.MessageKind === 'Reply All') && input.ReplyToProviderMessageID) {
@@ -2158,7 +2435,7 @@ async function dispatchViaCommunicationProvider(
       {
         MessageID: input.ReplyToProviderMessageID,
         Message: message,
-        ContextData: { Email: mailbox },
+        ContextData: baseContextData,
       },
       credentials,
     );
@@ -2175,7 +2452,7 @@ async function dispatchViaCommunicationProvider(
       };
     }
     // Graph /reply returns 202 empty body: treat accepted send as Sent and look up real ID best-effort.
-    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID);
+    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID, useImmutableId);
   }
 
   const message = buildProcessedMessage(mailbox, input);
@@ -2194,5 +2471,5 @@ async function dispatchViaCommunicationProvider(
     };
   }
   // Graph /sendMail returns 202 empty body: NEVER throw after accepted send (avoids double-sends).
-  return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID);
+  return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID, useImmutableId);
 }

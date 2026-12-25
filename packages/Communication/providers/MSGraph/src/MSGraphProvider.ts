@@ -241,6 +241,9 @@ const MSGRAPH_FOLDER_PAGE_SIZE = 100;
 /** Short TTL (5 minutes) for cached mailbox folder indexes so newly created folders become visible quickly. */
 const MSGRAPH_FOLDER_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Graph Prefer header value requesting immutable item IDs that stay stable across folder moves. */
+const MSGRAPH_IMMUTABLE_ID_HEADER = 'IdType="ImmutableId"';
+
 /** Normalized metadata for a single Graph mail folder in the per-mailbox folder index. */
 interface CachedGraphFolder {
     id: string;
@@ -423,6 +426,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             `Microsoft Graph: ${operation} needs a mailbox and none was supplied. Pass one on the ` +
                 `request, or set accountEmail on the credential (or AZURE_ACCOUNT_EMAIL) as a default.`
         );
+    }
+
+    /**
+     * Returns true when the caller explicitly opted into Graph immutable message IDs via
+     * `ContextData.UseImmutableId === true`. Opt-in so existing callers remain unaffected.
+     */
+    private shouldUseImmutableId(contextData?: Record<string, unknown>): boolean {
+        return contextData?.UseImmutableId === true;
     }
 
     /**
@@ -723,7 +734,11 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // credential the mailbox rework exists to support.
             const mailbox = this.resolveMailbox('ReplyToMessage', creds, params.ContextData?.Email as string);
             const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/reply`;
-            const result = await client.api(sendMessagePath).post(reply);
+            let replyRequest = client.api(sendMessagePath);
+            if (this.shouldUseImmutableId(params.ContextData)) {
+                replyRequest = replyRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const result = await replyRequest.post(reply);
 
             return {
                 Success: true,
@@ -831,6 +846,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         if (expand) {
             request = request.expand(expand);
         }
+        const useImmutableId = this.shouldUseImmutableId(contextData);
+        if (useImmutableId) {
+            request = request.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+        }
         const response = await request.get();
 
         if (!response) {
@@ -856,7 +875,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         // and then apply that in the mapped message below.
         if (params.IncludeHeaders) {
             const headersPromises = sourceMessages.map((message) =>
-                this.GetHeadersWithEmail(client, emailToUse, params, message.id as string | undefined, userBaseUri)
+                this.GetHeadersWithEmail(client, emailToUse, params, message.id as string | undefined, userBaseUri, useImmutableId)
             );
             headers = await Promise.all(headersPromises);
         }
@@ -900,7 +919,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
         if (contextData && contextData.MarkAsRead) {
             for (const message of messages) {
-                this.MarkMessageAsReadWithEmail(client, emailToUse, message.ExternalSystemRecordID, userBaseUri);
+                this.MarkMessageAsReadWithEmail(client, emailToUse, message.ExternalSystemRecordID, userBaseUri, useImmutableId);
             }
         }
 
@@ -958,7 +977,11 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // accountEmail, so the caller names the mailbox through ContextData.Email (#4322).
             const mailbox = this.resolveMailbox('ForwardMessage', creds, params.ContextData?.Email as string | undefined);
             const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/forward`;
-            const forwardResult = await client.api(sendMessagePath).post(forward);
+            let forwardRequest = client.api(sendMessagePath);
+            if (this.shouldUseImmutableId(params.ContextData)) {
+                forwardRequest = forwardRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const forwardResult = await forwardRequest.post(forward);
 
             return {
                 Success: true,
@@ -986,13 +1009,18 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         emailAddress: string,
         params: GetMessagesParams,
         messageID: string | undefined,
-        userBaseUri?: string
+        userBaseUri?: string,
+        useImmutableId: boolean = false
     ): Promise<Record<string, string>> {
         if (params.IncludeHeaders && messageID) {
             const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
             const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
             const messageHeaderPath = `${base}/messages/${safeMessageId}?$select=internetMessageHeaders`;
-            const messageHeaderResponse = await client.api(messageHeaderPath).get();
+            let headerRequest = client.api(messageHeaderPath);
+            if (useImmutableId) {
+                headerRequest = headerRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const messageHeaderResponse = await headerRequest.get();
             return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
                 [header.name]: header.value
             })) || {};
@@ -1007,7 +1035,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
-    protected async MarkMessageAsReadWithEmail(client: Client, emailAddress: string, messageID: string, userBaseUri?: string): Promise<boolean> {
+    protected async MarkMessageAsReadWithEmail(
+        client: Client,
+        emailAddress: string,
+        messageID: string,
+        userBaseUri?: string,
+        useImmutableId: boolean = false
+    ): Promise<boolean> {
         try {
             const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
             const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
@@ -1016,7 +1050,11 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 isRead: true
             };
 
-            await client.api(updatePath).update(updatedMessage);
+            let updateRequest = client.api(updatePath);
+            if (useImmutableId) {
+                updateRequest = updateRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            await updateRequest.update(updatedMessage);
             LogStatus(`Message ${messageID} marked as read`);
             return true;
         }

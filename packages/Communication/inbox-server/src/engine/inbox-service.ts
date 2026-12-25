@@ -615,7 +615,8 @@ export class InboxService {
       return { Success: false, SyncedThreads: 0, SyncedMessages: 0, ErrorMessage: errorMessage };
     }
 
-    const nextCursor = syncResult.NextCursorJSON ?? account.SyncCursorJSON;
+    const nextCursor =
+      syncResult.NextCursorJSON !== undefined ? syncResult.NextCursorJSON : account.SyncCursorJSON;
     const hasPartialError = Boolean(syncResult.ErrorMessage);
     const syncedAt = new Date();
     const stamp = await this.persistAccountSyncBookkeeping(
