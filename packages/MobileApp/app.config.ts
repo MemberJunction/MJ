@@ -23,10 +23,10 @@ export const DEFAULT_MOBILE_UPDATE_CHANNEL = 'production';
 export const DEFAULT_MOBILE_SPLASH_BG = '#0F2A44';
 
 /** Default Apple Required Reason API Privacy Manifest (`PrivacyInfo.xcprivacy`) per Decision D2. */
-export const DEFAULT_IOS_PRIVACY_MANIFESTS = {
+export const DEFAULT_IOS_PRIVACY_MANIFESTS: NonNullable<NonNullable<ExpoConfig['ios']>['privacyManifests']> = {
     NSPrivacyTracking: false,
-    NSPrivacyTrackingDomains: [] as string[],
-    NSPrivacyCollectedDataTypes: [] as Array<Record<string, unknown>>,
+    NSPrivacyTrackingDomains: [],
+    NSPrivacyCollectedDataTypes: [],
     NSPrivacyAccessedAPITypes: [
         {
             NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryUserDefaults',
@@ -53,6 +53,8 @@ export interface MobileBrandConfigPayload {
     slug: string;
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     displayName: string;
+    // case-violation-ok-legacy-back-compat: optional configurable tagline for the mobile sign-in screen
+    loginTagline?: string;
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
     brandKitId?: string | null;
     // case-violation-ok-legacy-back-compat: canonical brand-stamped.json / brand-app.config.json contract
@@ -572,6 +574,7 @@ export function ResolveMobileExpoConfig(
             mjBrand: {
                 slug,
                 displayName,
+                ...(brand?.loginTagline?.trim() ? { loginTagline: brand.loginTagline.trim() } : {}),
                 ...(brand?.brandKitId ? { brandKitId: brand.brandKitId } : {}),
                 ...(iosAppStoreId ? { iosAppStoreId } : {}),
                 distributionTier: brand?.distributionTier ?? 'container',

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { LocalCacheManager, type ILocalStorageProvider } from '@memberjunction/core';
+import { LocalCacheManager, type ILocalStorageProvider, type PublicAuthProviderInfo } from '@memberjunction/core';
 import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
@@ -13,10 +13,14 @@ import { ResolveAppVersion } from '@/config/app-version';
 import type { ThemeLogos } from '@memberjunction/theme-engine';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import {
+    BuildMobileApiBaseUrl,
     MobileRuntimeBrandCoordinator,
     type MobileClientVersionPolicy,
     type MobileScopedLoginScreen,
+    type StampedMobileBrandConfig,
 } from '@/brand/runtime-brand-hydration';
+import { FetchAuthProviderCatalog } from '@/auth/auth-provider-catalog';
+import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { UseTheme } from '@/theme/ThemeContext';
 import {
     ClearAuth0Tokens,
@@ -150,6 +154,14 @@ type MJState = {
     brandSlug: string;
     /** Active brand logo URLs (hydrated from `/auth/login-screen` or stamped fallback). */
     brandLogos: ThemeLogos;
+    /** Active workspace MJAPI GraphQL/server URL (reflects Tier 1 runtime server switching). */
+    activeServerUrl: string;
+    /** Whether Tier 1 runtime server switching is enabled (`false` on Tier 3 locked builds). */
+    allowServerSwitching: boolean;
+    /** Parsed stamped brand configuration from `extra.mjBrand`. */
+    stampedBrand: StampedMobileBrandConfig;
+    /** Public auth providers discovered from `GET /auth/providers` on the active server. */
+    discoveredProviders: readonly PublicAuthProviderInfo[];
     /** Last fetched public login screen payload, or `null` when offline/unavailable. */
     loginScreen: MobileScopedLoginScreen | null;
     /** Last fetched client version policy payload, or `null` when offline/unavailable. */
@@ -233,6 +245,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     const [brandDisplayName, setBrandDisplayName] = useState<string>(stampedBrand.DisplayName);
     const [brandSlug, setBrandSlug] = useState<string>(stampedBrand.Slug);
     const [brandLogos, setBrandLogos] = useState<ThemeLogos>(stampedBrand.Logos);
+    const [activeServerUrl, setActiveServerUrl] = useState<string>(
+        () => brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl,
+    );
+    const [discoveredProviders, setDiscoveredProviders] = useState<readonly PublicAuthProviderInfo[]>([]);
     const [loginScreen, setLoginScreen] = useState<MobileScopedLoginScreen | null>(null);
     const [versionPolicy, setVersionPolicy] = useState<MobileClientVersionPolicy | null>(null);
     const [forceUpdateRequired, setForceUpdateRequired] = useState<boolean>(false);
@@ -258,9 +274,16 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (!next || !mountedRef.current) {
                 return;
             }
+            const apiBaseUrl = BuildMobileApiBaseUrl(next.ActiveGraphqlUrl, stampedBrand.DefaultServerUrl);
+            const catalog = await FetchAuthProviderCatalog(apiBaseUrl).catch(() => [] as PublicAuthProviderInfo[]);
+            if (!mountedRef.current) {
+                return;
+            }
             setBrandDisplayName(next.Brand.DisplayName);
             setBrandSlug(next.Brand.Slug);
             setBrandLogos(next.Brand.Logos);
+            setActiveServerUrl(next.ActiveGraphqlUrl);
+            setDiscoveredProviders(catalog);
             setLoginScreen(next.LoginScreen);
             setVersionPolicy(next.VersionPolicy);
             setForceUpdateRequired(next.ForceUpdateRequired);
@@ -271,7 +294,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 Seeds: next.Brand.Seeds,
             });
         },
-        [SetBrandIdentity],
+        [SetBrandIdentity, stampedBrand.DefaultServerUrl],
     );
 
     /**
@@ -375,8 +398,17 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             };
             void HydratePreferencesFromUserSettings(currentUser, resolveAgentName);
             void refreshRuntimeBrandAndPolicy();
+            setActiveServerUrl(activeEndpoints.GraphqlUrl);
             setAuthMethod(method);
             setStatus('ready');
+            void MobileModulePluginRegistry.Instance.NotifySessionReady({
+                UserID: currentUser?.ID ?? null,
+                UserDisplayName: currentUser?.Name ?? null,
+                BrandSlug: stampedBrand.Slug,
+                BrandDisplayName: stampedBrand.DisplayName,
+                ActiveServerUrl: activeEndpoints.GraphqlUrl,
+                EnabledModules: stampedBrand.Capabilities.EnabledModules,
+            });
         } catch (e) {
             console.warn('[MJProvider] bootWith failed:', e);
             setError(e instanceof Error ? e : new Error(String(e)));
@@ -568,6 +600,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         brandDisplayName,
         brandSlug,
         brandLogos,
+        activeServerUrl,
+        allowServerSwitching: stampedBrand.AllowServerSwitching,
+        stampedBrand,
+        discoveredProviders,
         loginScreen,
         versionPolicy,
         forceUpdateRequired,
@@ -584,6 +620,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         brandDisplayName,
         brandSlug,
         brandLogos,
+        activeServerUrl,
+        stampedBrand,
+        discoveredProviders,
         loginScreen,
         versionPolicy,
         forceUpdateRequired,

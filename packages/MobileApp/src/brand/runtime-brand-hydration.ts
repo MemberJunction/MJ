@@ -51,14 +51,38 @@ export interface StampedMobileThemeFallback {
     readonly radius?: number;
 }
 
+/** Sanitized brand links read from `expoConfig.extra.mjBrand.links`. */
+export interface StampedMobileBrandLinks {
+    readonly PrivacyPolicyUrl: string | null;
+    readonly TermsOfServiceUrl: string | null;
+    readonly SupportUrl: string | null;
+    readonly DocsUrl: string | null;
+    readonly HomepageUrl: string | null;
+}
+
+/** Sanitized mobile capability flags read from `expoConfig.extra.mjBrand.capabilities`. */
+export interface StampedMobileBrandCapabilities {
+    readonly Tabs: readonly string[];
+    readonly DesktopControlEnabled: boolean;
+    readonly RealtimeVoiceEnabled: boolean;
+    readonly AppleSignInEnabled: boolean;
+    readonly EnabledModules?: readonly string[];
+}
+
 /** Stamped runtime brand fallback read from `Constants.expoConfig.extra.mjBrand`. */
 export interface StampedMobileBrandConfig {
     readonly Slug: string;
     readonly DisplayName: string;
+    readonly LoginTagline: string | null;
+    readonly DistributionTier: 'container' | 'abm-private' | 'client-store';
+    readonly IosAppStoreId: string | null;
     readonly DefaultServerUrl: string;
+    readonly ExplorerUrl: string;
     readonly AllowServerSwitching: boolean;
     readonly ThemeFallback: StampedMobileThemeFallback | null;
     readonly Logos: ThemeLogos;
+    readonly Links: StampedMobileBrandLinks;
+    readonly Capabilities: StampedMobileBrandCapabilities;
 }
 
 /** Scoped public login-screen payload returned by `GET /auth/login-screen?appSlug=...`. */
@@ -231,6 +255,28 @@ function isSemVerBelow(current: string, minimum: string | null | undefined): boo
     return preA.length < preB.length;
 }
 
+const ALLOWED_LEGAL_LINK_PROTOCOLS = new Set(['https:']);
+const DEFAULT_STAMPED_TABS: readonly string[] = ['home', 'chats', 'apps', 'you'];
+const MAX_TAGLINE_LENGTH = 160; // Bounds sign-in screen tagline length
+
+function readCleanStringArray(value: unknown): string[] | undefined {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const items: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of value) {
+        if (typeof entry !== 'string') continue;
+        const cleaned = entry.replace(UNSAFE_TEXT_CHARS, '').trim();
+        if (!cleaned) continue;
+        const lower = cleaned.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        items.push(cleaned);
+    }
+    return items;
+}
+
 /**
  * Parses and sanitizes a raw `mjBrand` payload (from `Constants.expoConfig.extra.mjBrand`
  * or `brand-stamped.json`) into a {@link StampedMobileBrandConfig}.
@@ -239,6 +285,8 @@ export function ReadStampedMobileBrandConfig(rawMjBrand?: unknown): StampedMobil
     const raw = isRecord(rawMjBrand) ? rawMjBrand : {};
     const api = isRecord(raw['api']) ? raw['api'] : {};
     const fallbackRaw = isRecord(raw['themeFallback']) ? raw['themeFallback'] : null;
+    const linksRaw = isRecord(raw['links']) ? raw['links'] : {};
+    const capsRaw = isRecord(raw['capabilities']) ? raw['capabilities'] : {};
 
     const primary = fallbackRaw ? readValidHex(fallbackRaw['primary']) : undefined;
     const themeFallback: StampedMobileThemeFallback | null = primary
@@ -259,14 +307,44 @@ export function ReadStampedMobileBrandConfig(rawMjBrand?: unknown): StampedMobil
         typeof api['defaultServerUrl'] === 'string' && api['defaultServerUrl'].trim().length > 0
             ? api['defaultServerUrl'].trim()
             : '';
+    const explorerUrl =
+        typeof api['explorerUrl'] === 'string' && api['explorerUrl'].trim().length > 0
+            ? sanitizeSafeUrl(api['explorerUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS) ?? ''
+            : '';
+    const tierRaw = raw['distributionTier'];
+    const distributionTier: StampedMobileBrandConfig['DistributionTier'] =
+        tierRaw === 'abm-private' || tierRaw === 'client-store' ? tierRaw : 'container';
+    const iosAppStoreIdRaw = typeof raw['iosAppStoreId'] === 'string' ? raw['iosAppStoreId'].trim() : '';
+    const iosAppStoreId = /^[1-9]\d{4,15}$/.test(iosAppStoreIdRaw) ? iosAppStoreIdRaw : null;
+
+    const parsedTabs = readCleanStringArray(capsRaw['tabs']);
+    const enabledModules = readCleanStringArray(capsRaw['enabledModules']);
 
     return {
         Slug: readValidSlug(raw['slug']) ?? DEFAULT_MOBILE_BRAND_SLUG,
         DisplayName: readCleanString(raw['displayName'], MAX_DISPLAY_NAME_LENGTH) ?? DEFAULT_MOBILE_BRAND_DISPLAY_NAME,
+        LoginTagline: readCleanString(raw['loginTagline'], MAX_TAGLINE_LENGTH),
+        DistributionTier: distributionTier,
+        IosAppStoreId: iosAppStoreId,
         DefaultServerUrl: defaultServerUrl,
+        ExplorerUrl: explorerUrl,
         AllowServerSwitching: typeof api['allowServerSwitching'] === 'boolean' ? api['allowServerSwitching'] : true,
         ThemeFallback: themeFallback,
         Logos: sanitizeLogos(raw['logos']),
+        Links: {
+            PrivacyPolicyUrl: sanitizeSafeUrl(linksRaw['privacyPolicyUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS),
+            TermsOfServiceUrl: sanitizeSafeUrl(linksRaw['termsOfServiceUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS),
+            SupportUrl: sanitizeSafeUrl(linksRaw['supportUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS),
+            DocsUrl: sanitizeSafeUrl(linksRaw['docsUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS),
+            HomepageUrl: sanitizeSafeUrl(linksRaw['homepageUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS),
+        },
+        Capabilities: {
+            Tabs: parsedTabs && parsedTabs.length > 0 ? parsedTabs : DEFAULT_STAMPED_TABS,
+            DesktopControlEnabled: capsRaw['desktopControlEnabled'] === true,
+            RealtimeVoiceEnabled: capsRaw['realtimeVoiceEnabled'] !== false,
+            AppleSignInEnabled: capsRaw['appleSignInEnabled'] === true,
+            ...(enabledModules ? { EnabledModules: enabledModules } : {}),
+        },
     };
 }
 

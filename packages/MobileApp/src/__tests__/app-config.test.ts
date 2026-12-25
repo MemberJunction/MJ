@@ -371,5 +371,11 @@ describe('MobileApp dynamic app.config.ts (MJ_BRAND_CONFIG & ADR-4 Expo Updates)
             termsOfServiceUrl: 'https://morecheese.example/terms',
             supportUrl: 'https://support.morecheese.example',
         });
+
+        // Google Play compliance: READ_MEDIA_IMAGES must not be requested in static app.json or resolved config
+        expect(baseExpoConfig.android?.permissions).not.toContain('android.permission.READ_MEDIA_IMAGES');
+        expect(defaultResolved.android?.permissions).not.toContain('android.permission.READ_MEDIA_IMAGES');
+        expect(baseExpoConfig.ios?.privacyManifests?.NSPrivacyTracking).toBe(false);
+        expect(baseExpoConfig.ios?.privacyManifests?.NSPrivacyAccessedAPITypes).toHaveLength(4);
     });
 });

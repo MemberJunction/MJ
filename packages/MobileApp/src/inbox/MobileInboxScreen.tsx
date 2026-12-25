@@ -1,0 +1,440 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { Icons } from '@/components/Icon';
+import {
+    ApplyInboxTriageAction,
+    CommitPendingInboxUndo,
+    ComputeInboxFilterCounts,
+    CreateInitialInboxState,
+    DEFAULT_COMPANION_INBOX_THREADS,
+    FilterInboxThreads,
+    GetUndoRemainingSeconds,
+    INBOX_CHANNEL_LABELS,
+    SetInboxFilter,
+    ShouldRenderInboxAiChrome,
+    UndoInboxAction,
+    type InboxChannel,
+    type InboxFilter,
+    type InboxThreadItem,
+    type InboxTriageState,
+} from '@/inbox/inbox-triage-state';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+
+/** Props for {@link MobileInboxScreen}. */
+export interface MobileInboxScreenProps {
+    /** Optional deep-linked thread key (e.g. from `inbox/:threadKey`). */
+    readonly InitialThreadKey?: string | null;
+    /** Optional injected threads for testing or remote hydration. */
+    readonly InitialThreads?: readonly InboxThreadItem[];
+    /** Zero-Agent-Coupling opt-in flag (`false` by default -> 0px AI chrome). */
+    readonly AiExtensionEnabled?: boolean;
+    /** Optional navigation handler override (defaults to Expo Router). */
+    readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
+    /** Whether to render a compact top header (true on standalone route, false inside hosted AppShell). */
+    readonly ShowHeader?: boolean;
+}
+
+const FILTER_CHIPS: ReadonlyArray<{ readonly Key: InboxFilter; readonly Label: string }> = [
+    { Key: 'all', Label: 'All' },
+    { Key: 'unread', Label: 'Unread' },
+    { Key: 'shared', Label: 'Shared' },
+    { Key: 'external', Label: 'External' },
+];
+
+const UNDO_TICK_INTERVAL_MS = 1000; // 1-second UI countdown tick for the 10-second Undo banner
+
+function channelAccent(channel: InboxChannel, Colors: MobileColorPalette): string {
+    switch (channel) {
+        case 'email':
+            return Colors.brand;
+        case 'slack':
+            return Colors.agentResearch;
+        case 'teams':
+            return Colors.agentForecaster;
+        case 'sms':
+            return Colors.agentAnalyst;
+        case 'in-app':
+        default:
+            return Colors.ink2;
+    }
+}
+
+/**
+ * Mobile Unified Inbox triage surface backed by `MJInboxMobilePlugin`.
+ *
+ * Features filter chips (`All`, `Unread`, `Shared`, `External`), multi-channel badge pills,
+ * linked entity pills, 1-tap Archive / Snooze with a 10-second Undo banner, and strict
+ * Zero-Agent-Coupling (0px AI chrome when no optional agent extension is enabled).
+ */
+export function MobileInboxScreen({
+    InitialThreadKey = null,
+    InitialThreads = DEFAULT_COMPANION_INBOX_THREADS,
+    AiExtensionEnabled = false,
+    OnOpenEntityRecord,
+    ShowHeader = true,
+}: MobileInboxScreenProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const [state, setState] = useState<InboxTriageState>(() =>
+        CreateInitialInboxState({
+            Threads: InitialThreads,
+            AiExtensionEnabled,
+            SelectedThreadKey: InitialThreadKey,
+        }),
+    );
+    const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+    useEffect(() => {
+        if (!state.PendingUndo) {
+            return undefined;
+        }
+        setNowMs(Date.now());
+        const remainingMs = Math.max(0, state.PendingUndo.ExpiresAtMs - Date.now());
+        const commitTimer = setTimeout(() => {
+            setState((prev) => CommitPendingInboxUndo(prev));
+        }, remainingMs);
+        const tickTimer = setInterval(() => {
+            setNowMs(Date.now());
+        }, UNDO_TICK_INTERVAL_MS);
+        return () => {
+            clearTimeout(commitTimer);
+            clearInterval(tickTimer);
+        };
+    }, [state.PendingUndo]);
+
+    const filterCounts = useMemo(() => ComputeInboxFilterCounts(state.Threads), [state.Threads]);
+    const visibleThreads = useMemo(
+        () => FilterInboxThreads(state.Threads, state.ActiveFilter),
+        [state.Threads, state.ActiveFilter],
+    );
+    const undoSeconds = GetUndoRemainingSeconds(state.PendingUndo, nowMs);
+    const showAiChrome = ShouldRenderInboxAiChrome(state);
+
+    const handleArchive = useCallback((threadKey: string) => {
+        setState((prev) => ApplyInboxTriageAction(prev, threadKey, 'archive', Date.now()));
+    }, []);
+
+    const handleSnooze = useCallback((threadKey: string) => {
+        setState((prev) => ApplyInboxTriageAction(prev, threadKey, 'snooze', Date.now()));
+    }, []);
+
+    const handleUndo = useCallback(() => {
+        setState((prev) => UndoInboxAction(prev, Date.now()));
+    }, []);
+
+    const handleOpenEntity = useCallback(
+        (entityName: string, recordId: string) => {
+            if (OnOpenEntityRecord) {
+                OnOpenEntityRecord(entityName, recordId);
+                return;
+            }
+            router.push({
+                pathname: '/explorer/record/[id]',
+                params: { id: recordId, entity: entityName },
+            });
+        },
+        [OnOpenEntityRecord],
+    );
+
+    return (
+        <View style={styles.container} testID="mobile-inbox-screen">
+            {ShowHeader ? (
+                <View style={styles.header}>
+                    <View>
+                        <Text style={styles.title}>Inbox</Text>
+                        <Text style={styles.subtitle}>
+                            {filterCounts.unread > 0
+                                ? `${filterCounts.unread} unread across channels`
+                                : 'All caught up'}
+                        </Text>
+                    </View>
+                </View>
+            ) : null}
+
+            <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.filterRail}
+                contentContainerStyle={styles.filterContent}
+            >
+                {FILTER_CHIPS.map((chip) => {
+                    const active = state.ActiveFilter === chip.Key;
+                    const count = filterCounts[chip.Key];
+                    return (
+                        <Pressable
+                            key={chip.Key}
+                            testID={`inbox-filter-${chip.Key}`}
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setState((prev) => SetInboxFilter(prev, chip.Key))}
+                            style={[styles.filterChip, active && styles.filterChipActive]}
+                        >
+                            <Text style={[styles.filterLabel, active && styles.filterLabelActive]}>
+                                {chip.Label}
+                            </Text>
+                            <Text style={[styles.filterCount, active && styles.filterCountActive]}>
+                                {count}
+                            </Text>
+                        </Pressable>
+                    );
+                })}
+            </ScrollView>
+
+            {/* Zero-Agent-Coupling rule: 0px AI chrome rendered unless optional AI extension is enabled. */}
+            {showAiChrome ? (
+                <View style={styles.aiSlot} testID="inbox-ai-extension-slot">
+                    <Icons.Sparkle size={14} color={Colors.brand} />
+                    <Text style={styles.aiSlotText}>Inbox Assistant active</Text>
+                </View>
+            ) : null}
+
+            <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
+                {visibleThreads.length === 0 ? (
+                    <View style={styles.empty} testID="inbox-empty-state">
+                        <Icons.Inbox size={26} color={Colors.ink3} />
+                        <Text style={styles.emptyTitle}>Nothing to triage</Text>
+                        <Text style={styles.emptySub}>
+                            No threads match the {state.ActiveFilter} filter right now.
+                        </Text>
+                    </View>
+                ) : (
+                    visibleThreads.map((thread) => {
+                        const isSelected = state.SelectedThreadKey === thread.ThreadKey;
+                        const badgeColor = channelAccent(thread.Channel, Colors);
+                        return (
+                            <View
+                                key={thread.ThreadKey}
+                                testID={`inbox-thread-${thread.ThreadKey}`}
+                                style={[styles.threadCard, isSelected && styles.threadCardSelected]}
+                            >
+                                <View style={styles.threadTop}>
+                                    <View style={styles.senderRow}>
+                                        {thread.IsUnread ? <View style={styles.unreadDot} /> : null}
+                                        <Text style={styles.senderName} numberOfLines={1}>
+                                            {thread.SenderName}
+                                        </Text>
+                                    </View>
+                                    <Text style={styles.timeText}>{thread.ReceivedLabel}</Text>
+                                </View>
+
+                                <Text style={styles.subject} numberOfLines={1}>
+                                    {thread.Subject}
+                                </Text>
+                                <Text style={styles.preview} numberOfLines={2}>
+                                    {thread.Preview}
+                                </Text>
+
+                                <View style={styles.pillRow}>
+                                    <View style={[styles.channelPill, { borderColor: badgeColor }]}>
+                                        <Text style={[styles.channelPillText, { color: badgeColor }]}>
+                                            {INBOX_CHANNEL_LABELS[thread.Channel]}
+                                        </Text>
+                                    </View>
+                                    {thread.IsShared ? (
+                                        <View style={styles.metaPill}>
+                                            <Text style={styles.metaPillText}>Shared</Text>
+                                        </View>
+                                    ) : null}
+                                    {thread.IsExternal ? (
+                                        <View style={styles.metaPill}>
+                                            <Text style={styles.metaPillText}>External</Text>
+                                        </View>
+                                    ) : null}
+                                    {thread.LinkedEntities.map((linked) => (
+                                        <Pressable
+                                            key={`${linked.EntityName}:${linked.RecordID}`}
+                                            accessibilityRole="button"
+                                            onPress={() => handleOpenEntity(linked.EntityName, linked.RecordID)}
+                                            style={styles.entityPill}
+                                        >
+                                            <Icons.Database size={11} color={Colors.brand} />
+                                            <Text style={styles.entityPillText} numberOfLines={1}>
+                                                {linked.Label}
+                                            </Text>
+                                        </Pressable>
+                                    ))}
+                                </View>
+
+                                <View style={styles.triageBar}>
+                                    <Pressable
+                                        testID={`inbox-archive-${thread.ThreadKey}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Archive ${thread.Subject}`}
+                                        onPress={() => handleArchive(thread.ThreadKey)}
+                                        style={styles.triageBtn}
+                                    >
+                                        <Icons.Archive size={14} color={Colors.ink2} />
+                                        <Text style={styles.triageBtnText}>Archive</Text>
+                                    </Pressable>
+                                    <Pressable
+                                        testID={`inbox-snooze-${thread.ThreadKey}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Snooze ${thread.Subject}`}
+                                        onPress={() => handleSnooze(thread.ThreadKey)}
+                                        style={styles.triageBtn}
+                                    >
+                                        <Icons.Clock size={14} color={Colors.ink2} />
+                                        <Text style={styles.triageBtnText}>Snooze</Text>
+                                    </Pressable>
+                                </View>
+                            </View>
+                        );
+                    })
+                )}
+            </ScrollView>
+
+            {state.PendingUndo ? (
+                <View style={styles.undoBanner} testID="inbox-undo-banner">
+                    <Text style={styles.undoCopy} numberOfLines={1}>
+                        {state.PendingUndo.Kind === 'archive' ? 'Archived' : 'Snoozed'} ·{' '}
+                        {state.PendingUndo.Thread.Subject} ({undoSeconds}s)
+                    </Text>
+                    <Pressable
+                        testID="inbox-undo-button"
+                        accessibilityRole="button"
+                        onPress={handleUndo}
+                        style={styles.undoBtn}
+                    >
+                        <Text style={styles.undoBtnText}>Undo</Text>
+                    </Pressable>
+                </View>
+            ) : null}
+        </View>
+    );
+}
+
+const createStyles = (Colors: MobileColorPalette) =>
+    StyleSheet.create({
+        container: { flex: 1, backgroundColor: Colors.bg },
+        header: {
+            paddingHorizontal: Spacing.lg,
+            paddingTop: Spacing.md,
+            paddingBottom: Spacing.xs,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+        },
+        title: { fontSize: 28, fontWeight: Type.bold, color: Colors.ink, letterSpacing: -0.5 },
+        subtitle: { fontSize: 13, color: Colors.ink3, marginTop: 2 },
+        filterRail: { flexGrow: 0, flexShrink: 0, marginTop: Spacing.sm },
+        filterContent: { paddingHorizontal: Spacing.lg, paddingBottom: Spacing.sm, gap: Spacing.xs },
+        filterChip: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        filterChipActive: { backgroundColor: Colors.ink, borderColor: Colors.ink },
+        filterLabel: { fontSize: 13, fontWeight: Type.semibold, color: Colors.ink2 },
+        filterLabelActive: { color: Colors.inverse },
+        filterCount: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink3 },
+        filterCountActive: { color: Colors.inverse },
+        aiSlot: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            marginHorizontal: Spacing.lg,
+            marginBottom: Spacing.xs,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.brandSoft,
+        },
+        aiSlotText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.brand },
+        list: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.xs, paddingBottom: 96, gap: Spacing.sm },
+        threadCard: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            padding: 14,
+            gap: 6,
+            ...Shadow.card,
+        },
+        threadCardSelected: { borderColor: Colors.brand, borderWidth: 1.5 },
+        threadTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+        senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
+        unreadDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Colors.brand },
+        senderName: { fontSize: 13, fontWeight: Type.semibold, color: Colors.ink2, flex: 1 },
+        timeText: { fontSize: 11.5, color: Colors.ink3 },
+        subject: { fontSize: 15, fontWeight: Type.bold, color: Colors.ink, letterSpacing: -0.2 },
+        preview: { fontSize: 13, color: Colors.ink3, lineHeight: 18 },
+        pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+        channelPill: {
+            paddingHorizontal: 8,
+            paddingVertical: 3,
+            borderRadius: Radius.pill,
+            borderWidth: 1,
+            backgroundColor: Colors.surface2,
+        },
+        channelPillText: { fontSize: 11, fontWeight: Type.bold },
+        metaPill: {
+            paddingHorizontal: 8,
+            paddingVertical: 3,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface2,
+        },
+        metaPillText: { fontSize: 11, fontWeight: Type.medium, color: Colors.ink3 },
+        entityPill: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: 8,
+            paddingVertical: 3,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.brandSoft,
+            maxWidth: 210,
+        },
+        entityPillText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.brand },
+        triageBar: {
+            flexDirection: 'row',
+            gap: 8,
+            marginTop: 6,
+            paddingTop: 8,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: Colors.line2,
+        },
+        triageBtn: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingHorizontal: 11,
+            paddingVertical: 6,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface2,
+        },
+        triageBtnText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.ink2 },
+        empty: { alignItems: 'center', paddingTop: 56, gap: 6 },
+        emptyTitle: { fontSize: 16, fontWeight: Type.semibold, color: Colors.ink },
+        emptySub: { fontSize: 13, color: Colors.ink3, textAlign: 'center' },
+        undoBanner: {
+            position: 'absolute',
+            left: Spacing.lg,
+            right: Spacing.lg,
+            bottom: Spacing.lg,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            borderRadius: Radius.lg,
+            backgroundColor: Colors.ink,
+            ...Shadow.cardLarge,
+        },
+        undoCopy: { flex: 1, fontSize: 13, fontWeight: Type.medium, color: Colors.inverse },
+        undoBtn: {
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.brand,
+        },
+        undoBtnText: { fontSize: 12.5, fontWeight: Type.bold, color: Colors.inverse },
+    });

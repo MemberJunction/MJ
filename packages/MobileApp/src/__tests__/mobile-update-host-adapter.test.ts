@@ -34,6 +34,7 @@ import {
     IsVersionBelowMinimum,
     MobileUpdateHostAdapter,
     ParseSemVer,
+    ResolveDefaultMobileStoreUrl,
     UpdateBannerController,
     type ExpoUpdatesClient,
 } from '@/updates';
@@ -244,5 +245,39 @@ describe('P18 MobileUpdateHostAdapter & One-Tap Update Banner Controller (AC-MOB
             CanDismiss: false,
         });
         pillController.Dispose();
+    });
+
+    it('derives branded iOS App Store & Android Play Store URLs without hardcoded id0 or org.memberjunction.mobile fallbacks', async () => {
+        expect(
+            ResolveDefaultMobileStoreUrl('ios', {
+                IosAppStoreId: '6501234567',
+                AndroidPackage: 'org.acmeassoc.members',
+            }),
+        ).toBe('itms-apps://itunes.apple.com/app/id6501234567');
+
+        expect(
+            ResolveDefaultMobileStoreUrl('android', {
+                IosAppStoreId: '6501234567',
+                AndroidPackage: 'org.acmeassoc.members',
+            }),
+        ).toBe('market://details?id=org.acmeassoc.members');
+
+        // Missing or placeholder id0 omits broken URL instead of returning id0
+        expect(ResolveDefaultMobileStoreUrl('ios', { IosAppStoreId: '0' })).toBe('');
+        expect(ResolveDefaultMobileStoreUrl('ios', { IosAppStoreId: null })).toBe('');
+        expect(ResolveDefaultMobileStoreUrl('android', { AndroidPackage: '' })).toBe('');
+
+        // Adapter without configured store URL emits a clean error instead of calling Linking.openURL with id0
+        const openUrl = vi.fn(async () => undefined);
+        const unconfiguredAdapter = new MobileUpdateHostAdapter({
+            CurrentVersion: '1.0.0',
+            MinSupportedClientVersion: '2.0.0',
+            OpenUrl: openUrl,
+        });
+        expect(unconfiguredAdapter.StoreUpgradeUrl).toBe('');
+        expect(unconfiguredAdapter.StoreUpgradeUrl).not.toContain('id0');
+        await unconfiguredAdapter.applyUpdate();
+        expect(openUrl).not.toHaveBeenCalled();
+        expect(unconfiguredAdapter.CurrentSnapshot.error?.code).toBe('apply-failed');
     });
 });

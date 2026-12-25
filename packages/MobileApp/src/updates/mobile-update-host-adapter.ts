@@ -25,6 +25,8 @@ export const DEFAULT_MOBILE_CLIENT_VERSION = '0.1.0';
 
 const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const NUMERIC_IDENTIFIER_PATTERN = /^\d+$/;
+const APP_STORE_ID_PATTERN = /^[1-9]\d{4,15}$/;
+const ANDROID_PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$/;
 const ALLOWED_STORE_SCHEMES = new Set(['https:', 'http:', 'itms-apps:', 'market:']);
 
 /** Parsed SemVer 2.0.0 components for deterministic `minSupportedClientVersion` comparisons. */
@@ -168,10 +170,57 @@ function defaultExpoUpdatesClient(): ExpoUpdatesClient {
     };
 }
 
+/** Minimal Expo config surface needed to derive a branded store upgrade URL. */
+export interface MobileStoreExpoConfig {
+    readonly AndroidPackage?: string | null;
+    readonly IosAppStoreId?: string | null;
+}
+
+function readExpoStoreConfig(): MobileStoreExpoConfig {
+    const expoConfig = Constants?.expoConfig as
+        | {
+              android?: { package?: string };
+              extra?: { mjBrand?: { iosAppStoreId?: string } };
+          }
+        | undefined;
+    const androidPackage =
+        typeof expoConfig?.android?.package === 'string' ? expoConfig.android.package : null;
+    const iosAppStoreId =
+        typeof expoConfig?.extra?.mjBrand?.iosAppStoreId === 'string'
+            ? expoConfig.extra.mjBrand.iosAppStoreId
+            : null;
+    return {
+        AndroidPackage: androidPackage,
+        IosAppStoreId: iosAppStoreId,
+    };
+}
+
+/**
+ * Derives the branded App Store / Google Play upgrade URL from Expo config without
+ * hardcoded fallback IDs (`id0` or `org.memberjunction.mobile`).
+ * Returns `''` when the current platform's store identifier is absent or invalid.
+ */
+export function ResolveDefaultMobileStoreUrl(
+    platformOs: string = Platform?.OS ?? 'ios',
+    config?: MobileStoreExpoConfig,
+): string {
+    const resolved = config ?? readExpoStoreConfig();
+    if (platformOs === 'android') {
+        const pkg = resolved.AndroidPackage?.trim() ?? '';
+        if (pkg.length > 0 && ANDROID_PACKAGE_PATTERN.test(pkg)) {
+            return `market://details?id=${encodeURIComponent(pkg)}`;
+        }
+        return '';
+    }
+    const appStoreId = resolved.IosAppStoreId?.trim() ?? '';
+    if (appStoreId.length > 0 && APP_STORE_ID_PATTERN.test(appStoreId)) {
+        return `itms-apps://itunes.apple.com/app/id${appStoreId}`;
+    }
+    return '';
+}
+
 function defaultStoreUrlForPlatform(): string {
-    return Platform.OS === 'android'
-        ? 'market://details?id=org.memberjunction.mobile'
-        : 'itms-apps://itunes.apple.com/app/id0';
+    return ResolveDefaultMobileStoreUrl(Platform.OS);
 }
 
 function isAllowedStoreUrl(rawUrl: string): boolean {
@@ -337,6 +386,10 @@ export class MobileUpdateHostAdapter {
      */
     public ApplyUpdate = async (): Promise<void> => {
         if (this.snapshot.status === 'store-upgrade-required') {
+            if (!this.storeUpgradeUrl) {
+                this.emitError('apply-failed', 'No App Store or Google Play upgrade URL is configured for this build.', false);
+                return;
+            }
             if (!isAllowedStoreUrl(this.storeUpgradeUrl)) {
                 this.emitError('apply-failed', 'Configured store upgrade URL uses an unsupported scheme.', false);
                 return;

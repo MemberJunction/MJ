@@ -103,5 +103,25 @@ export const Icons = {
     Check: (p: IconProps) => (<D {...p}><Polyline points="20 6 9 17 4 12" /></D>),
     /** Copy — duplicate/clipboard icon. */
     Copy: (p: IconProps) => (<D {...p}><Rect x={9} y={9} width={13} height={13} rx={2} /><Path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" /></D>),
+    /** Inbox — Unified Inbox tray glyph. */
+    Inbox: (p: IconProps) => (<D {...p}><Polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><Path d="M5.45 5.11L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.45-6.89A2 2 0 0016.76 4H7.24a2 2 0 00-1.79 1.11z" /></D>),
+    /** Calendar — Events agenda tab glyph. */
+    Calendar: (p: IconProps) => (<D {...p}><Rect x={3} y={4} width={18} height={18} rx={2} /><Path d="M16 2v4M8 2v4M3 10h18" /></D>),
+    /** QrCode — Events attendee badge QR glyph. */
+    QrCode: (p: IconProps) => (<D {...p}><Rect x={3} y={3} width={7} height={7} rx={1} /><Rect x={14} y={3} width={7} height={7} rx={1} /><Rect x={3} y={14} width={7} height={7} rx={1} /><Path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2" /></D>),
+    /** CheckCircle — Approvals and event check-in confirmation glyph. */
+    CheckCircle: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={9} /><Polyline points="9 12 11.2 14.2 15.5 9.8" /></D>),
+    /** ExternalLink — Continue on Desktop handoff glyph. */
+    ExternalLink: (p: IconProps) => (<D {...p}><Path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6" /><Polyline points="15 3 21 3 21 9" /><Path d="M10 14L21 3" /></D>),
+    /** Archive — 1-tap inbox archive action glyph. */
+    Archive: (p: IconProps) => (<D {...p}><Rect x={2} y={3} width={20} height={5} rx={1} /><Path d="M4 8v11a2 2 0 002 2h12a2 2 0 002-2V8M10 12h4" /></D>),
+    /** Clock — 1-tap inbox snooze action glyph. */
+    Clock: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={9} /><Polyline points="12 7 12 12 15.5 14" /></D>),
+    /** Monitor — Desktop Explorer surface glyph. */
+    Monitor: (p: IconProps) => (<D {...p}><Rect x={2} y={3} width={20} height={14} rx={2} /><Path d="M8 21h8M12 17v4" /></D>),
+    /** Server — Tier 1 workspace server switcher glyph. */
+    Server: (p: IconProps) => (<D {...p}><Rect x={2} y={3} width={20} height={7} rx={2} /><Rect x={2} y={14} width={20} height={7} rx={2} /><Path d="M6 6.5h.01M6 17.5h.01" /></D>),
+    /** Shield — Security and privacy glyph. */
+    Shield: (p: IconProps) => (<D {...p}><Path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></D>),
     Settings: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={3} /><Path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z" /></D>),
 };
