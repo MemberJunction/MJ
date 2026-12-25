@@ -1,0 +1,178 @@
+/**
+ * Offset-preserving text normalization for PII detection.
+ *
+ * Normalizes MIME CRLF (`\r\n`) and CR (`\r`) to `\n`, full-width ASCII digits (`\uFF10-\uFF19`)
+ * to ASCII `0-9`, Unicode dash variants (`\u2010-\u2015`, `\u2212`) to ASCII `-`, and strips
+ * zero-width / BOM / soft-hyphen obfuscation characters (`\u200B-\u200D`, `\uFEFF`, `\u00AD`)
+ * while retaining an exact UTF-16 offset mapping back to the original string.
+ */
+
+/** Inclusive-start, exclusive-end UTF-16 offset range. */
+export interface TextOffsetRange {
+    Start: number;
+    End: number;
+}
+
+/** Result of normalizing a string with an exact UTF-16 back-mapping. */
+export interface NormalizedTextMapping {
+    OriginalText: string;
+    NormalizedText: string;
+    /** True when the fast path ran with zero allocations and identity offsets. */
+    IsIdentity: boolean;
+    /**
+     * Length `NormalizedText.length + 1` on the normalized path (null on fast path).
+     * `OriginalIndexMap[i]` holds the inclusive UTF-16 start offset in `OriginalText`
+     * for character `NormalizedText[i]`, and `OriginalIndexMap[NormalizedText.length] = OriginalText.length`.
+     */
+    OriginalIndexMap: Uint32Array | null;
+    /** Maps a `[normStart, normEnd)` range in `NormalizedText` back to exact `[origStart, origEnd)` in `OriginalText`. */
+    MapRangeToOriginal(normStart: number, normEnd: number): TextOffsetRange;
+}
+
+const CHAR_CR = 0x0d; // Carriage return (\r)
+const CHAR_LF = 0x0a; // Line feed (\n)
+const CHAR_SOFT_HYPHEN = 0x00ad; // Unicode soft hyphen (U+00AD)
+const CHAR_ZWSP_START = 0x200b; // Zero-width space (U+200B)
+const CHAR_ZWJ_END = 0x200d; // Zero-width joiner (U+200D)
+const CHAR_UNICODE_DASH_START = 0x2010; // Hyphen (U+2010)
+const CHAR_UNICODE_DASH_END = 0x2015; // Horizontal bar (U+2015)
+const CHAR_MINUS_SIGN = 0x2212; // Unicode minus sign (U+2212)
+const CHAR_BOM = 0xfeff; // Byte-order mark / ZWNBSP (U+FEFF)
+const CHAR_FULLWIDTH_HYPHEN = 0xff0d; // Full-width hyphen-minus (U+FF0D)
+const CHAR_FULLWIDTH_ZERO = 0xff10; // Full-width digit 0 (U+FF10)
+const CHAR_FULLWIDTH_NINE = 0xff19; // Full-width digit 9 (U+FF19)
+const CHAR_ASCII_ZERO = 0x30; // ASCII digit 0
+
+/** Returns true if a UTF-16 code unit requires normalization or stripping. */
+function isNormalizableCodeUnit(code: number): boolean {
+    if (
+        code === CHAR_CR ||
+        code === CHAR_SOFT_HYPHEN ||
+        code === CHAR_MINUS_SIGN ||
+        code === CHAR_BOM ||
+        code === CHAR_FULLWIDTH_HYPHEN
+    ) {
+        return true;
+    }
+    if (code >= CHAR_ZWSP_START && code <= CHAR_ZWJ_END) {
+        return true;
+    }
+    if (code >= CHAR_UNICODE_DASH_START && code <= CHAR_UNICODE_DASH_END) {
+        return true;
+    }
+    return code >= CHAR_FULLWIDTH_ZERO && code <= CHAR_FULLWIDTH_NINE;
+}
+
+/** Returns true if a UTF-16 code unit should be omitted from normalized text. */
+function isStrippedCodeUnit(code: number): boolean {
+    return (
+        code === CHAR_SOFT_HYPHEN ||
+        code === CHAR_BOM ||
+        (code >= CHAR_ZWSP_START && code <= CHAR_ZWJ_END)
+    );
+}
+
+/** Checks in a single linear scan whether the input contains any character needing normalization. */
+function needsNormalization(input: string): boolean {
+    for (let i = 0; i < input.length; i++) {
+        if (isNormalizableCodeUnit(input.charCodeAt(i))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Maps a single non-stripped code unit to its normalized character. */
+function normalizeSingleChar(input: string, index: number, code: number): { Char: string; Consumed: number } {
+    if (code === CHAR_CR) {
+        const nextIsLf = index + 1 < input.length && input.charCodeAt(index + 1) === CHAR_LF;
+        return { Char: '\n', Consumed: nextIsLf ? 2 : 1 };
+    }
+    if (code >= CHAR_FULLWIDTH_ZERO && code <= CHAR_FULLWIDTH_NINE) {
+        return { Char: String.fromCharCode(CHAR_ASCII_ZERO + (code - CHAR_FULLWIDTH_ZERO)), Consumed: 1 };
+    }
+    if (
+        (code >= CHAR_UNICODE_DASH_START && code <= CHAR_UNICODE_DASH_END) ||
+        code === CHAR_MINUS_SIGN ||
+        code === CHAR_FULLWIDTH_HYPHEN
+    ) {
+        return { Char: '-', Consumed: 1 };
+    }
+    return { Char: input[index], Consumed: 1 };
+}
+
+/**
+ * Normalizes `input` in `O(n)` time while preserving exact UTF-16 offset back-mapping.
+ * Takes an `O(1)` extra-memory fast path when no normalizable characters exist.
+ */
+export function NormalizeWithOffsetMap(input: string): NormalizedTextMapping {
+    if (input.length === 0 || !needsNormalization(input)) {
+        return {
+            OriginalText: input,
+            NormalizedText: input,
+            IsIdentity: true,
+            OriginalIndexMap: null,
+            MapRangeToOriginal(normStart: number, normEnd: number): TextOffsetRange {
+                const clampedStart = Math.max(0, Math.min(normStart, input.length));
+                const clampedEnd = Math.max(clampedStart, Math.min(normEnd, input.length));
+                return { Start: clampedStart, End: clampedEnd };
+            },
+        };
+    }
+
+    const outChars: string[] = [];
+    const origStarts: number[] = [];
+    const origEnds: number[] = [];
+
+    let i = 0;
+    while (i < input.length) {
+        const code = input.charCodeAt(i);
+        if (isStrippedCodeUnit(code)) {
+            i++;
+            continue;
+        }
+        const mapped = normalizeSingleChar(input, i, code);
+        outChars.push(mapped.Char);
+        origStarts.push(i);
+        origEnds.push(i + mapped.Consumed);
+        i += mapped.Consumed;
+    }
+
+    const normalizedText = outChars.join('');
+    const normLen = normalizedText.length;
+    const originalIndexMap = new Uint32Array(normLen + 1);
+    const originalCharEndMap = new Uint32Array(normLen);
+
+    for (let k = 0; k < normLen; k++) {
+        originalIndexMap[k] = origStarts[k];
+        originalCharEndMap[k] = origEnds[k];
+    }
+    originalIndexMap[normLen] = input.length;
+
+    return {
+        OriginalText: input,
+        NormalizedText: normalizedText,
+        IsIdentity: false,
+        OriginalIndexMap: originalIndexMap,
+        MapRangeToOriginal(normStart: number, normEnd: number): TextOffsetRange {
+            const clampedStart = Math.max(0, Math.min(normStart, normLen));
+            const clampedEnd = Math.max(clampedStart, Math.min(normEnd, normLen));
+            if (clampedStart >= clampedEnd) {
+                const pos = originalIndexMap[clampedStart];
+                return { Start: pos, End: pos };
+            }
+            return {
+                Start: originalIndexMap[clampedStart],
+                End: originalCharEndMap[clampedEnd - 1],
+            };
+        },
+    };
+}
+
+/** Stateful wrapper class over `NormalizeWithOffsetMap` for object-oriented consumers. */
+export class OffsetMappedNormalizer {
+    /** Normalizes text and returns an offset-mapped descriptor. */
+    public Normalize(input: string): NormalizedTextMapping {
+        return NormalizeWithOffsetMap(input);
+    }
+}

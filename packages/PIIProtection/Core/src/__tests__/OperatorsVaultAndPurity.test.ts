@@ -1,0 +1,201 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, it, expect } from 'vitest';
+import {
+    ComputeSha256Hex,
+    InMemoryPIIVaultStorage,
+    NormalizeCoreferenceValue,
+    PIIProtectionEngine,
+    PIIRedactionOperatorRegistry,
+    PIIVault,
+    type IPIIRedactionOperator,
+} from '../index.js';
+
+const THIS_DIR = dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = resolve(THIS_DIR, '..', '..');
+
+describe('Pure-TS SHA-256, Operators, PIIVault & Custom Plugin Operators', () => {
+    it('matches official NIST FIPS 180-4 SHA-256 test vectors', () => {
+        expect(ComputeSha256Hex('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+        expect(ComputeSha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+        expect(ComputeSha256Hex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')).toBe(
+            '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1'
+        );
+        // Cross-check UTF-8 multi-byte surrogate pairs and multi-block messages against Node's OpenSSL SHA-256
+        for (const sample of ['😀', '🏥 Patient １２３－４５－６７８９', 'a'.repeat(128), 'hello world'.repeat(20)]) {
+            const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+            expect(ComputeSha256Hex(sample)).toBe(expected);
+        }
+    });
+
+    it('applies all 5 built-in operators and per-entity EntityOperators overrides', () => {
+        const engine = new PIIProtectionEngine();
+        const text = 'SSN 123-45-6789, email jane@aha.org, card 4111-1111-1111-1111';
+
+        const redacted = engine.RedactSync(text, { Mode: 'redact' });
+        expect(redacted.RedactedText).toBe(
+            'SSN [REDACTED_US_SSN], email [REDACTED_EMAIL_ADDRESS], card [REDACTED_CREDIT_CARD]'
+        );
+
+        const masked = engine.RedactSync(text, { Mode: 'mask' });
+        expect(masked.RedactedText).toBe('SSN ***-**-6789, email j***@aha.org, card ****-****-****-1111');
+
+        const hashed1 = engine.RedactSync(text, {
+            Mode: 'hash',
+            OperatorConfig: { HashSalt: 'tenant-salt', HashLength: 10 },
+        });
+        const hashed2 = engine.RedactSync(text, {
+            Mode: 'hash',
+            OperatorConfig: { HashSalt: 'tenant-salt', HashLength: 10 },
+        });
+        expect(hashed1.RedactedText).toBe(hashed2.RedactedText);
+        expect(hashed1.RedactedText).toMatch(/\[HASH:US_SSN:[0-9a-f]{10}\]/);
+
+        const replaced = engine.RedactSync(text, { Mode: 'replace' });
+        expect(replaced.RedactedText).toBe('SSN <US_SSN>, email <EMAIL_ADDRESS>, card <CREDIT_CARD>');
+
+        // Mixed-mode safety: US_SSN irreversibly redacted, CREDIT_CARD masked, EMAIL pseudonymized
+        const mixed = engine.RedactSync(text, {
+            Mode: 'pseudonymize',
+            EntityOperators: {
+                US_SSN: { Type: 'redact' },
+                CREDIT_CARD: { Type: 'mask', MaskVisibleTailChars: 4 },
+            },
+        });
+        expect(mixed.RedactedText).toBe(
+            'SSN [REDACTED_US_SSN], email [[PII:EMAIL_ADDRESS_1]], card ****-****-****-1111'
+        );
+        expect(mixed.Vault?.Size).toBe(1);
+        expect(engine.Rehydrate(mixed.RedactedText, mixed.Vault!).Text).toBe(
+            'SSN [REDACTED_US_SSN], email jane@aha.org, card ****-****-****-1111'
+        );
+    });
+
+    it('normalizes coreference values, persists snapshots, and sweeps expired vaults deterministically', async () => {
+        expect(NormalizeCoreferenceValue('PHONE_NUMBER', '(555) 234-5678')).toBe('5552345678');
+        expect(NormalizeCoreferenceValue('PHONE_NUMBER', '+1-555-234-5678')).toBe('5552345678');
+        expect(NormalizeCoreferenceValue('EMAIL_ADDRESS', 'Jane.Doe@Example.ORG')).toBe('jane.doe@example.org');
+        expect(NormalizeCoreferenceValue('PERSON', '  Jane   Doe ')).toBe('jane doe');
+
+        const vault = new PIIVault({ OwnerUserID: 'user-1', ConversationID: 'conv-1', TTLMs: 5_000 });
+        const t1 = vault.GetOrCreateToken('PHONE_NUMBER', '(555) 234-5678');
+        const t2 = vault.GetOrCreateToken('PHONE_NUMBER', '555-234-5678');
+        expect(t1).toBe('[[PII:PHONE_NUMBER_1]]');
+        expect(t2).toBe(t1);
+
+        const storage = new InMemoryPIIVaultStorage();
+        await storage.Save(vault.ExportSnapshot());
+        expect(await storage.Has(vault.VaultID)).toBe(true);
+
+        const loaded = await storage.Load(vault.VaultID);
+        expect(loaded).toBeDefined();
+        const restoredVault = PIIVault.FromSnapshot(loaded!);
+        expect(restoredVault.Rehydrate(`Call ${t1}`).Text).toBe('Call (555) 234-5678');
+
+        // Deterministic expiration sweep
+        const expiredVault = new PIIVault({ CreatedAt: 1_000, ExpiresAt: 2_000 });
+        await storage.Save(expiredVault.ExportSnapshot());
+        expect(await storage.SweepExpired(3_000)).toBe(1);
+        expect(await storage.Load(expiredVault.VaultID)).toBeUndefined();
+
+        await storage.Dispose();
+        expect(storage.Size).toBe(0);
+    });
+
+    it('supports custom redaction operator plugins dynamically across RedactSync, Redact, and ScrubStructured', async () => {
+        const syntheticOperator: IPIIRedactionOperator = {
+            Name: 'synthetic_token',
+            IsReversible: false,
+            Description: 'Replaces values with deterministic synthetic domain labels.',
+            Apply(ctx) {
+                const prefix = typeof ctx.Config.CustomConfig?.Prefix === 'string'
+                    ? ctx.Config.CustomConfig.Prefix
+                    : 'SYN';
+                return `${prefix}:${ctx.EntityType}:${ctx.OriginalValue.length}`;
+            },
+        };
+
+        const registry = PIIRedactionOperatorRegistry.CreateDefault();
+        expect(registry.List()).toHaveLength(5);
+        expect(registry.Has('REDACT')).toBe(true);
+
+        const cloned = registry.Clone();
+        cloned.Register(syntheticOperator);
+        expect(cloned.Has('SYNTHETIC_TOKEN')).toBe(true);
+        expect(registry.Has('synthetic_token')).toBe(false);
+
+        const engine = new PIIProtectionEngine();
+        engine.RegisterOperator(syntheticOperator);
+        expect(engine.GetOperatorRegistry().Has('synthetic_token')).toBe(true);
+
+        // 1. RedactSync with custom mode (case-insensitive) + CustomConfig
+        const syncRes = engine.RedactSync('Email jane@example.org', {
+            Mode: 'SYNTHETIC_TOKEN',
+            OperatorConfig: { CustomConfig: { Prefix: 'DEMO' } },
+        });
+        expect(syncRes.RedactedText).toBe('Email DEMO:EMAIL_ADDRESS:16');
+
+        // 2. Async Redact with per-entity custom operator override
+        const asyncRes = await engine.Redact('SSN 123-45-6789 and email jane@example.org', {
+            Mode: 'redact',
+            EntityOperators: {
+                EMAIL_ADDRESS: { Type: 'synthetic_token', CustomConfig: { Prefix: 'MAIL' } },
+            },
+        });
+        expect(asyncRes.RedactedText).toBe('SSN [REDACTED_US_SSN] and email MAIL:EMAIL_ADDRESS:16');
+
+        // 3. ScrubStructured with custom operator mode
+        const structRes = await engine.ScrubStructured(
+            { customerEmail: 'jane@example.org', ssn: '123-45-6789' },
+            { Mode: 'synthetic_token', OperatorConfig: { CustomConfig: { Prefix: 'STRUCT' } } }
+        );
+        expect(structRes.ScrubbedData).toEqual({
+            customerEmail: 'STRUCT:EMAIL_ADDRESS:16',
+            ssn: 'STRUCT:US_SSN:11',
+        });
+
+        // Unknown operator throws descriptive error
+        expect(() => engine.RedactSync('Email jane@example.org', { Mode: 'nonexistent_op' })).toThrow(
+            /Unknown PII redaction operator/
+        );
+    });
+});
+
+describe('Runtime Purity Guard (Zero Dependencies & Zero Node Built-in Imports)', () => {
+    it('declares zero runtime dependencies in package.json', () => {
+        const pkgJsonPath = join(PKG_ROOT, 'package.json');
+        const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+            name: string;
+            dependencies?: Record<string, string>;
+        };
+        expect(pkg.name).toBe('@memberjunction/pii-protection');
+        expect(Object.keys(pkg.dependencies ?? {})).toHaveLength(0);
+    });
+
+    it('contains zero node:* or @memberjunction/* imports in compiled dist/**/*.js', () => {
+        const distDir = join(PKG_ROOT, 'dist');
+        expect(existsSync(distDir)).toBe(true);
+
+        const jsFiles: string[] = [];
+        const walk = (dir: string): void => {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const full = join(dir, entry.name);
+                if (entry.isDirectory()) {
+                    walk(full);
+                } else if (entry.isFile() && entry.name.endsWith('.js')) {
+                    jsFiles.push(full);
+                }
+            }
+        };
+        walk(distDir);
+        expect(jsFiles.length).toBeGreaterThan(0);
+
+        const forbiddenImportRegex = /\b(?:import|from|require)\s*\(?['"](?:node:|@memberjunction\/|(?:crypto|fs|path|os|http|https|net|tls|stream|buffer|worker_threads|child_process)(?:\/|['"]))/;
+        for (const file of jsFiles) {
+            const content = readFileSync(file, 'utf8');
+            expect(content, `Forbidden import detected in ${file}`).not.toMatch(forbiddenImportRegex);
+        }
+    });
+});

@@ -16841,6 +16841,15 @@ importers:
         specifier: ^8.13.1
         version: 8.18.0
 
+  packages/PIIProtection/Core:
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/PostgreSQLDataProvider:
     dependencies:
       '@memberjunction/ai-vectordb':

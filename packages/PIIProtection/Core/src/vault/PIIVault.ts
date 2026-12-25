@@ -1,0 +1,224 @@
+/**
+ * Reversible coreference-preserving `PIIVault` issuing `[[PII:TYPE_N]]` tokens.
+ *
+ * Normalizes values per entity type so equivalent surface forms (e.g., `(555) 234-5678`
+ * and `555-234-5678`, or `Jane Doe` and `jane   doe`) receive the exact same token.
+ */
+
+import type { PIIEntityType, PIIRehydrateOptions, PIIRehydrateResult } from '../types.js';
+import type { PIIVaultEntry, PIIVaultSnapshot } from './InMemoryPIIVaultStorage.js';
+
+/** Configuration metadata when creating a new `PIIVault`. */
+export interface PIIVaultOptions {
+    VaultID?: string;
+    OwnerUserID?: string;
+    ConversationID?: string;
+    TTLMs?: number;
+    ExpiresAt?: number;
+    CreatedAt?: number;
+}
+
+const TOKEN_REGEX = /\[\[PII:[A-Z0-9_:]{1,48}\]\]/g;
+const DIGIT_COREF_TYPES: ReadonlySet<string> = new Set([
+    'PHONE_NUMBER',
+    'US_SSN',
+    'US_ITIN',
+    'US_EIN',
+    'CREDIT_CARD',
+    'US_NPI',
+    'US_ABA_ROUTING',
+]);
+const MAX_TOKEN_TYPE_LABEL_LENGTH = 36; // Leaves room for `_${N}` inside the 48-char streaming token body limit
+
+/** Generates an isomorphic random vault handle using Web Crypto when available, with pure-TS fallback. */
+export function GenerateVaultID(): string {
+    const webCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+    if (webCrypto && typeof webCrypto.randomUUID === 'function') {
+        return webCrypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+        webCrypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < 16; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+        }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Normalizes a raw detected value per entity type to preserve coreference across formatting variants.
+ */
+export function NormalizeCoreferenceValue(entityType: PIIEntityType, rawValue: string): string {
+    if (entityType === 'EMAIL_ADDRESS') {
+        return rawValue.trim().toLowerCase();
+    }
+    if (DIGIT_COREF_TYPES.has(entityType)) {
+        const digits = rawValue.replace(/\D+/g, '');
+        if (entityType === 'PHONE_NUMBER' && digits.length === 11 && digits.startsWith('1')) {
+            return digits.slice(1);
+        }
+        return digits.length > 0 ? digits : rawValue.trim().toLowerCase();
+    }
+    if (entityType === 'IBAN_CODE') {
+        return rawValue.replace(/[\s-]+/g, '').toUpperCase();
+    }
+    return rawValue.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Sanitizes an entity type (including `CUSTOM:*`) into `[A-Z0-9_]` token label characters. */
+function formatTokenTypeLabel(entityType: PIIEntityType): string {
+    const sanitized = entityType
+        .toUpperCase()
+        .replace(/[^A-Z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    return (sanitized.length > 0 ? sanitized : 'VALUE').slice(0, MAX_TOKEN_TYPE_LABEL_LENGTH);
+}
+
+/**
+ * Reversible pseudonymization vault mapping normalized PII values to `[[PII:TYPE_N]]` placeholders.
+ */
+export class PIIVault {
+    public readonly VaultID: string;
+    public readonly OwnerUserID?: string;
+    public readonly ConversationID?: string;
+    public readonly CreatedAt: number;
+    public readonly ExpiresAt?: number;
+
+    private readonly counters = new Map<string, number>();
+    private readonly tokenByKey = new Map<string, string>();
+    private readonly entryByToken = new Map<string, PIIVaultEntry>();
+
+    constructor(options?: PIIVaultOptions) {
+        this.VaultID = options?.VaultID ?? GenerateVaultID();
+        this.OwnerUserID = options?.OwnerUserID;
+        this.ConversationID = options?.ConversationID;
+        this.CreatedAt = options?.CreatedAt ?? Date.now();
+        if (options?.ExpiresAt !== undefined) {
+            this.ExpiresAt = options.ExpiresAt;
+        } else if (options?.TTLMs !== undefined) {
+            this.ExpiresAt = this.CreatedAt + options.TTLMs;
+        }
+    }
+
+    /** Returns `true` if this vault has an expiration timestamp that has passed. */
+    public IsExpired(nowMs: number = Date.now()): boolean {
+        return this.ExpiresAt !== undefined && nowMs >= this.ExpiresAt;
+    }
+
+    /** Returns the number of distinct entries stored in this vault. */
+    public get Size(): number {
+        return this.entryByToken.size;
+    }
+
+    /**
+     * Returns the existing `[[PII:TYPE_N]]` token for `(entityType, originalValue)` if already vaulted,
+     * or mints a new sequential token and stores the original display value.
+     */
+    public GetOrCreateToken(entityType: PIIEntityType, originalValue: string): string {
+        const normalizedKey = `${entityType}::${NormalizeCoreferenceValue(entityType, originalValue)}`;
+        const existing = this.tokenByKey.get(normalizedKey);
+        if (existing !== undefined) {
+            return existing;
+        }
+
+        const label = formatTokenTypeLabel(entityType);
+        const nextIndex = (this.counters.get(label) ?? 0) + 1;
+        this.counters.set(label, nextIndex);
+
+        const token = `[[PII:${label}_${nextIndex}]]`;
+        const entry: PIIVaultEntry = {
+            Token: token,
+            EntityType: entityType,
+            NormalizedKey: normalizedKey,
+            OriginalValue: originalValue,
+            CreatedAt: Date.now(),
+        };
+
+        this.tokenByKey.set(normalizedKey, token);
+        this.entryByToken.set(token, entry);
+        return token;
+    }
+
+    /** Looks up a vault entry by its exact placeholder token (e.g., `[[PII:PERSON_1]]`). */
+    public ResolveToken(token: string): PIIVaultEntry | undefined {
+        return this.entryByToken.get(token);
+    }
+
+    /** Returns all stored vault entries in insertion order. */
+    public GetEntries(): readonly PIIVaultEntry[] {
+        return Array.from(this.entryByToken.values());
+    }
+
+    /**
+     * Restores `[[PII:TYPE_N]]` placeholders in `text` back to their original values,
+     * respecting optional `AllowedEntityTypes` and `UnknownTokenBehavior`.
+     */
+    public Rehydrate(text: string, options?: PIIRehydrateOptions): PIIRehydrateResult {
+        if (!text.includes('[[PII:')) {
+            return { Text: text, TokensRestoredCount: 0, UnresolvedTokens: [] };
+        }
+        const allowedSet = options?.AllowedEntityTypes ? new Set<PIIEntityType>(options.AllowedEntityTypes) : null;
+        const unknownBehavior = options?.UnknownTokenBehavior ?? 'KeepLiteral';
+        let restoredCount = 0;
+        const unresolved: string[] = [];
+
+        TOKEN_REGEX.lastIndex = 0;
+        const restored = text.replace(TOKEN_REGEX, (token: string) => {
+            const entry = this.entryByToken.get(token);
+            if (entry && (!allowedSet || allowedSet.has(entry.EntityType))) {
+                restoredCount++;
+                return entry.OriginalValue;
+            }
+            unresolved.push(token);
+            return unknownBehavior === 'Redact' ? '[REDACTED_UNKNOWN]' : token;
+        });
+
+        return {
+            Text: restored,
+            TokensRestoredCount: restoredCount,
+            UnresolvedTokens: unresolved,
+        };
+    }
+
+    /** Serializes this vault to a plain JSON-safe snapshot for `IPIIVaultStorage`. */
+    public ExportSnapshot(): PIIVaultSnapshot {
+        const countersObj: Record<string, number> = {};
+        for (const [k, v] of this.counters.entries()) {
+            countersObj[k] = v;
+        }
+        return {
+            VaultID: this.VaultID,
+            OwnerUserID: this.OwnerUserID,
+            ConversationID: this.ConversationID,
+            CreatedAt: this.CreatedAt,
+            ExpiresAt: this.ExpiresAt,
+            Counters: countersObj,
+            Entries: Array.from(this.entryByToken.values()).map((e) => ({ ...e })),
+        };
+    }
+
+    /** Restores a `PIIVault` instance from a persisted `PIIVaultSnapshot`. */
+    public static FromSnapshot(snapshot: PIIVaultSnapshot): PIIVault {
+        const vault = new PIIVault({
+            VaultID: snapshot.VaultID,
+            OwnerUserID: snapshot.OwnerUserID,
+            ConversationID: snapshot.ConversationID,
+            CreatedAt: snapshot.CreatedAt,
+            ExpiresAt: snapshot.ExpiresAt,
+        });
+        for (const [label, count] of Object.entries(snapshot.Counters)) {
+            vault.counters.set(label, count);
+        }
+        for (const entry of snapshot.Entries) {
+            const cloned = { ...entry };
+            vault.tokenByKey.set(cloned.NormalizedKey, cloned.Token);
+            vault.entryByToken.set(cloned.Token, cloned);
+        }
+        return vault;
+    }
+}
