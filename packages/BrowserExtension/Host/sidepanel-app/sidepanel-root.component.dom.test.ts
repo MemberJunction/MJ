@@ -7042,7 +7042,7 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             panel.ActiveConversationId = null;
             const dossier = panel['extractLivePageSignals'](panel.PageSnapshot!);
             let resolvedBraidingFetch: ((resp: Response) => void) | null = null;
-            fetchSpy.mockImplementation(async () => {
+            fetchSpy.mockImplementationOnce(async () => {
                 return new Promise<Response>((resolve) => {
                     resolvedBraidingFetch = resolve;
                 });

@@ -113,6 +113,7 @@ import {
 } from '@memberjunction/browser-extension-core';
 import type {
   ChromeExtensionNamespace,
+  ChromeStorageAreaApi,
   ChromeWindowCreateResult,
   PersistedHandoffSession,
   PersistedPendingInboxCapture,
@@ -132,6 +133,32 @@ import type {
   SidePanelRecentNote,
   SyncedConversationMessage,
 } from './chrome-extension-types';
+
+let pendingInboxInProcessLockChain: Promise<void> = Promise.resolve();
+
+/**
+ * Serializes read-modify-write claim operations on shared `chrome.storage.session`
+ * pending inbox captures using `navigator.locks` when available (cross-window mutual exclusion)
+ * and an in-process promise queue fallback for single-process environments.
+ */
+async function withPendingInboxCaptureLock<T>(operation: () => Promise<T>): Promise<T> {
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const nativeLocks = nav && 'locks' in nav ? nav.locks : undefined;
+  if (nativeLocks && typeof nativeLocks.request === 'function') {
+    return nativeLocks.request('mj_ext_pending_inbox_captures_lock', async () => operation());
+  }
+  let release!: () => void;
+  const prev = pendingInboxInProcessLockChain;
+  pendingInboxInProcessLockChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
 
 type SidePanelTabId = 'overview' | 'chat' | 'inbox' | 'guide';
 type SidePanelTabInput = SidePanelTabId | 'context' | 'playbooks';
@@ -997,6 +1024,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                         <span class="mj-badge mj-badge-warn">Lookup Error</span>
                       } @else if (PageDossier?.MatchedInMJ) {
                         <span class="mj-badge mj-badge-success">{{ HeroMatchedEntityLabel }}</span>
+                      } @else if (PageDossier && (PageDossier.AmbiguousMatchCount ?? 0) > 1) {
+                        <span class="mj-badge mj-badge-warn">Multiple matches</span>
                       } @else if (PageDossier && IsSignedIn) {
                         <span class="mj-badge mj-badge-neutral">Not in {{ PlatformDisplayName }}</span>
                       } @else if (PageDossier) {
@@ -3138,6 +3167,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   // 3-Level Progressive-Disclosure UX, Dark/Light Theme & Runtime BrandKit State
   private static readonly RECORD_NOTES_SETTING_KEY = 'mj.browserExtension.recordNotes.v1';
   private static readonly CONNECTED_APPS_SETTING_KEY = 'mj.browserExtension.connectedApps.v1';
+  private static readonly PENDING_INBOX_CLAIM_STALE_MS = 60_000; // 60s timeout before an abandoned cross-panel commit claim can be reclaimed
   private static readonly HERO_NATIVE_ACTION_KEYS: ReadonlySet<string> = new Set([
     'log-note',
     'save',
@@ -3165,7 +3195,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private readonly savedFavoriteIdsByRecordKey = new Map<string, string>();
   private readonly inboxCaptureProvider = new InboxCaptureProvider();
   private readonly coachMarkPlaybookProvider = new CoachMarkPlaybookProvider();
+  private readonly panelInstanceId = `panel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  private readonly pendingRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private activeUndoCaptureHandle: UndoableInboxCaptureHandle | null = null;
+  private lastHydratedWorkspaceScopeKey: string | null = null;
+  private lastSessionIdentityHint: { ServerUrl: string; Email: string; Sub: string } | null = null;
+  private userWorkspaceEpoch = 0;
   private runtimeHydratedLogos: RuntimeLoginScreenLogos | null = null;
   private brandHydrationSeq = 0;
   private userOverrodeTheme = false;
@@ -3440,6 +3475,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     const host = (this.PageSnapshot?.Hostname || '').toLowerCase();
     if (this.PageDossier?.MatchedInMJ) {
+      if (this.PageDossier.MatchConfidence === 'name-only') {
+        return 'Possible name match · Verify';
+      }
       if (host.includes('linkedin.com')) {
         return 'Matched on LinkedIn · Synced';
       }
@@ -3447,6 +3485,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return 'Matched from Gmail · Synced';
       }
       return 'Matched from website · Synced';
+    }
+    if (this.PageDossier && (this.PageDossier.AmbiguousMatchCount ?? 0) > 1) {
+      return `Multiple matching records (${this.PageDossier.AmbiguousMatchCount}) · Verify in workspace`;
     }
     if (this.PageDossier) {
       return this.IsSignedIn ? 'Live page detected · Ready to link' : 'Page detected · Sign in to sync';
@@ -3465,8 +3506,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (this.PageDossier?.MatchedInMJ) {
       return {
         Label: 'Record Status',
-        Value: 'Synced',
+        Value: this.PageDossier.MatchConfidence === 'name-only' ? 'Name match' : 'Synced',
         Sub: this.HeroMatchedEntityLabel,
+      };
+    }
+    if (this.PageDossier && (this.PageDossier.AmbiguousMatchCount ?? 0) > 1) {
+      return {
+        Label: 'Record Status',
+        Value: 'Multiple matches',
+        Sub: 'Verify in workspace',
       };
     }
     return {
@@ -4122,6 +4170,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.activeUndoCaptureHandle.FlushNow();
       this.activeUndoCaptureHandle = null;
     }
+    this.clearPendingInboxRecoveryTimers();
     this.unregisterSidePanelSupervisorHostHook();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
@@ -4290,13 +4339,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.IsSavingNote = true;
     this.cdr.markForCheck();
     const startSignOutEpoch = this.signOutEpoch;
+    const startWorkspaceEpoch = this.userWorkspaceEpoch;
     try {
       const result = await this.persistRecordNoteToMJ(
         note,
         this.GraphQLProvider,
         this.CurrentUser
       );
-      if (startSignOutEpoch !== this.signOutEpoch) {
+      if (startSignOutEpoch !== this.signOutEpoch || startWorkspaceEpoch !== this.userWorkspaceEpoch) {
         return false;
       }
       if (!result.Success) {
@@ -4310,7 +4360,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.showToast(`Note saved to ${entityLabel}.`);
       return true;
     } finally {
-      if (startSignOutEpoch === this.signOutEpoch) {
+      if (startSignOutEpoch === this.signOutEpoch && startWorkspaceEpoch === this.userWorkspaceEpoch) {
         this.IsSavingNote = false;
         this.cdr.markForCheck();
       }
@@ -4337,6 +4387,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const target = this.PageDossier.DisplayName || this.ActiveHostLabel || 'record';
     const existingFavoriteId = this.savedFavoriteIdsByRecordKey.get(recordKey);
     const startSignOutEpoch = this.signOutEpoch;
+    const startWorkspaceEpoch = this.userWorkspaceEpoch;
 
     this.IsSavingFavorite = true;
     this.cdr.markForCheck();
@@ -4347,6 +4398,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           this.CurrentUser
         );
         const loaded = await fav.Load(existingFavoriteId);
+        if (startSignOutEpoch !== this.signOutEpoch || startWorkspaceEpoch !== this.userWorkspaceEpoch) {
+          return false;
+        }
         if (!loaded) {
           this.showToast(
             `Remove failed: ${fav.LatestResult?.CompleteMessage || 'Could not load favorite record.'}`
@@ -4354,7 +4408,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           return false;
         }
         const deleted = await fav.Delete();
-        if (startSignOutEpoch !== this.signOutEpoch) {
+        if (startSignOutEpoch !== this.signOutEpoch || startWorkspaceEpoch !== this.userWorkspaceEpoch) {
           return false;
         }
         if (!deleted) {
@@ -4377,7 +4431,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       fav.EntityID = this.MatchedEntityId;
       fav.RecordID = this.PageDossier.MatchedRecordID;
       const saved = await fav.Save();
-      if (startSignOutEpoch !== this.signOutEpoch) {
+      if (startSignOutEpoch !== this.signOutEpoch || startWorkspaceEpoch !== this.userWorkspaceEpoch) {
         return false;
       }
       if (!saved) {
@@ -4390,13 +4444,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.showToast(`Saved ${target} to Favorites.`);
       return true;
     } catch (err) {
-      if (startSignOutEpoch === this.signOutEpoch) {
+      if (startSignOutEpoch === this.signOutEpoch && startWorkspaceEpoch === this.userWorkspaceEpoch) {
         const msg = err instanceof Error ? err.message : String(err);
         this.showToast(`Save failed: ${msg}`);
       }
       return false;
     } finally {
-      if (startSignOutEpoch === this.signOutEpoch) {
+      if (startSignOutEpoch === this.signOutEpoch && startWorkspaceEpoch === this.userWorkspaceEpoch) {
         this.IsSavingFavorite = false;
         this.cdr.markForCheck();
       }
@@ -4570,6 +4624,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.CapturedInboxItems = [item, ...this.CapturedInboxItems];
 
     const captureSignOutEpoch = this.signOutEpoch;
+    const captureWorkspaceEpoch = this.userWorkspaceEpoch;
     const captureProvider = this.GraphQLProvider;
     const captureUser = this.CurrentUser;
 
@@ -4593,11 +4648,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (this.activeUndoCaptureHandle?.Draft.CaptureID === finalizedDraft.CaptureID) {
           this.activeUndoCaptureHandle = null;
         }
-        void this.commitInboxCaptureToMJ(
+        void this.claimAndCommitInboxCapture(
           finalizedDraft,
           captureProvider,
           captureUser,
-          captureSignOutEpoch
+          captureSignOutEpoch,
+          captureWorkspaceEpoch
         );
       },
     });
@@ -4679,11 +4735,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  private readDurablePendingInboxCaptures(): Promise<PersistedPendingInboxCapture[]> {
-    const area = this.getPendingInboxStorageArea();
-    if (!area?.get) {
-      return Promise.resolve([]);
-    }
+  private readPendingInboxCapturesFromArea(
+    area: ChromeStorageAreaApi
+  ): Promise<PersistedPendingInboxCapture[]> {
     return new Promise((resolve) => {
       try {
         area.get(['mj_ext_pending_inbox_captures'], (items) => {
@@ -4699,6 +4753,178 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         resolve([]);
       }
     });
+  }
+
+  private writePendingInboxCapturesToArea(
+    area: ChromeStorageAreaApi,
+    entries: PersistedPendingInboxCapture[]
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      try {
+        const maybePromise = area.set({ mj_ext_pending_inbox_captures: entries }, done) as unknown;
+        if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
+          void (maybePromise as Promise<void>).then(done, done);
+        } else if (!settled) {
+          // Wait for callback in real MV3 runtimes; resolve via microtask for sync mocks that ignore callback
+          const hasRuntime = Boolean(this.getChromeApi()?.runtime?.getManifest);
+          if (!hasRuntime) {
+            queueMicrotask(done);
+          }
+        }
+      } catch {
+        done();
+      }
+    });
+  }
+
+  private readDurablePendingInboxCaptures(): Promise<PersistedPendingInboxCapture[]> {
+    const area = this.getPendingInboxStorageArea();
+    if (!area?.get) {
+      return Promise.resolve([]);
+    }
+    return this.readPendingInboxCapturesFromArea(area);
+  }
+
+  private async tryClaimDurablePendingInboxCapture(
+    captureId: string,
+    userId: string
+  ): Promise<'claimed' | 'not-found' | 'already-claimed' | 'no-storage'> {
+    const area = this.getPendingInboxStorageArea();
+    if (!area?.get || !area?.set) {
+      return 'no-storage';
+    }
+    return withPendingInboxCaptureLock(async () => {
+      const entries = await this.readPendingInboxCapturesFromArea(area);
+      const targetIndex = entries.findIndex(
+        (e) => e.Draft.CaptureID === captureId && UUIDsEqual(e.UserID, userId)
+      );
+      if (targetIndex < 0) {
+        return 'not-found';
+      }
+      const target = entries[targetIndex];
+      if (target.ClaimedByInstanceId && target.ClaimedByInstanceId !== this.panelInstanceId) {
+        const claimedAtMs = target.ClaimedAtIso ? Date.parse(target.ClaimedAtIso) : NaN;
+        const isStillFresh =
+          Number.isFinite(claimedAtMs) &&
+          Date.now() - claimedAtMs < ExtensionSidePanelRootComponent.PENDING_INBOX_CLAIM_STALE_MS;
+        if (isStillFresh) {
+          return 'already-claimed';
+        }
+      }
+      const updated = entries.map((entry, idx) =>
+        idx === targetIndex
+          ? {
+              ...entry,
+              ClaimedByInstanceId: this.panelInstanceId,
+              ClaimedAtIso: new Date().toISOString(),
+            }
+          : entry
+      );
+      await this.writePendingInboxCapturesToArea(area, updated);
+      return 'claimed';
+    });
+  }
+
+  private async releaseDurablePendingInboxClaim(captureId: string): Promise<void> {
+    const area = this.getPendingInboxStorageArea();
+    if (!area?.get || !area?.set) {
+      return;
+    }
+    await withPendingInboxCaptureLock(async () => {
+      const entries = await this.readPendingInboxCapturesFromArea(area);
+      let changed = false;
+      const updated = entries.map((entry) => {
+        if (entry.Draft.CaptureID === captureId && entry.ClaimedByInstanceId === this.panelInstanceId) {
+          changed = true;
+          const { ClaimedByInstanceId: _c, ClaimedAtIso: _t, ...rest } = entry;
+          return rest;
+        }
+        return entry;
+      });
+      if (changed) {
+        await this.writePendingInboxCapturesToArea(area, updated);
+      }
+    });
+  }
+
+  private clearPendingInboxRecoveryTimers(): void {
+    for (const timer of this.pendingRecoveryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingRecoveryTimers.clear();
+  }
+
+  private async claimAndCommitInboxCapture(
+    draft: InboxCaptureDraft,
+    provider: GraphQLDataProvider,
+    user: UserInfo,
+    expectedSignOutEpoch: number,
+    expectedWorkspaceEpoch: number
+  ): Promise<boolean> {
+    if (
+      expectedSignOutEpoch !== this.signOutEpoch ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+    ) {
+      return false;
+    }
+    const claimResult = await this.tryClaimDurablePendingInboxCapture(draft.CaptureID, user.ID);
+    if (
+      expectedSignOutEpoch !== this.signOutEpoch ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+    ) {
+      if (claimResult === 'claimed') {
+        await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+      }
+      return false;
+    }
+    if (claimResult === 'not-found') {
+      // Capture was already undone or committed & removed by another window/panel
+      this.CapturedInboxItems = this.CapturedInboxItems.filter(
+        (item) => !(item.CaptureID === draft.CaptureID && item.Status === 'pending')
+      );
+      this.cdr.markForCheck();
+      return false;
+    }
+    if (claimResult === 'already-claimed') {
+      return false;
+    }
+
+    if (!this.CapturedInboxItems.some((item) => item.CaptureID === draft.CaptureID)) {
+      this.CapturedInboxItems = [
+        {
+          CaptureID: draft.CaptureID,
+          Channel: draft.Channel,
+          TimeLabel: 'Saving…',
+          Subject: draft.Subject,
+          SenderOrSite: draft.SenderOrSite,
+          EntityLabel: draft.LinkedRecordDisplayName || draft.SenderOrSite || this.PlatformDisplayName,
+          VisibilityLabel: draft.VisibilityLabel,
+          VisibilityMode: draft.VisibilityMode,
+          Status: 'pending',
+          PersistedRecordID: null,
+        },
+        ...this.CapturedInboxItems,
+      ];
+    }
+
+    const saved = await this.commitInboxCaptureToMJ(
+      draft,
+      provider,
+      user,
+      expectedSignOutEpoch,
+      expectedWorkspaceEpoch
+    );
+    if (!saved && claimResult === 'claimed') {
+      await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+    }
+    return saved;
   }
 
   private async persistRecordNoteToMJ(
@@ -4758,9 +4984,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     draft: InboxCaptureDraft,
     provider: GraphQLDataProvider,
     user: UserInfo,
-    expectedSignOutEpoch: number
+    expectedSignOutEpoch: number,
+    expectedWorkspaceEpoch: number = this.userWorkspaceEpoch
   ): Promise<boolean> {
-    if (expectedSignOutEpoch !== this.signOutEpoch) {
+    if (
+      expectedSignOutEpoch !== this.signOutEpoch ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+    ) {
       return false;
     }
     try {
@@ -4797,7 +5027,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       notification.Unread = true;
 
       const saved = await notification.Save();
-      if (expectedSignOutEpoch !== this.signOutEpoch) {
+      if (
+        expectedSignOutEpoch !== this.signOutEpoch ||
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      ) {
         return false;
       }
       if (!saved) {
@@ -4815,7 +5048,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.cdr.markForCheck();
       return true;
     } catch (err) {
-      if (expectedSignOutEpoch === this.signOutEpoch) {
+      if (
+        expectedSignOutEpoch === this.signOutEpoch &&
+        expectedWorkspaceEpoch === this.userWorkspaceEpoch
+      ) {
         const msg = err instanceof Error ? err.message : String(err);
         this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
         this.showToast(`Inbox save failed: ${msg}`);
@@ -4880,6 +5116,44 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private normalizeServerUrlForScope(rawUrl: string | null | undefined): string {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    try {
+      const parsed = new URL(trimmed);
+      const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+      return `${parsed.origin.toLowerCase()}${cleanPath}`;
+    } catch {
+      return trimmed.toLowerCase().replace(/\/+$/, '');
+    }
+  }
+
+  private buildWorkspaceScopeKey(userId: string, serverUrl: string): string {
+    return `${NormalizeUUID(userId)}@${this.normalizeServerUrlForScope(serverUrl)}`;
+  }
+
+  private resetUserScopedWorkspaceState(): void {
+    this.userWorkspaceEpoch += 1;
+    this.clearPendingInboxRecoveryTimers();
+    if (this.activeUndoCaptureHandle) {
+      this.activeUndoCaptureHandle.Dispose();
+      this.activeUndoCaptureHandle = null;
+    }
+    this.clearToastState();
+    this.RecentNotes = [];
+    this.RecentNotesExpanded = false;
+    this.InlineNoteDraft = '';
+    this.LogNoteOpen = false;
+    this.IsSavingNote = false;
+    this.IsSavingFavorite = false;
+    this.savedFavoriteIdsByRecordKey.clear();
+    this.CapturedInboxItems = [];
+    this.InboxCaptureMode = 'private';
+    this.userToggledConnectedAppsThisSession = false;
+  }
+
   private async hydrateUserExtensionWorkspaceData(
     provider: GraphQLDataProvider,
     user: UserInfo,
@@ -4888,6 +5162,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (expectedHydrationSeq !== this.sessionHydrationSeq) {
       return;
     }
+    const nextScopeKey = this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl);
+    if (this.lastHydratedWorkspaceScopeKey !== null && this.lastHydratedWorkspaceScopeKey !== nextScopeKey) {
+      this.resetUserScopedWorkspaceState();
+    }
+    this.lastHydratedWorkspaceScopeKey = nextScopeKey;
+    const expectedWorkspaceEpoch = this.userWorkspaceEpoch;
+
     try {
       const favorites = UserInfoEngine.Instance.UserFavorites ?? [];
       this.savedFavoriteIdsByRecordKey.clear();
@@ -4941,16 +5222,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           ResultType: 'simple',
         },
       ], user);
-      if (expectedHydrationSeq !== this.sessionHydrationSeq) {
+      if (
+        expectedHydrationSeq !== this.sessionHydrationSeq ||
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      ) {
         return;
       }
       const settingsRes = results[0];
-      if (settingsRes?.Success && settingsRes.Results.length > 0) {
+      if (settingsRes?.Success) {
+        let foundNotesSetting = false;
         for (const row of settingsRes.Results as Array<Record<string, unknown>>) {
           const settingName = typeof row['Setting'] === 'string' ? row['Setting'] : '';
           const rawVal = typeof row['Value'] === 'string' ? row['Value'] : null;
-          if (settingName === ExtensionSidePanelRootComponent.RECORD_NOTES_SETTING_KEY && rawVal) {
-            this.RecentNotes = this.parsePersistedNotesJson(rawVal);
+          if (settingName === ExtensionSidePanelRootComponent.RECORD_NOTES_SETTING_KEY) {
+            this.RecentNotes = rawVal ? this.parsePersistedNotesJson(rawVal) : [];
+            foundNotesSetting = true;
           } else if (
             settingName === ExtensionSidePanelRootComponent.CONNECTED_APPS_SETTING_KEY &&
             rawVal &&
@@ -4963,9 +5249,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             }
           }
         }
+        if (!foundNotesSetting) {
+          this.RecentNotes = [];
+        }
       }
       const inboxRes = results[1];
-      if (inboxRes?.Success && inboxRes.Results.length > 0) {
+      if (inboxRes?.Success) {
         const hydratedCaptures: SidePanelInboxCaptureItem[] = [];
         for (const row of inboxRes.Results as Array<Record<string, unknown>>) {
           const cfgRaw = row['ResourceConfiguration'];
@@ -5008,21 +5297,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             // Skip malformed notification config rows
           }
         }
-        if (hydratedCaptures.length > 0) {
-          this.CapturedInboxItems = hydratedCaptures;
-        }
+        const activeCaptureId = this.activeUndoCaptureHandle?.Draft.CaptureID ?? null;
+        const preservedActivePending =
+          activeCaptureId && !hydratedCaptures.some((c) => c.CaptureID === activeCaptureId)
+            ? this.CapturedInboxItems.find((item) => item.CaptureID === activeCaptureId) ?? null
+            : null;
+        this.CapturedInboxItems = preservedActivePending
+          ? [preservedActivePending, ...hydratedCaptures]
+          : hydratedCaptures;
       }
     } catch {
       // Minimal mock providers without RunViews support degrade cleanly
     }
 
     // Recover and commit any pending durable Inbox captures left over from a prior panel close
-    // during the 10-second undo window (strictly scoped to the currently signed-in user).
+    // once their 10-second undo window expires (strictly scoped to the currently signed-in user).
     await this.recoverDurablePendingInboxCaptures(
       provider,
       user,
       persistedCaptureIds,
-      expectedHydrationSeq
+      expectedHydrationSeq,
+      expectedWorkspaceEpoch
     );
   }
 
@@ -5030,15 +5325,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     provider: GraphQLDataProvider,
     user: UserInfo,
     alreadyPersistedCaptureIds: ReadonlySet<string>,
-    expectedHydrationSeq: number
+    expectedHydrationSeq: number,
+    expectedWorkspaceEpoch: number
   ): Promise<void> {
     const pendingEntries = await this.readDurablePendingInboxCaptures();
-    if (expectedHydrationSeq !== this.sessionHydrationSeq || pendingEntries.length === 0) {
+    if (
+      expectedHydrationSeq !== this.sessionHydrationSeq ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+      pendingEntries.length === 0
+    ) {
       return;
     }
+    const startSignOutEpoch = this.signOutEpoch;
     const userEntries = pendingEntries.filter((e) => UUIDsEqual(e.UserID, user.ID));
     for (const entry of userEntries) {
-      if (expectedHydrationSeq !== this.sessionHydrationSeq) {
+      if (
+        expectedHydrationSeq !== this.sessionHydrationSeq ||
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      ) {
         return;
       }
       const draft = entry.Draft;
@@ -5046,24 +5350,48 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.removeDurablePendingInboxCapture(draft.CaptureID);
         continue;
       }
-      if (!this.CapturedInboxItems.some((item) => item.CaptureID === draft.CaptureID)) {
-        this.CapturedInboxItems = [
-          {
-            CaptureID: draft.CaptureID,
-            Channel: draft.Channel,
-            TimeLabel: 'Saving…',
-            Subject: draft.Subject,
-            SenderOrSite: draft.SenderOrSite,
-            EntityLabel: draft.LinkedRecordDisplayName || draft.SenderOrSite || this.PlatformDisplayName,
-            VisibilityLabel: draft.VisibilityLabel,
-            VisibilityMode: draft.VisibilityMode,
-            Status: 'pending',
-            PersistedRecordID: null,
-          },
-          ...this.CapturedInboxItems,
-        ];
+      // F-3: Never prematurely commit a capture currently owned by this panel's live undo handle
+      if (this.activeUndoCaptureHandle?.Draft.CaptureID === draft.CaptureID) {
+        continue;
       }
-      await this.commitInboxCaptureToMJ(draft, provider, user, this.signOutEpoch);
+      if (this.pendingRecoveryTimers.has(draft.CaptureID)) {
+        continue;
+      }
+
+      const expiresAtMs = Date.parse(draft.UndoExpiresAtIso);
+      const remainingMs = Number.isFinite(expiresAtMs) ? expiresAtMs - Date.now() : 0;
+      if (remainingMs > 0) {
+        // F-3: Wait until the 10-second undo window elapses, then re-read and claim atomically
+        const captureId = draft.CaptureID;
+        const timer = setTimeout(() => {
+          this.pendingRecoveryTimers.delete(captureId);
+          if (
+            expectedHydrationSeq !== this.sessionHydrationSeq ||
+            expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+            startSignOutEpoch !== this.signOutEpoch ||
+            this.activeUndoCaptureHandle?.Draft.CaptureID === captureId
+          ) {
+            return;
+          }
+          void this.claimAndCommitInboxCapture(
+            draft,
+            provider,
+            user,
+            startSignOutEpoch,
+            expectedWorkspaceEpoch
+          );
+        }, remainingMs);
+        this.pendingRecoveryTimers.set(captureId, timer);
+        continue;
+      }
+
+      await this.claimAndCommitInboxCapture(
+        draft,
+        provider,
+        user,
+        startSignOutEpoch,
+        expectedWorkspaceEpoch
+      );
     }
   }
 
@@ -5922,7 +6250,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.activeUndoCaptureHandle.Dispose();
       this.activeUndoCaptureHandle = null;
     }
+    this.clearPendingInboxRecoveryTimers();
     this.clearDurablePendingInboxCapturesForUser(this.CurrentUser?.ID);
+    this.lastHydratedWorkspaceScopeKey = null;
+    this.lastSessionIdentityHint = null;
+    this.userWorkspaceEpoch += 1;
     this.clearToastState();
     this.RecentNotes = [];
     this.RecentNotesExpanded = false;
@@ -11032,6 +11364,42 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (typeof ConversationEngine.Instance?.ClearCache === 'function') {
       ConversationEngine.Instance.ClearCache();
     }
+
+    // F-2: Reset user/workspace-scoped notes, inbox captures, favorites, and undo handle whenever
+    // switching user or server without signing out first (preserving live undo only for same-user refresh).
+    const incomingClaims = this.decodeJwtClaims(session.IdToken);
+    const incomingIdentityHint = {
+      ServerUrl: this.normalizeServerUrlForScope(serverPolicy.EffectiveServerUrl || this.ConnectedServerUrl),
+      Email: (session.Email || incomingClaims.email || '').trim().toLowerCase(),
+      Sub: (incomingClaims.sub || '').trim(),
+    };
+    const priorIdentityHint = this.lastSessionIdentityHint ?? (
+      this.IsSignedIn
+        ? {
+            ServerUrl: this.normalizeServerUrlForScope(this.ConnectedServerUrl),
+            Email: (this.SignedInUserEmail || this.CurrentUser?.Email || '').trim().toLowerCase(),
+            Sub: '',
+          }
+        : null
+    );
+    if (priorIdentityHint) {
+      const serverChanged =
+        Boolean(priorIdentityHint.ServerUrl && incomingIdentityHint.ServerUrl) &&
+        priorIdentityHint.ServerUrl !== incomingIdentityHint.ServerUrl;
+      const sameUserBySub =
+        Boolean(priorIdentityHint.Sub && incomingIdentityHint.Sub) &&
+        priorIdentityHint.Sub === incomingIdentityHint.Sub;
+      const sameUserByEmail =
+        Boolean(priorIdentityHint.Email && incomingIdentityHint.Email) &&
+        priorIdentityHint.Email === incomingIdentityHint.Email;
+      const sameUserConfirmed = sameUserBySub || sameUserByEmail;
+      if (serverChanged || !sameUserConfirmed) {
+        this.resetUserScopedWorkspaceState();
+        this.lastHydratedWorkspaceScopeKey = null;
+      }
+    }
+    this.lastSessionIdentityHint = incomingIdentityHint;
+
     this.IsSignedIn = true;
     this.resetProviderConnectionState();
     this.ProviderConnectionError = null;
@@ -11813,6 +12181,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.MatchedInMJ = true;
         dossier.MatchedRecordID = primary.Anchor.RecordID || null;
         dossier.MatchedEntityName = primary.Anchor.EntityName;
+        dossier.MatchConfidence = primary.Anchor.MatchConfidence ?? 'identity';
+        dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
         dossier.RuleName = primary.Anchor.RuleName;
         dossier.EntityType = primary.Anchor.EntityName;
@@ -11860,8 +12230,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.MatchedInMJ = false;
         dossier.MatchedRecordID = null;
         dossier.MatchedEntityName = null;
+        dossier.MatchConfidence = undefined;
+        dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = braided.LookupErrors[0].ErrorMessage;
+      } else if (braided.AmbiguousCandidates && braided.AmbiguousCandidates.length > 0) {
+        dossier.MatchedInMJ = false;
+        dossier.MatchedRecordID = null;
+        dossier.MatchedEntityName = null;
+        dossier.MatchConfidence = undefined;
+        dossier.AmbiguousMatchCount = braided.AmbiguousCandidates[0].CandidateCount;
+        dossier.LookupError = null;
       } else {
+        dossier.MatchConfidence = undefined;
+        dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
       }
       return dossier;
@@ -12467,6 +12848,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private decodeJwtClaims(jwt: string): {
+    sub?: string;
     name?: string;
     preferred_username?: string;
     nickname?: string;
@@ -12486,6 +12868,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           .join('')
       );
       return JSON.parse(json) as {
+        sub?: string;
         name?: string;
         preferred_username?: string;
         nickname?: string;

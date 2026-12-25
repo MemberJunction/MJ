@@ -32,11 +32,14 @@ import {
 } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, MJGlobal, NormalizeUUID } from '@memberjunction/global';
 import type {
+    AmbiguousPageEntityMatch,
     BraidedEntityContextMatch,
     BraidedEntityFacetItem,
     BraidedEntityFacetResult,
     BraidedPageContextPayload,
     BrowserAnchorEntityMatch,
+    BrowserAnchorMatchConfidence,
+    BrowserContextExactSignalMatchSpec,
     BrowserContextLookupError,
     BrowserContextRuleSpec,
     BrowserEntityFacetSpec,
@@ -44,9 +47,13 @@ import type {
     BrowserPageStateSnapshot,
     UnmatchedPageEntityCandidate,
 } from '../types/extension-types.js';
-import { BaseBrowserPageExtractor, type ExtractedPageSignals } from './BaseBrowserPageExtractor.js';
+import {
+    BaseBrowserPageExtractor,
+    ExtractRegistrableDomain,
+    type ExtractedPageSignals,
+} from './BaseBrowserPageExtractor.js';
 import { LoadStandardPageExtractor, StandardPageExtractor } from './StandardPageExtractor.js';
-import { LoadLinkedInPageExtractor } from './LinkedInPageExtractor.js';
+import { ExtractLinkedInHandle, LoadLinkedInPageExtractor } from './LinkedInPageExtractor.js';
 import {
     REFERENCE_BROWSER_CONTEXT_RULES,
     REFERENCE_BROWSER_ENTITY_FACETS,
@@ -455,6 +462,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 Matches: [],
                 UnmatchedCandidates: [],
                 LookupErrors: [],
+                AmbiguousCandidates: [],
                 ResolvedAtIso: new Date().toISOString(),
             };
         }
@@ -522,6 +530,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 Matches: [],
                 UnmatchedCandidates: [],
                 LookupErrors: [],
+                AmbiguousCandidates: [],
                 ResolvedAtIso: new Date().toISOString(),
             };
         }
@@ -535,6 +544,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         }> = [];
         const unmatchedCandidates: UnmatchedPageEntityCandidate[] = [];
         const lookupErrors: BrowserContextLookupError[] = [];
+        const ambiguousCandidates: AmbiguousPageEntityMatch[] = [];
         const fallbackEntries: Array<{
             Rule: BrowserContextRuleSpec;
             Extracted: ExtractedPageSignals;
@@ -546,21 +556,26 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 entry.PrimaryParamIndex !== null ? stage1Results[entry.PrimaryParamIndex] : undefined;
             const relatedRes =
                 entry.RelatedParamIndex !== null ? stage1Results[entry.RelatedParamIndex] : undefined;
+            const primaryFailed = primaryRes !== undefined && !primaryRes.Success;
+            const relatedFailed = relatedRes !== undefined && !relatedRes.Success;
 
-            const ruleMatched = this.collectStage1RuleMatches(
+            const outcome = this.collectStage1RuleMatches(
                 entry.Rule,
                 entry.Extracted,
                 primaryRes,
                 relatedRes,
-                resolvedAnchors
+                resolvedAnchors,
+                ambiguousCandidates,
+                false,
+                primaryFailed || relatedFailed
             );
-            if (ruleMatched) {
+            if (outcome === 'matched') {
                 continue;
             }
 
-            const primaryFailed = primaryRes !== undefined && !primaryRes.Success;
-            const relatedFailed = relatedRes !== undefined && !relatedRes.Success;
-            if (primaryFailed || (primaryRes === undefined && relatedFailed)) {
+            // F-5: When nothing matched and ANY executed Stage 1 query for the rule failed,
+            // report a LookupError and never emit an UnmatchedCandidate.
+            if (primaryFailed || relatedFailed) {
                 const failingRes = primaryFailed ? primaryRes : relatedRes;
                 const failingEntity = primaryFailed
                     ? entry.Rule.TargetEntityName
@@ -572,6 +587,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                         failingRes?.ErrorMessage ||
                         `Entity lookup failed for "${failingEntity}".`,
                 });
+                continue;
+            }
+
+            if (outcome === 'ambiguous') {
                 continue;
             }
 
@@ -603,17 +622,31 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             const fallbackResults = await this.viewRunner.RunViews(fallbackParams);
             fallbackEntries.forEach((fb, idx) => {
                 const fbRes = fallbackResults[idx];
-                if (this.collectStage1RuleMatches(fb.Rule, fb.Extracted, fbRes, undefined, resolvedAnchors)) {
+                const fbFailed = fbRes !== undefined && !fbRes.Success;
+                const fbOutcome = this.collectStage1RuleMatches(
+                    fb.Rule,
+                    fb.Extracted,
+                    fbRes,
+                    undefined,
+                    resolvedAnchors,
+                    ambiguousCandidates,
+                    true,
+                    fbFailed
+                );
+                if (fbOutcome === 'matched') {
                     return;
                 }
-                if (fbRes && !fbRes.Success) {
+                if (fbFailed) {
                     lookupErrors.push({
                         RuleName: fb.Rule.Name,
                         EntityName: fb.Rule.TargetEntityName,
                         ErrorMessage:
-                            fbRes.ErrorMessage ||
+                            fbRes?.ErrorMessage ||
                             `Fallback entity lookup failed for "${fb.Rule.TargetEntityName}".`,
                     });
+                    return;
+                }
+                if (fbOutcome === 'ambiguous') {
                     return;
                 }
                 this.recordUnmatchedCandidateIfAllowed(fb.Rule, fb.Extracted, unmatchedCandidates);
@@ -683,6 +716,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             Matches: braidedMatches,
             UnmatchedCandidates: unmatchedCandidates,
             LookupErrors: lookupErrors,
+            AmbiguousCandidates: ambiguousCandidates,
             ResolvedAtIso: new Date().toISOString(),
         };
     }
@@ -810,72 +844,250 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         extracted: ExtractedPageSignals,
         primaryRes: BrowserEntityViewResult | undefined,
         relatedRes: BrowserEntityViewResult | undefined,
-        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>
-    ): boolean {
+        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>,
+        ambiguousCandidates: AmbiguousPageEntityMatch[],
+        isFallback: boolean,
+        hasQueryFailure: boolean
+    ): 'matched' | 'ambiguous' | 'unmatched' {
         const seenNormalizedKeys = new Set<string>();
-        let matchedAny = false;
+        const primaryRowsRaw = primaryRes?.Success ? primaryRes.Results : [];
+        const primaryMatchSpec = isFallback ? rule.FallbackExactSignalMatch : rule.ExactSignalMatch;
+        const filteredPrimaryRows = this.filterRowsByExactSignalMatch(
+            primaryRowsRaw,
+            primaryMatchSpec,
+            extracted
+        );
+        const primaryRowsById = this.indexPrimaryRowsByNormalizedId(filteredPrimaryRows);
 
-        // Primary entity rows take precedence because they carry full anchor record fields
-        const primaryRows = primaryRes?.Success ? primaryRes.Results : [];
+        const relatedSpec = rule.RelatedLookup;
+        const relatedRowsRaw = relatedSpec && relatedRes?.Success ? relatedRes.Results : [];
+        const filteredRelatedRows = relatedSpec
+            ? this.filterRowsByExactSignalMatch(relatedRowsRaw, relatedSpec.ExactSignalMatch, extracted)
+            : [];
+
+        if (relatedSpec?.PreferOverPrimary) {
+            const relatedMatched = this.appendRelatedLookupMatches(
+                rule,
+                extracted,
+                filteredRelatedRows,
+                primaryRowsById,
+                seenNormalizedKeys,
+                resolvedAnchors
+            );
+            if (relatedMatched) {
+                return 'matched';
+            }
+            return this.appendPrimaryLookupMatches(
+                rule,
+                extracted,
+                filteredPrimaryRows,
+                seenNormalizedKeys,
+                resolvedAnchors,
+                ambiguousCandidates,
+                hasQueryFailure
+            );
+        }
+
+        const primaryOutcome = this.appendPrimaryLookupMatches(
+            rule,
+            extracted,
+            filteredPrimaryRows,
+            seenNormalizedKeys,
+            resolvedAnchors,
+            ambiguousCandidates,
+            hasQueryFailure
+        );
+        const relatedMatched = this.appendRelatedLookupMatches(
+            rule,
+            extracted,
+            filteredRelatedRows,
+            primaryRowsById,
+            seenNormalizedKeys,
+            resolvedAnchors
+        );
+        if (primaryOutcome === 'matched' || relatedMatched) {
+            return 'matched';
+        }
+        return primaryOutcome;
+    }
+
+    private indexPrimaryRowsByNormalizedId(rows: BrowserEntityViewRow[]): Map<string, BrowserEntityViewRow> {
+        const map = new Map<string, BrowserEntityViewRow>();
+        for (const row of rows) {
+            const recordId = String(row['ID'] ?? row['Id'] ?? row['id'] ?? '').trim();
+            if (!recordId) {
+                continue;
+            }
+            const key = NormalizeUUID(recordId);
+            if (!map.has(key)) {
+                map.set(key, row);
+            }
+        }
+        return map;
+    }
+
+    private filterRowsByExactSignalMatch(
+        rows: BrowserEntityViewRow[],
+        spec: BrowserContextExactSignalMatchSpec | undefined,
+        extracted: ExtractedPageSignals
+    ): BrowserEntityViewRow[] {
+        if (!spec || rows.length === 0) {
+            return rows;
+        }
+        const rawExpected = extracted.SignalsByKey[spec.SignalKey];
+        if (!rawExpected || !rawExpected.trim()) {
+            return [];
+        }
+        const normalizedExpected = this.normalizeExactMatchValue(rawExpected, spec.Normalizer);
+        if (!normalizedExpected) {
+            return [];
+        }
+        return rows.filter((row) => {
+            const rawField = row[spec.Field];
+            if (rawField === null || rawField === undefined) {
+                return false;
+            }
+            const normalizedActual = this.normalizeExactMatchValue(String(rawField), spec.Normalizer);
+            return normalizedActual.length > 0 && normalizedActual === normalizedExpected;
+        });
+    }
+
+    private normalizeExactMatchValue(
+        value: string,
+        normalizer: BrowserContextExactSignalMatchSpec['Normalizer']
+    ): string {
+        const trimmed = value.trim();
+        if (!trimmed) {
+            return '';
+        }
+        switch (normalizer) {
+            case 'LinkedInHandle': {
+                const extracted = ExtractLinkedInHandle(trimmed);
+                if (extracted) {
+                    return extracted;
+                }
+                // Bare handle without slashes or host (e.g. signal value 'john' itself)
+                if (!trimmed.includes('/') && !trimmed.includes('.') && !trimmed.includes(':')) {
+                    return trimmed.toLowerCase();
+                }
+                return '';
+            }
+            case 'RegistrableDomain':
+                return ExtractRegistrableDomain(trimmed);
+            case 'Lowercase':
+            default:
+                return trimmed.toLowerCase();
+        }
+    }
+
+    private appendPrimaryLookupMatches(
+        rule: BrowserContextRuleSpec,
+        extracted: ExtractedPageSignals,
+        primaryRows: BrowserEntityViewRow[],
+        seenNormalizedKeys: Set<string>,
+        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>,
+        ambiguousCandidates: AmbiguousPageEntityMatch[],
+        hasQueryFailure: boolean
+    ): 'matched' | 'ambiguous' | 'unmatched' {
+        const uniqueRows: Array<{ RecordId: string; DedupeKey: string; Row: BrowserEntityViewRow }> = [];
+        const localSeen = new Set<string>();
         for (const row of primaryRows) {
             const recordId = String(row['ID'] ?? row['Id'] ?? row['id'] ?? '').trim();
             if (!recordId) {
                 continue;
             }
             const dedupeKey = `${rule.TargetEntityName.toLowerCase()}:${NormalizeUUID(recordId)}`;
-            if (seenNormalizedKeys.has(dedupeKey)) {
+            if (seenNormalizedKeys.has(dedupeKey) || localSeen.has(dedupeKey)) {
                 continue;
             }
-            seenNormalizedKeys.add(dedupeKey);
-            const displayName = String(
-                row['DisplayName'] ??
-                    row['Name'] ??
-                    row['FullName'] ??
-                    row['Title'] ??
-                    row['Email'] ??
-                    recordId
-            );
-            const recordFields = this.normalizeRowToStringMap(row);
+            localSeen.add(dedupeKey);
+            uniqueRows.push({ RecordId: recordId, DedupeKey: dedupeKey, Row: row });
+        }
+
+        if (uniqueRows.length === 0) {
+            return 'unmatched';
+        }
+
+        if (rule.RequireUniquePrimaryMatch && uniqueRows.length > 1) {
+            if (!hasQueryFailure) {
+                ambiguousCandidates.push({
+                    RuleName: rule.Name,
+                    EntityName: rule.TargetEntityName,
+                    CandidateCount: uniqueRows.length,
+                    CandidateDisplayNames: uniqueRows.map((item) =>
+                        this.extractDisplayNameFromRow(item.Row, item.RecordId)
+                    ),
+                });
+            }
+            return 'ambiguous';
+        }
+
+        const confidence: BrowserAnchorMatchConfidence = rule.PrimaryMatchConfidence ?? 'identity';
+        for (const item of uniqueRows) {
+            seenNormalizedKeys.add(item.DedupeKey);
+            const displayName = this.extractDisplayNameFromRow(item.Row, item.RecordId);
+            const recordFields = this.normalizeRowToStringMap(item.Row);
             const anchor: BrowserAnchorEntityMatch = {
                 RuleName: rule.Name,
                 EntityName: rule.TargetEntityName,
-                RecordID: recordId,
+                RecordID: item.RecordId,
                 RecordDisplayName: displayName,
                 RecordFields: recordFields,
                 ExtractedPageSignals: extracted.CandidateEntityFields,
+                MatchConfidence: confidence,
             };
             const diffs = this.ComputeFieldDiffs(extracted.CandidateEntityFields, recordFields);
             resolvedAnchors.push({ Anchor: anchor, Diffs: diffs });
-            matchedAny = true;
         }
+        return 'matched';
+    }
 
-        // Related/junction entity rows (e.g. MJ_BizApps_Common: Contact Methods -> PersonID)
+    private appendRelatedLookupMatches(
+        rule: BrowserContextRuleSpec,
+        extracted: ExtractedPageSignals,
+        relatedRows: BrowserEntityViewRow[],
+        primaryRowsById: ReadonlyMap<string, BrowserEntityViewRow>,
+        seenNormalizedKeys: Set<string>,
+        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>
+    ): boolean {
         const relatedSpec = rule.RelatedLookup;
-        const relatedRows = relatedSpec && relatedRes?.Success ? relatedRes.Results : [];
+        if (!relatedSpec || relatedRows.length === 0) {
+            return false;
+        }
+        let matchedAny = false;
         for (const row of relatedRows) {
-            if (!relatedSpec) {
-                break;
-            }
             const rawAnchorId = row[relatedSpec.AnchorIdField];
             const recordId = rawAnchorId != null ? String(rawAnchorId).trim() : '';
             if (!recordId) {
                 continue;
             }
-            const dedupeKey = `${rule.TargetEntityName.toLowerCase()}:${NormalizeUUID(recordId)}`;
+            const normalizedId = NormalizeUUID(recordId);
+            const dedupeKey = `${rule.TargetEntityName.toLowerCase()}:${normalizedId}`;
             if (seenNormalizedKeys.has(dedupeKey)) {
                 continue;
             }
             seenNormalizedKeys.add(dedupeKey);
+
+            const matchingPrimaryRow = primaryRowsById.get(normalizedId);
+            const displayFromPrimary = matchingPrimaryRow
+                ? this.extractDisplayNameFromRow(matchingPrimaryRow, '')
+                : '';
             const displayFromRow =
                 relatedSpec.DisplayNameField && row[relatedSpec.DisplayNameField] != null
                     ? String(row[relatedSpec.DisplayNameField]).trim()
                     : '';
             const displayName =
+                displayFromPrimary ||
                 displayFromRow ||
                 extracted.CandidateEntityFields['DisplayName'] ||
                 extracted.CandidateEntityFields['Name'] ||
                 recordId;
-            const recordFields = this.normalizeRowToStringMap(row);
+            const recordFields = matchingPrimaryRow
+                ? {
+                      ...this.normalizeRowToStringMap(row),
+                      ...this.normalizeRowToStringMap(matchingPrimaryRow),
+                  }
+                : this.normalizeRowToStringMap(row);
             const anchor: BrowserAnchorEntityMatch = {
                 RuleName: rule.Name,
                 EntityName: rule.TargetEntityName,
@@ -883,13 +1095,24 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 RecordDisplayName: displayName,
                 RecordFields: recordFields,
                 ExtractedPageSignals: extracted.CandidateEntityFields,
+                MatchConfidence: 'identity',
             };
             const diffs = this.ComputeFieldDiffs(extracted.CandidateEntityFields, recordFields);
             resolvedAnchors.push({ Anchor: anchor, Diffs: diffs });
             matchedAny = true;
         }
-
         return matchedAny;
+    }
+
+    private extractDisplayNameFromRow(row: BrowserEntityViewRow, fallback: string): string {
+        const candidate =
+            row['DisplayName'] ??
+            row['Name'] ??
+            row['FullName'] ??
+            row['Title'] ??
+            row['Email'];
+        const str = candidate != null ? String(candidate).trim() : '';
+        return str || fallback;
     }
 
     private recordUnmatchedCandidateIfAllowed(

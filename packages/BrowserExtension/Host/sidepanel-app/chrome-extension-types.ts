@@ -73,6 +73,10 @@ export interface LivePageContextDossier {
   MatchedInMJ: boolean;
   MatchedRecordID: string | null;
   MatchedEntityName: string | null;
+  /** Match provenance confidence (`'identity'` vs `'name-only'`). */
+  MatchConfidence?: 'identity' | 'name-only';
+  /** Number of ambiguous candidate records when a name-only lookup matched multiple people without an identity match. */
+  AmbiguousMatchCount?: number;
   /** Non-null when Stage 1 entity lookup failed (`Success === false`), distinct from unmatched. */
   LookupError?: string | null;
   Fields: Record<string, string>;

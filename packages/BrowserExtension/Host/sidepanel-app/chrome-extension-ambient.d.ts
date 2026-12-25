@@ -161,6 +161,10 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
 export interface PersistedPendingInboxCapture {
   UserID: string;
   Draft: InboxCaptureDraft;
+  /** Panel instance ID currently committing this entry, preventing cross-window duplicate saves. */
+  ClaimedByInstanceId?: string;
+  /** ISO-8601 timestamp when the commit claim was acquired. */
+  ClaimedAtIso?: string;
 }
 
 /**

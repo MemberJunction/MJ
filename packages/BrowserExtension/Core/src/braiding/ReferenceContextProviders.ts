@@ -134,6 +134,7 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
     public readonly DisplayName = 'LinkedIn Person Context';
     public readonly Priority = 10;
     public override readonly IconClass = 'fa-solid fa-users';
+    public override readonly DriverClassName = 'LinkedInPersonContextProvider';
 
     private readonly extractor = new LinkedInPageExtractor();
 
@@ -150,13 +151,21 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
                 ],
                 TargetEntityName: 'MJ_BizApps_Common: People',
                 LookupFilterTemplate: "DisplayName = '{{DisplayName}}'",
+                PrimaryMatchConfidence: 'name-only',
+                RequireUniquePrimaryMatch: true,
                 RelatedLookup: {
                     EntityName: 'MJ_BizApps_Common: Contact Methods',
                     AnchorIdField: 'PersonID',
                     DisplayNameField: 'Person',
                     FilterTemplate:
                         "ContactType = 'LinkedIn' AND Value LIKE '%/in/{{LinkedInHandle}}%'",
-                    MaxRows: 5,
+                    MaxRows: 25,
+                    PreferOverPrimary: true,
+                    ExactSignalMatch: {
+                        Field: 'Value',
+                        SignalKey: 'LinkedInHandle',
+                        Normalizer: 'LinkedInHandle',
+                    },
                 },
                 CustomExtractorClass: 'LinkedInPageExtractor',
                 AllowCreateIfUnmatched: true,
@@ -253,6 +262,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
     public readonly DisplayName = 'Company Website Organization Context';
     public readonly Priority = 50;
     public override readonly IconClass = 'fa-solid fa-building';
+    public override readonly DriverClassName = 'CompanyWebsiteOrgProvider';
 
     private readonly extractor = new StandardPageExtractor();
 
@@ -272,7 +282,14 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                     },
                 ],
                 TargetEntityName: 'MJ_BizApps_Common: Organizations',
-                LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
+                LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+                FallbackLookupFilterTemplate:
+                    "Website LIKE '%://{{HostnameRoot}}%' OR Website LIKE '%.{{HostnameRoot}}%' OR Website LIKE '{{HostnameRoot}}%'",
+                FallbackExactSignalMatch: {
+                    Field: 'Website',
+                    SignalKey: 'HostnameRoot',
+                    Normalizer: 'RegistrableDomain',
+                },
                 CustomExtractorClass: 'StandardPageExtractor',
                 AllowCreateIfUnmatched: true,
                 Priority: this.Priority,
@@ -385,6 +402,7 @@ export class CoachMarkPlaybookProvider extends BaseExtensionContextProvider {
     public readonly DisplayName = 'Coach-Mark Playbooks';
     public readonly Priority = 30;
     public override readonly IconClass = 'fa-solid fa-compass';
+    public override readonly DriverClassName = 'CoachMarkPlaybookProvider';
 
     private readonly playbooks: BrowserPlaybookDefinition[] = [...REFERENCE_BROWSER_PLAYBOOKS];
 
@@ -538,6 +556,7 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     public readonly DisplayName = 'Unified Inbox Capture';
     public readonly Priority = 20;
     public override readonly IconClass = 'fa-solid fa-envelope';
+    public override readonly DriverClassName = 'InboxCaptureProvider';
 
     private captureCounter = 0;
 
@@ -719,6 +738,7 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
     public readonly DisplayName = 'Sales & Deals Facets';
     public readonly Priority = 40;
     public override readonly IconClass = 'fa-solid fa-briefcase';
+    public override readonly DriverClassName = 'SalesDealsFacetProvider';
 
     public override GetContextRules(): BrowserContextRuleSpec[] {
         return [];
@@ -778,6 +798,7 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
     public readonly DisplayName = 'Events & Registrations Facets';
     public readonly Priority = 45;
     public override readonly IconClass = 'fa-solid fa-calendar-check';
+    public override readonly DriverClassName = 'EventsRegistrationsFacetProvider';
 
     public override GetContextRules(): BrowserContextRuleSpec[] {
         return [];

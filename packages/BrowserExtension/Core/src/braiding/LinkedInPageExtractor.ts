@@ -21,6 +21,42 @@ import {
 } from './BaseBrowserPageExtractor.js';
 
 /**
+ * Extracts the normalized lowercase profile or company slug from a LinkedIn `/in/<slug>` or
+ * `/company/<slug>` URL or path (supporting full URLs, protocol-less `linkedin.com/in/<slug>`,
+ * and path-only `/in/<slug>` values).
+ */
+export function ExtractLinkedInHandle(urlOrPath: string): string {
+    const trimmed = (urlOrPath ?? '').trim();
+    if (!trimmed) {
+        return '';
+    }
+    try {
+        let parsed: URL;
+        if (trimmed.includes('://')) {
+            parsed = new URL(trimmed);
+        } else if (trimmed.startsWith('/')) {
+            parsed = new URL(`https://www.linkedin.com${trimmed}`);
+        } else {
+            parsed = new URL(`https://${trimmed}`);
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) {
+            return '';
+        }
+        const pathSegments = parsed.pathname.split('/').filter((s) => s.length > 0);
+        if (
+            pathSegments.length >= 2 &&
+            (pathSegments[0].toLowerCase() === 'in' || pathSegments[0].toLowerCase() === 'company')
+        ) {
+            return StripTrailingSlashes(decodeURIComponent(pathSegments[1]).toLowerCase());
+        }
+    } catch {
+        // ignore invalid URL
+    }
+    return '';
+}
+
+/**
  * Specialized extractor for LinkedIn person profiles (`*://*.linkedin.com/in/*`)
  * and company pages (`*://*.linkedin.com/company/*`).
  */
@@ -116,22 +152,7 @@ export class LinkedInPageExtractor extends BaseBrowserPageExtractor {
      * Extracts the profile or company slug from a canonicalized LinkedIn `/in/<slug>` or `/company/<slug>` URL.
      */
     public ExtractLinkedInHandle(url: string): string {
-        if (!url) {
-            return '';
-        }
-        try {
-            const parsed = new URL(url);
-            const pathSegments = parsed.pathname.split('/').filter((s) => s.length > 0);
-            if (
-                pathSegments.length >= 2 &&
-                (pathSegments[0].toLowerCase() === 'in' || pathSegments[0].toLowerCase() === 'company')
-            ) {
-                return StripTrailingSlashes(decodeURIComponent(pathSegments[1]).toLowerCase());
-            }
-        } catch {
-            // ignore invalid URL
-        }
-        return '';
+        return ExtractLinkedInHandle(url);
     }
 
     /**

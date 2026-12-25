@@ -236,6 +236,13 @@ export abstract class BaseExtensionContextProvider {
     public readonly EnabledByDefault: boolean = true;
     /** Font Awesome icon class displayed in the Connected Apps drawer. */
     public readonly IconClass: string = 'fa-solid fa-plug';
+    /**
+     * Explicit stable ClassFactory driver class name (survives production JS bundling/minification).
+     * When omitted, falls back to the `@RegisterClass` key captured by {@link ExtensionContextProviderRegistry}.
+     */
+    public readonly DriverClassName?: string;
+
+    private registeredDriverClassName: string | null = null;
 
     /**
      * Returns Stage 1 anchor-entity lookup rules contributed by this provider.
@@ -315,6 +322,45 @@ export abstract class BaseExtensionContextProvider {
     }
 
     /**
+     * Records the `@RegisterClass` registration key captured during ClassFactory discovery so
+     * production bundlers renaming class identifiers never alter the reported driver class name.
+     */
+    public SetRegisteredDriverClassName(driverClassName: string): void {
+        const trimmed = driverClassName.trim();
+        if (trimmed) {
+            this.registeredDriverClassName = trimmed;
+        }
+    }
+
+    /**
+     * Resolves the stable registered driver class name for Level 3 Under the Hood inspection,
+     * preferring an explicit `DriverClassName` property, then the `@RegisterClass` key captured
+     * during discovery or from `ClassFactory`, before falling back to `this.constructor.name`.
+     */
+    public GetDriverClassName(): string {
+        if (this.DriverClassName && this.DriverClassName.trim().length > 0) {
+            return this.DriverClassName.trim();
+        }
+        if (this.registeredDriverClassName && this.registeredDriverClassName.trim().length > 0) {
+            return this.registeredDriverClassName.trim();
+        }
+        try {
+            const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(
+                BaseExtensionContextProvider
+            );
+            const matchedReg = registrations.find(
+                (reg) => reg.SubClass === this.constructor && typeof reg.Key === 'string' && reg.Key.trim().length > 0
+            );
+            if (matchedReg?.Key) {
+                return matchedReg.Key.trim();
+            }
+        } catch {
+            // Fall through to constructor name
+        }
+        return this.constructor.name;
+    }
+
+    /**
      * Builds the strongly-typed {@link ExtensionContextProviderDescriptor} for UI & inspector surfaces.
      */
     public GetDescriptor(): ExtensionContextProviderDescriptor {
@@ -328,7 +374,7 @@ export abstract class BaseExtensionContextProvider {
             UrlPatterns: this.GetUrlPatterns(),
             EnabledByDefault: this.EnabledByDefault,
             IconClass: this.IconClass,
-            DriverClassName: this.constructor.name,
+            DriverClassName: this.GetDriverClassName(),
         };
     }
 }
@@ -402,6 +448,9 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
                     reg.Key ?? null
                 );
                 if (instance && instance instanceof BaseExtensionContextProvider && instance.ProviderKey) {
+                    if (reg.Key) {
+                        instance.SetRegisteredDriverClassName(reg.Key);
+                    }
                     merged.set(instance.ProviderKey, instance);
                 }
             } catch {

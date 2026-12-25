@@ -1251,7 +1251,8 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         }).hydrateUserExtensionWorkspaceData(mockB.provider, userB, 0);
         expect(mockB.createdEntities.length).toBe(0);
 
-        // 3. Same user (User A) reopens Panel 2 -> pending draft from storage commits automatically!
+        // 3. Same user (User A) reopens Panel 2 -> inside 10s undo window it waits (F-3),
+        //    then once the 10s undo window elapses it commits automatically!
         const panel2 = createComponent();
         const mock2 = createMockAuthenticatedProvider();
         attachSignedInProvider(panel2, mock2.provider);
@@ -1262,6 +1263,9 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
                 seq: number
             ) => Promise<void>;
         }).hydrateUserExtensionWorkspaceData(mock2.provider, TEST_USER, 0);
+
+        expect(mock2.createdEntities.length).toBe(0);
+        await vi.advanceTimersByTimeAsync(10_000);
 
         expect(mock2.createdEntities.length).toBe(1);
         expect(mock2.createdEntities[0].EntityName).toBe('MJ: User Notifications');
@@ -1372,5 +1376,376 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             ).toBe(true)
         );
         compSignedIn.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-1 (Host): labels name-only LinkedIn matches as Possible name match, labels exact handle matches as Matched on LinkedIn, and avoids auto-binding ambiguous same-name rows', async () => {
+        const tabUrl = 'https://www.linkedin.com/in/john';
+        const makeSnap = (): BrowserPageStateSnapshot => ({
+            Url: tabUrl,
+            Title: 'John Smith - VP Engineering | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'John Smith',
+            OpenGraph: { 'og:title': 'John Smith - VP Engineering | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'John Smith' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, active: true, windowId: 1, url: tabUrl }]),
+                sendMessage: vi.fn(async () => makeSnap()),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        let scenario: 'name-only' | 'handle-match' | 'ambiguous' = 'name-only';
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (scenario === 'name-only' && inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [{ Data: JSON.stringify({ ID: TEST_RECORD_ID_A, DisplayName: 'John Smith' }) }],
+                                    };
+                                }
+                                if (scenario === 'handle-match') {
+                                    if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [{ Data: JSON.stringify({ ID: TEST_RECORD_ID_A, DisplayName: 'John Smith' }) }],
+                                        };
+                                    }
+                                    if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        ID: 'cm-right',
+                                                        PersonID: TEST_RECORD_ID_B,
+                                                        Person: 'John Smith',
+                                                        ContactType: 'LinkedIn',
+                                                        Value: 'https://www.linkedin.com/in/john',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                }
+                                if (scenario === 'ambiguous' && inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 2,
+                                        Results: [
+                                            { Data: JSON.stringify({ ID: TEST_RECORD_ID_A, DisplayName: 'John Smith' }) },
+                                            { Data: JSON.stringify({ ID: TEST_RECORD_ID_B, DisplayName: 'John Smith' }) },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        Reflect.set(comp, 'installedAppNames', ['BizApps']);
+
+        // 1. Name-only match MUST NOT claim "Matched on LinkedIn · Synced"
+        scenario = 'name-only';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchConfidence).toBe('name-only');
+        expect(comp.HeroSyncStatusLabel).toBe('Possible name match · Verify');
+        expect(comp.HeroSyncStatusLabel).not.toBe('Matched on LinkedIn · Synced');
+
+        // 2. Handle match beats same-name People row and labels "Matched on LinkedIn · Synced"
+        scenario = 'handle-match';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_B);
+        expect(comp.PageDossier?.MatchConfidence).toBe('identity');
+        expect(comp.HeroSyncStatusLabel).toBe('Matched on LinkedIn · Synced');
+
+        // 3. Ambiguous same-name rows with no handle match MUST NOT auto-bind
+        scenario = 'ambiguous';
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.MatchedRecordID).toBeNull();
+        expect(comp.PageDossier?.AmbiguousMatchCount).toBe(2);
+        expect(comp.HeroSyncStatusLabel).toContain('Multiple matching records');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-2: clears previous user private notes, inbox captures, drafts, favorites, and undo handle on A-to-B handoff and server switch without sign-out', async () => {
+        vi.useFakeTimers();
+        const makeJwt = (payload: Record<string, unknown>): string =>
+            `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify(payload)).replace(/=+$/, '')}.sig`;
+
+        const userA = TEST_USER;
+        const userB = {
+            ID: '88888888-8888-4888-8888-888888888888',
+            Name: 'Bob Switch',
+            Email: 'bob@example.com',
+            UserRoles: [],
+        } as unknown as UserInfo;
+
+        const comp = createComponent();
+        const mockA = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mockA.provider);
+        comp.ConnectedServerUrl = 'https://server-a.example.com/graphql';
+        comp.SignedInUserEmail = 'alice@example.com';
+
+        // Populate User A's private workspace state: notes, draft, favorites, inbox capture + active undo handle
+        comp.RecentNotes = [
+            {
+                Id: 'note-a-secret',
+                CreatedAtLabel: 'Just now',
+                Text: 'CONFIDENTIAL ALICE DEAL NOTE',
+                EntityLabel: 'Henri Dubois',
+            },
+        ];
+        comp.InlineNoteDraft = 'Unsent secret draft from Alice';
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/alice-private-thread';
+        comp.ActiveHostLabel = 'mail.google.com';
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        expect(comp.CapturedInboxItems.length).toBe(1);
+        (comp as unknown as { savedFavoriteIdsByRecordKey: Map<string, string> }).savedFavoriteIdsByRecordKey.set(
+            'ent:rec-a',
+            'fav-a-1'
+        );
+
+        // Stub connectMjGraphQLProvider so applyAuthenticatedSession switches directly to User B with 0 rows
+        const mockB = createMockAuthenticatedProvider();
+        vi.spyOn(
+            comp as unknown as {
+                connectMjGraphQLProvider: (token: string, url: string, seq?: number) => Promise<void>;
+            },
+            'connectMjGraphQLProvider'
+        ).mockImplementation(async (_token: string, url: string, seq?: number) => {
+            comp.ConnectedServerUrl = url;
+            comp.GraphQLProvider = mockB.provider;
+            comp.Provider = mockB.provider;
+            comp.CurrentUser = userB;
+            comp.IsProviderReady = true;
+            await (comp as unknown as {
+                hydrateUserExtensionWorkspaceData: (
+                    p: GraphQLDataProvider,
+                    u: UserInfo,
+                    expectedSeq: number
+                ) => Promise<void>;
+            }).hydrateUserExtensionWorkspaceData(mockB.provider, userB, seq ?? 0);
+        });
+        vi.spyOn(
+            comp as unknown as { loadInstalledOpenAppMetadata: () => Promise<void> },
+            'loadInstalledOpenAppMetadata'
+        ).mockResolvedValue();
+        vi.spyOn(comp, 'ScanActiveTab').mockResolvedValue();
+
+        // 1. A-to-B handoff WITHOUT signing out (User B has 0 saved notes and 0 captures)
+        await (comp as unknown as {
+            applyAuthenticatedSession: (session: {
+                Provider: string;
+                IdToken: string;
+                UserName?: string;
+                Email?: string;
+                GraphQLUrl?: string;
+            }) => Promise<void>;
+        }).applyAuthenticatedSession({
+            Provider: 'Portal Handoff',
+            IdToken: makeJwt({ sub: 'user-b', email: 'bob@example.com', name: 'Bob Switch' }),
+            UserName: 'Bob Switch',
+            Email: 'bob@example.com',
+            GraphQLUrl: 'https://server-a.example.com/graphql',
+        });
+
+        expect(comp.RecentNotes).toEqual([]);
+        expect(comp.CapturedInboxItems).toEqual([]);
+        expect(comp.InlineNoteDraft).toBe('');
+        expect(
+            (comp as unknown as { savedFavoriteIdsByRecordKey: Map<string, string> }).savedFavoriteIdsByRecordKey.size
+        ).toBe(0);
+
+        // Advancing 10s MUST NOT commit Alice's old undo handle into Bob's session!
+        await vi.advanceTimersByTimeAsync(11_000);
+        expect(mockA.createdEntities.length).toBe(0);
+        expect(mockB.createdEntities.length).toBe(0);
+
+        // 2. Server switch for the SAME email (server-a -> server-b) where server-b has 0 data
+        comp.RecentNotes = [
+            {
+                Id: 'note-server-a',
+                CreatedAtLabel: 'Just now',
+                Text: 'Tenant A confidential note',
+                EntityLabel: 'Acme',
+            },
+        ];
+        comp.CapturedInboxItems = [
+            {
+                CaptureID: 'cap-server-a',
+                Channel: 'Web',
+                TimeLabel: 'Saved',
+                Subject: 'Tenant A confidential capture',
+                SenderOrSite: 'acme.com',
+                EntityLabel: 'Acme',
+                VisibilityLabel: 'Only Me',
+                VisibilityMode: 'private',
+                Status: 'saved',
+                PersistedRecordID: 'notif-a',
+            },
+        ];
+        comp.InlineNoteDraft = 'Tenant A draft';
+
+        await (comp as unknown as {
+            applyAuthenticatedSession: (session: {
+                Provider: string;
+                IdToken: string;
+                UserName?: string;
+                Email?: string;
+                GraphQLUrl?: string;
+            }) => Promise<void>;
+        }).applyAuthenticatedSession({
+            Provider: 'Bearer Token',
+            IdToken: makeJwt({ sub: 'user-b', email: 'bob@example.com', name: 'Bob Switch' }),
+            UserName: 'Bob Switch',
+            Email: 'bob@example.com',
+            GraphQLUrl: 'https://server-b.example.com/graphql',
+        });
+
+        expect(comp.RecentNotes).toEqual([]);
+        expect(comp.CapturedInboxItems).toEqual([]);
+        expect(comp.InlineNoteDraft).toBe('');
+        expect(userA.ID).not.toBe(userB.ID);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-3: skips live undo captures during same-panel re-hydration and prevents duplicates or false undo across two panels sharing chrome.storage.session', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = sessionStore[k];
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        Object.assign(sessionStore, items);
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        // 1. Same-panel re-hydration inside the 10-second undo window MUST NOT commit early; Undo leaves 0 saves
+        const panelSame = createComponent();
+        const mockSame = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelSame, mockSame.provider);
+        panelSame.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/rehydrate-undo';
+        panelSame.ActiveHostLabel = 'mail.google.com';
+        expect(panelSame.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        await (panelSame as unknown as {
+            hydrateUserExtensionWorkspaceData: (p: GraphQLDataProvider, u: UserInfo, seq: number) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockSame.provider, TEST_USER, 0);
+
+        expect(mockSame.createdEntities.length).toBe(0);
+        expect(panelSame.CapturedInboxItems.length).toBe(1);
+        panelSame.OnToastUndo();
+        expect(panelSame.ToastMessage).toBe('Capture undone.');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mockSame.createdEntities.length).toBe(0);
+        panelSame.ngOnDestroy();
+
+        // 2. Two panels sharing one session store: Panel 1 captures, Panel 2 opens at T=2s ->
+        //    ZERO early saves, and when 10s elapses, atomic claim ensures EXACTLY ONE save total!
+        const mockA = createMockAuthenticatedProvider();
+        const mockB = createMockAuthenticatedProvider();
+        const countSavedNotifications = (): number =>
+            [...mockA.createdEntities, ...mockB.createdEntities].filter(
+                (e) => e.EntityName === 'MJ: User Notifications'
+            ).length;
+
+        const panelA = createComponent();
+        attachSignedInProvider(panelA, mockA.provider);
+        panelA.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/two-panels-commit';
+        panelA.ActiveHostLabel = 'mail.google.com';
+        expect(panelA.OnCaptureCurrentPageToInbox()).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        const panelB = createComponent();
+        attachSignedInProvider(panelB, mockB.provider);
+        await (panelB as unknown as {
+            hydrateUserExtensionWorkspaceData: (p: GraphQLDataProvider, u: UserInfo, seq: number) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockB.provider, TEST_USER, 0);
+
+        // Panel B must NOT commit early while inside the 10-second undo window!
+        expect(countSavedNotifications()).toBe(0);
+
+        // Advance past the 10-second window so both Panel A's timer and Panel B's recovery timer fire
+        await vi.advanceTimersByTimeAsync(8_500);
+        expect(countSavedNotifications()).toBe(1);
+
+        // 3. Two panels sharing one session store when Panel 1 clicks Undo at T=4s ->
+        //    Panel B's recovery timer re-reads storage at T=10s and commits ZERO rows!
+        mockA.createdEntities.length = 0;
+        mockB.createdEntities.length = 0;
+        panelA.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/two-panels-undo';
+        expect(panelA.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await (panelB as unknown as {
+            hydrateUserExtensionWorkspaceData: (p: GraphQLDataProvider, u: UserInfo, seq: number) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockB.provider, TEST_USER, 0);
+        expect(countSavedNotifications()).toBe(0);
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        panelA.OnToastUndo();
+        expect(panelA.ToastMessage).toBe('Capture undone.');
+
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(countSavedNotifications()).toBe(0);
+
+        panelA.ngOnDestroy();
+        panelB.ngOnDestroy();
     });
 });

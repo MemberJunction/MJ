@@ -14,6 +14,51 @@ import type {
     BrowserPageStateSnapshot,
 } from '../types/extension-types.js';
 
+const MULTI_PART_TLDS = new Set(['co.uk', 'org.uk', 'gov.uk', 'com.au', 'co.jp', 'co.nz', 'com.br']);
+
+/**
+ * Extracts the normalized lowercase registrable root domain from a URL or hostname
+ * (e.g. `'https://www.x.com/about'` -> `'x.com'`, `'app.hubspot.com'` -> `'hubspot.com'`,
+ * `'www.acme.co.uk/team'` -> `'acme.co.uk'`).
+ */
+export function ExtractRegistrableDomain(hostnameOrUrl: string): string {
+    const trimmed = (hostnameOrUrl ?? '').trim().toLowerCase();
+    if (!trimmed) {
+        return '';
+    }
+    let host = trimmed;
+    try {
+        if (host.includes('://')) {
+            host = new URL(host).hostname.toLowerCase();
+        } else if (host.startsWith('//')) {
+            host = new URL(`https:${host}`).hostname.toLowerCase();
+        } else {
+            host = new URL(`https://${host}`).hostname.toLowerCase();
+        }
+    } catch {
+        const slashIdx = host.indexOf('/');
+        if (slashIdx >= 0) {
+            host = host.slice(0, slashIdx);
+        }
+        const colonIdx = host.indexOf(':');
+        if (colonIdx >= 0) {
+            host = host.slice(0, colonIdx);
+        }
+    }
+    if (host.startsWith('www.')) {
+        host = host.slice(4);
+    }
+    const parts = host.split('.').filter((p) => p.length > 0);
+    if (parts.length <= 2) {
+        return parts.join('.');
+    }
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+        return `${parts[parts.length - 3]}.${lastTwo}`;
+    }
+    return lastTwo;
+}
+
 /**
  * Deterministic linear-time ($O(n)$) helper that strips trailing `'/'` characters
  * from a string without polynomial backtracking regular expressions.
@@ -131,27 +176,7 @@ export abstract class BaseBrowserPageExtractor {
      * Extracts the registrable root domain (e.g. `app.hubspot.com` -> `hubspot.com`, `www.acme.co.uk` -> `acme.co.uk`).
      */
     protected extractRegistrableDomain(hostnameOrUrl: string): string {
-        let host = hostnameOrUrl.trim().toLowerCase();
-        if (host.includes('://')) {
-            try {
-                host = new URL(host).hostname.toLowerCase();
-            } catch {
-                // keep as-is
-            }
-        }
-        if (host.startsWith('www.')) {
-            host = host.slice(4);
-        }
-        const parts = host.split('.').filter((p) => p.length > 0);
-        if (parts.length <= 2) {
-            return parts.join('.');
-        }
-        const multiPartTlds = new Set(['co.uk', 'org.uk', 'gov.uk', 'com.au', 'co.jp', 'co.nz', 'com.br']);
-        const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-        if (multiPartTlds.has(lastTwo) && parts.length >= 3) {
-            return `${parts[parts.length - 3]}.${lastTwo}`;
-        }
-        return lastTwo;
+        return ExtractRegistrableDomain(hostnameOrUrl);
     }
 
     protected extractFromSchemaOrg(

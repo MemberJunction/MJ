@@ -1001,4 +1001,102 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 3 F-6: displays exact registered DriverClassName values (never bundler-mangled *2 names) in Under the Hood on the compiled stamped Side Panel',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-f6-driver-names-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: { get: (_k: string[], cb: (v: object) => void) => cb({}), set: () => {}, remove: () => {} },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                { id: 1, active: true, url: 'https://www.linkedin.com/in/henri-dubois' },
+                            ],
+                            sendMessage: async () => ({
+                                Url: 'https://www.linkedin.com/in/henri-dubois',
+                                Title: 'Henri Dubois - Master Affineur | LinkedIn',
+                                Hostname: 'www.linkedin.com',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Henri Dubois',
+                                OpenGraph: {},
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            }),
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { getURL: (p: string) => `chrome-extension://test/${p}`, onMessage: { addListener: () => {} } },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('mj-extension-sidepanel-app', { timeout: 10000 });
+                await page.click('#mj-btn-toggle-settings');
+                await page.click('#mj-switch-under-the-hood');
+                await page.waitForSelector('[data-under-the-hood="true"]', { timeout: 5000 });
+
+                const drawerDriverCodes = await page
+                    .locator('#mj-settings-drawer .mj-mono-code')
+                    .allTextContents();
+                const trimmedDrawerDrivers = drawerDriverCodes.map((s) => s.trim());
+                expect(trimmedDrawerDrivers).toContain(
+                    'LinkedInPersonContextProvider · CompanyWebsiteOrgProvider'
+                );
+                expect(trimmedDrawerDrivers).toContain('SalesDealsFacetProvider');
+                expect(trimmedDrawerDrivers).toContain('EventsRegistrationsFacetProvider');
+                expect(trimmedDrawerDrivers).toContain('InboxCaptureProvider');
+                expect(trimmedDrawerDrivers).toContain('CoachMarkPlaybookProvider');
+                for (const code of trimmedDrawerDrivers) {
+                    expect(code).not.toMatch(/Provider\d+\b/);
+                }
+
+                // Close Connected Apps drawer and verify exact driver class in Overview Under the Hood card
+                await page.click('#mj-btn-toggle-settings');
+                await page.waitForSelector('#mj-overview-tech-inspector .mj-mono-code', { timeout: 5000 });
+                const overviewDriverCodes = (
+                    await page.locator('#mj-overview-tech-inspector .mj-mono-code').allTextContents()
+                ).map((s) => s.trim());
+                expect(overviewDriverCodes).toContain('LinkedInPersonContextProvider');
+                for (const code of overviewDriverCodes) {
+                    expect(code).not.toMatch(/Provider\d+\b/);
+                }
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });

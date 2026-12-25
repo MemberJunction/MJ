@@ -489,6 +489,27 @@ export interface BrowserContextSignalSpec {
 }
 
 /**
+ * Post-query row validation comparing a normalized field on a returned row against
+ * an extracted page signal (e.g. exact LinkedIn handle or registrable website domain)
+ * so SQL `LIKE` prefix/substring collisions are rejected before binding.
+ */
+export interface BrowserContextExactSignalMatchSpec {
+    /** Column name on the returned entity row (e.g. `'Value'` or `'Website'`). */
+    Field: string;
+    /** Signal key in `ExtractedPageSignals.SignalsByKey` to compare against (e.g. `'LinkedInHandle'` or `'HostnameRoot'`). */
+    SignalKey: string;
+    /** Normalization applied to both the row field value and expected signal value before strict equality comparison. */
+    Normalizer?: 'LinkedInHandle' | 'RegistrableDomain' | 'Lowercase';
+}
+
+/**
+ * Match provenance confidence for a Stage 1 Anchor Entity match.
+ * - `'identity'`: matched on a unique canonical identifier (e.g. LinkedIn handle, exact website domain).
+ * - `'name-only'`: matched solely on a non-unique display name fallback.
+ */
+export type BrowserAnchorMatchConfidence = 'identity' | 'name-only';
+
+/**
  * Optional secondary/junction lookup evaluated in Stage 1 alongside a {@link BrowserContextRuleSpec}
  * (for example, matching a LinkedIn profile URL in `MJ_BizApps_Common: Contact Methods` and resolving
  * its `PersonID` to a `MJ_BizApps_Common: People` anchor).
@@ -504,6 +525,13 @@ export interface BrowserContextRelatedLookupSpec {
     FilterTemplate: string;
     /** Maximum rows to fetch (defaults to 5). */
     MaxRows?: number;
+    /**
+     * When `true`, validated related identity matches outrank primary rows, and primary-only
+     * rows for the same rule are dropped whenever at least one related match succeeds.
+     */
+    PreferOverPrimary?: boolean;
+    /** Optional post-query exact signal match filter applied to returned related rows. */
+    ExactSignalMatch?: BrowserContextExactSignalMatchSpec;
 }
 
 /**
@@ -520,6 +548,17 @@ export interface BrowserContextRuleSpec {
     LookupFilterTemplate: string;
     /** Optional fallback SQL filter template executed when `LookupFilterTemplate` succeeds with zero rows. */
     FallbackLookupFilterTemplate?: string;
+    /** Optional post-query exact signal match filter applied to primary lookup rows. */
+    ExactSignalMatch?: BrowserContextExactSignalMatchSpec;
+    /** Optional post-query exact signal match filter applied to fallback lookup rows. */
+    FallbackExactSignalMatch?: BrowserContextExactSignalMatchSpec;
+    /** Optional confidence classification assigned to primary lookup matches (defaults to `'identity'`). */
+    PrimaryMatchConfidence?: BrowserAnchorMatchConfidence;
+    /**
+     * When `true`, primary lookup rows are only auto-bound if exactly one distinct record matches
+     * (multiple matches are surfaced as `AmbiguousCandidates` instead of arbitrarily binding `Matches[0]`).
+     */
+    RequireUniquePrimaryMatch?: boolean;
     /** Optional related/junction entity lookup evaluated in Stage 1 to resolve the target anchor record ID. */
     RelatedLookup?: BrowserContextRelatedLookupSpec;
     /** Maximum rows to fetch in Stage 1 (defaults to 5). */
@@ -563,6 +602,8 @@ export interface BrowserAnchorEntityMatch {
     RecordDisplayName: string;
     RecordFields: Record<string, string | number | boolean | null>;
     ExtractedPageSignals: Record<string, string>;
+    /** Match provenance confidence (`'identity'` vs `'name-only'`). */
+    MatchConfidence?: BrowserAnchorMatchConfidence;
 }
 
 /**
@@ -634,6 +675,17 @@ export interface BrowserContextLookupError {
 }
 
 /**
+ * Recorded when a rule requiring a unique primary match returns multiple distinct candidate
+ * records without an authoritative identity match, preventing arbitrary auto-binding.
+ */
+export interface AmbiguousPageEntityMatch {
+    RuleName: string;
+    EntityName: string;
+    CandidateCount: number;
+    CandidateDisplayNames: string[];
+}
+
+/**
  * Complete Multi-App Braided Context payload resolved for the active browser tab.
  */
 export interface BraidedPageContextPayload {
@@ -642,6 +694,8 @@ export interface BraidedPageContextPayload {
     UnmatchedCandidates: UnmatchedPageEntityCandidate[];
     /** Non-empty when one or more Stage 1 lookups failed (`Success === false`). */
     LookupErrors?: BrowserContextLookupError[];
+    /** Non-empty when a name-only lookup matched multiple distinct records without an identity match. */
+    AmbiguousCandidates?: AmbiguousPageEntityMatch[];
     ResolvedAtIso: string;
 }
 

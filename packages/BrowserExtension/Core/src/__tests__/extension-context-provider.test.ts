@@ -824,4 +824,335 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(queriedEntities).toEqual([]);
         expect(gmailPayload.Matches).toEqual([]);
     });
+
+    it('Cycle 3 F-1: ranks exact LinkedIn handle match ahead of same-name People row, rejects handle-prefix collisions, and does not auto-bind ambiguous same-name rows', async () => {
+        const engine = BrowserContextEngine.Instance;
+
+        // 1. Same-name collision: People returns WRONG John Smith; Contact Methods returns RIGHT handle match
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'WRONG-john-smith-at-other-co',
+                                        DisplayName: 'John Smith',
+                                        Title: 'Accountant at Other Co',
+                                    },
+                                ],
+                            };
+                        }
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 3,
+                                Results: [
+                                    {
+                                        ID: 'cm-prefix-1',
+                                        PersonID: 'WRONG-john-smith-handle-prefix',
+                                        Person: 'John Smith Jr',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/john-smith',
+                                    },
+                                    {
+                                        ID: 'cm-prefix-2',
+                                        PersonID: 'WRONG-johnny-handle-prefix',
+                                        Person: 'Johnny Doe',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/johnny',
+                                    },
+                                    {
+                                        ID: 'cm-exact',
+                                        PersonID: 'RIGHT-by-linkedin-handle',
+                                        Person: 'John Smith',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/john/',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+
+        const exactHandlePayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/john',
+                Title: 'John Smith - CTO - Acme Corp | LinkedIn',
+                OpenGraph: { 'og:title': 'John Smith - CTO - Acme Corp | LinkedIn' },
+            })
+        );
+        expect(exactHandlePayload.Matches.map((m) => m.Anchor.RecordID)).toEqual([
+            'RIGHT-by-linkedin-handle',
+        ]);
+        expect(exactHandlePayload.Matches[0].Anchor.MatchConfidence).toBe('identity');
+
+        // 2. Handle-prefix-only Contact Methods rows (/in/john-smith, /in/johnny) are rejected when visiting /in/john
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 2,
+                                Results: [
+                                    {
+                                        ID: 'cm-p1',
+                                        PersonID: 'person-john-smith',
+                                        Person: 'John Smith',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/john-smith',
+                                    },
+                                    {
+                                        ID: 'cm-p2',
+                                        PersonID: 'person-johnny',
+                                        Person: 'Johnny Appleseed',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/johnny',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const prefixOnlyPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/john',
+                Title: 'John Smith | LinkedIn',
+                OpenGraph: { 'og:title': 'John Smith | LinkedIn' },
+            })
+        );
+        expect(prefixOnlyPayload.Matches).toEqual([]);
+        expect(prefixOnlyPayload.UnmatchedCandidates.length).toBe(1);
+
+        // 3. Multiple people share the same name with no handle match -> MUST NOT auto-bind!
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 2,
+                                Results: [
+                                    { ID: 'john-1', DisplayName: 'John Smith', Title: 'VP Sales' },
+                                    { ID: 'john-2', DisplayName: 'John Smith', Title: 'Staff Engineer' },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const ambiguousPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/john-unique-unlinked',
+                Title: 'John Smith | LinkedIn',
+                OpenGraph: { 'og:title': 'John Smith | LinkedIn' },
+            })
+        );
+        expect(ambiguousPayload.Matches).toEqual([]);
+        expect(ambiguousPayload.UnmatchedCandidates).toEqual([]);
+        expect(ambiguousPayload.AmbiguousCandidates?.length).toBe(1);
+        expect(ambiguousPayload.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+
+        // 4. Single name-only match carries MatchConfidence: 'name-only'
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [{ ID: 'john-only-1', DisplayName: 'John Smith' }],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const nameOnlyPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/john-unlinked',
+                Title: 'John Smith | LinkedIn',
+                OpenGraph: { 'og:title': 'John Smith | LinkedIn' },
+            })
+        );
+        expect(nameOnlyPayload.Matches.length).toBe(1);
+        expect(nameOnlyPayload.Matches[0].Anchor.MatchConfidence).toBe('name-only');
+    });
+
+    it('Cycle 3 F-4: CompanyWebsiteOrgProvider runs exact WebsiteDomain primary lookup and rejects substring collisions like netflix.com/fedex.com/dropbox.com on x.com', async () => {
+        const filtersObserved: string[] = [];
+        const engine = BrowserContextEngine.Instance;
+
+        // 1. Exact WebsiteDomain primary lookup matches x.com directly without running fallback
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    for (const p of params) {
+                        filtersObserved.push(String(p.ExtraFilter ?? ''));
+                    }
+                    return params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Organizations') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'org-x-exact',
+                                        Name: 'X Corp',
+                                        WebsiteDomain: 'x.com',
+                                        Website: 'https://x.com',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    });
+                },
+            },
+        });
+        const exactPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://x.com/home',
+                Hostname: 'x.com',
+                Title: 'X',
+                OpenGraph: { 'og:site_name': 'X' },
+            })
+        );
+        expect(filtersObserved[0]).toBe("WebsiteDomain = 'x.com'");
+        expect(exactPayload.Matches.map((m) => m.Anchor.RecordID)).toEqual(['org-x-exact']);
+
+        // 2. When WebsiteDomain returns 0 rows, fallback anchors host boundaries AND post-filters registrable domain
+        filtersObserved.length = 0;
+        let callIdx = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    callIdx += 1;
+                    for (const p of params) {
+                        filtersObserved.push(String(p.ExtraFilter ?? ''));
+                    }
+                    if (callIdx === 1) {
+                        // Primary exact WebsiteDomain query returns 0 rows
+                        return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
+                    }
+                    if (callIdx === 2) {
+                        // Fallback query: even if DB returned substring-colliding domains alongside x.com,
+                        // post-filtering by registrable domain MUST reject netflix.com, fedex.com, dropbox.com, x.company.org
+                        return params.map(() => ({
+                            Success: true,
+                            TotalRowCount: 5,
+                            Results: [
+                                { ID: 'org-netflix', Name: 'Netflix', Website: 'https://www.netflix.com' },
+                                { ID: 'org-fedex', Name: 'FedEx', Website: 'https://www.fedex.com' },
+                                { ID: 'org-dropbox', Name: 'Dropbox', Website: 'https://dropbox.com' },
+                                { ID: 'org-xcompany', Name: 'X Company', Website: 'https://x.company.org' },
+                                { ID: 'org-x-fallback', Name: 'X Corp', Website: 'https://www.x.com/about' },
+                            ],
+                        }));
+                    }
+                    return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
+                },
+            },
+        });
+        const fallbackPayload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://x.com/',
+                Hostname: 'x.com',
+                Title: 'X',
+                OpenGraph: { 'og:site_name': 'X' },
+            })
+        );
+        expect(filtersObserved[0]).toBe("WebsiteDomain = 'x.com'");
+        expect(filtersObserved[1]).toContain("Website LIKE '%://x.com%'");
+        expect(filtersObserved[1]).not.toContain("Website LIKE '%x.com%'");
+        expect(fallbackPayload.Matches.map((m) => m.Anchor.RecordID)).toEqual(['org-x-fallback']);
+    });
+
+    it('Cycle 3 F-5: records LookupError and suppresses UnmatchedCandidate when People succeeds with 0 rows and Contact Methods fails', async () => {
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        }
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: false,
+                                TotalRowCount: 0,
+                                Results: [],
+                                ErrorMessage: 'Read permission denied on MJ_BizApps_Common: Contact Methods',
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+
+        const payload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/restricted-person',
+                Title: 'Jordan Lee | LinkedIn',
+            })
+        );
+        expect(payload.Matches).toEqual([]);
+        expect(payload.UnmatchedCandidates).toEqual([]);
+        expect(payload.LookupErrors?.length).toBe(1);
+        expect(payload.LookupErrors?.[0].EntityName).toBe('MJ_BizApps_Common: Contact Methods');
+        expect(payload.LookupErrors?.[0].ErrorMessage).toContain('Read permission denied');
+    });
+
+    it('Cycle 3 F-6: preserves exact registered DriverClassName independent of bundler class renaming', () => {
+        const expectedDriversByKey: Record<string, string> = {
+            'linkedin-person': 'LinkedInPersonContextProvider',
+            'company-website-org': 'CompanyWebsiteOrgProvider',
+            'coach-mark-playbooks': 'CoachMarkPlaybookProvider',
+            'inbox-capture': 'InboxCaptureProvider',
+            'bizapps-sales': 'SalesDealsFacetProvider',
+            'bizapps-events': 'EventsRegistrationsFacetProvider',
+        };
+
+        const discovered = ExtensionContextProviderRegistry.Instance.DiscoverRegisteredProviders();
+        for (const [key, expectedDriver] of Object.entries(expectedDriversByKey)) {
+            const found = discovered.find((p) => p.ProviderKey === key);
+            expect(found, `Missing provider "${key}"`).toBeDefined();
+            expect(found!.GetDescriptor().DriverClassName).toBe(expectedDriver);
+        }
+
+        // Simulate a bundler-renamed subclass whose constructor.name is mangled to 'MangledProvider2'
+        class MangledProvider2 extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'mangled-test-provider';
+            public readonly OpenAppSlug = 'test-app';
+            public readonly FriendlyName = 'Mangled Test';
+            public readonly FriendlyDescription = 'Tests registration key override';
+            public readonly DisplayName = 'Mangled Test';
+            public readonly Priority = 99;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+        }
+        const mangled = new MangledProvider2();
+        mangled.SetRegisteredDriverClassName('CanonicalRegisteredDriver');
+        expect(mangled.GetDescriptor().DriverClassName).toBe('CanonicalRegisteredDriver');
+    });
 });
