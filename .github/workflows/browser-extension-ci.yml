@@ -1,0 +1,141 @@
+name: Browser Extension CI
+
+on:
+  pull_request:
+    branches:
+      - next
+      - 'feat/client-surfaces-*'
+    paths:
+      - 'packages/BrowserExtension/**'
+      - 'packages/Angular/Generic/browser-extension/**'
+      - '.github/workflows/browser-extension-ci.yml'
+  push:
+    branches:
+      - next
+      - 'feat/client-surfaces-*'
+    paths:
+      - 'packages/BrowserExtension/**'
+      - 'packages/Angular/Generic/browser-extension/**'
+      - '.github/workflows/browser-extension-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: browser-extension-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-cws-audit:
+    name: Build, Test & CWS Manifest Compliance Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ secrets.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build Browser Extension workspace dependencies
+        run: npx turbo run build --filter=@memberjunction/browser-extension-builder^... --filter=@memberjunction/ng-browser-extension^...
+
+      - name: Build Core, ng-browser-extension, Host, and Builder
+        run: |
+          pnpm --filter @memberjunction/browser-extension-core build
+          pnpm --filter @memberjunction/ng-browser-extension build
+          pnpm --filter @memberjunction/browser-extension-host build
+          pnpm --filter @memberjunction/browser-extension-builder build
+
+      - name: Run unit tests across all Browser Extension packages
+        run: |
+          (cd packages/BrowserExtension/Core && pnpm test)
+          (cd packages/Angular/Generic/browser-extension && pnpm test)
+          (cd packages/BrowserExtension/Host && pnpm test)
+          (cd packages/BrowserExtension/Builder && pnpm exec vitest run src/__tests__/browser-extension-builder.test.ts src/__tests__/cws-compliance-cleanup.test.ts)
+
+      - name: Automated Chrome Web Store (CWS) Manifest Compliance Audit
+        run: |
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import os from 'node:os';
+            import path from 'node:path';
+            import { ExtensionBrandBuilder } from './packages/BrowserExtension/Builder/dist/index.js';
+
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cws-audit-'));
+            try {
+              const builder = new ExtensionBrandBuilder();
+              const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                  BrandSlug: 'cws-audit-brand',
+                  BrandName: 'Workspace Companion',
+                  ShortName: 'Companion',
+                  Version: '6.3.0',
+                  Description: 'Enterprise AI Browser Companion for Chrome Web Store compliance verification.',
+                  AssistantDisplayName: 'Companion',
+                  Tagline: 'Workspace Assistant',
+                  DefaultServerUrl: 'https://api.workspace.example.com/graphql',
+                  DefaultPortalUrl: 'https://portal.workspace.example.com',
+                  PrivacyPolicyURL: 'https://workspace.example.com/privacy',
+                  SupportURL: 'https://workspace.example.com/support',
+                  HomepageURL: 'https://workspace.example.com',
+                  DistributionFlavor: 'public-cws',
+                  DefaultControlBackend: 'content-script',
+                  IncludeDebuggerPermission: false,
+                  IncludeOffscreenPermission: false,
+                  HostPermissions: ['https://portal.workspace.example.com/*'],
+                  OptionalHostPermissions: ['https://*/*'],
+                  ExternallyConnectableMatches: ['https://portal.workspace.example.com/*'],
+                  BlockedDomains: ['*.1password.com'],
+                  ThemeSeeds: { primary: '#2563EB', accent: '#6366F1', radius: 8 },
+                  Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                  },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: outDir,
+                ProductionStoreMode: true,
+                CreateZipArchive: false,
+              });
+
+              const manifest = built.Manifest;
+              const manifestJson = JSON.stringify(manifest);
+              if (manifest.permissions.includes('offscreen')) {
+                throw new Error('CWS audit failed: offscreen permission present in public-cws manifest');
+              }
+              if (manifest.permissions.includes('debugger') || (manifest.optional_permissions || []).includes('debugger')) {
+                throw new Error('CWS audit failed: debugger permission present in public-cws manifest');
+              }
+              if (/localhost|127\.0\.0\.1/i.test(manifestJson)) {
+                throw new Error('CWS audit failed: loopback host present in public-cws manifest');
+              }
+              if (!built.BrandProfile.PrivacyPolicyURL?.startsWith('https://') || !built.BrandProfile.SupportURL?.startsWith('https://')) {
+                throw new Error('CWS audit failed: missing valid HTTPS PrivacyPolicyURL or SupportURL');
+              }
+              const sidepanelHtml = fs.readFileSync(path.join(built.UnpackedDir, 'sidepanel.html'), 'utf8');
+              if (sidepanelHtml.includes('data-theme=\"light\"')) {
+                throw new Error('CWS audit failed: hardcoded data-theme=\"light\" found in sidepanel.html');
+              }
+              console.log('CWS manifest compliance audit PASSED:', {
+                permissions: manifest.permissions,
+                optional_permissions: manifest.optional_permissions ?? [],
+                host_permissions: manifest.host_permissions,
+                optional_host_permissions: manifest.optional_host_permissions ?? [],
+              });
+            } finally {
+              fs.rmSync(outDir, { recursive: true, force: true });
+            }
+          "

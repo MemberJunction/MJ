@@ -12003,6 +12003,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.7
         version: link:../../ThemeEngine
+      psl:
+        specifier: ^1.15.0
+        version: 1.15.0
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -12121,12 +12124,6 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.7
         version: link:../../ThemeEngine
-      ag-grid-angular:
-        specifier: ^35.0.1
-        version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
-      ag-grid-community:
-        specifier: ^35.0.1
-        version: 35.0.1
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2

@@ -36,6 +36,9 @@ export class StandardPageExtractor extends BaseBrowserPageExtractor {
             if (val !== null && val.length > 0) {
                 signalsByKey[`signal_${index}`] = val;
                 signalsByKey[sig.Source] = val;
+                if (sig.Key) {
+                    signalsByKey[sig.Key] = val;
+                }
             }
         });
 
@@ -47,12 +50,19 @@ export class StandardPageExtractor extends BaseBrowserPageExtractor {
             snapshot.OpenGraph['title'] ??
             snapshot.Title;
         if (ogTitle) {
-            candidateEntityFields['Name'] = ogTitle.trim();
+            const trimmedTitle = ogTitle.trim();
+            candidateEntityFields['Name'] = trimmedTitle;
+            if (!signalsByKey['OrgTitle']) {
+                signalsByKey['OrgTitle'] = trimmedTitle;
+            }
         }
 
         const rootDomain = this.extractRegistrableDomain(snapshot.Hostname || snapshot.Url);
         if (rootDomain) {
-            candidateEntityFields['Domain'] = rootDomain;
+            if (!signalsByKey['HostnameRoot']) {
+                signalsByKey['HostnameRoot'] = rootDomain;
+            }
+            candidateEntityFields['WebsiteDomain'] = rootDomain;
             candidateEntityFields['Website'] = snapshot.Url.startsWith('http')
                 ? new URL(snapshot.Url).origin
                 : `https://${rootDomain}`;

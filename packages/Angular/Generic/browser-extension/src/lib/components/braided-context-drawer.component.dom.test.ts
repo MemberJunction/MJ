@@ -155,4 +155,65 @@ describe('MJBraidedContextDrawerComponent (DOM TestBed)', () => {
         expect(diffEvents[1].RecordID).toBeNull();
         expect(diffEvents[1].EntityName).toBe('Organizations');
     });
+
+    it('keeps facet <details> collapsed and hides technical rule tags by default unless UnderTheHoodEnabled is true', () => {
+        const fixture = TestBed.createComponent(MJBraidedContextDrawerComponent);
+        const comp = fixture.componentInstance;
+        comp.BraidedContext = createSampleContext();
+        fixture.detectChanges();
+
+        const host = fixture.nativeElement as HTMLElement;
+        const facetDetails = host.querySelector('details.mj-facet-card') as HTMLDetailsElement | null;
+        expect(facetDetails).not.toBeNull();
+        expect(facetDetails?.hasAttribute('open')).toBe(false);
+        expect(host.querySelector('.mj-rule-tag')).toBeNull();
+
+        fixture.componentRef.setInput('UnderTheHoodEnabled', true);
+        fixture.componentRef.setInput('ExpandFacetsByDefault', true);
+        fixture.detectChanges();
+        expect(host.querySelector('.mj-rule-tag')?.textContent).toContain('LinkedIn Person Profile Match');
+        expect((host.querySelector('details.mj-facet-card') as HTMLDetailsElement | null)?.hasAttribute('open')).toBe(true);
+    });
+
+    it('Cycle 5 F-6: renders an Unavailable state for failed Stage 2 facets distinct from confirmed zero-row facets', () => {
+        const fixture = TestBed.createComponent(MJBraidedContextDrawerComponent);
+        const comp = fixture.componentInstance;
+        const ctx = createSampleContext();
+        ctx.Matches[0].Facets = [
+            {
+                AnchorEntityName: 'People',
+                HeaderTitle: 'Deals',
+                EntityName: 'Deals',
+                TotalCount: 0,
+                Items: [],
+                ErrorMessage: 'Read permission denied on Deals',
+            },
+            {
+                AnchorEntityName: 'People',
+                HeaderTitle: 'Upcoming Events',
+                EntityName: 'Event Registrations',
+                TotalCount: 0,
+                Items: [],
+            },
+        ];
+        comp.BraidedContext = ctx;
+        fixture.componentRef.setInput('ExpandFacetsByDefault', true);
+        fixture.detectChanges();
+
+        const host = fixture.nativeElement as HTMLElement;
+        const cards = Array.from(host.querySelectorAll('details.mj-facet-card'));
+        expect(cards.length).toBe(2);
+
+        // Failed facet renders Unavailable badge and unavailable status message (not "No linked records")
+        expect(cards[0].querySelector('.mj-facet-badge-unavailable')?.textContent?.trim()).toBe('Unavailable');
+        expect(cards[0].querySelector('.mj-facet-unavailable')?.textContent).toContain(
+            'Read permission denied on Deals'
+        );
+        expect(cards[0].querySelector('.mj-facet-empty')).toBeNull();
+
+        // Confirmed zero-row facet renders 0 badge and "No linked records"
+        expect(cards[1].querySelector('.mj-facet-badge')?.textContent?.trim()).toBe('0');
+        expect(cards[1].querySelector('.mj-facet-empty')?.textContent).toContain('No linked records');
+        expect(cards[1].querySelector('.mj-facet-unavailable')).toBeNull();
+    });
 });

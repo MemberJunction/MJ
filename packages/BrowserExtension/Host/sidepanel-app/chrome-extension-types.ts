@@ -53,6 +53,18 @@ export interface LiveBraidedFacetGroup {
   App: string;
   Header: string;
   Badge: string;
+  ProviderKey?: string;
+  OpenAppSlug?: string;
+  /** Optional metadata facet key (e.g. `'sales.active-deals'`, `'tasks.open-followups'`) for Connected Apps and allowlist resolution. */
+  FacetKey?: string;
+  /** Optional source application identifier from metadata (`MJ: Applications.Name` or `EntityFacet.SourceApp`). */
+  SourceApp?: string;
+  /** True when metadata explicitly declared `SourceApp` (preventing fallback to key/entity ownership). */
+  HasExplicitSourceApp?: boolean;
+  /** Optional queried facet entity name (preserved even when `Items` is empty, e.g. failed Stage 2 query). */
+  FacetEntityName?: string;
+  /** Populated when the Stage 2 facet query failed, rendering an unavailable state distinct from zero rows. */
+  ErrorMessage?: string;
   Items: LiveBraidedFacetItem[];
 }
 
@@ -71,6 +83,16 @@ export interface LivePageContextDossier {
   MatchedInMJ: boolean;
   MatchedRecordID: string | null;
   MatchedEntityName: string | null;
+  /** Match provenance confidence (`'identity'` vs `'name-only'`). */
+  MatchConfidence?: 'identity' | 'name-only';
+  /** Number of ambiguous candidate records when a name-only lookup matched multiple people without an identity match. */
+  AmbiguousMatchCount?: number;
+  /** Non-null when Stage 1 entity lookup failed (`Success === false`), distinct from unmatched. */
+  LookupError?: string | null;
+  /** True when a Stage 1 or fallback lookup was truncated without an exact match, making non-existence inconclusive. */
+  LookupTruncated?: boolean;
+  /** True while a signed-in record lookup has not yet completed for this dossier. */
+  LookupPending?: boolean;
   Fields: Record<string, string>;
   FieldEntries: Array<{ Key: string; Value: string }>;
   Facets: LiveBraidedFacetGroup[];
@@ -118,3 +140,58 @@ export interface ContextualQuickActionItem {
   Prompt?: string;
   Badge?: string;
 }
+
+/**
+ * Connected workspace app / context provider entry shown in the Level 2 Connected Apps drawer
+ * with Level 3 technical metadata hidden unless Under the Hood is explicitly enabled.
+ */
+export interface ConnectedAppProviderItem {
+  Key: string;
+  ProviderKeys: string[];
+  AllowedProviderKeys?: string[];
+  /** False when the brand's `EnabledContextProviders` allowlist excludes this app. */
+  AllowedByPolicy: boolean;
+  OpenAppSlug: string;
+  FriendlyName: string;
+  FriendlyDescription: string;
+  IconClass: string;
+  DriverClassName: string;
+  PriorityLabel: string;
+  UrlPatternSummary: string;
+  Enabled: boolean;
+}
+
+/**
+ * Quick note logged inline from the Side Panel Overview Hero Card.
+ */
+export interface SidePanelRecentNote {
+  Id: string;
+  CreatedAtLabel?: string;
+  CreatedAtIso?: string;
+  Text: string;
+  EntityLabel: string;
+  EntityName?: string | null;
+  RecordID?: string | null;
+  PageUrl?: string;
+}
+
+/**
+ * Captured Unified Inbox v3 item displayed in the Side Panel Inbox tab.
+ */
+export interface SidePanelInboxCaptureItem {
+  CaptureID: string;
+  Channel: 'Gmail' | 'Outlook' | 'Web';
+  TimeLabel: string;
+  Subject: string;
+  SenderOrSite: string;
+  EntityLabel: string;
+  VisibilityLabel: 'Only Me' | 'Share With Team';
+  VisibilityMode: 'private' | 'shared';
+  Status?: 'pending' | 'saved' | 'failed';
+  PersistedRecordID?: string | null;
+}
+
+/**
+ * Active Side Panel color theme (`'dark'` or `'light'`).
+ */
+export type SidePanelColorTheme = 'dark' | 'light';

@@ -84,8 +84,14 @@ import {
   WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 import {
+  CoachMarkPlaybookProvider,
+  CompanyWebsiteOrgProvider,
+  EventsRegistrationsFacetProvider,
+  InboxCaptureProvider,
   LinkedInPageExtractor,
+  LinkedInPersonContextProvider,
   LocalBrowserChannel,
+  SalesDealsFacetProvider,
   StandardPageExtractor,
 } from '@memberjunction/browser-extension-core';
 
@@ -148,7 +154,13 @@ export const SIDE_PANEL_REGISTERED_CLASS_NAMES: ReadonlyArray<string> = [
   RemoteBrowserChannel.name,
   SkillCommandProvider.name,
   WhiteboardArtifactViewerComponent.name,
+  CoachMarkPlaybookProvider.name,
+  CompanyWebsiteOrgProvider.name,
+  EventsRegistrationsFacetProvider.name,
+  InboxCaptureProvider.name,
   LinkedInPageExtractor.name,
+  LinkedInPersonContextProvider.name,
   LocalBrowserChannel.name,
+  SalesDealsFacetProvider.name,
   StandardPageExtractor.name,
 ];
