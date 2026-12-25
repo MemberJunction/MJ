@@ -84,6 +84,8 @@ export class MJInboxConnectedWorkspaceComponent
   private readonly hydrateSeqByThread = new UUIDMap<number>();
   private readonly activeHydrations = new UUIDMap<Promise<void>>();
   private slotSeq = 0;
+  /** Thread ID that `WorkspaceData.SlotContributions` belong to (`undefined` = none loaded; `null` = no thread selected). */
+  private slotContributionsThreadID: string | null | undefined = undefined;
   private viewQuerySeq = 0;
   private currentPageOffset = 0;
   private readonly outboxThreadByMessageId = new UUIDMap<string>();
@@ -184,7 +186,14 @@ export class MJInboxConnectedWorkspaceComponent
       return;
     }
 
-    this.WorkspaceData = { ...this.WorkspaceData, IsLoading: true, LoadError: null };
+    this.slotContributionsThreadID = undefined;
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      SlotContributions: [],
+      SlotContributionsThreadID: undefined,
+      IsLoading: true,
+      LoadError: null,
+    };
     this.cdr.markForCheck();
 
     try {
@@ -199,8 +208,16 @@ export class MJInboxConnectedWorkspaceComponent
         Limit: DEFAULT_INBOX_PAGE_SIZE,
       });
 
+      // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
+      const effectiveSelectedId = this.resolveEffectiveSelectedThreadID(loaded.Threads);
+      this.activeSelectedThreadID = effectiveSelectedId;
+      const keepInitialGlobalSlots = effectiveSelectedId === null;
+      this.slotContributionsThreadID = keepInitialGlobalSlots ? null : undefined;
+
       this.WorkspaceData = {
         ...loaded,
+        SlotContributions: keepInitialGlobalSlots ? loaded.SlotContributions : [],
+        SlotContributionsThreadID: this.slotContributionsThreadID,
         InitialView: this.activeView,
         InitialChannelID: this.activeChannelID,
         InitialThreadID: this.initialThreadID,
@@ -210,9 +227,6 @@ export class MJInboxConnectedWorkspaceComponent
       this.isLoaded = true;
       this.cdr.markForCheck();
 
-      // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
-      const effectiveSelectedId = this.resolveEffectiveSelectedThreadID(loaded.Threads);
-      this.activeSelectedThreadID = effectiveSelectedId;
       if (effectiveSelectedId) {
         await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
       }
@@ -262,6 +276,9 @@ export class MJInboxConnectedWorkspaceComponent
         ? state.SelectedThreadID
         : this.getCurrentSelectedThreadID();
     this.activeSelectedThreadID = effectiveSelectedId;
+    if (!this.slotBelongsToThread(effectiveSelectedId)) {
+      this.clearSlotContributions();
+    }
     if (effectiveSelectedId) {
       void this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
     } else {
@@ -284,6 +301,10 @@ export class MJInboxConnectedWorkspaceComponent
     this.activeChannelID = args.ChannelID;
     this.activeSelectedThreadID = args.SelectedThreadID;
 
+    if (!this.slotBelongsToThread(args.SelectedThreadID)) {
+      this.clearSlotContributions();
+    }
+
     this.ViewStateChanged.emit(args);
 
     if (viewOrChannelChanged && this.isLoaded) {
@@ -304,6 +325,26 @@ export class MJInboxConnectedWorkspaceComponent
     if (a === null && b === null) return true;
     if (a === null || b === null) return false;
     return UUIDsEqual(a, b);
+  }
+
+  private slotBelongsToThread(threadID: string | null): boolean {
+    if (this.slotContributionsThreadID === undefined) return false;
+    return this.sameSelectedThread(this.slotContributionsThreadID, threadID);
+  }
+
+  private clearSlotContributions(): void {
+    const hasContributions =
+      this.WorkspaceData.SlotContributions.length > 0 ||
+      this.slotContributionsThreadID !== undefined ||
+      this.WorkspaceData.SlotContributionsThreadID !== undefined;
+    this.slotContributionsThreadID = undefined;
+    if (!hasContributions) return;
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      SlotContributions: [],
+      SlotContributionsThreadID: undefined,
+    };
+    this.cdr.markForCheck();
   }
 
   private resolveProvider() {
@@ -364,8 +405,13 @@ export class MJInboxConnectedWorkspaceComponent
 
       if (!skipAutoHydrate) {
         const effectiveSelected = this.getCurrentSelectedThreadID();
+        if (!this.slotBelongsToThread(effectiveSelected)) {
+          this.clearSlotContributions();
+        }
         if (effectiveSelected) {
           await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelected, false);
+        } else {
+          await this.reloadSlotContributions(null);
         }
       }
     } catch {
@@ -473,19 +519,28 @@ export class MJInboxConnectedWorkspaceComponent
     const provider = this.resolveProvider();
     if (!provider || this.isDestroyed) return;
     if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
+    if (!this.slotBelongsToThread(threadID)) {
+      this.clearSlotContributions();
+    }
     const seq = ++this.slotSeq;
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       const nextSlots = await adapter.LoadSlotContributions(threadID);
       if (this.isDestroyed || seq !== this.slotSeq) return;
       if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
+      this.slotContributionsThreadID = threadID;
       this.WorkspaceData = {
         ...this.WorkspaceData,
         SlotContributions: nextSlots,
+        SlotContributionsThreadID: threadID,
       };
       this.cdr.markForCheck();
     } catch {
-      // Non-fatal; keep existing slot state.
+      if (this.isDestroyed || seq !== this.slotSeq) return;
+      const currentSelected = this.getCurrentSelectedThreadID();
+      if (!this.slotBelongsToThread(currentSelected)) {
+        this.clearSlotContributions();
+      }
     }
   }
 

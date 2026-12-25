@@ -1119,7 +1119,20 @@ export class MJInboxWorkspaceController {
     slotName: InboxSlotContributionModel['Slot'],
   ): void {
     ClearEl(slotEl);
-    const matching = this.data.SlotContributions.filter((c) => c.Slot === slotName);
+    const selectedThreadID = this.streamState.SelectedThreadID;
+    if (
+      this.data.SlotContributionsThreadID !== undefined &&
+      !sameThreadSelection(this.data.SlotContributionsThreadID, selectedThreadID)
+    ) {
+      // Slot payload belongs to a different thread -> keep slot strictly empty (0px).
+      return;
+    }
+
+    const matching = this.data.SlotContributions.filter(
+      (c) =>
+        c.Slot === slotName &&
+        (c.ThreadID === undefined || sameThreadSelection(c.ThreadID, selectedThreadID)),
+    );
     if (matching.length === 0) {
       // Strictly empty -> CSS `:empty { display: none }` guarantees 0px AI chrome at rest!
       return;
@@ -1154,10 +1167,21 @@ export class MJInboxWorkspaceController {
 
       if (contrib.ActionLabel && contrib.ActionDraftText) {
         const draftText = contrib.ActionDraftText;
+        const sourceThreadID =
+          contrib.ThreadID !== undefined
+            ? contrib.ThreadID
+            : this.data.SlotContributionsThreadID !== undefined
+              ? this.data.SlotContributionsThreadID
+              : selectedThreadID;
         const btn = CreateBtn(doc, 'mj-inbox-btn-secondary', contrib.ActionLabel, 'inbox-slot-insert-draft');
         this.slotListeners.Add(btn, 'click', () => {
-          this.composerCtrl?.InsertDraftText(draftText);
-          this.pushToast('Agent draft inserted into composer for human review.', 'info');
+          if (!sourceThreadID || !InboxIdsEqual(this.streamState.SelectedThreadID, sourceThreadID)) {
+            return;
+          }
+          const inserted = this.composerCtrl?.InsertDraftText(draftText, sourceThreadID) ?? false;
+          if (inserted) {
+            this.pushToast('Agent draft inserted into composer for human review.', 'info');
+          }
         });
         card.appendChild(btn);
       }
@@ -1573,4 +1597,10 @@ export class MJInboxWorkspaceController {
         break;
     }
   }
+}
+
+function sameThreadSelection(a: string | null, b: string | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return InboxIdsEqual(a, b);
 }

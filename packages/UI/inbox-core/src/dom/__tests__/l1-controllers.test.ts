@@ -1545,4 +1545,433 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('16. Cycle 4 F-1: MJInboxWorkspaceController hides cross-thread slots immediately and binds insert-draft to its source thread', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const data = createFixtureData({
+      SlotContributionsThreadID: 'thread-1',
+      SlotContributions: [
+        {
+          ExtensionDriverClass: 'DraftExt',
+          Slot: 'InlineThreadSlot',
+          ThreadID: 'thread-1',
+          Title: 'Slots for thread-1',
+          ActionLabel: 'Insert AI Draft',
+          ActionDraftText: 'AI draft about thread-1',
+        },
+      ],
+    });
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      CurrentUserAddress: 'amith@acme.internal',
+    });
+    ctrl.Mount(host);
+
+    try {
+      // On thread-1, slot renders and insert-draft button works for thread-1
+      const inlineSlot = host.querySelector<HTMLElement>('[data-testid="inbox-slot-inline-thread"]')!;
+      expect(inlineSlot.textContent).toContain('Slots for thread-1');
+      const insertBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-slot-insert-draft"]')!;
+      expect(insertBtn).not.toBeNull();
+
+      // Switch to thread-2 -> slot scoped to thread-1 clears immediately (0px) even before host updates data!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thread-2"]')!.click();
+      expect(inlineSlot.childElementCount).toBe(0);
+      expect(host.querySelector('[data-testid="inbox-slot-insert-draft"]')).toBeNull();
+
+      // Type in thread-2 composer and verify stale thread-1 insert-draft button click is a no-op
+      const t2Area = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      t2Area.value = 'my own reply to Alex';
+      t2Area.dispatchEvent(new Event('input'));
+      insertBtn.click();
+      expect(
+        host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value,
+      ).toBe('my own reply to Alex');
+
+      // Direct L1 composer InsertDraftText with mismatched expectedThreadID also does nothing
+      const composerCtrl = new MJInboxComposerController({
+        Thread: data.Threads[1]!,
+        Governance: data.Governance,
+        CurrentUserAddress: 'amith@acme.internal',
+      });
+      const composerHost = document.createElement('div');
+      composerCtrl.Mount(composerHost);
+      const area = composerHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      area.value = 'my own reply to Alex';
+      area.dispatchEvent(new Event('input'));
+      expect(composerCtrl.InsertDraftText('AI draft about thread-1', 'thread-1')).toBe(false);
+      expect(composerCtrl.GetDraftSnapshot()?.BodyPlainText).toBe('my own reply to Alex');
+      expect(composerCtrl.InsertDraftText('AI draft about thread-2', 'thread-2')).toBe(true);
+      expect(composerCtrl.GetDraftSnapshot()?.BodyPlainText).toBe('AI draft about thread-2');
+      composerCtrl.Destroy();
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('17. Cycle 4 F-2: MJInboxComposeModalController blocks double-click Send during pre-send preview (in-order & reverse-order) and scopes sending state to session', async () => {
+    type PreviewRes = {
+      Success: boolean;
+      Recipients: Array<{ Name: string; Address: string; Role?: 'To' | 'CC' | 'BCC'; IsExternal: boolean }>;
+      HasExternalRecipient: boolean;
+      AudienceHash: string | null;
+    };
+
+    const runDoubleClickScenario = async (order: 'in-order' | 'reverse-order' | 'failed-first') => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const data = createFixtureData();
+      const pendingPreviews: Array<{ resolve: (r: PreviewRes) => void; reject: (err: Error) => void }> = [];
+      const previewSpy = vi.fn(
+        () =>
+          new Promise<PreviewRes>((resolve, reject) => {
+            pendingPreviews.push({ resolve, reject });
+          }),
+      );
+      const sendSpy = vi.fn().mockResolvedValue({
+        Success: true,
+        MessageID: `msg-${order}`,
+        OutboxState: 'Queued' as const,
+      });
+
+      const ctrl = new MJInboxComposeModalController({
+        IsOpen: true,
+        Accounts: data.Accounts,
+        RecipientCandidates: data.RecipientCandidates,
+        Governance: data.Governance,
+        OnPreviewAudience: previewSpy,
+        OnSendMessage: sendSpy,
+      });
+      ctrl.Mount(host);
+
+      try {
+        const toInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+        toInput.value = 'Elena';
+        toInput.dispatchEvent(new Event('input'));
+        host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-1"]')!.click();
+        expect(pendingPreviews).toHaveLength(1);
+
+        if (order === 'failed-first') {
+          pendingPreviews[0]!.reject(new Error('transient preview failure'));
+          await flushMicrotasks();
+        }
+
+        const subj = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+        subj.value = `Subject ${order}`;
+        subj.dispatchEvent(new Event('input'));
+        const body = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+        body.value = `Body ${order}`;
+        body.dispatchEvent(new Event('input'));
+        const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-external-ack"]')!;
+        ack.checked = true;
+        ack.dispatchEvent(new Event('change'));
+
+        // First click starts pre-send preview and MUST disable Send immediately
+        const sendBtnBefore = host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!;
+        expect(sendBtnBefore.disabled).toBe(false);
+        sendBtnBefore.click();
+
+        const sendBtnDuring = host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!;
+        expect(sendBtnDuring.disabled).toBe(true);
+        expect(sendBtnDuring.textContent).toBe('Queueing...');
+        expect(pendingPreviews).toHaveLength(2);
+
+        // Second click while preview is pending MUST NOT trigger a second preview or second send
+        sendBtnDuring.click();
+        expect(pendingPreviews).toHaveLength(2);
+        expect(sendSpy).not.toHaveBeenCalled();
+
+        const previewPayload = (hash: string): PreviewRes => ({
+          Success: true,
+          Recipients: [{ Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true }],
+          HasExternalRecipient: true,
+          AudienceHash: hash,
+        });
+
+        if (order === 'in-order') {
+          pendingPreviews[0]!.resolve(previewPayload('stale-hash-1'));
+          await flushMicrotasks();
+          expect(sendSpy).not.toHaveBeenCalled();
+          pendingPreviews[1]!.resolve(previewPayload('server-hmac-hash-2'));
+          await flushMicrotasks();
+        } else if (order === 'reverse-order') {
+          pendingPreviews[1]!.resolve(previewPayload('server-hmac-hash-2'));
+          await flushMicrotasks();
+          pendingPreviews[0]!.resolve(previewPayload('stale-hash-1'));
+          await flushMicrotasks();
+        } else {
+          pendingPreviews[1]!.resolve(previewPayload('server-hmac-hash-2'));
+          await flushMicrotasks();
+        }
+
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        expect(sendSpy.mock.calls[0]![0].ExpectedAudienceHash).toBe('server-hmac-hash-2');
+      } finally {
+        ctrl.Destroy();
+        host.remove();
+      }
+    };
+
+    await runDoubleClickScenario('in-order');
+    await runDoubleClickScenario('reverse-order');
+    await runDoubleClickScenario('failed-first');
+
+    // Early exits (cancelled Before event, post-preview validation failure) and session-scoped sending flag
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    let cancelBefore = true;
+    const pendingSends: Array<(res: { Success: boolean; MessageID?: string; OutboxState: 'Queued' }) => void> = [];
+    const sendSpy = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; MessageID?: string; OutboxState: 'Queued' }>((resolve) => {
+          pendingSends.push(resolve);
+        }),
+    );
+
+    const ctrl = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: data.Accounts,
+      RecipientCandidates: data.RecipientCandidates,
+      Governance: data.Governance,
+      OnBeforeSendMessage: (args) => {
+        if (cancelBefore) args.Cancel = true;
+      },
+      OnPreviewAudience: async (req) => ({
+        Success: true,
+        Recipients: req.Recipients,
+        HasExternalRecipient: req.Recipients.some((r) => r.IsExternal),
+        AudienceHash: 'valid-hash-1',
+      }),
+      OnSendMessage: sendSpy,
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Cancelled BeforeSendMessage clears isSending and re-enables Send
+      const toInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput.value = 'jordan@acme.internal';
+      toInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      const subj = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      subj.value = 'Check cancel';
+      subj.dispatchEvent(new Event('input'));
+      const body = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+      body.value = 'Body text';
+      body.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+      expect(sendSpy).not.toHaveBeenCalled();
+      const sendAfterCancel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!;
+      expect(sendAfterCancel.disabled).toBe(false);
+      expect(sendAfterCancel.textContent).toContain('Send');
+
+      // 2. Session-scoped flag: closing & starting a new send means old session finishing cannot clear new session's flag
+      cancelBefore = false;
+      sendAfterCancel.click();
+      await flushMicrotasks();
+      expect(pendingSends).toHaveLength(1);
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.disabled).toBe(true);
+
+      // Close modal while send #1 is still in flight, reopen, and start send #2
+      ctrl.Close();
+      ctrl.Open();
+      const toInput2 = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput2.value = 'jordan@acme.internal';
+      toInput2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      const subj2 = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      subj2.value = 'Session 2';
+      subj2.dispatchEvent(new Event('input'));
+      const body2 = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+      body2.value = 'Session 2 body';
+      body2.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+      expect(pendingSends).toHaveLength(2);
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.disabled).toBe(true);
+
+      // Session 1 completes -> MUST NOT clear session 2's sending flag or close session 2!
+      pendingSends[0]!({ Success: true, MessageID: 'm-sess-1', OutboxState: 'Queued' });
+      await flushMicrotasks();
+      expect(ctrl.GetIsOpen()).toBe(true);
+      const sess2Btn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!;
+      expect(sess2Btn.disabled).toBe(true);
+      expect(sess2Btn.textContent).toBe('Queueing...');
+
+      // Clicking Send again while session 2 is still in flight MUST NOT start a 3rd send
+      sess2Btn.click();
+      expect(pendingSends).toHaveLength(2);
+
+      // Complete session 2
+      pendingSends[1]!({ Success: true, MessageID: 'm-sess-2', OutboxState: 'Queued' });
+      await flushMicrotasks();
+      expect(ctrl.GetIsOpen()).toBe(false);
+
+      // 3. Validation failure after pre-send preview (server escalates another recipient to external)
+      //    clears isSending, does NOT send, and surfaces the blocking error.
+      let failNextPreview = true;
+      const hostEsc = document.createElement('div');
+      document.body.appendChild(hostEsc);
+      const sendEscSpy = vi.fn();
+      const ctrlEsc = new MJInboxComposeModalController({
+        IsOpen: true,
+        Accounts: data.Accounts,
+        RecipientCandidates: data.RecipientCandidates,
+        Governance: data.Governance,
+        OnPreviewAudience: async (req) => {
+          if (failNextPreview) {
+            failNextPreview = false;
+            throw new Error('initial preview failed');
+          }
+          return {
+            Success: true,
+            Recipients: req.Recipients.map((r) => ({ ...r, IsExternal: true })),
+            HasExternalRecipient: true,
+            AudienceHash: 'escalated-hash-1',
+          };
+        },
+        OnSendMessage: sendEscSpy,
+      });
+      ctrlEsc.Mount(hostEsc);
+      try {
+        const toEsc = hostEsc.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+        toEsc.value = 'elena@memberorg.org, contractor@acme.internal';
+        toEsc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await flushMicrotasks(); // initial preview fails, leaving ServerAudienceHash = null
+
+        const subjEsc = hostEsc.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+        subjEsc.value = 'Escalation check';
+        subjEsc.dispatchEvent(new Event('input'));
+        const bodyEsc = hostEsc.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+        bodyEsc.value = 'Escalation body';
+        bodyEsc.dispatchEvent(new Event('input'));
+        const ackEsc = hostEsc.querySelector<HTMLInputElement>('[data-testid="inbox-compose-external-ack"]')!;
+        ackEsc.checked = true;
+        ackEsc.dispatchEvent(new Event('change'));
+
+        hostEsc.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+        await flushMicrotasks();
+
+        expect(sendEscSpy).not.toHaveBeenCalled();
+        expect(hostEsc.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.textContent).toContain(
+          'Send',
+        );
+        expect(hostEsc.querySelector('[data-testid="inbox-compose-error"]')?.textContent).toContain('Acknowledge');
+      } finally {
+        ctrlEsc.Destroy();
+        hostEsc.remove();
+      }
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('18. Cycle 4 F-3: MJInboxComposerController keeps reply and forward bodies separate across mode switches and makes SetMode a no-op when already active', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const previewSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Recipients: [{ Name: 'Legal', Address: 'legal@outside.io', Role: 'To' as const, IsExternal: true }],
+      HasExternalRecipient: true,
+      AudienceHash: 'hmac-forward-legal',
+    });
+
+    const ctrl = new MJInboxComposerController({
+      Thread: data.Threads[0]!,
+      Governance: data.Governance,
+      CurrentUserAddress: 'amith@acme.internal',
+      OnPreviewAudience: previewSpy,
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Reply -> Forward -> Reply preserves typed reply and NEVER copies forwarded block into reply
+      const replyArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      replyArea.value = 'my typed reply';
+      replyArea.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      const forwardArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      expect(forwardArea.value).toContain('---------- Forwarded message ----------');
+      expect(forwardArea.value).toContain('Elena Vance');
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      const restoredReplyArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      expect(restoredReplyArea.value).toBe('my typed reply');
+      expect(restoredReplyArea.value).not.toContain('Forwarded message');
+
+      // 2. Reply All -> Forward -> Reply All preserves typed Reply All text and NEVER copies forwarded block
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-replyAll"]')!.click();
+      const replyAllArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      replyAllArea.value = 'my typed reply-all message';
+      replyAllArea.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      expect(
+        host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value,
+      ).toContain('---------- Forwarded message ----------');
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-replyAll"]')!.click();
+      const restoredReplyAllArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      expect(restoredReplyAllArea.value).toBe('my typed reply-all message');
+      expect(restoredReplyAllArea.value).not.toContain('Forwarded message');
+
+      // 3. Clicking Forward twice with recipients and a note entered is a no-op (keeps recipients & note!)
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      const fwdToInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+      fwdToInput.value = 'legal@outside.io';
+      fwdToInput.dispatchEvent(new Event('change'));
+      await flushMicrotasks();
+
+      const fwdNoteArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      const customForwardText = `Please review this renewal ASAP.\n${fwdNoteArea.value}`;
+      fwdNoteArea.value = customForwardText;
+      fwdNoteArea.dispatchEvent(new Event('input'));
+
+      const previewCallsBeforeSecondForward = previewSpy.mock.calls.length;
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      ctrl.SetMode('forward');
+
+      expect(ctrl.GetDraftSnapshot()?.Mode).toBe('forward');
+      expect(ctrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['legal@outside.io']);
+      expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!.value).toBe(
+        'legal@outside.io',
+      );
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        customForwardText,
+      );
+      expect(previewSpy.mock.calls.length).toBe(previewCallsBeforeSecondForward);
+
+      // 4. Switching from Forward (with recipients + note) -> Reply -> Forward preserves BOTH!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        'my typed reply-all message',
+      );
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      expect(ctrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['legal@outside.io']);
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        customForwardText,
+      );
+
+      // 5. Empty Reply -> Forward -> Reply keeps Reply empty (never leaks generated forward block)
+      ctrl.Update({ Thread: data.Threads[1]! });
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe('');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toContain(
+        '---------- Forwarded message ----------',
+      );
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe('');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

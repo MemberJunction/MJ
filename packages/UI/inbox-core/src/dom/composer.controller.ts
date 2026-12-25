@@ -54,12 +54,27 @@ export interface InboxComposerControllerOptions {
   OnDraftReply?: (request: InboxDraftRequestModel) => Promise<InboxDraftResultModel>;
 }
 
+interface SavedForwardModeState {
+  BodyPlainText: string;
+  To: InboxComposerDraftState['To'];
+  CC: InboxComposerDraftState['CC'];
+  BCC: InboxComposerDraftState['BCC'];
+  ExternalAcknowledged: boolean;
+  ServerAudienceHash: string | null;
+}
+
+interface ThreadModeMemory {
+  ReplyBody: string;
+  ForwardState: SavedForwardModeState | null;
+}
+
 /** Standalone L1 Vanilla DOM inline Reply / Reply All / Forward Composer controller. */
 export class MJInboxComposerController {
   private container: HTMLElement | null = null;
   private options: InboxComposerControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
   private readonly draftsByThread = new Map<string, InboxComposerDraftState>();
+  private readonly modeMemoryByThread = new Map<string, ThreadModeMemory>();
   private draft: InboxComposerDraftState | null = null;
   private lastThreadId: string | null = null;
   private statusNotice: string | null = null;
@@ -173,6 +188,8 @@ export class MJInboxComposerController {
 
   public SetMode(mode: 'reply' | 'replyAll' | 'forward'): void {
     if (!this.options.Thread || this.isActiveThreadSending()) return;
+    if (this.draft?.Mode === mode) return;
+
     this.previewSeq++;
     this.isPreviewingAudience = false;
     const activeKey = this.options.Thread.ID.toLowerCase();
@@ -180,35 +197,33 @@ export class MJInboxComposerController {
       activeKey,
       (this.draftRequestSeqByThread.get(activeKey) ?? 0) + 1,
     );
-    const prevBody = this.draft?.BodyPlainText ?? '';
-    const nextDraft = CreateThreadReplyDraft(
-      this.options.Thread,
-      mode,
-      this.options.CurrentUserAddress,
-      this.options.AccountAddress,
-    );
-    // Preserve typed user text when switching between reply and replyAll.
-    if (prevBody.trim() && mode !== 'forward') {
-      nextDraft.BodyPlainText = prevBody;
-    }
-    // Always clear stale audience hash when switching away from canonical Reply.
-    if (mode !== 'reply') {
-      nextDraft.ServerAudienceHash = null;
-    }
+
+    const memory = this.captureCurrentModeIntoMemory(activeKey);
+    const nextDraft = this.buildDraftForMode(this.options.Thread, mode, memory);
     this.draft = nextDraft;
     this.statusNotice = null;
     this.saveActiveDraft();
     this.Render();
-    if (mode === 'replyAll' && nextDraft.To.length + nextDraft.CC.length > 0) {
+    if (
+      (mode === 'replyAll' || mode === 'forward') &&
+      nextDraft.To.length + nextDraft.CC.length + nextDraft.BCC.length > 0 &&
+      !nextDraft.ServerAudienceHash
+    ) {
       void this.refreshAudiencePreview();
     }
   }
 
-  public InsertDraftText(text: string): void {
-    if (!this.draft) return;
+  public InsertDraftText(text: string, expectedThreadID?: string | null): boolean {
+    if (!this.draft) return false;
+    if (expectedThreadID !== undefined) {
+      if (!expectedThreadID || !InboxIdsEqual(this.draft.ThreadID, expectedThreadID)) {
+        return false;
+      }
+    }
     this.draft = { ...this.draft, BodyPlainText: text };
     this.saveActiveDraft();
     this.Render();
+    return true;
   }
 
   public FocusEditor(): void {
@@ -298,6 +313,70 @@ export class MJInboxComposerController {
 
   private isActiveThreadSending(): boolean {
     return Boolean(this.lastThreadId && this.sendingThreadKeys.has(this.lastThreadId.toLowerCase()));
+  }
+
+  private captureCurrentModeIntoMemory(threadKey: string): ThreadModeMemory {
+    const existing = this.modeMemoryByThread.get(threadKey) ?? {
+      ReplyBody: '',
+      ForwardState: null,
+    };
+    if (this.draft) {
+      if (this.draft.Mode === 'forward') {
+        existing.ForwardState = {
+          BodyPlainText: this.draft.BodyPlainText,
+          To: [...this.draft.To],
+          CC: [...this.draft.CC],
+          BCC: [...this.draft.BCC],
+          ExternalAcknowledged: this.draft.ExternalAcknowledged,
+          ServerAudienceHash: this.draft.ServerAudienceHash,
+        };
+      } else {
+        existing.ReplyBody = this.draft.BodyPlainText;
+      }
+    }
+    this.modeMemoryByThread.set(threadKey, existing);
+    return existing;
+  }
+
+  private buildDraftForMode(
+    thread: InboxThreadModel,
+    mode: 'reply' | 'replyAll' | 'forward',
+    memory: ThreadModeMemory,
+  ): InboxComposerDraftState {
+    const nextDraft = CreateThreadReplyDraft(
+      thread,
+      mode,
+      this.options.CurrentUserAddress,
+      this.options.AccountAddress,
+    );
+    if (mode === 'forward') {
+      const savedForward = memory.ForwardState;
+      const hasSavedForwardContent =
+        savedForward !== null &&
+        (savedForward.BodyPlainText.trim().length > 0 ||
+          savedForward.To.length > 0 ||
+          savedForward.CC.length > 0 ||
+          savedForward.BCC.length > 0);
+      if (hasSavedForwardContent) {
+        return {
+          ...nextDraft,
+          BodyPlainText: savedForward.BodyPlainText,
+          To: [...savedForward.To],
+          CC: [...savedForward.CC],
+          BCC: [...savedForward.BCC],
+          ExternalAcknowledged: savedForward.ExternalAcknowledged,
+          ServerAudienceHash: savedForward.ServerAudienceHash,
+        };
+      }
+      return { ...nextDraft, ServerAudienceHash: null };
+    }
+
+    // Restore the thread's saved reply text (never copy a generated forward block into a reply).
+    return {
+      ...nextDraft,
+      BodyPlainText: memory.ReplyBody,
+      ServerAudienceHash: mode === 'reply' ? nextDraft.ServerAudienceHash : null,
+    };
   }
 
   private saveActiveDraft(): void {
@@ -752,6 +831,7 @@ export class MJInboxComposerController {
         (this.draftRequestSeqByThread.get(targetKey) ?? 0) + 1,
       );
       this.draftsByThread.delete(targetKey);
+      this.modeMemoryByThread.delete(targetKey);
       if (stillActive && this.options.Thread) {
         this.draft = CreateThreadReplyDraft(
           this.options.Thread,

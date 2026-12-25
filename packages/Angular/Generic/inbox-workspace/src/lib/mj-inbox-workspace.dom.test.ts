@@ -2154,4 +2154,235 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
     fixture.destroy();
   });
+
+  async function runCycle4F1SlotSwitchCase(
+    t2SlotBehavior: 'never-resolves' | 'throws',
+  ): Promise<void> {
+    const baseThreads: InboxThreadRow[] = [
+      {
+        ID: 't-1',
+        AccountID: 'acct-1',
+        Subject: 'Thread One',
+        Snippet: 'First thread snippet',
+        LastMessageAt: '2026-12-25T10:00:00.000Z',
+        MessageCount: 1,
+        IsRead: true,
+        IsStarred: false,
+        NeedsReply: true,
+        SnoozedUntil: null,
+        IsExternalAudience: false,
+        PromotionState: 'None',
+        Status: 'Open',
+      },
+      {
+        ID: 't-2',
+        AccountID: 'acct-1',
+        Subject: 'Thread Two',
+        Snippet: 'Second thread snippet',
+        LastMessageAt: '2026-12-25T09:00:00.000Z',
+        MessageCount: 1,
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: true,
+        SnoozedUntil: null,
+        IsExternalAudience: false,
+        PromotionState: 'None',
+        Status: 'Open',
+      },
+    ];
+
+    let failT1Refresh = false;
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify(baseThreads),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 2,
+            },
+          };
+        case 'Inbox.GetThread': {
+          const tid = String(input['ThreadID']);
+          const row = baseThreads.find((t) => t.ID === tid)!;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify(row),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: `m-${tid}`,
+                  ThreadID: tid,
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: tid === 't-1' ? 'Alice One' : 'Bob Two',
+                  SenderAddress: tid === 't-1' ? 'alice@acme.internal' : 'bob@acme.internal',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Test', Address: 'test@acme.internal', Role: 'To', IsExternal: false },
+                  ]),
+                  Subject: row.Subject,
+                  BodyPlainText: tid === 't-1' ? 'Body for thread 1' : 'Body for thread 2',
+                  BodyHTML: null,
+                  AttachmentsJSON: null,
+                  SentAt: null,
+                  ReceivedAt: row.LastMessageAt,
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  OutboxSendsAt: null,
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        }
+        case 'Inbox.GetAgentSlotContributions': {
+          const tid = input['ThreadID'] as string | undefined;
+          if (tid === 't-2') {
+            if (t2SlotBehavior === 'never-resolves') {
+              return new Promise<RemoteOpResult<unknown>>(() => undefined);
+            }
+            throw new Error('Agent extension error on t-2');
+          }
+          if (tid === 't-1' && failT1Refresh) {
+            throw new Error('Transient error refreshing t-1');
+          }
+          if (tid === 't-1') {
+            return {
+              Success: true,
+              ResultCode: 'SUCCESS',
+              Output: {
+                ContributionsJSON: JSON.stringify({
+                  InlineThreadSlot: [
+                    {
+                      ExtensionDriverClass: 'DemoDraftExt',
+                      Slot: 'InlineThreadSlot',
+                      Title: 'Slots for t-1',
+                      ActionLabel: 'Insert AI Draft',
+                      ActionDraftText: 'AI draft about t-1',
+                    },
+                  ],
+                }),
+              },
+            };
+          }
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        }
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+
+    try {
+      await comp.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.textContent).toContain('Body for thread 1');
+      expect(el.querySelector('[data-testid="inbox-slot-inline-thread"]')?.textContent).toContain(
+        'Slots for t-1',
+      );
+      const staleT1InsertBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-slot-insert-draft"]')!;
+      expect(staleT1InsertBtn).not.toBeNull();
+
+      // Same-thread slot reload failure on t-1 preserves t-1's already-loaded valid slots
+      failT1Refresh = true;
+      await comp.WorkspaceCallbacks.OnRetryHydrateThread?.('t-1');
+      fixture.detectChanges();
+      expect(comp.WorkspaceData.SlotContributions[0]?.Title).toBe('Slots for t-1');
+      failT1Refresh = false;
+
+      // Switch to t-2 and type user's own reply while t-2's slot request either hangs forever or throws
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-t-2"]')!.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const t2Area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      t2Area.value = 'my own reply to Bob';
+      t2Area.dispatchEvent(new Event('input'));
+
+      // Reader shows t-2, NO t-1 slot or insert button is rendered, and WorkspaceData slots are cleared!
+      expect(el.textContent).toContain('Body for thread 2');
+      expect(comp.WorkspaceData.SlotContributions).toEqual([]);
+      expect(el.querySelector('[data-testid="inbox-slot-top-banner"]')?.childElementCount).toBe(0);
+      expect(el.querySelector('[data-testid="inbox-slot-inline-thread"]')?.childElementCount).toBe(0);
+      expect(el.querySelector('[data-testid="inbox-slot-right-rail"]')?.childElementCount).toBe(0);
+      expect(el.textContent).not.toContain('Slots for t-1');
+      expect(el.querySelector('[data-testid="inbox-slot-insert-draft"]')).toBeNull();
+
+      // Even clicking a detached stale t-1 insert button reference leaves t-2 composer text completely untouched!
+      staleT1InsertBtn.click();
+      expect(
+        el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value,
+      ).toBe('my own reply to Bob');
+    } finally {
+      fixture.destroy();
+    }
+  }
+
+  it('Cycle 4 F-1 (pending): clears t-1 agent slots and insert-draft button immediately when t-2 slot request never resolves', async () => {
+    await runCycle4F1SlotSwitchCase('never-resolves');
+  });
+
+  it('Cycle 4 F-1 (throws): clears t-1 agent slots and insert-draft button when t-2 slot request throws while leaving t-2 composer unchanged', async () => {
+    await runCycle4F1SlotSwitchCase('throws');
+  });
 });

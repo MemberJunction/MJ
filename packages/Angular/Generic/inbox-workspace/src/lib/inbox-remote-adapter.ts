@@ -290,6 +290,7 @@ interface ServerSlotContributionItem {
   ExtensionDriverClass?: string;
   Slot?: InboxUISlotName;
   Title?: string;
+  ThreadID?: string | null;
   Summary?: string;
   Severity?: 'Info' | 'Warning' | 'Action';
   ActionLabel?: string;
@@ -431,6 +432,7 @@ export function MapEntityLinkState(
  */
 export function ParseSlotContributionsJSON(
   json: string | undefined | null,
+  scopedThreadID?: string | null,
 ): InboxSlotContributionModel[] {
   if (!json || !json.trim()) return [];
   let parsed: unknown;
@@ -458,10 +460,12 @@ export function ParseSlotContributionsJSON(
       typeof item.Payload?.['ActionDraftText'] === 'string'
         ? item.Payload['ActionDraftText']
         : undefined;
+    const resolvedThreadID = item.ThreadID !== undefined ? item.ThreadID : scopedThreadID;
     out.push({
       ExtensionDriverClass: item.ExtensionDriverClass,
       Slot: slot,
       Title: item.Title,
+      ...(resolvedThreadID !== undefined ? { ThreadID: resolvedThreadID } : {}),
       Summary: item.Summary,
       Severity: item.Severity,
       ActionLabel: item.ActionLabel ?? payloadActionLabel,
@@ -844,7 +848,7 @@ export class InboxRemoteDataAdapter {
     );
 
     const slotContributions = slotsRes.Success
-      ? ParseSlotContributionsJSON(slotsRes.Output?.ContributionsJSON)
+      ? ParseSlotContributionsJSON(slotsRes.Output?.ContributionsJSON, null)
       : [];
 
     const [candidates, promotionTargets] = await Promise.all([
@@ -865,6 +869,7 @@ export class InboxRemoteDataAdapter {
       TriagePromptOptions: promptOptions.Triage,
       DraftPromptOptions: promptOptions.Draft,
       SlotContributions: slotContributions,
+      SlotContributionsThreadID: null,
       LoadError: null,
     };
   }
@@ -960,9 +965,9 @@ export class InboxRemoteDataAdapter {
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
-      return [];
+      throw new Error(res.ErrorMessage ?? 'Failed to load agent slot contributions.');
     }
-    return ParseSlotContributionsJSON(res.Output.ContributionsJSON);
+    return ParseSlotContributionsJSON(res.Output.ContributionsJSON, threadID ?? null);
   }
 
   /** Request server-authoritative recipient classification and HMAC-SHA-256 `AudienceHash`. */

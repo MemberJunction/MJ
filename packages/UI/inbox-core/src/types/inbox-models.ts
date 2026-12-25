@@ -357,6 +357,8 @@ export interface InboxSlotContributionModel {
   ExtensionDriverClass: string;
   Slot: InboxUISlotName;
   Title: string;
+  /** Originating thread ID when scoped to a thread (`null` = no thread selected; `undefined` = unscoped/static). */
+  ThreadID?: string | null;
   Summary?: string;
   Severity?: 'Info' | 'Warning' | 'Action';
   ActionLabel?: string;
@@ -494,6 +496,8 @@ export interface InboxWorkspaceData {
   TriagePromptOptions: InboxPromptOptionModel[];
   DraftPromptOptions: InboxPromptOptionModel[];
   SlotContributions: InboxSlotContributionModel[];
+  /** Thread ID that `SlotContributions` were loaded for (`null` = global/no thread; `undefined` = unscoped/static). */
+  SlotContributionsThreadID?: string | null;
   InitialView?: InboxViewKey;
   InitialChannelID?: string | null;
   InitialThreadID?: string | null;

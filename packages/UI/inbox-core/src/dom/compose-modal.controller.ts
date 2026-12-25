@@ -102,10 +102,14 @@ export class MJInboxComposeModalController {
   private searchSeq: Record<RecipientRoleKey, number> = { To: 0, CC: 0, BCC: 0 };
   private previewSeq = 0;
   private sendSessionSeq = 0;
+  private sendingSessionSeq: number | null = null;
   private isPreviewingAudience = false;
   private errorMessage: string | null = null;
-  private isSending = false;
   private isDestroyed = false;
+
+  private get isSending(): boolean {
+    return this.sendingSessionSeq !== null && this.sendingSessionSeq === this.sendSessionSeq;
+  }
 
   constructor(options: InboxComposeModalControllerOptions) {
     this.options = {
@@ -137,6 +141,11 @@ export class MJInboxComposeModalController {
     // Only reset draft when opening fresh from closed state — NEVER clobber an open Compose draft!
     if (!wasOpen && this.options.IsOpen) {
       this.resetDraft();
+    } else if (wasOpen && !this.options.IsOpen) {
+      this.previewSeq++;
+      this.sendSessionSeq++;
+      this.sendingSessionSeq = null;
+      this.isPreviewingAudience = false;
     } else if (!this.draft.AccountID && this.options.Accounts[0]) {
       this.draft = { ...this.draft, AccountID: this.options.Accounts[0].ID };
     }
@@ -157,6 +166,7 @@ export class MJInboxComposeModalController {
   public Close(): void {
     this.previewSeq++;
     this.sendSessionSeq++;
+    this.sendingSessionSeq = null;
     this.isPreviewingAudience = false;
     this.options.IsOpen = false;
     this.Render();
@@ -200,6 +210,7 @@ export class MJInboxComposeModalController {
     this.isDestroyed = true;
     this.previewSeq++;
     this.sendSessionSeq++;
+    this.sendingSessionSeq = null;
     this.clearDynamicHosts();
     if (this.container) {
       ClearEl(this.container);
@@ -227,6 +238,7 @@ export class MJInboxComposeModalController {
   private resetDraft(): void {
     this.previewSeq++;
     this.sendSessionSeq++;
+    this.sendingSessionSeq = null;
     this.searchSeq = {
       To: this.searchSeq.To + 1,
       CC: this.searchSeq.CC + 1,
@@ -236,8 +248,15 @@ export class MJInboxComposeModalController {
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
     this.errorMessage = null;
-    this.isSending = false;
     this.isPreviewingAudience = false;
+  }
+
+  private clearSendingIfSession(sessionSeq: number): boolean {
+    if (this.sendingSessionSeq !== sessionSeq) {
+      return false;
+    }
+    this.sendingSessionSeq = null;
+    return true;
   }
 
   private buildHeader(doc: Document): HTMLElement {
@@ -898,6 +917,9 @@ export class MJInboxComposeModalController {
     if (!btn) return;
     const validation = ValidateComposerDraft(this.draft, this.options.Governance);
     btn.disabled = !this.canAttemptSend(validation);
+    btn.textContent = this.isSending
+      ? 'Queueing...'
+      : `Send (${this.options.Governance.EffectivePolicy.UndoWindowSeconds}s Undo)`;
   }
 
   private commitPendingRecipientsBeforeSend(): {
@@ -975,56 +997,72 @@ export class MJInboxComposeModalController {
     // Commit any valid typed recipient addresses and block Send if uncommitted text remains.
     const commitResult = this.commitPendingRecipientsBeforeSend();
     if (commitResult.UncommittedError) {
-      this.errorMessage = commitResult.UncommittedError;
-      if (this.container) {
-        this.renderErrorInPlace(this.container.ownerDocument);
-      }
-      if (commitResult.CommittedAny) {
-        void this.refreshAudiencePreview();
-      }
+      this.showValidationBlockingError(commitResult.UncommittedError, commitResult.CommittedAny);
       return;
     }
 
     let validation = ValidateComposerDraft(this.draft, this.options.Governance);
     if (!validation.CanSend) {
-      this.errorMessage = validation.BlockingReason;
-      if (this.container) {
-        this.renderErrorInPlace(this.container.ownerDocument);
-      }
-      if (commitResult.CommittedAny) {
-        void this.refreshAudiencePreview();
-      }
+      this.showValidationBlockingError(validation.BlockingReason, commitResult.CommittedAny);
       return;
     }
 
-    // Fetch a fresh server HMAC AudienceHash before external sends when none is cached yet.
-    if (validation.HasExternalRecipients && !validation.EffectiveAudienceHash && this.options.OnPreviewAudience) {
-      await this.refreshAudiencePreview();
-      if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
-        return;
-      }
-      validation = ValidateComposerDraft(this.draft, this.options.Governance);
-      if (!validation.CanSend) {
-        this.errorMessage = validation.BlockingReason;
-        if (this.container) {
-          this.renderErrorInPlace(this.container.ownerDocument);
-        }
-        return;
-      }
-    }
-
-    const payload = BuildComposeSubmission(this.draft, validation);
-    const before = new BeforeSendMessageEventArgs(payload);
-    this.options.OnBeforeSendMessage?.(before);
-    if (before.Cancel) return;
-
-    this.isSending = true;
+    // Lock the send session and disable Send BEFORE awaiting any pre-send audience preview.
+    this.sendingSessionSeq = sessionSeq;
     this.errorMessage = null;
     this.Render();
 
-    let result: InboxSendResultModel;
     try {
-      result = this.options.OnSendMessage
+      if (
+        validation.HasExternalRecipients &&
+        !validation.EffectiveAudienceHash &&
+        this.options.OnPreviewAudience
+      ) {
+        await this.refreshAudiencePreview();
+        if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
+          return;
+        }
+        validation = ValidateComposerDraft(this.draft, this.options.Governance);
+        if (!validation.CanSend) {
+          this.errorMessage = validation.BlockingReason;
+          return;
+        }
+      }
+
+      const payload = BuildComposeSubmission(this.draft, validation);
+      const before = new BeforeSendMessageEventArgs(payload);
+      this.options.OnBeforeSendMessage?.(before);
+      if (before.Cancel) return;
+
+      const result = await this.dispatchComposeSubmission(payload);
+      this.clearSendingIfSession(sessionSeq);
+      if (this.isDestroyed) return;
+      this.options.OnAfterSendMessage?.(new AfterSendMessageEventArgs(payload, result));
+      if (sessionSeq !== this.sendSessionSeq) return;
+      this.applyComposeSendResult(result);
+    } finally {
+      const wasCleared = this.clearSendingIfSession(sessionSeq);
+      if (wasCleared && !this.isDestroyed && sessionSeq === this.sendSessionSeq && this.options.IsOpen) {
+        this.Render();
+      }
+    }
+  }
+
+  private showValidationBlockingError(message: string | null, shouldRefreshPreview: boolean): void {
+    this.errorMessage = message;
+    if (this.container) {
+      this.renderErrorInPlace(this.container.ownerDocument);
+    }
+    if (shouldRefreshPreview) {
+      void this.refreshAudiencePreview();
+    }
+  }
+
+  private async dispatchComposeSubmission(
+    payload: InboxComposeSubmission,
+  ): Promise<InboxSendResultModel> {
+    try {
+      return this.options.OnSendMessage
         ? await this.options.OnSendMessage(payload)
         : {
             Success: true,
@@ -1036,35 +1074,31 @@ export class MJInboxComposeModalController {
             AudienceHash: payload.ExpectedAudienceHash ?? undefined,
           };
     } catch (err) {
-      result = {
+      return {
         Success: false,
         OutboxState: 'None',
         ErrorMessage: err instanceof Error ? err.message : String(err),
       };
     }
+  }
 
-    this.isSending = false;
-    if (this.isDestroyed) return;
-    this.options.OnAfterSendMessage?.(new AfterSendMessageEventArgs(payload, result));
-    if (sessionSeq !== this.sendSessionSeq) {
-      return;
-    }
+  private applyComposeSendResult(result: InboxSendResultModel): void {
     if (result.Success) {
       this.resetDraft();
       this.Close();
-    } else {
-      if (result.AudienceHash) {
-        this.draft = {
-          ...this.draft,
-          ServerAudienceHash: result.AudienceHash,
-          ExternalAcknowledged: false,
-        };
-        this.errorMessage = `${result.ErrorMessage ?? 'Please confirm the verified external audience'} — re-check Acknowledge external audience and click Send again.`;
-      } else {
-        this.errorMessage = result.ErrorMessage ?? 'Failed to queue message.';
-      }
-      this.Render();
+      return;
     }
+    if (result.AudienceHash) {
+      this.draft = {
+        ...this.draft,
+        ServerAudienceHash: result.AudienceHash,
+        ExternalAcknowledged: false,
+      };
+      this.errorMessage = `${result.ErrorMessage ?? 'Please confirm the verified external audience'} — re-check Acknowledge external audience and click Send again.`;
+    } else {
+      this.errorMessage = result.ErrorMessage ?? 'Failed to queue message.';
+    }
+    this.Render();
   }
 }
 
