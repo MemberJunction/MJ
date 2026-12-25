@@ -789,11 +789,16 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     errFixture.destroy();
   });
 
-  it('F-14: discards stale out-of-order hydration responses when user switches threads rapidly', async () => {
+  it('F-14: per-thread hydration keeps other threads intact, discards stale same-thread hydration, and discards stale slots on rapid thread switch', async () => {
     let resolveSlowFirst!: (val: RemoteOpResult<unknown>) => void;
     const slowFirstPromise = new Promise<RemoteOpResult<unknown>>((resolve) => {
       resolveSlowFirst = resolve;
     });
+    let resolveSlowSlot!: (val: RemoteOpResult<unknown>) => void;
+    const slowSlotPromise = new Promise<RemoteOpResult<unknown>>((resolve) => {
+      resolveSlowSlot = resolve;
+    });
+    let slowGetThreadCalls = 0;
 
     const provider = createMockProvider(async (key, input) => {
       switch (key) {
@@ -874,7 +879,41 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
           };
         case 'Inbox.GetThread':
           if (input['ThreadID'] === 't-slow') {
-            return slowFirstPromise;
+            slowGetThreadCalls++;
+            if (slowGetThreadCalls === 1) {
+              return slowFirstPromise;
+            }
+            return {
+              Success: true,
+              ResultCode: 'SUCCESS',
+              Output: {
+                Found: true,
+                ThreadJSON: JSON.stringify({ ID: 't-slow', Subject: 'Slow Thread', Status: 'Open' }),
+                MessagesJSON: JSON.stringify([
+                  {
+                    ID: 'm-slow-v2',
+                    ThreadID: 't-slow',
+                    Direction: 'Inbound',
+                    MessageKind: 'Original',
+                    SenderName: 'Fresh Sender',
+                    SenderAddress: 'fresh@acme.internal',
+                    RecipientsJSON: '[]',
+                    Subject: 'Slow Thread',
+                    BodyPlainText: 'Fresh v2 body',
+                    BodyHTML: null,
+                    AttachmentsJSON: null,
+                    SentAt: null,
+                    ReceivedAt: '2026-12-25T10:05:00.000Z',
+                    IsDraft: false,
+                    OutboxState: 'None',
+                    OutboxSendsAt: null,
+                  },
+                ]),
+                LinksJSON: '[]',
+                ReanchoredLinksJSON: '[]',
+                TagsJSON: '[]',
+              },
+            };
           }
           return {
             Success: true,
@@ -916,7 +955,24 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
             Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
           };
         case 'Inbox.GetAgentSlotContributions':
-          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+          if (input['ThreadID'] === 't-slow') {
+            return slowSlotPromise;
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ContributionsJSON: JSON.stringify({
+                TopBannerSlot: [
+                  {
+                    ExtensionDriverClass: 'DemoExt',
+                    Slot: 'TopBannerSlot',
+                    Title: `Slots for ${String(input['ThreadID'] ?? 'none')}`,
+                  },
+                ],
+              }),
+            },
+          };
         default:
           return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
       }
@@ -932,8 +988,13 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     // Before t-slow resolves, user navigates to t-fast
     fixture.componentInstance.ApplyNavigationState({ SelectedThreadID: 't-fast' });
     await flushMicrotasks();
+    fixture.detectChanges();
 
-    // Now the stale t-slow response arrives late — MUST be discarded!
+    // Trigger a newer forced rehydration for t-slow while t-slow v1 is still pending
+    await fixture.componentInstance.WorkspaceCallbacks.OnRetryHydrateThread?.('t-slow');
+    await flushMicrotasks();
+
+    // Now stale t-slow v1 hydration and stale t-slow slots arrive late -> BOTH MUST be discarded!
     resolveSlowFirst({
       Success: true,
       ResultCode: 'SUCCESS',
@@ -950,7 +1011,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
             SenderAddress: 'stale@acme.internal',
             RecipientsJSON: '[]',
             Subject: 'Slow Thread',
-            BodyPlainText: 'Stale body',
+            BodyPlainText: 'Stale v1 body',
             BodyHTML: null,
             AttachmentsJSON: null,
             SentAt: null,
@@ -965,6 +1026,17 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
         TagsJSON: '[]',
       },
     });
+    resolveSlowSlot({
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Output: {
+        ContributionsJSON: JSON.stringify({
+          TopBannerSlot: [
+            { ExtensionDriverClass: 'DemoExt', Slot: 'TopBannerSlot', Title: 'Slots for t-slow' },
+          ],
+        }),
+      },
+    });
     await refreshPromise;
     await flushMicrotasks();
     fixture.detectChanges();
@@ -972,7 +1044,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     const fastThread = fixture.componentInstance.WorkspaceData.Threads.find((t) => t.ID === 't-fast')!;
     const slowThread = fixture.componentInstance.WorkspaceData.Threads.find((t) => t.ID === 't-slow')!;
     expect(fastThread.Messages[0]?.BodyPlainText).toBe('Fast body loaded');
-    expect(slowThread.Messages).toHaveLength(0);
+    expect(slowThread.Messages[0]?.BodyPlainText).toBe('Fresh v2 body');
+    expect(fixture.componentInstance.WorkspaceData.SlotContributions[0]?.Title).toBe('Slots for t-fast');
     fixture.destroy();
   });
 
@@ -1614,6 +1687,470 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     expect(comp.WorkspaceData.Threads[0]?.Messages).toHaveLength(3);
     expect(comp.WorkspaceData.Threads[0]?.AudienceHash).toBe('hmac-hash-v3');
     expect(el.textContent).toContain('Brand new inbound follow-up after reload!');
+
+    fixture.destroy();
+  });
+
+  it('Cycle 3 F-3: Undo toast and Cancel confirmation appear immediately even when post-send list, thread, and slot refreshes never resolve', async () => {
+    let hangOutboundRefreshes = false;
+    const neverResolving = <T,>() => new Promise<T>(() => undefined);
+
+    const provider = createMockProvider(async (key) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          if (hangOutboundRefreshes) {
+            return neverResolving<RemoteOpResult<unknown>>();
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 't-1',
+                  AccountID: 'acct-1',
+                  Subject: 'Immediate Undo Thread',
+                  Snippet: 'Hello',
+                  LastMessageAt: '2026-12-25T10:00:00.000Z',
+                  MessageCount: 1,
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  SnoozedUntil: null,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  Status: 'Open',
+                },
+              ]),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          if (hangOutboundRefreshes) {
+            return neverResolving<RemoteOpResult<unknown>>();
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 't-1',
+                AccountID: 'acct-1',
+                Subject: 'Immediate Undo Thread',
+                Snippet: 'Hello',
+                LastMessageAt: '2026-12-25T10:00:00.000Z',
+                MessageCount: 1,
+                IsRead: true,
+                IsStarred: false,
+                NeedsReply: true,
+                SnoozedUntil: null,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                Status: 'Open',
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'm-1',
+                  ThreadID: 't-1',
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: 'Jordan Lee',
+                  SenderAddress: 'jordan@acme.internal',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Test', Address: 'test@acme.internal', Role: 'To', IsExternal: false },
+                  ]),
+                  Subject: 'Immediate Undo Thread',
+                  BodyPlainText: 'Initial note.',
+                  BodyHTML: null,
+                  AttachmentsJSON: null,
+                  SentAt: null,
+                  ReceivedAt: '2026-12-25T10:00:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  OutboxSendsAt: null,
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          if (hangOutboundRefreshes) {
+            return neverResolving<RemoteOpResult<unknown>>();
+          }
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        case 'Inbox.ReplyToThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: 't-1',
+              MessageID: 'm-outbox-immediate-1',
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+            },
+          };
+        case 'Inbox.CancelUndoOutbox':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              EffectivePolicyJSON: JSON.stringify({ UndoWindowSeconds: 10 }),
+              LockedByTierJSON: '{}',
+              AppliedPolicyIDsJSON: '[]',
+            },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    await comp.Refresh();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // Hang ALL post-send refreshes (ListThreads, GetThread, GetAgentSlotContributions)
+    hangOutboundRefreshes = true;
+
+    const el = fixture.nativeElement as HTMLElement;
+    const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+    area.value = 'Urgent reply needing immediate Undo!';
+    area.dispatchEvent(new Event('input'));
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // Undo toast MUST appear immediately and composer must NOT remain stuck on 'Queueing...'
+    const undoBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]');
+    expect(undoBtn).not.toBeNull();
+    expect(el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')?.textContent).not.toBe(
+      'Queueing...',
+    );
+
+    // Clicking Undo MUST confirm cancellation immediately even while refreshes hang forever
+    undoBtn!.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain(
+      'Send cancelled before dispatch.',
+    );
+
+    fixture.destroy();
+  });
+
+  it('Cycle 3 F-4: switching threads during post-reply refresh shows the new thread messages and slots without cross-thread discard', async () => {
+    let deferPostReplyList = false;
+    let resolvePostReplyList: ((val: RemoteOpResult<unknown>) => void) | null = null;
+    let deferT2Hydration = false;
+    let resolveT2Hydration: (() => void) | null = null;
+    let replySent = false;
+
+    const baseThreads: InboxThreadRow[] = [
+      {
+        ID: 't-1',
+        AccountID: 'acct-1',
+        Subject: 'Thread One',
+        Snippet: 'First thread snippet',
+        LastMessageAt: '2026-12-25T10:00:00.000Z',
+        MessageCount: 1,
+        IsRead: true,
+        IsStarred: false,
+        NeedsReply: true,
+        SnoozedUntil: null,
+        IsExternalAudience: false,
+        PromotionState: 'None',
+        Status: 'Open',
+      },
+      {
+        ID: 't-2',
+        AccountID: 'acct-1',
+        Subject: 'Thread Two',
+        Snippet: 'Second thread snippet',
+        LastMessageAt: '2026-12-25T09:00:00.000Z',
+        MessageCount: 1,
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: true,
+        SnoozedUntil: null,
+        IsExternalAudience: false,
+        PromotionState: 'None',
+        Status: 'Open',
+      },
+    ];
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads': {
+          const listPayload: RemoteOpResult<unknown> = {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify(
+                baseThreads.map((t) =>
+                  t.ID === 't-1' && replySent
+                    ? { ...t, MessageCount: 2, LastMessageAt: '2026-12-25T10:05:00.000Z' }
+                    : t,
+                ),
+              ),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 2,
+            },
+          };
+          if (deferPostReplyList) {
+            return new Promise<RemoteOpResult<unknown>>((resolve) => {
+              resolvePostReplyList = () => resolve(listPayload);
+            });
+          }
+          return listPayload;
+        }
+        case 'Inbox.GetThread': {
+          const tid = String(input['ThreadID']);
+          const row = baseThreads.find((t) => t.ID === tid)!;
+          const messages: InboxMessageRow[] = [
+            {
+              ID: `m-${tid}-1`,
+              ThreadID: tid,
+              Direction: 'Inbound',
+              MessageKind: 'Original',
+              SenderName: tid === 't-1' ? 'Alice One' : 'Bob Two',
+              SenderAddress: tid === 't-1' ? 'alice@acme.internal' : 'bob@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Test', Address: 'test@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: row.Subject,
+              BodyPlainText: tid === 't-1' ? 'Body for thread 1' : 'Body for thread 2',
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: null,
+              ReceivedAt: row.LastMessageAt,
+              IsDraft: false,
+              OutboxState: 'None',
+              OutboxSendsAt: null,
+            },
+          ];
+          if (tid === 't-1' && replySent) {
+            messages.push({
+              ID: 'm-t1-reply',
+              ThreadID: 't-1',
+              Direction: 'Outbound',
+              MessageKind: 'Reply',
+              SenderName: 'Test User',
+              SenderAddress: 'test@acme.internal',
+              RecipientsJSON: '[]',
+              Subject: 'Re: Thread One',
+              BodyPlainText: 'Reply sent to thread 1',
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: '2026-12-25T10:05:00.000Z',
+              ReceivedAt: '2026-12-25T10:05:00.000Z',
+              IsDraft: false,
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: null,
+            });
+          }
+          const threadPayload: RemoteOpResult<unknown> = {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify(row),
+              MessagesJSON: JSON.stringify(messages),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+          if (tid === 't-2' && deferT2Hydration) {
+            return new Promise<RemoteOpResult<unknown>>((resolve) => {
+              resolveT2Hydration = () => resolve(threadPayload);
+            });
+          }
+          return threadPayload;
+        }
+        case 'Inbox.ReplyToThread':
+          replySent = true;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: 't-1',
+              MessageID: 'm-t1-reply',
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+            },
+          };
+        case 'Inbox.GetAgentSlotContributions': {
+          const tid = String(input['ThreadID'] ?? 'none');
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ContributionsJSON: JSON.stringify({
+                TopBannerSlot: [
+                  {
+                    ExtensionDriverClass: 'DemoExt',
+                    Slot: 'TopBannerSlot',
+                    Title: `Slots for ${tid}`,
+                  },
+                ],
+              }),
+            },
+          };
+        }
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    await comp.Refresh();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Body for thread 1');
+    expect(el.querySelector('[data-testid="inbox-slot-top-banner"]')?.textContent).toContain('Slots for t-1');
+
+    // Defer post-reply ListThreads AND t-2 hydration so t-1 forced rehydration overlaps t-2's in-flight hydration!
+    deferPostReplyList = true;
+    deferT2Hydration = true;
+    const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+    area.value = 'Reply sent to thread 1';
+    area.dispatchEvent(new Event('input'));
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // User moves to t-2 while post-reply list refresh is still in flight
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-t-2"]')!.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(resolveT2Hydration).not.toBeNull();
+
+    // Post-reply ListThreads resolves FIRST and runs t-1 forced rehydration while t-2 hydration is STILL pending!
+    expect(resolvePostReplyList).not.toBeNull();
+    deferPostReplyList = false;
+    resolvePostReplyList!({ Success: true, ResultCode: 'SUCCESS', Output: {} });
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // Now t-2's in-flight hydration resolves AFTER t-1's forced rehydration -> MUST NOT have been discarded!
+    deferT2Hydration = false;
+    resolveT2Hydration!();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const t2 = comp.WorkspaceData.Threads.find((t) => t.ID === 't-2')!;
+    const t1 = comp.WorkspaceData.Threads.find((t) => t.ID === 't-1')!;
+    expect(t2.IsHydrated).toBe(true);
+    expect(t2.Messages).toHaveLength(1);
+    expect(t2.Messages[0]?.BodyPlainText).toBe('Body for thread 2');
+    expect(el.textContent).toContain('Body for thread 2');
+
+    const slotText = el.querySelector('[data-testid="inbox-slot-top-banner"]')?.textContent ?? '';
+    expect(slotText).toContain('Slots for t-2');
+    expect(slotText).not.toContain('Slots for t-1');
+
+    // Background rehydration of t-1 also succeeded without disturbing t-2
+    expect(t1.Messages).toHaveLength(2);
 
     fixture.destroy();
   });

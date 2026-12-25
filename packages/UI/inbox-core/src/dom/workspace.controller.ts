@@ -174,7 +174,8 @@ export class MJInboxWorkspaceController {
   private readonly slotListeners = new InboxDomListenerBag();
   private readonly stateListeners = new InboxDomListenerBag();
   private readonly globalListeners = new InboxDomListenerBag();
-  private toastTimers: ReturnType<typeof setTimeout>[] = [];
+  private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly cancellingOutboxIds = new Set<string>();
 
   // Persistent child L1 controllers (created once on Mount, updated via .Update())
   private threadListCtrl: MJInboxThreadListController | null = null;
@@ -369,10 +370,11 @@ export class MJInboxWorkspaceController {
     this.slotListeners.Clear();
     this.stateListeners.Clear();
     this.globalListeners.Clear();
-    for (const t of this.toastTimers) {
-      clearTimeout(t);
+    for (const timer of this.toastTimers.values()) {
+      clearTimeout(timer);
     }
-    this.toastTimers = [];
+    this.toastTimers.clear();
+    this.cancellingOutboxIds.clear();
     this.rootEl = null;
     if (this.container) {
       ClearEl(this.container);
@@ -1261,18 +1263,30 @@ export class MJInboxWorkspaceController {
   ): void {
     const windowSecs = this.data.Governance.EffectivePolicy.UndoWindowSeconds;
     const nowMs = Date.now();
-    const sendsAtMs = result.OutboxSendsAt ? Date.parse(result.OutboxSendsAt) : nowMs + windowSecs * 1000;
+    const parsedSendsAtMs = result.OutboxSendsAt ? Date.parse(result.OutboxSendsAt) : Number.NaN;
+    const sendsAtMs = Number.isFinite(parsedSendsAtMs)
+      ? parsedSendsAtMs
+      : nowMs + windowSecs * 1000;
+    const remainingMs = sendsAtMs - nowMs;
+
+    // If the server's undo deadline has already elapsed, do not offer a dead Undo action.
+    if (remainingMs <= 0) {
+      this.pushToast(`Sent "${subject}".`, 'info');
+      return;
+    }
+
+    const displaySecs = Math.max(1, Math.ceil(remainingMs / 1000));
     const ticket: InboxOutboxTicketModel = {
       MessageID: result.MessageID ?? `outbox-${nowMs}`,
       ThreadID: result.ThreadID ?? null,
       Subject: subject,
       RecipientSummary: recipientSummary,
       QueuedAtMs: nowMs,
-      SendsAtMs: Number.isNaN(sendsAtMs) ? nowMs + windowSecs * 1000 : sendsAtMs,
+      SendsAtMs: sendsAtMs,
       UndoWindowSeconds: windowSecs,
     };
     this.activeOutboxTicket = ticket;
-    this.pushToast(`Queued "${subject}" (${windowSecs}s Server Undo)`, 'info', ticket);
+    this.pushToast(`Queued "${subject}" (${displaySecs}s Server Undo)`, 'info', ticket);
   }
 
   private pushToast(
@@ -1280,27 +1294,44 @@ export class MJInboxWorkspaceController {
     tone: InboxToastModel['Tone'],
     outboxTicket: InboxOutboxTicketModel | null = null,
   ): void {
+    const nowMs = Date.now();
+    const ttlMs = outboxTicket
+      ? Math.max(0, outboxTicket.SendsAtMs - nowMs)
+      : DEFAULT_TOAST_TTL_MS;
+    if (outboxTicket && ttlMs <= 0) {
+      if (this.activeOutboxTicket?.MessageID === outboxTicket.MessageID) {
+        this.activeOutboxTicket = null;
+      }
+      return;
+    }
+
     const toast: InboxToastModel = {
-      ID: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ID: `toast-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
       Message: message,
       Tone: tone,
       OutboxTicket: outboxTicket,
-      CreatedAtMs: Date.now(),
+      CreatedAtMs: nowMs,
     };
     this.toasts = [...this.toasts, toast];
     this.renderToasts();
 
-    const ttlMs = outboxTicket
-      ? Math.max(1500, outboxTicket.UndoWindowSeconds * 1000)
-      : DEFAULT_TOAST_TTL_MS;
     const timer = setTimeout(() => {
+      this.toastTimers.delete(toast.ID);
       this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, toast.ID));
       if (outboxTicket && this.activeOutboxTicket?.MessageID === outboxTicket.MessageID) {
         this.activeOutboxTicket = null;
       }
       this.renderToasts();
     }, ttlMs);
-    this.toastTimers.push(timer);
+    this.toastTimers.set(toast.ID, timer);
+  }
+
+  private clearToastTimer(toastID: string): void {
+    const existing = this.toastTimers.get(toastID);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.toastTimers.delete(toastID);
+    }
   }
 
   private renderToasts(): void {
@@ -1319,6 +1350,7 @@ export class MJInboxWorkspaceController {
       if (toast.OutboxTicket) {
         const msgID = toast.OutboxTicket.MessageID;
         const undoBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Undo', 'inbox-outbox-undo-btn');
+        undoBtn.disabled = this.cancellingOutboxIds.has(msgID);
         undoBtn.addEventListener('click', () => {
           void this.handleCancelOutbox(msgID, toast.ID);
         });
@@ -1339,9 +1371,13 @@ export class MJInboxWorkspaceController {
   }
 
   private async handleCancelOutbox(messageID: string, toastID: string): Promise<void> {
+    if (this.cancellingOutboxIds.has(messageID)) return;
     const before = new BeforeCancelUndoOutboxEventArgs(messageID);
     this.callbacks.OnBeforeCancelUndoOutbox?.(before);
     if (before.Cancel) return;
+
+    this.cancellingOutboxIds.add(messageID);
+    this.renderToasts();
 
     let ok = false;
     try {
@@ -1350,22 +1386,21 @@ export class MJInboxWorkspaceController {
         : true;
     } catch {
       ok = false;
+    } finally {
+      this.cancellingOutboxIds.delete(messageID);
     }
     this.callbacks.OnAfterCancelUndoOutbox?.(new AfterCancelUndoOutboxEventArgs(messageID, ok));
 
+    this.clearToastTimer(toastID);
+    this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, toastID));
+    if (this.activeOutboxTicket?.MessageID === messageID) {
+      this.activeOutboxTicket = null;
+    }
+    this.renderToasts();
+
     if (ok) {
-      this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, toastID));
-      if (this.activeOutboxTicket?.MessageID === messageID) {
-        this.activeOutboxTicket = null;
-      }
-      this.renderToasts();
       this.pushToast('Send cancelled before dispatch.', 'success');
     } else {
-      this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, toastID));
-      if (this.activeOutboxTicket?.MessageID === messageID) {
-        this.activeOutboxTicket = null;
-      }
-      this.renderToasts();
       this.pushToast('Could not cancel — the message may already have been sent.', 'error');
     }
   }
@@ -1512,6 +1547,10 @@ export class MJInboxWorkspaceController {
         break;
       case 'UndoOutbox':
         if (this.activeOutboxTicket) {
+          if (Date.now() >= this.activeOutboxTicket.SendsAtMs) {
+            this.activeOutboxTicket = null;
+            break;
+          }
           const toast = this.toasts.find(
             (t) => t.OutboxTicket?.MessageID === this.activeOutboxTicket?.MessageID,
           );

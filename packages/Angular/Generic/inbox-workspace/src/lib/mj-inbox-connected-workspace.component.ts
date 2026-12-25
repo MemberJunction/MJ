@@ -4,6 +4,7 @@ import {
   Component,
   EventEmitter,
   Input,
+  OnDestroy,
   OnInit,
   Output,
   ViewChild,
@@ -62,7 +63,10 @@ import {
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent implements OnInit {
+export class MJInboxConnectedWorkspaceComponent
+  extends BaseAngularComponent
+  implements OnInit, OnDestroy
+{
   private readonly cdr = inject(ChangeDetectorRef);
 
   @ViewChild('workspace') private workspaceComp?: MJInboxWorkspaceComponent;
@@ -72,10 +76,13 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
   private initialThreadID: string | null = null;
   private activeView: InboxViewKey = 'inbox';
   private activeChannelID: string | null = null;
+  private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
+  private isDestroyed = false;
 
-  // Monotonic sequence counters discard out-of-order async responses (F-10, F-14)
-  private hydrateSeq = 0;
+  // Per-thread hydration sequence & in-flight map prevent cross-thread discards while dropping stale same-thread responses.
+  private readonly hydrateSeqByThread = new UUIDMap<number>();
+  private readonly activeHydrations = new UUIDMap<Promise<void>>();
   private slotSeq = 0;
   private viewQuerySeq = 0;
   private currentPageOffset = 0;
@@ -163,6 +170,10 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
     await this.Refresh();
   }
 
+  public ngOnDestroy(): void {
+    this.isDestroyed = true;
+  }
+
   /** Reload all channels, accounts, threads, rules, governance, and agent slots via RO-3. */
   public async Refresh(): Promise<void> {
     this.LoadError = null;
@@ -201,11 +212,14 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
 
       // Determine the ACTUAL effective selected thread (not naively loaded.Threads[0]!)
       const effectiveSelectedId = this.resolveEffectiveSelectedThreadID(loaded.Threads);
+      this.activeSelectedThreadID = effectiveSelectedId;
       if (effectiveSelectedId) {
         await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
       }
 
-      this.WorkspaceLoaded.emit(this.WorkspaceData);
+      if (!this.isDestroyed) {
+        this.WorkspaceLoaded.emit(this.WorkspaceData);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.LoadError = message;
@@ -233,6 +247,9 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
 
     this.activeView = nextView;
     this.activeChannelID = nextChannel;
+    if (state.SelectedThreadID !== undefined && state.SelectedThreadID !== null) {
+      this.activeSelectedThreadID = state.SelectedThreadID;
+    }
 
     this.workspaceComp?.ApplyNavigationState(state);
 
@@ -241,11 +258,14 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
     }
 
     const effectiveSelectedId =
-      state.SelectedThreadID !== undefined
+      state.SelectedThreadID !== undefined && state.SelectedThreadID !== null
         ? state.SelectedThreadID
-        : this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? null;
+        : this.getCurrentSelectedThreadID();
+    this.activeSelectedThreadID = effectiveSelectedId;
     if (effectiveSelectedId) {
       void this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
+    } else {
+      void this.reloadSlotContributions(null);
     }
   }
 
@@ -262,6 +282,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
       args.View !== this.activeView || !UUIDsEqual(args.ChannelID, this.activeChannelID);
     this.activeView = args.View;
     this.activeChannelID = args.ChannelID;
+    this.activeSelectedThreadID = args.SelectedThreadID;
 
     this.ViewStateChanged.emit(args);
 
@@ -273,6 +294,16 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
     } else {
       void this.reloadSlotContributions(null);
     }
+  }
+
+  private getCurrentSelectedThreadID(): string | null {
+    return this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? this.activeSelectedThreadID;
+  }
+
+  private sameSelectedThread(a: string | null, b: string | null): boolean {
+    if (a === null && b === null) return true;
+    if (a === null || b === null) return false;
+    return UUIDsEqual(a, b);
   }
 
   private resolveProvider() {
@@ -320,7 +351,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
         startRow,
         DEFAULT_INBOX_PAGE_SIZE,
       );
-      if (seq !== this.viewQuerySeq) return;
+      if (this.isDestroyed || seq !== this.viewQuerySeq) return;
 
       this.currentPageOffset = startRow;
       const mergedThreads = this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
@@ -332,7 +363,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
       this.cdr.markForCheck();
 
       if (!skipAutoHydrate) {
-        const effectiveSelected = this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? null;
+        const effectiveSelected = this.getCurrentSelectedThreadID();
         if (effectiveSelected) {
           await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelected, false);
         }
@@ -357,16 +388,36 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
     forceRehydrate: boolean,
   ): Promise<void> {
     const provider = this.resolveProvider();
-    if (!provider) return;
+    if (!provider || this.isDestroyed) return;
 
     const existing = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
     if (existing && existing.IsHydrated && !existing.HydrationError && !forceRehydrate) {
       return;
     }
 
-    const seq = ++this.hydrateSeq;
-    const adapter = new InboxRemoteDataAdapter(provider);
+    if (!forceRehydrate) {
+      const inFlight = this.activeHydrations.Get(threadID);
+      if (inFlight) {
+        await inFlight;
+        return;
+      }
+    }
 
+    const seq = (this.hydrateSeqByThread.Get(threadID) ?? 0) + 1;
+    this.hydrateSeqByThread.Set(threadID, seq);
+
+    const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq);
+    this.activeHydrations.Set(threadID, run);
+    await run;
+  }
+
+  private async executeThreadHydration(
+    provider: NonNullable<ReturnType<MJInboxConnectedWorkspaceComponent['resolveProvider']>>,
+    threadID: string,
+    existing: InboxThreadModel | null,
+    seq: number,
+  ): Promise<void> {
+    const adapter = new InboxRemoteDataAdapter(provider);
     const internalDomains = this.WorkspaceData.Governance.EffectivePolicy.InternalDomains;
     try {
       if (existing) {
@@ -375,10 +426,13 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
           this.WorkspaceData.Accounts,
           internalDomains,
         );
-        if (seq !== this.hydrateSeq) return;
+        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+        const existsNow = this.WorkspaceData.Threads.some((t) => UUIDsEqual(t.ID, threadID));
         this.WorkspaceData = {
           ...this.WorkspaceData,
-          Threads: this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? hydrated : t)),
+          Threads: existsNow
+            ? this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? hydrated : t))
+            : this.mergeThreadLists(this.WorkspaceData.Threads, [hydrated]),
         };
         this.cdr.markForCheck();
       } else {
@@ -389,7 +443,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
           this.WorkspaceData.ChannelTypes,
           internalDomains,
         );
-        if (seq !== this.hydrateSeq || !fetched) return;
+        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq || !fetched) return;
         this.WorkspaceData = {
           ...this.WorkspaceData,
           Threads: this.mergeThreadLists(this.WorkspaceData.Threads, [fetched]),
@@ -397,7 +451,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
         this.cdr.markForCheck();
       }
     } catch (error) {
-      if (seq !== this.hydrateSeq) return;
+      if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
       const errMsg = error instanceof Error ? error.message : String(error);
       if (existing) {
         this.WorkspaceData = {
@@ -408,17 +462,23 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
         };
         this.cdr.markForCheck();
       }
+    } finally {
+      if (this.hydrateSeqByThread.Get(threadID) === seq) {
+        this.activeHydrations.Delete(threadID);
+      }
     }
   }
 
   private async reloadSlotContributions(threadID: string | null): Promise<void> {
     const provider = this.resolveProvider();
-    if (!provider) return;
+    if (!provider || this.isDestroyed) return;
+    if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
     const seq = ++this.slotSeq;
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       const nextSlots = await adapter.LoadSlotContributions(threadID);
-      if (seq !== this.slotSeq) return;
+      if (this.isDestroyed || seq !== this.slotSeq) return;
+      if (!this.sameSelectedThread(threadID, this.getCurrentSelectedThreadID())) return;
       this.WorkspaceData = {
         ...this.WorkspaceData,
         SlotContributions: nextSlots,
@@ -550,18 +610,23 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
 
   private async refreshAfterOutboundMutation(affectedThreadID: string | null): Promise<void> {
     try {
-      const selectedId = this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? null;
-      const willForceHydrateSelected = Boolean(
-        affectedThreadID && selectedId && UUIDsEqual(affectedThreadID, selectedId),
-      );
-      await this.loadThreadsForActiveView(false, willForceHydrateSelected);
+      await this.loadThreadsForActiveView(false, true);
+      if (this.isDestroyed) return;
+
+      // Re-read the active selection AFTER the list refresh so we never overwrite a newly selected thread's slots.
+      const currentSelectedId = this.getCurrentSelectedThreadID();
+      const tasks: Promise<void>[] = [];
       if (affectedThreadID) {
-        if (willForceHydrateSelected) {
-          await this.ensureThreadHydratedAndSlotsLoaded(affectedThreadID, true);
-        } else {
-          await this.hydrateOrFetchThreadByID(affectedThreadID, true);
-        }
+        tasks.push(this.hydrateOrFetchThreadByID(affectedThreadID, true));
       }
+      if (
+        currentSelectedId &&
+        (!affectedThreadID || !UUIDsEqual(currentSelectedId, affectedThreadID))
+      ) {
+        tasks.push(this.hydrateOrFetchThreadByID(currentSelectedId, false));
+      }
+      tasks.push(this.reloadSlotContributions(currentSelectedId));
+      await Promise.all(tasks);
     } catch {
       // Non-fatal; preserve current workspace state on transient refresh failure.
     }
@@ -585,7 +650,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
           if (res.MessageID && affectedThreadId) {
             this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
           }
-          await this.refreshAfterOutboundMutation(affectedThreadId);
+          void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return res;
       },
@@ -596,7 +661,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
           if (res.MessageID && affectedThreadId) {
             this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
           }
-          await this.refreshAfterOutboundMutation(affectedThreadId);
+          void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return res;
       },
@@ -605,10 +670,10 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
         if (ok) {
           const affectedThreadId =
             this.outboxThreadByMessageId.Get(messageID) ??
-            this.workspaceComp?.GetStreamState()?.SelectedThreadID ??
+            this.getCurrentSelectedThreadID() ??
             null;
           this.outboxThreadByMessageId.Delete(messageID);
-          await this.refreshAfterOutboundMutation(affectedThreadId);
+          void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return ok;
       },
