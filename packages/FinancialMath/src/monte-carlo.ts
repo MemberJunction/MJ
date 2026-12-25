@@ -897,13 +897,22 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
         );
         break;
     }
-    for (let t = 0; t < periods; t++) {
-      const w = AssertFiniteNumber(
-        drv.PeriodWeights ? (drv.PeriodWeights[t] ?? 1) : 1,
-        `Drivers[${d}].PeriodWeights[${t}]`
-      );
-      weightMatrix[d * periods + t] = w;
-      if (w !== 1) allWeightsOne = false;
+    if (drv.PeriodWeights !== undefined) {
+      if (drv.PeriodWeights.length !== periods) {
+        throw new FinancialMathError(
+          '#VALUE!',
+          `Drivers[${d}].PeriodWeights length (${drv.PeriodWeights.length}) must equal Periods (${periods}).`
+        );
+      }
+      for (let t = 0; t < periods; t++) {
+        const w = AssertFiniteNumber(drv.PeriodWeights[t], `Drivers[${d}].PeriodWeights[${t}]`);
+        weightMatrix[d * periods + t] = w;
+        if (w !== 1) allWeightsOne = false;
+      }
+    } else {
+      for (let t = 0; t < periods; t++) {
+        weightMatrix[d * periods + t] = 1;
+      }
     }
   }
 
@@ -1005,6 +1014,13 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
         cash += delta;
       }
 
+      if (!Number.isFinite(cash)) {
+        throw new FinancialMathError(
+          '#NUM!',
+          `Simulated cash is non-finite at path ${p}, period ${t} (got ${cash}).`
+        );
+      }
+
       periodBuffers[t][p] = cash;
       if (cash < trough) trough = cash;
     }
@@ -1078,8 +1094,20 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
  */
 export function RunTornadoSensitivity(config: TornadoSensitivityConfig): TornadoSensitivityResult {
   const driverCount = config.Drivers.length;
+  for (let i = 0; i < driverCount; i++) {
+    const drv = config.Drivers[i];
+    AssertFiniteNumber(drv.BaseValue, `Drivers[${i}].BaseValue`);
+    AssertFiniteNumber(drv.LowValue, `Drivers[${i}].LowValue`);
+    AssertFiniteNumber(drv.HighValue, `Drivers[${i}].HighValue`);
+  }
   const baseValues = config.Drivers.map((d) => d.BaseValue);
   const baseOutcome = config.Evaluate(baseValues);
+  if (!Number.isFinite(baseOutcome)) {
+    throw new FinancialMathError(
+      '#NUM!',
+      `Tornado Evaluate returned a non-finite base outcome (got ${baseOutcome}).`
+    );
+  }
   const rankSamples = config.RankSamples ?? DEFAULT_TORNADO_RANK_SAMPLES;
 
   if (!Number.isInteger(rankSamples) || rankSamples < 2) {
@@ -1100,7 +1128,14 @@ export function RunTornadoSensitivity(config: TornadoSensitivityConfig): Tornado
       driverDraws[d][s] = draw;
       pointValues[d] = draw;
     }
-    outcomes[s] = config.Evaluate(pointValues);
+    const outcome = config.Evaluate(pointValues);
+    if (!Number.isFinite(outcome)) {
+      throw new FinancialMathError(
+        '#NUM!',
+        `Tornado Evaluate returned a non-finite outcome at rank sample ${s} (got ${outcome}).`
+      );
+    }
+    outcomes[s] = outcome;
   }
 
   const scratchVals = new Float64Array(rankSamples);
@@ -1118,8 +1153,26 @@ export function RunTornadoSensitivity(config: TornadoSensitivityConfig): Tornado
     highValues[i] = drv.HighValue;
 
     const lowOutcome = config.Evaluate(lowValues);
+    if (!Number.isFinite(lowOutcome)) {
+      throw new FinancialMathError(
+        '#NUM!',
+        `Tornado Evaluate returned a non-finite low outcome for driver "${drv.Id}" (got ${lowOutcome}).`
+      );
+    }
     const highOutcome = config.Evaluate(highValues);
+    if (!Number.isFinite(highOutcome)) {
+      throw new FinancialMathError(
+        '#NUM!',
+        `Tornado Evaluate returned a non-finite high outcome for driver "${drv.Id}" (got ${highOutcome}).`
+      );
+    }
     const swing = highOutcome - lowOutcome;
+    if (!Number.isFinite(swing)) {
+      throw new FinancialMathError(
+        '#NUM!',
+        `Tornado swing is non-finite for driver "${drv.Id}" (high=${highOutcome}, low=${lowOutcome}).`
+      );
+    }
 
     writeAverageRanks(driverDraws[i], scratchVals, rankIndices, driverRanks);
     const spearmanRho = computeTypedPearson(driverRanks, outcomeRanks);

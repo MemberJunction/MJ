@@ -889,4 +889,139 @@ describe('monte-carlo', () => {
       })
     ).toThrow(FinancialMathError);
   });
+
+  it('rejects non-finite simulated cash from EvaluatePeriod or lognormal overflow with #NUM! (F-2)', () => {
+    let capturedErr: unknown;
+    try {
+      RunCorrelatedMonteCarlo({
+        Paths: 100,
+        Periods: 4,
+        Seed: 42,
+        StartingCash: 100,
+        CashFloor: 0,
+        Drivers: [{ Id: 'd', Name: 'Shock', Distribution: { Kind: 'normal', Mean: 0, StdDev: 60 } }],
+        EvaluatePeriod: (_t, driverValues, prevCash) => {
+          const next = prevCash + driverValues[0];
+          return next < 0 ? Number.NaN : next;
+        },
+      });
+    } catch (err) {
+      capturedErr = err;
+    }
+    expect(capturedErr).toBeInstanceOf(FinancialMathError);
+    expect((capturedErr as FinancialMathError).Code).toBe('#NUM!');
+    expect((capturedErr as FinancialMathError).message).toMatch(/path \d+, period \d+/);
+
+    let overflowErr: unknown;
+    try {
+      RunCorrelatedMonteCarlo({
+        Paths: 100,
+        Periods: 2,
+        Seed: 7,
+        StartingCash: 100,
+        CashFloor: 0,
+        Drivers: [{ Id: 'ln', Name: 'Overflow', Distribution: { Kind: 'lognormal', Mu: 705, Sigma: 3 } }],
+      });
+    } catch (err) {
+      overflowErr = err;
+    }
+    expect(overflowErr).toBeInstanceOf(FinancialMathError);
+    expect((overflowErr as FinancialMathError).Code).toBe('#NUM!');
+    expect((overflowErr as FinancialMathError).message).toMatch(/path \d+, period \d+/);
+  });
+
+  it('rejects PeriodWeights whose length differs from Periods with #VALUE! (F-2)', () => {
+    const baseDriver = {
+      Id: 'rev',
+      Name: 'Revenue',
+      Distribution: { Kind: 'normal' as const, Mean: 100, StdDev: 10 },
+    };
+
+    let shortErr: unknown;
+    try {
+      RunCorrelatedMonteCarlo({
+        Paths: 10,
+        Periods: 3,
+        Drivers: [{ ...baseDriver, PeriodWeights: [0] }],
+      });
+    } catch (err) {
+      shortErr = err;
+    }
+    expect(shortErr).toBeInstanceOf(FinancialMathError);
+    expect((shortErr as FinancialMathError).Code).toBe('#VALUE!');
+
+    let longErr: unknown;
+    try {
+      RunCorrelatedMonteCarlo({
+        Paths: 10,
+        Periods: 2,
+        Drivers: [{ ...baseDriver, PeriodWeights: [1, 1, 1] }],
+      });
+    } catch (err) {
+      longErr = err;
+    }
+    expect(longErr).toBeInstanceOf(FinancialMathError);
+    expect((longErr as FinancialMathError).Code).toBe('#VALUE!');
+  });
+
+  it('rejects non-finite Tornado inputs and Evaluate outcomes (F-2)', () => {
+    const validDrivers = [{ Id: 'a', Name: 'A', BaseValue: 10, LowValue: 5, HighValue: 15 }];
+
+    expect(() =>
+      RunTornadoSensitivity({
+        Drivers: [{ Id: 'a', Name: 'A', BaseValue: Number.NaN, LowValue: 5, HighValue: 15 }],
+        Evaluate: (v) => v[0],
+      })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunTornadoSensitivity({
+        Drivers: [{ Id: 'a', Name: 'A', BaseValue: 10, LowValue: Number.NEGATIVE_INFINITY, HighValue: 15 }],
+        Evaluate: (v) => v[0],
+      })
+    ).toThrow(FinancialMathError);
+    expect(() =>
+      RunTornadoSensitivity({
+        Drivers: [{ Id: 'a', Name: 'A', BaseValue: 10, LowValue: 5, HighValue: Number.POSITIVE_INFINITY }],
+        Evaluate: (v) => v[0],
+      })
+    ).toThrow(FinancialMathError);
+
+    // Base outcome NaN
+    expect(() =>
+      RunTornadoSensitivity({
+        Drivers: validDrivers,
+        Evaluate: () => Number.NaN,
+      })
+    ).toThrow(FinancialMathError);
+
+    // Rank sample outcome NaN
+    let rankErr: unknown;
+    try {
+      RunTornadoSensitivity({
+        Drivers: validDrivers,
+        Evaluate: (v) => (v[0] > 10 && v[0] < 14 ? Number.NaN : v[0]),
+        RankSamples: 64,
+        Seed: 42,
+      });
+    } catch (err) {
+      rankErr = err;
+    }
+    expect(rankErr).toBeInstanceOf(FinancialMathError);
+    expect((rankErr as FinancialMathError).Code).toBe('#NUM!');
+
+    // Low/High swing outcome NaN
+    let lowHighErr: unknown;
+    try {
+      RunTornadoSensitivity({
+        Drivers: validDrivers,
+        Evaluate: (v) => (v[0] === 5 ? Number.NaN : v[0]),
+        RankSamples: 16,
+        Seed: 42,
+      });
+    } catch (err) {
+      lowHighErr = err;
+    }
+    expect(lowHighErr).toBeInstanceOf(FinancialMathError);
+    expect((lowHighErr as FinancialMathError).Code).toBe('#NUM!');
+  });
 });

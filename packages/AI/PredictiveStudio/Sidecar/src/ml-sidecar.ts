@@ -23,6 +23,7 @@ import {
 import type {
   QuantOptimizeRequest,
   QuantOptimizeResponse,
+  QuantSobolMarginal,
   QuantSobolRequest,
   QuantSobolResponse,
 } from './quant-types.js';
@@ -90,6 +91,103 @@ export class SidecarError extends Error {
     this.name = 'SidecarError';
     this.Status = status;
     this.Body = body;
+  }
+}
+
+/**
+ * Error thrown before HTTP serialization when a `/quant/*` request contains a non-finite
+ * number (such as `NaN` or `Infinity`) that `JSON.stringify` would silently coerce to `null`.
+ */
+export class QuantRequestValidationError extends Error {
+  /** Dotted/indexed path of the invalid request field. */
+  public readonly Field: string;
+
+  constructor(field: string, message: string) {
+    super(message);
+    this.name = 'QuantRequestValidationError';
+    this.Field = field;
+  }
+}
+
+function assertFiniteQuantNumber(value: number, field: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new QuantRequestValidationError(
+      field,
+      `Invalid quant request field "${field}": expected a finite number, got ${String(value)}.`
+    );
+  }
+}
+
+function assertFiniteOptionalQuantNumber(value: number | undefined, field: string): void {
+  if (value !== undefined) {
+    assertFiniteQuantNumber(value, field);
+  }
+}
+
+function assertFiniteQuantVector(values: readonly number[], field: string): void {
+  for (let i = 0; i < values.length; i++) {
+    assertFiniteQuantNumber(values[i], `${field}[${i}]`);
+  }
+}
+
+function assertFiniteQuantMatrix(rows: readonly (readonly number[])[], field: string): void {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      assertFiniteQuantNumber(row[c], `${field}[${r}][${c}]`);
+    }
+  }
+}
+
+function validateQuantOptimizeRequest(req: QuantOptimizeRequest): void {
+  assertFiniteQuantVector(req.objective, 'objective');
+  if (req.bounds !== undefined) {
+    for (let i = 0; i < req.bounds.length; i++) {
+      const [lower, upper] = req.bounds[i];
+      if (lower !== null) assertFiniteQuantNumber(lower, `bounds[${i}][0]`);
+      if (upper !== null) assertFiniteQuantNumber(upper, `bounds[${i}][1]`);
+    }
+  }
+  if (req.A_ub !== undefined) assertFiniteQuantMatrix(req.A_ub, 'A_ub');
+  if (req.b_ub !== undefined) assertFiniteQuantVector(req.b_ub, 'b_ub');
+  if (req.A_eq !== undefined) assertFiniteQuantMatrix(req.A_eq, 'A_eq');
+  if (req.b_eq !== undefined) assertFiniteQuantVector(req.b_eq, 'b_eq');
+}
+
+function validateQuantSobolMarginal(marginal: QuantSobolMarginal, index: number): void {
+  const prefix = `marginals[${index}]`;
+  switch (marginal.kind) {
+    case 'uniform':
+      assertFiniteOptionalQuantNumber(marginal.low, `${prefix}.low`);
+      assertFiniteOptionalQuantNumber(marginal.high, `${prefix}.high`);
+      return;
+    case 'normal':
+      assertFiniteOptionalQuantNumber(marginal.mean, `${prefix}.mean`);
+      assertFiniteOptionalQuantNumber(marginal.std, `${prefix}.std`);
+      return;
+    case 'lognormal':
+      assertFiniteOptionalQuantNumber(marginal.mu, `${prefix}.mu`);
+      assertFiniteOptionalQuantNumber(marginal.sigma, `${prefix}.sigma`);
+      return;
+    case 'triangular':
+      assertFiniteQuantNumber(marginal.low, `${prefix}.low`);
+      assertFiniteQuantNumber(marginal.mode, `${prefix}.mode`);
+      assertFiniteQuantNumber(marginal.high, `${prefix}.high`);
+      return;
+  }
+}
+
+function validateQuantSobolRequest(req: QuantSobolRequest): void {
+  assertFiniteQuantNumber(req.dimension, 'dimension');
+  assertFiniteQuantNumber(req.num_samples, 'num_samples');
+  assertFiniteOptionalQuantNumber(req.seed, 'seed');
+  if (req.correlation_matrix !== undefined) {
+    assertFiniteQuantMatrix(req.correlation_matrix, 'correlation_matrix');
+  }
+  if (req.marginals !== undefined) {
+    for (let i = 0; i < req.marginals.length; i++) {
+      validateQuantSobolMarginal(req.marginals[i], i);
+    }
   }
 }
 
@@ -563,20 +661,24 @@ export class MLSidecar {
   /**
    * Solve a constrained linear or mixed-integer linear optimization problem by POSTing to `/quant/optimize`
    * (backed by SciPy HiGHS).
+   * @throws {QuantRequestValidationError} when any numeric field is non-finite (`NaN`/`Infinity`) before serialization
    * @throws {SidecarError} when the sidecar refuses malformed input (400) or fails (5xx)
    */
   async OptimizePortfolio(req: QuantOptimizeRequest, signal?: AbortSignal): Promise<QuantOptimizeResponse> {
     this.assertRunning();
+    validateQuantOptimizeRequest(req);
     return this.httpPost<QuantOptimizeRequest, QuantOptimizeResponse>('/quant/optimize', req, undefined, signal);
   }
 
   /**
    * Sample a high-dimensional Sobol quasi-Monte Carlo sequence by POSTing to `/quant/sobol`
    * (backed by `scipy.stats.qmc.Sobol`), with optional Cholesky correlation and marginals.
+   * @throws {QuantRequestValidationError} when any numeric field is non-finite (`NaN`/`Infinity`) before serialization
    * @throws {SidecarError} when the sidecar refuses malformed input (400) or fails (5xx)
    */
   async SampleSobolQmc(req: QuantSobolRequest, signal?: AbortSignal): Promise<QuantSobolResponse> {
     this.assertRunning();
+    validateQuantSobolRequest(req);
     return this.httpPost<QuantSobolRequest, QuantSobolResponse>('/quant/sobol', req, undefined, signal);
   }
 

@@ -53,7 +53,7 @@ vi.mock('node:http', () => ({
   },
 }));
 
-import { MLSidecar, SidecarError } from '../ml-sidecar.js';
+import { MLSidecar, QuantRequestValidationError, SidecarError } from '../ml-sidecar.js';
 
 const URL_BASE = 'http://localhost:8000';
 
@@ -129,5 +129,132 @@ describe('MLSidecar quant endpoints', () => {
 
     queue(400, { detail: 'correlation_matrix must be positive definite' });
     await expect(sidecar.SampleSobolQmc(req)).rejects.toThrow(SidecarError);
+  });
+
+  describe('non-finite input validation before JSON serialization (F-1)', () => {
+    it('rejects OptimizePortfolio with a NaN upper bound without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({
+          sense: 'maximize',
+          objective: [0.12, 0.05],
+          bounds: [
+            [0, Number.NaN],
+            [0, null],
+          ],
+          A_ub: [[1, 1]],
+          b_ub: [1000],
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'bounds[0][1]';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects OptimizePortfolio with a NaN lower bound without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({
+          sense: 'maximize',
+          objective: [0.12, 0.05],
+          bounds: [
+            [Number.NaN, 300],
+            [0, null],
+          ],
+          A_ub: [[1, 1]],
+          b_ub: [1000],
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'bounds[0][0]';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects OptimizePortfolio with an Infinity bound without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({
+          sense: 'maximize',
+          objective: [0.12, 0.05],
+          bounds: [
+            [0, Number.POSITIVE_INFINITY],
+            [Number.NEGATIVE_INFINITY, null],
+          ],
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'bounds[0][1]';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects OptimizePortfolio with non-finite objective, A_ub, b_ub, A_eq, or b_eq without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, Number.NaN] })
+      ).rejects.toThrow(/objective\[1\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_ub: [[1, Number.POSITIVE_INFINITY]], b_ub: [5] })
+      ).rejects.toThrow(/A_ub\[0\]\[1\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_ub: [[1, 1]], b_ub: [Number.NaN] })
+      ).rejects.toThrow(/b_ub\[0\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_eq: [[Number.NEGATIVE_INFINITY, 1]], b_eq: [5] })
+      ).rejects.toThrow(/A_eq\[0\]\[0\]/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], A_eq: [[1, 1]], b_eq: [Number.NaN] })
+      ).rejects.toThrow(/b_eq\[0\]/);
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects SampleSobolQmc with a NaN seed without sending an HTTP request', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 2,
+          num_samples: 64,
+          scramble: true,
+          seed: Number.NaN,
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return err instanceof QuantRequestValidationError && err.Field === 'seed';
+      });
+      expect(requestLog).toHaveLength(0);
+    });
+
+    it('rejects SampleSobolQmc with non-finite dimension, num_samples, correlation_matrix, or marginal parameters', async () => {
+      const sidecar = new MLSidecar({ url: URL_BASE });
+      await expect(
+        sidecar.SampleSobolQmc({ dimension: Number.NaN, num_samples: 16 })
+      ).rejects.toThrow(/dimension/);
+      await expect(
+        sidecar.SampleSobolQmc({ dimension: 2, num_samples: Number.POSITIVE_INFINITY })
+      ).rejects.toThrow(/num_samples/);
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 2,
+          num_samples: 16,
+          correlation_matrix: [
+            [1, Number.NaN],
+            [Number.NaN, 1],
+          ],
+        })
+      ).rejects.toThrow(/correlation_matrix\[0\]\[1\]/);
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 1,
+          num_samples: 16,
+          marginals: [{ kind: 'normal', mean: 0, std: Number.POSITIVE_INFINITY }],
+        })
+      ).rejects.toThrow(/marginals\[0\]\.std/);
+      await expect(
+        sidecar.SampleSobolQmc({
+          dimension: 1,
+          num_samples: 16,
+          marginals: [{ kind: 'triangular', low: 0, mode: Number.NaN, high: 2 }],
+        })
+      ).rejects.toThrow(/marginals\[0\]\.mode/);
+      expect(requestLog).toHaveLength(0);
+    });
   });
 });
