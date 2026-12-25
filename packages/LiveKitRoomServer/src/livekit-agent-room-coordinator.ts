@@ -24,6 +24,7 @@ import {
   AgentWatchesAttributes,
   InboundVideoStreamsOf,
   ResolveIsModelFullDuplex,
+  type ChatMessage,
   type IRealtimeSession,
   type RealtimeAvatarStatus,
   type RealtimeAvatarUnavailableReason,
@@ -93,6 +94,18 @@ type RoomAvatarVideo = NativeAvatarVideoSupport | { Supported: false; Reason: 'p
 /** The answer for a phone call: the module is not asked. */
 const PHONE_CALL_AVATAR_VIDEO: RoomAvatarVideo = { Supported: false, Reason: 'phone' };
 
+/**
+ * Lightweight summary of an artifact already attached to a conversation, structurally compatible
+ * with `ConversationArtifactSummary` in `@memberjunction/ai-agents`.
+ */
+export interface RoomConversationArtifactSummary {
+  ArtifactID: string;
+  Name: string;
+  Type?: string;
+  LatestVersionID?: string;
+  LatestVersionNumber?: number;
+}
+
 /** Context passed to the realtime-session factory when starting an agent room session. */
 export interface RealtimeSessionStartContext {
   /** The agent to voice in the room, when known. */
@@ -138,6 +151,10 @@ export interface RealtimeSessionStartContext {
   PriorTranscript?: string;
   /** The `MJ: Conversations` row the session writes to — stamped on the co-agent observability run. */
   ConversationID?: string;
+  /** Earlier conversation turns to seed the model's context when a call starts from an existing chat. */
+  ConversationMessages?: ChatMessage[];
+  /** Artifacts already created or attached in the conversation before this call started. */
+  ConversationArtifacts?: RoomConversationArtifactSummary[];
   /**
    * `'room'` when this host's bot can publish the agent's avatar into the room (the native module answered
    * `describeAvatarVideo` with support): the session may then ask the model to render it. Absent: audio only, as before.
@@ -166,6 +183,10 @@ export interface AgentRoomHostOptions {
   HostFraming?: string;
   /** The conversation the session's transcript belongs to. */
   ConversationID?: string;
+  /** Earlier conversation turns to seed the model's context when a call starts from an existing chat. */
+  ConversationMessages?: ChatMessage[];
+  /** Artifacts already created or attached in the conversation before this call started. */
+  ConversationArtifacts?: RoomConversationArtifactSummary[];
   /**
    * Called with every model session opened for this agent (the first one, and any re-opened after a drop) so the host
    * can attach its tool handler to each.
@@ -633,6 +654,8 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         HostTools: initialTools,
         HostFraming: hostFraming,
         ConversationID: host?.ConversationID,
+        ConversationMessages: host?.ConversationMessages,
+        ConversationArtifacts: host?.ConversationArtifacts,
         PriorTranscript: priorTranscript,
         ResolveHostTools: (resolved) => {
           if (resolvedFullDuplex === undefined) {

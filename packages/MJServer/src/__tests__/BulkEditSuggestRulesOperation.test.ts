@@ -161,4 +161,59 @@ describe('BulkEditSuggestRulesServerOperation ("Just Ask for Bulk Edit")', () =>
         expect(res.Output?.RuleSet.Rules[0]?.TargetField).toBe('LastName');
         expect(res.Output?.Warnings.length).toBe(3);
     });
+
+    it('normalizes LLM formula-rule alias keys (Formula, Value, lowercase expression, flat Mode) into valid FieldRules', async () => {
+        const fields = [
+            makeField({ Name: 'ID', IsPrimaryKey: true }),
+            makeField({ Name: 'MiddleName' }),
+            makeField({ Name: 'LastName' }),
+            makeField({ Name: 'Status' }),
+        ];
+        const entity = new EntityInfo({ ID: 'ent-people', Name: 'People', AllowUpdateAPI: true });
+        Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+        entity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
+        entity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+        entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
+
+        const ctx = makeContext({ allowAiAssistant: true, allowRules: true, allowAiRules: false });
+        ctx.provider.EntityByName = (name: string) => (name.toLowerCase() === 'people' ? entity : undefined);
+
+        SetBulkEditSuggestRulesRunnerForTest(async () =>
+            JSON.stringify({
+                summary: 'Set MiddleName to jank and append -Z to LastName.',
+                rules: [
+                    // Flat Mode/Value static rule
+                    { TargetField: 'MiddleName', Mode: 'static', Value: 'jank' },
+                    // Formula rule using `Value` instead of `Expression`
+                    { TargetField: 'LastName', Source: { Kind: 'formula', Value: "CONCAT(fields.LastName, '-Z')" } },
+                    // Formula rule using `Formula` key
+                    { TargetField: 'Status', Source: { Kind: 'formula', Formula: "UPPER(TRIM(fields.Status))" } },
+                ],
+                ruleExplanations: [
+                    "Set MiddleName to 'jank'.",
+                    "Append '-Z' to LastName.",
+                    'Uppercase Status.',
+                ],
+                warnings: [],
+            }),
+        );
+
+        const op = new BulkEditSuggestRulesServerOperation();
+        const res = await op.ExecuteServer(
+            {
+                EntityName: 'People',
+                Prompt: "make middle name jank and make the last name have a Z at end with a dash so like 'CurrentLastName-Z'",
+            },
+            ctx,
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.Output?.Success).toBe(true);
+        expect(res.Output?.Warnings).toEqual([]);
+        expect(res.Output?.RuleSet.Rules).toEqual([
+            { TargetField: 'MiddleName', Source: { Kind: 'static', Value: 'jank' } },
+            { TargetField: 'LastName', Source: { Kind: 'formula', Expression: "CONCAT(fields.LastName, '-Z')" } },
+            { TargetField: 'Status', Source: { Kind: 'formula', Expression: 'UPPER(TRIM(fields.Status))' } },
+        ]);
+    });
 });

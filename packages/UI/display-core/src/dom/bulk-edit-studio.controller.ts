@@ -11,11 +11,19 @@
 import {
   CreateDefaultBulkEditDraftRule,
   DraftRequiresDryRunPreview,
-  FilterBulkEditDiffItems,
+  FilterBulkEditFieldOptions,
+  FilterBulkEditPreviewGroups,
+  FilterBulkEditTemplates,
   FormatBulkEditDisplayValue,
+  FormatRecordKeyDisplay,
+  GetBulkEditFieldTypeLabel,
   GetBulkEditFormulaChips,
   GetBulkEditStarterChips,
+  GroupBulkEditPreviewByRecord,
   type BulkEditDiffFilter,
+  type BulkEditPreviewFieldChange,
+  type BulkEditPreviewGroupSummary,
+  type BulkEditPreviewRecordGroup,
   type BulkEditRuleSourceKind,
   type BulkEditStudioDraftRule,
   type BulkEditStudioFieldOption,
@@ -40,7 +48,8 @@ export interface MJBulkEditStudioOptions {
   OnApplyRequested?: () => void;
   OnCancelRequested?: () => void;
   OnTemplateSelected?: (templateId: string) => void;
-  OnSaveTemplateRequested?: (name: string) => void;
+  OnSaveTemplateRequested?: (name: string, description?: string) => void;
+  OnTemplatesRefreshRequested?: () => void;
   OnRetryFailedRequested?: () => void;
 }
 
@@ -63,24 +72,71 @@ export class MJBulkEditStudioController {
   private onApplyRequested?: () => void;
   private onCancelRequested?: () => void;
   private onTemplateSelected?: (templateId: string) => void;
-  private onSaveTemplateRequested?: (name: string) => void;
+  private onSaveTemplateRequested?: (name: string, description?: string) => void;
+  private onTemplatesRefreshRequested?: () => void;
   private onRetryFailedRequested?: () => void;
 
   private rootEl: HTMLElement | null = null;
   private templatePopoverOpen = false;
+  private templateSearchQuery = '';
   private saveTemplateOpen = false;
   private saveTemplateName = '';
+  private saveTemplateDescription = '';
+  private dismissedTemplateStatus: string | null = null;
+  private openFieldPickerRuleId: string | null = null;
+  private fieldPickerQuery = '';
+  private fieldPickerHighlightIndex = 0;
+  private pendingFocusId: string | null = null;
   private nextRuleCounter = 1;
   private destroyed = false;
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape' && this.state.IsOpen && !this.state.Progress.IsRunning) {
+      if (this.openFieldPickerRuleId) {
+        const triggerId = `mj-bes-rule-target-${this.openFieldPickerRuleId}`;
+        this.closeFieldPicker();
+        this.pendingFocusId = triggerId;
+        this.render();
+        return;
+      }
       if (this.templatePopoverOpen) {
         this.templatePopoverOpen = false;
+        this.templateSearchQuery = '';
+        this.render();
+        return;
+      }
+      if (this.saveTemplateOpen) {
+        this.saveTemplateOpen = false;
         this.render();
         return;
       }
       this.onCancelRequested?.();
+    }
+  };
+
+  private readonly handleDocumentMouseDown = (e: MouseEvent): void => {
+    if (!this.state.IsOpen) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+
+    let changed = false;
+    if (this.openFieldPickerRuleId) {
+      const pickerEl = this.rootEl?.querySelector(`[data-rule-picker-id="${this.openFieldPickerRuleId}"]`);
+      if (pickerEl && !pickerEl.contains(target)) {
+        this.closeFieldPicker();
+        changed = true;
+      }
+    }
+    if (this.templatePopoverOpen) {
+      const actionsEl = this.rootEl?.querySelector('.mj-bes-header-actions');
+      if (actionsEl && !actionsEl.contains(target)) {
+        this.templatePopoverOpen = false;
+        this.templateSearchQuery = '';
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.render();
     }
   };
 
@@ -90,13 +146,25 @@ export class MJBulkEditStudioController {
     this.bindCallbacks(options);
     const doc = this.container.ownerDocument;
     doc.addEventListener('keydown', this.handleKeyDown);
+    doc.addEventListener('mousedown', this.handleDocumentMouseDown);
     this.render();
   }
 
   /** Updates the controller state and callbacks, re-rendering cleanly while preserving focus when possible. */
   public Update(patch: Partial<Omit<MJBulkEditStudioOptions, 'Container'>>): void {
     if (this.destroyed) return;
+    const wasSaving = Boolean(this.state.TemplateFeedback?.IsSaving);
+    const prevStatus = this.state.TemplateFeedback?.StatusMessage;
     if (patch.State !== undefined) this.state = patch.State;
+    const nextFeedback = this.state.TemplateFeedback;
+    if (wasSaving && nextFeedback && !nextFeedback.IsSaving && !nextFeedback.ErrorMessage) {
+      this.saveTemplateOpen = false;
+      this.saveTemplateName = '';
+      this.saveTemplateDescription = '';
+      this.dismissedTemplateStatus = null;
+    } else if (nextFeedback?.StatusMessage && nextFeedback.StatusMessage !== prevStatus) {
+      this.dismissedTemplateStatus = null;
+    }
     this.bindCallbacks(patch);
     this.render();
   }
@@ -110,9 +178,17 @@ export class MJBulkEditStudioController {
   public Destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.container.ownerDocument.removeEventListener('keydown', this.handleKeyDown);
+    const doc = this.container.ownerDocument;
+    doc.removeEventListener('keydown', this.handleKeyDown);
+    doc.removeEventListener('mousedown', this.handleDocumentMouseDown);
     this.container.innerHTML = '';
     this.rootEl = null;
+  }
+
+  private closeFieldPicker(): void {
+    this.openFieldPickerRuleId = null;
+    this.fieldPickerQuery = '';
+    this.fieldPickerHighlightIndex = 0;
   }
 
   private bindCallbacks(opts: Partial<MJBulkEditStudioOptions>): void {
@@ -126,6 +202,9 @@ export class MJBulkEditStudioController {
     if (opts.OnCancelRequested !== undefined) this.onCancelRequested = opts.OnCancelRequested;
     if (opts.OnTemplateSelected !== undefined) this.onTemplateSelected = opts.OnTemplateSelected;
     if (opts.OnSaveTemplateRequested !== undefined) this.onSaveTemplateRequested = opts.OnSaveTemplateRequested;
+    if (opts.OnTemplatesRefreshRequested !== undefined) {
+      this.onTemplatesRefreshRequested = opts.OnTemplatesRefreshRequested;
+    }
     if (opts.OnRetryFailedRequested !== undefined) this.onRetryFailedRequested = opts.OnRetryFailedRequested;
   }
 
@@ -169,11 +248,14 @@ export class MJBulkEditStudioController {
     this.container.appendChild(backdrop);
     this.rootEl = backdrop;
 
-    if (activeId) {
-      const restored = doc.getElementById(activeId);
+    const focusTargetId = this.pendingFocusId || activeId;
+    const isExplicitFocus = Boolean(this.pendingFocusId);
+    this.pendingFocusId = null;
+    if (focusTargetId) {
+      const restored = doc.getElementById(focusTargetId);
       if (restored instanceof HTMLElement) {
         restored.focus();
-        if (restored instanceof HTMLInputElement && selStart !== null && selEnd !== null) {
+        if (!isExplicitFocus && restored instanceof HTMLInputElement && selStart !== null && selEnd !== null) {
           try {
             restored.setSelectionRange(selStart, selEnd);
           } catch {
@@ -236,12 +318,20 @@ export class MJBulkEditStudioController {
   private renderHeaderActions(doc: Document): HTMLElement {
     const actions = makeEl(doc, 'div', 'mj-bes-header-actions');
 
-    const loadBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm', 'Load Template ▾');
+    const tplCountSuffix = this.state.Templates.length > 0 ? ` (${this.state.Templates.length})` : '';
+    const loadBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm', `Load Template${tplCountSuffix} ▾`);
     loadBtn.type = 'button';
     loadBtn.setAttribute('aria-expanded', String(this.templatePopoverOpen));
     loadBtn.setAttribute('aria-haspopup', 'menu');
     loadBtn.addEventListener('click', () => {
       this.templatePopoverOpen = !this.templatePopoverOpen;
+      if (this.templatePopoverOpen) {
+        this.closeFieldPicker();
+        this.saveTemplateOpen = false;
+        this.templateSearchQuery = '';
+        this.pendingFocusId = 'mj-bes-tpl-search';
+        this.onTemplatesRefreshRequested?.();
+      }
       this.render();
     });
     actions.appendChild(loadBtn);
@@ -249,9 +339,15 @@ export class MJBulkEditStudioController {
     if (this.state.CanSaveTemplate && this.onSaveTemplateRequested) {
       const saveBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm', 'Save Template');
       saveBtn.type = 'button';
+      saveBtn.setAttribute('aria-expanded', String(this.saveTemplateOpen));
       saveBtn.disabled = this.state.Rules.length === 0 || this.state.Progress.IsRunning;
       saveBtn.addEventListener('click', () => {
         this.saveTemplateOpen = !this.saveTemplateOpen;
+        if (this.saveTemplateOpen) {
+          this.templatePopoverOpen = false;
+          this.closeFieldPicker();
+          this.pendingFocusId = 'mj-bes-save-tpl-name';
+        }
         this.render();
       });
       actions.appendChild(saveBtn);
@@ -272,52 +368,94 @@ export class MJBulkEditStudioController {
 
   private renderTemplatePopover(doc: Document): HTMLElement {
     const pop = makeEl(doc, 'div', 'mj-bes-template-popover');
-    pop.setAttribute('role', 'menu');
-    pop.setAttribute('aria-label', 'Bulk Edit Templates');
+    pop.dataset['testid'] = 'bulk-edit-template-popover';
 
+    const header = makeEl(doc, 'div', 'mj-bes-popover-search-wrap');
+    const search = makeEl(doc, 'input', 'mj-bes-field-search');
+    search.id = 'mj-bes-tpl-search';
+    search.type = 'text';
+    search.placeholder = `Search ${this.state.EntityDisplayName} templates…`;
+    search.value = this.templateSearchQuery;
+    search.setAttribute('aria-label', 'Search saved templates');
+    search.addEventListener('input', () => {
+      this.templateSearchQuery = search.value;
+      const menuHost = pop.querySelector('.mj-bes-tpl-list-host');
+      if (menuHost instanceof HTMLElement) {
+        menuHost.innerHTML = '';
+        menuHost.appendChild(this.renderTemplateList(doc));
+      }
+    });
+    header.appendChild(search);
+    pop.appendChild(header);
+
+    const listHost = makeEl(doc, 'div', 'mj-bes-tpl-list-host');
+    listHost.appendChild(this.renderTemplateList(doc));
+    pop.appendChild(listHost);
+    return pop;
+  }
+
+  private renderTemplateList(doc: Document): HTMLElement {
+    const filtered = FilterBulkEditTemplates(this.state.Templates, this.templateSearchQuery);
     if (this.state.Templates.length === 0) {
-      pop.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'mj-bes-popover-empty',
-          `No FieldRules templates found for ${this.state.EntityDisplayName}.`,
-        ),
-      );
-      return pop;
+      const msg = this.state.TemplateFeedback?.IsLoadingTemplates
+        ? 'Loading saved templates…'
+        : `No FieldRules templates found for ${this.state.EntityDisplayName}.`;
+      return makeEl(doc, 'div', 'mj-bes-popover-empty', msg);
+    }
+    if (filtered.length === 0) {
+      return makeEl(doc, 'div', 'mj-bes-popover-empty', 'No templates match your search.');
     }
 
-    pop.appendChild(makeEl(doc, 'div', 'mj-bes-popover-label', 'Available Templates (Record Processes)'));
-    for (const tpl of this.state.Templates) {
-      const item = makeEl(doc, 'button', 'mj-bes-popover-item');
+    const menu = makeEl(doc, 'div', 'mj-bes-popover-menu');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Bulk Edit Templates');
+
+    for (const tpl of filtered) {
+      const isActive = Boolean(this.state.ActiveTemplateId && idsEqual(tpl.ID, this.state.ActiveTemplateId));
+      const item = makeEl(
+        doc,
+        'button',
+        isActive ? 'mj-bes-popover-item mj-bes-popover-item--active' : 'mj-bes-popover-item',
+      );
       item.type = 'button';
       item.setAttribute('role', 'menuitem');
 
       const titleLine = makeEl(doc, 'div', 'mj-bes-popover-item-title');
-      titleLine.appendChild(makeEl(doc, 'span', '', tpl.Name));
-      titleLine.appendChild(makeEl(doc, 'span', 'mj-bes-scope-tag', tpl.ScopeLabel));
+      const leftTitle = makeEl(doc, 'span', 'mj-bes-popover-item-name');
+      if (isActive) {
+        leftTitle.appendChild(makeEl(doc, 'span', 'mj-bes-check-mark', '✓ '));
+      }
+      leftTitle.appendChild(doc.createTextNode(tpl.Name));
+      titleLine.appendChild(leftTitle);
+
+      const ruleWord = tpl.RulesCount === 1 ? 'rule' : 'rules';
+      titleLine.appendChild(makeEl(doc, 'span', 'mj-bes-scope-tag', `${tpl.RulesCount} ${ruleWord}`));
       item.appendChild(titleLine);
 
-      item.appendChild(
-        makeEl(
-          doc,
-          'div',
-          'mj-bes-popover-item-sub',
-          tpl.RuleSummary || `${tpl.RulesCount} rule(s)`,
-        ),
-      );
+      const subText = tpl.RuleSummary || tpl.Description || `${tpl.RulesCount} ${ruleWord}`;
+      item.appendChild(makeEl(doc, 'div', 'mj-bes-popover-item-sub', subText));
       item.addEventListener('click', () => {
         this.templatePopoverOpen = false;
+        this.templateSearchQuery = '';
         this.onTemplateSelected?.(tpl.ID);
         this.render();
       });
-      pop.appendChild(item);
+      menu.appendChild(item);
     }
-    return pop;
+    return menu;
   }
 
   private renderBody(doc: Document): HTMLElement {
     const body = makeEl(doc, 'div', 'mj-bes-body');
+
+    const tplFeedback = this.state.TemplateFeedback;
+    if (
+      tplFeedback?.StatusMessage &&
+      tplFeedback.StatusMessage !== this.dismissedTemplateStatus &&
+      !this.saveTemplateOpen
+    ) {
+      body.appendChild(this.renderTemplateStatusBanner(doc, tplFeedback.StatusMessage));
+    }
 
     if (this.saveTemplateOpen && this.state.CanSaveTemplate) {
       body.appendChild(this.renderSaveTemplateBar(doc));
@@ -363,43 +501,110 @@ export class MJBulkEditStudioController {
     return body;
   }
 
-  private renderSaveTemplateBar(doc: Document): HTMLElement {
-    const bar = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--info');
-    const row = makeEl(doc, 'div', 'mj-bes-ai-row');
-    const input = makeEl(doc, 'input', 'mj-bes-ctrl');
-    input.id = 'mj-bes-save-tpl-name';
-    input.type = 'text';
-    input.placeholder = 'Template name (e.g., Q1 Renewal Follow-Up)';
-    input.value = this.saveTemplateName;
-    input.setAttribute('aria-label', 'Template name');
-    input.style.flex = '1';
-    input.addEventListener('input', () => {
-      this.saveTemplateName = input.value;
-    });
-    row.appendChild(input);
-
-    const confirmBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm mj-bes-action--primary', 'Save');
-    confirmBtn.type = 'button';
-    confirmBtn.addEventListener('click', () => {
-      const trimmed = this.saveTemplateName.trim();
-      if (!trimmed) return;
-      this.saveTemplateOpen = false;
-      this.saveTemplateName = '';
-      this.onSaveTemplateRequested?.(trimmed);
+  private renderTemplateStatusBanner(doc: Document, message: string): HTMLElement {
+    const banner = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--success mj-bes-tpl-status');
+    banner.setAttribute('role', 'status');
+    banner.dataset['testid'] = 'bulk-edit-template-status';
+    banner.appendChild(makeEl(doc, 'span', '', `✓ ${message}`));
+    const dismissBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm mj-bes-action--ghost', '✕');
+    dismissBtn.type = 'button';
+    dismissBtn.setAttribute('aria-label', 'Dismiss template notice');
+    dismissBtn.addEventListener('click', () => {
+      this.dismissedTemplateStatus = message;
       this.render();
     });
-    row.appendChild(confirmBtn);
+    banner.appendChild(dismissBtn);
+    return banner;
+  }
+
+  private renderSaveTemplateBar(doc: Document): HTMLElement {
+    const feedback = this.state.TemplateFeedback;
+    const isSaving = Boolean(feedback?.IsSaving);
+    const card = makeEl(doc, 'section', 'mj-bes-save-tpl-card');
+    card.setAttribute('aria-label', 'Save Bulk Edit Template');
+    card.dataset['testid'] = 'bulk-edit-save-template-card';
+
+    const head = makeEl(doc, 'div', 'mj-bes-save-tpl-head');
+    head.appendChild(makeEl(doc, 'strong', 'mj-bes-save-tpl-title', 'Save Rules as Reusable Template'));
+    const ruleWord = this.state.Rules.length === 1 ? 'rule' : 'rules';
+    head.appendChild(makeEl(doc, 'span', 'mj-bes-scope-tag', `${this.state.Rules.length} ${ruleWord}`));
+    card.appendChild(head);
+
+    const submitSave = (): void => {
+      const trimmed = this.saveTemplateName.trim();
+      if (!trimmed || isSaving) return;
+      const desc = this.saveTemplateDescription.trim() || undefined;
+      this.onSaveTemplateRequested?.(trimmed, desc);
+    };
+
+    const fields = makeEl(doc, 'div', 'mj-bes-save-tpl-fields');
+    const nameInput = makeEl(doc, 'input', 'mj-bes-ctrl');
+    nameInput.id = 'mj-bes-save-tpl-name';
+    nameInput.type = 'text';
+    nameInput.placeholder = 'Template name (e.g., Standardize People Names)';
+    nameInput.value = this.saveTemplateName;
+    nameInput.disabled = isSaving;
+    nameInput.setAttribute('aria-label', 'Template name');
+    nameInput.addEventListener('input', () => {
+      this.saveTemplateName = nameInput.value;
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitSave();
+      }
+    });
+    fields.appendChild(nameInput);
+
+    const descInput = makeEl(doc, 'input', 'mj-bes-ctrl');
+    descInput.id = 'mj-bes-save-tpl-desc';
+    descInput.type = 'text';
+    descInput.placeholder = 'Optional description (what these rules do)…';
+    descInput.value = this.saveTemplateDescription;
+    descInput.disabled = isSaving;
+    descInput.setAttribute('aria-label', 'Template description');
+    descInput.addEventListener('input', () => {
+      this.saveTemplateDescription = descInput.value;
+    });
+    descInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitSave();
+      }
+    });
+    fields.appendChild(descInput);
+    card.appendChild(fields);
+
+    if (feedback?.ErrorMessage) {
+      const err = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--error', feedback.ErrorMessage);
+      err.setAttribute('role', 'alert');
+      err.dataset['testid'] = 'bulk-edit-template-error';
+      card.appendChild(err);
+    }
+
+    const actions = makeEl(doc, 'div', 'mj-bes-save-tpl-actions');
+    const confirmBtn = makeEl(
+      doc,
+      'button',
+      'mj-bes-action mj-bes-action--sm mj-bes-action--primary',
+      isSaving ? 'Saving…' : 'Save Template',
+    );
+    confirmBtn.type = 'button';
+    confirmBtn.disabled = isSaving;
+    confirmBtn.addEventListener('click', submitSave);
+    actions.appendChild(confirmBtn);
 
     const cancelBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--sm mj-bes-action--ghost', 'Cancel');
     cancelBtn.type = 'button';
+    cancelBtn.disabled = isSaving;
     cancelBtn.addEventListener('click', () => {
       this.saveTemplateOpen = false;
       this.render();
     });
-    row.appendChild(cancelBtn);
+    actions.appendChild(cancelBtn);
+    card.appendChild(actions);
 
-    bar.appendChild(row);
-    return bar;
+    return card;
   }
 
   private renderAiBar(doc: Document): HTMLElement {
@@ -572,30 +777,7 @@ export class MJBulkEditStudioController {
     const top = makeEl(doc, 'div', 'mj-bes-rule-top');
     top.appendChild(makeEl(doc, 'span', 'mj-bes-rule-num', String(index + 1)));
 
-    const fieldSelect = makeEl(doc, 'select', 'mj-bes-ctrl');
-    fieldSelect.id = `mj-bes-rule-target-${rule.Id}`;
-    fieldSelect.setAttribute('aria-label', `Rule ${index + 1} target field`);
-    fieldSelect.disabled = this.state.Progress.IsRunning;
-    for (const field of this.state.WritableFields) {
-      const opt = makeEl(doc, 'option', '', field.DisplayName);
-      opt.value = field.Name;
-      opt.selected = field.Name === rule.TargetField;
-      fieldSelect.appendChild(opt);
-    }
-    fieldSelect.addEventListener('change', () => {
-      const nextMeta = this.state.WritableFields.find((f) => f.Name === fieldSelect.value);
-      const nextStatic =
-        nextMeta?.DataType === 'valuelist' && nextMeta.ValueListOptions.length > 0
-          ? nextMeta.ValueListOptions[0]
-          : nextMeta?.DataType === 'boolean'
-            ? true
-            : '';
-      this.patchRule(index, {
-        TargetField: fieldSelect.value,
-        StaticValue: rule.SourceKind === 'static' ? nextStatic : rule.StaticValue,
-      });
-    });
-    top.appendChild(fieldSelect);
+    top.appendChild(this.renderFieldCombobox(doc, rule, index));
 
     if (isPower) {
       top.appendChild(this.renderSourceKindSelect(doc, rule, index));
@@ -626,6 +808,188 @@ export class MJBulkEditStudioController {
     top.appendChild(delBtn);
 
     return top;
+  }
+
+  private renderFieldCombobox(
+    doc: Document,
+    rule: BulkEditStudioDraftRule,
+    index: number,
+  ): HTMLElement {
+    const isOpen = this.openFieldPickerRuleId === rule.Id;
+    const currentField = this.state.WritableFields.find((f) => f.Name === rule.TargetField);
+    const wrap = makeEl(doc, 'div', 'mj-bes-field-picker');
+    wrap.dataset['rulePickerId'] = rule.Id;
+
+    const trigger = makeEl(
+      doc,
+      'button',
+      isOpen ? 'mj-bes-field-trigger mj-bes-field-trigger--open' : 'mj-bes-field-trigger',
+    );
+    trigger.id = `mj-bes-rule-target-${rule.Id}`;
+    trigger.type = 'button';
+    trigger.disabled = this.state.Progress.IsRunning;
+    trigger.setAttribute('aria-label', `Rule ${index + 1} target field`);
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', String(isOpen));
+    trigger.dataset['testid'] = `bulk-edit-field-trigger-${index + 1}`;
+
+    trigger.appendChild(
+      makeEl(doc, 'span', 'mj-bes-field-trigger-name', currentField?.DisplayName ?? (rule.TargetField || 'Select field…')),
+    );
+    const metaRight = makeEl(doc, 'span', 'mj-bes-field-trigger-meta');
+    metaRight.appendChild(makeEl(doc, 'span', 'mj-bes-type-chip', GetBulkEditFieldTypeLabel(currentField)));
+    const caret = makeEl(doc, 'span', 'mj-bes-caret', '▾');
+    caret.setAttribute('aria-hidden', 'true');
+    metaRight.appendChild(caret);
+    trigger.appendChild(metaRight);
+
+    trigger.addEventListener('click', () => {
+      if (isOpen) {
+        this.closeFieldPicker();
+      } else {
+        this.templatePopoverOpen = false;
+        this.openFieldPickerRuleId = rule.Id;
+        this.fieldPickerQuery = '';
+        this.fieldPickerHighlightIndex = Math.max(
+          0,
+          this.state.WritableFields.findIndex((f) => f.Name === rule.TargetField),
+        );
+        this.pendingFocusId = `mj-bes-field-search-${rule.Id}`;
+      }
+      this.render();
+    });
+    wrap.appendChild(trigger);
+
+    if (isOpen) {
+      wrap.appendChild(this.renderFieldComboboxPopover(doc, rule, index));
+    }
+    return wrap;
+  }
+
+  private renderFieldComboboxPopover(
+    doc: Document,
+    rule: BulkEditStudioDraftRule,
+    index: number,
+  ): HTMLElement {
+    const pop = makeEl(doc, 'div', 'mj-bes-field-popover');
+    pop.dataset['testid'] = 'bulk-edit-field-popover';
+
+    const searchWrap = makeEl(doc, 'div', 'mj-bes-popover-search-wrap');
+    const search = makeEl(doc, 'input', 'mj-bes-field-search');
+    search.id = `mj-bes-field-search-${rule.Id}`;
+    search.type = 'text';
+    search.placeholder = `Search ${this.state.WritableFields.length} writable fields…`;
+    search.value = this.fieldPickerQuery;
+    search.setAttribute('aria-label', `Search writable fields for rule ${index + 1}`);
+    searchWrap.appendChild(search);
+    pop.appendChild(searchWrap);
+
+    const listHost = makeEl(doc, 'div', 'mj-bes-field-list-host');
+    const refreshList = (): void => {
+      listHost.innerHTML = '';
+      listHost.appendChild(this.renderFieldOptionsList(doc, rule, index));
+    };
+    refreshList();
+    pop.appendChild(listHost);
+
+    search.addEventListener('input', () => {
+      this.fieldPickerQuery = search.value;
+      this.fieldPickerHighlightIndex = 0;
+      refreshList();
+    });
+    search.addEventListener('keydown', (e) => {
+      const filtered = FilterBulkEditFieldOptions(this.state.WritableFields, this.fieldPickerQuery);
+      if (e.key === 'ArrowDown' && filtered.length > 0) {
+        e.preventDefault();
+        this.fieldPickerHighlightIndex = (this.fieldPickerHighlightIndex + 1) % filtered.length;
+        refreshList();
+      } else if (e.key === 'ArrowUp' && filtered.length > 0) {
+        e.preventDefault();
+        this.fieldPickerHighlightIndex = (this.fieldPickerHighlightIndex - 1 + filtered.length) % filtered.length;
+        refreshList();
+      } else if (e.key === 'Enter' && filtered.length > 0) {
+        e.preventDefault();
+        const chosen = filtered[this.fieldPickerHighlightIndex] ?? filtered[0];
+        if (chosen) {
+          this.selectFieldForRule(index, rule, chosen);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeFieldPicker();
+        this.pendingFocusId = `mj-bes-rule-target-${rule.Id}`;
+        this.render();
+      }
+    });
+
+    return pop;
+  }
+
+  private renderFieldOptionsList(
+    doc: Document,
+    rule: BulkEditStudioDraftRule,
+    index: number,
+  ): HTMLElement {
+    const filtered = FilterBulkEditFieldOptions(this.state.WritableFields, this.fieldPickerQuery);
+    if (filtered.length === 0) {
+      return makeEl(doc, 'div', 'mj-bes-popover-empty', 'No matching writable fields.');
+    }
+
+    const listbox = makeEl(doc, 'div', 'mj-bes-field-list');
+    listbox.setAttribute('role', 'listbox');
+    listbox.setAttribute('aria-label', `Writable fields for rule ${index + 1}`);
+
+    filtered.forEach((field, optIdx) => {
+      const isSelected = field.Name === rule.TargetField;
+      const isHighlighted = optIdx === this.fieldPickerHighlightIndex;
+      const cls = [
+        'mj-bes-field-option',
+        isSelected ? 'mj-bes-field-option--selected' : '',
+        isHighlighted ? 'mj-bes-field-option--active' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const optBtn = makeEl(doc, 'button', cls);
+      optBtn.type = 'button';
+      optBtn.setAttribute('role', 'option');
+      optBtn.setAttribute('aria-selected', String(isSelected));
+      optBtn.dataset['fieldName'] = field.Name;
+
+      const left = makeEl(doc, 'span', 'mj-bes-field-opt-left');
+      left.appendChild(makeEl(doc, 'span', 'mj-bes-field-opt-check', isSelected ? '✓' : ''));
+      const nameStack = makeEl(doc, 'span', 'mj-bes-field-opt-names');
+      nameStack.appendChild(makeEl(doc, 'span', 'mj-bes-field-opt-label', field.DisplayName));
+      if (field.Name.toLowerCase() !== field.DisplayName.toLowerCase()) {
+        nameStack.appendChild(makeEl(doc, 'span', 'mj-bes-field-opt-tech', field.Name));
+      }
+      left.appendChild(nameStack);
+      optBtn.appendChild(left);
+      optBtn.appendChild(makeEl(doc, 'span', 'mj-bes-type-chip', GetBulkEditFieldTypeLabel(field)));
+
+      optBtn.addEventListener('click', () => this.selectFieldForRule(index, rule, field));
+      listbox.appendChild(optBtn);
+    });
+
+    return listbox;
+  }
+
+  private selectFieldForRule(
+    index: number,
+    rule: BulkEditStudioDraftRule,
+    nextMeta: BulkEditStudioFieldOption,
+  ): void {
+    const nextStatic =
+      nextMeta.DataType === 'valuelist' && nextMeta.ValueListOptions.length > 0
+        ? (nextMeta.ValueListOptions[0] ?? '')
+        : nextMeta.DataType === 'boolean'
+          ? true
+          : '';
+    this.closeFieldPicker();
+    this.pendingFocusId = `mj-bes-rule-target-${rule.Id}`;
+    this.patchRule(index, {
+      TargetField: nextMeta.Name,
+      StaticValue: rule.SourceKind === 'static' ? nextStatic : rule.StaticValue,
+    });
   }
 
   private renderSourceKindSelect(doc: Document, rule: BulkEditStudioDraftRule, index: number): HTMLSelectElement {
@@ -937,7 +1301,11 @@ export class MJBulkEditStudioController {
   ): HTMLElement {
     const bar = makeEl(doc, 'div', 'mj-bes-live-eval');
     const left = makeEl(doc, 'span', '');
-    left.appendChild(doc.createTextNode(`Row 1 (${live.RecordLabel}): `));
+    const looksLikeRawKey =
+      live.RecordLabel.includes('|') ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(live.RecordLabel.trim());
+    const liveLabel = looksLikeRawKey ? FormatRecordKeyDisplay('', live.RecordLabel).Label : live.RecordLabel;
+    left.appendChild(doc.createTextNode(`Row 1 (${liveLabel}): `));
     if (live.Error) {
       left.appendChild(makeEl(doc, 'span', 'mj-bes-eval-err', `⚠ ${live.Error}`));
     } else if (live.Skipped) {
@@ -976,8 +1344,11 @@ export class MJBulkEditStudioController {
     const panel = makeEl(doc, 'section', 'mj-bes-diff-panel');
     panel.setAttribute('aria-label', 'Dry-Run Diff Preview');
 
+    const fieldMetaMap = this.buildFieldDisplayMap();
+    const summary = GroupBulkEditPreviewByRecord(this.state.Preview.Items, fieldMetaMap);
+
     const head = makeEl(doc, 'div', 'mj-bes-diff-head');
-    head.appendChild(this.renderDiffFilterPills(doc));
+    head.appendChild(this.renderDiffFilterPills(doc, summary));
 
     const refreshBtn = makeEl(
       doc,
@@ -990,6 +1361,10 @@ export class MJBulkEditStudioController {
     refreshBtn.addEventListener('click', () => this.onPreviewRequested?.());
     head.appendChild(refreshBtn);
     panel.appendChild(head);
+
+    if (this.state.Preview.HasCompletedPreview && !this.state.Preview.IsLoading) {
+      panel.appendChild(this.renderDiffSummaryBar(doc, summary));
+    }
 
     if (this.state.Preview.ErrorMessage) {
       const err = makeEl(doc, 'div', 'mj-bes-banner mj-bes-banner--error', this.state.Preview.ErrorMessage);
@@ -1005,60 +1380,99 @@ export class MJBulkEditStudioController {
       panel.appendChild(warn);
     }
 
-    const scroll = makeEl(doc, 'div', 'mj-bes-diff-scroll');
-    const table = makeEl(doc, 'table', 'mj-bes-diff-table');
-    const thead = makeEl(doc, 'thead', '');
-    const htr = makeEl(doc, 'tr', '');
-    for (const col of ['Record', 'Field', 'Before → After', 'Status']) {
-      htr.appendChild(makeEl(doc, 'th', '', col));
-    }
-    thead.appendChild(htr);
-    table.appendChild(thead);
-
-    const tbody = makeEl(doc, 'tbody', '');
-    const visibleItems = FilterBulkEditDiffItems(this.state.Preview.Items, this.state.DiffFilter);
-    if (this.state.Preview.IsLoading) {
-      const tr = makeEl(doc, 'tr', '');
-      const td = makeEl(doc, 'td', 'mj-bes-diff-empty', 'Running server dry-run preview…');
-      td.colSpan = 4;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else if (visibleItems.length === 0) {
-      const tr = makeEl(doc, 'tr', '');
-      const msg = this.state.Preview.HasCompletedPreview
-        ? 'No diff rows match the current filter.'
-        : 'Click Preview Diff to inspect exact Before → After changes before applying.';
-      const td = makeEl(doc, 'td', 'mj-bes-diff-empty', msg);
-      td.colSpan = 4;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else {
-      for (const item of visibleItems) {
-        tbody.appendChild(this.renderDiffRow(doc, item));
-      }
-    }
-
-    table.appendChild(tbody);
-    scroll.appendChild(table);
-    panel.appendChild(scroll);
+    panel.appendChild(this.renderGroupedDiffBody(doc, summary));
     return panel;
   }
 
-  private renderDiffFilterPills(doc: Document): HTMLElement {
-    const pills = makeEl(doc, 'div', 'mj-bes-pills');
-    const allItems = this.state.Preview.Items;
-    const counts: Record<BulkEditDiffFilter, number> = {
-      all: allItems.length,
-      changed: allItems.filter((i) => i.Status === 'ready').length,
-      errors: allItems.filter((i) => i.Status === 'error').length,
-      unchanged: allItems.filter((i) => i.Status === 'unchanged' || i.Status === 'skipped').length,
-    };
+  private buildFieldDisplayMap(): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const f of this.state.WritableFields) {
+      map.set(f.Name.toLowerCase(), f.DisplayName);
+    }
+    for (const rf of this.state.ReadableFields) {
+      if (!map.has(rf.Name.toLowerCase())) {
+        map.set(rf.Name.toLowerCase(), rf.DisplayName);
+      }
+    }
+    return map;
+  }
 
+  private renderDiffSummaryBar(doc: Document, summary: BulkEditPreviewGroupSummary): HTMLElement {
+    const preview = this.state.Preview;
+    const isSampled = Boolean(preview.PreviewSampled && preview.PreviewedRecordCount != null);
+    const barCls = isSampled ? 'mj-bes-diff-summary mj-bes-diff-summary--sampled' : 'mj-bes-diff-summary';
+    const bar = makeEl(doc, 'div', barCls);
+
+    if (isSampled) {
+      const sampledCount = (preview.PreviewedRecordCount ?? summary.AllRecords).toLocaleString();
+      const totalCount = preview.TotalRecordCount.toLocaleString();
+      bar.appendChild(
+        makeEl(
+          doc,
+          'span',
+          'mj-bes-diff-summary-text',
+          `Showing first ${sampledCount} of ${totalCount} records — all ${totalCount} will be updated on Apply`,
+        ),
+      );
+      const changeWord = summary.TotalFieldChanges === 1 ? 'field change' : 'field changes';
+      bar.appendChild(
+        makeEl(doc, 'span', 'mj-bes-diff-summary-meta', `${summary.TotalFieldChanges.toLocaleString()} ${changeWord} in sample`),
+      );
+      return bar;
+    }
+
+    const recWord = summary.AllRecords === 1 ? 'record' : 'records';
+    const changeWord = summary.TotalFieldChanges === 1 ? 'field change' : 'field changes';
+    const caption =
+      summary.TotalFieldChanges > 0
+        ? `${summary.TotalFieldChanges.toLocaleString()} ${changeWord} across ${summary.AllRecords.toLocaleString()} ${recWord}`
+        : `No field changes across ${summary.AllRecords.toLocaleString()} ${recWord}`;
+    bar.appendChild(makeEl(doc, 'span', 'mj-bes-diff-summary-text', caption));
+    return bar;
+  }
+
+  private renderGroupedDiffBody(doc: Document, summary: BulkEditPreviewGroupSummary): HTMLElement {
+    const scroll = makeEl(doc, 'div', 'mj-bes-diff-scroll');
+    const visibleGroups = FilterBulkEditPreviewGroups(summary.Groups, this.state.DiffFilter);
+
+    if (this.state.Preview.IsLoading) {
+      scroll.appendChild(makeEl(doc, 'div', 'mj-bes-diff-empty', 'Running server dry-run preview…'));
+      return scroll;
+    }
+
+    if (visibleGroups.length === 0) {
+      const msg = this.state.Preview.HasCompletedPreview
+        ? 'No records match the current filter.'
+        : 'Click Preview Diff to inspect exact Before → After changes before applying.';
+      scroll.appendChild(makeEl(doc, 'div', 'mj-bes-diff-empty', msg));
+      return scroll;
+    }
+
+    const list = makeEl(doc, 'div', 'mj-bes-diff-list');
+    list.setAttribute('role', 'list');
+    list.setAttribute('aria-label', 'Previewed record changes');
+    for (const group of visibleGroups) {
+      list.appendChild(this.renderDiffRecordGroup(doc, group));
+    }
+    scroll.appendChild(list);
+    return scroll;
+  }
+
+  private renderDiffFilterPills(doc: Document, summary: BulkEditPreviewGroupSummary): HTMLElement {
+    const pills = makeEl(doc, 'div', 'mj-bes-pills');
     const defs: { key: BulkEditDiffFilter; label: string; extra?: string }[] = [
-      { key: 'all', label: `All (${counts.all})` },
-      { key: 'changed', label: `Changed (${counts.changed})`, extra: counts.changed > 0 ? 'mj-bes-pill--ok' : undefined },
-      { key: 'errors', label: `Errors (${counts.errors})`, extra: counts.errors > 0 ? 'mj-bes-pill--err' : undefined },
-      { key: 'unchanged', label: `Unchanged (${counts.unchanged})` },
+      { key: 'all', label: `All (${summary.AllRecords})` },
+      {
+        key: 'changed',
+        label: `Changed (${summary.ChangedRecords})`,
+        extra: summary.ChangedRecords > 0 ? 'mj-bes-pill--ok' : undefined,
+      },
+      {
+        key: 'errors',
+        label: `Errors (${summary.ErrorRecords})`,
+        extra: summary.ErrorRecords > 0 ? 'mj-bes-pill--err' : undefined,
+      },
+      { key: 'unchanged', label: `Unchanged (${summary.UnchangedRecords})` },
     ];
 
     for (const d of defs) {
@@ -1074,46 +1488,82 @@ export class MJBulkEditStudioController {
     return pills;
   }
 
-  private renderDiffRow(
-    doc: Document,
-    item: { RecordDisplayName: string; FieldDisplayName: string; OldValue: unknown; NewValue: unknown; Status: string; Message?: string },
-  ): HTMLElement {
-    const tr = makeEl(doc, 'tr', '');
-    tr.appendChild(makeEl(doc, 'td', '', item.RecordDisplayName));
-    tr.appendChild(makeEl(doc, 'td', '', item.FieldDisplayName));
+  private renderDiffRecordGroup(doc: Document, group: BulkEditPreviewRecordGroup): HTMLElement {
+    const toneMod =
+      group.Status === 'error'
+        ? 'mj-bes-rec-card--error'
+        : group.Status === 'ready'
+          ? 'mj-bes-rec-card--ready'
+          : 'mj-bes-rec-card--unchanged';
+    const card = makeEl(doc, 'div', `mj-bes-rec-card ${toneMod}`);
+    card.setAttribute('role', 'listitem');
+    card.dataset['recordKey'] = group.RecordKey;
 
-    const valTd = makeEl(doc, 'td', '');
-    if (item.Status === 'error') {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-status-err', item.Message ?? 'Evaluation error'));
-    } else if (item.Status === 'skipped') {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-status-skip', item.Message ?? 'Condition false (unchanged)'));
-    } else if (item.Status === 'unchanged') {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-status-skip', FormatBulkEditDisplayValue(item.OldValue)));
-    } else {
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-val-old', FormatBulkEditDisplayValue(item.OldValue)));
-      valTd.appendChild(doc.createTextNode('→ '));
-      valTd.appendChild(makeEl(doc, 'span', 'mj-bes-val-new', FormatBulkEditDisplayValue(item.NewValue)));
+    const formatted = FormatRecordKeyDisplay(group.RecordDisplayName, group.RecordKey);
+    const head = makeEl(doc, 'div', 'mj-bes-rec-head');
+    const titleWrap = makeEl(doc, 'div', 'mj-bes-rec-title');
+    const pillCls = formatted.IsAbbreviatedKey
+      ? 'mj-bes-rec-name-pill mj-bes-rec-name-pill--key'
+      : 'mj-bes-rec-name-pill';
+    const nameEl = makeEl(doc, 'span', pillCls, formatted.Label);
+    nameEl.dataset['testid'] = 'bulk-edit-preview-record-pill';
+    if (formatted.FullKeyTooltip) {
+      nameEl.title = formatted.FullKeyTooltip;
     }
-    tr.appendChild(valTd);
+    titleWrap.appendChild(nameEl);
+    head.appendChild(titleWrap);
+    head.appendChild(this.renderRecordGroupBadge(doc, group));
+    card.appendChild(head);
 
-    const statusTd = makeEl(doc, 'td', '');
-    const statusCls =
-      item.Status === 'ready'
-        ? 'mj-bes-status-ready'
-        : item.Status === 'error'
-          ? 'mj-bes-status-err'
-          : 'mj-bes-status-skip';
-    const statusText =
-      item.Status === 'ready'
-        ? '✓ Ready'
-        : item.Status === 'error'
-          ? 'Error'
-          : item.Status === 'skipped'
-            ? 'Skipped'
-            : 'Unchanged';
-    statusTd.appendChild(makeEl(doc, 'span', statusCls, statusText));
-    tr.appendChild(statusTd);
-    return tr;
+    const changesWrap = makeEl(doc, 'div', 'mj-bes-rec-changes');
+    for (const change of group.Changes) {
+      changesWrap.appendChild(this.renderRecordFieldChangeRow(doc, change));
+    }
+    card.appendChild(changesWrap);
+    return card;
+  }
+
+  private renderRecordGroupBadge(doc: Document, group: BulkEditPreviewRecordGroup): HTMLElement {
+    if (group.Status === 'error') {
+      const errWord = group.ErrorFieldCount === 1 ? 'error' : 'errors';
+      const label =
+        group.ChangedFieldCount > 0
+          ? `✕ ${group.ErrorFieldCount} ${errWord} · ${group.ChangedFieldCount} ready`
+          : `✕ ${group.ErrorFieldCount} ${errWord}`;
+      return makeEl(doc, 'span', 'mj-bes-rec-badge mj-bes-rec-badge--error', label);
+    }
+    if (group.Status === 'ready') {
+      const chWord = group.ChangedFieldCount === 1 ? 'change' : 'changes';
+      return makeEl(doc, 'span', 'mj-bes-rec-badge mj-bes-rec-badge--ready', `✓ ${group.ChangedFieldCount} ${chWord}`);
+    }
+    const label = group.Status === 'skipped' ? 'Skipped' : 'No changes';
+    return makeEl(doc, 'span', 'mj-bes-rec-badge mj-bes-rec-badge--skip', label);
+  }
+
+  private renderRecordFieldChangeRow(doc: Document, change: BulkEditPreviewFieldChange): HTMLElement {
+    const row = makeEl(doc, 'div', 'mj-bes-rec-change-row');
+    const fieldEl = makeEl(doc, 'span', 'mj-bes-rec-field', change.FieldDisplayName);
+    fieldEl.title = change.FieldDisplayName;
+    row.appendChild(fieldEl);
+
+    const valEl = makeEl(doc, 'div', 'mj-bes-rec-val');
+    if (change.Status === 'error') {
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-status-err', `✕ ${change.Message ?? 'Evaluation error'}`));
+    } else if (change.Status === 'skipped') {
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-status-skip', change.Message ?? 'Condition false (unchanged)'));
+    } else if (change.Status === 'unchanged') {
+      valEl.appendChild(
+        makeEl(doc, 'span', 'mj-bes-status-skip', `${FormatBulkEditDisplayValue(change.OldValue)} (unchanged)`),
+      );
+    } else {
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-val-old', FormatBulkEditDisplayValue(change.OldValue)));
+      const arrow = makeEl(doc, 'span', 'mj-bes-val-arrow', '→');
+      arrow.setAttribute('aria-hidden', 'true');
+      valEl.appendChild(arrow);
+      valEl.appendChild(makeEl(doc, 'span', 'mj-bes-val-new', FormatBulkEditDisplayValue(change.NewValue)));
+    }
+    row.appendChild(valEl);
+    return row;
   }
 
   private renderProgressBanner(doc: Document): HTMLElement {
@@ -1180,8 +1630,10 @@ export class MJBulkEditStudioController {
     const applyLabel = this.state.Progress.IsRunning
       ? 'Applying…'
       : hasFreshValidPreview && this.state.Preview.TotalFieldUpdates > 0
-        ? `✓ Apply ${this.state.Preview.TotalFieldUpdates} Changes to ${this.state.Preview.ChangedRecordCount} Record(s)`
-        : `✓ Apply to ${this.state.SelectedCount} Record(s)`;
+        ? this.state.Preview.PreviewSampled
+          ? `✓ Apply to All ${this.state.SelectedCount.toLocaleString()} Record(s)`
+          : `✓ Apply ${this.state.Preview.TotalFieldUpdates} Changes to ${this.state.Preview.ChangedRecordCount} Record(s)`
+        : `✓ Apply to ${this.state.SelectedCount.toLocaleString()} Record(s)`;
 
     const applyBtn = makeEl(doc, 'button', 'mj-bes-action mj-bes-action--primary', applyLabel);
     applyBtn.type = 'button';

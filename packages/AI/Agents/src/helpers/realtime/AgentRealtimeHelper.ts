@@ -41,7 +41,7 @@ import { Metadata, type UserInfo } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AgentMemoryContextBuilder } from '../../agent-memory-context-builder';
 import { AgentRunner } from '../../AgentRunner';
-import { ReadHostTools, ReadTrimmedString } from '../../realtime/bridge-host-params';
+import { ReadConversationArtifacts, ReadHostTools, ReadTrimmedString } from '../../realtime/bridge-host-params';
 import {
     CollectDelegatedRunArtifactsSafely,
     ExtractDirectActionArtifacts,
@@ -197,6 +197,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
             PreferredModelID: modelID,
             ConfigOverridesJson: BuildRealtimeOverridesJson(modelID, voice, avatarId) ?? undefined,
             ConversationMessages: params.conversationMessages,
+            ConversationArtifacts: ReadConversationArtifacts(params.data?.conversationArtifacts),
             UserID: params.contextUser?.ID,
             DisableAutoResponse: meetingMode || undefined,
             SelfNames: selfNames,

@@ -197,8 +197,8 @@ describe('LoadDashboard', () => {
         // Title comes from the panel, else the resolved type name.
         expect(dash?.Parts[0].title).toBe('My View');
         expect(dash?.Parts[1].title).toBe('Query');
-        // 'view' is not natively mobile-renderable -> counted as desktop-only.
-        expect(dash?.DesktopOnlyCount).toBe(1);
+        // Both 'view' and 'query' render natively on mobile -> neither counts as desktop-only.
+        expect(dash?.DesktopOnlyCount).toBe(0);
     });
 
     it('returns empty parts for malformed UIConfigDetails JSON', async () => {

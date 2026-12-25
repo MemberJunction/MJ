@@ -109,7 +109,8 @@ export class GridBulkEditStudioComponent implements AfterViewInit, OnChanges, On
           this.Cancelled.emit();
         },
         OnTemplateSelected: (id) => this.session?.LoadTemplateById(id),
-        OnSaveTemplateRequested: (name) => void this.session?.SaveAsTemplateAsync(name),
+        OnSaveTemplateRequested: (name, description) => void this.session?.SaveAsTemplateAsync(name, description),
+        OnTemplatesRefreshRequested: () => void this.session?.RefreshTemplatesAsync(),
         OnRetryFailedRequested: () => void this.session?.RetryFailedAsync(),
       });
 

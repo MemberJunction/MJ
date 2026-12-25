@@ -124,9 +124,30 @@ function makeContext(opts: {
         EntityByName: (name: string) => (name.toLowerCase() === entity.Name.toLowerCase() ? entity : undefined),
         EntityByID: (id: string) => (id === entity.ID ? entity : undefined),
         GetEntityObject: vi.fn(async () => {
-            const next = opts.records?.values().next().value;
-            if (next) return next;
-            return makeMockRecord(entity, user, { ID: 'c-1', LastName: 'Chen', Status: 'Lead' });
+            if (!opts.records || opts.records.size === 0) {
+                return makeMockRecord(entity, user, { ID: 'c-1', LastName: 'Chen', Status: 'Lead' });
+            }
+            if (opts.records.size === 1) {
+                return opts.records.values().next().value!;
+            }
+            let bound = opts.records.values().next().value!;
+            return {
+                EntityInfo: entity,
+                ContextCurrentUser: user,
+                get LatestResult() {
+                    return bound.LatestResult;
+                },
+                InnerLoad: vi.fn(async (key: { KeyValuePairs?: Array<{ Value?: unknown }> }) => {
+                    const id = String(key?.KeyValuePairs?.[0]?.Value ?? '');
+                    const match = opts.records?.get(id);
+                    if (!match) return false;
+                    bound = match;
+                    return true;
+                }),
+                GetAll: () => bound.GetAll(),
+                Set: (field: string, val: unknown) => bound.Set(field, val),
+                Save: () => bound.Save(),
+            };
         }),
     } as unknown as IMetadataProvider;
 
@@ -333,5 +354,92 @@ describe('EntityBulkExecuteFieldRulesServerOperation', () => {
         );
         expect(malformed.Success).toBe(false);
         expect(malformed.ResultCode).toBe('FORBIDDEN');
+    });
+
+    it('resolves human RecordDisplayName from multi-field IsNameField (FLS-checked) and bounds preview sampling while signing PreviewToken over full RecordKeys', async () => {
+        RegisterBulkEditPreviewTokenKeyMaterial({ ConfiguredSecret: 'multi-node-shared-secret-value-123456' });
+        const peopleFields = [
+            makeField({ Name: 'ID', IsPrimaryKey: true, Sequence: 1 }),
+            makeField({ Name: 'FirstName', IsNameField: true, Sequence: 2 }),
+            makeField({ Name: 'LastName', IsNameField: true, Sequence: 3 }),
+            makeField({ Name: 'MiddleName', Sequence: 4 }),
+        ];
+        const peopleEntity = new EntityInfo({ ID: 'ent-people', Name: 'People', AllowUpdateAPI: true });
+        Object.defineProperty(peopleEntity, 'Fields', { value: peopleFields, configurable: true });
+        peopleEntity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
+        peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+        peopleEntity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
+
+        const user = makeUser();
+        const rawRecords = [
+            { ID: 'p-1', FirstName: 'Jarek', LastName: 'Ledoux', MiddleName: null, __mj_UpdatedAt: '2026-12-24T10:00:00Z' },
+            { ID: 'p-2', FirstName: 'Quinn', LastName: 'Chen', MiddleName: null, __mj_UpdatedAt: '2026-12-24T10:00:00Z' },
+            { ID: 'p-3', FirstName: 'Dario', LastName: 'Aguilar-Prado', MiddleName: null, __mj_UpdatedAt: '2026-12-24T10:00:00Z' },
+            { ID: 'p-4', FirstName: 'Maya', LastName: 'Patel', MiddleName: null, __mj_UpdatedAt: '2026-12-24T10:00:00Z' },
+            { ID: 'p-5', FirstName: 'Noah', LastName: 'Kim', MiddleName: null, __mj_UpdatedAt: '2026-12-24T10:00:00Z' },
+            { ID: 'p-6', FirstName: 'Elena', LastName: 'Vega', MiddleName: null, __mj_UpdatedAt: '2026-12-24T10:00:00Z' },
+        ];
+        const recordsMap = new Map(rawRecords.map((r) => [r.ID, makeMockRecord(peopleEntity, user, r)]));
+        const { ctx } = makeContext({ entity: peopleEntity, user, allowQuick: true, allowRules: true, records: recordsMap });
+        const op = new EntityBulkExecuteFieldRulesServerOperation();
+
+        const allKeys = rawRecords.map((r) => `ID|${r.ID}`);
+        const ruleSet = {
+            Rules: [
+                { TargetField: 'MiddleName', Source: { Kind: 'static' as const, Value: 'Roberto' } },
+                { TargetField: 'LastName', Source: { Kind: 'formula' as const, Expression: "CONCAT(fields.LastName, '-Y')" } },
+            ],
+        };
+
+        // Preview with PreviewLimit=2 evaluates only the first 2 records (4 diffs), sets sampling metadata,
+        // resolves human names ("Jarek Ledoux", "Quinn Chen"), and signs PreviewToken over ALL 6 records!
+        const preview = await op.ExecuteServer(
+            { EntityName: 'People', RecordKeys: allKeys, RuleSet: ruleSet, Mode: 'preview', PreviewLimit: 2 },
+            ctx,
+        );
+        expect(preview.Success).toBe(true);
+        expect(preview.Output?.Success).toBe(true);
+        expect(preview.Output?.TotalAttempted).toBe(6);
+        expect(preview.Output?.PreviewSampled).toBe(true);
+        expect(preview.Output?.PreviewedRecordCount).toBe(2);
+        expect(preview.Output?.Diffs.length).toBe(4);
+        expect(new Set(preview.Output?.Diffs.map((d) => d.RecordDisplayName))).toEqual(
+            new Set(['Jarek Ledoux', 'Quinn Chen']),
+        );
+        expect(preview.Output?.PreviewToken).toBeTruthy();
+
+        // Apply using that sampled PreviewToken MUST verify and mutate ALL 6 records!
+        const apply = await op.ExecuteServer(
+            {
+                EntityName: 'People',
+                RecordKeys: allKeys,
+                RuleSet: ruleSet,
+                Mode: 'apply',
+                PreviewToken: preview.Output?.PreviewToken,
+            },
+            ctx,
+        );
+        expect(apply.Output?.Success).toBe(true);
+        expect(apply.Output?.TotalAttempted).toBe(6);
+        expect(apply.Output?.UpdatedCount).toBe(6);
+        expect(apply.Output?.PreviewSampled).toBeUndefined();
+        for (const rec of recordsMap.values()) {
+            expect(rec.State['MiddleName']).toBe('Roberto');
+            expect(String(rec.State['LastName'])).toMatch(/-Y$/);
+        }
+
+        // FLS check: when FirstName & LastName are denied read, RecordDisplayName degrades safely to RecordKey
+        peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set(['firstname', 'lastname']));
+        const flsPreview = await op.ExecuteServer(
+            {
+                EntityName: 'People',
+                RecordKeys: ['ID|p-1'],
+                RuleSet: { Rules: [{ TargetField: 'MiddleName', Source: { Kind: 'static', Value: 'Carlos' } }] },
+                Mode: 'preview',
+            },
+            ctx,
+        );
+        expect(flsPreview.Output?.Success).toBe(true);
+        expect(flsPreview.Output?.Diffs[0]?.RecordDisplayName).toBe('ID|p-1');
     });
 });

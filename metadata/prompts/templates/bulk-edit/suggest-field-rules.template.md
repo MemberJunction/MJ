@@ -41,18 +41,29 @@ You are MemberJunction's Bulk Edit Rule Assistant. Translate the user's natural-
 {{ UserPrompt }}
 
 ## Required JSON Output Schema
+Each rule's `Source` object MUST use the exact property name for its `Kind`:
+- Static value: `{ "Kind": "static", "Value": "Roberto" }`
+- Formula expression (REQUIRED property name is `"Expression"`, NEVER `"Value"` or `"Formula"`): `{ "Kind": "formula", "Expression": "CONCAT(fields.LastName, '-Z')" }`
+- Copy another field: `{ "Kind": "field", "Field": "FirstName" }`
+- Cross-entity lookup: `{ "Kind": "lookup", "Lookup": { "Entity": "...", "MatchField": "...", "MatchValue": { "Kind": "field", "Field": "..." }, "ReturnField": "..." } }`
+- Optional `"Condition"` property may be omitted when the rule applies to all selected records.
+
 Return ONLY a valid JSON object matching this exact structure (no markdown code fences, no prose outside JSON):
 {
-  "summary": "One concise plain-English sentence summarizing the drafted rules.",
+  "summary": "Set MiddleName to 'Roberto' and append '-Z' to LastName.",
   "rules": [
     {
-      "TargetField": "Status",
-      "Source": { "Kind": "static", "Value": "Active" },
-      "Condition": "Tier === 'Gold'"
+      "TargetField": "MiddleName",
+      "Source": { "Kind": "static", "Value": "Roberto" }
+    },
+    {
+      "TargetField": "LastName",
+      "Source": { "Kind": "formula", "Expression": "CONCAT(fields.LastName, '-Z')" }
     }
   ],
   "ruleExplanations": [
-    "Set Status to Active when Tier is Gold."
+    "Set MiddleName to 'Roberto'.",
+    "Append '-Z' to each record's existing LastName."
   ],
   "warnings": []
 }
