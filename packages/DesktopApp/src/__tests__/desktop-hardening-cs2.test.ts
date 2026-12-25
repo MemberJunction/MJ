@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -191,7 +192,7 @@ function createRawElectronMock(
     readonly ElectronMod: RawElectronMainModule;
     readonly OpenedExternalUrls: string[];
     readonly CreatedWindowOptions: Array<Record<string, unknown>>;
-    readonly SentMessages: Array<{ readonly Channel: string; readonly Payload?: JsonValue }>;
+    readonly SentMessages: Array<{ readonly WindowId: number; readonly Channel: string; readonly Payload?: JsonValue }>;
     readonly TrayTooltips: string[];
     readonly TrayMenus: Array<readonly Record<string, unknown>[]>;
     readonly AppMenus: Array<readonly Record<string, unknown>[]>;
@@ -201,7 +202,7 @@ function createRawElectronMock(
     const openedExternalUrls: string[] = [];
     const createdWindowOptions: Array<Record<string, unknown>> = [];
     const createdWindows: RawElectronBrowserWindow[] = [];
-    const sentMessages: Array<{ readonly Channel: string; readonly Payload?: JsonValue }> = [];
+    const sentMessages: Array<{ readonly WindowId: number; readonly Channel: string; readonly Payload?: JsonValue }> = [];
     const trayTooltips: string[] = [];
     const trayMenus: Array<readonly Record<string, unknown>[]> = [];
     const appMenus: Array<readonly Record<string, unknown>[]> = [];
@@ -212,7 +213,7 @@ function createRawElectronMock(
         public readonly id = nextWindowId++;
         public readonly webContents = {
             send: (channel: string, payload?: JsonValue) => {
-                sentMessages.push({ Channel: channel, Payload: payload });
+                sentMessages.push({ WindowId: this.id, Channel: channel, Payload: payload });
             },
             capturePage: async () => ({ toPNG: () => Uint8Array.from([137, 80, 78, 71]) }),
             setWindowOpenHandler: () => undefined,
@@ -1105,7 +1106,7 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
                 options?: Record<string, unknown>,
                 env?: Record<string, string | undefined>
             ) => {
-                publish: Array<Record<string, unknown>>;
+                publish: Array<Record<string, unknown>> | null;
                 mac: {
                     entitlements: string;
                     extendInfo: Record<string, string | undefined>;
@@ -1123,13 +1124,14 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
             }) => { stageDir: string; runtimePackageJson: Record<string, unknown> };
         };
 
-        // F-3: Brand without updates block must omit publish (never leak MemberJunction/MJ GitHub feed)
+        // F-3 / Cycle 4 F-1: Brand without updates block must set publish: null (explicit do-not-publish in electron-builder,
+        // preventing app-builder-lib from falling back to package.json repository and emitting MemberJunction/MJ in app-update.yml)
         const noFeedFixture = createMoreCheeseBrandFixture({ IncludeUpdates: false });
         const noFeedCfg = builderMod.BuildElectronBuilderConfig(
             {},
             { MJ_BRAND_CONFIG: noFeedFixture.StampedPath }
         );
-        expect(noFeedCfg.publish).toEqual([]);
+        expect(noFeedCfg.publish).toBeNull();
 
         // F-3: Brand with explicit GitHub owner/repo override is allowed
         const explicitGhCfg = builderMod.BuildElectronBuilderConfig(
@@ -1482,7 +1484,7 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
                 ghBoot.Dispose();
             }
 
-            // Counter-check: brand packaged with publish: [] stamps autoUpdateEnabled: false and keeps updater OFF
+            // Counter-check: brand packaged with publish: null stamps autoUpdateEnabled: false and keeps updater OFF
             const disabledStage = prepareMod.PrepareDesktopPackageStage({
                 pkgRoot,
                 stageDir: join(ghBrandFixture.RootDir, '.stage-no-publish'),
@@ -1632,5 +1634,186 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         expect(pinnedWidgetSrc).toContain('data-testid="notetaker-scratchpad-submit"');
         expect(pinnedWidgetSrc).toContain('data-testid="notetaker-scratchpad-list"');
         expect(pinnedWidgetSrc).toContain('AddNotetakerScratchpadAnchor');
+    });
+
+    it('Cycle 4 F-1: returns publish: null for feed-less brands so app-builder-lib generates no app-update.yml and never falls back to MemberJunction/MJ', async () => {
+        const configUrl = pathToFileURL(join(pkgRoot, 'electron-builder.config.mjs')).href;
+        const builderMod = (await import(configUrl)) as {
+            BuildDesktopPublishConfig: (
+                options?: Record<string, unknown>,
+                env?: Record<string, string | undefined>
+            ) => Array<Record<string, unknown>> | null;
+            BuildElectronBuilderConfig: (
+                options?: Record<string, unknown>,
+                env?: Record<string, string | undefined>
+            ) => {
+                publish: Array<Record<string, unknown>> | null;
+            };
+        };
+
+        const noFeedFixture = createMoreCheeseBrandFixture({ IncludeUpdates: false });
+        const noFeedPublish = builderMod.BuildDesktopPublishConfig(
+            {},
+            { MJ_BRAND_CONFIG: noFeedFixture.StampedPath }
+        );
+        expect(noFeedPublish).toBeNull();
+
+        const noFeedCfg = builderMod.BuildElectronBuilderConfig(
+            {},
+            { MJ_BRAND_CONFIG: noFeedFixture.StampedPath }
+        );
+        expect(noFeedCfg.publish).toBeNull();
+
+        // Exercise the real installed app-builder-lib PublishManager resolution pipeline
+        // with DesktopApp's actual package.json repository (MemberJunction/MJ) to prove
+        // that publish: null produces null (no app-update.yml written).
+        const pkgReq = createRequire(join(pkgRoot, 'package.json'));
+        const electronBuilderEntry = pkgReq.resolve('electron-builder');
+        const ebReq = createRequire(electronBuilderEntry);
+        const publishManager = ebReq('app-builder-lib/out/publish/PublishManager.js') as {
+            getPublishConfigs: (
+                platformPackager: Record<string, unknown>,
+                targetSpecificOptions: Record<string, unknown> | null,
+                arch: number | null,
+                errorIfCannot: boolean
+            ) => Promise<Array<Record<string, unknown>> | null>;
+            getPublishConfigsForUpdateInfo: (
+                packager: Record<string, unknown>,
+                publishConfigs: Array<Record<string, unknown>> | null,
+                arch: number | null
+            ) => Promise<Array<Record<string, unknown>> | null>;
+            getAppUpdatePublishConfiguration: (
+                packager: Record<string, unknown>,
+                targetSpecificOptions: Record<string, unknown> | null,
+                arch: number | null,
+                errorIfCannot: boolean
+            ) => Promise<Record<string, unknown> | null>;
+        };
+
+        const fakePackager = {
+            config: noFeedCfg,
+            platformSpecificBuildOptions: {},
+            appInfo: {
+                channel: null,
+                updaterCacheDirName: 'more-cheese-updater',
+            },
+            info: {
+                config: noFeedCfg,
+                appInfo: { channel: null },
+                repositoryInfo: Promise.resolve({
+                    type: 'github',
+                    user: 'MemberJunction',
+                    project: 'MJ',
+                }),
+            },
+            expandMacro: (value: string) => value,
+        };
+
+        const resolvedConfigs = await publishManager.getPublishConfigs(fakePackager, null, null, false);
+        expect(resolvedConfigs).toBeNull();
+
+        const updateInfoConfigs = await publishManager.getPublishConfigsForUpdateInfo(
+            fakePackager,
+            resolvedConfigs,
+            null
+        );
+        expect(updateInfoConfigs).toBeNull();
+
+        const appUpdateConfig = await publishManager.getAppUpdatePublishConfiguration(
+            fakePackager,
+            null,
+            null,
+            false
+        );
+        expect(appUpdateConfig).toBeNull();
+
+        // Guard contrast: prove that the old `publish: []` would have leaked MemberJunction/MJ
+        const leakyPackager = {
+            ...fakePackager,
+            config: { ...noFeedCfg, publish: [] },
+            info: { ...fakePackager.info, config: { ...noFeedCfg, publish: [] } },
+        };
+        const leakyAppUpdateConfig = await publishManager.getAppUpdatePublishConfiguration(
+            leakyPackager,
+            null,
+            null,
+            false
+        );
+        expect(leakyAppUpdateConfig).toMatchObject({
+            provider: 'github',
+            owner: 'MemberJunction',
+            repo: 'MJ',
+        });
+    });
+
+    it('Cycle 4 F-2: broadcasts NotetakerStateChanged to the open Scratchpad HUD pinned-widget window when another window adds a scratchpad anchor', async () => {
+        const fixture = createMoreCheeseBrandFixture();
+        const userDataDir = join(fixture.RootDir, 'userdata-hud-broadcast');
+        const harness = createRawElectronMock(userDataDir);
+
+        const booted = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: fixture.StampedPath,
+            ElectronModule: harness.ElectronMod,
+            UserDataDir: userDataDir,
+        });
+        try {
+            const mainWindowId = harness.CreatedWindows[0]?.id;
+            const mainWindowCount = harness.CreatedWindows.length;
+            expect(
+                await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud)
+            ).toBe(true);
+            expect(harness.CreatedWindows.length).toBe(mainWindowCount + 1);
+
+            const hudWindow = harness.CreatedWindows.at(-1);
+            expect(hudWindow).toBeDefined();
+            const hudWindowId = hudWindow!.id;
+            expect(hudWindowId).not.toBe(mainWindowId);
+
+            const priorHudEvents = harness.SentMessages.filter(
+                (m) =>
+                    m.WindowId === hudWindowId &&
+                    m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
+            ).length;
+
+            // Add an anchor from another window (main window IPC path) while the Scratchpad HUD is open
+            await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+                'Broadcast note from main window'
+            );
+
+            const hudEventsAfterAdd = harness.SentMessages.filter(
+                (m) =>
+                    m.WindowId === hudWindowId &&
+                    m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
+            );
+            expect(hudEventsAfterAdd.length).toBeGreaterThan(priorHudEvents);
+
+            const latestPayload = hudEventsAfterAdd.at(-1)?.Payload as {
+                AnchorCount?: number;
+                ScratchpadHudVisible?: boolean;
+                Anchors?: Array<{ NoteLine?: string }>;
+            };
+            expect(latestPayload?.AnchorCount).toBe(1);
+            expect(latestPayload?.ScratchpadHudVisible).toBe(true);
+            expect(latestPayload?.Anchors).toEqual([
+                expect.objectContaining({ NoteLine: 'Broadcast note from main window' }),
+            ]);
+
+            // Closing the HUD window must keep future broadcasts safe (no throws on destroyed pinned window)
+            hudWindow!.close();
+            await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+                'Second note after HUD closed'
+            );
+            const postCloseHudEvents = harness.SentMessages.filter(
+                (m) =>
+                    m.WindowId === hudWindowId &&
+                    m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
+            );
+            expect(postCloseHudEvents.length).toBe(hudEventsAfterAdd.length);
+        } finally {
+            booted.Dispose();
+        }
     });
 });

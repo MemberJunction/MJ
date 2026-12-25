@@ -281,7 +281,14 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
     const handlers = buildInvokeHandlerMap(options);
     const broadcast =
         options.BroadcastToWindows ??
-        ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload, options.GetConsentWindow?.() ?? null));
+        ((ch, payload) =>
+            broadcastToShellWindows(
+                options.AppShell,
+                ch,
+                payload,
+                options.GetConsentWindow?.() ?? null,
+                options.PinnedWidgetsManager
+            ));
     let disposed = false;
 
     for (const [channel, handler] of handlers.entries()) {
@@ -772,7 +779,15 @@ function registerCompanionIpcHandlers(
     options: DesktopIpcRouterOptions
 ): void {
     const broadcast =
-        options.BroadcastToWindows ?? ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload));
+        options.BroadcastToWindows ??
+        ((ch, payload) =>
+            broadcastToShellWindows(
+                options.AppShell,
+                ch,
+                payload,
+                options.GetConsentWindow?.() ?? null,
+                options.PinnedWidgetsManager
+            ));
 
     handlers.set(DESKTOP_IPC_CHANNELS.CompanionToggleQuickSummon, async (payload) => {
         const voiceActive =
@@ -1034,37 +1049,45 @@ function broadcastToShellWindows(
     shell: DesktopAppShell,
     channel: DesktopIpcChannel,
     payload: JsonValue,
-    consentWindow: ElectronBrowserWindow | null = null
+    consentWindow: ElectronBrowserWindow | null = null,
+    pinnedWidgetsManager?: PinnedDesktopWidgetsManager
 ): void {
-    const targets: ElectronBrowserWindow[] = [];
-    if (shell.MainWindow) {
-        targets.push(shell.MainWindow);
+    const targets = new Set<ElectronBrowserWindow>();
+    if (shell.MainWindow && !shell.MainWindow.IsDestroyed()) {
+        targets.add(shell.MainWindow);
     }
     if (consentWindow && !consentWindow.IsDestroyed()) {
-        targets.push(consentWindow);
+        targets.add(consentWindow);
     }
-    if (shell.QuickSummonWindow) {
-        targets.push(shell.QuickSummonWindow);
+    if (shell.QuickSummonWindow && !shell.QuickSummonWindow.IsDestroyed()) {
+        targets.add(shell.QuickSummonWindow);
     }
-    if (shell.TrayPopoverWindow) {
-        targets.push(shell.TrayPopoverWindow);
+    if (shell.TrayPopoverWindow && !shell.TrayPopoverWindow.IsDestroyed()) {
+        targets.add(shell.TrayPopoverWindow);
     }
-    if (shell.MiniBarWindow) {
-        targets.push(shell.MiniBarWindow);
+    if (shell.MiniBarWindow && !shell.MiniBarWindow.IsDestroyed()) {
+        targets.add(shell.MiniBarWindow);
     }
     for (const win of shell.OpenDashboardWindows.values()) {
         if (!win.IsDestroyed()) {
-            targets.push(win);
+            targets.add(win);
         }
     }
     for (const win of shell.OpenTearOffUrlWindows.values()) {
         if (!win.IsDestroyed()) {
-            targets.push(win);
+            targets.add(win);
         }
     }
     for (const win of shell.SecondaryWindows) {
         if (!win.IsDestroyed()) {
-            targets.push(win);
+            targets.add(win);
+        }
+    }
+    if (pinnedWidgetsManager) {
+        for (const entry of pinnedWidgetsManager.ListPinnedWidgets()) {
+            if (!entry.Window.IsDestroyed()) {
+                targets.add(entry.Window);
+            }
         }
     }
     for (const win of targets) {

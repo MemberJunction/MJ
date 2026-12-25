@@ -723,14 +723,27 @@ async function runVerification() {
                 null,
                 { timeout: LAUNCH_TIMEOUT_MS }
             );
+            // Cross-window broadcast check (F-2): adding an anchor from the main window must update the open HUD live
+            await page.evaluate(() =>
+                window.mjDesktopBridge.Notetaker.AddScratchpadAnchor('Broadcast from main window')
+            );
+            await scratchpadPage.waitForFunction(
+                () =>
+                    document
+                        .querySelector('[data-testid="notetaker-scratchpad-list"]')
+                        ?.textContent?.includes('Broadcast from main window'),
+                null,
+                { timeout: LAUNCH_TIMEOUT_MS }
+            );
             const notetakerAfterAdd = await page.evaluate(() => window.mjDesktopBridge.Notetaker.GetState());
             if (
-                notetakerAfterAdd?.AnchorCount !== 1 ||
+                notetakerAfterAdd?.AnchorCount !== 2 ||
                 !Array.isArray(notetakerAfterAdd?.Anchors) ||
-                notetakerAfterAdd.Anchors[0]?.NoteLine !== 'Follow up on Q4 schedule'
+                notetakerAfterAdd.Anchors[0]?.NoteLine !== 'Follow up on Q4 schedule' ||
+                notetakerAfterAdd.Anchors[1]?.NoteLine !== 'Broadcast from main window'
             ) {
                 throw new Error(
-                    `[notetaker] Expected persisted scratchpad anchor in GetState(), got ${JSON.stringify(notetakerAfterAdd)}`
+                    `[notetaker] Expected persisted scratchpad anchors in GetState(), got ${JSON.stringify(notetakerAfterAdd)}`
                 );
             }
             await scratchpadPage.waitForTimeout(150);

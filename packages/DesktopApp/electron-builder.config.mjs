@@ -509,7 +509,9 @@ function resolveDesktopPublishTarget(options = {}, env = {}, loadedBrand = null,
  * - When `desktopFeedUrl` (or `MJ_DESKTOP_FEED_URL` or `MJ_BRAND_CONFIG.updates.desktopFeedUrl`)
  *   is supplied, uses the `generic` provider.
  * - When a brand config is loaded without a feed URL or explicit GitHub owner/repo override,
- *   returns `[]` (omitting `publish`) so branded builds never poll MemberJunction's GitHub feed.
+ *   returns `null` (electron-builder's explicit "do not publish" sentinel) so `app-builder-lib`
+ *   does not fall back to `package.json`'s `repository` field and emit an `app-update.yml`
+ *   pointing branded installers at MemberJunction's GitHub feed.
  * - Otherwise targets MemberJunction GitHub Releases.
  */
 export function BuildDesktopPublishConfig(options = {}, env = process.env, loadedBrand = undefined) {
@@ -528,7 +530,7 @@ export function BuildDesktopPublishConfig(options = {}, env = process.env, loade
     }
 
     if (target.provider !== 'github') {
-        return [];
+        return null;
     }
 
     const tagNamePrefix = (
