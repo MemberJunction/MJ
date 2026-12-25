@@ -50,7 +50,11 @@ import {
     CommitInboxTriageActionToMJ,
     LoadInboxThreadByIdFromMJ,
     LoadInboxThreadsFromMJ,
+    MJ_USER_SETTINGS_ENTITY_NAME,
+    MOBILE_INBOX_TRIAGE_SETTING_KEY,
     MapUserNotificationToInboxThread,
+    ParseInboxTriageMap,
+    PruneExpiredInboxTriageEntries,
     type UserNotificationInboxRow,
 } from '@/data/services/inbox';
 import { RefreshEnabledCompanionStores } from '@/host/companion-store-refresh';
@@ -310,69 +314,148 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         expect(store.GetSnapshot().State.LastError).toBe('Late commit rejected');
     });
 
-    it('persists Archive/Snooze via BaseEntity.Save() on MJ: User Notifications and filters archived/snoozed rows on reload', async () => {
-        const fakeEntity = {
-            ResourceConfiguration: '{"channel":"email","Entity":"MJ: Tasks"}',
+    it('persists Archive/Snooze triage state in MJ: User Settings without rewriting ResourceConfiguration (Cycle 4 F-1)', async () => {
+        const predictiveKey =
+            '{"Entity":"MJ: ML Models","RecordID":"11111111-1111-4111-8111-111111111111","Kind":"drift-exceeded","Day":"2026-12-25"}';
+        const notifId = 'A1B2C3D4-E5F6-4789-ABCD-EF1234567890';
+        const fakeNotification = {
+            ID: notifId,
+            ResourceConfiguration: predictiveKey,
             Unread: true,
             ReadAt: null as Date | null,
-            LatestResult: { CompleteMessage: 'Permission denied' },
+            LatestResult: { CompleteMessage: 'Notification permission denied' },
             Load: vi.fn(async () => true),
             Save: vi.fn(async () => true),
         };
-        const fakeProvider = {
-            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
-            GetEntityObject: vi.fn(async () => fakeEntity),
-        } as unknown as IMetadataProvider;
-
-        await CommitInboxTriageActionToMJ('notif-1', 'archive', fakeProvider);
-        expect(fakeEntity.Load).toHaveBeenCalledWith('notif-1');
-        expect(fakeEntity.Save).toHaveBeenCalledOnce();
-        expect(fakeEntity.Unread).toBe(false);
-        const savedCfg = JSON.parse(fakeEntity.ResourceConfiguration) as Record<string, unknown>;
-        expect(savedCfg['triageState']).toBe('archived');
-
-        // Archived row is excluded when mapping rows on reload
-        expect(
-            MapUserNotificationToInboxThread({
-                ID: 'notif-1',
-                Title: 'Done',
-                Message: 'Done',
-                Unread: false,
-                ResourceConfiguration: fakeEntity.ResourceConfiguration,
+        let savedSettingValue = '';
+        const fakeSetting = {
+            UserID: '',
+            Setting: '',
+            Value: '',
+            LatestResult: { CompleteMessage: 'Settings permission denied' },
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+                savedSettingValue = fakeSetting.Value;
+                return true;
             }),
+        };
+        const fakeProvider = {
+            CurrentUser: { ID: 'user-77' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    return {
+                        Success: true,
+                        Results: savedSettingValue ? [fakeSetting] : [],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    return fakeSetting;
+                }
+                return fakeNotification;
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        await CommitInboxTriageActionToMJ(notifId, 'archive', fakeProvider);
+        expect(fakeNotification.Load).toHaveBeenCalledWith(notifId);
+        expect(fakeNotification.Save).toHaveBeenCalledOnce();
+        expect(fakeNotification.Unread).toBe(false);
+        expect(fakeNotification.ReadAt).toBeInstanceOf(Date);
+        // Critical F-1 invariant: ResourceConfiguration is NEVER modified (exact-match dedupe stays intact!)
+        expect(fakeNotification.ResourceConfiguration).toBe(predictiveKey);
+
+        // Triage state lives in MJ: User Settings under mobile.inbox.triageState keyed by normalized UUID
+        expect(fakeSetting.NewRecord).toHaveBeenCalledOnce();
+        expect(fakeSetting.UserID).toBe('user-77');
+        expect(fakeSetting.Setting).toBe(MOBILE_INBOX_TRIAGE_SETTING_KEY);
+        expect(fakeSetting.Save).toHaveBeenCalledOnce();
+        const triageMap = ParseInboxTriageMap(savedSettingValue);
+        expect(triageMap[notifId.toLowerCase()]?.State).toBe('archived');
+        expect(typeof triageMap[notifId.toLowerCase()]?.ArchivedAt).toBe('string');
+
+        // Archived row is excluded when mapping rows on reload (case-insensitive UUID match)
+        expect(
+            MapUserNotificationToInboxThread(
+                {
+                    ID: notifId,
+                    Title: 'Automatic publish withheld',
+                    Message: 'Drift threshold exceeded',
+                    Unread: false,
+                    ResourceConfiguration: fakeNotification.ResourceConfiguration,
+                },
+                Date.now(),
+                triageMap,
+            ),
         ).toBeNull();
 
-        // Save() returning false throws with LatestResult.CompleteMessage
-        fakeEntity.Save.mockResolvedValueOnce(false);
+        // Save() returning false on MJ: User Settings throws with LatestResult.CompleteMessage
+        fakeSetting.Save.mockResolvedValueOnce(false);
         await expect(
-            CommitInboxTriageActionToMJ('notif-1', 'snooze', fakeProvider),
-        ).rejects.toThrow('Permission denied');
+            CommitInboxTriageActionToMJ(notifId, 'snooze', fakeProvider),
+        ).rejects.toThrow('Settings permission denied');
+
+        // Save() returning false on MJ: User Notifications (archive) throws before writing settings
+        fakeNotification.Unread = true;
+        fakeNotification.ReadAt = null;
+        fakeNotification.Save.mockResolvedValueOnce(false);
+        const settingSavesBefore = fakeSetting.Save.mock.calls.length;
+        await expect(
+            CommitInboxTriageActionToMJ(notifId, 'archive', fakeProvider),
+        ).rejects.toThrow('Notification permission denied');
+        expect(fakeSetting.Save.mock.calls.length).toBe(settingSavesBefore);
     });
 
-    it('preserves Unread and ReadAt on snooze so a snoozed unread thread returns as IsUnread: true after snoozedUntil (F-4)', async () => {
+    it('preserves Unread, ReadAt, and ResourceConfiguration on snooze so a snoozed unread thread returns as IsUnread: true after snoozedUntil (F-4, Cycle 4 F-1)', async () => {
         const t0 = Date.parse('2026-12-25T10:00:00.000Z');
+        const originalConfig = '{"channel":"email","Entity":"MJ: ML Models","RecordID":"m-1","Kind":"drift","Day":"2026-12-25"}';
         const snoozeEntity = {
-            ResourceConfiguration: '{"channel":"email"}',
+            ResourceConfiguration: originalConfig,
             Unread: true,
             ReadAt: null as Date | null,
             LatestResult: { CompleteMessage: '' },
             Load: vi.fn(async () => true),
             Save: vi.fn(async () => true),
         };
+        const fakeSetting = {
+            UserID: '',
+            Setting: '',
+            Value: '',
+            LatestResult: { CompleteMessage: '' },
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => true),
+        };
         const fakeProvider = {
-            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
-            GetEntityObject: vi.fn(async () => snoozeEntity),
-        } as unknown as IMetadataProvider;
+            CurrentUser: { ID: 'user-88' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+            GetEntityObject: vi.fn(async (entityName: string) =>
+                entityName === MJ_USER_SETTINGS_ENTITY_NAME ? fakeSetting : snoozeEntity,
+            ),
+        } as unknown as IMetadataProvider & IRunViewProvider;
 
         await CommitInboxTriageActionToMJ('notif-snooze-1', 'snooze', fakeProvider, undefined, t0);
-        expect(snoozeEntity.Save).toHaveBeenCalledOnce();
-        // Snooze must NOT mark the notification as read
+        // Snooze must NOT modify or save MJ: User Notifications at all
+        expect(snoozeEntity.Save).not.toHaveBeenCalled();
         expect(snoozeEntity.Unread).toBe(true);
         expect(snoozeEntity.ReadAt).toBeNull();
+        expect(snoozeEntity.ResourceConfiguration).toBe(originalConfig);
 
-        const savedCfg = JSON.parse(snoozeEntity.ResourceConfiguration) as Record<string, unknown>;
-        expect(savedCfg['triageState']).toBe('snoozed');
-        const snoozedUntilMs = Date.parse(String(savedCfg['snoozedUntil']));
+        // Snooze entry is persisted to MJ: User Settings
+        expect(fakeSetting.Save).toHaveBeenCalledOnce();
+        const triageMap = ParseInboxTriageMap(fakeSetting.Value);
+        expect(triageMap['notif-snooze-1']?.State).toBe('snoozed');
+        const snoozedUntilMs = Date.parse(String(triageMap['notif-snooze-1']?.SnoozedUntil));
         expect(Number.isFinite(snoozedUntilMs)).toBe(true);
 
         const row: UserNotificationInboxRow = {
@@ -385,13 +468,204 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         };
 
         // Hidden while snooze window is active
-        expect(MapUserNotificationToInboxThread(row, snoozedUntilMs - 1_000)).toBeNull();
+        expect(MapUserNotificationToInboxThread(row, snoozedUntilMs - 1_000, triageMap)).toBeNull();
 
         // Returns as unread once snoozedUntil passes
-        const resurfaced = MapUserNotificationToInboxThread(row, snoozedUntilMs + 1_000);
+        const resurfaced = MapUserNotificationToInboxThread(row, snoozedUntilMs + 1_000, triageMap);
         expect(resurfaced).not.toBeNull();
         expect(resurfaced?.ThreadKey).toBe('notif-snooze-1');
         expect(resurfaced?.IsUnread).toBe(true);
+
+        // Expired snoozes are pruned cleanly
+        expect(PruneExpiredInboxTriageEntries(triageMap, snoozedUntilMs + 1_000)).toEqual({});
+    });
+
+    it('serializes concurrent Archive/Snooze commits to MJ: User Settings so neither overwrites the other and supports UUID SQL exclusion + deep-link lookup (Cycle 4 F-1)', async () => {
+        const t0 = Date.parse('2026-12-25T10:00:00.000Z');
+        const idA = '11111111-1111-4111-8111-111111111111';
+        const idB = '22222222-2222-4222-8222-222222222222';
+        const expiredId = '33333333-3333-4333-8333-333333333333';
+
+        let storedSettingJson = JSON.stringify({
+            [expiredId]: { State: 'snoozed', SnoozedUntil: '2026-12-25T09:00:00.000Z' },
+        });
+        let releaseFirstSave!: () => void;
+        let saveCount = 0;
+
+        const makeSettingEntity = (initialValue: string) => ({
+            ID: 'setting-row-1',
+            UserID: 'user-55',
+            Setting: MOBILE_INBOX_TRIAGE_SETTING_KEY,
+            Value: initialValue,
+            LatestResult: { CompleteMessage: '' },
+            NewRecord: vi.fn(),
+            Save: vi.fn(async function (this: { Value: string }) {
+                saveCount += 1;
+                if (saveCount === 1) {
+                    await new Promise<void>((resolve) => {
+                        releaseFirstSave = resolve;
+                    });
+                }
+                storedSettingJson = this.Value;
+                return true;
+            }),
+        });
+
+        const makeNotifEntity = (id: string) => ({
+            ID: id,
+            ResourceConfiguration: `{"Entity":"MJ: ML Models","RecordID":"${id}","Kind":"withheld","Day":"2026-12-25"}`,
+            Unread: true,
+            ReadAt: null as Date | null,
+            LatestResult: { CompleteMessage: '' },
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+        });
+
+        const notifEntities = new Map([
+            [idA, makeNotifEntity(idA)],
+            [idB, makeNotifEntity(idB)],
+        ]);
+
+        const capturedNotifFilters: string[] = [];
+        const provider = {
+            CurrentUser: { ID: 'user-55' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    return makeSettingEntity('');
+                }
+                // Return a delegating entity whose Load picks the right fixture
+                const wrapper = {
+                    ResourceConfiguration: '',
+                    Unread: true,
+                    ReadAt: null as Date | null,
+                    LatestResult: { CompleteMessage: '' },
+                    Load: vi.fn(async (id: string) => {
+                        const target = notifEntities.get(id);
+                        if (!target) return false;
+                        wrapper.ResourceConfiguration = target.ResourceConfiguration;
+                        wrapper.Unread = target.Unread;
+                        wrapper.ReadAt = target.ReadAt;
+                        return true;
+                    }),
+                    Save: vi.fn(async () => true),
+                };
+                return wrapper;
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+                if (params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    if (params.ResultType === 'entity_object') {
+                        return { Success: true, Results: [makeSettingEntity(storedSettingJson)] };
+                    }
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'setting-row-1', Value: storedSettingJson }],
+                    };
+                }
+                if (params.ExtraFilter) {
+                    capturedNotifFilters.push(params.ExtraFilter);
+                }
+                if (params.ExtraFilter?.includes(`ID='${idA}'`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: idA.toUpperCase(),
+                                UserID: 'user-55',
+                                Title: 'Archived Item',
+                                Message: 'Done',
+                                Unread: false,
+                                ResourceConfiguration: notifEntities.get(idA)?.ResourceConfiguration,
+                            },
+                        ],
+                    };
+                }
+                if (params.ExtraFilter?.includes(`ID='${idB}'`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: idB.toUpperCase(),
+                                UserID: 'user-55',
+                                Title: 'Snoozed Item',
+                                Message: 'Later',
+                                Unread: true,
+                                ResourceConfiguration: notifEntities.get(idB)?.ResourceConfiguration,
+                            },
+                        ],
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: idA.toUpperCase(),
+                            UserID: 'user-55',
+                            Title: 'Archived Item',
+                            Message: 'Done',
+                            Unread: false,
+                            ResourceConfiguration: notifEntities.get(idA)?.ResourceConfiguration,
+                        },
+                        {
+                            ID: idB.toUpperCase(),
+                            UserID: 'user-55',
+                            Title: 'Snoozed Item',
+                            Message: 'Later',
+                            Unread: true,
+                            ResourceConfiguration: notifEntities.get(idB)?.ResourceConfiguration,
+                        },
+                        {
+                            ID: expiredId.toUpperCase(),
+                            UserID: 'user-55',
+                            Title: 'Expired Snooze Item',
+                            Message: 'Resurfaced',
+                            Unread: true,
+                            ResourceConfiguration: '{"channel":"in-app"}',
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        // Fire both commits concurrently for the same user
+        const commitA = CommitInboxTriageActionToMJ(idA, 'archive', provider, undefined, t0);
+        const commitB = CommitInboxTriageActionToMJ(idB, 'snooze', provider, undefined, t0);
+        for (let i = 0; i < 6; i += 1) {
+            await Promise.resolve();
+        }
+        releaseFirstSave();
+        await Promise.all([commitA, commitB]);
+
+        // Both entries survive in MJ: User Settings and expired snooze was pruned!
+        const finalMap = ParseInboxTriageMap(storedSettingJson);
+        expect(finalMap[idA]?.State).toBe('archived');
+        expect(finalMap[idB]?.State).toBe('snoozed');
+        expect(finalMap[expiredId]).toBeUndefined();
+
+        // LoadInboxThreadsFromMJ excludes both valid UUIDs in SQL NOT IN and returns only the resurfaced item
+        const loaded = await LoadInboxThreadsFromMJ(provider, undefined, t0 + 1_000);
+        expect(loaded.Available).toBe(true);
+        expect(loaded.Threads.map((t) => t.ThreadKey)).toEqual([expiredId.toUpperCase()]);
+        expect(capturedNotifFilters[0]).toContain('ID NOT IN (');
+        expect(capturedNotifFilters[0]).toContain(idA);
+        expect(capturedNotifFilters[0]).toContain(idB);
+
+        // LoadInboxThreadByIdFromMJ reports archived / snoozed from MJ: User Settings with untouched ResourceConfiguration
+        expect(await LoadInboxThreadByIdFromMJ(idA, provider, undefined, t0 + 1_000)).toEqual({
+            Status: 'archived',
+        });
+        expect(await LoadInboxThreadByIdFromMJ(idB, provider, undefined, t0 + 1_000)).toEqual({
+            Status: 'snoozed',
+        });
+
+        // BuildInboxExtraFilter emits ID NOT IN only for valid UUIDs (never non-UUID keys that would fail SQL cast)
+        const filterWithMixed = BuildInboxExtraFilter('user-55', [idA, 'not-a-uuid', idB]);
+        expect(filterWithMixed).toContain(`ID NOT IN ('${idA}','${idB}')`);
+        expect(filterWithMixed).not.toContain('not-a-uuid');
     });
 
     it('refreshes a Loaded inbox on warm deep link for absent threadKey, loads by ID beyond 50 rows, and reports missing/archived items (F-2)', async () => {

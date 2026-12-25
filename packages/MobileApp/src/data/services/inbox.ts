@@ -1,10 +1,15 @@
 /**
  * @fileoverview Real MemberJunction data service for Mobile Unified Inbox backed by
- * `'MJ: User Notifications'` (`MJUserNotificationEntity`).
+ * `'MJ: User Notifications'` (`MJUserNotificationEntity`) and per-user triage state stored
+ * in `'MJ: User Settings'` (`MJUserSettingEntity`, key {@link MOBILE_INBOX_TRIAGE_SETTING_KEY}).
  *
  * Loads live notifications scoped to the signed-in user via `RunView` (`ResultType: 'simple'`),
  * excludes archived and actively-snoozed rows, and commits 1-tap Archive / Snooze triage actions
  * via `BaseEntity.Save()` (checking boolean return value and `LatestResult?.CompleteMessage`).
+ *
+ * Keeping triage state in `'MJ: User Settings'` leaves `MJ: User Notifications.ResourceConfiguration`
+ * completely untouched so producer-owned dedupe keys and record-link payloads (such as Predictive
+ * Studio's `PublishNotifications.AlreadySent()`) remain intact.
  */
 
 import {
@@ -14,8 +19,8 @@ import {
     type IRunViewProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import type { MJUserNotificationEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import type { MJUserNotificationEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import {
     DEFAULT_INBOX_SNOOZE_HOURS,
     type InboxChannel,
@@ -26,10 +31,27 @@ import {
 /** Canonical MJ entity backing mobile Unified Inbox items. */
 export const MJ_INBOX_ENTITY_NAME = 'MJ: User Notifications';
 
+/** Canonical MJ entity persisting per-user mobile inbox triage state. */
+export const MJ_USER_SETTINGS_ENTITY_NAME = 'MJ: User Settings';
+
+/** `MJ: User Settings` key storing this user's mobile inbox archive/snooze map. */
+export const MOBILE_INBOX_TRIAGE_SETTING_KEY = 'mobile.inbox.triageState';
+
 const TARGET_VISIBLE_INBOX_ROWS = 50; // Bounds visible untriaged mobile inbox threads returned per load
 const INBOX_FETCH_PAGE_SIZE = 50; // RunView batch size per page when scanning past snoozed/archived rows
 const MAX_INBOX_SCAN_PAGES = 20; // Bounds pagination scan against unbounded notification histories
+const MAX_SQL_EXCLUDED_INBOX_IDS = 200; // Caps SQL NOT IN clause length; pagination scans past any remainder
 const MS_PER_HOUR = 60 * 60 * 1000; // Standard 1-hour millisecond conversion
+
+/** Persisted per-notification triage state stored in `'MJ: User Settings'`. */
+export interface InboxTriageEntry {
+    readonly State: 'archived' | 'snoozed';
+    readonly ArchivedAt?: string;
+    readonly SnoozedUntil?: string;
+}
+
+/** Map of normalized notification ID -> {@link InboxTriageEntry}. */
+export type InboxTriageMap = Record<string, InboxTriageEntry>;
 
 /** Narrow `RunView` simple-row projection of `MJ: User Notifications`. */
 export interface UserNotificationInboxRow {
@@ -61,6 +83,35 @@ export interface LoadInboxThreadsResult {
     readonly Error: string | null;
 }
 
+interface UserSettingValueRow {
+    readonly ID: string;
+    readonly Value?: string | null;
+}
+
+const triageWriteQueues = new Map<string, Promise<void>>();
+
+/**
+ * Serializes read-modify-write updates to a user's `MJ: User Settings` triage map so rapid
+ * back-to-back Archive/Snooze commits never overwrite each other.
+ */
+async function enqueueInboxTriageWrite<T>(userId: string, work: () => Promise<T>): Promise<T> {
+    const queueKey = NormalizeUUID(userId);
+    const previous = triageWriteQueues.get(queueKey) ?? Promise.resolve();
+    const run = previous.then(work, work);
+    const tail = run.then(
+        () => undefined,
+        () => undefined,
+    );
+    triageWriteQueues.set(queueKey, tail);
+    try {
+        return await run;
+    } finally {
+        if (triageWriteQueues.get(queueKey) === tail) {
+            triageWriteQueues.delete(queueKey);
+        }
+    }
+}
+
 function parseConfigJson(raw: string | null | undefined): Record<string, unknown> {
     if (!raw || !raw.trim().startsWith('{')) {
         return {};
@@ -74,6 +125,129 @@ function parseConfigJson(raw: string | null | undefined): Record<string, unknown
         // Ignore malformed JSON configuration
     }
     return {};
+}
+
+function parseTriageEntry(rawValue: unknown): InboxTriageEntry | null {
+    if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
+        return null;
+    }
+    const obj = rawValue as Record<string, unknown>;
+    const rawState =
+        typeof obj['State'] === 'string'
+            ? obj['State'].trim().toLowerCase()
+            : typeof obj['state'] === 'string'
+              ? obj['state'].trim().toLowerCase()
+              : '';
+    if (rawState === 'archived') {
+        const archivedAt =
+            typeof obj['ArchivedAt'] === 'string'
+                ? obj['ArchivedAt']
+                : typeof obj['archivedAt'] === 'string'
+                  ? obj['archivedAt']
+                  : undefined;
+        return archivedAt ? { State: 'archived', ArchivedAt: archivedAt } : { State: 'archived' };
+    }
+    if (rawState === 'snoozed') {
+        const snoozedUntil =
+            typeof obj['SnoozedUntil'] === 'string'
+                ? obj['SnoozedUntil']
+                : typeof obj['snoozedUntil'] === 'string'
+                  ? obj['snoozedUntil']
+                  : undefined;
+        return snoozedUntil
+            ? { State: 'snoozed', SnoozedUntil: snoozedUntil }
+            : { State: 'snoozed' };
+    }
+    return null;
+}
+
+/** Parses a persisted JSON triage map from `'MJ: User Settings'`, normalizing all keys. */
+export function ParseInboxTriageMap(raw: string | null | undefined): InboxTriageMap {
+    const parsed = parseConfigJson(raw);
+    const result: InboxTriageMap = {};
+    for (const [rawKey, rawValue] of Object.entries(parsed)) {
+        const key = NormalizeUUID(rawKey);
+        if (!key) continue;
+        const entry = parseTriageEntry(rawValue);
+        if (entry) {
+            result[key] = entry;
+        }
+    }
+    return result;
+}
+
+/** Removes expired snooze entries while preserving archived entries and active snoozes. */
+export function PruneExpiredInboxTriageEntries(
+    triageMap: Readonly<InboxTriageMap>,
+    nowMs: number = Date.now(),
+): InboxTriageMap {
+    const pruned: InboxTriageMap = {};
+    for (const [rawKey, entry] of Object.entries(triageMap)) {
+        const key = NormalizeUUID(rawKey);
+        if (!key) continue;
+        if (entry.State === 'archived') {
+            pruned[key] = entry;
+            continue;
+        }
+        const untilMs = entry.SnoozedUntil ? Date.parse(entry.SnoozedUntil) : NaN;
+        if (Number.isFinite(untilMs) && untilMs > nowMs) {
+            pruned[key] = entry;
+        }
+    }
+    return pruned;
+}
+
+function resolveRowTriageStatus(
+    row: Pick<UserNotificationInboxRow, 'ID' | 'ResourceConfiguration'>,
+    triageMap: Readonly<InboxTriageMap> | undefined,
+    nowMs: number,
+): 'active' | 'archived' | 'snoozed' {
+    const entry = triageMap?.[NormalizeUUID(row.ID)];
+    if (entry) {
+        if (entry.State === 'archived') {
+            return 'archived';
+        }
+        const untilMs = entry.SnoozedUntil ? Date.parse(entry.SnoozedUntil) : NaN;
+        if (Number.isFinite(untilMs) && untilMs > nowMs) {
+            return 'snoozed';
+        }
+        return 'active';
+    }
+
+    // Legacy read-only fallback for notifications triaged before triage state moved to MJ: User Settings.
+    const config = parseConfigJson(row.ResourceConfiguration);
+    const legacyState =
+        typeof config['triageState'] === 'string' ? config['triageState'].toLowerCase() : '';
+    if (legacyState === 'archived') {
+        return 'archived';
+    }
+    if (legacyState === 'snoozed') {
+        const untilRaw = typeof config['snoozedUntil'] === 'string' ? config['snoozedUntil'] : '';
+        const untilMs = untilRaw ? Date.parse(untilRaw) : NaN;
+        if (Number.isFinite(untilMs) && untilMs > nowMs) {
+            return 'snoozed';
+        }
+    }
+    return 'active';
+}
+
+function collectActiveHiddenIds(triageMap: Readonly<InboxTriageMap>, nowMs: number): string[] {
+    const candidates: Array<{ Id: string; SortMs: number }> = [];
+    for (const [rawKey, entry] of Object.entries(triageMap)) {
+        const id = NormalizeUUID(rawKey);
+        if (!id || !IsValidUUID(id)) continue;
+        if (entry.State === 'archived') {
+            const archivedMs = entry.ArchivedAt ? Date.parse(entry.ArchivedAt) : 0;
+            candidates.push({ Id: id, SortMs: Number.isFinite(archivedMs) ? archivedMs : 0 });
+            continue;
+        }
+        const untilMs = entry.SnoozedUntil ? Date.parse(entry.SnoozedUntil) : NaN;
+        if (Number.isFinite(untilMs) && untilMs > nowMs) {
+            candidates.push({ Id: id, SortMs: untilMs });
+        }
+    }
+    candidates.sort((a, b) => b.SortMs - a.SortMs);
+    return candidates.slice(0, MAX_SQL_EXCLUDED_INBOX_IDS).map((c) => c.Id);
 }
 
 function parseChannel(config: Record<string, unknown>): InboxChannel {
@@ -127,6 +301,94 @@ function resolveLinkedEntities(row: UserNotificationInboxRow, config: Record<str
     ];
 }
 
+function buildUserSettingExtraFilter(userId: string): string {
+    return `UserID='${EscapeSQLString(userId)}' AND Setting='${EscapeSQLString(MOBILE_INBOX_TRIAGE_SETTING_KEY)}'`;
+}
+
+async function loadInboxTriageMap(
+    md: IMetadataProvider,
+    userId: string,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<InboxTriageMap> {
+    if (!userId || !md.EntityByName(MJ_USER_SETTINGS_ENTITY_NAME)) {
+        return {};
+    }
+    const rv = new RunView(provider as IRunViewProvider | undefined);
+    const result = await rv.RunView<UserSettingValueRow>(
+        {
+            EntityName: MJ_USER_SETTINGS_ENTITY_NAME,
+            Fields: ['ID', 'Value'],
+            ExtraFilter: buildUserSettingExtraFilter(userId),
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!result.Success || !result.Results?.[0]) {
+        return {};
+    }
+    return ParseInboxTriageMap(result.Results[0].Value);
+}
+
+async function persistInboxTriageEntry(
+    md: IMetadataProvider,
+    userId: string,
+    threadKey: string,
+    entry: InboxTriageEntry,
+    nowMs: number,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+): Promise<void> {
+    if (!md.EntityByName(MJ_USER_SETTINGS_ENTITY_NAME)) {
+        throw new Error(
+            `User settings entity "${MJ_USER_SETTINGS_ENTITY_NAME}" is not available on this workspace.`,
+        );
+    }
+
+    const rv = new RunView(provider as IRunViewProvider | undefined);
+    const lookup = await rv.RunView<MJUserSettingEntity>(
+        {
+            EntityName: MJ_USER_SETTINGS_ENTITY_NAME,
+            ExtraFilter: buildUserSettingExtraFilter(userId),
+            MaxRows: 1,
+            ResultType: 'entity_object',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!lookup.Success) {
+        throw new Error(lookup.ErrorMessage?.trim() || 'Could not load inbox triage settings.');
+    }
+
+    const existing = lookup.Results?.[0];
+    const currentMap = existing
+        ? PruneExpiredInboxTriageEntries(ParseInboxTriageMap(existing.Value), nowMs)
+        : {};
+    const nextMap: InboxTriageMap = {
+        ...currentMap,
+        [NormalizeUUID(threadKey)]: entry,
+    };
+
+    const setting =
+        existing ??
+        (await md.GetEntityObject<MJUserSettingEntity>(MJ_USER_SETTINGS_ENTITY_NAME, contextUser));
+    if (!existing) {
+        setting.NewRecord();
+        setting.UserID = userId;
+        setting.Setting = MOBILE_INBOX_TRIAGE_SETTING_KEY;
+    }
+    setting.Value = JSON.stringify(nextMap);
+
+    const saved = await setting.Save();
+    if (!saved) {
+        throw new Error(
+            setting.LatestResult?.CompleteMessage || 'Failed to save inbox triage state.',
+        );
+    }
+}
+
 /**
  * Maps a real `'MJ: User Notifications'` row into an {@link InboxThreadItem}, or returns
  * `null` if the row has been archived or is still inside an active snooze window.
@@ -134,20 +396,13 @@ function resolveLinkedEntities(row: UserNotificationInboxRow, config: Record<str
 export function MapUserNotificationToInboxThread(
     row: UserNotificationInboxRow,
     nowMs: number = Date.now(),
+    triageMap?: Readonly<InboxTriageMap>,
 ): InboxThreadItem | null {
-    const config = parseConfigJson(row.ResourceConfiguration);
-    const triageState = typeof config['triageState'] === 'string' ? config['triageState'].toLowerCase() : '';
-    if (triageState === 'archived') {
+    if (resolveRowTriageStatus(row, triageMap, nowMs) !== 'active') {
         return null;
     }
-    if (triageState === 'snoozed') {
-        const untilRaw = typeof config['snoozedUntil'] === 'string' ? config['snoozedUntil'] : '';
-        const untilMs = untilRaw ? Date.parse(untilRaw) : NaN;
-        if (Number.isFinite(untilMs) && untilMs > nowMs) {
-            return null;
-        }
-    }
 
+    const config = parseConfigJson(row.ResourceConfiguration);
     const senderName =
         (typeof config['senderName'] === 'string' && config['senderName'].trim()) ||
         row.NotificationType?.trim() ||
@@ -170,10 +425,14 @@ export function MapUserNotificationToInboxThread(
 }
 
 /**
- * Builds the `RunView` `ExtraFilter` for Unified Inbox notifications, excluding already-archived
- * rows in SQL so archived notifications never crowd out older untriaged items.
+ * Builds the `RunView` `ExtraFilter` for Unified Inbox notifications, excluding both
+ * archived/snoozed UUIDs from `'MJ: User Settings'` and any legacy archived rows in SQL so
+ * archived notifications never crowd out older untriaged items.
  */
-export function BuildInboxExtraFilter(userId: string): string {
+export function BuildInboxExtraFilter(
+    userId: string,
+    excludedIds: readonly string[] = [],
+): string {
     const clauses: string[] = [];
     if (userId) {
         clauses.push(`UserID='${EscapeSQLString(userId)}'`);
@@ -181,11 +440,20 @@ export function BuildInboxExtraFilter(userId: string): string {
     clauses.push(
         `(ResourceConfiguration IS NULL OR ResourceConfiguration NOT LIKE '%"triageState":"archived"%')`,
     );
+    const validExcluded = excludedIds
+        .map((id) => NormalizeUUID(id))
+        .filter((id) => id.length > 0 && IsValidUUID(id))
+        .slice(0, MAX_SQL_EXCLUDED_INBOX_IDS);
+    if (validExcluded.length > 0) {
+        const quoted = validExcluded.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        clauses.push(`ID NOT IN (${quoted})`);
+    }
     return clauses.join(' AND ');
 }
 
 /**
- * Loads live Unified Inbox threads for the current user from `'MJ: User Notifications'`.
+ * Loads live Unified Inbox threads for the current user from `'MJ: User Notifications'`,
+ * applying per-user triage state stored in `'MJ: User Settings'` (`mobile.inbox.triageState`).
  * Excludes archived rows in SQL and paginates across pages if a batch is filled with
  * snoozed/archived rows so older untriaged notifications remain reachable.
  */
@@ -205,11 +473,14 @@ export async function LoadInboxThreadsFromMJ(
     if (!userId) {
         return { Available: true, Threads: [], Error: null };
     }
-    const extraFilter = BuildInboxExtraFilter(userId);
+
+    const triageMap = await loadInboxTriageMap(md, userId, provider, user);
+    const excludedIds = collectActiveHiddenIds(triageMap, nowMs);
+    const extraFilter = BuildInboxExtraFilter(userId, excludedIds);
     const rv = new RunView(provider as IRunViewProvider | undefined);
 
     const visibleThreads: InboxThreadItem[] = [];
-    const seenKeys = new Set<string>();
+    const seenKeys = new UUIDSet();
     let startRow = 0;
 
     for (
@@ -252,9 +523,9 @@ export async function LoadInboxThreadsFromMJ(
 
         const batch = result.Results ?? [];
         for (const row of batch) {
-            const mapped = MapUserNotificationToInboxThread(row, nowMs);
-            if (!mapped || seenKeys.has(mapped.ThreadKey)) continue;
-            seenKeys.add(mapped.ThreadKey);
+            const mapped = MapUserNotificationToInboxThread(row, nowMs, triageMap);
+            if (!mapped || seenKeys.Has(mapped.ThreadKey)) continue;
+            seenKeys.Add(mapped.ThreadKey);
             visibleThreads.push(mapped);
             if (visibleThreads.length >= TARGET_VISIBLE_INBOX_ROWS) {
                 break;
@@ -302,6 +573,7 @@ export async function LoadInboxThreadByIdFromMJ(
         return { Status: 'unavailable', Error: null };
     }
 
+    const triageMap = await loadInboxTriageMap(md, userId, provider, user);
     const rv = new RunView(provider as IRunViewProvider | undefined);
     const result = await rv.RunView<UserNotificationInboxRow>(
         {
@@ -338,26 +610,27 @@ export async function LoadInboxThreadByIdFromMJ(
         return { Status: 'not_found' };
     }
 
-    const mapped = MapUserNotificationToInboxThread(row, nowMs);
-    if (mapped) {
-        return { Status: 'found', Thread: mapped };
-    }
-
-    const config = parseConfigJson(row.ResourceConfiguration);
-    const triageState =
-        typeof config['triageState'] === 'string' ? config['triageState'].toLowerCase() : '';
-    if (triageState === 'archived') {
+    const status = resolveRowTriageStatus(row, triageMap, nowMs);
+    if (status === 'archived') {
         return { Status: 'archived' };
     }
-    if (triageState === 'snoozed') {
+    if (status === 'snoozed') {
         return { Status: 'snoozed' };
     }
-    return { Status: 'not_found' };
+
+    const mapped = MapUserNotificationToInboxThread(row, nowMs, triageMap);
+    return mapped ? { Status: 'found', Thread: mapped } : { Status: 'not_found' };
 }
 
 /**
- * Persists a finalized 1-tap Archive or Snooze triage action onto `'MJ: User Notifications'`
- * via `BaseEntity.Save()`. Throws with `LatestResult?.CompleteMessage` when Load or Save fails.
+ * Persists a finalized 1-tap Archive or Snooze triage action for `'MJ: User Notifications'`
+ * without modifying `ResourceConfiguration`:
+ * - Loads the notification to verify access; on `'archive'`, marks `Unread = false` and sets
+ *   `ReadAt` via `BaseEntity.Save()` while leaving `ResourceConfiguration` untouched.
+ * - On `'snooze'`, leaves the `'MJ: User Notifications'` row completely unmodified so unread
+ *   state and producer-owned `ResourceConfiguration` remain intact.
+ * - Persists the per-user triage state into `'MJ: User Settings'` under
+ *   {@link MOBILE_INBOX_TRIAGE_SETTING_KEY} inside a per-user serialized write queue.
  */
 export async function CommitInboxTriageActionToMJ(
     threadKey: string,
@@ -375,8 +648,19 @@ export async function CommitInboxTriageActionToMJ(
     if (!md?.EntityByName(MJ_INBOX_ENTITY_NAME)) {
         throw new Error(`Inbox entity "${MJ_INBOX_ENTITY_NAME}" is not available on this workspace.`);
     }
+    if (!md.EntityByName(MJ_USER_SETTINGS_ENTITY_NAME)) {
+        throw new Error(
+            `User settings entity "${MJ_USER_SETTINGS_ENTITY_NAME}" is not available on this workspace.`,
+        );
+    }
 
-    const entity = await md.GetEntityObject<MJUserNotificationEntity>(MJ_INBOX_ENTITY_NAME, contextUser);
+    const user = contextUser ?? md.CurrentUser;
+    const userId = user?.ID?.trim() || '';
+    if (!userId) {
+        throw new Error('A signed-in user is required to save inbox triage actions.');
+    }
+
+    const entity = await md.GetEntityObject<MJUserNotificationEntity>(MJ_INBOX_ENTITY_NAME, user);
     const loaded = await entity.Load(cleanId);
     if (!loaded) {
         throw new Error(
@@ -384,29 +668,28 @@ export async function CommitInboxTriageActionToMJ(
         );
     }
 
-    const existingConfig = parseConfigJson(entity.ResourceConfiguration);
-    const nextConfig: Record<string, unknown> = {
-        ...existingConfig,
-        triageState: kind === 'archive' ? 'archived' : 'snoozed',
-        ...(kind === 'archive'
-            ? { archivedAt: new Date(nowMs).toISOString() }
-            : {
-                  snoozedUntil: new Date(
-                      nowMs + DEFAULT_INBOX_SNOOZE_HOURS * MS_PER_HOUR,
-                  ).toISOString(),
-              }),
-    };
-
-    entity.ResourceConfiguration = JSON.stringify(nextConfig);
-    if (kind === 'archive') {
+    if (kind === 'archive' && (entity.Unread !== false || !entity.ReadAt)) {
         entity.Unread = false;
         entity.ReadAt = new Date(nowMs);
+        const savedNotification = await entity.Save();
+        if (!savedNotification) {
+            throw new Error(
+                entity.LatestResult?.CompleteMessage || 'Failed to save inbox triage action.',
+            );
+        }
     }
 
-    const saved = await entity.Save();
-    if (!saved) {
-        throw new Error(
-            entity.LatestResult?.CompleteMessage || 'Failed to save inbox triage action.',
-        );
-    }
+    const entry: InboxTriageEntry =
+        kind === 'archive'
+            ? { State: 'archived', ArchivedAt: new Date(nowMs).toISOString() }
+            : {
+                  State: 'snoozed',
+                  SnoozedUntil: new Date(
+                      nowMs + DEFAULT_INBOX_SNOOZE_HOURS * MS_PER_HOUR,
+                  ).toISOString(),
+              };
+
+    await enqueueInboxTriageWrite(userId, () =>
+        persistInboxTriageEntry(md, userId, cleanId, entry, nowMs, provider, user),
+    );
 }
