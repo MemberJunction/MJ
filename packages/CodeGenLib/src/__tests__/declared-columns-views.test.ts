@@ -22,7 +22,7 @@ import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/Post
 import { foreignKey, idOf, record, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
 
 class TestCodeGen extends SQLCodeGenBase {
-    public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities); }
+    public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities.filter(e => e.IncludeInAPI), entities.filter(e => !e.IncludeInAPI)); }
     public Sync(pool: CodeGenConnection, entities: EntityInfo[]) { return this.SyncDeclaredFields(pool, entities); }
     public get Run() { return this.declaredColumns; }
     public get ViewFailed() { return this.viewFailedEntityNames; }

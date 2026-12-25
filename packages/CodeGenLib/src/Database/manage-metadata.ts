@@ -49,7 +49,7 @@ import { CanonicalJSONStringify, DeepEqualJSON } from "../Misc/util";
 import { TrimTrailingStatementTerminators } from "../Misc/sql_text";
 import { SQLLogging } from "../Misc/sql_logging";
 import { DeclaredColumnRun } from './declared-columns/declared-column-run';
-import { ViewsWithTableOf } from './declared-columns/computed-removals';
+import { ViewsWithTableOf } from './declared-columns/computed-moves';
 import { ApplyComputedColumns, ApplyFieldSettings, type DeclaredMetadataContext } from './declared-columns/metadata-pass';
 import type { FieldRow } from './declared-columns/field-settings';
 import { ConfigEntityIndex, DedupeRelatedEntities, DesiredOrganicKey, OrganicKeyNeedsUpdate, OrganicKeyRelatedRowKey, OrganicKeyRelatedRowNeedsUpdate, OrganicKeyRelatedRowValues, OrganicKeyRowKey, OrganicKeyRowValues } from "./organic-key-sync";

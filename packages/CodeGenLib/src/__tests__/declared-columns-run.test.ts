@@ -366,6 +366,34 @@ describe('ApplyComputedColumns', () => {
         expect(db.Journal).toEqual([]);
     });
 
+    it('leaves a column the view calculates now to the SQL pass, which writes the view first', async () => {
+        const moving = (Extra: Record<string, unknown> = {}, Fields = [{ Name: 'Name' }, applied('Label')]) =>
+            context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields, Extra })]);
+        const { context: c, db } = moving();
+        expect(await ApplyComputedColumns(c)).toEqual({ Records: [] });
+        expect(db.Journal).toEqual([]);
+        // The same when an earlier run stopped right after the table changed.
+        const stopped = moving();
+        stopped.db.Columns.push(tableColumn('Label', 1));
+        expect(await ApplyComputedColumns(stopped.context)).toEqual({ Records: [] });
+        expect(messages(stopped.context.Run)).toEqual([]);
+        // The SQL pass writes no view for these, so they cannot wait for it.
+        for (const extra of [{ IncludeInAPI: false }, { BaseViewGenerated: false }]) {
+            const now = moving(extra);
+            await ApplyComputedColumns(now.context);
+            expect(now.db.Changes.map(x => x.Column)).toEqual(['Label']);
+        }
+        const bad = context([cats({ NewColumns: [computed('UPPER(Nope)')] }, { Fields: [{ Name: 'Name' }, applied('Label')] })]);
+        expect(await ApplyComputedColumns(bad.context)).toBeNull();
+    });
+
+    it('never takes over a computed column it has no record of', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, { Name: 'Label', IsVirtual: true, IsComputed: true }] })]);
+        db.Columns.push(tableColumn('Label', 1));
+        expect(await ApplyComputedColumns(c)).toBeNull();
+        expect(messages(c.Run)[0]).toContain('matches a column the table already has');
+    });
+
     it('saves both source lists before the table changes, and the new declaration after', async () => {
         const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Age)')] }, { Fields: [{ Name: 'Name' }, { Name: 'Age' }, applied('Label', { Computed: true })] })]);
         db.Columns.push(tableColumn('Label', 1));

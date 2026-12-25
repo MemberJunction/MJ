@@ -1,6 +1,7 @@
 /**
- * A computed column leaving its table, step by step (design §4 and §5): what stops it, what the views
- * select meanwhile, when the table is changed, and when the column's protection ends.
+ * A computed column leaving its table, or entering it from the view, step by step (design §4 and §5):
+ * what stops it, what the views select meanwhile, when the table is changed, and when a removed
+ * column's protection ends.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -25,8 +26,8 @@ import { fieldRow, idOf, record, restoreMetadata, useMetadata, type EntitySpec, 
 
 class TestCodeGen extends SQLCodeGenBase {
     public Rewritten: string[][] = [];
-    public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities); }
-    public Finish(pool: CodeGenConnection, entities: EntityInfo[]) { return this.FinishColumnRemovals(pool, '', entities); }
+    public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities.filter(e => e.IncludeInAPI), entities.filter(e => !e.IncludeInAPI)); }
+    public Finish(pool: CodeGenConnection, entities: EntityInfo[]) { return this.FinishColumnMoves(pool, '', entities.filter(e => e.IncludeInAPI)); }
     public Sync(pool: CodeGenConnection, entities: EntityInfo[]) { return this.SyncDeclaredFields(pool, entities); }
     public ColumnsChanged(pool: CodeGenConnection, entity: EntityInfo) { return this.checkBaseViewColumnsChangedPG(pool, entity, entity.BaseView); }
     public Fail(entity: string) { this.viewFailedEntityNames.add(entity); }
@@ -127,7 +128,7 @@ describe('step 1: nothing else depends on the column', () => {
     it('stops and names what does, before anything is written', async () => {
         const s = await prepare(pets(), { Blocker: 'view [app].[vwCustom]' });
         expect(s.ok).toBe(false);
-        expect(logged.errors.join()).toContain('Computed column "Label" on Pets cannot be removed from its table: view [app].[vwCustom] depends on it.');
+        expect(logged.errors.join()).toContain('Computed column "Label" on Pets cannot be removed from its table: view [app].[vwCustom] depends on it. Take the column out of that first, or drop it');
         expect(s.connection.Writes).toEqual([]);
     });
 });
@@ -308,7 +309,7 @@ describe('a run that finishes, or has nothing to do', () => {
         expect(await custom(['ID', 'Name'])).toEqual(['Label']);
         expect(await custom(['ID', 'Name'], true)).toEqual([]);
         expect(await custom(['ID', 'Label'])).toEqual([]);
-        expect(logged.warnings.join()).toContain('custom view vwPets still has it');
+        expect(logged.warnings.join()).toContain('CodeGen does not write the view vwPets, which still has it');
     });
 
     it('stops before any view when a computed column is not in the table as declared', async () => {
@@ -316,8 +317,9 @@ describe('a run that finishes, or has nothing to do', () => {
         expect(changed.ok).toBe(false);
         expect(logged.errors.join()).toContain('its table does not have it as declared');
         expect(changed.connection.Writes).toEqual([]);
-        const missing = await prepare(pets([col('Label', 'Secret', { Computed: true })]), { Table: petsTable.filter(c => c.Name !== 'Label') });
-        expect(missing.ok).toBe(false);
+        const refused = await prepare(pets([col('Label', 'Secret', { Computed: true }), col('New', 'Secret', { Computed: true })]));
+        expect(refused.ok).toBe(false);
+        expect(logged.errors.join()).toContain('"New" on Pets: its table does not have it as declared');
         const right = await prepare(pets([col('Label', 'Secret', { Computed: true })]));
         expect(right.ok).toBe(true);
     });
@@ -326,5 +328,165 @@ describe('a run that finishes, or has nothing to do', () => {
         const s = await prepare(pets([col('Label', 'Secret', { Computed: true }), col('Fresh', 'UPPER(Name)', { Field: { Configuration: { Clone: {} } } })]));
         expect(s.connection.Writes).toHaveLength(1);
         expect(s.connection.Writes[0]).toMatch(new RegExp(`"Clone":\\{\\}.*"DeclaredColumn".* WHERE \\[EntityID\\] = '${idOf('Pets')}' AND \\[Name\\] = 'Fresh'$`));
+    });
+});
+
+describe('turning Computed on for a column the view calculates', () => {
+    const calculated = { Name: 'Label', IsVirtual: true, Configuration: record([['Pets', 'Secret']], { Declaration: col('Label', 'Secret'), DeclaredIn: 'Metadata' }) };
+    const plainTable = petsTable.filter(c => c.Name !== 'Label');
+    const on = (SQL = 'UPPER(Name)', Extra: Record<string, unknown> = {}): EntitySpec[] => {
+        const specs = pets([col('Label', SQL, { Computed: true })]);
+        specs[0].Fields = specs[0].Fields.map(f => f.Name === 'Label' ? calculated : f);
+        specs[0].Extra = Extra;
+        return specs;
+    };
+    /** Runs the last steps, noting the table change among the writes, and how the views read right then. */
+    const finish = async (s: Setup, refusal?: Error) => {
+        const during: string[] = [];
+        s.connection.Queries.length = 0;
+        const change = vi.spyOn(s.gen.DBProvider, 'ApplyComputedColumnChange').mockImplementation(async () => {
+            during.push(await viewOf(s, 'Pets'));
+            s.connection.Queries.push('UPDATE the table');
+            if (refusal) throw refusal;
+        });
+        const ok = await s.gen.Finish(s.connection.Pool, s.world.Entities);
+        return { ok, during, changes: change.mock.calls.map(c => c[1]) };
+    };
+
+    it.each<[string, () => CodeGenDatabaseProvider, (n: string) => string]>([
+        ['SQL Server', () => new SQLServerCodeGenProvider(), n => `[${n}]`],
+        ['PostgreSQL', () => new PostgreSQLCodeGenProvider(), n => `"${n}"`],
+    ])('%s: the view first calculates it beside a list of the table\'s other columns', async (_name, make, q) => {
+        const s = await prepare(on(), { Table: plainTable });
+        expect([s.ok, s.Dropped]).toEqual([true, []]);
+        s.gen.DBProvider = make();
+        const sql = await viewOf(s, 'Pets');
+        for (const name of ['ID', 'Name', 'Secret', 'Slug']) expect(sql).toContain(`p.${q(name)}`);
+        expect(sql).not.toContain('p.*');
+        expect(sql).not.toContain(`p.${q('Label')}`);
+        expect(sql).toMatch(/UPPER\(p\..Name.\) AS .Label./i);
+        expect(await viewOf(s, 'Dogs')).not.toContain(q('Label'));
+        expect([...ManageMetadataBase.ModifiedEntityList].sort()).toEqual(['Dogs', 'Pets']);
+    });
+
+    it('saves both source lists before anything changes, and does not say Computed', async () => {
+        const [write, ...rest] = (await prepare(on(), { Table: plainTable })).connection.Writes;
+        expect(rest).toEqual([]);
+        expect(write).toContain('"Field":"Name"');
+        expect(write).toContain('"Field":"Secret"');
+        expect(write).not.toContain('Computed');
+    });
+
+    it('then adds it to the table, records that, and writes the views in their normal form', async () => {
+        const s = await prepare(on(), { Table: plainTable });
+        const { ok, during, changes } = await finish(s);
+        expect(ok).toBe(true);
+        expect(changes).toEqual([{ Schema: 'app', Table: 'Pets', Column: 'Label', Drop: false, Add: { SQL: 'UPPER([Name])', Type: undefined } }]);
+        expect(during[0]).not.toContain('p.*');
+        const writes = s.connection.Writes;
+        const at = writes.indexOf('UPDATE the table');
+        expect(writes.slice(0, at).join()).not.toContain('"Computed":true');
+        expect(writes[at + 1]).toContain('"Computed":true');
+        expect(s.gen.Rewritten).toEqual([['Pets', 'Dogs']]);
+        const own = await viewOf(s, 'Pets');
+        expect(own).toContain('p.*');
+        expect(own).not.toContain('[Label]');
+        expect(await viewOf(s, 'Dogs')).toContain('__mj_isa_p1.[Label]');
+        expect(await s.gen.Sync(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect(s.connection.Writes.at(-1)).toMatch(/"Computed":true.*"Sources":\[\{"Entity":"Pets","Field":"Name"\}\]/);
+    });
+
+    it('a refused add leaves the view as it is, with a record that says what the view does', async () => {
+        const s = await prepare(on(), { Table: plainTable });
+        const { ok } = await finish(s, new Error('the database says no.'));
+        expect(ok).toBe(false);
+        expect(logged.errors).toEqual(['Declared column "Label" on Pets: the database says no. Remove "Computed" to calculate it in the view instead.']);
+        expect(s.gen.Failures).toHaveLength(1);
+        expect(s.gen.Rewritten).toEqual([]);
+        expect(await viewOf(s, 'Pets')).toContain('UPPER(p.[Name]) AS [Label]');
+        expect(await s.gen.Sync(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect(s.connection.Writes.join()).not.toContain('Computed');
+        expect(s.connection.Writes.at(-1)).toMatch(/UPPER\(Name\).*"Sources":\[\{"Entity":"Pets","Field":"Name"\}\]/);
+    });
+
+    it.each<[string, (gen: TestCodeGen) => void]>([
+        ['its own view failed', gen => gen.Fail('Pets')],
+        ['the view of an IS-A child failed', gen => gen.Fail('Dogs')],
+        ['something failed and nothing says what', gen => gen.FailSomething()],
+    ])('does not touch the table when %s', async (_what, fail) => {
+        const s = await prepare(on(), { Table: plainTable });
+        fail(s.gen);
+        const { ok, changes } = await finish(s);
+        expect([ok, changes, s.gen.Rewritten]).toEqual([false, [], []]);
+        expect(logged.warnings.join()).toContain('Computed column "Label" on Pets is not in its table yet, because these views were not written');
+    });
+
+    it('finishes a move that stopped after the table changed, replacing what is there', async () => {
+        const s = await prepare(on(), { Table: petsTable });
+        expect(s.ok).toBe(true);
+        expect(await viewOf(s, 'Pets')).not.toContain('p.[Label]');
+        const { ok, changes } = await finish(s);
+        expect(ok).toBe(true);
+        expect(changes).toEqual([expect.objectContaining({ Column: 'Label', Drop: true })]);
+    });
+
+    it('stops before any view when the table cannot hold the expression', async () => {
+        const s = await prepare(on('(SELECT COUNT(*) FROM app.Other)'), { Table: plainTable });
+        expect(s.ok).toBe(false);
+        expect(logged.errors.join()).toContain('Remove "Computed"');
+        expect(s.connection.Writes).toEqual([]);
+    });
+
+    it('goes together with a removal on the same table: one more write of the views', async () => {
+        const specs = on();
+        specs[0].Fields.push(applied('Old'));
+        const s = await prepare(specs, { Table: [...plainTable, column('Old', true)] });
+        const { ok, during, changes } = await finish(s);
+        expect(ok).toBe(true);
+        expect(changes.map(c => [c.Column, c.Drop])).toEqual([['Old', true], ['Label', false]]);
+        for (const sql of during) expect(sql).not.toMatch(/p\.\*|p\.\[(Old|Label)\]/);
+        expect(s.gen.Rewritten).toEqual([['Pets', 'Dogs']]);
+    });
+});
+
+describe('an entity outside the API, whose view this pass does not write', () => {
+    const outside = (fields: EntitySpec['Fields'] = [], columns: Record<string, unknown>[] = []): EntitySpec[] => {
+        const specs = pets(columns, fields);
+        specs[0].Extra = { IncludeInAPI: false };
+        return specs;
+    };
+
+    it('drops a removed computed column nothing reads, and clears its record', async () => {
+        const s = await prepare(outside());
+        expect(s.ok).toBe(true);
+        expect(await s.gen.Finish(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect([s.Dropped, cleared(s)]).toEqual([['Pets.Label'], ['Label']]);
+        expect(s.gen.Rewritten.flat()).not.toContain('Pets');
+    });
+
+    it('names what still reads the column, keeps column and record, and lets the run go on', async () => {
+        const s = await prepare(outside(), { Blocker: 'view [app].[vwPets]' });
+        expect(s.ok).toBe(true);
+        expect(await s.gen.Finish(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect([s.Dropped, cleared(s), logged.errors]).toEqual([[], [], []]);
+        expect(logged.warnings.join()).toContain('Computed column "Label" on Pets cannot be removed from its table: view [app].[vwPets] depends on it.');
+    });
+
+    it('clears a removed view column once the old view is without it', async () => {
+        const seen = { Name: 'Seen', IsVirtual: true, Configuration: record([['Pets', 'Secret']], { Declaration: col('Seen', 'Secret'), DeclaredIn: 'Metadata' }) };
+        const s = await prepare(outside([seen]));
+        s.connection.Columns.vwPets = [column('ID'), column('Seen')];
+        await s.gen.Finish(s.connection.Pool, s.world.Entities);
+        expect(cleared(s)).toEqual(['Label']);
+        expect(logged.warnings.join()).toContain('Removed column "Seen" on Pets stays hidden, because CodeGen does not write the view vwPets, which still has it.');
+        const gone = await prepare(outside([seen]));
+        await gone.gen.Finish(gone.connection.Pool, gone.world.Entities);
+        expect(cleared(gone).sort()).toEqual(['Label', 'Seen']);
+    });
+
+    it('leaves a column that only lost "Computed" in the table, because no view would calculate it', async () => {
+        const s = await prepare(outside([], [col('Label', 'UPPER(Name)')]));
+        await s.gen.Finish(s.connection.Pool, s.world.Entities);
+        expect([s.ok, s.Dropped, cleared(s)]).toEqual([true, [], []]);
     });
 });

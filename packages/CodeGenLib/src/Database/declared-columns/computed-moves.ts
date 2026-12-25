@@ -1,13 +1,15 @@
 /**
- * Computed columns that are leaving their tables, because the declaration is gone or no longer says
- * `Computed` (design §4). The views are written without the column first and the table follows, so
- * for a while the entity's metadata names a column its view must not take from the table.
+ * Computed columns that leave their tables, because the declaration is gone or no longer says
+ * `Computed`, and columns that move from the view into the table, because it now does (design §4).
+ * Either way the views are written first, without taking the column from the table, and the table
+ * follows. So for a while the entity's metadata and its table do not say what the view must select.
  */
 import type { EntityInfo } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { DeclarationError, type ColumnPlatform } from './column-declaration';
 import { IsComputedAsDeclared, type TableColumn } from './computed-columns';
 import { RecordsOf, type DeclaredColumnRun, type EntityColumns } from './declared-column-run';
+import type { PreparedChange } from './metadata-pass';
 
 /**
  * Where a removal stands. `Leaving`: in the table, and left out of the views by listing the other
@@ -63,15 +65,36 @@ export function UnappliedComputedColumns(declared: EntityColumns, table: readonl
     }).map(column => new DeclarationError(entity.Name, column.Name, 'its table does not have it as declared, so no view was written. See the error of its table change.'));
 }
 
-/** Every computed column on its way out in one SQL pass, and what that means for the views. */
-export class ComputedRemovals {
+/** Every computed column on its way out of its table or into it in one SQL pass, and what that means for the views. */
+export class ComputedMoves {
     private readonly removals: ComputedRemoval[] = [];
+    /** Columns the views calculate until the table has them. */
+    private readonly arrivals = new Set<PreparedChange>();
 
     /** Adds the removals of one entity, given the columns its table has now. */
     public Add(declared: EntityColumns, table: readonly TableColumn[]): void {
         const computed = new Set(declared.Columns.filter(c => c.Column.Computed).map(c => lower(c.Column.Name)));
         for (const name of declared.Removed.filter(n => !computed.has(lower(n)))) this.removals.push(...removalOf(declared, name, false, table));
         for (const { Column } of declared.Columns.filter(c => !c.Column.Computed)) this.removals.push(...removalOf(declared, Column.Name, true, table));
+    }
+
+    /** Adds a column the views calculate now and its table is to hold. */
+    public AddArrival(change: PreparedChange): void {
+        this.arrivals.add(change);
+    }
+
+    /** The columns still to be put in their tables. */
+    public get Arriving(): PreparedChange[] {
+        return [...this.arrivals];
+    }
+
+    /** The table has the column now, so the views select it like any other. */
+    public Arrived(change: PreparedChange): void {
+        this.arrivals.delete(change);
+    }
+
+    private arrivingOn(entity: EntityInfo): string[] {
+        return this.Arriving.filter(a => UUIDsEqual(a.Entity.ID, entity.ID)).map(a => lower(a.Change.Column));
     }
 
     /** The columns still to be dropped. */
@@ -83,14 +106,23 @@ export class ComputedRemovals {
         return this.removals.filter(r => UUIDsEqual(r.Entity.ID, entity.ID));
     }
 
-    /** Lower-case names of `entity`'s table columns that no view may select, in the table or not. */
-    public GoneFromViews(entity: EntityInfo): Set<string> {
-        return new Set(this.of(entity).filter(r => r.Stage !== 'Kept').map(r => lower(r.Column)));
+    private inStage(entity: EntityInfo, stage: RemovalStage): string[] {
+        return this.of(entity).filter(r => r.Stage === stage).map(r => lower(r.Column));
     }
 
-    /** Lower-case names of `entity`'s columns whose removal is at `stage`. */
-    public InStage(entity: EntityInfo, stage: RemovalStage): Set<string> {
-        return new Set(this.of(entity).filter(r => r.Stage === stage).map(r => lower(r.Column)));
+    /** Lower-case names of `entity`'s table columns that no view may select, in the table or not. */
+    public GoneFromViews(entity: EntityInfo): Set<string> {
+        return new Set([...this.Withheld(entity), ...this.Dropped(entity)]);
+    }
+
+    /** Lower-case names of the columns `entity`'s view must leave out by listing the others: the table has them, or is about to. */
+    public Withheld(entity: EntityInfo): Set<string> {
+        return new Set([...this.inStage(entity, 'Leaving'), ...this.arrivingOn(entity)]);
+    }
+
+    /** Lower-case names of `entity`'s columns that are out of its table. */
+    public Dropped(entity: EntityInfo): Set<string> {
+        return new Set(this.inStage(entity, 'Dropped'));
     }
 
     /** Lower-case names of `entity`'s removed columns that its table still has. */
@@ -98,9 +130,9 @@ export class ComputedRemovals {
         return new Set(this.of(entity).filter(r => r.Stage !== 'Dropped').map(r => lower(r.Column)));
     }
 
-    /** True when the view of `entity` changes because a column leaves its table or an IS-A ancestor's. */
+    /** True when the view of `entity` changes because a column leaves or enters its table or an IS-A ancestor's. */
     public Affects(entity: EntityInfo): boolean {
-        return this.removals.some(r => ViewsWithTableOf(r.Entity, [entity]).length > 0);
+        return [...this.removals, ...this.arrivals].some(move => ViewsWithTableOf(move.Entity, [entity]).length > 0);
     }
 }
 

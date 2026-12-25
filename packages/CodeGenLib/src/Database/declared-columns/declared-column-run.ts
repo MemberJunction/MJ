@@ -96,6 +96,15 @@ export class DeclaredColumnRun {
         return new Set((this.For(entityName)?.Columns ?? []).filter(c => !c.Column.Computed).map(c => lower(c.Column.Name)));
     }
 
+    /** Has a `Computed` column calculated in the view, or back in the table. Its record says the same. */
+    public SetComputed(entityName: string, columnName: string, computed: boolean): void {
+        const columns = this.For(entityName)?.Columns ?? [];
+        const index = columns.findIndex(c => lower(c.Column.Name) === lower(columnName));
+        if (index < 0) return;
+        const { Computed, ...inView } = columns[index].Column;
+        columns[index] = { ...columns[index], Column: computed ? { ...inView, Computed: true } : inView };
+    }
+
     private resolveEntity(entity: EntityInfo): void {
         const info = entity.ConfigurationObject?.AdditionalSchemaInfo;
         const file = FileColumnDeclarations(this.inputs.File, entity.SchemaName, entity.BaseTable);

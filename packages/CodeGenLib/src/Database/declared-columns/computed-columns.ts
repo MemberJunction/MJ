@@ -1,7 +1,7 @@
 /**
  * Declared columns stored in the table (`Computed: true`): deciding whether a column is added,
- * replaced or left alone, and the statements that do it (design §4). `computed-removals.ts` decides
- * which ones leave the table.
+ * replaced or left alone, and the statements that do it (design §4). `computed-moves.ts` handles
+ * those that leave the table, or enter it from the view.
  */
 import type { IDeclaredColumn, IDeclaredColumnRecord } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
@@ -53,6 +53,18 @@ export function IsComputedAsDeclared(column: IDeclaredColumn, record: IDeclaredC
         ExpressionFor(applied as IDeclaredColumn, platform).SQL === ExpressionFor(column, platform).SQL;
 }
 
+/**
+ * True when the column is declared `Computed`, but was applied before and is not in the table as a
+ * finished computed column. The view can be calculating it, so the view must be written first.
+ */
+export function IsMovingToTable(
+    column: IDeclaredColumn, records: ReadonlyMap<string, IDeclaredColumnRecord>, table: readonly TableColumn[]
+): boolean {
+    const record = recordFor(records, column.Name);
+    const inTable = table.some(c => lower(c.Name) === lower(column.Name));
+    return column.Computed === true && !!record?.Declaration && !(inTable && wasComputed(record));
+}
+
 function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan: ComputedColumnPlan): void {
     const existing = inputs.TableColumns.find(c => lower(c.Name) === lower(column.Name));
     if (!existing) {
@@ -61,8 +73,9 @@ function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan:
     }
     const record = recordFor(inputs.Records, column.Name);
     const known = inputs.Fields.some(f => lower(f) === lower(column.Name));
-    // A computed column with no field row is one this tool added and never finished.
-    if (!existing.IsComputed || (!wasComputed(record) && known)) {
+    // A computed column with no field row, or with the record of a view column, is one this tool
+    // added and never finished.
+    if (!existing.IsComputed || (!record?.Declaration && known)) {
         plan.Errors.push(new DeclarationError(inputs.EntityName, column.Name, 'its name matches a column the table already has.'));
         return;
     }

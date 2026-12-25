@@ -1,7 +1,7 @@
 /**
  * What declarations need before entity fields are read and views are written: computed columns added
- * to the tables or changed there, and the `Fields` settings that shape views. A column that leaves is
- * left alone here: its views go first (`computed-removals.ts`).
+ * to the tables or changed there, and the `Fields` settings that shape views. A column that leaves its
+ * table, or enters it from the view, is left alone here: its views go first (`computed-moves.ts`).
  */
 import type { EntityInfo, IDeclaredColumnRecord } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
@@ -9,6 +9,7 @@ import type { SQLDialect } from '@memberjunction/sql-dialect';
 import {
     DROP_COMPUTED_ADVICE,
     ExpressionTypeSQL,
+    IsMovingToTable,
     PlanComputedColumns,
     LoadTableColumns,
     type ColumnChange,
@@ -38,10 +39,12 @@ export interface DeclaredMetadataContext {
     Dialect: SQLDialect;
 }
 
-interface PreparedChange {
+export interface PreparedChange {
     Entity: EntityInfo;
     Change: ColumnChange;
     Record: IDeclaredColumnRecord;
+    /** True when the entity's view can be calculating the column now, so CodeGen must write that view first. */
+    AfterViews: boolean;
 }
 
 const lower = (name: string): string => name.toLowerCase();
@@ -95,6 +98,7 @@ async function prepareChange(
             Entity: entity,
             Change: { ...target, Column: name, Drop: action.Kind === 'replace', Add: { SQL: composed.SQL, Type: type } },
             Record: { Declaration: action.Column, DeclaredIn: resolved.DeclaredIn, Sources: composed.Sources },
+            AfterViews: entity.IncludeInAPI && context.Run.WritesView(entity.Name) && IsMovingToTable(action.Column, RecordsOf(entity), columns),
         };
     }
     catch (e) {
@@ -103,7 +107,8 @@ async function prepareChange(
     }
 }
 
-async function prepareEntity(context: DeclaredMetadataContext, declared: EntityColumns): Promise<PreparedChange[]> {
+/** What to change in the entity's table. Changes nothing, and keeps what cannot work in `Run.Errors`. */
+export async function PrepareTableChanges(context: DeclaredMetadataContext, declared: EntityColumns): Promise<PreparedChange[]> {
     const { Entity: entity } = declared;
     if (!hasTable(entity) || !declared.Columns.some(c => c.Column.Computed)) return [];
     const columns = await LoadTableColumns(sql => context.Database.Query(sql), entity.SchemaName, entity.BaseTable, context.Run.Platform, context.Dialect);
@@ -136,7 +141,7 @@ const rowOf = (rows: ReadonlyMap<string, FieldRow[]>, entity: EntityInfo, field:
  * Makes one change. The record goes first, because the new expression is live as soon as the table
  * has it: the old sources stay in the record until the view is written (design §4).
  */
-async function applyChange(context: DeclaredMetadataContext, prepared: PreparedChange, row: FieldRow | undefined): Promise<void> {
+export async function ApplyPreparedChange(context: DeclaredMetadataContext, prepared: PreparedChange, row: FieldRow | undefined): Promise<void> {
     const { Entity: entity, Change: change, Record: record } = prepared;
     const save = async (sql: string | null, description: string): Promise<void> => {
         if (sql !== null) await context.Database.Execute(sql, description);
@@ -152,21 +157,22 @@ async function applyChange(context: DeclaredMetadataContext, prepared: PreparedC
 }
 
 /**
- * Adds the declared computed columns to the tables, and changes those whose expression changed.
+ * Adds the declared computed columns to the tables, and changes those whose expression changed. One
+ * the view calculates now is only checked: the SQL pass adds it, after writing the view.
  * Every declaration is composed first: when one cannot work, the result is null and every table is as
  * it was. After that a failed change does not stop the others. Problems are kept in `Run.Errors`.
  */
 export async function ApplyComputedColumns(context: DeclaredMetadataContext): Promise<ComputedColumnResult | null> {
     const result: ComputedColumnResult = { Records: [] };
     const prepared: PreparedChange[] = [];
-    for (const declared of context.Run.Declaring) prepared.push(...await prepareEntity(context, declared));
+    for (const declared of context.Run.Declaring) prepared.push(...(await PrepareTableChanges(context, declared)).filter(p => !p.AfterViews));
     if (context.Run.Errors.length > 0) return null;
     const entities = [...new Set(prepared.map(p => p.Entity))];
     const rows = await LoadFieldRows(sql => context.Database.Query(sql), entities, context.Schema, context.Dialect);
     for (const change of prepared) {
         const { Entity: entity, Change: { Column: field }, Record: record } = change;
         try {
-            await applyChange(context, change, rowOf(rows, entity, field));
+            await ApplyPreparedChange(context, change, rowOf(rows, entity, field));
         }
         catch (e) {
             context.Run.AddError(entity.Name, field, `${textOf(e)} ${DROP_COMPUTED_ADVICE}`);

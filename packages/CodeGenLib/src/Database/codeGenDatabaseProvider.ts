@@ -402,18 +402,18 @@ export interface BaseViewGenerationContext {
      * statement the database rejects must then leave the previous view in place.
      */
     EmbedsDeclaredSQL?: boolean;
-    /** Lower-case names of columns that are about to leave the base table, so the view must not select them. */
-    LeavingTableColumns?: ReadonlySet<string>;
+    /** Lower-case names of columns that are about to leave the base table, or enter it, so the view must not select them from it. */
+    WithheldTableColumns?: ReadonlySet<string>;
     /** Lower-case names of columns already gone from the base table, which the entity's metadata may still have. */
     DroppedTableColumns?: ReadonlySet<string>;
 }
 
 /**
  * The lower-case names of base-table columns the view leaves out: the configured ones, and those
- * leaving the table. Empty when there are none, so the view can select everything the table has.
+ * leaving or entering the table. Empty when there are none, so the view can select everything the table has.
  */
 export function OmittedTableColumns(context: BaseViewGenerationContext, configuredEntries: readonly string[]): ReadonlySet<string> {
-    const omitted = new Set([...ExcludedBaseViewFieldNames(context.entity.Name, configuredEntries), ...(context.LeavingTableColumns ?? [])]);
+    const omitted = new Set([...ExcludedBaseViewFieldNames(context.entity.Name, configuredEntries), ...(context.WithheldTableColumns ?? [])]);
     if (omitted.size > 0) for (const name of context.DroppedTableColumns ?? []) omitted.add(name);
     return omitted;
 }
