@@ -61,6 +61,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: @angular/router@21.2.25
+  - "@angular/router@21.2.25"
 
 packages:
   - 'packages/*'
