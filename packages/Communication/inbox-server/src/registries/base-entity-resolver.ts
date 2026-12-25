@@ -1,5 +1,5 @@
-import { MJGlobal, RegisterClass, RequiresSubclass, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { RunView, type IMetadataProvider } from '@memberjunction/core';
+import { MJGlobal, RegisterClass, RequiresSubclass, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, RunView, type IMetadataProvider } from '@memberjunction/core';
 import { CreateTextQuoteAnchor, type InboxRecipient, type TextQuoteAnchor } from '../crypto/inbox-crypto.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 
@@ -23,6 +23,41 @@ export interface DeterministicEntityTarget {
   EntityName: string;
   DisplayField: string;
   CodeField?: string;
+}
+
+/**
+ * Parse `DeterministicEntityTarget[]` from `MJ: Inbox Entity Resolvers.ConfigurationJSON`.
+ * Returns `[]` when unset or malformed.
+ */
+export function ParseResolverTargets(configJson: string | null | undefined): DeterministicEntityTarget[] {
+  if (!configJson || !configJson.trim()) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(configJson);
+    if (!parsed || typeof parsed !== 'object' || !('Targets' in parsed)) {
+      return [];
+    }
+    const rawTargets = (parsed as { Targets?: unknown }).Targets;
+    if (!Array.isArray(rawTargets)) {
+      return [];
+    }
+    const targets: DeterministicEntityTarget[] = [];
+    for (const item of rawTargets) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.EntityName === 'string' && obj.EntityName.trim() && typeof obj.DisplayField === 'string' && obj.DisplayField.trim()) {
+        targets.push({
+          EntityName: obj.EntityName.trim(),
+          DisplayField: obj.DisplayField.trim(),
+          CodeField: typeof obj.CodeField === 'string' && obj.CodeField.trim() ? obj.CodeField.trim() : undefined,
+        });
+      }
+    }
+    return targets;
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -104,10 +139,11 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
 
     for (const target of targets) {
       const entityInfo = provider.EntityByName(target.EntityName);
-      if (!entityInfo) {
+      if (!entityInfo || !entityInfo.FirstPrimaryKey) { // first-pk-ok: T0 candidate lookup resolves single-column entity PKs
         continue;
       }
-      const fieldsToSelect = collectTargetFields(entityInfo.FirstPrimaryKey.Name, target); // first-pk-ok: T0 candidate lookup resolves single-column entity PKs
+      const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: T0 candidate lookup resolves single-column entity PKs
+      const fieldsToSelect = collectTargetFields(pkName, target);
       const res = await rv.RunView<Record<string, unknown>>(
         {
           EntityName: entityInfo.Name,
@@ -123,7 +159,7 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
       }
 
       for (const row of res.Results) {
-        const recordId = String(row[entityInfo.FirstPrimaryKey.Name] ?? ''); // first-pk-ok: T0 candidate key matches selected PK field
+        const recordId = String(row[pkName] ?? '');
         const displayName = String(row[target.DisplayField] ?? '').trim();
         if (!recordId || !displayName || displayName.length < DEFAULT_MIN_CODE_LENGTH) {
           continue;
@@ -133,8 +169,13 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
           continue;
         }
 
-        const matched = findMatchOffset(canonicalText, displayName, target.CodeField ? String(row[target.CodeField] ?? '').trim() : '');
-        const participantMatch = participants.some((p) => p.Name && displayName.toLowerCase() === p.Name.trim().toLowerCase());
+        const codeValue = target.CodeField ? String(row[target.CodeField] ?? '').trim() : '';
+        const matched = findMatchOffset(canonicalText, displayName, codeValue);
+        const participantMatch = participants.some(
+          (p) =>
+            (p.Name && displayName.toLowerCase() === p.Name.trim().toLowerCase()) ||
+            (codeValue && codeValue.toLowerCase() === p.Address.trim().toLowerCase()),
+        );
         if (!matched && !participantMatch) {
           continue;
         }
@@ -158,8 +199,9 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
   }
 
   /**
-   * Perform a live principal-scoped RLS/FLS check for a single record hovercard.
-   * Returns `Allowed: false` whenever the entity is unreadable or the record is filtered out.
+   * Perform a live principal-scoped RLS/FLS check for a single record hovercard or link target.
+   * Uses `CompositeKey.FromURLSegment` for platform-neutral single & composite key filters,
+   * and fails closed on denied access or missing allowlist fields (projects only name field).
    */
   public async VerifyLiveRecordAccess(
     provider: IMetadataProvider,
@@ -167,18 +209,30 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
     targetEntityId: string,
     targetRecordId: string,
   ): Promise<{ Allowed: boolean; EntityName?: string; DisplayName?: string; Fields?: Record<string, unknown>; Reason?: string }> {
+    if (principal.IsSystem !== false) {
+      return { Allowed: false, Reason: 'VerifyLiveRecordAccess requires a non-System principal context.' };
+    }
     const entityInfo = provider.Entities.find((e) => UUIDsEqual(e.ID, targetEntityId));
     if (!entityInfo) {
       return { Allowed: false, Reason: 'Target entity not found.' };
     }
+    if (!targetRecordId || !targetRecordId.trim()) {
+      return { Allowed: false, EntityName: entityInfo.Name, Reason: 'Target record ID is required.' };
+    }
 
     const rv = RunView.FromMetadataProvider(provider);
-    const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: single-column PK lookup for hovercard verification
-    const safeId = EscapeSQLString(targetRecordId);
+    let whereClause: string;
+    try {
+      const key = CompositeKey.FromURLSegment(entityInfo, targetRecordId.trim());
+      whereClause = key.ToWhereClause();
+    } catch {
+      return { Allowed: false, EntityName: entityInfo.Name, Reason: 'Invalid target record key format.' };
+    }
+
     const res = await rv.RunView<Record<string, unknown>>(
       {
         EntityName: entityInfo.Name,
-        ExtraFilter: `[${pkName}] = '${safeId}'`,
+        ExtraFilter: whereClause,
         MaxRows: 1,
         ResultType: 'simple',
       },
@@ -193,13 +247,17 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
     }
 
     const row = res.Results[0];
-    const nameField = entityInfo.NameField?.Name ?? pkName;
-    const displayName = String(row[nameField] ?? targetRecordId);
+    const nameFieldName = entityInfo.NameField?.Name ?? null;
+    const displayName = nameFieldName ? String(row[nameFieldName] ?? targetRecordId) : targetRecordId;
+    const allowlistedFields = entityInfo.Fields
+      .filter((f) => f.IncludeInUserSearchAPI || f.IsNameField)
+      .map((f) => f.Name);
+
     return {
       Allowed: true,
       EntityName: entityInfo.Name,
       DisplayName: displayName,
-      Fields: projectHovercardFields(row, entityInfo.Fields.filter((f) => f.IncludeInUserSearchAPI || f.IsNameField).map((f) => f.Name)),
+      Fields: projectHovercardFields(row, allowlistedFields, nameFieldName),
     };
   }
 }
@@ -227,16 +285,19 @@ function findMatchOffset(text: string, displayName: string, code: string): { sta
   return null;
 }
 
+/**
+ * Fail-closed hovercard projection: when no search/name fields are allowlisted,
+ * project ONLY the entity's name field (never dump arbitrary columns).
+ */
 function projectHovercardFields(
   row: Record<string, unknown>,
   allowedFields: ReadonlyArray<string>,
+  nameFieldName: string | null,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (allowedFields.length === 0) {
-    for (const [k, v] of Object.entries(row)) {
-      if (!k.startsWith('__mj_')) {
-        out[k] = v;
-      }
+    if (nameFieldName && nameFieldName in row) {
+      out[nameFieldName] = row[nameFieldName];
     }
     return out;
   }

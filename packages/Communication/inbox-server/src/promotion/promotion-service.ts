@@ -1,4 +1,18 @@
-import { ReanchorTextQuote, type TextQuoteAnchor } from '../crypto/inbox-crypto.js';
+import { NormalizeCanonicalText, ReanchorTextQuote, type TextQuoteAnchor } from '../crypto/inbox-crypto.js';
+
+/**
+ * Error thrown when a requested redaction span cannot be resolved against the normalized
+ * source text. Fails closed so sensitive text is never shared unredacted.
+ */
+export class UnresolvedRedactionError extends Error {
+  public readonly SpanIndex: number;
+
+  constructor(spanIndex: number, message: string) {
+    super(message);
+    this.name = 'UnresolvedRedactionError';
+    this.SpanIndex = spanIndex;
+  }
+}
 
 /**
  * Severity level for Pre-Flight promotion governance checks.
@@ -112,30 +126,78 @@ function maskSample(sample: string): string {
 }
 
 /**
+ * Convert an offset measured in a raw CRLF string into the corresponding offset
+ * in its LF-normalized form so spans never drift by line-ending count.
+ */
+function rawOffsetToNormalizedOffset(rawText: string, rawOffset: number): number {
+  const clamped = Math.max(0, Math.min(rawOffset, rawText.length));
+  let crlfCount = 0;
+  for (let i = 0; i < clamped; i++) {
+    if (rawText[i] === '\r' && rawText[i + 1] === '\n') {
+      crlfCount++;
+      i++;
+    }
+  }
+  return clamped - crlfCount;
+}
+
+/**
  * Apply click-to-redact offsets or {@link TextQuoteAnchor} spans deterministically.
- * Resolves anchors via {@link ReanchorTextQuote} so redactions survive minor edits.
+ * Normalizes `sourceText` once and applies EVERY offset against that same normalized
+ * string so CRLF/LF differences can never leak trailing characters.
+ * Fails closed by throwing {@link UnresolvedRedactionError} whenever any requested
+ * span cannot be resolved.
  */
 export function ApplyRedactions(
   sourceText: string,
   spans: ReadonlyArray<RedactionSpan>,
   secret: string,
+  options?: { OffsetsAreNormalized?: boolean },
 ): RedactionResult {
+  const normalized = NormalizeCanonicalText(sourceText);
+  const offsetsNormalized = options?.OffsetsAreNormalized !== false;
   const resolved: Array<{ start: number; end: number; label: string }> = [];
 
-  for (const span of spans) {
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i];
     const label = span.ReplacementLabel?.trim() || DEFAULT_REDACTION_LABEL;
+    let matched = false;
+
     if (span.Anchor) {
-      const match = ReanchorTextQuote(span.Anchor, sourceText, secret);
+      const match = ReanchorTextQuote(span.Anchor, normalized, secret);
       if (match.Matched && match.EndOffset > match.StartOffset) {
         resolved.push({ start: match.StartOffset, end: match.EndOffset, label });
-        continue;
+        matched = true;
+      } else {
+        throw new UnresolvedRedactionError(
+          i,
+          `Redaction span ${i} anchor '${span.Anchor.Exact.slice(0, 24)}' could not be resolved against the current message text.`,
+        );
       }
     }
-    if (typeof span.StartOffset === 'number' && typeof span.EndOffset === 'number') {
-      const start = Math.max(0, Math.min(span.StartOffset, sourceText.length));
-      const end = Math.max(start, Math.min(span.EndOffset, sourceText.length));
-      if (end > start) {
+
+    if (!matched) {
+      if (typeof span.StartOffset === 'number' && typeof span.EndOffset === 'number') {
+        const rawStart = offsetsNormalized
+          ? span.StartOffset
+          : rawOffsetToNormalizedOffset(sourceText, span.StartOffset);
+        const rawEnd = offsetsNormalized
+          ? span.EndOffset
+          : rawOffsetToNormalizedOffset(sourceText, span.EndOffset);
+        const start = Math.max(0, Math.min(rawStart, normalized.length));
+        const end = Math.max(start, Math.min(rawEnd, normalized.length));
+        if (end <= start) {
+          throw new UnresolvedRedactionError(
+            i,
+            `Redaction span ${i} offsets [${span.StartOffset}, ${span.EndOffset}] are empty or out of bounds.`,
+          );
+        }
         resolved.push({ start, end, label });
+      } else {
+        throw new UnresolvedRedactionError(
+          i,
+          `Redaction span ${i} specifies neither a resolvable Anchor nor numeric StartOffset/EndOffset.`,
+        );
       }
     }
   }
@@ -152,7 +214,7 @@ export function ApplyRedactions(
     }
   }
 
-  let output = sourceText;
+  let output = normalized;
   for (let i = merged.length - 1; i >= 0; i--) {
     const s = merged[i];
     output = output.slice(0, s.start) + s.label + output.slice(s.end);

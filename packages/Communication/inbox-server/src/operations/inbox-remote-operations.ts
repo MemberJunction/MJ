@@ -62,13 +62,30 @@ import {
   type MJInboxRuleEntity,
   type MJInboxThreadEntity,
 } from '@memberjunction/core-entities';
-import type { InboxRecipient } from '../crypto/inbox-crypto.js';
+import { randomUUID } from 'node:crypto';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
+import { DeriveSourceChannelKind } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 
-const sharedInboxService = new InboxService();
+let cachedSharedInboxService: InboxService | null = null;
+
+/**
+ * Lazily construct the shared `InboxService` so module import succeeds cleanly before
+ * environment configuration finishes; fails closed on first operation call if `INBOX_HMAC_SECRET` is unset.
+ */
+function getSharedInboxService(): InboxService {
+  if (!cachedSharedInboxService) {
+    cachedSharedInboxService = new InboxService();
+  }
+  return cachedSharedInboxService;
+}
+
+function parseJsonValue(raw: string | undefined): unknown {
+  if (!raw) return undefined;
+  return JSON.parse(raw) as unknown;
+}
 
 function safeParseArray<T>(raw: string | undefined): T[] {
   if (!raw) return [];
@@ -87,7 +104,7 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxListChannelsOutput> {
-    const data = await sharedInboxService.ListChannels(provider, user, Boolean(input.IncludeInactive));
+    const data = await getSharedInboxService().ListChannels(provider, user, Boolean(input.IncludeInactive));
     return {
       // fls-guard: loaded as the caller; width follows its user
       ChannelTypesJSON: JSON.stringify(data.ChannelTypes.map((c) => c.GetAll())),
@@ -106,7 +123,7 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSyncAccountOutput> {
-    const res = await sharedInboxService.SyncAccount(provider, user, input.AccountID, Boolean(input.ForceFullSync));
+    const res = await getSharedInboxService().SyncAccount(provider, user, input.AccountID, Boolean(input.ForceFullSync));
     return { ...res, AccountID: input.AccountID };
   }
 }
@@ -118,7 +135,7 @@ export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxListThreadsOutput> {
-    const res = await sharedInboxService.ListThreads(provider, user, input);
+    const res = await getSharedInboxService().ListThreads(provider, user, input);
     // fls-guard: loaded as the caller; width follows its user
     return { ThreadsJSON: JSON.stringify(res.Threads.map((t) => t.GetAll())), TotalCount: res.TotalCount };
   }
@@ -131,7 +148,7 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxGetThreadOutput> {
-    const res = await sharedInboxService.GetThread(provider, user, input.ThreadID);
+    const res = await getSharedInboxService().GetThread(provider, user, input.ThreadID);
     if (!res.Thread) return { Found: false };
     return {
       Found: true,
@@ -154,7 +171,7 @@ export class InboxSearchServerOperation extends InboxSearchOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxListThreadsOutput> {
-    const res = await sharedInboxService.ListThreads(provider, user, input);
+    const res = await getSharedInboxService().Search(provider, user, input);
     // fls-guard: loaded as the caller; width follows its user
     return { ThreadsJSON: JSON.stringify(res.Threads.map((t) => t.GetAll())), TotalCount: res.TotalCount };
   }
@@ -167,10 +184,16 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
-    return await sharedInboxService.SendOrReply(provider, user, {
+    let parsedRecipients: unknown;
+    try {
+      parsedRecipients = parseJsonValue(input.RecipientsJSON);
+    } catch {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
+    }
+    return await getSharedInboxService().SendOrReply(provider, user, {
       AccountID: input.AccountID,
       MessageKind: 'Original',
-      Recipients: safeParseArray<InboxRecipient>(input.RecipientsJSON),
+      Recipients: parsedRecipients,
       Subject: input.Subject,
       BodyPlainText: input.BodyPlainText,
       BodyHTML: input.BodyHTML,
@@ -187,11 +210,17 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
+    let parsedRecipients: unknown;
+    try {
+      parsedRecipients = input.RecipientsJSON ? parseJsonValue(input.RecipientsJSON) : [];
+    } catch {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
+    }
     const kind = normalizeMessageKind(input.MessageKind);
-    return await sharedInboxService.SendOrReply(provider, user, {
+    return await getSharedInboxService().SendOrReply(provider, user, {
       ThreadID: input.ThreadID,
       MessageKind: kind,
-      Recipients: safeParseArray<InboxRecipient>(input.RecipientsJSON),
+      Recipients: parsedRecipients,
       Subject: input.Subject ?? '',
       BodyPlainText: input.BodyPlainText,
       BodyHTML: input.BodyHTML,
@@ -208,7 +237,7 @@ export class InboxCancelUndoOutboxServerOperation extends InboxCancelUndoOutboxO
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSimpleActionOutput> {
-    return await sharedInboxService.CancelUndoOutbox(provider, user, input.MessageID);
+    return await getSharedInboxService().CancelUndoOutbox(provider, user, input.MessageID);
   }
 }
 
@@ -262,7 +291,7 @@ export class InboxResolveEntityHovercardServerOperation extends InboxResolveEnti
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxResolveEntityHovercardOutput> {
-    const res = await sharedInboxService.ResolveEntityHovercard(provider, user, input.TargetEntityID, input.TargetRecordID);
+    const res = await getSharedInboxService().ResolveEntityHovercard(provider, user, input.TargetEntityID, input.TargetRecordID);
     return {
       Allowed: res.Allowed,
       EntityName: res.EntityName,
@@ -293,12 +322,29 @@ export class InboxSubmitLinkFeedbackServerOperation extends InboxSubmitLinkFeedb
     );
     if (!res.Success || res.Results.length === 0) return { Success: false, ErrorMessage: 'Link not found.' };
     const link = res.Results[0];
-    if (input.Feedback === 'Confirm') link.State = 'Confirmed';
-    else if (input.Feedback === 'Dismiss') link.State = 'Dismissed';
-    else {
+    if (input.Feedback === 'Confirm') {
+      link.State = 'Confirmed';
+    } else if (input.Feedback === 'Dismiss') {
+      link.State = 'Dismissed';
+    } else {
+      const targetEntityId = input.CorrectedEntityID ?? link.TargetEntityID;
+      const targetRecordId = input.CorrectedRecordID ?? link.TargetRecordID;
+      // Enforce live RLS/FLS check before retargeting any link.
+      const access = await getSharedInboxService().ResolveEntityHovercard(
+        provider,
+        user,
+        targetEntityId,
+        targetRecordId,
+      );
+      if (!access.Allowed) {
+        return {
+          Success: false,
+          ErrorMessage: access.Reason || 'Caller lacks live read access to corrected target record.',
+        };
+      }
       link.State = 'Corrected';
-      if (input.CorrectedEntityID) link.TargetEntityID = input.CorrectedEntityID;
-      if (input.CorrectedRecordID) link.TargetRecordID = input.CorrectedRecordID;
+      link.TargetEntityID = targetEntityId;
+      link.TargetRecordID = targetRecordId;
     }
     const saved = await link.Save();
     return saved ? { Success: true } : { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage };
@@ -312,7 +358,7 @@ export class InboxPreviewPromotionServerOperation extends InboxPreviewPromotionO
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxPreviewPromotionOutput> {
-    const res = await sharedInboxService.PreviewPromotion(
+    const res = await getSharedInboxService().PreviewPromotion(
       provider,
       user,
       input.ThreadID,
@@ -337,7 +383,7 @@ export class InboxAttachToRecordServerOperation extends InboxAttachToRecordOpera
     user: UserInfo,
   ): Promise<InboxAttachToRecordOutput> {
     const mode = input.Mode === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
-    return await sharedInboxService.AttachToRecord(provider, user, {
+    return await getSharedInboxService().AttachToRecord(provider, user, {
       ThreadID: input.ThreadID,
       MessageID: input.MessageID,
       TargetEntityID: input.TargetEntityID,
@@ -357,12 +403,15 @@ export class InboxDraftReplyServerOperation extends InboxDraftReplyOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxDraftReplyOutput> {
-    const data = await sharedInboxService.GetThread(provider, user, input.ThreadID);
+    const svc = getSharedInboxService();
+    const data = await svc.GetThread(provider, user, input.ThreadID);
     if (!data.Thread) return { Success: false, ErrorMessage: 'Thread not found.' };
+    // Server-side department resolution — never trusts client-supplied department key.
     const policy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     const history = data.Messages.map((m) => `[${m.SenderName ?? m.SenderAddress ?? 'Sender'}]: ${m.BodyPlainText ?? ''}`).join('\n---\n');
-    const draft = await sharedInboxService.AIService.GenerateDraftReply(provider, user, policy, {
-      ChannelKind: data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email',
+    const channelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email';
+    const draft = await svc.AIService.GenerateDraftReply(provider, user, policy, {
+      ChannelKind: channelKind,
       MessageKind: input.MessageKind ?? 'Reply',
       IsExternalAudience: data.Thread.IsExternalAudience,
       Subject: data.Thread.Subject ?? '',
@@ -377,16 +426,23 @@ export class InboxDraftReplyServerOperation extends InboxDraftReplyOperation {
       msg.ThreadID = data.Thread.ID;
       msg.AccountID = data.Thread.AccountID;
       msg.OwnerUserID = user.ID;
-      msg.ProviderMessageID = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      msg.ProviderMessageID = `draft-${randomUUID()}`;
       msg.Direction = 'Outbound';
       msg.MessageKind = 'Draft';
+      msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? DeriveSourceChannelKind({ DriverClass: 'Other', Name: 'Other' });
       msg.AuthoredBy = 'Agent Draft Unedited';
       msg.Subject = draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`;
       msg.BodyPlainText = draft.BodyPlainText ?? '';
       msg.IsDraft = true;
       msg.IsRead = true;
       msg.OutboxState = 'None';
-      if (await msg.Save()) draftMessageId = msg.ID;
+      if (!(await msg.Save())) {
+        return {
+          Success: false,
+          ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to persist generated draft.',
+        };
+      }
+      draftMessageId = msg.ID;
     }
 
     return {
@@ -431,18 +487,19 @@ export class InboxSaveRuleServerOperation extends InboxSaveRuleOperation {
   ): Promise<InboxSaveRuleOutput> {
     const scope: MJInboxRuleEntity['Scope'] =
       input.Scope === 'Org Lock' || input.Scope === 'Org Default' ? input.Scope : 'User';
-    return await sharedInboxService.SaveRule(provider, user, { ...input, Scope: scope });
+    return await getSharedInboxService().SaveRule(provider, user, { ...input, Scope: scope });
   }
 }
 
 @RegisterClass(BaseRemotableOperation, 'Inbox.GetEffectiveGovernancePolicy')
 export class InboxGetEffectiveGovernancePolicyServerOperation extends InboxGetEffectiveGovernancePolicyOperation {
   protected async InternalExecute(
-    input: InboxGetEffectiveGovernancePolicyInput,
+    _input: InboxGetEffectiveGovernancePolicyInput,
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxGetEffectiveGovernancePolicyOutput> {
-    const resolved = await LoadAndResolveEffectiveInboxPolicy(provider, user, input.DepartmentKey);
+    // Always resolve principal department server-side; ignore client-supplied DepartmentKey.
+    const resolved = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     return {
       EffectivePolicyJSON: JSON.stringify(resolved.EffectivePolicy),
       LockedByTierJSON: JSON.stringify(resolved.LockedByTier),
@@ -462,7 +519,7 @@ export class InboxSaveGovernancePolicyServerOperation extends InboxSaveGovernanc
       input.ScopeLevel === 'Organization' || input.ScopeLevel === 'Department' || input.ScopeLevel === 'Role'
         ? input.ScopeLevel
         : 'User';
-    const res = await sharedInboxService.SaveGovernancePolicy(provider, user, { ...input, ScopeLevel: scope });
+    const res = await getSharedInboxService().SaveGovernancePolicy(provider, user, { ...input, ScopeLevel: scope });
     return {
       Success: res.Success,
       PolicyID: res.PolicyID,
@@ -484,7 +541,7 @@ export class InboxGetAgentSlotContributionsServerOperation extends InboxGetAgent
       input.SlotName === 'TopBannerSlot' || input.SlotName === 'InlineThreadSlot' || input.SlotName === 'RightRailSlot'
         ? (input.SlotName as InboxUISlotName)
         : undefined;
-    const res = await sharedInboxService.GetAgentSlotContributions(provider, user, input.ThreadID, slot);
+    const res = await getSharedInboxService().GetAgentSlotContributions(provider, user, input.ThreadID, slot);
     return {
       ContributionsJSON: JSON.stringify(res.Contributions),
       EnabledExtensionCount: res.EnabledExtensionCount,

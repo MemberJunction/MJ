@@ -9,11 +9,22 @@
       "ConfigurationJSON": {
         "RequireLiveReadAccess": true,
         "DefaultConfidence": 0.9,
-        "MinTokenLength": 3
+        "MinTokenLength": 3,
+        "Targets": [
+          {
+            "EntityName": "MJ: Users",
+            "DisplayField": "Name",
+            "CodeField": "Email"
+          }
+        ]
       }
     },
     "primaryKey": {
       "ID": "CDAC2EB0-2902-42BA-9E94-3D1D16977232"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.621Z",
+      "checksum": "6cfb31d4a207b9aaaca85dc42ba7b27babfbb79da596ff0bf289470e19899f14"
     }
   }
 ]

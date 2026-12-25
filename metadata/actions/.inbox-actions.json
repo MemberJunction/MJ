@@ -327,11 +327,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional MJ: AI Agent Runs ID initiating this send for audit tracking.",
+            "Description": "Deprecated/ignored for identity proof; server derives AgentID and AgentRunID from trusted BaseAgent execution context.",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "A1100004-0001-4000-8000-000000000007"
+          },
+          "sync": {
+            "lastModified": "2026-12-25T01:21:20.355Z",
+            "checksum": "d5a4104c5b4a79a917f81c979e66e73dddc929711ae7fd8e074419b2690ae4ba"
           }
         },
         {
@@ -552,6 +556,42 @@
           },
           "primaryKey": {
             "ID": "A1100006-0001-4000-8000-000000000005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Inbox Messages ID within the thread to attach/snapshot (defaults to latest message).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000007"
+          },
+          "sync": {
+            "lastModified": "2026-12-25T01:21:20.489Z",
+            "checksum": "cc390d809ee9318beda4b445af9476d258c0146f5e5b14c7fade395b4c55d9b8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactionSpansJSON",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional JSON array of click-to-redact spans ({ StartOffset?, EndOffset?, Anchor?, ReplacementLabel? }) applied before creating a Shared Snapshot.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000008"
+          },
+          "sync": {
+            "lastModified": "2026-12-25T01:21:20.556Z",
+            "checksum": "0c1dca60e0f969cee3a5769a2a736fb44fa3a87a4d3e1007de63d0b80f29a4f9"
           }
         },
         {

@@ -1,13 +1,21 @@
+import { randomUUID } from 'node:crypto';
 import { RegisterClass, EscapeSQLString } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { Metadata, RunView, type IMetadataProvider } from '@memberjunction/core';
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
-import type { InboxRecipient } from '../crypto/inbox-crypto.js';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
+import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { InboxService } from '../engine/inbox-service.js';
 
-const actionInboxService = new InboxService();
+let cachedActionInboxService: InboxService | null = null;
+
+function getActionInboxService(): InboxService {
+  if (!cachedActionInboxService) {
+    cachedActionInboxService = new InboxService();
+  }
+  return cachedActionInboxService;
+}
 
 function getParamValue<T>(params: RunActionParams, name: string): T | undefined {
   const found = params.Params.find((p) => p.Name.toLowerCase() === name.toLowerCase());
@@ -24,8 +32,21 @@ function setOutputParam(params: RunActionParams, name: string, value: unknown): 
 }
 
 function getProvider(params: RunActionParams): IMetadataProvider {
-  const maybeProvider = (params as unknown as { Provider?: IMetadataProvider }).Provider;
-  return maybeProvider ?? Metadata.Provider;
+  return params.Provider ?? Metadata.Provider;
+}
+
+function extractTrustedAgentContext(params: RunActionParams): {
+  AgentID: string | null;
+  AgentRunID: string | null;
+} {
+  if (!params.Context || typeof params.Context !== 'object') {
+    return { AgentID: null, AgentRunID: null };
+  }
+  const ctx = params.Context as Record<string, unknown>;
+  return {
+    AgentID: typeof ctx.AgentID === 'string' && ctx.AgentID.trim() ? ctx.AgentID.trim() : null,
+    AgentRunID: typeof ctx.AgentRunID === 'string' && ctx.AgentRunID.trim() ? ctx.AgentRunID.trim() : null,
+  };
 }
 
 function fail(code: string, message: string): ActionResultSimple {
@@ -37,7 +58,7 @@ export class SearchInboxMessagesAction extends BaseAction {
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
-    const res = await actionInboxService.ListThreads(provider, params.ContextUser, {
+    const res = await getActionInboxService().Search(provider, params.ContextUser, {
       Query: getParamValue<string>(params, 'Query'),
       Status: getParamValue<string>(params, 'Status'),
       CategoryID: getParamValue<string>(params, 'CategoryID'),
@@ -55,7 +76,7 @@ export class GetInboxThreadAction extends BaseAction {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
-    const res = await actionInboxService.GetThread(getProvider(params), params.ContextUser, threadId);
+    const res = await getActionInboxService().GetThread(getProvider(params), params.ContextUser, threadId);
     if (!res.Thread) return fail('NOT_FOUND', 'Thread not found or access denied.');
     setOutputParam(params, 'ThreadJSON', {
       // fls-guard: loaded as the caller; width follows its user
@@ -65,6 +86,7 @@ export class GetInboxThreadAction extends BaseAction {
       // fls-guard: loaded as the caller; width follows its user
       Links: res.Links.map((l) => l.GetAll()),
       Tags: res.Tags,
+      AudienceHash: res.AudienceHash,
     });
     return { Success: true, ResultCode: 'SUCCESS', Message: 'Thread retrieved.' };
   }
@@ -77,12 +99,14 @@ export class DraftInboxReplyAction extends BaseAction {
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
     const provider = getProvider(params);
-    const data = await actionInboxService.GetThread(provider, params.ContextUser, threadId);
+    const svc = getActionInboxService();
+    const data = await svc.GetThread(provider, params.ContextUser, threadId);
     if (!data.Thread) return fail('NOT_FOUND', 'Thread not found.');
 
+    // Always resolve principal's department server-side.
     const policy = await LoadAndResolveEffectiveInboxPolicy(provider, params.ContextUser);
     const history = data.Messages.map((m) => `[${m.SenderName ?? m.SenderAddress ?? 'Sender'}]: ${m.BodyPlainText ?? ''}`).join('\n---\n');
-    const draft = await actionInboxService.AIService.GenerateDraftReply(provider, params.ContextUser, policy, {
+    const draft = await svc.AIService.GenerateDraftReply(provider, params.ContextUser, policy, {
       ChannelKind: data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email',
       MessageKind: getParamValue<string>(params, 'MessageKind') ?? 'Reply',
       IsExternalAudience: data.Thread.IsExternalAudience,
@@ -96,9 +120,10 @@ export class DraftInboxReplyAction extends BaseAction {
     msg.ThreadID = data.Thread.ID;
     msg.AccountID = data.Thread.AccountID;
     msg.OwnerUserID = params.ContextUser.ID;
-    msg.ProviderMessageID = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    msg.ProviderMessageID = `draft-${randomUUID()}`;
     msg.Direction = 'Outbound';
     msg.MessageKind = 'Draft';
+    msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email';
     msg.AuthoredBy = 'Agent Draft Unedited';
     msg.Subject = draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`;
     msg.BodyPlainText = draft.BodyPlainText ?? '';
@@ -122,27 +147,40 @@ export class SendInboxMessageAction extends BaseAction {
     const accountId = getParamValue<string>(params, 'AccountID');
     const subject = getParamValue<string>(params, 'Subject');
     const body = getParamValue<string>(params, 'BodyPlainText');
-    const rawRecipients = getParamValue<string | InboxRecipient[]>(params, 'RecipientsJSON');
-    if (!accountId || !subject || !body || !rawRecipients) {
+    const rawRecipients = getParamValue<unknown>(params, 'RecipientsJSON');
+    if (!accountId || !subject || !body || rawRecipients === undefined) {
       return fail('MISSING_PARAM', 'AccountID, RecipientsJSON, Subject, and BodyPlainText are required.');
     }
 
-    const recipients = parseRecipientsParam(rawRecipients);
+    let parsedRecipients: unknown;
+    try {
+      parsedRecipients = typeof rawRecipients === 'string' ? JSON.parse(rawRecipients) : rawRecipients;
+    } catch {
+      return fail('INVALID_RECIPIENTS', 'RecipientsJSON is not valid JSON.');
+    }
+
     const rawKind = getParamValue<string>(params, 'MessageKind') ?? 'Original';
     const messageKind: MJInboxMessageEntity['MessageKind'] =
       rawKind === 'Reply' || rawKind === 'Reply All' || rawKind === 'Forward' || rawKind === 'Draft' ? rawKind : 'Original';
 
-    const initiatedByAgentRunId = getParamValue<string>(params, 'InitiatedByAgentRunID') ?? null;
-    const actionExecutionLogId = (params as unknown as { ActionExecutionLogID?: string }).ActionExecutionLogID ?? null;
+    // Trusted execution identity comes strictly from BaseAgent.StampActionContext,
+    // NEVER from an LLM-supplied parameter.
+    const trusted = extractTrustedAgentContext(params);
 
-    const result = await actionInboxService.SendOrReply(getProvider(params), params.ContextUser, {
+    // Await real persistence of the ActionExecutionLog row before storing its FK.
+    const actionExecutionLogId = params.AwaitActionExecutionLog
+      ? await params.AwaitActionExecutionLog()
+      : (params.ActionExecutionLogID ?? null);
+
+    const result = await getActionInboxService().SendOrReply(getProvider(params), params.ContextUser, {
       AccountID: accountId,
       ThreadID: getParamValue<string>(params, 'ThreadID') ?? null,
       MessageKind: messageKind,
-      Recipients: recipients,
+      Recipients: parsedRecipients,
       Subject: subject,
       BodyPlainText: body,
-      InitiatedByAgentRunID: initiatedByAgentRunId,
+      TrustedAgentID: trusted.AgentID,
+      TrustedAgentRunID: trusted.AgentRunID,
       ActionExecutionLogID: actionExecutionLogId,
       ForceAgentGovernance: true,
     });
@@ -161,7 +199,11 @@ export class SendInboxMessageAction extends BaseAction {
       result.OutboxState === 'Pending Approval'
         ? 'Draft created and routed for human approval under active 3-tier governance policy.'
         : `Message ${result.OutboxState}.`;
-    return { Success: true, ResultCode: result.OutboxState === 'Pending Approval' ? 'PENDING_APPROVAL' : 'SUCCESS', Message: msg };
+    return {
+      Success: true,
+      ResultCode: result.OutboxState === 'Pending Approval' ? 'PENDING_APPROVAL' : 'SUCCESS',
+      Message: msg,
+    };
   }
 }
 
@@ -186,8 +228,9 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
     const thread = res.Results[0];
 
     const categoryName = getParamValue<string>(params, 'CategoryName');
+    const svc = getActionInboxService();
     if (categoryName) {
-      const cat = await actionInboxService.FindCategoryByName(provider, params.ContextUser, categoryName);
+      const cat = await svc.FindCategoryByName(provider, params.ContextUser, categoryName);
       if (cat) thread.TriageCategoryID = cat.ID;
     }
     const priority = getParamValue<string>(params, 'Priority');
@@ -202,7 +245,7 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
 
     const tags = getParamValue<string[]>(params, 'Tags');
     if (Array.isArray(tags) && tags.length > 0) {
-      await actionInboxService.ApplyNativeTags(provider, params.ContextUser, thread.ID, tags);
+      await svc.ApplyNativeTags(provider, params.ContextUser, thread.ID, tags);
     }
     return { Success: true, ResultCode: 'SUCCESS', Message: 'Thread categorized and tagged.' };
   }
@@ -222,13 +265,29 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
     const entityInfo = provider.EntityByName(entityName);
     if (!entityInfo) return fail('INVALID_ENTITY', `Entity '${entityName}' not found.`);
 
+    const rawSpans = getParamValue<string>(params, 'RedactionSpansJSON');
+    let redactionSpans: RedactionSpan[] = [];
+    if (rawSpans && rawSpans.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(rawSpans);
+        if (!Array.isArray(parsed)) {
+          return fail('INVALID_REDACTION_SPANS', 'RedactionSpansJSON must be a JSON array.');
+        }
+        redactionSpans = parsed as RedactionSpan[];
+      } catch {
+        return fail('INVALID_REDACTION_SPANS', 'RedactionSpansJSON is not valid JSON.');
+      }
+    }
+
     const mode = getParamValue<string>(params, 'Mode') === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
-    const res = await actionInboxService.AttachToRecord(provider, params.ContextUser, {
+    const res = await getActionInboxService().AttachToRecord(provider, params.ContextUser, {
       ThreadID: threadId,
+      MessageID: getParamValue<string>(params, 'MessageID') ?? undefined,
       TargetEntityID: entityInfo.ID,
       TargetRecordID: recordId,
       Mode: mode,
       SinkDriverClass: getParamValue<string>(params, 'SinkDriverClass') ?? 'CoreInboxSnapshot',
+      RedactionSpans: redactionSpans,
     });
     if (!res.Success) return fail('ATTACH_FAILED', res.ErrorMessage ?? 'Failed to attach message.');
     setOutputParam(params, 'LinkID', res.LinkID);
@@ -290,15 +349,5 @@ export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
     return (await thread.Save())
       ? { Success: true, ResultCode: 'SUCCESS', Message: `Applied '${op}'.` }
       : fail('SAVE_FAILED', thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.');
-  }
-}
-
-function parseRecipientsParam(raw: string | InboxRecipient[]): InboxRecipient[] {
-  if (Array.isArray(raw)) return raw;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as InboxRecipient[]) : [];
-  } catch {
-    return [];
   }
 }

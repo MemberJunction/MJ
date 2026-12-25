@@ -13,6 +13,7 @@ export * from './registries/base-entity-resolver.js';
 export * from './registries/base-channel-provider.js';
 export * from './ai/inbox-ai-service.js';
 export * from './engine/inbox-service.js';
+export * from './engine/inbox-outbox-dispatcher.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 

@@ -13,12 +13,31 @@
   {
     "fields": {
       "Name": "UI: Own or Shared Inbox Accounts",
-      "Description": "Allows users to read their own Personal Inbox accounts as well as Org Shared and Native Virtual channels.",
-      "FilterText": "([OwnerUserID] = '{{UserID}}' OR [AccountScope] IN (N'Org Shared', N'Native Virtual'))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' OR \\\"AccountScope\\\" IN ('Org Shared', 'Native Virtual'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts raw UI reads of Inbox accounts to the caller's own accounts (shared accounts are served strictly through grant-checked server operations).",
+      "FilterText": "[OwnerUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"OwnerUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "4A755068-10B3-4DEB-811D-B13C8A33E43B"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:23.835Z",
+      "checksum": "0e426a6dd4c3a33bff4850a04e91456f9406a503adb9e5857b3dffaff6738df1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Personal Inbox Accounts Write",
+      "Description": "Restricts UI Create/Update/Delete on Inbox accounts strictly to the caller's own Personal scope rows (prevents self-promoting Org Shared or Native Virtual accounts).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' AND [AccountScope] = N'Personal')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND \\\"AccountScope\\\" = 'Personal')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E29CEB13-049F-4A9C-AC16-D5DAAB4DEEF5"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:23.895Z",
+      "checksum": "d496bbe3826d9355cb851862bc6eece781247ba8475c8e651860251be1e95521"
     }
   },
   {
@@ -35,12 +54,16 @@
   {
     "fields": {
       "Name": "UI: Own Inbox Entity Links",
-      "Description": "Restricts Inline T0 and Private Link records strictly to ResolvedForUserID = '{{UserID}}'; allows reading Shared Snapshot promotions.",
-      "FilterText": "([ResolvedForUserID] = '{{UserID}}' OR [LinkKind] = N'Shared Snapshot')",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ResolvedForUserID\\\" = '{{UserID}}' OR \\\"LinkKind\\\" = 'Shared Snapshot')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts raw UI reads and writes of Inbox Entity Links strictly to ResolvedForUserID = '{{UserID}}' (Shared Snapshots are exposed through server operations after live target-record RLS/FLS verification).",
+      "FilterText": "[ResolvedForUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ResolvedForUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "38C18DD1-A2C4-416C-92A8-91237263B8F4"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:23.922Z",
+      "checksum": "79c47e2a70698e07c23b1e80758f8268968e0d2593c168b6c9e3ad6b34f3dee6"
     }
   },
   {
@@ -56,6 +79,21 @@
   },
   {
     "fields": {
+      "Name": "UI: Own Personal Inbox Rules Write",
+      "Description": "Restricts UI Create/Update/Delete on Inbox rules strictly to the caller's own User-scope rules (prevents forging Org Default or Org Lock rules).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' AND [Scope] = N'User')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND \\\"Scope\\\" = 'User')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D4317CB3-5480-4367-894C-26B2ECFF7BD3"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:23.942Z",
+      "checksum": "f898e77c31fcfe51d5f3947bb1d6635aa42304709f585e1080f7645c9dbe47ab"
+    }
+  },
+  {
+    "fields": {
       "Name": "UI: Applicable Inbox Governance Policies",
       "Description": "Allows users to read Organization, Department, matching Role, and their own User-level governance policies.",
       "FilterText": "([ScopeLevel] IN (N'Organization', N'Department') OR [UserID] = '{{UserID}}' OR ([ScopeLevel] = N'Role' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))",
@@ -63,6 +101,21 @@
     },
     "primaryKey": {
       "ID": "BE2AA66A-DE68-4A76-8035-A0B2182B9FF1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Personal Inbox Governance Policies Write",
+      "Description": "Restricts UI Create/Update on Inbox governance policies strictly to the caller's own User-tier policy rows (prevents creating or editing Organization, Department, or Role ceilings).",
+      "FilterText": "([UserID] = '{{UserID}}' AND [ScopeLevel] = N'User')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' AND \\\"ScopeLevel\\\" = 'User')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "96917B01-9126-4AC9-8BBC-5B955FB47477"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:23.960Z",
+      "checksum": "d1092e4ec871bc1b870cf84fcbecb99308dd7cc755b9ff193ba35d7f5d167843"
     }
   }
 ]

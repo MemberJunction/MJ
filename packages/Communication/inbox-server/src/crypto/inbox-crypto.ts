@@ -56,10 +56,87 @@ export function ComputeCanonicalDigest(text: string, secret: string): string {
 }
 
 /**
+ * Validate and normalize an untrusted recipient payload at the service/action boundary.
+ * Throws a descriptive error if the input is not an array, contains malformed entries,
+ * or lacks a valid address. For email-shaped channels, addresses must contain a single `@`
+ * with non-empty local and domain parts.
+ */
+export function ValidateAndNormalizeRecipients(
+  raw: unknown,
+  options?: { RequireEmailAddress?: boolean },
+): InboxRecipient[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('Recipients must be a non-empty array of recipient objects.');
+  }
+  const requireEmail = options?.RequireEmailAddress !== false;
+  const normalized: InboxRecipient[] = [];
+
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`Recipient at index ${i} must be an object.`);
+    }
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.Address !== 'string' || !rec.Address.trim()) {
+      throw new Error(`Recipient at index ${i} is missing a valid Address.`);
+    }
+    const address = rec.Address.trim();
+    if (requireEmail && !isPlausibleEmailAddress(address)) {
+      throw new Error(`Recipient at index ${i} has an invalid email address '${address}'.`);
+    }
+    const role = normalizeRecipientRole(rec.Role);
+    normalized.push({
+      Address: address,
+      Name: typeof rec.Name === 'string' && rec.Name.trim() ? rec.Name.trim() : undefined,
+      Role: role,
+      // Never allow client-supplied IsExternal:false to downgrade classification;
+      // server-side classifyRecipients re-derives external status from Org InternalDomains.
+      IsExternal: rec.IsExternal === true,
+      Organization:
+        typeof rec.Organization === 'string' && rec.Organization.trim()
+          ? rec.Organization.trim()
+          : undefined,
+    });
+  }
+
+  return normalized;
+}
+
+function isPlausibleEmailAddress(address: string): boolean {
+  if (/\s/.test(address)) {
+    return false;
+  }
+  const atIndex = address.indexOf('@');
+  if (atIndex <= 0 || atIndex !== address.lastIndexOf('@')) {
+    return false;
+  }
+  const domain = address.slice(atIndex + 1);
+  return domain.length >= 3 && domain.includes('.') && !domain.startsWith('.') && !domain.endsWith('.');
+}
+
+function normalizeRecipientRole(raw: unknown): InboxRecipient['Role'] {
+  if (typeof raw !== 'string') {
+    return 'To';
+  }
+  switch (raw.trim().toLowerCase()) {
+    case 'cc':
+      return 'CC';
+    case 'bcc':
+      return 'BCC';
+    default:
+      return 'To';
+  }
+}
+
+/**
  * Normalize text consistently before digesting or anchoring.
  */
-function normalizeCanonicalText(text: string): string {
+export function NormalizeCanonicalText(text: string): string {
   return text.replace(/\r\n/g, '\n');
+}
+
+function normalizeCanonicalText(text: string): string {
+  return NormalizeCanonicalText(text);
 }
 
 /**

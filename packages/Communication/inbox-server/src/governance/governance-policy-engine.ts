@@ -1,6 +1,6 @@
 import { FilterByUUIDs, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { RunView } from '@memberjunction/core';
+import { CompositeKey, RunView } from '@memberjunction/core';
 
 /**
  * Scope tier ordering from broadest (highest ceiling) to narrowest (user override).
@@ -195,6 +195,9 @@ export function ResolveEffectiveInboxPolicy(
   policies: ReadonlyArray<InboxGovernancePolicyRecord>,
 ): ResolvedInboxPolicyResult {
   const applicable = SelectApplicablePolicies(principal, policies);
+  const orgPolicies = applicable.filter((p) => p.ScopeLevel === 'Organization');
+  const nonOrgPolicies = applicable.filter((p) => p.ScopeLevel !== 'Organization');
+
   if (applicable.length === 0) {
     return {
       EffectivePolicy: buildFailClosedBaseline(),
@@ -203,30 +206,48 @@ export function ResolveEffectiveInboxPolicy(
     };
   }
 
-  const first = applicable[0];
-  const effective: EffectiveInboxPolicy = {
-    AllowExternalAutoSend: first.AllowExternalAutoSend,
-    AllowInternalAutoSend: first.AllowInternalAutoSend,
-    AllowAgentDrafting: first.AllowAgentDrafting,
-    RequireApprovalForExternal: first.RequireApprovalForExternal,
-    MaxAutoSendsPerHour: first.MaxAutoSendsPerHour,
-    UndoWindowSeconds: first.UndoWindowSeconds,
-    ReadDwellMs: first.ReadDwellMs,
-    BusyChatCollapseThreshold: first.BusyChatCollapseThreshold,
-    BodyRetentionDays: first.BodyRetentionDays,
-    AllowedChannelTypeIDs: parseStringList(first.AllowedChannelTypeIDsJSON),
-    EnableAITriage: first.EnableAITriage,
-    DefaultTriagePromptID: first.DefaultTriagePromptID ?? null,
-    DefaultDraftPromptID: first.DefaultDraftPromptID ?? null,
-    DefaultEntityLinkPromptID: first.DefaultEntityLinkPromptID ?? null,
-    InternalDomains: extractInternalDomains(first.ConfigJSON),
-  };
-
+  // Without an active Organization policy row, ALWAYS start from the fail-closed
+  // baseline so lower-tier (Department / Role / User) rows can ONLY tighten —
+  // never weaken — external auto-send, approval, undo window, or internal domains.
+  let effective: EffectiveInboxPolicy;
   const lockedByTier: LockedByTierMap = {};
-  recordInitialLocks(first, effective, lockedByTier);
+  let remaining: InboxGovernancePolicyRecord[];
 
-  for (let i = 1; i < applicable.length; i++) {
-    applyNextPolicyMonotonically(applicable[i], effective, lockedByTier);
+  if (orgPolicies.length > 0) {
+    const firstOrg = orgPolicies[0];
+    effective = {
+      AllowExternalAutoSend: firstOrg.AllowExternalAutoSend,
+      AllowInternalAutoSend: firstOrg.AllowInternalAutoSend,
+      AllowAgentDrafting: firstOrg.AllowAgentDrafting,
+      RequireApprovalForExternal: firstOrg.RequireApprovalForExternal,
+      MaxAutoSendsPerHour: firstOrg.MaxAutoSendsPerHour,
+      UndoWindowSeconds: firstOrg.UndoWindowSeconds,
+      ReadDwellMs: firstOrg.ReadDwellMs,
+      BusyChatCollapseThreshold: firstOrg.BusyChatCollapseThreshold,
+      BodyRetentionDays: firstOrg.BodyRetentionDays,
+      AllowedChannelTypeIDs: parseStringList(firstOrg.AllowedChannelTypeIDsJSON),
+      EnableAITriage: firstOrg.EnableAITriage,
+      DefaultTriagePromptID: firstOrg.DefaultTriagePromptID ?? null,
+      DefaultDraftPromptID: firstOrg.DefaultDraftPromptID ?? null,
+      DefaultEntityLinkPromptID: firstOrg.DefaultEntityLinkPromptID ?? null,
+      InternalDomains: extractInternalDomains(firstOrg.ConfigJSON),
+    };
+    recordInitialLocks(firstOrg, effective, lockedByTier);
+    remaining = [...orgPolicies.slice(1), ...nonOrgPolicies];
+  } else {
+    effective = buildFailClosedBaseline();
+    lockedByTier.AllowExternalAutoSend = 'Organization';
+    lockedByTier.AllowInternalAutoSend = 'Organization';
+    lockedByTier.RequireApprovalForExternal = 'Organization';
+    lockedByTier.MaxAutoSendsPerHour = 'Organization';
+    lockedByTier.UndoWindowSeconds = 'Organization';
+    lockedByTier.BodyRetentionDays = 'Organization';
+    lockedByTier.EnableAITriage = 'Organization';
+    remaining = nonOrgPolicies;
+  }
+
+  for (const policy of remaining) {
+    applyNextPolicyMonotonically(policy, effective, lockedByTier);
   }
 
   return {
@@ -311,11 +332,18 @@ function applyNextPolicyMonotonically(
   if (policy.DefaultDraftPromptID) effective.DefaultDraftPromptID = policy.DefaultDraftPromptID;
   if (policy.DefaultEntityLinkPromptID) effective.DefaultEntityLinkPromptID = policy.DefaultEntityLinkPromptID;
 
-  // Merge internal domain allowlists
-  const domains = extractInternalDomains(policy.ConfigJSON);
-  for (const domain of domains) {
-    if (!effective.InternalDomains.includes(domain)) {
-      effective.InternalDomains.push(domain);
+  // InternalDomains may ONLY be defined by the Organization tier; lower tiers may only narrow (intersect),
+  // NEVER expand the internal domain list to bypass external-recipient guardrails.
+  const hasExplicitInternalDomains = hasInternalDomainsField(policy.ConfigJSON);
+  if (hasExplicitInternalDomains) {
+    const tierDomains = extractInternalDomains(policy.ConfigJSON);
+    if (policy.ScopeLevel === 'Organization') {
+      effective.InternalDomains =
+        effective.InternalDomains.length === 0
+          ? tierDomains
+          : effective.InternalDomains.filter((d) => tierDomains.includes(d));
+    } else {
+      effective.InternalDomains = effective.InternalDomains.filter((d) => tierDomains.includes(d));
     }
   }
 }
@@ -344,9 +372,28 @@ function parseStringList(raw: string | null | undefined): string[] | null {
     if (Array.isArray(parsed)) {
       return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
     }
-    return null;
+    // Malformed non-array allowlist MUST fail closed (deny all channels).
+    return [];
   } catch {
-    return null;
+    // Unparsable allowlist JSON MUST fail closed (deny all channels).
+    return [];
+  }
+}
+
+function hasInternalDomainsField(configJson: string | null | undefined): boolean {
+  if (!configJson || !configJson.trim()) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(configJson);
+    return Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        'InternalDomains' in parsed &&
+        Array.isArray((parsed as { InternalDomains?: unknown }).InternalDomains),
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -361,7 +408,7 @@ function extractInternalDomains(configJson: string | null | undefined): string[]
       if (Array.isArray(list)) {
         return list
           .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-          .map((d) => d.trim().toLowerCase());
+          .map((d) => d.trim().toLowerCase().replace(/^@/, ''));
       }
     }
     return [];
@@ -428,13 +475,59 @@ export function EvaluateSendGovernance(
 }
 
 /**
+ * Resolve a principal's authoritative department key server-side from their linked
+ * record (e.g. an Employee record linked via `MJ: Users.LinkedEntityID` / `LinkedRecordID`)
+ * when available. Never trusts client-supplied department keys for enforcement.
+ */
+export async function ResolvePrincipalDepartmentKey(
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<string | null> {
+  const linkedEntityId = (user as { LinkedEntityID?: string | null }).LinkedEntityID;
+  const linkedRecordId = (user as { LinkedEntityRecordID?: string | null }).LinkedEntityRecordID;
+  if (!linkedEntityId || !linkedRecordId) {
+    return null;
+  }
+  const entityInfo = provider.Entities.find((e) => UUIDsEqual(e.ID, linkedEntityId));
+  if (!entityInfo) {
+    return null;
+  }
+  const deptField = entityInfo.Fields.find((f) => {
+    const lower = f.Name.toLowerCase();
+    return lower === 'departmentkey' || lower === 'department' || lower === 'departmentname' || lower === 'departmentid';
+  });
+  if (!deptField) {
+    return null;
+  }
+
+  const rv = RunView.FromMetadataProvider(provider);
+  const key = CompositeKey.FromURLSegment(entityInfo, linkedRecordId);
+  const res = await rv.RunView<Record<string, unknown>>(
+    {
+      EntityName: entityInfo.Name,
+      Fields: [deptField.Name],
+      ExtraFilter: key.ToWhereClause(),
+      MaxRows: 1,
+      ResultType: 'simple',
+    },
+    user,
+  );
+  if (!res.Success || res.Results.length === 0) {
+    return null;
+  }
+  const raw = res.Results[0][deptField.Name];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+/**
  * Load active `MJ: Inbox Governance Policies` rows under `user` and resolve the
- * monotonic effective policy.
+ * monotonic effective policy. Always resolves the principal's department server-side
+ * so client-supplied keys can never skip Department-tier ceilings.
  */
 export async function LoadAndResolveEffectiveInboxPolicy(
   provider: IMetadataProvider,
   user: UserInfo,
-  departmentKey?: string | null,
+  trustedServerDepartmentKey?: string | null,
 ): Promise<ResolvedInboxPolicyResult> {
   const rv = RunView.FromMetadataProvider(provider);
   const result = await rv.RunView<InboxGovernancePolicyRecord>(
@@ -449,12 +542,16 @@ export async function LoadAndResolveEffectiveInboxPolicy(
     throw new Error(`Failed to load Inbox governance policies: ${result.ErrorMessage}`);
   }
 
+  const resolvedDepartmentKey =
+    trustedServerDepartmentKey !== undefined
+      ? trustedServerDepartmentKey
+      : await ResolvePrincipalDepartmentKey(provider, user);
   const roleIds = user.UserRoles?.map((r) => r.RoleID) ?? [];
   return ResolveEffectiveInboxPolicy(
     {
       UserID: user.ID,
       RoleIDs: roleIds,
-      DepartmentKey: departmentKey ?? null,
+      DepartmentKey: resolvedDepartmentKey ?? null,
     },
     result.Results,
   );

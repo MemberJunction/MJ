@@ -1,4 +1,6 @@
 ---
+"@memberjunction/actions": minor
+"@memberjunction/actions-base": minor
 "@memberjunction/core": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/inbox-server": minor

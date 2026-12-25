@@ -6,6 +6,8 @@ import type { PreflightWarning } from '../promotion/promotion-service.js';
  * Immutable redacted snapshot handed to a {@link BaseInboxPromotionSink}.
  */
 export interface ImmutablePromotedSnapshot {
+  /** Persisted `MJ: Inbox Entity Links` ID backing this promotion. */
+  LinkID: string;
   ThreadID: string;
   MessageID?: string | null;
   Subject?: string | null;
@@ -26,6 +28,8 @@ export interface PromotionTargetRef {
 
 /**
  * Axis 3 Plugin Base Class — Promotion Sinks for `Shared Snapshot` attachments.
+ * Implementations MUST persist the snapshot to a real backing store and return
+ * that persisted record's real ID — never fabricate placeholder IDs.
  */
 @RequiresSubclass()
 export abstract class BaseInboxPromotionSink {
@@ -46,7 +50,9 @@ export abstract class BaseInboxPromotionSink {
 }
 
 /**
- * Built-in core sink that persists snapshot identity back onto the `MJ: Inbox Entity Links` row.
+ * Built-in core sink whose durable backing record is the persisted `MJ: Inbox Entity Links`
+ * row itself (`RedactedSnapshotText`, `RedactionsJSON`, `PreflightWarningsJSON`, `PromotedAt`).
+ * Returns the real persisted `LinkID` so no synthetic ID is ever emitted.
  */
 @RegisterClass(BaseInboxPromotionSink, 'CoreInboxSnapshot')
 export class CoreInboxSnapshotSink extends BaseInboxPromotionSink {
@@ -55,10 +61,13 @@ export class CoreInboxSnapshotSink extends BaseInboxPromotionSink {
   public async WriteSnapshot(
     _principal: InboxPrincipalContext,
     snapshot: ImmutablePromotedSnapshot,
-    target: PromotionTargetRef,
+    _target: PromotionTargetRef,
   ): Promise<{ SinkRecordID: string }> {
+    if (!snapshot.LinkID || !snapshot.LinkID.trim()) {
+      throw new Error('CoreInboxSnapshotSink requires a persisted MJ: Inbox Entity Links LinkID.');
+    }
     return {
-      SinkRecordID: `core-snapshot:${target.EntityID}:${target.RecordID}:${snapshot.ThreadID}`,
+      SinkRecordID: snapshot.LinkID,
     };
   }
 
@@ -75,8 +84,9 @@ export class CoreInboxSnapshotSink extends BaseInboxPromotionSink {
 }
 
 /**
- * Bridge sink for BizApps Activity Timelines (emits deterministic sink correlation keys;
- * downstream BizApps packages override this ClassFactory key when installed).
+ * Bridge sink for BizApps Activity Timelines.
+ * Marked inactive in core metadata; downstream BizApps packages override this
+ * ClassFactory key when installed. Fails explicitly rather than reporting fake success.
  */
 @RegisterClass(BaseInboxPromotionSink, 'BizAppsActivity')
 export class BizAppsActivitySink extends BaseInboxPromotionSink {
@@ -84,12 +94,12 @@ export class BizAppsActivitySink extends BaseInboxPromotionSink {
 
   public async WriteSnapshot(
     _principal: InboxPrincipalContext,
-    snapshot: ImmutablePromotedSnapshot,
-    target: PromotionTargetRef,
+    _snapshot: ImmutablePromotedSnapshot,
+    _target: PromotionTargetRef,
   ): Promise<{ SinkRecordID: string }> {
-    return {
-      SinkRecordID: `bizapps-activity:${target.EntityName}:${target.RecordID}:${snapshot.ThreadID}`,
-    };
+    throw new Error(
+      'BizAppsActivity promotion sink is not installed in this deployment. Use CoreInboxSnapshot or install the BizApps Activity package.',
+    );
   }
 
   public async RetractSnapshot(
@@ -101,12 +111,14 @@ export class BizAppsActivitySink extends BaseInboxPromotionSink {
     if (underLegalHold) {
       throw new Error('Cannot retract BizApps activity snapshot while under Legal Hold.');
     }
+    throw new Error('BizAppsActivity promotion sink is not installed in this deployment.');
   }
 }
 
 /**
- * Bridge sink for BizApps Collaboration Spaces (downstream BizApps packages override
- * this ClassFactory key when installed).
+ * Bridge sink for BizApps Collaboration Spaces.
+ * Marked inactive in core metadata; downstream BizApps packages override this
+ * ClassFactory key when installed. Fails explicitly rather than reporting fake success.
  */
 @RegisterClass(BaseInboxPromotionSink, 'BizAppsCollaboration')
 export class BizAppsCollaborationSink extends BaseInboxPromotionSink {
@@ -114,12 +126,12 @@ export class BizAppsCollaborationSink extends BaseInboxPromotionSink {
 
   public async WriteSnapshot(
     _principal: InboxPrincipalContext,
-    snapshot: ImmutablePromotedSnapshot,
-    target: PromotionTargetRef,
+    _snapshot: ImmutablePromotedSnapshot,
+    _target: PromotionTargetRef,
   ): Promise<{ SinkRecordID: string }> {
-    return {
-      SinkRecordID: `bizapps-collab:${target.EntityName}:${target.RecordID}:${snapshot.ThreadID}`,
-    };
+    throw new Error(
+      'BizAppsCollaboration promotion sink is not installed in this deployment. Use CoreInboxSnapshot or install the BizApps Collaboration package.',
+    );
   }
 
   public async RetractSnapshot(
@@ -131,5 +143,6 @@ export class BizAppsCollaborationSink extends BaseInboxPromotionSink {
     if (underLegalHold) {
       throw new Error('Cannot retract BizApps collaboration snapshot while under Legal Hold.');
     }
+    throw new Error('BizAppsCollaboration promotion sink is not installed in this deployment.');
   }
 }

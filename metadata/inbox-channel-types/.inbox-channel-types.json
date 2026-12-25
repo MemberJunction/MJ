@@ -42,7 +42,7 @@
     "fields": {
       "Name": "TeamsDelegatedChat",
       "DisplayName": "Microsoft Teams Chat",
-      "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API; never app-only export).",
+      "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API; never app-only export). Inactive until delegated Chat.ReadWrite adapter is configured.",
       "DriverClass": "TeamsDelegatedChat",
       "Category": "First Party",
       "AuthMode": "OAuth Delegated",
@@ -72,10 +72,14 @@
       "BrandToken": "--mj-inbox-channel-teams",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": true
+      "IsActive": false
     },
     "primaryKey": {
       "ID": "3719E1D3-EAC8-4D2A-8CB9-39402A31A119"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.582Z",
+      "checksum": "7b96a9c7c5336bc683ada92c3a60d8bb58b53e70c1de3cada9d2dda791427d45"
     }
   },
   {
@@ -122,7 +126,7 @@
     "fields": {
       "Name": "SharedMailbox",
       "DisplayName": "Shared Mailbox",
-      "Description": "RBAC-scoped shared organizational mailbox (e.g., members@, events@, info@) via org-scoped OAuth credentials.",
+      "Description": "RBAC-scoped shared organizational mailbox (e.g., members@, events@, info@) via org-scoped OAuth credentials. Inactive until org-scoped Graph credentials are configured.",
       "DriverClass": "SharedMailbox",
       "Category": "First Party",
       "AuthMode": "OAuth Org Scoped",
@@ -151,10 +155,14 @@
       "BrandToken": "--mj-inbox-channel-shared",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 180,
-      "IsActive": true
+      "IsActive": false
     },
     "primaryKey": {
       "ID": "7AC96437-FC3A-4E71-BB4D-4BD54705E3D5"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:21:27.592Z",
+      "checksum": "f48d7d4184ff2cb5ed06e54533e70cb47a888906f427b7a0f027a48a4f93e0f8"
     }
   },
   {
