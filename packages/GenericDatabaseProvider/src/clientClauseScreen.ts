@@ -276,6 +276,35 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Returns true when `sqlText` is a read-only SELECT statement that synthesizes rows solely from
+     * literal expressions or `VALUES (...)` lists without reading any real (non-CTE) table, view, or
+     * `{{query:"..."}}` composition reference — e.g. `SELECT * FROM (VALUES (...)) AS t(...)` or
+     * `SELECT 'A' AS Label, 1 AS Total UNION ALL SELECT 'B', 2`.
+     *
+     * Returns false when the query references at least one non-CTE table or view (including queries
+     * that join a real view with a `VALUES` list) or contains a `{{query:"..."}}` composition macro.
+     */
+    public static IsZeroRelationSyntheticSelect(
+        sqlText: string | null | undefined,
+        dialect: SQLParserDialect,
+    ): boolean {
+        if (!sqlText || !sqlText.trim()) {
+            return false;
+        }
+        if (ClientClauseScreen.hasCompositionQueryMacroOutsideLiterals(sqlText, dialect)) {
+            return false;
+        }
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sqlText, dialect, { CollectReads: true });
+        if (result.IsValid && result.Reads) {
+            const hasRealTableOrView = result.Reads.Relations.some(
+                (relation) => !relation.IsCTEReference && relation.TableName.trim().length > 0,
+            );
+            return !hasRealTableOrView;
+        }
+        return ClientClauseScreen.isUnparsedValuesOnlySelect(sqlText, dialect);
+    }
+
+    /**
      * Allow-list parser screen for RLS-enforced caller SQL (B2): parses `sqlText` with the real
      * SQL parser (`readOnlyStatementReads` + `AssertEverySelectAccountedFor`) and requires EVERY
      * non-CTE relation to resolve to an entity BaseView / usable AlternateBaseView, a built-in
@@ -1977,6 +2006,111 @@ export class ClientClauseScreen {
     private static readOnlyStatementReads(sql: string, dialect: SQLParserDialect, label: string): StatementReads {
         const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true });
         return ClientClauseScreen.safeReadsOf(result, `Invalid ${label}: not a safe read-only statement — refusing under uncertainty`, label);
+    }
+
+    /**
+     * Checks for a `{{query:"..."}}` composition macro outside SQL comments and single-quoted string
+     * literals so a comment or string cannot mask a synthetic `VALUES`-only query.
+     */
+    private static hasCompositionQueryMacroOutsideLiterals(sql: string, dialect: SQLParserDialect): boolean {
+        const nonLiteralCode = LexSQL(sql, dialect)
+            .filter((t) => t.Kind !== 'comment' && t.Kind !== 'string')
+            .map((t) => t.Text)
+            .join('');
+        return /\{\{query:"[^"]+"\}\}/i.test(nonLiteralCode.replace(/\s+/g, ''));
+    }
+
+    /**
+     * Linear-time fallback for dialect constructs the SQL parser cannot parse (such as PostgreSQL
+     * column-alias `FROM (VALUES (...)) AS t(a, b)`): returns true only when a `(VALUES ...)` row
+     * source is present and no non-CTE table/view identifier follows any `FROM` or `JOIN`.
+     */
+    private static isUnparsedValuesOnlySelect(sql: string, dialect: SQLParserDialect): boolean {
+        const tokens = SignificantTokens(LexSQL(sql, dialect));
+        if (tokens.length === 0 || (!IsKeyword(tokens[0], 'SELECT') && !IsKeyword(tokens[0], 'WITH'))) {
+            return false;
+        }
+        const cteNames = ClientClauseScreen.collectDeclaredCTENames(tokens);
+        let sawValuesSource = false;
+        let sawFromOrJoin = false;
+        let sawRealTableRef = false;
+
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            if (token.Text === '(' && i + 1 < tokens.length && IsKeyword(tokens[i + 1], 'VALUES')) {
+                sawValuesSource = true;
+                continue;
+            }
+            if ((IsKeyword(token, 'FROM') || IsKeyword(token, 'JOIN')) && i + 1 < tokens.length) {
+                sawFromOrJoin = true;
+                const next = tokens[i + 1];
+                if (next.Kind === 'word' || next.Kind === 'identifier') {
+                    const name = ClientClauseScreen.StripIdentifierQuotes(next.Text).trim().toLowerCase();
+                    const isSchemaQualified = i + 2 < tokens.length && tokens[i + 2].Text === '.';
+                    if (isSchemaQualified || (name.length > 0 && !cteNames.has(name))) {
+                        sawRealTableRef = true;
+                    }
+                }
+            }
+        }
+        return !sawRealTableRef && (sawValuesSource || !sawFromOrJoin);
+    }
+
+    /** Collects top-level CTE names declared in a leading `WITH [RECURSIVE]` clause. */
+    private static collectDeclaredCTENames(tokens: readonly SQLLexToken[]): Set<string> {
+        const cteNames = new Set<string>();
+        if (tokens.length === 0 || !IsKeyword(tokens[0], 'WITH')) {
+            return cteNames;
+        }
+        let depth = 0;
+        for (let i = 1; i < tokens.length; i++) {
+            const text = tokens[i].Text;
+            if (text === '(') {
+                depth++;
+                continue;
+            }
+            if (text === ')') {
+                depth = Math.max(0, depth - 1);
+                continue;
+            }
+            if (depth !== 0) {
+                continue;
+            }
+            if (IsKeyword(tokens[i], 'SELECT')) {
+                break;
+            }
+            if (IsKeyword(tokens[i], 'AS') && i + 1 < tokens.length && tokens[i + 1].Text === '(') {
+                const nameIdx = ClientClauseScreen.findCTENameBeforeAs(tokens, i);
+                if (nameIdx >= 0) {
+                    const name = ClientClauseScreen.StripIdentifierQuotes(tokens[nameIdx].Text).trim().toLowerCase();
+                    if (name.length > 0) {
+                        cteNames.add(name);
+                    }
+                }
+            }
+        }
+        return cteNames;
+    }
+
+    /** Finds the CTE name token immediately before `AS (` (skipping an optional `(col1, col2)` list). */
+    private static findCTENameBeforeAs(
+        tokens: readonly SQLLexToken[],
+        asIndex: number,
+    ): number {
+        let idx = asIndex - 1;
+        if (idx >= 0 && tokens[idx].Text === ')') {
+            let depth = 1;
+            idx--;
+            while (idx >= 0 && depth > 0) {
+                if (tokens[idx].Text === ')') depth++;
+                else if (tokens[idx].Text === '(') depth--;
+                idx--;
+            }
+        }
+        if (idx >= 0 && (tokens[idx].Kind === 'word' || tokens[idx].Kind === 'identifier')) {
+            return idx;
+        }
+        return -1;
     }
 
     /**

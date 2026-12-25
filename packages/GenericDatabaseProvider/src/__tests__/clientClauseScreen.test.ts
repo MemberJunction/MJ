@@ -596,3 +596,69 @@ describe('ClientClauseScreen — propagates StrictValidationResult.Reason', () =
         }
     });
 });
+
+describe('ClientClauseScreen.IsZeroRelationSyntheticSelect', () => {
+    it('flags FROM (VALUES (...)) synthetic selects on both SQL Server and PostgreSQL', () => {
+        const tsql = `SELECT Status, Total FROM (VALUES ('Renewed', 22), ('New', 10)) AS v(Status, Total)`;
+        const pg = `SELECT status, total FROM (VALUES ('Renewed', 22), ('New', 10)) AS v(status, total)`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(tsql, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pg, PG)).toBe(true);
+    });
+
+    it('flags CTE-wrapped VALUES lists that read zero real tables or views', () => {
+        const cteValues = `WITH fabricated(label, cnt) AS (VALUES ('A', 5), ('B', 9)) SELECT label, cnt FROM fabricated`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(cteValues, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(cteValues, MSSQL)).toBe(true);
+    });
+
+    it('flags literal-only SELECT / UNION ALL statements with no FROM clause', () => {
+        const literalUnion = `SELECT 'Active' AS Status, 42 AS Count UNION ALL SELECT 'Inactive', 7`;
+        const pgCastUnion = `SELECT 'Active'::text AS status, 42::int AS cnt UNION ALL SELECT 'Inactive'::text, 7::int`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(literalUnion, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(literalUnion, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pgCastUnion, PG)).toBe(true);
+    });
+
+    it('allows legitimate queries that join a VALUES list with a real table or view', () => {
+        const tsqlJoin = `WITH Years(Yr) AS (VALUES (2026), (2027)) SELECT a.Name, y.Yr FROM [__mj].vwAccounts a CROSS JOIN Years y`;
+        const pgJoin = `WITH years(yr) AS (VALUES (2026), (2027)) SELECT a."Name", y.yr FROM "__mj"."vwAccounts" a CROSS JOIN years y`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(tsqlJoin, MSSQL)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pgJoin, PG)).toBe(false);
+    });
+
+    it('allows ordinary queries reading entity views or CTEs backed by entity views', () => {
+        const simple = `SELECT ID, Name FROM [__mj].vwAccounts WHERE Status = 'Active'`;
+        const cteReal = `WITH active AS (SELECT ID, Name FROM "__mj"."vwAccounts") SELECT * FROM active`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(simple, MSSQL)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(cteReal, PG)).toBe(false);
+    });
+
+    it('allows queries referencing {{query:"..."}} composition macros', () => {
+        const composed = `SELECT * FROM {{query:"Sales/Monthly Revenue"}}`;
+        const composedWithParams = `SELECT base.Region, base.Total FROM {{query:"Sales/Monthly Revenue(region='West')"}} base`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(composed, MSSQL)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(composedWithParams, PG)).toBe(false);
+    });
+
+    it('does not let a {{query:"..."}} inside a SQL comment or string literal mask a synthetic VALUES query', () => {
+        const commentedMacro = `-- {{query:"Sales/Fake"}}\nSELECT * FROM (VALUES ('A', 1)) AS t(Label, Total)`;
+        const literalMacro = `SELECT '{{query:"Sales/Fake"}}' AS Label, 1 AS Total`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(commentedMacro, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(commentedMacro, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(literalMacro, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(literalMacro, MSSQL)).toBe(true);
+    });
+
+    it('returns false for blank or empty SQL', () => {
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('', MSSQL)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('   ', PG)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(null, PG)).toBe(false);
+    });
+});

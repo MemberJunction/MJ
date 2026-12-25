@@ -380,6 +380,7 @@
             "ExposeAsAction": false,
             "InvocationMode": "Sub-Agent",
             "IconClass": "fa-solid fa-database",
+            "DriverClass": "QueryBuilderAgent",
             "MaxIterationsPerRun": 50,
             "PayloadDownstreamPaths": [
               "*"
