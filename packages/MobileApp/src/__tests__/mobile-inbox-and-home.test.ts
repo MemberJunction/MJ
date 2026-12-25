@@ -2,6 +2,23 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { AppState, type AppStateStatus } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native-svg', () => ({
+    default: 'Svg',
+    Svg: 'Svg',
+    Circle: 'Circle',
+    Path: 'Path',
+    Polyline: 'Polyline',
+    Rect: 'Rect',
+}));
+
+vi.mock('expo-router', () => ({
+    router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), navigate: vi.fn() },
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), navigate: vi.fn() }),
+    useLocalSearchParams: () => ({}),
+    usePathname: () => '/',
+}));
+
 import type { IMetadataProvider, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import {
     ApplyOptimisticApprovalDecision,
@@ -31,10 +48,18 @@ import {
 import {
     BuildInboxExtraFilter,
     CommitInboxTriageActionToMJ,
+    LoadInboxThreadByIdFromMJ,
     LoadInboxThreadsFromMJ,
     MapUserNotificationToInboxThread,
     type UserNotificationInboxRow,
 } from '@/data/services/inbox';
+import { RefreshEnabledCompanionStores } from '@/host/companion-store-refresh';
+import { LoadMJApprovalsMobilePlugin } from '@/host/plugins/MJApprovalsMobilePlugin';
+import { LoadMJInboxMobilePlugin } from '@/host/plugins/MJInboxMobilePlugin';
+import {
+    BIZAPPS_EVENTS_MODULE_KEY,
+    LoadReferenceEventsMobilePlugin,
+} from '@/host/plugins/ReferenceEventsMobilePlugin';
 import {
     MobileInboxStore,
     SubscribeInboxBackgroundFlush,
@@ -269,6 +294,228 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         await expect(
             CommitInboxTriageActionToMJ('notif-1', 'snooze', fakeProvider),
         ).rejects.toThrow('Permission denied');
+    });
+
+    it('preserves Unread and ReadAt on snooze so a snoozed unread thread returns as IsUnread: true after snoozedUntil (F-4)', async () => {
+        const t0 = Date.parse('2026-12-25T10:00:00.000Z');
+        const snoozeEntity = {
+            ResourceConfiguration: '{"channel":"email"}',
+            Unread: true,
+            ReadAt: null as Date | null,
+            LatestResult: { CompleteMessage: '' },
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+        };
+        const fakeProvider = {
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            GetEntityObject: vi.fn(async () => snoozeEntity),
+        } as unknown as IMetadataProvider;
+
+        await CommitInboxTriageActionToMJ('notif-snooze-1', 'snooze', fakeProvider, undefined, t0);
+        expect(snoozeEntity.Save).toHaveBeenCalledOnce();
+        // Snooze must NOT mark the notification as read
+        expect(snoozeEntity.Unread).toBe(true);
+        expect(snoozeEntity.ReadAt).toBeNull();
+
+        const savedCfg = JSON.parse(snoozeEntity.ResourceConfiguration) as Record<string, unknown>;
+        expect(savedCfg['triageState']).toBe('snoozed');
+        const snoozedUntilMs = Date.parse(String(savedCfg['snoozedUntil']));
+        expect(Number.isFinite(snoozedUntilMs)).toBe(true);
+
+        const row: UserNotificationInboxRow = {
+            ID: 'notif-snooze-1',
+            Title: 'Follow up with sponsor',
+            Message: 'Check revised booth contract',
+            Unread: snoozeEntity.Unread,
+            ReadAt: snoozeEntity.ReadAt,
+            ResourceConfiguration: snoozeEntity.ResourceConfiguration,
+        };
+
+        // Hidden while snooze window is active
+        expect(MapUserNotificationToInboxThread(row, snoozedUntilMs - 1_000)).toBeNull();
+
+        // Returns as unread once snoozedUntil passes
+        const resurfaced = MapUserNotificationToInboxThread(row, snoozedUntilMs + 1_000);
+        expect(resurfaced).not.toBeNull();
+        expect(resurfaced?.ThreadKey).toBe('notif-snooze-1');
+        expect(resurfaced?.IsUnread).toBe(true);
+    });
+
+    it('refreshes a Loaded inbox on warm deep link for absent threadKey, loads by ID beyond 50 rows, and reports missing/archived items (F-2)', async () => {
+        const store = MobileInboxStore.Instance;
+
+        // Seed store as already Loaded (simulating warm app after initial sign-in)
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: [TEST_INBOX_THREADS[0]!] }),
+        });
+        expect(store.GetUnreadCount()).toBe(1);
+
+        // Case 1: New notification arrived after sign-in -> warm deep link triggers Refresh()
+        const newlyArrivedProvider = {
+            CurrentUser: { ID: 'user-7' },
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'notif-new-warm',
+                        UserID: 'user-7',
+                        Title: 'Urgent Board Addendum',
+                        Message: 'Please review before 4pm',
+                        Unread: true,
+                        ResourceConfiguration: '{"channel":"email"}',
+                    },
+                    {
+                        ID: 'notif-sponsor-1',
+                        UserID: 'user-7',
+                        Title: 'Q3 Platinum Sponsor Renewal Package',
+                        Message: 'Updated booth allocation',
+                        Unread: true,
+                        ResourceConfiguration: '{"channel":"email"}',
+                    },
+                ],
+            })),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const warmResult = await store.EnsureThreadVisible('notif-new-warm', newlyArrivedProvider);
+        expect(warmResult).toBe('found');
+        expect(store.GetSnapshot().State.SelectedThreadKey).toBe('notif-new-warm');
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toContain('notif-new-warm');
+        expect(store.GetUnreadCount()).toBe(2);
+        expect(store.GetSnapshot().MissingThreadNotice).toBeNull();
+
+        // Case 2: Thread exists beyond the 50-row window -> Refresh misses it, LoadInboxThreadByIdFromMJ recovers it
+        store.SetFilter('external'); // Active filter would hide non-external item
+        const beyondWindowProvider = {
+            CurrentUser: { ID: 'user-7' },
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
+                if (params.ExtraFilter?.includes("ID='notif-old-75'")) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'notif-old-75',
+                                UserID: 'user-7',
+                                Title: 'Older Annual Filing',
+                                Message: 'Row #75 beyond initial window',
+                                Unread: true,
+                                ResourceConfiguration: '{"channel":"in-app"}',
+                            },
+                        ],
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'notif-sponsor-1',
+                            UserID: 'user-7',
+                            Title: 'Q3 Platinum Sponsor Renewal Package',
+                            Message: 'Updated booth allocation',
+                            Unread: true,
+                            ResourceConfiguration: '{"channel":"email"}',
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const beyondResult = await store.EnsureThreadVisible('notif-old-75', beyondWindowProvider);
+        expect(beyondResult).toBe('found');
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toContain('notif-old-75');
+        expect(store.GetSnapshot().State.ActiveFilter).toBe('all');
+        expect(store.GetSnapshot().MissingThreadNotice).toBeNull();
+
+        // Case 3: Thread was archived -> shows clear "no longer in your inbox" notice
+        const archivedProvider = {
+            CurrentUser: { ID: 'user-7' },
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
+                if (params.ExtraFilter?.includes("ID='notif-archived-9'")) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'notif-archived-9',
+                                UserID: 'user-7',
+                                Title: 'Old Archived Thread',
+                                Message: 'Done',
+                                Unread: false,
+                                ResourceConfiguration: '{"triageState":"archived"}',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const archivedResult = await store.EnsureThreadVisible('notif-archived-9', archivedProvider);
+        expect(archivedResult).toBe('archived');
+        expect(store.GetSnapshot().MissingThreadNotice?.Reason).toBe('archived');
+        expect(store.GetSnapshot().MissingThreadNotice?.Message).toContain('no longer in your inbox');
+
+        // Direct unit check on LoadInboxThreadByIdFromMJ for missing row
+        const missingProvider = {
+            CurrentUser: { ID: 'user-7' },
+            EntityByName: vi.fn((name: string) => (name === 'MJ: User Notifications' ? { Name: name } : undefined)),
+            RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+        expect(await LoadInboxThreadByIdFromMJ('notif-deleted-1', missingProvider)).toEqual({
+            Status: 'not_found',
+        });
+    });
+
+    it('refreshes enabled Inbox and Approvals stores when app returns from background to foreground (F-2)', async () => {
+        LoadMJInboxMobilePlugin();
+        LoadMJApprovalsMobilePlugin();
+        LoadReferenceEventsMobilePlugin();
+
+        const inboxRefreshSpy = vi
+            .spyOn(MobileInboxStore.Instance, 'Refresh')
+            .mockResolvedValue(undefined);
+        const approvalsRefreshSpy = vi
+            .spyOn(MobileApprovalsStore.Instance, 'Refresh')
+            .mockResolvedValue(undefined);
+
+        try {
+            const appStateListeners: Array<(status: AppStateStatus) => void> = [];
+            vi.mocked(AppState.addEventListener).mockImplementationOnce(((_type: string, cb: (s: AppStateStatus) => void) => {
+                appStateListeners.push(cb);
+                return { remove: vi.fn() };
+            }) as typeof AppState.addEventListener);
+
+            const unsubscribe = SubscribeInboxBackgroundFlush({
+                OnForeground: () => {
+                    void RefreshEnabledCompanionStores(null);
+                },
+            });
+
+            // Background -> Active triggers foreground refresh of both Inbox and Approvals
+            appStateListeners[0]?.('background');
+            expect(inboxRefreshSpy).not.toHaveBeenCalled();
+            expect(approvalsRefreshSpy).not.toHaveBeenCalled();
+
+            appStateListeners[0]?.('active');
+            await Promise.resolve();
+            expect(inboxRefreshSpy).toHaveBeenCalledTimes(1);
+            expect(approvalsRefreshSpy).toHaveBeenCalledTimes(1);
+
+            // When only BizAppsEvents is enabled, neither Inbox nor Approvals refreshes
+            inboxRefreshSpy.mockClear();
+            approvalsRefreshSpy.mockClear();
+            await RefreshEnabledCompanionStores([BIZAPPS_EVENTS_MODULE_KEY]);
+            expect(inboxRefreshSpy).not.toHaveBeenCalled();
+            expect(approvalsRefreshSpy).not.toHaveBeenCalled();
+
+            unsubscribe();
+        } finally {
+            inboxRefreshSpy.mockRestore();
+            approvalsRefreshSpy.mockRestore();
+        }
     });
 
     it('flushes pending 10s Undo archive/snooze on Refresh, sign-out FlushPendingCommit, and AppState background (F-5)', async () => {

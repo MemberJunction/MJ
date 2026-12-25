@@ -46,6 +46,14 @@ export interface UserNotificationInboxRow {
     readonly __mj_CreatedAt?: Date | string | null;
 }
 
+/** Result returned by {@link LoadInboxThreadByIdFromMJ}. */
+export type LoadInboxThreadByIdResult =
+    | { readonly Status: 'found'; readonly Thread: InboxThreadItem }
+    | { readonly Status: 'archived' }
+    | { readonly Status: 'snoozed' }
+    | { readonly Status: 'not_found' }
+    | { readonly Status: 'unavailable'; readonly Error: string | null };
+
 /** Result returned by {@link LoadInboxThreadsFromMJ}. */
 export interface LoadInboxThreadsResult {
     readonly Available: boolean;
@@ -267,6 +275,87 @@ export async function LoadInboxThreadsFromMJ(
 }
 
 /**
+ * Looks up a single `'MJ: User Notifications'` row by ID scoped to the current user so
+ * warm deep links (`inbox/:threadKey`) can load threads beyond the 50-row window or explain
+ * why an archived/snoozed/deleted item is no longer in the inbox.
+ */
+export async function LoadInboxThreadByIdFromMJ(
+    threadKey: string,
+    provider?: IMetadataProvider,
+    contextUser?: UserInfo,
+    nowMs: number = Date.now(),
+): Promise<LoadInboxThreadByIdResult> {
+    const cleanId = threadKey.trim();
+    if (!cleanId) {
+        return { Status: 'not_found' };
+    }
+
+    const md = provider ?? Metadata.Provider;
+    const entityInfo = md?.EntityByName(MJ_INBOX_ENTITY_NAME);
+    if (!md || !entityInfo) {
+        return { Status: 'unavailable', Error: null };
+    }
+
+    const user = contextUser ?? md.CurrentUser;
+    const userId = user?.ID?.trim() || '';
+    if (!userId) {
+        return { Status: 'unavailable', Error: null };
+    }
+
+    const rv = new RunView(provider as IRunViewProvider | undefined);
+    const result = await rv.RunView<UserNotificationInboxRow>(
+        {
+            EntityName: MJ_INBOX_ENTITY_NAME,
+            Fields: [
+                'ID',
+                'UserID',
+                'Title',
+                'Message',
+                'Unread',
+                'ReadAt',
+                'ResourceType',
+                'ResourceRecordID',
+                'ResourceConfiguration',
+                'NotificationType',
+                '__mj_CreatedAt',
+            ],
+            ExtraFilter: `ID='${EscapeSQLString(cleanId)}' AND UserID='${EscapeSQLString(userId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+
+    if (!result.Success) {
+        return {
+            Status: 'unavailable',
+            Error: result.ErrorMessage?.trim() || 'Could not load inbox item.',
+        };
+    }
+
+    const row = result.Results?.[0];
+    if (!row) {
+        return { Status: 'not_found' };
+    }
+
+    const mapped = MapUserNotificationToInboxThread(row, nowMs);
+    if (mapped) {
+        return { Status: 'found', Thread: mapped };
+    }
+
+    const config = parseConfigJson(row.ResourceConfiguration);
+    const triageState =
+        typeof config['triageState'] === 'string' ? config['triageState'].toLowerCase() : '';
+    if (triageState === 'archived') {
+        return { Status: 'archived' };
+    }
+    if (triageState === 'snoozed') {
+        return { Status: 'snoozed' };
+    }
+    return { Status: 'not_found' };
+}
+
+/**
  * Persists a finalized 1-tap Archive or Snooze triage action onto `'MJ: User Notifications'`
  * via `BaseEntity.Save()`. Throws with `LatestResult?.CompleteMessage` when Load or Save fails.
  */
@@ -309,8 +398,10 @@ export async function CommitInboxTriageActionToMJ(
     };
 
     entity.ResourceConfiguration = JSON.stringify(nextConfig);
-    entity.Unread = false;
-    entity.ReadAt = new Date(nowMs);
+    if (kind === 'archive') {
+        entity.Unread = false;
+        entity.ReadAt = new Date(nowMs);
+    }
 
     const saved = await entity.Save();
     if (!saved) {

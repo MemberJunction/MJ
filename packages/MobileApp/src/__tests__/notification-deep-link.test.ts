@@ -1,8 +1,44 @@
 import { describe, expect, it } from 'vitest';
+import { RegisterClass } from '@memberjunction/global';
 import {
     ExtractDeepLinkFromNotificationData,
     ResolveMobileRouteFromDeepLink,
 } from '@/data/services/notification-deep-link';
+import {
+    BaseMobileModulePlugin,
+    type MobileDeepLinkHandler,
+} from '@/host/BaseMobileModulePlugin';
+
+@RegisterClass(BaseMobileModulePlugin, 'PushExtraDriverPlugin')
+class PushExtraDriverPlugin extends BaseMobileModulePlugin {
+    public get ModuleKey(): string {
+        return 'PushExtraDriverPlugin';
+    }
+    public get DisplayName(): string {
+        return 'Push Extra Driver';
+    }
+    public get ApplicationSlug(): string {
+        return 'push-extra-driver';
+    }
+    public override get EnabledByDefault(): boolean {
+        return false;
+    }
+    public override get ExtraResourceDriverClasses(): readonly string[] {
+        return ['PushExtraDriverResource'];
+    }
+    public override get DeepLinkHandlers(): readonly MobileDeepLinkHandler[] {
+        return [
+            {
+                Pattern: 'push-extra/:itemId',
+                ResolveRoute: (params) => ({
+                    Route: '/plugin/[slug]',
+                    Params: { slug: 'push-surface', itemId: params['itemId'] ?? '' },
+                    DriverClass: 'PushExtraDriverResource',
+                }),
+            },
+        ];
+    }
+}
 
 describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
     it('routes nested OSNotificationDeepLink Route paths to chat, dashboard, record, and app screens', () => {
@@ -178,6 +214,43 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
                 resourceRecordId: 'x-1',
             });
             expect(ResolveMobileRouteFromDeepLink(unknownResourceType)).toBeNull();
+        });
+
+        it('forwards ExtraResourceDriverClasses DriverClass on push notification taps for both Route and Url (F-3)', () => {
+            expect(PushExtraDriverPlugin).toBeDefined();
+
+            const routeLink = ExtractDeepLinkFromNotificationData({
+                DeepLink: { Route: '/push-extra/item-77' },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink(routeLink, ['PushExtraDriverPlugin']),
+            ).toEqual({
+                IsPluginRoute: true,
+                Pathname: '/plugin/[slug]',
+                Params: {
+                    slug: 'push-surface',
+                    itemId: 'item-77',
+                    driverClass: 'PushExtraDriverResource',
+                },
+            });
+
+            const urlLink = ExtractDeepLinkFromNotificationData({
+                DeepLink: { Url: 'memberjunction://push-extra/item-88' },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink(urlLink, ['PushExtraDriverPlugin']),
+            ).toEqual({
+                IsPluginRoute: true,
+                Pathname: '/plugin/[slug]',
+                Params: {
+                    slug: 'push-surface',
+                    itemId: 'item-88',
+                    driverClass: 'PushExtraDriverResource',
+                },
+            });
+
+            // Disabled plugin does not match
+            expect(ResolveMobileRouteFromDeepLink(urlLink, [])).toBeNull();
         });
     });
 });

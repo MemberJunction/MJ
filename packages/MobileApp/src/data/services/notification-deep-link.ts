@@ -21,7 +21,11 @@ import {
     type OSNotificationDeepLink,
     type RuntimeValue,
 } from '@memberjunction/interactive-component-types';
-import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
+import {
+    MobileModulePluginRegistry,
+    type MobileDeepLinkMatch,
+} from '@/host/BaseMobileModulePlugin';
+import { BuildExpoRouterHrefForPluginMatch } from '@/navigation/plugin-deep-link-matcher';
 
 /** Typed Expo Router navigation destination produced from an OS notification tap. */
 export type MobileDeepLinkTarget =
@@ -374,6 +378,15 @@ function resolveFromEntityAndRecord(
     return null;
 }
 
+function buildPluginDeepLinkTarget(match: MobileDeepLinkMatch): MobileDeepLinkTarget {
+    const href = BuildExpoRouterHrefForPluginMatch(match);
+    return {
+        Pathname: href.pathname,
+        ...(href.params ? { Params: href.params } : {}),
+        IsPluginRoute: true,
+    };
+}
+
 /**
  * Resolves a validated {@link OSNotificationDeepLink} into a strongly typed Expo Router
  * {@link MobileDeepLinkTarget}, or `null` if invalid or unrecognized.
@@ -398,11 +411,7 @@ export function ResolveMobileRouteFromDeepLink(
         if (target) return target;
         const pluginMatch = MobileModulePluginRegistry.Instance.MatchDeepLink(deepLink.Route, enabledModules);
         if (pluginMatch) {
-            return {
-                Pathname: pluginMatch.Resolution.Route,
-                ...(pluginMatch.Resolution.Params ? { Params: pluginMatch.Resolution.Params } : {}),
-                IsPluginRoute: true,
-            };
+            return buildPluginDeepLinkTarget(pluginMatch);
         }
     }
 
@@ -412,11 +421,7 @@ export function ResolveMobileRouteFromDeepLink(
         if (target) return target;
         const pluginMatch = MobileModulePluginRegistry.Instance.MatchDeepLink(deepLink.Url, enabledModules);
         if (pluginMatch) {
-            return {
-                Pathname: pluginMatch.Resolution.Route,
-                ...(pluginMatch.Resolution.Params ? { Params: pluginMatch.Resolution.Params } : {}),
-                IsPluginRoute: true,
-            };
+            return buildPluginDeepLinkTarget(pluginMatch);
         }
     }
 

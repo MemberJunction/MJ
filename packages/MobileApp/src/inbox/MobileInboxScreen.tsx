@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import { UUIDsEqual } from '@memberjunction/global';
 import { Icons } from '@/components/Icon';
 import {
     MobileInboxStore,
@@ -99,10 +100,10 @@ export function MobileInboxScreen({
     );
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-    // Keep deep-linked selection synchronized into the shared store in production mode.
+    // Keep deep-linked selection synchronized and refresh/resolve absent warm deep-linked threads.
     useEffect(() => {
         if (!isFixtureMode && InitialThreadKey) {
-            MobileInboxStore.Instance.SetSelectedThreadKey(InitialThreadKey);
+            void MobileInboxStore.Instance.EnsureThreadVisible(InitialThreadKey);
         }
     }, [isFixtureMode, InitialThreadKey]);
 
@@ -219,8 +220,21 @@ export function MobileInboxScreen({
         [OnOpenEntityRecord],
     );
 
+    const handleDismissMissingNotice = useCallback(() => {
+        if (!isFixtureMode) {
+            MobileInboxStore.Instance.DismissMissingThreadNotice();
+        }
+    }, [isFixtureMode]);
+
     const isUnavailable = !isFixtureMode && storeSnapshot.Loaded && !storeSnapshot.Available;
     const errorBannerText = state.LastError ?? (!isFixtureMode ? storeSnapshot.Error : null);
+    const missingThreadNotice =
+        !isFixtureMode &&
+        storeSnapshot.MissingThreadNotice &&
+        InitialThreadKey &&
+        UUIDsEqual(storeSnapshot.MissingThreadNotice.ThreadKey, InitialThreadKey)
+            ? storeSnapshot.MissingThreadNotice
+            : null;
 
     return (
         <View style={styles.container} testID="mobile-inbox-screen">
@@ -282,6 +296,20 @@ export function MobileInboxScreen({
                 </View>
             ) : null}
 
+            {missingThreadNotice ? (
+                <View style={styles.missingNoticeBanner} testID="inbox-missing-thread-banner">
+                    <Text style={styles.missingNoticeText}>{missingThreadNotice.Message}</Text>
+                    <Pressable
+                        testID="inbox-missing-thread-dismiss"
+                        accessibilityRole="button"
+                        onPress={handleDismissMissingNotice}
+                        style={styles.missingNoticeDismiss}
+                    >
+                        <Text style={styles.missingNoticeDismissText}>Dismiss</Text>
+                    </Pressable>
+                </View>
+            ) : null}
+
             <ScrollView
                 contentContainerStyle={styles.list}
                 showsVerticalScrollIndicator={false}
@@ -317,7 +345,10 @@ export function MobileInboxScreen({
                     </View>
                 ) : (
                     visibleThreads.map((thread) => {
-                        const isSelected = state.SelectedThreadKey === thread.ThreadKey;
+                        const isSelected = Boolean(
+                            state.SelectedThreadKey &&
+                                UUIDsEqual(state.SelectedThreadKey, thread.ThreadKey),
+                        );
                         const badgeColor = channelAccent(thread.Channel, Colors);
                         return (
                             <View
@@ -473,6 +504,28 @@ const createStyles = (Colors: MobileColorPalette) =>
             backgroundColor: Colors.dangerSoft,
         },
         errorBannerText: { fontSize: 12.5, color: Colors.danger, fontWeight: Type.medium },
+        missingNoticeBanner: {
+            marginHorizontal: Spacing.lg,
+            marginBottom: Spacing.xs,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.warnSoft,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+        },
+        missingNoticeText: { flex: 1, fontSize: 12.5, color: Colors.ink2, fontWeight: Type.medium },
+        missingNoticeDismiss: {
+            paddingHorizontal: 8,
+            paddingVertical: 4,
+            borderRadius: Radius.sm,
+            backgroundColor: Colors.surface,
+        },
+        missingNoticeDismissText: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink2 },
         list: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.xs, paddingBottom: 96, gap: Spacing.sm },
         threadCard: {
             backgroundColor: Colors.surface,

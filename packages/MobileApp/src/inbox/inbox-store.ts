@@ -10,9 +10,10 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import {
     CommitInboxTriageActionToMJ,
+    LoadInboxThreadByIdFromMJ,
     LoadInboxThreadsFromMJ,
 } from '@/data/services/inbox';
 import {
@@ -20,11 +21,13 @@ import {
     CommitPendingInboxUndo,
     ComputeInboxUnreadCount,
     CreateInitialInboxState,
+    FilterInboxThreads,
     INBOX_UNDO_WINDOW_MS,
     RollbackInboxTriageAction,
     SetInboxFilter,
     UndoInboxAction,
     type InboxFilter,
+    type InboxThreadItem,
     type InboxTriageState,
     type InboxUndoAction,
 } from '@/inbox/inbox-triage-state';
@@ -35,6 +38,16 @@ export type InboxTriageCommitHandler = (
     kind: 'archive' | 'snooze',
 ) => Promise<void>;
 
+/** User-facing notice shown when a deep-linked inbox thread is archived, snoozed, or deleted. */
+export interface InboxMissingThreadNotice {
+    readonly ThreadKey: string;
+    readonly Reason: 'archived' | 'snoozed' | 'not_found';
+    readonly Message: string;
+}
+
+/** Resolution status returned by {@link MobileInboxStore.EnsureThreadVisible}. */
+export type EnsureInboxThreadResult = 'found' | 'archived' | 'snoozed' | 'not_found' | 'unavailable';
+
 /** Immutable snapshot published by {@link MobileInboxStore}. */
 export interface MobileInboxStoreSnapshot {
     readonly State: InboxTriageState;
@@ -42,6 +55,7 @@ export interface MobileInboxStoreSnapshot {
     readonly Loaded: boolean;
     readonly Available: boolean;
     readonly Error: string | null;
+    readonly MissingThreadNotice: InboxMissingThreadNotice | null;
 }
 
 type StoreListener = () => void;
@@ -53,7 +67,15 @@ function createInitialSnapshot(): MobileInboxStoreSnapshot {
         Loaded: false,
         Available: false,
         Error: null,
+        MissingThreadNotice: null,
     };
+}
+
+function findThreadByKey(
+    threads: readonly InboxThreadItem[],
+    threadKey: string,
+): InboxThreadItem | undefined {
+    return threads.find((t) => UUIDsEqual(t.ThreadKey, threadKey));
 }
 
 /**
@@ -63,6 +85,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     private snapshot: MobileInboxStoreSnapshot = createInitialSnapshot();
     private readonly listeners = new Set<StoreListener>();
     private refreshSeq = 0;
+    private ensureSeq = 0;
     private commitTimer: ReturnType<typeof setTimeout> | null = null;
     private inFlightCommit: Promise<boolean> | null = null;
     private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
@@ -139,6 +162,11 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 Loaded: true,
                 Available: loaded.Available,
                 Error: loaded.Error,
+                MissingThreadNotice:
+                    this.snapshot.MissingThreadNotice &&
+                    findThreadByKey(filteredThreads, this.snapshot.MissingThreadNotice.ThreadKey)
+                        ? null
+                        : this.snapshot.MissingThreadNotice,
             });
         } catch (err) {
             if (seq !== this.refreshSeq) return;
@@ -168,6 +196,67 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             ...this.snapshot,
             State: { ...this.snapshot.State, SelectedThreadKey: threadKey },
         });
+    }
+
+    /** Dismisses any active missing-thread deep-link notice. */
+    public DismissMissingThreadNotice(): void {
+        if (!this.snapshot.MissingThreadNotice) return;
+        this.setSnapshot({ ...this.snapshot, MissingThreadNotice: null });
+    }
+
+    /**
+     * Ensures a deep-linked thread key (`inbox/:threadKey`) is visible and highlighted:
+     * 1. If already present in `State.Threads`, highlights it immediately (switching filter
+     *    to `'all'` if the current filter would hide it).
+     * 2. If absent from `State.Threads`, refreshes live inbox threads from MJ so warm deep
+     *    links pick up newly arrived notifications and keep badges/KPIs synchronized.
+     * 3. If still absent after refresh (beyond the 50-row window, archived, snoozed, or
+     *    deleted), loads the row directly by ID via {@link LoadInboxThreadByIdFromMJ} and
+     *    either injects it into `State.Threads` or publishes a clear `MissingThreadNotice`.
+     */
+    public async EnsureThreadVisible(
+        threadKey: string,
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<EnsureInboxThreadResult> {
+        const cleanKey = threadKey.trim();
+        if (!cleanKey) {
+            return 'not_found';
+        }
+        const seq = ++this.ensureSeq;
+        this.SetSelectedThreadKey(cleanKey);
+
+        const existing = findThreadByKey(this.snapshot.State.Threads, cleanKey);
+        if (existing) {
+            this.revealThreadInSnapshot(existing);
+            return 'found';
+        }
+
+        if (this.snapshot.MissingThreadNotice) {
+            this.setSnapshot({ ...this.snapshot, MissingThreadNotice: null });
+        }
+
+        await this.Refresh(provider, contextUser);
+        if (seq !== this.ensureSeq) {
+            return 'not_found';
+        }
+
+        const refreshedMatch = findThreadByKey(this.snapshot.State.Threads, cleanKey);
+        if (refreshedMatch) {
+            this.revealThreadInSnapshot(refreshedMatch);
+            return 'found';
+        }
+
+        if (!this.snapshot.Available) {
+            return 'unavailable';
+        }
+
+        const lookup = await LoadInboxThreadByIdFromMJ(cleanKey, provider, contextUser);
+        if (seq !== this.ensureSeq) {
+            return 'not_found';
+        }
+
+        return this.applyThreadLookupResult(cleanKey, lookup);
     }
 
     /**
@@ -259,6 +348,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     /** Replaces the store snapshot directly (for deterministic tests). */
     public SetSnapshotForTesting(next: Partial<MobileInboxStoreSnapshot>): void {
         this.refreshSeq += 1;
+        this.ensureSeq += 1;
         this.clearCommitTimer();
         this.inFlightCommit = null;
         this.setSnapshot({ ...this.snapshot, ...next });
@@ -267,10 +357,82 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     /** Clears all inbox state and cancels pending timers on sign-out / workspace switch. */
     public Reset(): void {
         this.refreshSeq += 1;
+        this.ensureSeq += 1;
         this.clearCommitTimer();
         this.inFlightCommit = null;
         this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
         this.setSnapshot(createInitialSnapshot());
+    }
+
+    private revealThreadInSnapshot(thread: InboxThreadItem): void {
+        const hiddenByFilter =
+            FilterInboxThreads([thread], this.snapshot.State.ActiveFilter).length === 0;
+        const alreadyPresent = findThreadByKey(this.snapshot.State.Threads, thread.ThreadKey) !== undefined;
+        const nextThreads = alreadyPresent
+            ? this.snapshot.State.Threads
+            : [thread, ...this.snapshot.State.Threads];
+        this.setSnapshot({
+            ...this.snapshot,
+            State: {
+                ...this.snapshot.State,
+                Threads: nextThreads,
+                SelectedThreadKey: thread.ThreadKey,
+                ActiveFilter: hiddenByFilter ? 'all' : this.snapshot.State.ActiveFilter,
+            },
+            MissingThreadNotice: null,
+        });
+    }
+
+    private applyThreadLookupResult(
+        cleanKey: string,
+        lookup: Awaited<ReturnType<typeof LoadInboxThreadByIdFromMJ>>,
+    ): EnsureInboxThreadResult {
+        if (lookup.Status === 'found') {
+            this.revealThreadInSnapshot(lookup.Thread);
+            return 'found';
+        }
+        if (lookup.Status === 'archived') {
+            this.setSnapshot({
+                ...this.snapshot,
+                MissingThreadNotice: {
+                    ThreadKey: cleanKey,
+                    Reason: 'archived',
+                    Message: 'This item was archived and is no longer in your inbox.',
+                },
+            });
+            return 'archived';
+        }
+        if (lookup.Status === 'snoozed') {
+            this.setSnapshot({
+                ...this.snapshot,
+                MissingThreadNotice: {
+                    ThreadKey: cleanKey,
+                    Reason: 'snoozed',
+                    Message: 'This item is snoozed and is no longer in your inbox right now.',
+                },
+            });
+            return 'snoozed';
+        }
+        if (lookup.Status === 'unavailable') {
+            this.setSnapshot({
+                ...this.snapshot,
+                MissingThreadNotice: {
+                    ThreadKey: cleanKey,
+                    Reason: 'not_found',
+                    Message: lookup.Error || 'This item is no longer in your inbox.',
+                },
+            });
+            return 'unavailable';
+        }
+        this.setSnapshot({
+            ...this.snapshot,
+            MissingThreadNotice: {
+                ThreadKey: cleanKey,
+                Reason: 'not_found',
+                Message: 'This item is no longer in your inbox.',
+            },
+        });
+        return 'not_found';
     }
 
     private armCommitTimer(delayMs: number): void {
@@ -312,17 +474,31 @@ export function UseMobileInboxUnreadCount(): number {
     return ComputeInboxUnreadCount(snapshot.State.Threads);
 }
 
+/** Optional lifecycle hooks for {@link SubscribeInboxBackgroundFlush}. */
+export interface InboxAppStateLifecycleOptions {
+    /** Invoked when the app returns to `'active'` from `'background'` or `'inactive'`. */
+    readonly OnForeground?: () => void;
+}
+
 /**
  * Registers an `AppState` listener that flushes any armed 10-second Inbox Undo triage
- * commit when the app moves to `background` or `inactive`, preventing lost edits on app close.
+ * commit when the app moves to `background` or `inactive` (preventing lost edits on app
+ * close) and optionally invokes `OnForeground` when returning to `active`.
  */
-export function SubscribeInboxBackgroundFlush(): () => void {
+export function SubscribeInboxBackgroundFlush(
+    options?: InboxAppStateLifecycleOptions,
+): () => void {
     if (typeof AppState?.addEventListener !== 'function') {
         return () => undefined;
     }
+    let lastState: AppStateStatus = AppState.currentState ?? 'active';
     const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+        const wasBackground = lastState === 'background' || lastState === 'inactive';
+        lastState = nextState;
         if (nextState === 'background' || nextState === 'inactive') {
             void MobileInboxStore.Instance.FlushPendingCommit();
+        } else if (nextState === 'active' && wasBackground) {
+            options?.OnForeground?.();
         }
     });
     return () => {
