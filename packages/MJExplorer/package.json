@@ -57,7 +57,6 @@
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/display-core": "6.3.0-edge.7",
-    "@memberjunction/html-editor-core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/ng-auth-services": "6.3.0-edge.7",
