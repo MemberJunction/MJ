@@ -335,19 +335,32 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             },
         };
 
-        const mockFetch = vi.fn(async () =>
-            new Response(
+        const mockFetch = vi.fn(async (input: string | URL | Request) => {
+            const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (urlStr.includes('appSlug=acme-assist')) {
+                return new Response(
+                    JSON.stringify({
+                        DisplayName: 'Acme Cloud Assist',
+                        Seeds: { primary: '#1E3A8A', accent: '#F59E0B', radius: 10 },
+                        Logos: {
+                            lightMarkURL: 'https://cdn.acme.example.com/logo-light.png',
+                            darkMarkURL: 'https://cdn.acme.example.com/logo-dark.png',
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            }
+            return new Response(
                 JSON.stringify({
-                    DisplayName: 'Acme Cloud Assist',
-                    Seeds: { primary: '#1E3A8A', accent: '#F59E0B', radius: 10 },
+                    DisplayName: 'MemberJunction',
+                    Seeds: { primary: '#264FAF', accent: '#0076B6', radius: 8 },
                     Logos: {
-                        lightMarkURL: 'https://cdn.acme.example.com/logo-light.png',
-                        darkMarkURL: 'https://cdn.acme.example.com/logo-dark.png',
+                        lightMarkURL: 'https://cdn.mj.example.com/default-light.png',
                     },
                 }),
                 { status: 200, headers: { 'content-type': 'application/json' } }
-            )
-        ) as unknown as typeof fetch;
+            );
+        }) as unknown as typeof fetch;
 
         const remote = await hydrator.FetchAndHydrateFromLoginScreen(
             baseProfile,
@@ -1583,5 +1596,185 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(dealsFacet?.TotalCount).toBe(0);
         expect(eventsFacet?.ErrorMessage).toBeUndefined();
         expect(eventsFacet?.Items).toEqual([]);
+    });
+
+    it('Cycle 6 F-6: keeps build-stamped white-label profile when server returns its unscoped default theme for an unknown brand slug', async () => {
+        const hydrator = new RuntimeBrandKitHydrator();
+        const acmeProfile: ExtensionBrandProfile = {
+            BrandSlug: 'acme-assist',
+            BrandName: 'Acme Assist',
+            ShortName: 'AC',
+            Version: '6.3.0',
+            Description: 'Acme White-Label Companion',
+            AssistantDisplayName: 'Acme Assist',
+            Tagline: 'Acme Intelligence',
+            DefaultControlBackend: 'content-script',
+            IncludeDebuggerPermission: false,
+            HostPermissions: ['<all_urls>'],
+            ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+            BlockedDomains: [],
+            ThemeSeeds: { primary: '#0f766e', accent: '#14b8a6', radius: 8 },
+            Icons: {
+                Icon16: 'icons/icon-16.png',
+                Icon32: 'icons/icon-32.png',
+                Icon48: 'icons/icon-48.png',
+                Icon128: 'icons/icon-128.png',
+            },
+        };
+
+        // Server does not recognize appSlug=acme-assist and falls back to the same default theme as unscoped /auth/login-screen
+        const defaultThemePayload = {
+            DisplayName: 'MemberJunction',
+            Seeds: { primary: '#264FAF', accent: '#0076B6', radius: 8 },
+            Logos: {
+                lightMarkURL: 'https://cdn.mj.example.com/default-light.png',
+                darkMarkURL: 'https://cdn.mj.example.com/default-dark.png',
+            },
+        };
+        const unknownSlugFetch = vi.fn(async () =>
+            new Response(JSON.stringify(defaultThemePayload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            })
+        ) as unknown as typeof fetch;
+
+        const unknownRes = await hydrator.FetchAndHydrateFromLoginScreen(
+            acmeProfile,
+            'https://shared.mj.example.com/graphql',
+            { FetchImpl: unknownSlugFetch }
+        );
+        expect(unknownRes.Source).toBe('fallback');
+        expect(unknownRes.Theme.BrandName).toBe('Acme Assist');
+        expect(unknownRes.Logos).toBeUndefined();
+        expect(unknownSlugFetch).toHaveBeenCalledTimes(2);
+
+        // When the server DOES have a brand-specific theme distinct from the unscoped default, apply it
+        const brandSpecificFetch = vi.fn(async (input: string | URL | Request) => {
+            const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (urlStr.includes('appSlug=acme-assist')) {
+                return new Response(
+                    JSON.stringify({
+                        DisplayName: 'Acme Enterprise Theme',
+                        Seeds: { primary: '#065F46', accent: '#10B981', radius: 10 },
+                        Logos: { lightMarkURL: 'https://cdn.acme.example.com/mark.png' },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            }
+            return new Response(JSON.stringify(defaultThemePayload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            });
+        }) as unknown as typeof fetch;
+
+        const specificRes = await hydrator.FetchAndHydrateFromLoginScreen(
+            acmeProfile,
+            'https://shared.mj.example.com/graphql',
+            { FetchImpl: brandSpecificFetch }
+        );
+        expect(specificRes.Source).toBe('remote');
+        expect(specificRes.DisplayName).toBe('Acme Enterprise Theme');
+        expect(specificRes.Logos?.LightMarkURL).toBe('https://cdn.acme.example.com/mark.png');
+    });
+
+    it('Cycle 6 F-7: BaseBrowserPageExtractor resolves UrlParam query values and DomCssSelector attributes without leaking full URL or element text', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const capturedFilters: string[] = [];
+        engine.Configure({
+            ContextRules: [
+                {
+                    Name: 'CRM Contact by Query Param and Attr',
+                    UrlPattern: '*://crm.example.com/contacts*',
+                    Signals: [
+                        { Key: 'contactId', Source: 'UrlParam', SelectorOrPattern: 'id' },
+                        { Key: 'accountAttr', Source: 'DomCssSelector', SelectorOrPattern: 'a.account-link', Attribute: 'data-account-id' },
+                        { Key: 'authorMeta', Source: 'OpenGraph', SelectorOrPattern: 'author' },
+                    ],
+                    TargetEntityName: 'Contacts',
+                    LookupFilterTemplate:
+                        "ExternalID = '{{contactId}}' AND AccountKey = '{{accountAttr}}' AND Owner = '{{authorMeta}}'",
+                },
+            ],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    for (const p of params) {
+                        if (typeof p.ExtraFilter === 'string') {
+                            capturedFilters.push(p.ExtraFilter);
+                        }
+                    }
+                    return params.map(() => ({
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'contact-42', Name: 'Jane Contact' }],
+                    }));
+                },
+            },
+        });
+
+        const snap = createPageSnapshot({
+            Url: 'https://crm.example.com/contacts?id=C-42&tab=details',
+            Hostname: 'crm.example.com',
+            OpenGraph: {},
+            MetaTags: { author: 'Alex Rep' },
+            CapturedSignals: {
+                'a.account-link': 'Visible Link Text Should Not Be Used',
+                'a.account-link@data-account-id': 'ACCT-900',
+            },
+        });
+
+        const payload = await engine.ResolveBraidedContext(snap);
+        expect(payload.Matches.length).toBe(1);
+        expect(capturedFilters).toEqual([
+            "ExternalID = 'C-42' AND AccountKey = 'ACCT-900' AND Owner = 'Alex Rep'",
+        ]);
+    });
+
+    it('Cycle 6 F-8: BrowserContextEngine.ResolveBraidedContext skips facets filtered out by ShouldQueryFacet while preserving real errors on included facets', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const stage2Entities: string[] = [];
+        let call = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-sales', 'bizapps-events'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    call += 1;
+                    if (call === 1) {
+                        return params.map((p) =>
+                            p.EntityName === 'MJ_BizApps_Common: People'
+                                ? {
+                                      Success: true,
+                                      TotalRowCount: 1,
+                                      Results: [{ ID: 'person-f8-1', DisplayName: 'Henri Dubois' }],
+                                  }
+                                : { Success: true, TotalRowCount: 0, Results: [] }
+                        );
+                    }
+                    for (const p of params) {
+                        if (p.EntityName) {
+                            stage2Entities.push(p.EntityName);
+                        }
+                    }
+                    return params.map((p) =>
+                        p.EntityName === 'Deals'
+                            ? {
+                                  Success: false,
+                                  TotalRowCount: 0,
+                                  Results: [],
+                                  ErrorMessage: 'Query timeout on Deals',
+                              }
+                            : { Success: true, TotalRowCount: 0, Results: [] }
+                    );
+                },
+            },
+        });
+
+        const payload = await engine.ResolveBraidedContext(createPageSnapshot({}), {
+            ShouldQueryFacet: (facet) => facet.FacetEntityName === 'Deals',
+        });
+        expect(stage2Entities).toEqual(['Deals']);
+        expect(payload.Matches[0].Facets.length).toBe(1);
+        expect(payload.Matches[0].Facets[0].HeaderTitle).toBe('Deals');
+        expect(payload.Matches[0].Facets[0].ErrorMessage).toBe('Query timeout on Deals');
     });
 });

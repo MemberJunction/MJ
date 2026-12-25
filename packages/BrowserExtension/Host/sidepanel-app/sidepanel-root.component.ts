@@ -21,7 +21,7 @@ import {
   inject,
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
   RunView,
@@ -1223,7 +1223,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
                 } @else {
-                  @if (IsConnectedAppEnabled('bizapps-sales')) {
+                  @if (IsConnectedAppEnabled('bizapps-sales') && IsFacetEntityInstalled('Deals')) {
                     <details class="mj-sp-disclosure" data-disclosure="deals">
                       <summary>
                         <span class="mj-disc-title">
@@ -1243,7 +1243,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
 
-                  @if (IsConnectedAppEnabled('bizapps-events')) {
+                  @if (IsConnectedAppEnabled('bizapps-events') && IsFacetEntityInstalled('Event Registrations')) {
                     <details class="mj-sp-disclosure" data-disclosure="events">
                       <summary>
                         <span class="mj-disc-title">
@@ -1263,7 +1263,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                     </details>
                   }
 
-                  @if (IsConnectedAppEnabled('bizapps-common')) {
+                  @if (IsConnectedAppEnabled('bizapps-common') && IsFacetEntityInstalled('MJ_BizApps_Common: People')) {
                     <details class="mj-sp-disclosure" data-disclosure="contacts">
                       <summary>
                         <span class="mj-disc-title">
@@ -1542,9 +1542,14 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               <section id="mj-inbox-capture-card" class="mj-card">
                 <div class="mj-facet-header">
                   <span class="mj-inbox-kicker">{{ InboxCaptureHeading }}</span>
-                  <span class="mj-badge mj-badge-success">{{ PageDossier?.DisplayName || ActiveHostLabel }}</span>
+                  <span id="mj-inbox-target-badge" class="mj-badge mj-badge-success">{{ InboxCaptureTargetLabel }}</span>
                 </div>
                 <div class="mj-inbox-subject">{{ InboxCaptureSubject }}</div>
+                @if (PendingInboxCaptureTarget) {
+                  <p id="mj-inbox-target-hint" class="mj-card-body-copy">
+                    Linked record: <strong>{{ InboxCaptureTargetLabel }}</strong>
+                  </p>
+                }
 
                 <div class="mj-inline-seg" role="group" aria-label="Capture Visibility">
                   <button
@@ -1611,7 +1616,18 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                         <span class="mj-badge mj-badge-neutral">{{ item.Channel }}</span>
                         <span class="mj-badge mj-badge-info">{{ item.EntityLabel }}</span>
                       </div>
-                      <span class="mj-inbox-vis">{{ item.VisibilityLabel }}</span>
+                      @if (CanUndoInboxCaptureItem(item.CaptureID)) {
+                        <button
+                          type="button"
+                          class="mj-ext-btn mj-ext-btn-xs mj-ext-btn-primary"
+                          [attr.data-undo-capture]="item.CaptureID"
+                          (click)="OnUndoInboxCapture(item.CaptureID)"
+                        >
+                          Undo
+                        </button>
+                      } @else {
+                        <span class="mj-inbox-vis">{{ item.VisibilityLabel }}</span>
+                      }
                     </div>
                   </article>
                 }
@@ -3220,6 +3236,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public RecentNotes: SidePanelRecentNote[] = [];
   public RecentNotesExpanded = false;
   public InboxCaptureMode: InboxCaptureVisibilityMode = 'private';
+  public PendingInboxCaptureTarget: {
+    EntityName: string;
+    RecordID: string;
+    DisplayName: string;
+  } | null = null;
   public CapturedInboxItems: SidePanelInboxCaptureItem[] = [];
   public ActiveProviderQuickActions: ExtensionQuickAction[] = [];
   public ExecutingProviderActionKey: string | null = null;
@@ -3660,6 +3681,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public get InboxCaptureHeading(): string {
     const channel = this.inboxCaptureProvider.DetectChannel(this.ActiveTabUrl);
     return channel === 'Gmail' || channel === 'Outlook' ? 'Save This Thread' : 'Save Current Page';
+  }
+
+  public get InboxCaptureTargetLabel(): string {
+    if (this.PendingInboxCaptureTarget) {
+      const entityLabel = this.GetFriendlyEntityLabel(this.PendingInboxCaptureTarget.EntityName);
+      const displayName = this.PendingInboxCaptureTarget.DisplayName;
+      if (displayName.toLowerCase().startsWith(entityLabel.toLowerCase())) {
+        return displayName;
+      }
+      return `${entityLabel} · ${displayName}`;
+    }
+    return this.PageDossier?.DisplayName || this.ActiveHostLabel;
   }
 
   public get InboxCaptureSubject(): string {
@@ -4242,6 +4275,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public SwitchTab(tab: SidePanelTabInput): void {
     const normalized: SidePanelTabId =
       tab === 'context' ? 'overview' : tab === 'playbooks' ? 'guide' : tab;
+    this.PendingInboxCaptureTarget = null;
     this.ActiveTab = normalized;
     this.SettingsDrawerOpen = false;
     this.cdr.markForCheck();
@@ -4319,16 +4353,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ...this.PageDossier,
         Facets: this.PageDossier.Facets.filter((f) => this.isFacetEnabledByConnectedApps(f)),
       };
+    } else if (!this.isPerceptionSuppressed() && this.PageSnapshot) {
+      this.PageDossier = this.extractLivePageSignals(this.PageSnapshot);
     }
     this.rebuildAgentAppContext();
     this.showToast(toastMessage);
-    if (
-      this.IsSignedIn &&
-      !this.isPerceptionSuppressed() &&
-      this.PageSnapshot &&
-      this.hasAnyEnabledContextRuleMatchingUrl(this.PageSnapshot.Url)
-    ) {
-      void this.reResolveCurrentSnapshotForProviderToggle();
+    if (!this.isPerceptionSuppressed()) {
+      if (this.PageSnapshot) {
+        if (this.hasAnyEnabledContextRuleMatchingUrl(this.PageSnapshot.Url)) {
+          void this.reResolveCurrentSnapshotForProviderToggle();
+        }
+      } else {
+        void this.ScanActiveTab();
+      }
     }
     this.cdr.markForCheck();
   }
@@ -4555,7 +4592,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (options?.Mode === 'private' || options?.Mode === 'shared') {
           this.InboxCaptureMode = options.Mode;
         }
+        const targetEntity = (options?.EntityName ?? '').trim();
+        const targetRecordId = (options?.RecordID ?? '').trim();
         this.SwitchTab('inbox');
+        if (targetEntity && targetRecordId) {
+          this.PendingInboxCaptureTarget = {
+            EntityName: targetEntity,
+            RecordID: targetRecordId,
+            DisplayName: this.resolveInboxTargetDisplayName(targetEntity, targetRecordId),
+          };
+          this.cdr.markForCheck();
+        }
       },
       LaunchPlaybook: async (playbookId: string, stepIndex?: number): Promise<void> => {
         const allCandidates =
@@ -4617,6 +4664,52 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return IsAllowedNavigationUrlScheme(candidate) ? candidate : null;
   }
 
+  private buildExplorerRecordUrl(entityName: string, recordId: string): string | null {
+    const entity = (entityName || '').trim();
+    const id = (recordId || '').trim();
+    if (!entity || !id) {
+      return null;
+    }
+    return this.resolvePortalActionUrl(
+      `/resource/record/${encodeURIComponent(entity)}/${encodeURIComponent(id)}`
+    );
+  }
+
+  private resolveInboxTargetDisplayName(entityName: string, recordId: string): string {
+    if (
+      this.PageDossier?.MatchedInMJ &&
+      this.PageDossier.MatchedRecordID &&
+      UUIDsEqual(this.PageDossier.MatchedRecordID, recordId) &&
+      (this.PageDossier.MatchedEntityName || '').trim().toLowerCase() === entityName.toLowerCase()
+    ) {
+      return this.PageDossier.DisplayName;
+    }
+    const allFacetItems = (this.PageDossier?.Facets ?? []).flatMap((f) => f.Items);
+    const matchingItems = GroupByUUID(allFacetItems, (item) => item.RecordID).Get(recordId) ?? [];
+    const matchedItem = matchingItems.find(
+      (item) => item.EntityName.trim().toLowerCase() === entityName.toLowerCase()
+    );
+    if (matchedItem?.Title) {
+      return matchedItem.Title;
+    }
+    return `${this.GetFriendlyEntityLabel(entityName)} (${recordId})`;
+  }
+
+  public CanUndoInboxCaptureItem(captureId: string): boolean {
+    return Boolean(
+      this.activeUndoCaptureHandle &&
+        this.activeUndoCaptureHandle.Draft.CaptureID === captureId &&
+        this.activeUndoCaptureHandle.CanUndo()
+    );
+  }
+
+  public OnUndoInboxCapture(captureId: string): boolean {
+    if (!this.CanUndoInboxCaptureItem(captureId)) {
+      return false;
+    }
+    return this.activeUndoCaptureHandle?.Undo() ?? false;
+  }
+
   private buildFallbackPageSnapshot(): BrowserPageStateSnapshot {
     return {
       Url: this.ActiveTabUrl || 'https://workspace.local/',
@@ -4662,7 +4755,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const snapshot: BrowserPageStateSnapshot = this.PageSnapshot ?? this.buildFallbackPageSnapshot();
-    const matchForDraft = this.buildMatchFromCurrentDossier();
+    const requestedTarget = this.PendingInboxCaptureTarget;
+    this.PendingInboxCaptureTarget = null;
+    const matchForDraft: BraidedEntityContextMatch | null = requestedTarget
+      ? {
+          Anchor: {
+            RuleName: 'provider.inbox.target',
+            EntityName: requestedTarget.EntityName,
+            RecordID: requestedTarget.RecordID,
+            RecordDisplayName: requestedTarget.DisplayName,
+            RecordFields: {},
+            ExtractedPageSignals: {},
+            MatchConfidence: 'identity',
+          },
+          Facets: [],
+          FieldDiffs: [],
+        }
+      : this.buildMatchFromCurrentDossier();
     const draft = this.inboxCaptureProvider.CreateCaptureDraft({
       Snapshot: snapshot,
       Mode: this.InboxCaptureMode,
@@ -4676,7 +4785,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       TimeLabel: 'Saving in 10s…',
       Subject: draft.Subject,
       SenderOrSite: draft.SenderOrSite,
-      EntityLabel: this.PageDossier?.DisplayName || this.ActiveHostLabel || this.PlatformDisplayName,
+      EntityLabel:
+        requestedTarget?.DisplayName ||
+        this.PageDossier?.DisplayName ||
+        this.ActiveHostLabel ||
+        this.PlatformDisplayName,
       VisibilityLabel: draft.VisibilityLabel,
       VisibilityMode: draft.VisibilityMode,
       Status: 'pending',
@@ -4700,9 +4813,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       captureWorkspaceEpoch
     );
 
-    this.activeUndoCaptureHandle = this.inboxCaptureProvider.CreateUndoableCapture(draft, {
+    const undoHandle = this.inboxCaptureProvider.CreateUndoableCapture(draft, {
       OnUndo: (undoneDraft) => {
-        if (this.activeUndoCaptureHandle?.Draft.CaptureID === undoneDraft.CaptureID) {
+        if (this.activeUndoCaptureHandle === undoHandle) {
           this.activeUndoCaptureHandle = null;
         }
         this.locallyUndoneCaptureIds.add(undoneDraft.CaptureID);
@@ -4714,8 +4827,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.cdr.markForCheck();
       },
       OnFinalized: (finalizedDraft) => {
-        if (this.activeUndoCaptureHandle?.Draft.CaptureID === finalizedDraft.CaptureID) {
+        if (this.activeUndoCaptureHandle === undoHandle) {
           this.activeUndoCaptureHandle = null;
+          if (this.ToastUndoLabel) {
+            this.ToastUndoLabel = '';
+            this.ToastUndoCallback = null;
+            this.cdr.markForCheck();
+          }
         }
         void this.claimAndCommitInboxCapture(
           finalizedDraft,
@@ -4727,10 +4845,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         );
       },
     });
+    this.activeUndoCaptureHandle = undoHandle;
     this.showToast(`Queued for Inbox (${draft.VisibilityLabel}) · Undo within 10s`, {
       UndoLabel: 'Undo',
       OnUndo: () => {
-        this.activeUndoCaptureHandle?.Undo();
+        undoHandle.Undo();
       },
       DurationMs: InboxCaptureProvider.DEFAULT_UNDO_WINDOW_MS,
     });
@@ -5519,6 +5638,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.savedFavoriteIdsByRecordKey.clear();
     this.CapturedInboxItems = [];
     this.InboxCaptureMode = 'private';
+    this.PendingInboxCaptureTarget = null;
     this.userToggledConnectedAppsThisSession = false;
   }
 
@@ -6131,6 +6251,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   ): BrowserContextSignalSpec[] {
     const signals: BrowserContextSignalSpec[] = [];
     const selectors = entry.Extractor?.Selectors;
+    const hasDeclaredSelectors = Boolean(selectors && Object.keys(selectors).length > 0);
     if (selectors) {
       for (const [key, sel] of Object.entries(selectors)) {
         if (!sel) {
@@ -6139,6 +6260,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         switch (sel.Source) {
           case 'hostname-root':
             signals.push({ Key: key, Source: 'HostnameRoot', Normalize: 'HostnameRoot' });
+            break;
+          case 'url-param':
+            signals.push({ Key: key, Source: 'UrlParam', SelectorOrPattern: sel.Expression });
             break;
           case 'meta':
             signals.push({ Key: key, Source: 'OpenGraph', SelectorOrPattern: sel.Expression });
@@ -6150,16 +6274,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             signals.push({ Key: key, Source: 'UrlRegexGroup', SelectorOrPattern: sel.Expression });
             break;
           case 'css-text':
-          case 'css-attr':
             signals.push({ Key: key, Source: 'DomCssSelector', SelectorOrPattern: sel.Expression });
             break;
+          case 'css-attr':
+            signals.push({
+              Key: key,
+              Source: 'DomCssSelector',
+              SelectorOrPattern: sel.Expression,
+              Attribute: sel.Attribute,
+            });
+            break;
           default:
-            signals.push({ Key: key, Source: 'FullUrl', Normalize: 'StripTrailingSlash' });
+            // Unknown selector source yields no signal rather than falling through to FullUrl
             break;
         }
       }
     }
-    if (signals.length === 0) {
+    if (signals.length === 0 && !hasDeclaredSelectors) {
       signals.push(
         ruleKey === 'common.person.linkedin'
           ? { Source: 'FullUrl', Normalize: 'StripTrailingSlash' }
@@ -6631,6 +6762,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.savedFavoriteIdsByRecordKey.clear();
     this.CapturedInboxItems = [];
     this.InboxCaptureMode = 'private';
+    this.PendingInboxCaptureTarget = null;
     this.ActiveProviderQuickActions = [];
     this.ExecutingProviderActionKey = null;
     this.userToggledConnectedAppsThisSession = false;
@@ -7397,6 +7529,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.PageSnapshot = null;
     this.PageDossier = null;
     this.MatchedEntityId = null;
+    this.ActiveProviderQuickActions = [];
+    this.PendingInboxCaptureTarget = null;
     this.committedSnapshotTabId = null;
     this.committedSnapshotUrl = null;
     this.ActiveTabUrl = '';
@@ -8463,7 +8597,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!dossier.MatchedRecordID || !dossier.MatchedEntityName) {
       return;
     }
-    const url = `${this.ExplorerOrigin}/?entity=${encodeURIComponent(dossier.MatchedEntityName)}&recordId=${encodeURIComponent(dossier.MatchedRecordID)}`;
+    const url = this.buildExplorerRecordUrl(dossier.MatchedEntityName, dossier.MatchedRecordID);
+    if (!url) {
+      return;
+    }
     const chromeApi = this.getChromeApi();
     if (chromeApi?.tabs) {
       void chromeApi.tabs.create({ url });
@@ -8562,7 +8699,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public OnOpenEntityRecordFromChat(event: { entityName: string; compositeKey: CompositeKey }): void {
     const recordId = event.compositeKey.ToCompactURLSegment();
-    const url = `${this.ExplorerOrigin}/?entity=${encodeURIComponent(event.entityName)}&recordId=${encodeURIComponent(recordId)}`;
+    const url = this.buildExplorerRecordUrl(event.entityName, recordId);
+    if (!url) {
+      return;
+    }
     const chromeApi = this.getChromeApi();
     if (chromeApi?.tabs) {
       void chromeApi.tabs.create({ url });
@@ -10134,6 +10274,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.expectedPlaybookNavigation = null;
       this.invalidatePendingPlaybookExecutions();
       this.ContextualQuickActions = [];
+      this.ActiveProviderQuickActions = [];
       this.AvailablePlaybooks = [];
       this.SelectedPlaybook = null;
       this.ActivePlaybookStepIndex = 0;
@@ -10729,6 +10870,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.activeWindowId = activeInfo.windowId;
       }
       this.tabActivatedEpoch += 1;
+      this.PendingInboxCaptureTarget = null;
       void this.ScanActiveTab();
     });
     chromeApi.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
@@ -10765,6 +10907,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         (changeInfo.status === 'complete' && Boolean(currentUrl && nextUrl && currentUrl !== nextUrl))
       ) {
         this.pageNavigationEpoch += 1;
+        this.PendingInboxCaptureTarget = null;
         this.notifyActiveTabNavigation(tabId, nextUrl);
       }
       if (changeInfo.status === 'complete' && tab.active !== false) {
@@ -10788,6 +10931,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           if (this.ActiveTabId === null || msgTabId === null || msgTabId !== this.ActiveTabId) {
             this.tabActivatedEpoch += 1;
           }
+          this.PendingInboxCaptureTarget = null;
           void this.ScanActiveTab();
           return;
         }
@@ -10803,6 +10947,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           (msgUrl !== null && currentUrl !== null && msgUrl !== currentUrl)
         ) {
           this.pageNavigationEpoch += 1;
+          this.PendingInboxCaptureTarget = null;
           this.notifyActiveTabNavigation(msgTabId, msgUrl);
         }
         void this.ScanActiveTab();
@@ -12550,7 +12695,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         },
       });
 
-      const braided = await BrowserContextEngine.Instance.ResolveBraidedContext(this.PageSnapshot);
+      const braided = await BrowserContextEngine.Instance.ResolveBraidedContext(
+        this.PageSnapshot,
+        {
+          ShouldQueryFacet: (facet) => this.IsFacetEntityInstalled(facet.FacetEntityName),
+        }
+      );
       if (isBraidingStale()) {
         return dossier;
       }
@@ -12734,6 +12884,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
       const facetEntity = f.Query?.EntityName || f.FacetEntityName || f.RelatedEntityName || 'Records';
+      if (!this.IsFacetEntityInstalled(facetEntity)) {
+        return false;
+      }
       const header = f.HeaderLabel || f.Title || facetEntity;
       if (existingHeaders.has(header.toLowerCase())) {
         return false;
@@ -13205,18 +13358,84 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private hasLoadedProviderMetadata(): boolean {
+    if (!this.IsProviderReady) {
+      return false;
+    }
+    try {
+      const md = this.ProviderToUse;
+      if (!md || typeof md.EntityByName !== 'function') {
+        return false;
+      }
+      if (Array.isArray(md.Entities)) {
+        return md.Entities.length > 0;
+      }
+      return Boolean(this.Provider || this.GraphQLProvider);
+    } catch {
+      return false;
+    }
+  }
+
+  public IsFacetEntityInstalled(entityName: string): boolean {
+    if (!this.hasLoadedProviderMetadata()) {
+      return true;
+    }
+    const trimmed = (entityName || '').trim();
+    if (!trimmed) {
+      return false;
+    }
+    try {
+      return Boolean(this.ProviderToUse.EntityByName(trimmed));
+    } catch {
+      return true;
+    }
+  }
+
   private showToast(
     message: string,
     options?: { UndoLabel?: string; OnUndo?: () => void; DurationMs?: number }
   ): void {
     this.ToastMessage = message;
-    this.ToastUndoLabel = options?.UndoLabel ?? '';
-    this.ToastUndoCallback = options?.OnUndo ?? null;
+    const activeHandle = this.activeUndoCaptureHandle?.CanUndo()
+      ? this.activeUndoCaptureHandle
+      : null;
+    if (options?.UndoLabel && options?.OnUndo) {
+      this.ToastUndoLabel = options.UndoLabel;
+      this.ToastUndoCallback = options.OnUndo;
+    } else if (activeHandle) {
+      this.ToastUndoLabel = 'Undo';
+      this.ToastUndoCallback = () => {
+        activeHandle.Undo();
+      };
+    } else {
+      this.ToastUndoLabel = '';
+      this.ToastUndoCallback = null;
+    }
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
     }
     const duration = options?.DurationMs ?? 3800;
     this.toastTimer = setTimeout(() => {
+      const stillUndoable = this.activeUndoCaptureHandle?.CanUndo()
+        ? this.activeUndoCaptureHandle
+        : null;
+      if (stillUndoable && !(options?.UndoLabel && options?.OnUndo)) {
+        const remainingMs = Math.max(
+          250,
+          Date.parse(stillUndoable.Draft.UndoExpiresAtIso) - Date.now()
+        );
+        this.showToast(
+          `Queued for Inbox (${stillUndoable.Draft.VisibilityLabel}) · Undo pending`,
+          {
+            UndoLabel: 'Undo',
+            OnUndo: () => {
+              stillUndoable.Undo();
+            },
+            DurationMs: remainingMs,
+          }
+        );
+        return;
+      }
       this.clearToastState();
       this.cdr.markForCheck();
     }, duration);

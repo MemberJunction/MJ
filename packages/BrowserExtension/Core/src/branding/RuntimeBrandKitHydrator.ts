@@ -121,7 +121,12 @@ export class RuntimeBrandKitHydrator {
 
     /**
      * Fetches `GET /auth/login-screen?appSlug=<slug>` from `serverUrl` and hydrates a runtime
-     * BrandKit override via {@link HydrateRuntimeBrandKitOverride}. Falls back cleanly to
+     * BrandKit override via {@link HydrateRuntimeBrandKitOverride}.
+     *
+     * When `AppSlug` (or `baseProfile.BrandSlug`) is specified, compares the slug-scoped response
+     * against an unscoped `GET /auth/login-screen` request and keeps the build-stamped profile when
+     * `Seeds`, `Logos`, and `DisplayName` are identical (preventing an unknown white-label slug
+     * from being silently overwritten by a server's default theme). Falls back cleanly to
      * {@link HydrateFromBrandProfile} when offline, timed out, or returning non-2xx/invalid JSON.
      */
     public async FetchAndHydrateFromLoginScreen(
@@ -146,48 +151,42 @@ export class RuntimeBrandKitHydrator {
         const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
         try {
-            const resp = await fetchFn(url, {
-                method: 'GET',
-                headers: { Accept: 'application/json' },
-                signal: controller?.signal,
-            });
-            if (!resp.ok) {
+            const scopedPayload = await this.fetchParsedLoginScreenPayload(
+                fetchFn,
+                url,
+                controller?.signal
+            );
+            if (!scopedPayload) {
                 return { Theme: fallbackTheme, Source: 'fallback' };
             }
-            const raw: unknown = await resp.json();
-            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-                return { Theme: fallbackTheme, Source: 'fallback' };
-            }
-            const payload = raw as Record<string, unknown>;
-            const seedsCandidate = payload['Seeds'] ?? payload['ThemeSeeds'] ?? payload['SeedsJson'];
-            const nameCandidate =
-                (typeof payload['DisplayName'] === 'string' && payload['DisplayName'].trim()) ||
-                (typeof payload['ThemeName'] === 'string' && payload['ThemeName'].trim()) ||
-                undefined;
-            const logos = this.extractSafeLogos(payload['Logos']);
 
-            const hasValidSeeds =
-                typeof seedsCandidate === 'string'
-                    ? seedsCandidate.trim().length > 0
-                    : Boolean(seedsCandidate && typeof seedsCandidate === 'object');
-
-            if (!hasValidSeeds && !nameCandidate && !logos) {
-                return { Theme: fallbackTheme, Source: 'fallback' };
+            if (targetSlug) {
+                const unscopedUrl = this.BuildLoginScreenUrl(serverUrl);
+                if (unscopedUrl && unscopedUrl !== url) {
+                    const unscopedPayload = await this.fetchParsedLoginScreenPayload(
+                        fetchFn,
+                        unscopedUrl,
+                        controller?.signal
+                    );
+                    if (
+                        unscopedPayload &&
+                        this.areLoginScreenPayloadsEquivalent(scopedPayload, unscopedPayload)
+                    ) {
+                        return { Theme: fallbackTheme, Source: 'fallback' };
+                    }
+                }
             }
 
             const hydrated = this.HydrateRuntimeBrandKitOverride(baseProfile, {
-                Name: nameCandidate,
-                SeedsJson:
-                    typeof seedsCandidate === 'string' || (seedsCandidate && typeof seedsCandidate === 'object')
-                        ? (seedsCandidate as string | Record<string, unknown>)
-                        : undefined,
+                Name: scopedPayload.DisplayName,
+                SeedsJson: scopedPayload.Seeds,
             });
 
             return {
                 Theme: hydrated,
                 Source: 'remote',
-                DisplayName: nameCandidate,
-                Logos: logos,
+                DisplayName: scopedPayload.DisplayName,
+                Logos: scopedPayload.Logos,
             };
         } catch {
             return { Theme: fallbackTheme, Source: 'fallback' };
@@ -196,6 +195,112 @@ export class RuntimeBrandKitHydrator {
                 clearTimeout(timer);
             }
         }
+    }
+
+    private async fetchParsedLoginScreenPayload(
+        fetchFn: typeof fetch,
+        url: string,
+        signal?: AbortSignal
+    ): Promise<{
+        Seeds?: string | Record<string, unknown>;
+        DisplayName?: string;
+        Logos?: RuntimeLoginScreenLogos;
+    } | null> {
+        try {
+            const resp = await fetchFn(url, {
+                method: 'GET',
+                headers: { Accept: 'application/json' },
+                signal,
+            });
+            if (!resp.ok) {
+                return null;
+            }
+            const raw: unknown = await resp.json();
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                return null;
+            }
+            const payload = raw as Record<string, unknown>;
+            const seedsCandidate = payload['Seeds'] ?? payload['ThemeSeeds'] ?? payload['SeedsJson'];
+            const nameCandidate =
+                (typeof payload['DisplayName'] === 'string' && payload['DisplayName'].trim()) ||
+                (typeof payload['ThemeName'] === 'string' && payload['ThemeName'].trim()) ||
+                undefined;
+            const logos = this.extractSafeLogos(payload['Logos']);
+            const validSeeds =
+                typeof seedsCandidate === 'string'
+                    ? seedsCandidate.trim().length > 0
+                        ? seedsCandidate
+                        : undefined
+                    : seedsCandidate && typeof seedsCandidate === 'object' && !Array.isArray(seedsCandidate)
+                      ? (seedsCandidate as Record<string, unknown>)
+                      : undefined;
+
+            if (!validSeeds && !nameCandidate && !logos) {
+                return null;
+            }
+            return {
+                Seeds: validSeeds,
+                DisplayName: nameCandidate,
+                Logos: logos,
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    private areLoginScreenPayloadsEquivalent(
+        a: {
+            Seeds?: string | Record<string, unknown>;
+            DisplayName?: string;
+            Logos?: RuntimeLoginScreenLogos;
+        },
+        b: {
+            Seeds?: string | Record<string, unknown>;
+            DisplayName?: string;
+            Logos?: RuntimeLoginScreenLogos;
+        }
+    ): boolean {
+        if ((a.DisplayName ?? null) !== (b.DisplayName ?? null)) {
+            return false;
+        }
+        if (
+            (a.Logos?.LightMarkURL ?? null) !== (b.Logos?.LightMarkURL ?? null) ||
+            (a.Logos?.DarkMarkURL ?? null) !== (b.Logos?.DarkMarkURL ?? null)
+        ) {
+            return false;
+        }
+        return this.canonicalizeSeeds(a.Seeds) === this.canonicalizeSeeds(b.Seeds);
+    }
+
+    private canonicalizeSeeds(seeds: string | Record<string, unknown> | undefined): string {
+        if (seeds === undefined) {
+            return 'null';
+        }
+        let parsed: unknown = seeds;
+        if (typeof seeds === 'string') {
+            try {
+                parsed = JSON.parse(seeds);
+            } catch {
+                return JSON.stringify(seeds.trim());
+            }
+        }
+        return this.stableStringify(parsed);
+    }
+
+    private stableStringify(value: unknown): string {
+        if (value === null || value === undefined) {
+            return 'null';
+        }
+        if (typeof value !== 'object') {
+            return JSON.stringify(value);
+        }
+        if (Array.isArray(value)) {
+            return `[${value.map((item) => this.stableStringify(item)).join(',')}]`;
+        }
+        const entries = Object.entries(value as Record<string, unknown>)
+            .filter(([, v]) => v !== undefined)
+            .sort(([ka], [kb]) => ka.localeCompare(kb));
+        return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${this.stableStringify(v)}`).join(',')}}`;
     }
 
     private extractSafeLogos(rawLogos: unknown): RuntimeLoginScreenLogos | undefined {

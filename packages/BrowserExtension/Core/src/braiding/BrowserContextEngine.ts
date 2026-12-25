@@ -467,9 +467,15 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
     /**
      * Resolves the full Multi-App Braided Context for a page snapshot in at most two batched
      * `RunViews()` calls (Stage 1: Anchor Entities; Stage 2: Cross-App Entity Facets).
+     *
+     * Pass `options.ShouldQueryFacet` to skip facets whose target entity is not installed in the
+     * active workspace metadata so absent optional Open Apps are not reported as outages.
      */
     public async ResolveBraidedContext(
-        snapshot: BrowserPageStateSnapshot
+        snapshot: BrowserPageStateSnapshot,
+        options?: {
+            ShouldQueryFacet?: (facet: BrowserEntityFacetSpec) => boolean;
+        }
     ): Promise<BraidedPageContextPayload> {
         const matchingRules = this.findMatchingRules(snapshot.Url);
         if (matchingRules.length === 0) {
@@ -678,7 +684,9 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
 
         resolvedAnchors.forEach((item, anchorIdx) => {
             const matchingFacets = this.facets.filter(
-                (f) => f.AnchorEntityName.toLowerCase() === item.Anchor.EntityName.toLowerCase()
+                (f) =>
+                    f.AnchorEntityName.toLowerCase() === item.Anchor.EntityName.toLowerCase() &&
+                    (!options?.ShouldQueryFacet || options.ShouldQueryFacet(f))
             );
             for (const facet of matchingFacets) {
                 const safeId = EscapeSQLString(item.Anchor.RecordID);

@@ -478,6 +478,7 @@ export interface BrowserContextSignalSpec {
     Source:
         | 'FullUrl'
         | 'HostnameRoot'
+        | 'UrlParam'
         | 'UrlRegexGroup'
         | 'OpenGraph'
         | 'SchemaOrgJsonLd'
@@ -485,6 +486,8 @@ export interface BrowserContextSignalSpec {
         | 'DomCssSelector'
         | 'DomXPath';
     SelectorOrPattern?: string;
+    /** Optional HTML attribute name for `DomCssSelector` (`css-attr`) signal extraction. */
+    Attribute?: string;
     Normalize?: 'Lowercase' | 'Trim' | 'StripTrailingSlash' | 'HostnameRoot';
 }
 

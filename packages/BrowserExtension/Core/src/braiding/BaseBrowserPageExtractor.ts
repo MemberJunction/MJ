@@ -113,6 +113,17 @@ export abstract class BaseBrowserPageExtractor {
             case 'HostnameRoot':
                 rawValue = this.extractRegistrableDomain(snapshot.Hostname || snapshot.Url);
                 break;
+            case 'UrlParam':
+                if (signal.SelectorOrPattern && snapshot.Url) {
+                    try {
+                        const parsed = new URL(snapshot.Url);
+                        const paramVal = parsed.searchParams.get(signal.SelectorOrPattern);
+                        rawValue = paramVal !== null && paramVal.length > 0 ? paramVal : null;
+                    } catch {
+                        rawValue = null;
+                    }
+                }
+                break;
             case 'UrlRegexGroup':
                 if (signal.SelectorOrPattern) {
                     try {
@@ -130,6 +141,7 @@ export abstract class BaseBrowserPageExtractor {
                     rawValue =
                         snapshot.OpenGraph[key] ??
                         snapshot.OpenGraph[`og:${key}`] ??
+                        snapshot.MetaTags[key] ??
                         null;
                 }
                 break;
@@ -143,6 +155,22 @@ export abstract class BaseBrowserPageExtractor {
                 }
                 break;
             case 'DomCssSelector':
+                if (signal.SelectorOrPattern) {
+                    const attr = signal.Attribute?.trim();
+                    if (attr) {
+                        rawValue =
+                            snapshot.CapturedSignals[`${signal.SelectorOrPattern}@${attr}`] ??
+                            snapshot.CapturedSignals[`${signal.SelectorOrPattern}[${attr}]`] ??
+                            (signal.Key ? snapshot.CapturedSignals[signal.Key] : undefined) ??
+                            null;
+                    } else {
+                        rawValue =
+                            snapshot.CapturedSignals[signal.SelectorOrPattern] ??
+                            (signal.Key ? snapshot.CapturedSignals[signal.Key] : undefined) ??
+                            null;
+                    }
+                }
+                break;
             case 'DomXPath':
                 if (signal.SelectorOrPattern) {
                     rawValue = snapshot.CapturedSignals[signal.SelectorOrPattern] ?? null;

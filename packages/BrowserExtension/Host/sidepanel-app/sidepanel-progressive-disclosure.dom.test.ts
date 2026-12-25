@@ -393,19 +393,30 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         const comp = createComponent();
         comp.ngOnInit();
 
-        const serverAFetch = vi.fn(async () =>
-            new Response(
+        const serverAFetch = vi.fn(async (input: string | URL | Request) => {
+            const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (urlStr.includes('appSlug=')) {
+                return new Response(
+                    JSON.stringify({
+                        DisplayName: 'Server A Brand',
+                        Seeds: { primary: '#1D4ED8', accent: '#6366F1', radius: 10 },
+                        Logos: {
+                            lightMarkURL: 'https://cdn.server-a.example.com/light.png',
+                            darkMarkURL: 'https://cdn.server-a.example.com/dark.png',
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            }
+            return new Response(
                 JSON.stringify({
-                    DisplayName: 'Server A Brand',
-                    Seeds: { primary: '#1D4ED8', accent: '#6366F1', radius: 10 },
-                    Logos: {
-                        lightMarkURL: 'https://cdn.server-a.example.com/light.png',
-                        darkMarkURL: 'https://cdn.server-a.example.com/dark.png',
-                    },
+                    DisplayName: 'Server A Default',
+                    Seeds: { primary: '#264FAF', accent: '#0076B6', radius: 8 },
+                    Logos: {},
                 }),
                 { status: 200, headers: { 'content-type': 'application/json' } }
-            )
-        ) as unknown as typeof fetch;
+            );
+        }) as unknown as typeof fetch;
 
         const hydratedA = await comp.HydrateRuntimeBrandKit({
             ServerUrl: 'https://api-a.example.com/graphql',
@@ -435,15 +446,25 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             FetchImpl: serverAFetch,
         });
         expect(comp.ResolvedHeaderLogoUrl).toBe('https://cdn.server-a.example.com/light.png');
-        const serverCNoLogoFetch = vi.fn(async () =>
-            new Response(
+        const serverCNoLogoFetch = vi.fn(async (input: string | URL | Request) => {
+            const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (urlStr.includes('appSlug=')) {
+                return new Response(
+                    JSON.stringify({
+                        DisplayName: 'Server C Brand',
+                        Seeds: { primary: '#047857', accent: '#10B981', radius: 6 },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            }
+            return new Response(
                 JSON.stringify({
-                    DisplayName: 'Server C Brand',
-                    Seeds: { primary: '#047857', accent: '#10B981', radius: 6 },
+                    DisplayName: 'Server C Default',
+                    Seeds: { primary: '#264FAF', accent: '#0076B6', radius: 8 },
                 }),
                 { status: 200, headers: { 'content-type': 'application/json' } }
-            )
-        ) as unknown as typeof fetch;
+            );
+        }) as unknown as typeof fetch;
         const hydratedC = await comp.HydrateRuntimeBrandKit({
             ServerUrl: 'https://api-c.example.com/graphql',
             FetchImpl: serverCNoLogoFetch,
@@ -2338,5 +2359,615 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(identityPayload.RequiresConfirmationBeforeWrite).toBeUndefined();
         expect(comp.BuildProviderActionExecutionContext().Match?.Anchor.MatchConfidence).toBe('identity');
         comp.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-1: preserves 10s Undo for capture B when capture A finishes saving or another toast fires, so clicking Undo saves only A', async () => {
+        vi.useFakeTimers();
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        let resolveFirstSave!: (val: boolean) => void;
+        let saveCallIdx = 0;
+        const createdTitles: string[] = [];
+        const getEntityObject = vi.fn(async (entityName: string) => {
+            const entity: MockPersistedEntity = {
+                ID: `notif-${++saveCallIdx}`,
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: vi.fn(),
+                Load: vi.fn(async () => true),
+                Save: vi.fn(() => {
+                    createdTitles.push(entity.Title ?? '');
+                    if (createdTitles.length === 1) {
+                        return new Promise<boolean>((resolve) => {
+                            resolveFirstSave = resolve;
+                        });
+                    }
+                    return Promise.resolve(true);
+                }),
+                Delete: vi.fn(async () => true),
+            };
+            expect(entityName).toBe('MJ: User Notifications');
+            return entity;
+        });
+        const mockProvider = {
+            GetEntityObject: getEntityObject,
+            RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
+            RunViews: vi.fn(async () => []),
+            CurrentUser: TEST_USER,
+            EntityByName: vi.fn(() => ({ ID: TEST_ENTITY_ID })),
+        } as unknown as GraphQLDataProvider;
+        attachSignedInProvider(comp, mockProvider);
+
+        // Capture A
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/thread-a';
+        comp.ActiveHostLabel = 'mail.google.com';
+        comp.PageSnapshot = {
+            Url: comp.ActiveTabUrl,
+            Title: 'Thread A Subject',
+            Hostname: 'mail.google.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Thread A',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+
+        // Capture B immediately while A's save is still in-flight
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/thread-b';
+        comp.PageSnapshot = {
+            ...comp.PageSnapshot,
+            Url: comp.ActiveTabUrl,
+            Title: 'Thread B Subject',
+        };
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        const captureBId = comp.CapturedInboxItems[0].CaptureID;
+        expect(comp.CanUndoInboxCaptureItem(captureBId)).toBe(true);
+
+        // Flush microtasks so A's async Save() starts, then resolve A's save (which triggers showToast('Saved to Unified Inbox...'))
+        await vi.advanceTimersByTimeAsync(0);
+        expect(typeof resolveFirstSave).toBe('function');
+        resolveFirstSave(true);
+        await vi.advanceTimersByTimeAsync(0);
+
+        // Undo MUST still be available on BOTH the toast and capture B's card!
+        expect(comp.ToastMessage).toContain('Saved to Unified Inbox');
+        expect(comp.ToastUndoLabel).toBe('Undo');
+        expect(comp.ToastUndoCallback).not.toBeNull();
+        expect(comp.CanUndoInboxCaptureItem(captureBId)).toBe(true);
+
+        // Toggling Under the Hood or a connected app during the 10s window MUST also preserve Undo
+        comp.OnToggleUnderTheHood();
+        expect(comp.ToastUndoLabel).toBe('Undo');
+        expect(comp.ToastUndoCallback).not.toBeNull();
+        expect(comp.CanUndoInboxCaptureItem(captureBId)).toBe(true);
+
+        // Even after the non-undo toast's 3.8s timer fires, Undo restores for the remaining window
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(comp.ToastUndoLabel).toBe('Undo');
+        expect(comp.ToastUndoCallback).not.toBeNull();
+
+        // Click Undo -> cancels capture B so ONLY capture A was ever saved!
+        comp.OnToastUndo();
+        expect(comp.ToastMessage).toBe('Capture undone.');
+        expect(comp.ToastUndoLabel).toBe('');
+        expect(comp.CanUndoInboxCaptureItem(captureBId)).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(11_000);
+        expect(createdTitles).toEqual(['Thread A Subject']);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-2: Hero Full Record and OnOpenMatchedRecordInExplorer open routable /resource/record/:entity/:id URL', async () => {
+        const tabsCreate = vi.fn(async () => ({ id: 99 }));
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []), create: tabsCreate },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.ExplorerOrigin = 'https://explorer.acme.example.com/';
+        comp.PageDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: "DisplayName = 'Henri Dubois'",
+            SearchQuery: 'Henri Dubois',
+            DisplayName: 'Henri Dubois',
+            Subtitle: 'Master Affineur',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            Fields: {},
+            FieldEntries: [],
+            Facets: [],
+        };
+
+        comp.OnOpenHeroFullRecord();
+        expect(tabsCreate).toHaveBeenCalledWith({
+            url: `https://explorer.acme.example.com/resource/record/${encodeURIComponent('MJ_BizApps_Common: People')}/${encodeURIComponent(TEST_RECORD_ID_A)}`,
+        });
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-3: OpenInboxCapture stores requested EntityName and RecordID, surfaces target on Inbox card, persists it to ResourceConfiguration/ResourceRecordID, and clears on capture, manual tab open, navigation, and sign-out', async () => {
+        vi.useFakeTimers();
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/henri-dubois';
+        comp.ActiveHostLabel = 'www.linkedin.com';
+        comp.PageSnapshot = {
+            Url: comp.ActiveTabUrl,
+            Title: 'Henri Dubois | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        // Page is matched to a Person (TEST_RECORD_ID_A), while the provider action targets a Deal (TEST_RECORD_ID_B)
+        comp.PageDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: "DisplayName = 'Henri Dubois'",
+            SearchQuery: 'Henri Dubois',
+            DisplayName: 'Henri Dubois',
+            Subtitle: 'Master Affineur',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            Fields: {},
+            FieldEntries: [],
+            Facets: [
+                {
+                    App: 'bizapps-sales',
+                    Header: 'Deals',
+                    Badge: '1',
+                    Items: [
+                        {
+                            RecordID: TEST_RECORD_ID_B,
+                            EntityName: 'Deals',
+                            Title: 'Q4 Cheese Expansion',
+                            Subtitle: 'Negotiation',
+                            Badge: '$120k',
+                        },
+                    ],
+                },
+            ],
+        };
+
+        const execCtx = comp.BuildProviderActionExecutionContext();
+        await execCtx.OpenInboxCapture({
+            Mode: 'private',
+            EntityName: 'Deals',
+            RecordID: TEST_RECORD_ID_B,
+        });
+        expect(comp.ActiveTab).toBe('inbox');
+        expect(comp.PendingInboxCaptureTarget).toEqual({
+            EntityName: 'Deals',
+            RecordID: TEST_RECORD_ID_B,
+            DisplayName: 'Q4 Cheese Expansion',
+        });
+        expect(comp.InboxCaptureTargetLabel).toContain('Q4 Cheese Expansion');
+
+        // Save to Inbox -> must link to Deals / TEST_RECORD_ID_B (NOT the Person!) and clear target afterward
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        expect(comp.PendingInboxCaptureTarget).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_500);
+
+        const savedNotif = mock.createdEntities.find((e) => e.EntityName === 'MJ: User Notifications');
+        expect(savedNotif).toBeDefined();
+        expect(savedNotif?.Entity.ResourceRecordID).toBe(TEST_RECORD_ID_B);
+        const cfg = JSON.parse(savedNotif?.Entity.ResourceConfiguration ?? '{}') as Record<string, unknown>;
+        expect(cfg['LinkedEntityName']).toBe('Deals');
+        expect(cfg['LinkedRecordID']).toBe(TEST_RECORD_ID_B);
+        expect(cfg['LinkedRecordDisplayName']).toBe('Q4 Cheese Expansion');
+
+        // Unmatched page + non-UUID target -> still stored in ResourceConfiguration
+        comp.PageDossier = null;
+        await comp.BuildProviderActionExecutionContext().OpenInboxCapture({
+            Mode: 'private',
+            EntityName: 'Deals',
+            RecordID: 'deal-1',
+        });
+        expect(comp.PendingInboxCaptureTarget?.RecordID).toBe('deal-1');
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(10_500);
+        const secondNotif = mock.createdEntities.filter((e) => e.EntityName === 'MJ: User Notifications')[1];
+        const secondCfg = JSON.parse(secondNotif?.Entity.ResourceConfiguration ?? '{}') as Record<string, unknown>;
+        expect(secondCfg['LinkedEntityName']).toBe('Deals');
+        expect(secondCfg['LinkedRecordID']).toBe('deal-1');
+
+        // Manual tab switch clears pending target
+        await comp.BuildProviderActionExecutionContext().OpenInboxCapture({
+            Mode: 'private',
+            EntityName: 'Deals',
+            RecordID: 'deal-manual',
+        });
+        expect(comp.PendingInboxCaptureTarget?.RecordID).toBe('deal-manual');
+        comp.SwitchTab('inbox');
+        expect(comp.PendingInboxCaptureTarget).toBeNull();
+
+        // Navigation / perception clear clears pending target
+        await comp.BuildProviderActionExecutionContext().OpenInboxCapture({
+            Mode: 'private',
+            EntityName: 'Deals',
+            RecordID: 'deal-nav',
+        });
+        expect(comp.PendingInboxCaptureTarget?.RecordID).toBe('deal-nav');
+        (comp as unknown as { clearPagePerceptionState: (opts?: { keepDomainHostname?: boolean }) => void }).clearPagePerceptionState({
+            keepDomainHostname: true,
+        });
+        expect(comp.PendingInboxCaptureTarget).toBeNull();
+
+        // Sign-out clears pending target
+        await comp.BuildProviderActionExecutionContext().OpenInboxCapture({
+            Mode: 'private',
+            EntityName: 'Deals',
+            RecordID: 'deal-signout',
+        });
+        expect(comp.PendingInboxCaptureTarget?.RecordID).toBe('deal-signout');
+        comp.OnSignOut();
+        expect(comp.PendingInboxCaptureTarget).toBeNull();
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-4: toggling connected apps rebuilds Overview when signed out AND restarts an interrupted in-flight scan when no snapshot is committed yet', async () => {
+        const liUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'Henri Dubois - Master Affineur | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        // Case 1: Signed out on a LinkedIn profile — toggle Contacts & Organizations OFF then ON
+        const compSignedOut = createComponent();
+        compSignedOut.ngOnInit();
+        await vi.waitFor(() => expect(compSignedOut.IsBootstrapped).toBe(true));
+        compSignedOut.IsSignedIn = false;
+        compSignedOut.PageSnapshot = liSnap;
+        compSignedOut.ActiveTabUrl = liUrl;
+        compSignedOut.ActiveHostLabel = 'www.linkedin.com';
+        compSignedOut.PageDossier = (
+            compSignedOut as unknown as { extractLivePageSignals: (s: BrowserPageStateSnapshot) => typeof compSignedOut.PageDossier }
+        ).extractLivePageSignals(liSnap);
+        expect(compSignedOut.PageDossier?.DisplayName).toBe('Henri Dubois');
+
+        compSignedOut.OnToggleConnectedApp('bizapps-common');
+        expect(compSignedOut.PageDossier).toBeNull();
+
+        compSignedOut.OnToggleConnectedApp('bizapps-common');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(compSignedOut.PageDossier).not.toBeNull();
+        expect(compSignedOut.PageDossier?.DisplayName).toBe('Henri Dubois');
+        compSignedOut.ngOnDestroy();
+
+        // Case 2: Toggle any connected app while initial page scan is still in-flight (PageSnapshot is null)
+        const pendingResolvers: Array<(snap: BrowserPageStateSnapshot) => void> = [];
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 77, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(
+                    () =>
+                        new Promise<BrowserPageStateSnapshot>((resolve) => {
+                            pendingResolvers.push(resolve);
+                        })
+                ),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const compMidScan = createComponent();
+        compMidScan.ngOnInit();
+        await vi.waitFor(() => expect(pendingResolvers.length).toBeGreaterThanOrEqual(1));
+        expect(compMidScan.PageSnapshot).toBeNull();
+
+        const callsBeforeToggle = pendingResolvers.length;
+        // Toggle Sales & Deals mid-scan -> cancels first scan and MUST automatically kick off a fresh ScanActiveTab()
+        compMidScan.OnToggleConnectedApp('bizapps-sales');
+        await vi.waitFor(() => expect(pendingResolvers.length).toBeGreaterThan(callsBeforeToggle));
+
+        // Resolve the stale first scan first (must be ignored), then resolve the restarted scan
+        pendingResolvers[0](liSnap);
+        await Promise.resolve();
+        pendingResolvers[pendingResolvers.length - 1](liSnap);
+        await vi.waitFor(() => expect(compMidScan.PageDossier?.DisplayName).toBe('Henri Dubois'));
+        expect(compMidScan.PageSnapshot?.Url).toBe(liUrl);
+        compMidScan.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-5: clears ActiveProviderQuickActions and VisibleProviderQuickActions immediately when page access is paused', async () => {
+        class StaleActionProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'stale-action-provider';
+            public readonly OpenAppSlug = 'custom-ops';
+            public readonly FriendlyName = 'Custom Ops';
+            public readonly FriendlyDescription = 'Custom action provider';
+            public readonly DisplayName = 'Custom Ops';
+            public readonly Priority = 15;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+            public override GetUrlPatterns(): string[] {
+                return ['*://*.linkedin.com/in/*'];
+            }
+            public override GetQuickActions(): ExtensionQuickAction[] {
+                return [
+                    {
+                        ActionKey: 'custom-escalate',
+                        Label: 'Escalate Record',
+                        Icon: 'fa-solid fa-bolt',
+                        Tone: 'Secondary',
+                        Execute: () => {},
+                    },
+                ];
+            }
+        }
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(new StaleActionProvider());
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/henri-dubois';
+        comp.ActiveHostLabel = 'www.linkedin.com';
+        comp.PageSnapshot = {
+            Url: comp.ActiveTabUrl,
+            Title: 'Henri Dubois | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        expect(comp.VisibleProviderQuickActions.some((a) => a.ActionKey === 'custom-escalate')).toBe(true);
+
+        // Pause page exposure -> VisibleProviderQuickActions MUST become empty immediately!
+        comp.OnExposureChange({ target: { value: 'none' } } as unknown as Event);
+        expect(comp.ExposureMode).toBe('none');
+        expect(comp.ActiveProviderQuickActions).toEqual([]);
+        expect(comp.VisibleProviderQuickActions).toEqual([]);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-7: convertDynamicRuleSignals maps every declared Selector Source accurately, carries css-attr Attribute, and yields no signal for unknown sources', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        const convert = (entry: unknown, ruleKey = 'custom.rule') =>
+            (
+                comp as unknown as {
+                    convertDynamicRuleSignals: (
+                        e: unknown,
+                        key: string
+                    ) => Array<{ Key?: string; Source: string; SelectorOrPattern?: string; Attribute?: string; Normalize?: string }>;
+                }
+            ).convertDynamicRuleSignals(entry, ruleKey);
+
+        const allDeclared = convert({
+            Extractor: {
+                Selectors: {
+                    contactId: { Source: 'url-param', Expression: 'id' },
+                    slugPart: { Source: 'url-regex', Expression: '/contacts/([A-Z0-9-]+)' },
+                    rootDomain: { Source: 'hostname-root', Expression: '' },
+                    ogTitle: { Source: 'meta', Expression: 'og:title' },
+                    personName: { Source: 'json-ld', Expression: 'Person.name' },
+                    heading: { Source: 'css-text', Expression: 'h1.contact-name' },
+                    recordAttr: { Source: 'css-attr', Expression: 'a.record-link', Attribute: 'data-record-id' },
+                    unknownSrc: { Source: 'unsupported-future-source', Expression: 'foo' },
+                },
+            },
+        });
+
+        expect(allDeclared).toEqual([
+            { Key: 'contactId', Source: 'UrlParam', SelectorOrPattern: 'id' },
+            { Key: 'slugPart', Source: 'UrlRegexGroup', SelectorOrPattern: '/contacts/([A-Z0-9-]+)' },
+            { Key: 'rootDomain', Source: 'HostnameRoot', Normalize: 'HostnameRoot' },
+            { Key: 'ogTitle', Source: 'OpenGraph', SelectorOrPattern: 'og:title' },
+            { Key: 'personName', Source: 'SchemaOrgJsonLd', SelectorOrPattern: 'Person.name' },
+            { Key: 'heading', Source: 'DomCssSelector', SelectorOrPattern: 'h1.contact-name' },
+            { Key: 'recordAttr', Source: 'DomCssSelector', SelectorOrPattern: 'a.record-link', Attribute: 'data-record-id' },
+        ]);
+
+        // Rule declaring ONLY an unknown source must yield NO signal (never fall back to FullUrl or HostnameRoot)
+        const onlyUnknown = convert(
+            {
+                Extractor: {
+                    Selectors: {
+                        bad: { Source: 'not-a-real-source', Expression: 'x' },
+                    },
+                },
+            },
+            'common.person.linkedin'
+        );
+        expect(onlyUnknown).toEqual([]);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 6 F-8: skips uninstalled facet entities once provider metadata is loaded while still reporting Unavailable on real query failures for installed entities', async () => {
+        const liUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'Henri Dubois - Master Affineur | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 88, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(async () => liSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const queriedEntities: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName?: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                for (const inp of inputs) {
+                    if (inp.EntityName) {
+                        queriedEntities.push(inp.EntityName);
+                    }
+                }
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_A,
+                                                    DisplayName: 'Henri Dubois',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'Deals') {
+                                    return {
+                                        Success: false,
+                                        TotalRowCount: 0,
+                                        Results: [],
+                                        ErrorMessage: 'Permission denied on Deals',
+                                    };
+                                }
+                                return {
+                                    Success: false,
+                                    TotalRowCount: 0,
+                                    Results: [],
+                                    ErrorMessage: `Entity ${inp.EntityName} not found in metadata`,
+                                };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        // Case A: Workspace with ONLY BizApps Common installed (Deals and Event Registrations absent from metadata)
+        const commonOnlyProvider = {
+            Entities: [{ ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' }],
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ_BizApps_Common: People'
+                    ? { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' }
+                    : undefined
+            ),
+            CurrentUser: TEST_USER,
+        } as unknown as GraphQLDataProvider;
+
+        const compCommonOnly = createComponent();
+        compCommonOnly.ngOnInit();
+        await vi.waitFor(() => expect(compCommonOnly.IsBootstrapped).toBe(true));
+        attachSignedInProvider(compCommonOnly, commonOnlyProvider);
+        compCommonOnly.ConnectedServerUrl = 'https://api.example.com/graphql';
+        Reflect.set(compCommonOnly, 'installedAppNames', ['BizApps Common']);
+
+        await compCommonOnly.ScanActiveTab();
+        expect(compCommonOnly.PageDossier?.MatchedInMJ).toBe(true);
+        expect(queriedEntities).not.toContain('Deals');
+        expect(queriedEntities).not.toContain('Event Registrations');
+        expect(compCommonOnly.VisibleDossierFacets).toEqual([]);
+        expect(compCommonOnly.HeroSecondaryMetric.Value).not.toBe('Unavailable');
+        expect(compCommonOnly.IsFacetEntityInstalled('Deals')).toBe(false);
+        expect(compCommonOnly.IsFacetEntityInstalled('Event Registrations')).toBe(false);
+        compCommonOnly.ngOnDestroy();
+
+        // Case B: Workspace with Deals installed (real query failure -> Unavailable) and Event Registrations NOT installed (skipped)
+        queriedEntities.length = 0;
+        const withDealsProvider = {
+            Entities: [
+                { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' },
+                { ID: '99999999-9999-4999-8999-999999999999', Name: 'Deals' },
+            ],
+            EntityByName: vi.fn((name: string) => {
+                if (name === 'MJ_BizApps_Common: People') {
+                    return { ID: TEST_ENTITY_ID, Name: 'MJ_BizApps_Common: People' };
+                }
+                if (name === 'Deals') {
+                    return { ID: '99999999-9999-4999-8999-999999999999', Name: 'Deals' };
+                }
+                return undefined;
+            }),
+            CurrentUser: TEST_USER,
+        } as unknown as GraphQLDataProvider;
+
+        const compWithDeals = createComponent();
+        compWithDeals.ngOnInit();
+        await vi.waitFor(() => expect(compWithDeals.IsBootstrapped).toBe(true));
+        attachSignedInProvider(compWithDeals, withDealsProvider);
+        compWithDeals.ConnectedServerUrl = 'https://api.example.com/graphql';
+        Reflect.set(compWithDeals, 'installedAppNames', ['BizApps Common', 'BizApps Sales']);
+
+        await compWithDeals.ScanActiveTab();
+        expect(queriedEntities).toContain('Deals');
+        expect(queriedEntities).not.toContain('Event Registrations');
+        expect(compWithDeals.VisibleDossierFacets.length).toBe(1);
+        expect(compWithDeals.VisibleDossierFacets[0].Header).toBe('Deals');
+        expect(compWithDeals.VisibleDossierFacets[0].Badge).toBe('Unavailable');
+        expect(compWithDeals.HeroSecondaryMetric.Value).toBe('Unavailable');
+        compWithDeals.ngOnDestroy();
     });
 });

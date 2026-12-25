@@ -1183,4 +1183,200 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 6 F-2: clicking #mj-btn-quick-full-record on a matched LinkedIn person opens routable /resource/record/:entity/:id URL',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-f2-full-record-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+
+                const personRecordId = '33333333-3333-4333-8333-333333333333';
+                await page.route('**/auth/login-screen*', async (route) => {
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({}),
+                    });
+                });
+                await page.route('**/graphql', async (route) => {
+                    const postData = route.request().postData() ?? '';
+                    const parsed = JSON.parse(postData || '{}') as {
+                        query?: string;
+                        variables?: { input?: Array<{ EntityName?: string }> };
+                    };
+                    const gql = parsed.query ?? '';
+                    if (gql.includes('__typename')) {
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({ data: { __typename: 'Query' } }),
+                        });
+                        return;
+                    }
+                    if (/\bRunViews\s*\(/.test(gql)) {
+                        const inputs = parsed.variables?.input ?? [];
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({
+                                data: {
+                                    RunViews: inputs.map((inp) => {
+                                        if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: 1,
+                                                Results: [
+                                                    {
+                                                        Data: JSON.stringify({
+                                                            ID: 'cm-henri-1',
+                                                            PersonID: personRecordId,
+                                                            Person: 'Henri Dubois',
+                                                            ContactType: 'LinkedIn',
+                                                            Value: 'https://www.linkedin.com/in/henri-dubois',
+                                                        }),
+                                                    },
+                                                ],
+                                            };
+                                        }
+                                        if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: 1,
+                                                Results: [
+                                                    {
+                                                        Data: JSON.stringify({
+                                                            ID: personRecordId,
+                                                            DisplayName: 'Henri Dubois',
+                                                        }),
+                                                    },
+                                                ],
+                                            };
+                                        }
+                                        return { Success: true, TotalRowCount: 0, Results: [] };
+                                    }),
+                                },
+                            }),
+                        });
+                        return;
+                    }
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ data: {} }),
+                    });
+                });
+
+                await page.addInitScript(
+                    ({ srvPort }: { srvPort: number }) => {
+                        const w = window as MockTestWindow & { __openedUrls?: string[] };
+                        w.__openedUrls = [];
+                        w.chrome = {
+                            storage: {
+                                local: {
+                                    get: (_k: string[], cb: (v: Record<string, unknown>) => void) =>
+                                        cb({
+                                            mj_ext_auth_session: {
+                                                Provider: 'Portal Handoff',
+                                                IdToken:
+                                                    'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDB9.sig',
+                                                UserName: 'Alice',
+                                                Email: 'alice@example.com',
+                                                GraphQLUrl: `http://127.0.0.1:${srvPort}/graphql`,
+                                                ExplorerOrigin: 'https://explorer.example.com',
+                                            },
+                                        }),
+                                    set: () => {},
+                                    remove: () => {},
+                                },
+                                onChanged: { addListener: () => {} },
+                            },
+                            tabs: {
+                                query: async () => [
+                                    { id: 1, active: true, url: 'https://www.linkedin.com/in/henri-dubois' },
+                                ],
+                                sendMessage: async () => ({
+                                    Url: 'https://www.linkedin.com/in/henri-dubois',
+                                    Title: 'Henri Dubois - Master Affineur | LinkedIn',
+                                    Hostname: 'www.linkedin.com',
+                                    ViewportWidth: 1280,
+                                    ViewportHeight: 800,
+                                    InteractiveElements: [],
+                                    VisibleTextExcerpt: 'Henri Dubois',
+                                    OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+                                    SchemaOrgEntities: [],
+                                    MetaTags: {},
+                                    CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+                                    IsAuthOrMfaScreen: false,
+                                    ActiveBackend: 'content-script',
+                                    CapturedAtIso: new Date().toISOString(),
+                                }),
+                                create: async (opts: { url?: string }) => {
+                                    if (opts.url) {
+                                        w.__openedUrls!.push(opts.url);
+                                    }
+                                    return { id: 2, url: opts.url };
+                                },
+                                onActivated: { addListener: () => {} },
+                                onUpdated: { addListener: () => {} },
+                            },
+                            runtime: {
+                                getURL: (p: string) => `chrome-extension://test/${p}`,
+                                onMessage: { addListener: () => {} },
+                            },
+                        };
+                    },
+                    { srvPort: port }
+                );
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+                await page.waitForSelector('#mj-btn-quick-full-record', { timeout: 10000 });
+                await page.waitForFunction(
+                    () => document.body.innerText.includes('Matched on LinkedIn'),
+                    null,
+                    { timeout: 10000 }
+                );
+
+                await page.click('#mj-btn-quick-full-record');
+                await page.waitForFunction(
+                    () =>
+                        ((window as unknown as { __openedUrls?: string[] }).__openedUrls?.length ?? 0) > 0,
+                    null,
+                    { timeout: 5000 }
+                );
+
+                const openedUrls = await page.evaluate(
+                    () => (window as unknown as { __openedUrls?: string[] }).__openedUrls ?? []
+                );
+                const expectedOrigin = (
+                    res.PrimaryResult.BrandProfile.DefaultPortalUrl || 'http://localhost:4201'
+                ).replace(/\/+$/, '');
+                expect(openedUrls).toEqual([
+                    `${expectedOrigin}/resource/record/${encodeURIComponent('MJ_BizApps_Common: People')}/${encodeURIComponent(personRecordId)}`,
+                ]);
+                expect(pageErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });

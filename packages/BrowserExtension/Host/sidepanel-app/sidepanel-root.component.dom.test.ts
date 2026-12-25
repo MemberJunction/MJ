@@ -6924,7 +6924,7 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             ]);
             panel.OnOpenEntityRecordFromChat({ entityName: 'Order Lines', compositeKey: ck });
             expect(tabsCreate).toHaveBeenCalledWith({
-                url: `${panel.ExplorerOrigin}/?entity=Order%20Lines&recordId=${encodeURIComponent(ck.ToCompactURLSegment())}`,
+                url: `${panel.ExplorerOrigin}/resource/record/Order%20Lines/${encodeURIComponent(ck.ToCompactURLSegment())}`,
             });
 
             const wildcardDossier = panel['extractLivePageSignals']({
