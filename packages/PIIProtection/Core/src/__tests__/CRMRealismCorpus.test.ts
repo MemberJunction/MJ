@@ -15,6 +15,7 @@ describe('CRM & MemberJunction Realism Corpus', () => {
             `EntityID=${entityId} RecordID=${recordId} UserID=${userId}`,
             'Release v6.3.0-edge.7 deployed on 2026-12-25 (build 1.2.3.4, localhost 127.0.0.1)',
             'Invoice #442910384 for conference venues Canopy, Betty, More Cheese in Alexandria.',
+            'Use Bearer authentication for the API; the standard bearer Jonathan spoke at the keynote.',
             'Metadata ref: @lookup:MJ: Action Categories.Name=Security and CSS @media (min-width: 600px).',
             'Member contact: member.support@association.org | Phone: (703) 555-0199 | SSN: 123-45-6789.',
             'Key leak in ticket: ghp_1234567890abcdefghij1234567890abcd',
@@ -32,6 +33,7 @@ describe('CRM & MemberJunction Realism Corpus', () => {
         expect(result.RedactedText).toContain('2026-12-25');
         expect(result.RedactedText).toContain('Invoice #442910384');
         expect(result.RedactedText).toContain('Canopy, Betty, More Cheese in Alexandria');
+        expect(result.RedactedText).toContain('Use Bearer authentication for the API; the standard bearer Jonathan spoke');
         expect(result.RedactedText).toContain('@lookup:MJ: Action Categories.Name=Security');
         expect(result.RedactedText).toContain('@media');
         expect(result.RedactedText).toContain('127.0.0.1');

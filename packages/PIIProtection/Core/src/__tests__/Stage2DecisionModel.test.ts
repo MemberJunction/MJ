@@ -540,4 +540,77 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(results[1].HasPII).toBe(true);
         expect(results[1].Spans[0].EntityType).toBe('PERSON');
     });
+
+    it('runs candidate verification for verify-only models under both AmbiguousOnly and Always when only Stage-1-backed types are requested (F-2)', async () => {
+        const verifySpy = vi.fn(async (candidates: readonly { CandidateIndex: number }[]) =>
+            candidates.map((c) => ({
+                CandidateIndex: c.CandidateIndex,
+                IsPII: true,
+                Confidence: 0.95,
+                LogOdds: 2.94,
+            }))
+        );
+        const verifyOnlyModel: IPIIDecisionModel = {
+            Name: 'SkyfallVerifyOnlyMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: false,
+            TrustTier: 'Local',
+            VerifyCandidates: verifySpy,
+        };
+        const engine = new PIIProtectionEngine({ Stage2Model: verifyOnlyModel });
+
+        for (const mode of ['AmbiguousOnly', 'Always'] as const) {
+            verifySpy.mockClear();
+            const res = await engine.Redact('ref 123456789', {
+                EntityTypes: ['US_SSN'],
+                EnableStage2: mode,
+                Stage2FailureMode: 'FailClosed',
+            });
+            expect(res.RedactedText, `Mode ${mode} should redact confirmed SSN`).toBe('ref [REDACTED_US_SSN]');
+            expect(res.Stage2Used, `Mode ${mode} Stage2Used`).toBe(true);
+            expect(res.Stage2Degraded, `Mode ${mode} Stage2Degraded`).toBe(false);
+            expect(verifySpy).toHaveBeenCalledTimes(1);
+        }
+
+        // High-confidence Stage-1 hit under Always + verify-only model + FailClosed does not fail for missing extraction
+        verifySpy.mockClear();
+        const highConf = await engine.Redact('SSN 123-45-6789', {
+            EntityTypes: ['US_SSN'],
+            EnableStage2: 'Always',
+            Stage2FailureMode: 'FailClosed',
+        });
+        expect(highConf.RedactedText).toBe('SSN [REDACTED_US_SSN]');
+        expect(highConf.Stage2Degraded).toBe(false);
+        expect(verifySpy).not.toHaveBeenCalled();
+
+        // When an unbacked semantic type IS requested, verify-only model STILL fails closed
+        await expect(
+            engine.Redact('Patient Jane Doe', {
+                Profile: 'HIPAA_SafeHarbor',
+                EnableStage2: 'Always',
+            })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+        // When a model DOES support extraction, EnableStage2: 'Always' runs BOTH verification and opportunistic extraction
+        const fullVerifySpy = vi.fn(async (candidates: readonly { CandidateIndex: number }[]) =>
+            candidates.map((c) => ({ CandidateIndex: c.CandidateIndex, IsPII: true, Confidence: 0.95 }))
+        );
+        const fullExtractSpy = vi.fn(async (req: { Texts: readonly string[] }) => req.Texts.map(() => []));
+        const fullModel: IPIIDecisionModel = {
+            Name: 'FullModelMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            VerifyCandidates: fullVerifySpy,
+            ExtractSpans: fullExtractSpy,
+        };
+        const fullEngine = new PIIProtectionEngine({ Stage2Model: fullModel });
+        const fullRes = await fullEngine.Redact('ref 123456789', {
+            EntityTypes: ['US_SSN'],
+            EnableStage2: 'Always',
+        });
+        expect(fullRes.RedactedText).toBe('ref [REDACTED_US_SSN]');
+        expect(fullVerifySpy).toHaveBeenCalledTimes(1);
+        expect(fullExtractSpy).toHaveBeenCalledTimes(1);
+    });
 });

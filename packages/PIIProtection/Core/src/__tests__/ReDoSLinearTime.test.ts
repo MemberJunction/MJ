@@ -22,6 +22,8 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         { Name: '98 KB match-dense 14,000 short emails (F-15)', Input: 'a@b.co '.repeat(14_000) },
         { Name: '100 KB match-dense public IPs (F-15)', Input: '8.8.8.8 '.repeat(12_500) },
         { Name: '100 KB match-dense NANP phones (F-15)', Input: '703-555-0199 '.repeat(7_700) },
+        { Name: '80 KB match-dense Unicode/IDN emails (F-4)', Input: 'é@ü.рф '.repeat(10_000) },
+        { Name: '96 KB ZWSP-suffixed email flood (F-5)', Input: 'a@b.co\u200b1 '.repeat(10_000) },
     ];
 
     for (const testCase of adversarialCases) {

@@ -324,4 +324,119 @@ describe('ScrubStructuredPayload', () => {
         expect(optedOut.ScrubbedData.card).toBe(4111111111111111);
         expect(optedOut.RedactionCount).toBe(0);
     });
+
+    it('redacts formatted phones and ITINs even when field names contain negative context words like invoice/order/ticket/port/issue (F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            invoiceTo: '555-234-5678',
+            orderPhone: '(555) 234-5678',
+            ticketCallback: '+442079460958',
+            portContact: '555-234-5678',
+            issueReporterPhone: '555-234-5678',
+            invoiceTaxId: '912-70-1234',
+            orderNumber: '123456789', // Bare 9-digit number under 'order' remains unredacted
+        };
+
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData.invoiceTo).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.orderPhone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.ticketCallback).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.portContact).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.issueReporterPhone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.invoiceTaxId).toBe('[REDACTED_US_ITIN]');
+        expect(res.ScrubbedData.orderNumber).toBe('123456789');
+        expect(res.RedactionCount).toBe(6);
+    });
+
+    it('preserves own __proto__ keys as data properties without polluting output prototypes across normal, AllowPaths, and ForceRedactPaths cloning (F-6)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. Standard rebuildClonedValue path
+        const parsed = JSON.parse('{"__proto__":{"isAdmin":true,"email":"jane@example.org"},"a":1}') as Record<
+            string,
+            unknown
+        >;
+        const res = await engine.ScrubStructured(parsed);
+        expect(Object.getPrototypeOf(res.ScrubbedData)).toBe(Object.prototype);
+        expect('isAdmin' in res.ScrubbedData).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(res.ScrubbedData, '__proto__')).toBe(true);
+        expect(Object.keys(res.ScrubbedData)).toEqual(['__proto__', 'a']);
+        const ownProto = Object.getOwnPropertyDescriptor(res.ScrubbedData, '__proto__')?.value as Record<
+            string,
+            unknown
+        >;
+        expect(ownProto).toEqual({ isAdmin: true, email: '[REDACTED_EMAIL_ADDRESS]' });
+
+        // 2. AllowPaths cloneUntouchedValue path
+        const allowedInput = JSON.parse('{"wrapped":{"__proto__":{"isAdmin":true},"x":1}}') as {
+            wrapped: Record<string, unknown>;
+        };
+        const allowedRes = await engine.ScrubStructured(allowedInput, { AllowPaths: ['wrapped'] });
+        expect(Object.getPrototypeOf(allowedRes.ScrubbedData.wrapped)).toBe(Object.prototype);
+        expect('isAdmin' in allowedRes.ScrubbedData.wrapped).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(allowedRes.ScrubbedData.wrapped, '__proto__')).toBe(true);
+        expect(Object.keys(allowedRes.ScrubbedData.wrapped)).toEqual(['__proto__', 'x']);
+
+        // 3. ForceRedactPaths serializeForcedValue path
+        const forcedInput = JSON.parse('{"wrapped":{"__proto__":{"isAdmin":true},"a":1}}') as {
+            wrapped: Record<string, unknown>;
+        };
+        const forcedRes = await engine.ScrubStructured(forcedInput, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['wrapped'],
+        });
+        expect(typeof forcedRes.ScrubbedData.wrapped).toBe('string');
+        const restored = engine.Rehydrate(String(forcedRes.ScrubbedData.wrapped), forcedRes.Vault!).Text;
+        expect(restored).toBe('{"__proto__":{"isAdmin":true},"a":1}');
+    });
+
+    it('keeps reversible ForceRedactPaths tokens idempotent across multi-pass scrubbing with a shared vault while still redacting foreign tokens (F-8)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // Pass 1 vaults 'abc' under the shared vault
+        const pass1 = await engine.ScrubStructured(
+            { n: 'abc' },
+            { Mode: 'pseudonymize', ForceRedactPaths: ['n'] }
+        );
+        expect(pass1.ScrubbedData.n).toBe('[[PII:CUSTOM_FORCED_REDACTION_1]]');
+        expect(pass1.RedactionCount).toBe(1);
+        expect(pass1.Vault).toBeDefined();
+
+        // Pass 2 with the SAME vault returns the owned token unchanged so rehydration restores 'abc'
+        const pass2 = await engine.ScrubStructured(pass1.ScrubbedData, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['n'],
+            Vault: pass1.Vault,
+        });
+        expect(pass2.ScrubbedData.n).toBe('[[PII:CUSTOM_FORCED_REDACTION_1]]');
+        expect(pass2.RedactionCount).toBe(0);
+        expect(pass2.TouchedPaths).toEqual([]);
+        expect(pass1.Vault!.Size).toBe(1);
+        expect(engine.Rehydrate(pass2.ScrubbedData.n, pass1.Vault!).Text).toBe('abc');
+
+        // A token NOT owned by the active vault (fresh vault) is NOT skipped
+        const foreignPass = await engine.ScrubStructured(pass1.ScrubbedData, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['n'],
+        });
+        expect(foreignPass.ScrubbedData.n).toBe('[[PII:CUSTOM_FORCED_REDACTION_2]]');
+        expect(foreignPass.RedactionCount).toBe(1);
+
+        // Partial text containing an owned token is NOT skipped
+        const mixedPass = await engine.ScrubStructured(
+            { n: `prefix ${pass1.ScrubbedData.n}` },
+            { Mode: 'pseudonymize', ForceRedactPaths: ['n'], Vault: pass1.Vault }
+        );
+        expect(mixedPass.ScrubbedData.n).toBe('[[PII:CUSTOM_FORCED_REDACTION_2]]');
+        expect(mixedPass.RedactionCount).toBe(1);
+
+        // Irreversible mode still overwrites the owned token
+        const irreversiblePass = await engine.ScrubStructured(pass1.ScrubbedData, {
+            Mode: 'redact',
+            ForceRedactPaths: ['n'],
+            Vault: pass1.Vault,
+        });
+        expect(irreversiblePass.ScrubbedData.n).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(irreversiblePass.RedactionCount).toBe(1);
+    });
 });

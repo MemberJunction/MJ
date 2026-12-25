@@ -537,4 +537,210 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         const narrowed = customEngine.DetectSync('id EMP-1234 SSN 123-45-6789', { EntityTypes: ['US_SSN'] });
         expect(narrowed.Spans.map((s) => s.EntityType)).toEqual(['US_SSN']);
     });
+
+    it('keeps formatted phones and validated ITINs redacted near issue/order/ticket/invoice/port words while penalizing bare runs (F-1)', async () => {
+        const formattedCases: Array<{ Input: string; Expected: string; EntityType: 'PHONE_NUMBER' | 'US_ITIN' }> = [
+            {
+                Input: 'I have an issue logging in, reach me at 555-234-5678',
+                Expected: 'I have an issue logging in, reach me at [REDACTED_PHONE_NUMBER]',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Input: 'My order never arrived, reach me at 555-234-5678 please',
+                Expected: 'My order never arrived, reach me at [REDACTED_PHONE_NUMBER] please',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Input: 'Ticket 4411: customer number is (555) 234-5678',
+                Expected: 'Ticket 4411: customer number is [REDACTED_PHONE_NUMBER]',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Input: 'Order 12, WhatsApp +442079460958',
+                Expected: 'Order 12, WhatsApp [REDACTED_PHONE_NUMBER]',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Input: 'Port 443 timeout, callback 555-234-5678',
+                Expected: 'Port 443 timeout, callback [REDACTED_PHONE_NUMBER]',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Input: 'Invoice for John, 912-70-1234',
+                Expected: 'Invoice for John, [REDACTED_US_ITIN]',
+                EntityType: 'US_ITIN',
+            },
+            {
+                Input: 'Issue 9, order 12, ticket 3, port 8080: 912-70-1234',
+                Expected: 'Issue 9, order 12, ticket 3, port 8080: [REDACTED_US_ITIN]',
+                EntityType: 'US_ITIN',
+            },
+        ];
+
+        for (const tc of formattedCases) {
+            const syncDetect = engine.DetectSync(tc.Input);
+            expect(syncDetect.HasPII, `DetectSync missed: ${tc.Input}`).toBe(true);
+            expect(syncDetect.Spans[0].EntityType).toBe(tc.EntityType);
+
+            const hipaaSync = engine.RedactSync(tc.Input, { Profile: 'HIPAA_SafeHarbor' });
+            expect(hipaaSync.RedactedText, `HIPAA RedactSync missed: ${tc.Input}`).toBe(tc.Expected);
+
+            const asyncRedact = await engine.Redact(tc.Input);
+            expect(asyncRedact.RedactedText, `Async Redact missed: ${tc.Input}`).toBe(tc.Expected);
+            expect(asyncRedact.Stage2Degraded).toBe(false);
+        }
+
+        // Bare 9-digit numeric runs STILL receive the full negative penalty
+        for (const bare of [
+            'Issue 123456789 logged',
+            'Order 123456789 shipped',
+            'Ticket 123456789 closed',
+            'Invoice 123456789 paid',
+            'Port 123456789 listening',
+        ]) {
+            expect(engine.DetectSync(bare).HasPII, `Bare run should not match: ${bare}`).toBe(false);
+        }
+    });
+
+    it('detects IPv6 addresses adjacent to leading and trailing delimiter colons (F-3)', () => {
+        expect(engine.RedactSync('client 2001:4860:4860::8888: connection refused').RedactedText).toBe(
+            'client [REDACTED_IP_ADDRESS]: connection refused'
+        );
+        expect(engine.RedactSync('ip:2001:4860:4860::8888').RedactedText).toBe('ip:[REDACTED_IP_ADDRESS]');
+        expect(engine.RedactSync('ip:2001:4860:4860::8888: connection refused').RedactedText).toBe(
+            'ip:[REDACTED_IP_ADDRESS]: connection refused'
+        );
+        // Full 39-char canonical IPv6 wrapped in delimiter colons (raw run length 41 -> trimmed 39)
+        expect(engine.RedactSync('ip:2001:0db8:85a3:0000:0000:8a2e:0370:7334: ok').RedactedText).toBe(
+            'ip:[REDACTED_IP_ADDRESS]: ok'
+        );
+        // Trailing `::` is preserved while leading delimiter `:` is trimmed
+        expect(engine.RedactSync('ip:2001:db8::').RedactedText).toBe('ip:[REDACTED_IP_ADDRESS]');
+        // Loopback with trailing colon when loopback detection is enabled
+        expect(engine.RedactSync('::1: refused', { IgnoreLoopbackAndPrivateIPs: false }).RedactedText).toBe(
+            '[REDACTED_IP_ADDRESS]: refused'
+        );
+
+        // Invalid triple colon and alphanumeric-attached forms stay unredacted
+        expect(engine.DetectSync('bad 2001:4860:4860:::8888 host2001:4860:4860::8888: 2001:4860:4860::8888z').HasPII).toBe(
+            false
+        );
+    });
+
+    it('detects Unicode, combining-mark, IDN, and apostrophe/atext emails while trimming surrounding quotes (F-4)', () => {
+        const cases: Array<{ Input: string; Expected: string; Raw: string }> = [
+            { Input: 'josé@example.com', Expected: '[REDACTED_EMAIL_ADDRESS]', Raw: 'josé@example.com' },
+            { Input: 'jane@münchen.de', Expected: '[REDACTED_EMAIL_ADDRESS]', Raw: 'jane@münchen.de' },
+            { Input: 'josé.garcia@example.com', Expected: '[REDACTED_EMAIL_ADDRESS]', Raw: 'josé.garcia@example.com' },
+            { Input: "o'brien@example.com", Expected: '[REDACTED_EMAIL_ADDRESS]', Raw: "o'brien@example.com" },
+            {
+                Input: 'jose\u0301.garcia@mu\u0308nchen.de',
+                Expected: '[REDACTED_EMAIL_ADDRESS]',
+                Raw: 'jose\u0301.garcia@mu\u0308nchen.de',
+            },
+            {
+                Input: 'пользователь@пример.рф',
+                Expected: '[REDACTED_EMAIL_ADDRESS]',
+                Raw: 'пользователь@пример.рф',
+            },
+            { Input: '田中@例え.jp', Expected: '[REDACTED_EMAIL_ADDRESS]', Raw: '田中@例え.jp' },
+            {
+                Input: "Contact patrick.o'connor@münchen.de today",
+                Expected: 'Contact [REDACTED_EMAIL_ADDRESS] today',
+                Raw: "patrick.o'connor@münchen.de",
+            },
+            {
+                Input: 'Reach r&d+alerts#1@example.com or a!b$c^d~e@example.org',
+                Expected: 'Reach [REDACTED_EMAIL_ADDRESS] or [REDACTED_EMAIL_ADDRESS]',
+                Raw: 'r&d+alerts#1@example.com',
+            },
+            { Input: "Contact 'a@b.com' please", Expected: "Contact '[REDACTED_EMAIL_ADDRESS]' please", Raw: 'a@b.com' },
+            {
+                Input: "Email 'o'brien@example.com' now",
+                Expected: "Email '[REDACTED_EMAIL_ADDRESS]' now",
+                Raw: "o'brien@example.com",
+            },
+            { Input: 'Use `a@b.com` here', Expected: 'Use `[REDACTED_EMAIL_ADDRESS]` here', Raw: 'a@b.com' },
+            { Input: 'Bold **jane@example.com** text', Expected: 'Bold **[REDACTED_EMAIL_ADDRESS]** text', Raw: 'jane@example.com' },
+            { Input: 'email=josé@münchen.de', Expected: 'email=[REDACTED_EMAIL_ADDRESS]', Raw: 'josé@münchen.de' },
+            { Input: '😀josé@münchen.de', Expected: '😀[REDACTED_EMAIL_ADDRESS]', Raw: 'josé@münchen.de' },
+        ];
+
+        for (const tc of cases) {
+            const detect = engine.DetectSync(tc.Input, { IncludeRawValue: true });
+            expect(detect.HasPII, `Missed email in: ${tc.Input}`).toBe(true);
+            expect(detect.Spans[0].RawValue, `Wrong raw slice for: ${tc.Input}`).toBe(tc.Raw);
+
+            const redacted = engine.RedactSync(tc.Input);
+            expect(redacted.RedactedText, `Wrong redaction for: ${tc.Input}`).toBe(tc.Expected);
+        }
+
+        // Pseudonymize vaults the complete apostrophe & Unicode addresses cleanly
+        const pseudo = engine.RedactSync("Contact o'brien@example.com and josé.garcia@münchen.de", {
+            Mode: 'pseudonymize',
+        });
+        expect(pseudo.RedactedText).toBe('Contact [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_2]]');
+        expect(engine.Rehydrate(pseudo.RedactedText, pseudo.Vault!).Text).toBe(
+            "Contact o'brien@example.com and josé.garcia@münchen.de"
+        );
+    });
+
+    it('does not redact ordinary prose after bearer while still redacting structured tokens and Authorization headers (F-7)', async () => {
+        const negativeProse = [
+            'Use Bearer authentication for the API',
+            'the standard bearer Jonathan spoke',
+            'the standard bearer Jonathan.',
+            'Use BEARER CREDENTIALS with oauth',
+            'Authorization header uses Bearer authentication',
+        ];
+
+        for (const prose of negativeProse) {
+            expect(engine.RedactSync(prose).RedactedText, `False positive on: ${prose}`).toBe(prose);
+            expect(engine.RedactSync(prose, { Profile: 'CredentialsOnly' }).RedactedText).toBe(prose);
+            expect(engine.RedactSync(prose, { Profile: 'HIPAA_SafeHarbor' }).RedactedText).toBe(prose);
+            const asyncRes = await engine.Redact(prose, { Stage2FailureMode: 'FailClosed' });
+            expect(asyncRes.RedactedText).toBe(prose);
+            expect(asyncRes.Stage2Degraded).toBe(false);
+        }
+
+        const positiveCredentials: Array<{ Input: string; Expected: string }> = [
+            {
+                Input: 'Authorization: Bearer secretwordtoken',
+                Expected: 'Authorization: Bearer [REDACTED_BEARER_TOKEN]',
+            },
+            {
+                Input: 'Proxy-Authorization: Bearer secretwordtoken',
+                Expected: 'Proxy-Authorization: Bearer [REDACTED_BEARER_TOKEN]',
+            },
+            {
+                Input: '"Authorization": "Bearer secretwordtoken"',
+                Expected: '"Authorization": "Bearer [REDACTED_BEARER_TOKEN]"',
+            },
+            {
+                Input: 'Authorization=Bearer secretwordtoken',
+                Expected: 'Authorization=Bearer [REDACTED_BEARER_TOKEN]',
+            },
+            {
+                Input: 'Send Authorization: Bearer secretwordtoken.',
+                Expected: 'Send Authorization: Bearer [REDACTED_BEARER_TOKEN].',
+            },
+            {
+                Input: 'Use Bearer token123456 for API',
+                Expected: 'Use Bearer [REDACTED_BEARER_TOKEN] for API',
+            },
+            {
+                Input: 'Use Bearer opaque_secret_token for API',
+                Expected: 'Use Bearer [REDACTED_BEARER_TOKEN] for API',
+            },
+            {
+                Input: 'Use Bearer aBcDeFgHiJkLmN for API',
+                Expected: 'Use Bearer [REDACTED_BEARER_TOKEN] for API',
+            },
+        ];
+
+        for (const tc of positiveCredentials) {
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Missed bearer token in: ${tc.Input}`).toBe(tc.Expected);
+        }
+    });
 });

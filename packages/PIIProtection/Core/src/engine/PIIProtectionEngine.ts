@@ -252,15 +252,16 @@ export class PIIProtectionEngine {
         });
 
         const verificationTickets = this.collectVerificationTickets(docs);
-        const extractDocIndices = this.collectExtractDocIndices(docs);
+        const { RequiredDocIndices, ExtractDocIndices } = this.collectExtractDocPlan(docs);
         const verifyRequired = verificationTickets.length > 0;
-        const extractRequired = extractDocIndices.length > 0;
+        const extractRequired = RequiredDocIndices.length > 0;
+        const shouldRunExtract = ExtractDocIndices.length > 0;
 
-        if (!verifyRequired && !extractRequired) {
+        if (!verifyRequired && !shouldRunExtract) {
             return docs.map((doc) => this.finalizeDetectResult(doc, false, false));
         }
 
-        const activeDocIndices = this.collectActiveDocIndices(verificationTickets, extractDocIndices);
+        const activeDocIndices = this.collectActiveDocIndices(verificationTickets, ExtractDocIndices);
         const failureMode = this.resolveBatchFailureMode(docs, activeDocIndices);
         const effectiveTimeoutMs = this.resolveBatchTimeoutMs(docs, activeDocIndices);
         const activeSignals = this.collectActiveSignals(docs, activeDocIndices);
@@ -283,9 +284,9 @@ export class PIIProtectionEngine {
             await this.executeStage2Batch(
                 docs,
                 verificationTickets,
-                extractDocIndices,
+                ExtractDocIndices,
                 verifyRequired,
-                extractRequired,
+                shouldRunExtract,
                 effectiveTimeoutMs,
                 activeSignals
             );
@@ -561,8 +562,22 @@ export class PIIProtectionEngine {
         return tickets;
     }
 
-    private collectExtractDocIndices(docs: readonly Stage1DocState[]): number[] {
-        const indices: number[] = [];
+    /**
+     * Plans Stage-2 span extraction:
+     * - Required ONLY when a document requests an unbacked semantic/PHI type.
+     * - Opportunistic under `EnableStage2: 'Always'` with Stage-1-backed types when the configured
+     *   model supports span extraction, so verify-only models still run candidate verification cleanly.
+     */
+    private collectExtractDocPlan(docs: readonly Stage1DocState[]): {
+        RequiredDocIndices: number[];
+        ExtractDocIndices: number[];
+    } {
+        const canExtract = Boolean(
+            this.stage2Model?.SupportsSpanExtraction && typeof this.stage2Model.ExtractSpans === 'function'
+        );
+        const requiredDocIndices: number[] = [];
+        const extractDocIndices: number[] = [];
+
         for (let i = 0; i < docs.length; i++) {
             const doc = docs[i];
             if (doc.OriginalText.length === 0 || doc.Policy.Stage2Mode === 'Off') {
@@ -571,11 +586,14 @@ export class PIIProtectionEngine {
             const hasUnbackedSemanticType = doc.Policy.Stage2ExtractEntityTypes.some(
                 (t) => IsSemanticEntityType(t) && !this.hasStage1RecognizerFor(t)
             );
-            if (doc.Policy.Stage2Mode === 'Always' || hasUnbackedSemanticType) {
-                indices.push(i);
+            if (hasUnbackedSemanticType) {
+                requiredDocIndices.push(i);
+                extractDocIndices.push(i);
+            } else if (doc.Policy.Stage2Mode === 'Always' && canExtract) {
+                extractDocIndices.push(i);
             }
         }
-        return indices;
+        return { RequiredDocIndices: requiredDocIndices, ExtractDocIndices: extractDocIndices };
     }
 
     private collectActiveDocIndices(

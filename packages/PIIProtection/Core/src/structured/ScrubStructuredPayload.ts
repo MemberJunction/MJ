@@ -167,6 +167,16 @@ function appendArrayCanonicalKey(parentKey: string, index: number): string {
     return parentKey.length > 0 ? `${parentKey}|${seg}` : seg;
 }
 
+/** Defines an own enumerable/writable/configurable data property without triggering `Object.prototype.__proto__` setters. */
+function defineSafeDataProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+    Object.defineProperty(target, key, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+    });
+}
+
 /** Converts any non-null JS value (including numbers, bigints, dates, and cyclic subtrees) into a safe string for forced redaction. */
 function serializeForcedValue(value: unknown): string {
     if (typeof value === 'string') {
@@ -209,7 +219,7 @@ function serializeForcedValue(value: unknown): string {
             } else {
                 const rec: Record<string, unknown> = {};
                 for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-                    rec[k] = sanitizeForJson(v);
+                    defineSafeDataProperty(rec, k, sanitizeForJson(v));
                 }
                 out = rec;
             }
@@ -303,12 +313,10 @@ function cloneUntouchedValue(
     } else {
         const outObj: Record<string, unknown> = {};
         for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-            outObj[key] = cloneUntouchedValue(
-                propVal,
-                joinObjectPath(currentPath, key),
-                depth + 1,
-                ancestors,
-                ctx
+            defineSafeDataProperty(
+                outObj,
+                key,
+                cloneUntouchedValue(propVal, joinObjectPath(currentPath, key), depth + 1, ancestors, ctx)
             );
         }
         cloned = outObj;
@@ -510,6 +518,21 @@ interface RebuildContext {
 
 /** Applies unconditional forced redaction to any non-null value (primitive, Date, RegExp, or subtree). */
 function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildContext): string {
+    const { Operator, Config } = resolveOperatorAndVault(
+        FORCED_REDACTION_ENTITY_TYPE,
+        ctx.Options,
+        ctx.Registry,
+        ctx.VaultState
+    );
+    // Preserve idempotency when re-scrubbing a reversible token already owned by the active vault.
+    if (
+        typeof value === 'string' &&
+        Operator.IsReversible &&
+        ctx.VaultState.Vault &&
+        ctx.VaultState.Vault.ResolveToken(value) !== undefined
+    ) {
+        return value;
+    }
     const serialized = serializeForcedValue(value);
     const forcedSpan: PIISpan = {
         Start: 0,
@@ -518,12 +541,6 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
         Score: 1,
         Priority: 100,
     };
-    const { Operator, Config } = resolveOperatorAndVault(
-        FORCED_REDACTION_ENTITY_TYPE,
-        ctx.Options,
-        ctx.Registry,
-        ctx.VaultState
-    );
     ctx.RedactionCount++;
     ctx.TouchedPaths.add(currentPath);
     ctx.EntityCounts[FORCED_REDACTION_ENTITY_TYPE] =
@@ -597,13 +614,17 @@ function rebuildClonedValue(
     } else {
         const outObj: Record<string, unknown> = {};
         for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-            outObj[key] = rebuildClonedValue(
-                propVal,
-                appendObjectCanonicalKey(canonicalKey, key),
-                joinObjectPath(currentPath, key),
-                depth + 1,
-                ancestors,
-                ctx
+            defineSafeDataProperty(
+                outObj,
+                key,
+                rebuildClonedValue(
+                    propVal,
+                    appendObjectCanonicalKey(canonicalKey, key),
+                    joinObjectPath(currentPath, key),
+                    depth + 1,
+                    ancestors,
+                    ctx
+                )
             );
         }
         cloned = outObj;

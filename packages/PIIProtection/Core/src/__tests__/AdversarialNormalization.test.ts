@@ -164,4 +164,60 @@ describe('OffsetMappedNormalizer & Adversarial Evasion Matrix', () => {
             expect(res.RedactedText, `Failed zero-width boundary case: ${JSON.stringify(tc.Input)}`).toBe(tc.Expected);
         }
     });
+
+    it('detects emails followed by zero-width characters and digits/cards in a single idempotent pass while supporting interior ZWSP (F-5)', () => {
+        const cases: Array<{ Input: string; Expected: string; ExpectedCount: number }> = [
+            {
+                Input: 'jane@x.com\u200b2024',
+                Expected: '[REDACTED_EMAIL_ADDRESS]\u200b2024',
+                ExpectedCount: 1,
+            },
+            {
+                Input: 'jane@x.com\u200b4111 1111 1111 1111',
+                Expected: '[REDACTED_EMAIL_ADDRESS]\u200b[REDACTED_CREDIT_CARD]',
+                ExpectedCount: 2,
+            },
+            {
+                Input: 'jane@x.com\u200b123-45-6789',
+                Expected: '[REDACTED_EMAIL_ADDRESS]\u200b[REDACTED_US_SSN]',
+                ExpectedCount: 2,
+            },
+            {
+                Input: 'jane@x.co\u200bm',
+                Expected: '[REDACTED_EMAIL_ADDRESS]',
+                ExpectedCount: 1,
+            },
+            {
+                Input: 'ja\u200bne@ex\u200bample.co\u200bm\u200b2024',
+                Expected: '[REDACTED_EMAIL_ADDRESS]\u200b2024',
+                ExpectedCount: 1,
+            },
+            {
+                Input: 'jane@a.sub\u200b1.example.com',
+                Expected: '[REDACTED_EMAIL_ADDRESS]',
+                ExpectedCount: 1,
+            },
+            {
+                Input: `jane@x.com\u200b${'1'.repeat(80)}`,
+                Expected: `[REDACTED_EMAIL_ADDRESS]\u200b${'1'.repeat(80)}`,
+                ExpectedCount: 1,
+            },
+            {
+                Input: 'josé@münchen.de\u200b2024',
+                Expected: '[REDACTED_EMAIL_ADDRESS]\u200b2024',
+                ExpectedCount: 1,
+            },
+        ];
+
+        for (const tc of cases) {
+            const pass1 = engine.RedactSync(tc.Input);
+            expect(pass1.RedactedText, `Single-pass failed for ${JSON.stringify(tc.Input)}`).toBe(tc.Expected);
+            expect(pass1.RedactionCount).toBe(tc.ExpectedCount);
+
+            // Strict idempotency on second pass
+            const pass2 = engine.RedactSync(pass1.RedactedText);
+            expect(pass2.RedactedText).toBe(pass1.RedactedText);
+            expect(pass2.RedactionCount).toBe(0);
+        }
+    });
 });

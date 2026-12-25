@@ -37,6 +37,10 @@ const MIN_CREDIT_CARD_DIGITS = 13; // Shortest valid Visa/PAN length
 const MAX_CREDIT_CARD_DIGITS = 19; // ISO/IEC 7812 maximum PAN length
 const MAX_CREDIT_CARD_GROUPS = 6; // Real formatted PANs use at most 5 groups (e.g. 4-4-4-4-3); 6 bounds adversarial single-digit floods
 
+const UNICODE_LETTER_REGEX = /^\p{L}$/u;
+const UNICODE_DIGIT_REGEX = /^\p{N}$/u;
+const UNICODE_COMBINING_MARK_REGEX = /^\p{M}$/u;
+
 const IGNORED_AT_DIRECTIVES: readonly string[] = [
     'lookup:',
     'parent:',
@@ -64,19 +68,78 @@ function isAsciiAlnum(code: number): boolean {
     return isAsciiDigit(code) || isAsciiLetter(code);
 }
 
-function isEmailLocalChar(code: number): boolean {
+function isAsciiEmailAtextSpecial(code: number): boolean {
     return (
-        isAsciiAlnum(code) ||
-        code === 0x2e || // .
-        code === 0x5f || // _
+        code === 0x21 || // !
+        code === 0x23 || // #
+        code === 0x24 || // $
         code === 0x25 || // %
+        code === 0x26 || // &
+        code === 0x2a || // *
         code === 0x2b || // +
-        code === 0x2d // -
+        code === 0x2d || // -
+        code === 0x2e || // .
+        code === 0x5e || // ^
+        code === 0x5f || // _
+        code === 0x7e // ~
     );
 }
 
-function isEmailDomainChar(code: number): boolean {
-    return isAsciiAlnum(code) || code === 0x2e || code === 0x2d;
+/** Reads the UTF-16 code point slice starting at `pos`, keeping surrogate pairs intact. */
+function readCharAt(text: string, pos: number): { Slice: string; Length: number; Code: number } {
+    const code = text.charCodeAt(pos);
+    if (code >= 0xd800 && code <= 0xdbff && pos + 1 < text.length) {
+        const low = text.charCodeAt(pos + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+            return { Slice: text.slice(pos, pos + 2), Length: 2, Code: code };
+        }
+    }
+    return { Slice: text[pos], Length: 1, Code: code };
+}
+
+/** Reads the UTF-16 code point slice ending immediately before `endPos`, keeping surrogate pairs intact. */
+function readCharBefore(text: string, endPos: number): { Start: number; Slice: string; Code: number } {
+    const lastIdx = endPos - 1;
+    const code = text.charCodeAt(lastIdx);
+    if (code >= 0xdc00 && code <= 0xdfff && lastIdx > 0) {
+        const high = text.charCodeAt(lastIdx - 1);
+        if (high >= 0xd800 && high <= 0xdbff) {
+            return { Start: lastIdx - 1, Slice: text.slice(lastIdx - 1, endPos), Code: high };
+        }
+    }
+    return { Start: lastIdx, Slice: text[lastIdx], Code: code };
+}
+
+function isUnicodeWordChar(slice: string): boolean {
+    return (
+        UNICODE_LETTER_REGEX.test(slice) ||
+        UNICODE_DIGIT_REGEX.test(slice) ||
+        UNICODE_COMBINING_MARK_REGEX.test(slice)
+    );
+}
+
+function isUnicodeLabelStartChar(slice: string): boolean {
+    return UNICODE_LETTER_REGEX.test(slice) || UNICODE_DIGIT_REGEX.test(slice);
+}
+
+function isUnicodeLetterOrMarkChar(slice: string): boolean {
+    return UNICODE_LETTER_REGEX.test(slice) || UNICODE_COMBINING_MARK_REGEX.test(slice);
+}
+
+function isEmailWordAt(text: string, pos: number): boolean {
+    const code = text.charCodeAt(pos);
+    if (code < 0x80) {
+        return isAsciiAlnum(code);
+    }
+    return isUnicodeWordChar(readCharAt(text, pos).Slice);
+}
+
+function isEmailWordBefore(text: string, endPos: number): boolean {
+    const code = text.charCodeAt(endPos - 1);
+    if (code < 0x80) {
+        return isAsciiAlnum(code);
+    }
+    return isUnicodeWordChar(readCharBefore(text, endPos).Slice);
 }
 
 function isHexOrColon(code: number): boolean {
@@ -280,7 +343,7 @@ export class USITINRecognizer implements IPIIRecognizer {
     public readonly PositiveContextWords: readonly string[] = ['itin', 'taxpayer', 'tax id', 'irs'];
     public readonly NegativeContextWords: readonly string[] = DEFAULT_NEGATIVE_CONTEXT_WORDS;
     public readonly ContextBoostDelta = 0.15;
-    public readonly NegativeContextPenalty = 0.30;
+    public readonly NegativeContextPenalty = 0;
 
     private static readonly FORMATTED_ITIN_REGEX = /(9\d{2})([- ])(\d{2})\2(\d{4})/g;
     private static readonly BASE_SCORE = 0.80; // High confidence for IRS middle-group-validated ITIN
@@ -293,7 +356,10 @@ export class USITINRecognizer implements IPIIRecognizer {
             const start = match.index;
             const end = start + match[0].length;
             if (hasCleanTokenBoundaries(normalizedText, start, end, true, context) && ValidateUSITIN(match[0])) {
-                candidates.push(makeCandidate(this, start, end, USITINRecognizer.BASE_SCORE, true));
+                candidates.push({
+                    ...makeCandidate(this, start, end, USITINRecognizer.BASE_SCORE, true),
+                    NegativeContextPenalty: 0,
+                });
             }
             match = USITINRecognizer.FORMATTED_ITIN_REGEX.exec(normalizedText);
         }
@@ -627,8 +693,12 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
     private isIgnoredDirective(text: string, atIdx: number, context?: PIIRecognizerContext): boolean {
         if (atIdx > 0) {
             const prevCode = text.charCodeAt(atIdx - 1);
-            const prevIsUnicodeDash = prevCode === 0x2d && isOriginalUnicodeDash(atIdx - 1, context);
-            if (isEmailLocalChar(prevCode) && !prevIsUnicodeDash) {
+            if (prevCode < 0x80) {
+                const prevIsUnicodeDash = prevCode === 0x2d && isOriginalUnicodeDash(atIdx - 1, context);
+                if ((isAsciiAlnum(prevCode) || isAsciiEmailAtextSpecial(prevCode)) && !prevIsUnicodeDash) {
+                    return false;
+                }
+            } else if (isUnicodeWordChar(readCharBefore(text, atIdx).Slice)) {
                 return false;
             }
         }
@@ -652,31 +722,76 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         return false;
     }
 
+    private isInteriorApostrophe(text: string, apoIdx: number, atIdx: number): boolean {
+        if (apoIdx <= 0 || apoIdx + 1 >= atIdx) {
+            return false;
+        }
+        return isEmailWordBefore(text, apoIdx) && isEmailWordAt(text, apoIdx + 1);
+    }
+
     private findLocalPartStart(text: string, atIdx: number, context?: PIIRecognizerContext): number {
         const minStart = Math.max(0, atIdx - MAX_EMAIL_LOCAL_LENGTH);
-        let pos = atIdx - 1;
-        while (pos >= minStart) {
-            const code = text.charCodeAt(pos);
-            if (!isEmailLocalChar(code) || (code === 0x2d && isOriginalUnicodeDash(pos, context))) {
-                break;
+        let pos = atIdx;
+        while (pos > minStart) {
+            const code = text.charCodeAt(pos - 1);
+            if (code < 0x80) {
+                const charIdx = pos - 1;
+                if (code === 0x2d && isOriginalUnicodeDash(charIdx, context)) {
+                    break;
+                }
+                if (code === 0x27) {
+                    if (!this.isInteriorApostrophe(text, charIdx, atIdx)) {
+                        break;
+                    }
+                    pos = charIdx;
+                    continue;
+                }
+                if (!isAsciiAlnum(code) && !isAsciiEmailAtextSpecial(code)) {
+                    break;
+                }
+                // Stop at consecutive dots ('..') so preceding prose like `Email...jane.doe@example.com` is excluded
+                if (code === 0x2e && pos < atIdx && text.charCodeAt(pos) === 0x2e) {
+                    break;
+                }
+                pos = charIdx;
+            } else {
+                const prev = readCharBefore(text, pos);
+                if (prev.Start < minStart || !isUnicodeWordChar(prev.Slice)) {
+                    break;
+                }
+                pos = prev.Start;
             }
-            // Stop at consecutive dots ('..') so preceding prose like `Email...jane.doe@example.com` is excluded
-            if (code === 0x2e && pos + 1 < atIdx && text.charCodeAt(pos + 1) === 0x2e) {
-                break;
-            }
-            pos--;
         }
-        let start = pos + 1;
-        while (start < atIdx && text.charCodeAt(start) === 0x2e) {
-            start++;
+        return this.trimLeadingLocalChars(text, pos, atIdx);
+    }
+
+    /** Trims leading dots, surrounding quotes, or orphaned combining marks from the local-part start. */
+    private trimLeadingLocalChars(text: string, startPos: number, atIdx: number): number {
+        let start = startPos;
+        while (start < atIdx) {
+            const code = text.charCodeAt(start);
+            if (code < 0x80) {
+                if (code === 0x2e || code === 0x27 || code === 0x60 || code === 0x2a) {
+                    start++;
+                } else {
+                    break;
+                }
+            } else {
+                const ch = readCharAt(text, start);
+                if (UNICODE_COMBINING_MARK_REGEX.test(ch.Slice)) {
+                    start += ch.Length;
+                } else {
+                    break;
+                }
+            }
         }
         return start < atIdx ? start : -1;
     }
 
     /**
      * Scans forward from `atIdx + 1` in strict linear time and returns the end offset of the
-     * longest valid DNS domain prefix (stopping at empty/invalid labels, stripping trailing
-     * hyphens, and dropping trailing non-TLD labels or hyphen suffixes).
+     * longest valid DNS/IDN domain prefix (stopping at empty/invalid labels, stripping trailing
+     * hyphens, dropping trailing non-TLD labels, and honoring stripped zero-width TLD boundaries).
      */
     private findDomainEnd(text: string, atIdx: number, context?: PIIRecognizerContext): number {
         const domainStart = atIdx + 1;
@@ -687,23 +802,29 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
 
         while (pos < maxEnd) {
             const labelStart = pos;
-            if (!isAsciiAlnum(text.charCodeAt(labelStart))) {
+            if (!this.isValidLabelStart(text, labelStart)) {
                 break;
             }
-            const scanned = this.scanDomainLabel(text, labelStart, maxEnd, context);
+            const scanned = this.scanDomainLabel(text, labelStart, maxEnd, domainStart, labelCount, context);
             pos = scanned.End;
-            const hitMaxDomainCut = pos === maxEnd && pos < text.length && isAsciiAlnum(text.charCodeAt(pos));
-            if (scanned.End - labelStart > MAX_EMAIL_LABEL_LENGTH || hitMaxDomainCut) {
-                break;
-            }
+            const hitMaxDomainCut =
+                pos < text.length &&
+                !hasStrippedZeroWidthBefore(pos, context) &&
+                isEmailWordAt(text, pos) &&
+                pos + readCharAt(text, pos).Length > maxEnd;
+            const labelTooLong = scanned.End - labelStart > MAX_EMAIL_LABEL_LENGTH || hitMaxDomainCut;
 
             if (labelCount >= 1) {
-                const candidateEnd = this.extractValidTldPrefixEnd(domainStart, labelStart, scanned);
+                const candidateEnd = !labelTooLong
+                    ? this.extractValidTldPrefixEnd(domainStart, labelStart, scanned)
+                    : -1;
                 if (candidateEnd > 0) {
                     bestEnd = candidateEnd;
+                } else if (scanned.ZeroWidthTldEnd > 0) {
+                    bestEnd = scanned.ZeroWidthTldEnd;
                 }
             }
-            if (scanned.HasTrailingHyphen) {
+            if (labelTooLong || scanned.HasTrailingHyphen) {
                 break;
             }
             labelCount++;
@@ -716,46 +837,135 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         return bestEnd;
     }
 
+    private isValidLabelStart(text: string, pos: number): boolean {
+        const code = text.charCodeAt(pos);
+        if (code < 0x80) {
+            return isAsciiAlnum(code);
+        }
+        return isUnicodeLabelStartChar(readCharAt(text, pos).Slice);
+    }
+
+    private isValidZeroWidthTldPrefix(
+        domainStart: number,
+        labelStart: number,
+        endPos: number,
+        allLetters: boolean,
+        hasLetter: boolean,
+        firstHyphenPos: number
+    ): boolean {
+        const tldLen = endPos - labelStart;
+        return (
+            firstHyphenPos < 0 &&
+            allLetters &&
+            hasLetter &&
+            tldLen >= MIN_TLD_LENGTH &&
+            tldLen <= MAX_TLD_LENGTH &&
+            endPos - domainStart >= 4
+        );
+    }
+
+    /** Classifies the next character in a domain label: returns step length, or 0 to stop scanning. */
+    private classifyDomainChar(
+        text: string,
+        pos: number,
+        context?: PIIRecognizerContext
+    ): { Step: number; Kind: 'stop' | 'hyphen' | 'letter' | 'mark' | 'digit' } {
+        const code = text.charCodeAt(pos);
+        if (code < 0x80) {
+            if (code === 0x2e) {
+                return { Step: 0, Kind: 'stop' };
+            }
+            if (code === 0x2d) {
+                return isOriginalUnicodeDash(pos, context)
+                    ? { Step: 0, Kind: 'stop' }
+                    : { Step: 1, Kind: 'hyphen' };
+            }
+            if (isAsciiLetter(code)) {
+                return { Step: 1, Kind: 'letter' };
+            }
+            if (isAsciiDigit(code)) {
+                return { Step: 1, Kind: 'digit' };
+            }
+            return { Step: 0, Kind: 'stop' };
+        }
+        const ch = readCharAt(text, pos);
+        if (!isUnicodeWordChar(ch.Slice)) {
+            return { Step: 0, Kind: 'stop' };
+        }
+        if (UNICODE_LETTER_REGEX.test(ch.Slice)) {
+            return { Step: ch.Length, Kind: 'letter' };
+        }
+        if (UNICODE_COMBINING_MARK_REGEX.test(ch.Slice)) {
+            return { Step: ch.Length, Kind: 'mark' };
+        }
+        return { Step: ch.Length, Kind: 'digit' };
+    }
+
     private scanDomainLabel(
         text: string,
         labelStart: number,
         maxEnd: number,
+        domainStart: number,
+        labelCount: number,
         context?: PIIRecognizerContext
     ): {
         End: number;
         FirstHyphenPos: number;
         AllLetters: boolean;
         AllLettersBeforeHyphen: boolean;
+        HasLetter: boolean;
+        HasLetterBeforeHyphen: boolean;
         HasTrailingHyphen: boolean;
+        ZeroWidthTldEnd: number;
     } {
         let pos = labelStart;
         let firstHyphenPos = -1;
         let allLetters = true;
         let allLettersBeforeHyphen = true;
+        let hasLetter = false;
+        let hasLetterBeforeHyphen = false;
+        let zeroWidthTldEnd = -1;
+
         while (pos < maxEnd) {
-            const code = text.charCodeAt(pos);
-            if (code === 0x2e || !isEmailDomainChar(code) || (code === 0x2d && isOriginalUnicodeDash(pos, context))) {
+            if (
+                labelCount >= 1 &&
+                pos > labelStart &&
+                hasStrippedZeroWidthBefore(pos, context) &&
+                this.isValidZeroWidthTldPrefix(domainStart, labelStart, pos, allLetters, hasLetter, firstHyphenPos)
+            ) {
+                zeroWidthTldEnd = pos;
+            }
+            const next = this.classifyDomainChar(text, pos, context);
+            if (next.Kind === 'stop' || pos + next.Step > maxEnd) {
                 break;
             }
-            if (code === 0x2d) {
+            if (next.Kind === 'hyphen') {
                 if (firstHyphenPos < 0) {
                     firstHyphenPos = pos;
                 }
                 allLetters = false;
-            } else if (!isAsciiLetter(code)) {
+            } else if (next.Kind === 'letter') {
+                hasLetter = true;
+                if (firstHyphenPos < 0) {
+                    hasLetterBeforeHyphen = true;
+                }
+            } else if (next.Kind === 'digit') {
                 allLetters = false;
                 if (firstHyphenPos < 0) {
                     allLettersBeforeHyphen = false;
                 }
             }
-            pos++;
+            pos += next.Step;
         }
         return {
             End: pos,
             FirstHyphenPos: firstHyphenPos,
             AllLetters: allLetters,
             AllLettersBeforeHyphen: allLettersBeforeHyphen,
+            HasLetter: hasLetter,
+            HasLetterBeforeHyphen: hasLetterBeforeHyphen,
             HasTrailingHyphen: pos > labelStart && text.charCodeAt(pos - 1) === 0x2d,
+            ZeroWidthTldEnd: zeroWidthTldEnd,
         };
     }
 
@@ -767,13 +977,17 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
             FirstHyphenPos: number;
             AllLetters: boolean;
             AllLettersBeforeHyphen: boolean;
+            HasLetter: boolean;
+            HasLetterBeforeHyphen: boolean;
         }
     ): number {
         const candidateEnd = scanned.FirstHyphenPos < 0 ? scanned.End : scanned.FirstHyphenPos;
         const lettersOnly = scanned.FirstHyphenPos < 0 ? scanned.AllLetters : scanned.AllLettersBeforeHyphen;
+        const hasLetter = scanned.FirstHyphenPos < 0 ? scanned.HasLetter : scanned.HasLetterBeforeHyphen;
         const tldLen = candidateEnd - labelStart;
         if (
             lettersOnly &&
+            hasLetter &&
             tldLen >= MIN_TLD_LENGTH &&
             tldLen <= MAX_TLD_LENGTH &&
             candidateEnd - domainStart >= 4
@@ -827,16 +1041,36 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         if (labelCount < 2) {
             return false;
         }
-        const tldLen = lastLabelEnd - lastLabelStart;
+        return this.isValidTldRange(text, lastLabelStart, lastLabelEnd);
+    }
+
+    private isValidTldRange(text: string, tldStart: number, tldEnd: number): boolean {
+        const tldLen = tldEnd - tldStart;
         if (tldLen < MIN_TLD_LENGTH || tldLen > MAX_TLD_LENGTH) {
             return false;
         }
-        for (let i = lastLabelStart; i < lastLabelEnd; i++) {
-            if (!isAsciiLetter(text.charCodeAt(i))) {
-                return false;
+        let hasLetter = false;
+        let i = tldStart;
+        while (i < tldEnd) {
+            const code = text.charCodeAt(i);
+            if (code < 0x80) {
+                if (!isAsciiLetter(code)) {
+                    return false;
+                }
+                hasLetter = true;
+                i++;
+            } else {
+                const ch = readCharAt(text, i);
+                if (!isUnicodeLetterOrMarkChar(ch.Slice)) {
+                    return false;
+                }
+                if (!UNICODE_COMBINING_MARK_REGEX.test(ch.Slice)) {
+                    hasLetter = true;
+                }
+                i += ch.Length;
             }
         }
-        return true;
+        return hasLetter;
     }
 }
 
@@ -850,7 +1084,7 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
     ];
     public readonly NegativeContextWords: readonly string[] = DEFAULT_NEGATIVE_CONTEXT_WORDS;
     public readonly ContextBoostDelta = 0.14;
-    public readonly NegativeContextPenalty = 0.30;
+    public readonly NegativeContextPenalty = 0;
 
     private static readonly E164_REGEX = /\+[1-9]\d{6,14}/g;
     private static readonly NANP_REGEX = /(?:\+?1[-. \t])?(?:\([2-9]\d{2}\)[-. \t]?\n?|[2-9]\d{2}[-. \t]\n?)[2-9]\d{2}[-. \t]\n?\d{4}/g;
@@ -876,7 +1110,10 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
             const start = match.index;
             const end = start + match[0].length;
             if (this.isValidPhoneMatch(text, start, end, match[0], context)) {
-                out.push(makeCandidate(this, start, end, PhoneNumberRecognizer.BASE_SCORE, false));
+                out.push({
+                    ...makeCandidate(this, start, end, PhoneNumberRecognizer.BASE_SCORE, false),
+                    NegativeContextPenalty: 0,
+                });
             }
             match = regex.exec(text);
         }
@@ -974,11 +1211,36 @@ export class IPAddressRecognizer implements IPIIRecognizer {
                 }
                 i++;
             }
-            if (colonCount >= 2 && i - start >= 2 && i - start <= 39 && this.hasCleanIPBoundary(text, start, i, context)) {
-                const token = text.slice(start, i);
+            let candStart = start;
+            let candEnd = i;
+            // Trim a single leading or trailing delimiter colon that is not part of `::`
+            if (
+                candEnd - candStart >= 2 &&
+                text.charCodeAt(candStart) === 0x3a &&
+                text.charCodeAt(candStart + 1) !== 0x3a
+            ) {
+                candStart++;
+                colonCount--;
+            }
+            if (
+                candEnd - candStart >= 2 &&
+                text.charCodeAt(candEnd - 1) === 0x3a &&
+                text.charCodeAt(candEnd - 2) !== 0x3a
+            ) {
+                candEnd--;
+                colonCount--;
+            }
+            const candLen = candEnd - candStart;
+            if (
+                colonCount >= 2 &&
+                candLen >= 2 &&
+                candLen <= 39 &&
+                this.hasCleanIPBoundary(text, candStart, candEnd, context)
+            ) {
+                const token = text.slice(candStart, candEnd);
                 const check = ValidateIPv6(token);
                 if (check.Valid && (!context.IgnoreLoopbackAndPrivateIPs || !check.IsLoopbackOrPrivate)) {
-                    out.push(makeCandidate(this, start, i, IPAddressRecognizer.BASE_SCORE, true));
+                    out.push(makeCandidate(this, candStart, candEnd, IPAddressRecognizer.BASE_SCORE, true));
                 }
             }
         }

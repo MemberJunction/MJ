@@ -8,6 +8,10 @@ import type { IPIIRecognizer, PIIRawCandidate } from './IPIIRecognizer.js';
 
 const MIN_JWT_SEGMENT_LENGTH = 11; // Minimum length of a valid base64url-encoded JSON JWT header/payload (`eyJ...`)
 const MIN_JWT_SIGNATURE_LENGTH = 8; // Minimum length of a JWT signature segment
+const MIN_BEARER_TOKEN_LENGTH = 8; // Minimum token length after HTTP `Bearer ` prefix
+const MIN_MIXED_CASE_ALPHA_TOKEN_LENGTH = 12; // Shortest purely alphabetic mixed-case string treated as high-entropy token
+const MIN_MIXED_CASE_TRANSITIONS = 3; // Case flips separating random alpha tokens (`aBcDeFgHiJkL`) from camelCase/TitleCase prose
+const AUTH_HEADER_LOOKBEHIND_CHARS = 32; // Window directly preceding `Bearer ` to detect `Authorization:` header syntax
 
 function makeCredentialCandidate(
     recognizer: IPIIRecognizer,
@@ -138,7 +142,9 @@ export class BearerTokenRecognizer implements IPIIRecognizer {
     public readonly NegativeContextPenalty = 0;
 
     private static readonly BEARER_REGEX = /\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,})/gi;
-    private static readonly BASE_SCORE = 0.96; // Explicit HTTP Bearer credential scheme
+    private static readonly AUTH_HEADER_PREFIX_REGEX = /(?:^|[\s,{["'(;-])authorization["']?\s*[:=]\s*["']?$/i;
+    private static readonly HIGH_CONFIDENCE_SCORE = 0.96; // Explicit HTTP Bearer credential with token structure or Authorization header
+    private static readonly PROSE_WORD_SCORE = 0.30; // Purely alphabetic dictionary-like word without Authorization header (below all profile thresholds)
 
     public Detect(normalizedText: string): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
@@ -146,11 +152,53 @@ export class BearerTokenRecognizer implements IPIIRecognizer {
         let match = BearerTokenRecognizer.BEARER_REGEX.exec(normalizedText);
         while (match !== null) {
             const tokenStart = match.index + match[1].length;
-            const tokenEnd = tokenStart + match[2].length;
-            candidates.push(makeCredentialCandidate(this, tokenStart, tokenEnd, BearerTokenRecognizer.BASE_SCORE));
+            let rawToken = match[2];
+            while (rawToken.endsWith('.')) {
+                rawToken = rawToken.slice(0, -1);
+            }
+            if (rawToken.length >= MIN_BEARER_TOKEN_LENGTH) {
+                const tokenEnd = tokenStart + rawToken.length;
+                const highConfidence =
+                    this.isTokenLike(rawToken) || this.followsAuthorizationHeader(normalizedText, match.index);
+                if (highConfidence) {
+                    candidates.push(
+                        makeCredentialCandidate(this, tokenStart, tokenEnd, BearerTokenRecognizer.HIGH_CONFIDENCE_SCORE)
+                    );
+                } else {
+                    candidates.push({
+                        ...makeCredentialCandidate(this, tokenStart, tokenEnd, BearerTokenRecognizer.PROSE_WORD_SCORE),
+                        ContextBoostDelta: 0,
+                    });
+                }
+            }
             match = BearerTokenRecognizer.BEARER_REGEX.exec(normalizedText);
         }
         return candidates;
+    }
+
+    private followsAuthorizationHeader(text: string, bearerStart: number): boolean {
+        const prefixStart = Math.max(0, bearerStart - AUTH_HEADER_LOOKBEHIND_CHARS);
+        return BearerTokenRecognizer.AUTH_HEADER_PREFIX_REGEX.test(text.slice(prefixStart, bearerStart));
+    }
+
+    private isTokenLike(token: string): boolean {
+        let caseTransitions = 0;
+        let prevCase = 0; // 1 = upper, -1 = lower
+        for (let i = 0; i < token.length; i++) {
+            const code = token.charCodeAt(i);
+            const isUpper = code >= 0x41 && code <= 0x5a;
+            const isLower = code >= 0x61 && code <= 0x7a;
+            if (!isUpper && !isLower) {
+                // Any ASCII digit or token punctuation (`._~+/=-`) confirms structured token
+                return true;
+            }
+            const currCase = isUpper ? 1 : -1;
+            if (prevCase !== 0 && currCase !== prevCase) {
+                caseTransitions++;
+            }
+            prevCase = currCase;
+        }
+        return token.length >= MIN_MIXED_CASE_ALPHA_TOKEN_LENGTH && caseTransitions >= MIN_MIXED_CASE_TRANSITIONS;
     }
 }
 
