@@ -6988,3 +6988,101 @@ describe('Cycle 13 review fixes (F-1, F-2, F-3)', () => {
     expect(uiRes.Output?.Success).toBe(true);
   });
 });
+
+describe('Cycle 14 review fixes (F-1)', () => {
+  it.each([10, 0])(
+    'F-1 (Cycle 14): parallel Promise.all SendOrReply with MaxAutoSendsPerHour = 1 and UndoWindowSeconds = %i queues/sends exactly one and routes the other to Pending Approval',
+    async (undoWindowSeconds) => {
+      process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+      const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+      vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+      vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+      const dispatched: Array<{ Subject: string }> = [];
+      const fakeDriver = {
+        DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
+          dispatched.push({ Subject: req.Subject });
+          return {
+            Success: true,
+            ProviderMessageID: `prov-f1-c14-w${undoWindowSeconds}-${dispatched.length}`,
+            SentAt: new Date().toISOString(),
+          };
+        }),
+        ResolveReplyAudience: (recipients: Array<{ Address: string; Role: string; IsExternal: boolean }>, secret: string) => ({
+          Recipients: recipients,
+          HasExternalRecipient: recipients.some((r) => r.IsExternal),
+          AudienceHash: ComputeAudienceHash(
+            recipients.map((r) => ({ Address: r.Address, Role: r.Role as 'To' | 'Cc' | 'Bcc', IsExternal: r.IsExternal })),
+            secret,
+          ),
+        }),
+      };
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+      vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(fakeDriver as never);
+
+      const alice = makeUser();
+      const tables: Record<string, FakeRecord[]> = {
+        'MJ: Inbox Governance Policies': [
+          makePolicy({
+            UndoWindowSeconds: undoWindowSeconds,
+            AllowInternalAutoSend: true,
+            MaxAutoSendsPerHour: 1,
+          }) as unknown as FakeRecord,
+        ],
+        'MJ: Inbox Channel Types': [
+          { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        ],
+        'MJ: Inbox Accounts': [
+          { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+        ],
+        'MJ: Inbox Threads': [],
+        'MJ: Inbox Messages': [],
+        'MJ: AI Agent Requests': [],
+      };
+      const provider = createStrictInMemoryProvider({ tables });
+
+      const [resA, resB] = await Promise.all([
+        svc.SendOrReply(provider, alice, {
+          AccountID: ACCOUNT_ID,
+          MessageKind: 'Original',
+          Recipients: [{ Address: 'teammate@example.org', Role: 'To', IsExternal: false }],
+          Subject: 'Parallel Auto Send A',
+          BodyPlainText: 'First parallel message',
+          TrustedAgentID: AGENT_ID,
+          TrustedAgentRunID: AGENT_RUN_ID,
+          ForceAgentGovernance: true,
+        }),
+        svc.SendOrReply(provider, alice, {
+          AccountID: ACCOUNT_ID,
+          MessageKind: 'Original',
+          Recipients: [{ Address: 'teammate@example.org', Role: 'To', IsExternal: false }],
+          Subject: 'Parallel Auto Send B',
+          BodyPlainText: 'Second parallel message',
+          TrustedAgentID: AGENT_ID,
+          TrustedAgentRunID: AGENT_RUN_ID,
+          ForceAgentGovernance: true,
+        }),
+      ]);
+
+      const expectedPrimaryState = undoWindowSeconds === 0 ? 'Sent' : 'Queued Undo';
+      const states = [resA.OutboxState, resB.OutboxState].sort();
+      expect(states).toEqual(['Pending Approval', expectedPrimaryState].sort());
+      expect(resA.Success).toBe(true);
+      expect(resB.Success).toBe(true);
+      expect(tables['MJ: AI Agent Requests']).toHaveLength(1);
+
+      if (undoWindowSeconds > 0) {
+        expect(fakeDriver.DispatchMessage).not.toHaveBeenCalled();
+        const flushed = await svc.FlushDueOutboxMessages(
+          provider,
+          alice,
+          new Date(Date.now() + (undoWindowSeconds + 5) * 1000),
+        );
+        expect(flushed).toBe(1);
+      }
+
+      expect(fakeDriver.DispatchMessage).toHaveBeenCalledTimes(1);
+      expect(dispatched).toHaveLength(1);
+    },
+  );
+});

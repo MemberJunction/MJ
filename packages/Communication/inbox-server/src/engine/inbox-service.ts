@@ -98,11 +98,18 @@ const ONE_HOUR_MS = 60 * 60 * 1000; // sliding 60-minute cap for MaxAutoSendsPer
 /** Default priority assigned when saving a rule without an explicit priority. */
 const DEFAULT_RULE_PRIORITY = 100; // allows Org Lock/Default rules to precede user rules cleanly
 
-/** In-process per-message mutex preventing cancel/flush and concurrent dispatch races. */
+/**
+ * In-process per-key mutex preventing cancel/flush races, concurrent dispatch races,
+ * and per-user agent-send cap (`agent-send:<userId>`) check-then-act races.
+ *
+ * NOTE: This lock only serializes callers within a single Node/MJAPI process.
+ * It does NOT coordinate across multiple MJAPI replicas sharing the same database;
+ * multi-replica deployments require a distributed lock or an atomic DB reservation.
+ */
 const messageLocks = new Map<string, Promise<unknown>>();
 
-async function withMessageLock<T>(messageId: string, fn: () => Promise<T>): Promise<T> {
-  const key = messageId.toLowerCase();
+async function withMessageLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const key = lockKey.toLowerCase();
   const prev = messageLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
@@ -1208,120 +1215,166 @@ export class InboxService {
     const normalizedBody = NormalizeCanonicalText(input.BodyPlainText);
 
     const isAgentInitiated = Boolean(input.TrustedAgentRunID || input.TrustedAgentID || input.ForceAgentGovernance);
-    const recentAgentSends = isAgentInitiated
-      ? await this.countAgentSendsLastHour(provider, user, { IncludeInFlight: true })
-      : 0;
-    const decision = EvaluateSendGovernance(
-      resolvedPolicy,
-      account.ChannelTypeID,
-      hasExternal,
-      recentAgentSends,
-      isAgentInitiated,
-    );
-
-    // Channel allowlist is strictly enforced for ALL senders (human AND agent).
-    if (!decision.ChannelAllowed) {
-      return {
-        Success: false,
-        OutboxState: 'None',
-        AudienceHash: audienceHash,
-        ErrorMessage: decision.Reasons.join(' ') || 'Channel type is not permitted by active governance policy.',
-      };
-    }
-
-    // TOCTOU guardrail: external human sends MUST provide a matching ExpectedAudienceHash
-    // AND ExternalAcknowledged = true. Any supplied hash must match server-computed live hash.
-    if (input.ExpectedAudienceHash && !VerifyAudienceHash(recipients, input.ExpectedAudienceHash, this.hmacSecret)) {
-      return {
-        Success: false,
-        OutboxState: 'None',
-        AudienceHash: audienceHash,
-        ErrorMessage: 'Audience changed since preview (AudienceHash TOCTOU check failed). Please re-review recipients.',
-      };
-    }
-    if (!isAgentInitiated && hasExternal) {
-      if (!input.ExpectedAudienceHash) {
-        return {
-          Success: false,
-          OutboxState: 'None',
-          AudienceHash: audienceHash,
-          ErrorMessage: 'External sends require ExpectedAudienceHash from thread/compose preview.',
-        };
-      }
-      if (!input.ExternalAcknowledged) {
-        return {
-          Success: false,
-          OutboxState: 'None',
-          AudienceHash: audienceHash,
-          ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
-        };
-      }
-    }
-
-    const activeThread =
-      existingThread ??
-      (await this.createOutboundThread(provider, user, account, normalizedSubject, normalizedBody, hasExternal));
-    if (!activeThread) {
-      return { Success: false, OutboxState: 'None', ErrorMessage: 'Failed to create outbound thread.' };
-    }
-
-    const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
-    msg.ID = randomUUID();
-    msg.ThreadID = activeThread.ID;
-    msg.AccountID = account.ID;
-    msg.OwnerUserID = user.ID;
-    msg.ProviderMessageID = `pending-out-${randomUUID()}`;
-    msg.Direction = 'Outbound';
-    msg.MessageKind = input.MessageKind;
-    msg.SourceChannelKind = DeriveSourceChannelKind(channelType);
-    msg.SenderName = user.Name;
-    msg.SenderAddress = account.AddressOrHandle ?? user.Email;
-    msg.RecipientsJSON = JSON.stringify(recipients);
-    msg.Subject = normalizedSubject;
-    msg.BodyPlainText = normalizedBody;
-    msg.BodyHTML = input.BodyHTML ?? null;
-    msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
-    msg.SentAt = null;
-    msg.ReceivedAt = new Date();
-    msg.IsRead = true;
-    msg.AudienceHash = audienceHash;
-    msg.ExternalAcknowledged = Boolean(input.ExternalAcknowledged);
-    msg.InitiatedByAgentRunID = input.TrustedAgentRunID ?? null;
-    msg.SendAuthorizedByUserID = isAgentInitiated ? null : user.ID;
-    msg.ActionExecutionLogID = input.ActionExecutionLogID ?? null;
-    msg.GovernanceDecisionJSON = JSON.stringify(decision);
-
-    if (isAgentInitiated && !decision.AllowedToSend) {
-      return this.saveAgentApprovalOrPlainDraft(
-        provider,
-        user,
-        msg,
-        activeThread,
-        account.AccountScope === 'Org Shared',
-        recipients,
-        decision.Reasons,
+    const reserveOutbound = async (): Promise<{
+      EarlyReturn?: InboxSendOutcome;
+      ActiveThread?: MJInboxThreadEntity;
+      MessageID?: string;
+      UndoWindowSeconds?: number;
+      SendsAt?: Date;
+    }> => {
+      const recentAgentSends = isAgentInitiated
+        ? await this.countAgentSendsLastHour(provider, user, { IncludeInFlight: true })
+        : 0;
+      const decision = EvaluateSendGovernance(
+        resolvedPolicy,
+        account.ChannelTypeID,
         hasExternal,
-        audienceHash,
-        input.TrustedAgentID ?? null,
-        input.TrustedAgentRunID ?? null,
+        recentAgentSends,
+        isAgentInitiated,
       );
-    }
 
-    const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
-    const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
-    msg.AuthoredBy = isAgentInitiated ? 'Agent Auto Send' : 'Human';
-    msg.IsDraft = false;
-    msg.OutboxState = 'Queued Undo';
-    msg.OutboxSendsAt = sendsAt;
+      // Channel allowlist is strictly enforced for ALL senders (human AND agent).
+      if (!decision.ChannelAllowed) {
+        return {
+          EarlyReturn: {
+            Success: false,
+            OutboxState: 'None',
+            AudienceHash: audienceHash,
+            ErrorMessage: decision.Reasons.join(' ') || 'Channel type is not permitted by active governance policy.',
+          },
+        };
+      }
 
-    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
-    if (!saved) {
+      // TOCTOU guardrail: external human sends MUST provide a matching ExpectedAudienceHash
+      // AND ExternalAcknowledged = true. Any supplied hash must match server-computed live hash.
+      if (input.ExpectedAudienceHash && !VerifyAudienceHash(recipients, input.ExpectedAudienceHash, this.hmacSecret)) {
+        return {
+          EarlyReturn: {
+            Success: false,
+            OutboxState: 'None',
+            AudienceHash: audienceHash,
+            ErrorMessage: 'Audience changed since preview (AudienceHash TOCTOU check failed). Please re-review recipients.',
+          },
+        };
+      }
+      if (!isAgentInitiated && hasExternal) {
+        if (!input.ExpectedAudienceHash) {
+          return {
+            EarlyReturn: {
+              Success: false,
+              OutboxState: 'None',
+              AudienceHash: audienceHash,
+              ErrorMessage: 'External sends require ExpectedAudienceHash from thread/compose preview.',
+            },
+          };
+        }
+        if (!input.ExternalAcknowledged) {
+          return {
+            EarlyReturn: {
+              Success: false,
+              OutboxState: 'None',
+              AudienceHash: audienceHash,
+              ErrorMessage: 'External recipients detected. Explicit ExternalAcknowledged confirmation is required.',
+            },
+          };
+        }
+      }
+
+      const activeThread =
+        existingThread ??
+        (await this.createOutboundThread(provider, user, account, normalizedSubject, normalizedBody, hasExternal));
+      if (!activeThread) {
+        return { EarlyReturn: { Success: false, OutboxState: 'None', ErrorMessage: 'Failed to create outbound thread.' } };
+      }
+
+      const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
+      msg.ID = randomUUID();
+      msg.ThreadID = activeThread.ID;
+      msg.AccountID = account.ID;
+      msg.OwnerUserID = user.ID;
+      msg.ProviderMessageID = `pending-out-${randomUUID()}`;
+      msg.Direction = 'Outbound';
+      msg.MessageKind = input.MessageKind;
+      msg.SourceChannelKind = DeriveSourceChannelKind(channelType);
+      msg.SenderName = user.Name;
+      msg.SenderAddress = account.AddressOrHandle ?? user.Email;
+      msg.RecipientsJSON = JSON.stringify(recipients);
+      msg.Subject = normalizedSubject;
+      msg.BodyPlainText = normalizedBody;
+      msg.BodyHTML = input.BodyHTML ?? null;
+      msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
+      msg.SentAt = null;
+      msg.ReceivedAt = new Date();
+      msg.IsRead = true;
+      msg.AudienceHash = audienceHash;
+      msg.ExternalAcknowledged = Boolean(input.ExternalAcknowledged);
+      msg.InitiatedByAgentRunID = input.TrustedAgentRunID ?? null;
+      msg.SendAuthorizedByUserID = isAgentInitiated ? null : user.ID;
+      msg.ActionExecutionLogID = input.ActionExecutionLogID ?? null;
+      msg.GovernanceDecisionJSON = JSON.stringify(decision);
+
+      if (isAgentInitiated && !decision.AllowedToSend) {
+        const approvalOutcome = await this.saveAgentApprovalOrPlainDraft(
+          provider,
+          user,
+          msg,
+          activeThread,
+          account.AccountScope === 'Org Shared',
+          recipients,
+          decision.Reasons,
+          hasExternal,
+          audienceHash,
+          input.TrustedAgentID ?? null,
+          input.TrustedAgentRunID ?? null,
+        );
+        return { EarlyReturn: approvalOutcome };
+      }
+
+      const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
+      const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
+      msg.AuthoredBy = isAgentInitiated ? 'Agent Auto Send' : 'Human';
+      msg.IsDraft = false;
+      msg.OutboxState = 'Queued Undo';
+      msg.OutboxSendsAt = sendsAt;
+
+      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      if (!saved) {
+        return {
+          EarlyReturn: {
+            Success: false,
+            OutboxState: 'None',
+            ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to save outbound message.',
+          },
+        };
+      }
+
       return {
-        Success: false,
-        OutboxState: 'None',
-        ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to save outbound message.',
+        ActiveThread: activeThread,
+        MessageID: msg.ID,
+        UndoWindowSeconds: undoWindowSec,
+        SendsAt: sendsAt,
       };
+    };
+
+    // Serialize countAgentSendsLastHour -> governance evaluation -> msg.Save() per user for
+    // agent-initiated sends so parallel Promise.all action calls cannot both pass MaxAutoSendsPerHour.
+    // Immediate dispatch (UndoWindowSeconds === 0) stays outside this lock because the row is already persisted.
+    // Single-process lock only — see note on messageLocks regarding multi-replica MJAPI deployments.
+    const reservation = isAgentInitiated
+      ? await withMessageLock(`agent-send:${user.ID}`, reserveOutbound)
+      : await reserveOutbound();
+
+    if (reservation.EarlyReturn) {
+      return reservation.EarlyReturn;
     }
+
+    if (!reservation.ActiveThread || !reservation.MessageID || !reservation.SendsAt) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'Outbound reservation did not return message details.' };
+    }
+    const activeThread = reservation.ActiveThread;
+    const messageId = reservation.MessageID;
+    const undoWindowSec = reservation.UndoWindowSeconds ?? 0;
+    const sendsAt = reservation.SendsAt;
 
     await this.updateThreadAfterOutbound(
       provider,
@@ -1334,12 +1387,12 @@ export class InboxService {
     // When UndoWindowSeconds === 0, dispatch immediately through the real channel driver
     // instead of marking Sent without calling DispatchMessage.
     if (undoWindowSec === 0) {
-      const dispatchOutcome = await this.claimAndDispatchMessage(provider, user, msg.ID, new Date(), false);
+      const dispatchOutcome = await this.claimAndDispatchMessage(provider, user, messageId, new Date(), false);
       if (!dispatchOutcome.Dispatched) {
         return {
           Success: false,
           ThreadID: activeThread.ID,
-          MessageID: msg.ID,
+          MessageID: messageId,
           OutboxState: dispatchOutcome.OutboxState,
           AudienceHash: audienceHash,
           ErrorMessage: dispatchOutcome.ErrorMessage,
@@ -1348,7 +1401,7 @@ export class InboxService {
       return {
         Success: true,
         ThreadID: activeThread.ID,
-        MessageID: msg.ID,
+        MessageID: messageId,
         OutboxState: 'Sent',
         ProviderMessageID: dispatchOutcome.ProviderMessageID,
         AudienceHash: audienceHash,
@@ -1358,7 +1411,7 @@ export class InboxService {
     return {
       Success: true,
       ThreadID: activeThread.ID,
-      MessageID: msg.ID,
+      MessageID: messageId,
       OutboxState: 'Queued Undo',
       OutboxSendsAt: sendsAt.toISOString(),
       AudienceHash: audienceHash,
@@ -3210,36 +3263,61 @@ export class InboxService {
     const isAgentSend =
       !msg.SendAuthorizedByUserID &&
       (msg.AuthoredBy === 'Agent Auto Send' || Boolean(msg.InitiatedByAgentRunID));
-    const recentAgentSends =
-      isAgentSend && !approvedByHuman
-        ? await this.countAgentSendsLastHour(provider, user, {
-            IncludeInFlight: false,
-            ExcludeMessageID: msg.ID,
-          })
-        : 0;
-    const decision = EvaluateSendGovernance(
-      resolvedPolicy,
-      account.ChannelTypeID,
-      hasExternal,
-      recentAgentSends,
-      isAgentSend && !approvedByHuman,
-    );
+    const checkAndClaim = async (): Promise<{
+      Claimed: boolean;
+      Decision?: ReturnType<typeof EvaluateSendGovernance>;
+      OutboxState?: MJInboxMessageEntity['OutboxState'];
+      ErrorMessage?: string;
+    }> => {
+      const recentAgentSends =
+        isAgentSend && !approvedByHuman
+          ? await this.countAgentSendsLastHour(provider, user, {
+              IncludeInFlight: false,
+              ExcludeMessageID: msg.ID,
+            })
+          : 0;
+      const decision = EvaluateSendGovernance(
+        resolvedPolicy,
+        account.ChannelTypeID,
+        hasExternal,
+        recentAgentSends,
+        isAgentSend && !approvedByHuman,
+      );
 
-    if (!decision.ChannelAllowed || (!approvedByHuman && isAgentSend && !decision.AllowedToSend)) {
-      msg.GovernanceDecisionJSON = JSON.stringify(decision);
-      await this.cancelLoadedMessage(msg, `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`);
+      if (!decision.ChannelAllowed || (!approvedByHuman && isAgentSend && !decision.AllowedToSend)) {
+        msg.GovernanceDecisionJSON = JSON.stringify(decision);
+        await this.cancelLoadedMessage(msg, `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`);
+        return {
+          Claimed: false,
+          OutboxState: 'Cancelled',
+          ErrorMessage: `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`,
+        };
+      }
+
+      // Atomic conditional DB claim -> 'Sending' BEFORE consuming approval or invoking driver (F-1, F-4).
+      const claimed = await this.atomicallyClaimMessageForSend(provider, user, msg, expectedState);
+      if (!claimed) {
+        return { Claimed: false, OutboxState: msg.OutboxState };
+      }
+      return { Claimed: true, Decision: decision };
+    };
+
+    // Lock order invariant: per-message lock (held by caller) -> per-user agent-send lock.
+    // SendOrReply acquires only agent-send:<userId>, so this cannot deadlock.
+    // Single-process lock only — see note on messageLocks regarding multi-replica MJAPI deployments.
+    const claimResult =
+      isAgentSend && !approvedByHuman
+        ? await withMessageLock(`agent-send:${user.ID}`, checkAndClaim)
+        : await checkAndClaim();
+
+    if (!claimResult.Claimed || !claimResult.Decision) {
       return {
         Dispatched: false,
-        OutboxState: 'Cancelled',
-        ErrorMessage: `Dispatch blocked by re-evaluated governance policy: ${decision.Reasons.join(' ')}`,
+        OutboxState: claimResult.OutboxState ?? msg.OutboxState,
+        ErrorMessage: claimResult.ErrorMessage,
       };
     }
-
-    // Atomic conditional DB claim -> 'Sending' BEFORE consuming approval or invoking driver (F-1, F-4).
-    const claimed = await this.atomicallyClaimMessageForSend(provider, user, msg, expectedState);
-    if (!claimed) {
-      return { Dispatched: false, OutboxState: msg.OutboxState };
-    }
+    const decision = claimResult.Decision;
 
     if (beforeDispatch) {
       const gate = await beforeDispatch();
