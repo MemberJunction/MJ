@@ -18,7 +18,7 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "@memberjunction/global": "6.3.0-edge.7",
-    "@xmldom/xmldom": "^0.8.11",
+    "@xmldom/xmldom": "^0.9.12",
     "jsonpath-plus": "^10.3.0",
     "xpath": "^0.0.34"
   },
