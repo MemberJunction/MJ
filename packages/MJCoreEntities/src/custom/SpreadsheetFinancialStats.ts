@@ -138,12 +138,14 @@ function readRequiredNumber(ctx: FinancialStatsEvalContext, idx: number): number
 }
 
 function readOptionalNumber(ctx: FinancialStatsEvalContext, idx: number, fallback: number): number | string {
-    if (!ctx.IsArgProvided(idx)) return fallback;
+    if (idx >= ctx.ArgCount) return fallback;
+    if (!ctx.IsArgProvided(idx)) return 0;
     return ctx.ToNumberOrError(ctx.EvalScalar(idx));
 }
 
 function readOptionalBoolean(ctx: FinancialStatsEvalContext, idx: number, fallback: boolean): boolean | string {
-    if (!ctx.IsArgProvided(idx)) return fallback;
+    if (idx >= ctx.ArgCount) return fallback;
+    if (!ctx.IsArgProvided(idx)) return false;
     return ctx.ToBooleanOrError(ctx.EvalScalar(idx));
 }
 

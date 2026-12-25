@@ -393,6 +393,11 @@ describe('monte-carlo', () => {
     expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.5, LowValue: -1, HighValue: 1 }, 2)).toBe(1);
     expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0, LowValue: -1, HighValue: 1 }, 10)).toBe(-1);
     expect(SampleDistribution({ Kind: 'bernoulli', Probability: 1, LowValue: -1, HighValue: 1 }, -10)).toBe(1);
+    // Regression (F-16): Bernoulli keeps inverse CDF monotone in value even when HighValue < LowValue.
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.3, LowValue: 0, HighValue: -1 }, -2)).toBe(-1);
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.3, LowValue: 0, HighValue: -1 }, 2)).toBe(0);
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0, LowValue: 0, HighValue: -1 }, -2)).toBe(0);
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 1, LowValue: 0, HighValue: -1 }, 2)).toBe(-1);
 
     // Regression (F-5): invalid distribution parameters throw FinancialMathError.
     expect(() => SampleDistribution({ Kind: 'triangular', Min: 0, Mode: 12, Max: 10 }, 0)).toThrow(FinancialMathError);
@@ -421,6 +426,120 @@ describe('monte-carlo', () => {
     const bernCorr = res.DriverRankCorrelations.find((d) => d.DriverId === 'bern')?.SpearmanRho ?? 0;
     expect(normCorr).toBeGreaterThan(0.7);
     expect(bernCorr).toBeGreaterThan(0.7);
+  });
+
+  it('preserves positive correlation between Normal and Bernoulli drivers when HighValue < LowValue (F-16)', () => {
+    const paths = 10_000;
+    const normals: number[] = [];
+    const bernoullis: number[] = [];
+    RunCorrelatedMonteCarlo({
+      Paths: paths,
+      Periods: 1,
+      Seed: 42,
+      ComputeDriverRankCorrelations: false,
+      Drivers: [
+        { Id: 'norm', Name: 'Normal', Distribution: { Kind: 'normal', Mean: 0, StdDev: 1 }, Sign: 1 },
+        { Id: 'bern', Name: 'Loss', Distribution: { Kind: 'bernoulli', Probability: 0.3, LowValue: 0, HighValue: -1 }, Sign: 1 },
+      ],
+      CorrelationMatrix: [
+        [1, 0.9],
+        [0.9, 1],
+      ],
+      EvaluatePeriod: (_t, driverValues, prevCash) => {
+        normals.push(driverValues[0]);
+        bernoullis.push(driverValues[1]);
+        return prevCash + driverValues[0] + driverValues[1];
+      },
+    });
+
+    let sumNB = 0;
+    let lossCount = 0;
+    for (let i = 0; i < paths; i++) {
+      sumNB += normals[i] * bernoullis[i];
+      if (bernoullis[i] === -1) lossCount++;
+    }
+    const meanNB = sumNB / paths;
+    const empiricalP = lossCount / paths;
+    expect(empiricalP).toBeCloseTo(0.3, 1);
+    expect(meanNB).toBeGreaterThan(0.2);
+
+    // Also verify exact analytical expectation at rho = 1 is positive (~+0.3477).
+    let exactSum = 0;
+    for (let i = 0; i < 4_000; i++) {
+      const z = NormSInv((i + 0.5) / 4_000);
+      exactSum += z * SampleDistribution({ Kind: 'bernoulli', Probability: 0.3, LowValue: 0, HighValue: -1 }, z);
+    }
+    expect(exactSum / 4_000).toBeGreaterThan(0.3);
+  });
+
+  it('matches SampleDistribution accurately across PERT shapes including extreme tails (F-18)', () => {
+    const paths = 10_000;
+    const seed = 12345;
+    // Capture the exact Mulberry32 Box-Muller z sequence from a normal(0,1) driver run
+    const zDraws: number[] = [];
+    RunCorrelatedMonteCarlo({
+      Paths: paths,
+      Periods: 1,
+      Seed: seed,
+      ComputeDriverRankCorrelations: false,
+      Drivers: [{ Id: 'z', Name: 'Z', Distribution: { Kind: 'normal', Mean: 0, StdDev: 1 } }],
+      EvaluatePeriod: (_t, dv) => {
+        zDraws.push(dv[0]);
+        return dv[0];
+      },
+    });
+
+    const shapes: Array<{ Min: number; Mode: number; Max: number; Lambda: number }> = [
+      { Min: 0, Mode: 50, Max: 50, Lambda: 4 },
+      { Min: 0, Mode: 0, Max: 50, Lambda: 4 },
+      { Min: 0, Mode: 10, Max: 50, Lambda: 4 },
+      { Min: 0, Mode: 25, Max: 50, Lambda: 4 },
+      { Min: 0, Mode: 1, Max: 50, Lambda: 4 },
+      { Min: 0, Mode: 49, Max: 50, Lambda: 4 },
+    ];
+
+    for (const s of shapes) {
+      const mcValues: number[] = [];
+      RunCorrelatedMonteCarlo({
+        Paths: paths,
+        Periods: 1,
+        Seed: seed,
+        ComputeDriverRankCorrelations: false,
+        Drivers: [{ Id: 'p', Name: 'PERT', Distribution: { Kind: 'pert', ...s } }],
+        EvaluatePeriod: (_t, dv) => {
+          mcValues.push(dv[0]);
+          return dv[0];
+        },
+      });
+      const range = s.Max - s.Min;
+      let maxRelErr = 0;
+      for (let i = 0; i < paths; i++) {
+        const exact = SampleDistribution({ Kind: 'pert', ...s }, zDraws[i]);
+        const relErr = Math.abs(mcValues[i] - exact) / range;
+        if (relErr > maxRelErr) maxRelErr = relErr;
+      }
+      expect(maxRelErr).toBeLessThan(1e-6);
+    }
+
+    // Verify fastNormSCdf accuracy on uniform driver across the same draws
+    const unifValues: number[] = [];
+    RunCorrelatedMonteCarlo({
+      Paths: paths,
+      Periods: 1,
+      Seed: seed,
+      ComputeDriverRankCorrelations: false,
+      Drivers: [{ Id: 'u', Name: 'Uniform', Distribution: { Kind: 'uniform', Min: 0, Max: 1 } }],
+      EvaluatePeriod: (_t, dv) => {
+        unifValues.push(dv[0]);
+        return dv[0];
+      },
+    });
+    let maxUnifErr = 0;
+    for (let i = 0; i < paths; i++) {
+      const err = Math.abs(unifValues[i] - NormSDist(zDraws[i], true));
+      if (err > maxUnifErr) maxUnifErr = err;
+    }
+    expect(maxUnifErr).toBeLessThan(1e-7);
   });
 
   it('matches TroughSummary and CashAtRisk with ComputeDriverRankCorrelations true vs false (F-1)', () => {

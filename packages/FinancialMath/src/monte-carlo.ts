@@ -1,5 +1,5 @@
 import { FinancialMathError } from './errors.js';
-import { NormSDist } from './statistics.js';
+import { NormSDist, NormSInv } from './statistics.js';
 
 /** Symmetry tolerance when validating correlation matrices for Cholesky decomposition. */
 const SYMMETRY_TOLERANCE = 1e-9;
@@ -13,8 +13,30 @@ const BETA_MAX_ITERATIONS = 100;
 const BETA_TOLERANCE = 1e-10;
 /** Binary search steps for inverting the monotone regularized incomplete beta CDF. */
 const BETA_INVERT_STEPS = 48;
-/** Lookup table intervals for precomputed PERT inverse-CDF interpolation (balances speed and < 1e-6 error). */
-const PERT_LUT_INTERVALS = 1024;
+/** Lower standard-normal bound for z-indexed cubic Hermite lookup tables (falls back to exact evaluation outside). */
+const Z_LUT_MIN = -6;
+/** Upper standard-normal bound for z-indexed cubic Hermite lookup tables (falls back to exact evaluation outside). */
+const Z_LUT_MAX = 6;
+/** Interval count for z-indexed cubic Hermite lookup tables (`h = 12/256`; measured max error vs exact: < 1e-8 for Phi(z), < 1e-9 of range for PERT across tested shapes). */
+const Z_LUT_INTERVALS = 256;
+/** Grid spacing `h` for z-indexed cubic Hermite lookup tables. */
+const Z_LUT_STEP = (Z_LUT_MAX - Z_LUT_MIN) / Z_LUT_INTERVALS;
+/** Inverse grid spacing `1 / h` for fast table indexing. */
+const Z_LUT_INV_STEP = 1 / Z_LUT_STEP;
+/** Constant `-0.5 * ln(2 * pi)` for log-space standard normal PDF evaluation. */
+const LOG_INV_SQRT_TWO_PI = -0.918_938_533_204_672_7;
+/** Driver kind tag for normal marginals in the hot simulation loop. */
+const DRIVER_KIND_NORMAL = 0;
+/** Driver kind tag for lognormal marginals in the hot simulation loop. */
+const DRIVER_KIND_LOGNORMAL = 1;
+/** Driver kind tag for uniform marginals in the hot simulation loop. */
+const DRIVER_KIND_UNIFORM = 2;
+/** Driver kind tag for triangular marginals in the hot simulation loop. */
+const DRIVER_KIND_TRIANGULAR = 3;
+/** Driver kind tag for bernoulli marginals in the hot simulation loop. */
+const DRIVER_KIND_BERNOULLI = 4;
+/** Driver kind tag for PERT marginals using a z-indexed cubic Hermite table in the hot loop. */
+const DRIVER_KIND_PERT = 5;
 /** Default number of seeded samples used for Spearman rank sensitivity inside {@link RunTornadoSensitivity}. */
 const DEFAULT_TORNADO_RANK_SAMPLES = 512;
 /** Default Monte Carlo path count when not explicitly specified. */
@@ -438,32 +460,110 @@ function validateDistributionSpec(spec: DistributionSpec, label: string): void {
   }
 }
 
-function buildPertInverseCdfTable(min: number, mode: number, max: number, lambda: number): Float64Array {
-  const table = new Float64Array(PERT_LUT_INTERVALS + 1);
+interface PertZTable {
+  Values: Float64Array;
+  Slopes: Float64Array;
+  Min: number;
+  Max: number;
+  Span: number;
+  Alpha: number;
+  Beta: number;
+}
+
+let cachedNormSCdfTable: { Values: Float64Array; Slopes: Float64Array } | null = null;
+
+function evalCubicHermite(
+  values: Float64Array,
+  slopes: Float64Array,
+  z: number
+): number {
+  const scaled = (z - Z_LUT_MIN) * Z_LUT_INV_STEP;
+  const idx = scaled | 0;
+  const t = scaled - idx;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const h00 = 2 * t3 - 3 * t2 + 1;
+  const h10 = t3 - 2 * t2 + t;
+  const h01 = -2 * t3 + 3 * t2;
+  const h11 = t3 - t2;
+  return (
+    h00 * values[idx] +
+    h10 * Z_LUT_STEP * slopes[idx] +
+    h01 * values[idx + 1] +
+    h11 * Z_LUT_STEP * slopes[idx + 1]
+  );
+}
+
+function getNormSCdfTable(): { Values: Float64Array; Slopes: Float64Array } {
+  if (cachedNormSCdfTable) return cachedNormSCdfTable;
+  const count = Z_LUT_INTERVALS + 1;
+  const values = new Float64Array(count);
+  const slopes = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const z = Z_LUT_MIN + i * Z_LUT_STEP;
+    values[i] = NormSDist(z, true);
+    slopes[i] = NormSDist(z, false);
+  }
+  cachedNormSCdfTable = { Values: values, Slopes: slopes };
+  return cachedNormSCdfTable;
+}
+
+function fastNormSCdf(z: number, values: Float64Array, slopes: Float64Array): number {
+  if (z <= Z_LUT_MIN || z >= Z_LUT_MAX) {
+    return NormSDist(z, true);
+  }
+  const u = evalCubicHermite(values, slopes, z);
+  if (u < 0) return 0;
+  if (u > 1) return 1;
+  return u;
+}
+
+function buildPertZTable(min: number, mode: number, max: number, lambda: number): PertZTable {
+  const count = Z_LUT_INTERVALS + 1;
+  const values = new Float64Array(count);
+  const slopes = new Float64Array(count);
   const span = max - min;
   if (span <= 0) {
-    table.fill(min);
-    return table;
+    values.fill(min);
+    return { Values: values, Slopes: slopes, Min: min, Max: max, Span: 0, Alpha: 1, Beta: 1 };
   }
   const alpha = 1 + (lambda * (mode - min)) / span;
   const beta = 1 + (lambda * (max - mode)) / span;
-  table[0] = min;
-  table[PERT_LUT_INTERVALS] = max;
-  for (let i = 1; i < PERT_LUT_INTERVALS; i++) {
-    const u = i / PERT_LUT_INTERVALS;
-    table[i] = min + inverseRegularizedBeta(u, alpha, beta) * span;
+  const normTable = getNormSCdfTable();
+  const logBetaNorm = logGamma(alpha + beta) - logGamma(alpha) - logGamma(beta);
+
+  for (let i = 0; i < count; i++) {
+    const z = Z_LUT_MIN + i * Z_LUT_STEP;
+    const u = normTable.Values[i];
+    const x = inverseRegularizedBeta(u, alpha, beta);
+    values[i] = min + x * span;
+
+    // Exact chain-rule derivative g'(z) = span * phi(z) / f_Beta(x; alpha, beta), evaluated in log space
+    // to prevent overflow/underflow in extreme tails.
+    const logPhi = LOG_INV_SQRT_TWO_PI - 0.5 * z * z;
+    let logBetaPdf = logBetaNorm;
+    if (alpha > 1) {
+      logBetaPdf += (alpha - 1) * Math.log(Math.max(x, 1e-300));
+    }
+    if (beta > 1) {
+      logBetaPdf += (beta - 1) * Math.log(Math.max(1 - x, 1e-300));
+    }
+    const deriv = span * Math.exp(logPhi - logBetaPdf);
+    slopes[i] = Number.isFinite(deriv) ? deriv : 0;
   }
-  return table;
+  return { Values: values, Slopes: slopes, Min: min, Max: max, Span: span, Alpha: alpha, Beta: beta };
 }
 
-function sampleFromPertTable(table: Float64Array, standardNormal: number): number {
-  const u = NormSDist(standardNormal, true);
-  if (u <= 0) return table[0];
-  if (u >= 1) return table[PERT_LUT_INTERVALS];
-  const scaled = u * PERT_LUT_INTERVALS;
-  const idx = Math.floor(scaled);
-  const frac = scaled - idx;
-  return table[idx] + frac * (table[idx + 1] - table[idx]);
+function sampleFromPertTable(table: PertZTable, standardNormal: number): number {
+  if (table.Span <= 0) return table.Min;
+  if (standardNormal <= Z_LUT_MIN || standardNormal >= Z_LUT_MAX) {
+    const u = NormSDist(standardNormal, true);
+    return table.Min + inverseRegularizedBeta(u, table.Alpha, table.Beta) * table.Span;
+  }
+  const raw = evalCubicHermite(table.Values, table.Slopes, standardNormal);
+  if (raw < table.Min) return table.Min;
+  if (raw > table.Max) return table.Max;
+  return raw;
 }
 
 function sampleValidatedDistribution(spec: DistributionSpec, standardNormal: number): number {
@@ -501,7 +601,11 @@ function sampleValidatedDistribution(spec: DistributionSpec, standardNormal: num
       if (spec.Probability <= 0) return low;
       if (spec.Probability >= 1) return high;
       const u = NormSDist(standardNormal, true);
-      return u > 1 - spec.Probability ? high : low;
+      // Keep the inverse CDF monotone in value so positive copula correlation works even when HighValue < LowValue.
+      if (high >= low) {
+        return u > 1 - spec.Probability ? high : low;
+      }
+      return u <= spec.Probability ? high : low;
     }
   }
 }
@@ -669,7 +773,9 @@ function computeTypedPearson(a: Float64Array, b: Float64Array): number {
  * Execute a high-performance, deterministic, Cholesky-correlated multi-driver × multi-period
  * Monte Carlo simulation using typed `Float64Array` buffers.
  *
- * Typical throughput: 10,000 correlated 5-driver × 13-period paths in `< 30 ms` on V8.
+ * Typical steady-state throughput on V8 for 10,000 correlated 5-driver × 13-period paths:
+ * `< 30 ms` (fan + trough) for normal, lognormal, uniform, bernoulli, and PERT drivers
+ * (`~30-36 ms` for triangular).
  */
 export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloResult {
   const startMs = performance.now();
@@ -710,11 +816,14 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
   // Pre-unpack driver metadata to eliminate object lookups inside the tight simulation loop
   const signs = new Float64Array(driverCount);
   const weightMatrix = new Float64Array(driverCount * periods);
-  const driverKinds = new Uint8Array(driverCount); // 0=normal, 1=lognormal, 2=pert-lut, 3=other
+  const driverKinds = new Uint8Array(driverCount);
   const paramA = new Float64Array(driverCount);
   const paramB = new Float64Array(driverCount);
-  const driverSpecs: DistributionSpec[] = new Array(driverCount);
-  const pertTables: Array<Float64Array | null> = new Array(driverCount).fill(null);
+  const paramC = new Float64Array(driverCount);
+  const paramD = new Float64Array(driverCount);
+  const paramE = new Float64Array(driverCount);
+  const pertTables: Array<PertZTable | null> = new Array(driverCount).fill(null);
+  let needsNormTable = false;
   let allWeightsOne = true;
 
   for (let d = 0; d < driverCount; d++) {
@@ -722,25 +831,68 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
     signs[d] = drv.Sign ?? 1;
     const spec = drv.Distribution;
     validateDistributionSpec(spec, `Drivers[${d}] (${drv.Id})`);
-    driverSpecs[d] = spec;
-    if (spec.Kind === 'normal') {
-      driverKinds[d] = 0;
-      paramA[d] = spec.Mean;
-      paramB[d] = spec.StdDev;
-    } else if (spec.Kind === 'lognormal') {
-      driverKinds[d] = 1;
-      paramA[d] = spec.Mu;
-      paramB[d] = spec.Sigma;
-    } else if (spec.Kind === 'pert') {
-      driverKinds[d] = 2;
-      pertTables[d] = buildPertInverseCdfTable(
-        spec.Min,
-        spec.Mode,
-        spec.Max,
-        spec.Lambda ?? DEFAULT_PERT_LAMBDA
-      );
-    } else {
-      driverKinds[d] = 3;
+    switch (spec.Kind) {
+      case 'normal':
+        driverKinds[d] = DRIVER_KIND_NORMAL;
+        paramA[d] = spec.Mean;
+        paramB[d] = spec.StdDev;
+        break;
+      case 'lognormal':
+        driverKinds[d] = DRIVER_KIND_LOGNORMAL;
+        paramA[d] = spec.Mu;
+        paramB[d] = spec.Sigma;
+        break;
+      case 'uniform':
+        driverKinds[d] = DRIVER_KIND_UNIFORM;
+        paramA[d] = spec.Min;
+        paramB[d] = spec.Max - spec.Min;
+        needsNormTable = true;
+        break;
+      case 'triangular': {
+        const span = spec.Max - spec.Min;
+        driverKinds[d] = DRIVER_KIND_TRIANGULAR;
+        paramA[d] = spec.Min;
+        paramB[d] = spec.Max;
+        paramC[d] = span > 0 ? (spec.Mode - spec.Min) / span : 0;
+        paramD[d] = span * (spec.Mode - spec.Min);
+        paramE[d] = span * (spec.Max - spec.Mode);
+        needsNormTable = true;
+        break;
+      }
+      case 'bernoulli': {
+        const low = spec.LowValue ?? 0;
+        const high = spec.HighValue ?? 1;
+        const p = spec.Probability;
+        driverKinds[d] = DRIVER_KIND_BERNOULLI;
+        // Map (below, above, zThreshold) so `z > zThreshold ? above : below` is always monotone in z.
+        if (p <= 0) {
+          paramA[d] = low;
+          paramB[d] = low;
+          paramC[d] = 0;
+        } else if (p >= 1) {
+          paramA[d] = high;
+          paramB[d] = high;
+          paramC[d] = 0;
+        } else if (high >= low) {
+          paramA[d] = low;
+          paramB[d] = high;
+          paramC[d] = NormSInv(1 - p);
+        } else {
+          paramA[d] = high;
+          paramB[d] = low;
+          paramC[d] = NormSInv(p);
+        }
+        break;
+      }
+      case 'pert':
+        driverKinds[d] = DRIVER_KIND_PERT;
+        pertTables[d] = buildPertZTable(
+          spec.Min,
+          spec.Mode,
+          spec.Max,
+          spec.Lambda ?? DEFAULT_PERT_LAMBDA
+        );
+        break;
     }
     for (let t = 0; t < periods; t++) {
       const w = drv.PeriodWeights ? (drv.PeriodWeights[t] ?? 1) : 1;
@@ -748,6 +900,10 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
       if (w !== 1) allWeightsOne = false;
     }
   }
+
+  const normTable = needsNormTable ? getNormSCdfTable() : null;
+  const normValues = normTable ? normTable.Values : null;
+  const normSlopes = normTable ? normTable.Slopes : null;
 
   const computeRankCorrs = config.ComputeDriverRankCorrelations ?? true;
   const periodBuffers: Float64Array[] = Array.from({ length: periods }, () => new Float64Array(paths));
@@ -800,15 +956,32 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
           }
         }
         const kind = driverKinds[r];
-        const pertTable = pertTables[r];
-        const val =
-          kind === 0
-            ? paramA[r] + paramB[r] * z
-            : kind === 1
-              ? Math.exp(paramA[r] + paramB[r] * z)
-              : kind === 2 && pertTable !== null
-                ? sampleFromPertTable(pertTable, z)
-                : sampleValidatedDistribution(driverSpecs[r], z);
+        let val: number;
+        if (kind === DRIVER_KIND_NORMAL) {
+          val = paramA[r] + paramB[r] * z;
+        } else if (kind === DRIVER_KIND_LOGNORMAL) {
+          val = Math.exp(paramA[r] + paramB[r] * z);
+        } else if (kind === DRIVER_KIND_BERNOULLI) {
+          val = z > paramC[r] ? paramB[r] : paramA[r];
+        } else if (kind === DRIVER_KIND_PERT) {
+          const table = pertTables[r];
+          val = table ? sampleFromPertTable(table, z) : 0;
+        } else if (kind === DRIVER_KIND_UNIFORM) {
+          const u = normValues && normSlopes ? fastNormSCdf(z, normValues, normSlopes) : NormSDist(z, true);
+          val = paramA[r] + u * paramB[r];
+        } else {
+          const min = paramA[r];
+          const max = paramB[r];
+          if (max <= min) {
+            val = min;
+          } else {
+            const u = normValues && normSlopes ? fastNormSCdf(z, normValues, normSlopes) : NormSDist(z, true);
+            val =
+              u < paramC[r]
+                ? min + Math.sqrt(u * paramD[r])
+                : max - Math.sqrt((1 - u) * paramE[r]);
+          }
+        }
 
         if (pathDriverSum) pathDriverSum[r] += val;
         if (driverSample) {

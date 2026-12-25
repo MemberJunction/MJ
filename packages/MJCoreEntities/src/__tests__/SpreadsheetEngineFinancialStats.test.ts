@@ -205,6 +205,52 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
     expect(Math.abs((evalFormula('=NPER(0.05,,-1000,2000)') as number) - 14.206699082890461)).toBeLessThanOrEqual(GOLDEN_TOL);
   });
 
+  it('treats explicit trailing-comma empty optional args as FALSE/0 while preserving omitted defaults (F-17)', () => {
+    // Trailing comma boolean arg -> FALSE (PDF), not omitted default TRUE (CDF)
+    expect(Math.abs((evalFormula('=NORM.DIST(42,40,1.5,)') as number) - 0.10934004978399577)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=NORM.S.DIST(1,)') as number) - 0.24197072451914337)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(evalFormula('=LOGNORM.DIST(4,3.5,1.2,)')).toBeCloseTo(
+      evalFormula('=LOGNORM.DIST(4,3.5,1.2,FALSE)') as number,
+      10
+    );
+
+    // Omitted trailing args on legacy aliases remain cumulative (TRUE)
+    expect(Math.abs((evalFormula('=NORMSDIST(1)') as number) - 0.8413447460685429)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=LOGNORMDIST(4,3.5,1.2)') as number) - 0.039083555706800495)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
+    // Trailing comma numeric optional arg -> 0 (matches Excel #NUM! for DB month=0 and DDB factor=0)
+    expect(evalFormula('=DB(10000,1000,5,1)')).toBe(3690);
+    expect(evalFormula('=DB(10000,1000,5,1,)')).toBe('#NUM!');
+    expect(evalFormula('=DDB(2400,300,10,1)')).toBe(480);
+    expect(evalFormula('=DDB(2400,300,10,1,)')).toBe('#NUM!');
+
+    // Trailing comma guess -> 0 still converges for IRR / XIRR / RATE
+    const cfRange = { A1: -70000, A2: 12000, A3: 15000, A4: 18000, A5: 21000, A6: 26000 };
+    expect(Math.abs((evalFormula('=IRR(A1:A6,)', cfRange) as number) - 0.08663094803653162)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    const xCells = {
+      A1: -10000,
+      A2: 2750,
+      A3: 4250,
+      A4: 3250,
+      A5: 2750,
+      B1: '2008-01-01',
+      B2: '2008-03-01',
+      B3: '2008-10-30',
+      B4: '2009-02-15',
+      B5: '2009-04-01',
+    };
+    expect(Math.abs((evalFormula('=XIRR(A1:A5, B1:B5,)', xCells) as number) - 0.37336253351883136)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=RATE(48, -200, 8000,,,)') as number) * 12 - 0.09241767016049825)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+  });
+
   it('prefixes modern statistical functions with _xlfn. on .xlsx export and strips on re-import (F-7)', () => {
     const engine = SpreadsheetEngine.Instance;
     const wb = engine.CreateEmptyWorkbook('OoxmlFinStats', ['Sheet1'], 10, 5);
