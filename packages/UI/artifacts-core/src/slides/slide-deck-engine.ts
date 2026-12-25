@@ -4,6 +4,7 @@ import {
     ComputeColorLuminance,
     DeriveThemeFromBrandKit as DeriveBrandKitThemeCore,
     IsDarkColorValue,
+    MAX_BRAND_IMAGE_URL_CHARS,
     ReadBrandConfiguration,
     SanitizeBrandColorToken,
     SanitizeBrandCssValue,
@@ -730,7 +731,7 @@ export class SlideDeckEngine {
      */
     public SanitizeImageUrl(
         raw: string | undefined | null,
-        maxLength: number = MAX_PERSISTED_IMAGE_URL_CHARS
+        maxLength: number = MAX_BRAND_IMAGE_URL_CHARS
     ): string | undefined {
         return SanitizeBrandImageUrl(raw, maxLength);
     }
@@ -3118,7 +3119,7 @@ export class SlideDeckEngine {
         raw: Partial<SlideDeckSpec>,
         fallbackTitle?: string,
         fallbackDeckId?: string,
-        maxLogoDataUriChars: number = MAX_PERSISTED_IMAGE_URL_CHARS
+        maxLogoDataUriChars: number = MAX_BRAND_IMAGE_URL_CHARS
     ): SlideDeckSpec {
         const defaultTheme = SLIDE_DECK_THEME_PRESETS[0];
         const rawSlides = Array.isArray(raw.Slides) ? raw.Slides : [];
@@ -3221,8 +3222,6 @@ export class SlideDeckEngine {
     }
 }
 
-// Default 1 MiB cap for URLs / inline data URIs persisted inside deck JSON specs (guards DB/Yjs size).
-const MAX_PERSISTED_IMAGE_URL_CHARS = 1_048_576;
 /**
  * Maximum base64 data URI string length allowed for transient export-time offline assets
  * (5 MiB binary ≈ 6.67 MiB base64, plus MIME prefix headroom).

@@ -5,6 +5,7 @@ import {
     DecodeUtf8,
     EncodeUtf8,
     ExtractSafeZipArchive,
+    MAX_BRAND_IMAGE_URL_CHARS,
     PPTX_IMPORT_ZIP_LIMITS,
     RegisterArtifactsGlobalStoreProvider,
     SanitizeBrandColorToken,
@@ -12,9 +13,11 @@ import {
     SanitizeBrandFontStack,
     SanitizeBrandImageUrl,
     SanitizeRasterDataUri,
+    SelectBrandKitLogoAsset,
     SLIDE_DECK_THEME_PRESETS,
     SlideDeckEngine,
     SpreadsheetEngine,
+    type BrandKitThemeInput,
     type SlideDeckSpec,
     type SlideSpec,
 } from '../index.js';
@@ -234,12 +237,87 @@ describe('F-2: PPTX import ZIP limits preserve pre-lift boundaries', () => {
         expect(importedSparse.Slides).toHaveLength(1);
     });
 
+    it('accepts PPTX archives containing a compressible 20 MiB BMP part (>150:1 part ratio, >=64 KiB compressed) matching legacy ExtractZipArchive', () => {
+        const slideEngine = new SlideDeckEngine();
+        const sheetEngine = new SpreadsheetEngine();
+        const baseDeck: SlideDeckSpec = {
+            SchemaVersion: '1.0',
+            DeckID: 'bmp-20mb-deck',
+            Title: 'High-Compression Media Deck',
+            AspectRatio: '16:9',
+            Theme: { ...SLIDE_DECK_THEME_PRESETS[0] },
+            Master: { ShowSlideNumbers: true, ShowDate: false },
+            Slides: [
+                {
+                    SlideID: 's1',
+                    SlideNumber: 1,
+                    Layout: 'Title',
+                    Title: 'BMP Slide',
+                    SpeakerNotes: '',
+                    Regions: [],
+                },
+            ],
+            UpdatedAt: '2026-12-24T00:00:00.000Z',
+        };
+        const baseBytes = slideEngine.ExportDeckToPptxBytes(baseDeck);
+        const baseEntries = Array.from(ExtractSafeZipArchive(baseBytes).entries()).map(([Name, Data]) => ({
+            Name,
+            Data,
+        }));
+
+        // Construct a 20 MiB uncompressed BMP payload (valid 'BM' header + zero pixel data).
+        // Fixed-Huffman DEFLATE compresses 20 MiB of zeros to ~132 KiB (>= 64 KiB, >150:1 part ratio).
+        const bmpSize = 20 * 1024 * 1024;
+        const bmpBytes = new Uint8Array(bmpSize);
+        bmpBytes[0] = 0x42; // 'B'
+        bmpBytes[1] = 0x4d; // 'M'
+        new DataView(bmpBytes.buffer).setUint32(2, bmpSize, true);
+
+        const pptxWithLargeBmp = BuildSafeZipArchive([
+            ...baseEntries,
+            { Name: 'ppt/media/image1.bmp', Data: bmpBytes },
+        ]);
+
+        // Verify the test fixture genuinely exercises compSize >= 64 KiB and part ratio > 150:1
+        expect(pptxWithLargeBmp.byteLength).toBeGreaterThanOrEqual(64 * 1024);
+        expect(pptxWithLargeBmp.byteLength * 150).toBeLessThan(bmpSize);
+
+        // Default strict limits still reject >150:1 expansion
+        expect(() => ExtractSafeZipArchive(pptxWithLargeBmp)).toThrow(/DEFLATE|size/i);
+
+        // Legacy SpreadsheetEngine.ExtractZipArchive and PPTX importer both accept it cleanly
+        const legacyFiles = sheetEngine.ExtractZipArchive(pptxWithLargeBmp);
+        expect(legacyFiles.get('ppt/media/image1.bmp')?.byteLength).toBe(bmpSize);
+
+        const imported = slideEngine.ImportDeckFromPptxBytes(pptxWithLargeBmp);
+        expect(imported.Title).toBe('High-Compression Media Deck');
+        expect(imported.Slides).toHaveLength(1);
+        expect(imported.Slides[0].Title).toBe('BMP Slide');
+    });
+
+    it('still rejects small compressed entries (<64 KiB) that expand beyond the 12 MiB floor under PPTX_IMPORT_ZIP_LIMITS', () => {
+        // 13 MiB of zeros compresses to ~86 KiB with fixed Huffman, whereas a 13 MiB entry with
+        // <64 KiB compressed size must still be capped at 12 MiB. Verify the 64 KiB gate directly
+        // via a higher MinCompressedBytesForDeclaredSizeAllowance threshold than the entry's compressed size.
+        const sparseBytes = new Uint8Array(13 * 1024 * 1024);
+        const archive = BuildSafeZipArchive([{ Name: 'ppt/customXml/bomb.xml', Data: sparseBytes }]);
+        expect(archive.byteLength).toBeLessThan(200 * 1024);
+
+        expect(() =>
+            ExtractSafeZipArchive(archive, {
+                ...PPTX_IMPORT_ZIP_LIMITS,
+                MinCompressedBytesForDeclaredSizeAllowance: archive.byteLength + 1024,
+            })
+        ).toThrow(/DEFLATE|size/i);
+    });
+
     it('retains the 15 MiB compressed archive ceiling on PPTX import', () => {
         const engine = new SlideDeckEngine();
         expect(PPTX_IMPORT_ZIP_LIMITS.MaxCompressedBytes).toBe(15 * 1024 * 1024);
         expect(PPTX_IMPORT_ZIP_LIMITS.MaxTotalUncompressedBytes).toBe(64 * 1024 * 1024);
         expect(PPTX_IMPORT_ZIP_LIMITS.MaxSingleEntryBytes).toBe(32 * 1024 * 1024);
         expect(PPTX_IMPORT_ZIP_LIMITS.MinExpansionAllowanceBytes).toBe(12 * 1024 * 1024);
+        expect(PPTX_IMPORT_ZIP_LIMITS.MinCompressedBytesForDeclaredSizeAllowance).toBe(64 * 1024);
 
         const oversized = new Uint8Array(15 * 1024 * 1024 + 1);
         expect(() => engine.ImportDeckFromPptxBytes(oversized)).toThrow(/exceeds maximum allowed compressed size/i);
@@ -312,9 +390,21 @@ describe('F-4: Single-source-of-truth CSS, URL, raster, color, and font sanitize
             'data:image/png;base64,iVBORw0KGgo=',
             'data:text/html;base64,PHNjcmlwdD4=',
         ];
+        expect(MAX_BRAND_IMAGE_URL_CHARS).toBe(1_048_576);
         for (const sample of urlSamples) {
-            expect(engine.SanitizeImageUrl(sample)).toBe(SanitizeBrandImageUrl(sample, 1_048_576));
+            expect(engine.SanitizeImageUrl(sample)).toBe(SanitizeBrandImageUrl(sample));
         }
+
+        // Default cap parity at the exact 1,048,576-char boundary (prevents drift between brand kit & deck save)
+        const dataPrefix = 'data:image/png;base64,';
+        const exactCapUri = `${dataPrefix}${'A'.repeat(MAX_BRAND_IMAGE_URL_CHARS - dataPrefix.length)}`;
+        const overCapUri = `${dataPrefix}${'A'.repeat(1_200_022 - dataPrefix.length)}`;
+        expect(exactCapUri.length).toBe(1_048_576);
+        expect(overCapUri.length).toBe(1_200_022);
+        expect(SanitizeBrandImageUrl(exactCapUri)).toBe(exactCapUri);
+        expect(engine.SanitizeImageUrl(exactCapUri)).toBe(exactCapUri);
+        expect(SanitizeBrandImageUrl(overCapUri)).toBeUndefined();
+        expect(engine.SanitizeImageUrl(overCapUri)).toBeUndefined();
 
         // Preserve explicit maxLength enforcement
         const longUrl = `https://cdn.example.com/${'a'.repeat(50)}.png`;
@@ -329,5 +419,77 @@ describe('F-4: Single-source-of-truth CSS, URL, raster, color, and font sanitize
         expect(SanitizeBrandFontStack('Plus Jakarta Sans, sans-serif')).toBe('Plus Jakarta Sans, sans-serif');
         expect(SanitizeBrandFontStack('#4f46e5')).toBeUndefined();
         expect(SanitizeBrandFontStack('url(evil.woff2)')).toBeUndefined();
+    });
+
+    it('rejects >1 MiB LogoDataUri during ApplyBrandKitToDeck and preserves the usable https PublicURL across save/load', () => {
+        const engine = new SlideDeckEngine();
+        const deck = engine.CreateDefaultDeck('Brand Cap Deck', 'brand-cap-deck-1');
+        const dataPrefix = 'data:image/png;base64,';
+        const oversizedLogoDataUri = `${dataPrefix}${'A'.repeat(1_200_022 - dataPrefix.length)}`;
+        const fallbackHttpsLogo = 'https://cdn.example.com/brand/primary-logo.png';
+
+        const kit: BrandKitThemeInput = {
+            Brand: { ID: 'brand-1', Name: 'Acme Corp' },
+            BrandKit: { ID: 'kit-1', Name: 'Acme Primary Kit' },
+            BrandKitVersion: { ID: 'ver-1' },
+            AssetSnapshot: [
+                {
+                    AssetID: 'asset-primary-https',
+                    Name: 'Acme Primary Logo',
+                    AssetType: 'Logo',
+                    IsPrimary: true,
+                    PublicURL: fallbackHttpsLogo,
+                },
+            ],
+        };
+
+        const applied = engine.ApplyBrandKitToDeck(deck, kit, { LogoDataUri: oversizedLogoDataUri });
+        expect(applied.Theme.LogoDataUri).toBeUndefined();
+        expect(applied.Master.LogoUrl).toBe(fallbackHttpsLogo);
+
+        const reparsed = engine.ParseDeckSpec(engine.SerializeDeckSpec(applied));
+        expect(reparsed.Theme.LogoDataUri).toBeUndefined();
+        expect(reparsed.Master.LogoUrl).toBe(fallbackHttpsLogo);
+    });
+
+    it('does not let a primary logo with an oversized (>1 MiB) data-URI PublicURL outrank a usable secondary https logo', () => {
+        const engine = new SlideDeckEngine();
+        const deck = engine.CreateDefaultDeck('Brand Fallback Deck', 'brand-cap-deck-2');
+        const dataPrefix = 'data:image/png;base64,';
+        const oversizedPublicUrl = `${dataPrefix}${'B'.repeat(1_200_022 - dataPrefix.length)}`;
+        const secondaryHttpsLogo = 'https://cdn.example.com/brand/secondary-logo.png';
+
+        const kit: BrandKitThemeInput = {
+            Brand: { ID: 'brand-2', Name: 'Beta Corp' },
+            BrandKit: { ID: 'kit-2', Name: 'Beta Brand Kit' },
+            BrandKitVersion: { ID: 'ver-2' },
+            AssetSnapshot: [
+                {
+                    AssetID: 'asset-primary-oversized',
+                    Name: 'Beta Primary Logo',
+                    AssetType: 'Logo',
+                    IsPrimary: true,
+                    PublicURL: oversizedPublicUrl,
+                },
+                {
+                    AssetID: 'asset-secondary-https',
+                    Name: 'Beta Secondary Logo',
+                    AssetType: 'Logo',
+                    IsPrimary: false,
+                    PublicURL: secondaryHttpsLogo,
+                },
+            ],
+        };
+
+        const selected = SelectBrandKitLogoAsset(kit.AssetSnapshot!, undefined, false);
+        expect(selected?.AssetID).toBe('asset-secondary-https');
+
+        const applied = engine.ApplyBrandKitToDeck(deck, kit);
+        expect(applied.Theme.LogoAssetID).toBe('asset-secondary-https');
+        expect(applied.Master.LogoUrl).toBe(secondaryHttpsLogo);
+
+        const reparsed = engine.ParseDeckSpec(engine.SerializeDeckSpec(applied));
+        expect(reparsed.Theme.LogoAssetID).toBe('asset-secondary-https');
+        expect(reparsed.Master.LogoUrl).toBe(secondaryHttpsLogo);
     });
 });

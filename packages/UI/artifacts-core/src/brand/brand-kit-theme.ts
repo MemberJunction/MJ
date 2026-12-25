@@ -247,8 +247,8 @@ function resolvePolicyBoolean(val: unknown, hasKey: boolean, defaultValue: boole
 export const MAX_BRAND_KIT_CARD_RADIUS_PX = 28;
 /** Default corner radius (in px) applied when a Brand Kit does not specify `WebTokens.BorderRadiusPx`. */
 export const DEFAULT_BRAND_KIT_CARD_RADIUS_PX = 14;
-/** Maximum length (characters) permitted for persisted image/logo URLs in brand-derived themes (~1 MiB). */
-export const MAX_BRAND_IMAGE_URL_CHARS = 1_400_000;
+/** Default 1 MiB cap (1,048,576 chars) for persisted image/logo URLs and inline data URIs in brand-derived themes and deck specs (guards DB/Yjs size). */
+export const MAX_BRAND_IMAGE_URL_CHARS = 1_048_576;
 
 /** Background style variants shared by brand-derived slide themes. */
 export type BrandDerivedBackgroundStyle = 'solid' | 'gradient' | 'mesh' | 'accent-strip';

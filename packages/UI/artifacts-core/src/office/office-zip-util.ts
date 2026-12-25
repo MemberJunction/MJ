@@ -14,6 +14,13 @@ export interface OfficeZipLimits {
     MaxCompressionRatio: number;
     /** Minimum uncompressed byte allowance floor before `MaxCompressionRatio` rejects small/sparse entries. */
     MinExpansionAllowanceBytes: number;
+    /**
+     * Optional minimum compressed entry size (bytes) at or above which a declared uncompressed size
+     * within `MaxSingleEntryBytes` is accepted even when `uncompressed > compressed * MaxCompressionRatio`
+     * (e.g. `64 * 1024` matching legacy Office archive extraction for large compressible BMP/XML parts
+     * while still bounding cumulative archive size and rejecting small zip bombs).
+     */
+    MinCompressedBytesForDeclaredSizeAllowance?: number;
 }
 
 /** Default safety bounds balancing real-world rich Office decks/docs against zip-bomb attacks. */
@@ -744,7 +751,15 @@ export function ExtractSafeZipArchive(
         const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
         const remainingBudget = cfg.MaxTotalUncompressedBytes - totalUncompressed;
         const ratioFloor = Math.max(0, cfg.MinExpansionAllowanceBytes);
-        const ratioCap = Math.max(ratioFloor, Math.max(compSize, 1024) * cfg.MaxCompressionRatio);
+        const declaredAllowance =
+            typeof cfg.MinCompressedBytesForDeclaredSizeAllowance === 'number' &&
+            cfg.MinCompressedBytesForDeclaredSizeAllowance > 0 &&
+            uncompSize > 0 &&
+            uncompSize <= cfg.MaxSingleEntryBytes &&
+            compSize >= cfg.MinCompressedBytesForDeclaredSizeAllowance
+                ? uncompSize
+                : 0;
+        const ratioCap = Math.max(ratioFloor, Math.max(compSize, 1024) * cfg.MaxCompressionRatio, declaredAllowance);
         const entryCap = Math.min(cfg.MaxSingleEntryBytes, remainingBudget, ratioCap);
 
         const extracted = extractSingleZipEntry(rawSlice, method, uncompSize, expectedCrc, entryCap, safeName);

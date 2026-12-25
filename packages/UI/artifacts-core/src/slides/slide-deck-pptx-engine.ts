@@ -1640,6 +1640,8 @@ function parseChartXmlToRegion(chartXml: string, regionId: string): SlideRegionS
  * - 64 MiB max cumulative uncompressed size
  * - 32 MiB max single entry size
  * - 12 MiB minimum expansion allowance floor (permitting highly compressible sparse XML parts)
+ * - 64 KiB compressed-entry threshold allowing declared uncompressed sizes up to 32 MiB
+ *   (matching legacy `declaredValidLargeSheet` for large compressible BMP/XML parts)
  * - 65,535 max entries (PKZIP 16-bit EOCD ceiling, supporting 255+ slide decks with notes/charts)
  */
 export const PPTX_IMPORT_ZIP_LIMITS: Readonly<OfficeZipLimits> = {
@@ -1649,6 +1651,7 @@ export const PPTX_IMPORT_ZIP_LIMITS: Readonly<OfficeZipLimits> = {
     MaxTotalUncompressedBytes: 64 * 1024 * 1024, // 64 MiB cumulative uncompressed ceiling matching legacy MAX_XLSX_UNCOMPRESSED_TOTAL_BYTES
     MaxCompressionRatio: 150, // 150:1 expansion ratio ceiling above the 12 MiB floor against zip bombs
     MinExpansionAllowanceBytes: 12 * 1024 * 1024, // 12 MiB expansion allowance floor matching legacy extractZipArchive
+    MinCompressedBytesForDeclaredSizeAllowance: 64 * 1024, // 64 KiB compressed-size floor matching legacy extractZipArchive declared-size allowance up to 32 MiB
 };
 
 /**
