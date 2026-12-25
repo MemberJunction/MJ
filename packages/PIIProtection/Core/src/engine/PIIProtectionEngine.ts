@@ -16,10 +16,8 @@ import type {
 } from '../decision/IPIIDecisionModel.js';
 import { BuildVerificationSnippet } from '../decision/LogprobScoring.js';
 import {
-    BuildImmunityMask,
     FindSyntheticMarkerIntervals,
-    type ImmuneInterval,
-    OverlapsImmuneInterval,
+    ImmunityMask,
 } from '../normalizer/ImmunityMask.js';
 import { type NormalizedTextMapping, NormalizeWithOffsetMap } from '../normalizer/OffsetMappedNormalizer.js';
 import { GetProfileDefinition, IsSemanticEntityType } from '../profiles.js';
@@ -33,6 +31,7 @@ import {
     HasRequiredLettersForAnyWord,
 } from '../recognizers/ContextBooster.js';
 import type { IPIIRecognizer, PIIRecognizerContext } from '../recognizers/IPIIRecognizer.js';
+import { HasJsonEscapeBefore } from '../recognizers/TokenBoundaries.js';
 import { ScrubStructuredPayload } from '../structured/ScrubStructuredPayload.js';
 import {
     type PIIDetectOptions,
@@ -102,7 +101,7 @@ interface ResolvedDetectPolicy {
 interface Stage1DocState {
     OriginalText: string;
     Mapping: NormalizedTextMapping;
-    Immunity: readonly ImmuneInterval[];
+    Immunity: ImmunityMask;
     Policy: ResolvedDetectPolicy;
     Candidates: PIISpan[];
 }
@@ -463,7 +462,7 @@ export class PIIProtectionEngine {
 
     private runStage1OnText(text: string, policy: ResolvedDetectPolicy, allowStage2: boolean): Stage1DocState {
         const mapping = NormalizeWithOffsetMap(text);
-        const immunity = BuildImmunityMask(mapping.NormalizedText, policy.AllowList);
+        const immunity = new ImmunityMask(mapping.NormalizedText, policy.AllowList);
         const candidates: PIISpan[] = [];
 
         if (mapping.NormalizedText.length > 0) {
@@ -496,6 +495,7 @@ export class PIIProtectionEngine {
                 IgnoreLoopbackAndPrivateIPs: policy.IgnoreLoopbackAndPrivateIPs,
                 EnabledEntityTypes: policy.EnabledSet,
                 NormalizedMapping: mapping,
+                HasBackslash: mapping.NormalizedText.includes('\\'),
                 CanMatchPositiveContext: (positiveWords: readonly string[]): boolean => {
                     const cached = positivePresenceCache.get(positiveWords);
                     if (cached !== undefined) {
@@ -545,7 +545,7 @@ export class PIIProtectionEngine {
                 let lastDocIndex: DocumentContextIndex | null = null;
 
                 for (const raw of rawCandidates) {
-                    if (!raw.SupersedesImmunity && OverlapsImmuneInterval(immunity, raw.Start, raw.End)) {
+                    if (!raw.SupersedesImmunity && immunity.IsImmune(raw.Start, raw.End)) {
                         continue;
                     }
                     const posWords = raw.PositiveContextWords ?? recognizer.PositiveContextWords;
@@ -676,7 +676,13 @@ export class PIIProtectionEngine {
             (code >= 0x30 && code <= 0x39) ||
             (code >= 0x41 && code <= 0x5a) ||
             (code >= 0x61 && code <= 0x7a);
-        if (start > 0 && start < text.length && isAlnum(text.charCodeAt(start - 1)) && isAlnum(text.charCodeAt(start))) {
+        if (
+            start > 0 &&
+            start < text.length &&
+            !HasJsonEscapeBefore(text, start) &&
+            isAlnum(text.charCodeAt(start - 1)) &&
+            isAlnum(text.charCodeAt(start))
+        ) {
             return true;
         }
         return end > 0 && end < text.length && isAlnum(text.charCodeAt(end - 1)) && isAlnum(text.charCodeAt(end));
@@ -1162,7 +1168,9 @@ export class PIIProtectionEngine {
         for (let i = 0; i < extractDocIndices.length; i++) {
             const doc = docs[extractDocIndices[i]];
             const extracted = batchSpans[i];
-            const origImmunity = BuildImmunityMask(doc.OriginalText, doc.Policy.AllowList);
+            const origImmunity = doc.Mapping.IsIdentity
+                ? doc.Immunity
+                : new ImmunityMask(doc.OriginalText, doc.Policy.AllowList);
 
             for (const span of extracted) {
                 if (!doc.Policy.EnabledSet.has(span.EntityType)) {
@@ -1171,7 +1179,7 @@ export class PIIProtectionEngine {
                 if (span.Start < 0 || span.End > doc.OriginalText.length || span.Start >= span.End) {
                     continue;
                 }
-                if (OverlapsImmuneInterval(origImmunity, span.Start, span.End)) {
+                if (origImmunity.IsImmune(span.Start, span.End)) {
                     continue;
                 }
                 doc.Candidates.push({

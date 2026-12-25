@@ -1043,4 +1043,31 @@ describe('ScrubStructuredPayload', () => {
         expect(combined.ScrubbedData.orders).toEqual(['123456789', 123456789]);
         expect(combined.RedactionCount).toBe(9);
     });
+
+    it('redacts PII and credentials inside serialized JSON string leaves without breaking JSON.parse (Repair F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            toolArgs: JSON.stringify({
+                msg: 'Card\n4111111111111111\nkey\nAKIAIOSFODNN7EXAMPLE\nemail\njane@example.com\nssn\n123-45-6789\nphone\n703-555-0199',
+            }),
+        };
+
+        const scrubbed = await engine.ScrubStructured(payload);
+        expect(scrubbed.RedactionCount).toBe(5);
+        expect(scrubbed.ScrubbedData.toolArgs).not.toContain('4111111111111111');
+        expect(scrubbed.ScrubbedData.toolArgs).not.toContain('AKIAIOSFODNN7EXAMPLE');
+        expect(scrubbed.ScrubbedData.toolArgs).not.toContain('jane@example.com');
+        expect(scrubbed.ScrubbedData.toolArgs).not.toContain('123-45-6789');
+        expect(scrubbed.ScrubbedData.toolArgs).not.toContain('703-555-0199');
+
+        const parsed = JSON.parse(scrubbed.ScrubbedData.toolArgs) as { msg: string };
+        expect(parsed.msg).toBe(
+            'Card\n[REDACTED_CREDIT_CARD]\nkey\n[REDACTED_API_KEY]\nemail\n[REDACTED_EMAIL_ADDRESS]\nssn\n[REDACTED_US_SSN]\nphone\n[REDACTED_PHONE_NUMBER]'
+        );
+
+        // Reversible pseudonymization round-trip preserves valid JSON and exact original string leaf
+        const pseudo = await engine.ScrubStructured(payload, { Mode: 'pseudonymize' });
+        expect(() => JSON.parse(pseudo.ScrubbedData.toolArgs)).not.toThrow();
+        expect(engine.Rehydrate(pseudo.ScrubbedData.toolArgs, pseudo.Vault!).Text).toBe(payload.toolArgs);
+    });
 });

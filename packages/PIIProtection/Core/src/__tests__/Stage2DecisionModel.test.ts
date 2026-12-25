@@ -736,4 +736,65 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(fullVerifySpy).toHaveBeenCalledTimes(1);
         expect(fullExtractSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('only suppresses Stage-2 spans fully covered by an AllowList entry while keeping overlap-discard for UUIDs and markers (Repair F-2)', async () => {
+        const nerModel: IPIIDecisionModel = {
+            Name: 'AllowListContainmentMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(async (req) =>
+                req.Texts.map((t) =>
+                    AnchorVerbatimSpans(t, [
+                        { EntityType: 'PERSON', Value: 'Betty Smith', Score: 0.95 },
+                        { EntityType: 'PERSON', Value: 'Betty Smith Jones', Score: 0.95 },
+                        { EntityType: 'PERSON', Value: 'Betty', Score: 0.92 },
+                        { EntityType: 'ORGANIZATION', Value: 'Canopy', Score: 0.91 },
+                    ])
+                )
+            ),
+        };
+
+        const engine = new PIIProtectionEngine({ Stage2Model: nerModel });
+
+        // 1. Exact F-2 repro: AllowList ['Betty', 'Canopy'] exempts standalone 'Betty' & 'Canopy'
+        //    but STILL redacts Stage-2 PERSON 'Betty Smith' AND Stage-1 emails 'betty@aha.org' / 'ops@canopy.com'
+        const res = await engine.Redact(
+            'Met Betty Smith at Betty and Canopy; write betty@aha.org or ops@canopy.com',
+            {
+                Profile: 'EnterpriseNER',
+                AllowList: ['Betty', 'Canopy', 'AHA'],
+            }
+        );
+        expect(res.RedactedText).toBe(
+            'Met [REDACTED_PERSON] at Betty and Canopy; write [REDACTED_EMAIL_ADDRESS] or [REDACTED_EMAIL_ADDRESS]'
+        );
+
+        // 2. Overlapping allow-list entries do NOT synthesize a wider union covering a longer span
+        const unionCheck = await engine.Redact('Met Betty Smith Jones and Betty Smith today', {
+            Profile: 'EnterpriseNER',
+            AllowList: ['Betty Smith', 'Smith Jones'],
+        });
+        expect(unionCheck.RedactedText).toBe('Met [REDACTED_PERSON] and Betty Smith today');
+
+        // 3. Structural UUID and placeholder intervals STILL discard partially overlapping Stage-2 spans
+        const uuid = '550e8400-e29b-41d4-a716-446655440000';
+        const overlapText = `Record ${uuid} and [[PII:PERSON_1]]`;
+        const structuralOverlapModel: IPIIDecisionModel = {
+            Name: 'StructuralOverlapMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(async () => [
+                [
+                    { Start: 0, End: 15, EntityType: 'PERSON', Score: 0.95, Priority: 60 }, // Overlaps UUID
+                    { Start: 45, End: overlapText.length, EntityType: 'PERSON', Score: 0.95, Priority: 60 }, // Overlaps placeholder
+                ],
+            ]),
+        };
+        const structEngine = new PIIProtectionEngine({ Stage2Model: structuralOverlapModel });
+        const structRes = await structEngine.Redact(overlapText, { Profile: 'EnterpriseNER' });
+        expect(structRes.RedactedText).toBe(overlapText);
+        expect(structRes.RedactionCount).toBe(0);
+    });
 });

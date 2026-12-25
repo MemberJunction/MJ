@@ -8,6 +8,7 @@
 
 import { FindSyntheticMarkerIntervals } from '../normalizer/ImmunityMask.js';
 import type { TextOffsetRange } from '../normalizer/OffsetMappedNormalizer.js';
+import { GetJsonEscapeLengthAt, HasJsonEscapeBefore } from './TokenBoundaries.js';
 
 /** Default lookbehind character window before a candidate span for context extraction. */
 export const DEFAULT_CONTEXT_LOOKBEHIND_CHARS = 80; // Captures preceding labels/sentences without pulling unrelated paragraphs
@@ -326,9 +327,24 @@ function pushScannedToken(
     }
 }
 
+/** Advances `rangeStart` past the trailing fragment of a JSON escape clipped by a context window boundary. */
+function skipLeadingClippedJsonEscape(input: string, rangeStart: number, rangeEnd: number): number {
+    if (rangeStart <= 0 || rangeStart >= rangeEnd) {
+        return rangeStart;
+    }
+    const maxProbe = Math.min(rangeStart + 5, rangeEnd);
+    for (let pos = rangeStart + 1; pos <= maxProbe; pos++) {
+        if (HasJsonEscapeBefore(input, pos)) {
+            return pos;
+        }
+    }
+    return rangeStart;
+}
+
 /**
  * Single-pass ASCII token scanner collecting lowercased `[a-z0-9#]+` tokens over `[rangeStart, rangeEnd)`.
  * Tokens ending in `#` (e.g., `SSN#`, `License#`) terminate at `#` and emit both raw and stripped forms.
+ * JSON string escapes (`\n`, `\r`, `\t`, `\b`, `\f`, `\uXXXX`) act as separators rather than word prefixes.
  */
 function scanContextTokensRange(
     input: string,
@@ -337,9 +353,10 @@ function scanContextTokensRange(
     tokens: Set<string>,
     wordsOut: string[]
 ): void {
+    const startIdx = skipLeadingClippedJsonEscape(input, rangeStart, rangeEnd);
     let tokenStart = -1;
     let needsLower = false;
-    for (let i = rangeStart; i <= rangeEnd; i++) {
+    for (let i = startIdx; i <= rangeEnd; i++) {
         const code = i < rangeEnd ? input.charCodeAt(i) : 0;
         const cls = code < ASCII_TABLE_SIZE ? TOKEN_CHAR_CLASS[code] : 0;
         if (cls === 3 && tokenStart >= 0) {
@@ -353,10 +370,18 @@ function scanContextTokensRange(
             } else if (cls === 2) {
                 needsLower = true;
             }
-        } else if (tokenStart >= 0) {
-            pushScannedToken(input, tokenStart, i, needsLower, tokens, wordsOut);
-            tokenStart = -1;
-            needsLower = false;
+        } else {
+            if (tokenStart >= 0) {
+                pushScannedToken(input, tokenStart, i, needsLower, tokens, wordsOut);
+                tokenStart = -1;
+                needsLower = false;
+            }
+            if (code === 0x5c) {
+                const escLen = GetJsonEscapeLengthAt(input, i);
+                if (escLen > 0) {
+                    i += escLen - 1;
+                }
+            }
         }
     }
 }
@@ -414,7 +439,18 @@ function findTrailingPhraseEnd(
     let pos = afterFirstPos;
     let lastTokEnd = afterFirstPos;
     for (let k = 1; k < phraseTokens.length; k++) {
-        while (pos < rangeEnd && !isContextTokenCode(input.charCodeAt(pos))) {
+        while (pos < rangeEnd) {
+            const code = input.charCodeAt(pos);
+            if (code === 0x5c) {
+                const escLen = GetJsonEscapeLengthAt(input, pos);
+                if (escLen > 0) {
+                    pos += escLen;
+                    continue;
+                }
+            }
+            if (isContextTokenCode(code)) {
+                break;
+            }
             pos++;
         }
         const expected = phraseTokens[k];
@@ -540,11 +576,12 @@ function matchWindowRangeAgainstSpecs(
     negSpec: CompiledWordList | null,
     acc: MatchAccumulator
 ): void {
+    const startIdx = skipLeadingClippedJsonEscape(input, rangeStart, rangeEnd);
     let tokenStart = -1;
     let firstLower = 0;
     let needsLower = false;
 
-    for (let i = rangeStart; i <= rangeEnd; i++) {
+    for (let i = startIdx; i <= rangeEnd; i++) {
         const code = i < rangeEnd ? input.charCodeAt(i) : 0;
         const cls = code < ASCII_TABLE_SIZE ? TOKEN_CHAR_CLASS[code] : 0;
         if (cls === 3 && tokenStart >= 0) {
@@ -559,10 +596,18 @@ function matchWindowRangeAgainstSpecs(
             } else if (cls === 2) {
                 needsLower = true;
             }
-        } else if (tokenStart >= 0) {
-            dispatchTokenMatch(input, tokenStart, i, firstLower, needsLower, rangeEnd, posSpec, negSpec, acc);
-            tokenStart = -1;
-            needsLower = false;
+        } else {
+            if (tokenStart >= 0) {
+                dispatchTokenMatch(input, tokenStart, i, firstLower, needsLower, rangeEnd, posSpec, negSpec, acc);
+                tokenStart = -1;
+                needsLower = false;
+            }
+            if (code === 0x5c) {
+                const escLen = GetJsonEscapeLengthAt(input, i);
+                if (escLen > 0) {
+                    i += escLen - 1;
+                }
+            }
         }
     }
 }
@@ -672,10 +717,18 @@ function scanDocumentHits(
             } else if (cls === 2) {
                 needsLower = true;
             }
-        } else if (tokenStart >= 0) {
-            dispatchDocumentToken(input, tokenStart, i, firstLower, needsLower, posSpec, negSpec, posHits, negHits);
-            tokenStart = -1;
-            needsLower = false;
+        } else {
+            if (tokenStart >= 0) {
+                dispatchDocumentToken(input, tokenStart, i, firstLower, needsLower, posSpec, negSpec, posHits, negHits);
+                tokenStart = -1;
+                needsLower = false;
+            }
+            if (code === 0x5c) {
+                const escLen = GetJsonEscapeLengthAt(input, i);
+                if (escLen > 0) {
+                    i += escLen - 1;
+                }
+            }
         }
     }
 }

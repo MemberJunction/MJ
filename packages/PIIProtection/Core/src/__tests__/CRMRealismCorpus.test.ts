@@ -56,4 +56,15 @@ describe('CRM & MemberJunction Realism Corpus', () => {
         expect(secondPass.RedactedText).toBe(result.RedactedText);
         expect(secondPass.RedactionCount).toBe(0);
     });
+
+    it('redacts employee emails whose local part or domain contains an allow-listed brand or venue name (Repair F-2)', () => {
+        const res = engine.RedactSync(
+            'Venue Canopy and Betty hosted; write betty@aha.org, ops@canopy.com, or support@memberjunction.com',
+            { AllowList: ['AHA'] }
+        );
+        expect(res.RedactedText).toBe(
+            'Venue Canopy and Betty hosted; write [REDACTED_EMAIL_ADDRESS], [REDACTED_EMAIL_ADDRESS], or [REDACTED_EMAIL_ADDRESS]'
+        );
+        expect(res.RedactionCount).toBe(3);
+    });
 });

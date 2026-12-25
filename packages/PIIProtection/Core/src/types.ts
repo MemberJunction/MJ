@@ -139,6 +139,12 @@ export interface PIIDetectOptions {
     EnableStage2?: PIIStage2Mode;
     Stage2FailureMode?: PIIStage2FailureMode;
     Stage2TimeoutMs?: number;
+    /**
+     * Case-insensitive literal terms/phrases exempt from redaction when matched on token boundaries.
+     * A candidate span is suppressed by an allow-list entry ONLY when the allow-listed term fully
+     * covers the candidate span (so allow-listing a brand or venue name like `'Canopy'` or `'Betty'`
+     * does not suppress larger spans such as `'ops@canopy.com'` or `'Betty Smith'`).
+     */
     AllowList?: readonly string[];
     ContextWords?: readonly string[];
     IncludeRawValue?: boolean;
@@ -265,6 +271,11 @@ export interface PIIProtectionConfig {
     Stage2Model?: IPIIDecisionModel;
     OperatorRegistry?: PIIRedactionOperatorRegistry;
     AdditionalOperators?: readonly IPIIRedactionOperator[];
+    /**
+     * Default case-insensitive literal terms/phrases exempt from redaction when a candidate span is
+     * fully covered by the allow-listed term (larger containing spans like `'ops@canopy.com'` or
+     * `'Betty Smith'` remain redacted).
+     */
     AllowList?: readonly string[];
     AmbiguousMinScore?: number;
     HighConfidenceFloor?: number;

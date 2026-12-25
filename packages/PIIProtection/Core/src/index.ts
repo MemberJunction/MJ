@@ -9,6 +9,7 @@ export * from './profiles.js';
 export * from './normalizer/OffsetMappedNormalizer.js';
 export * from './normalizer/ImmunityMask.js';
 export * from './recognizers/IPIIRecognizer.js';
+export * from './recognizers/TokenBoundaries.js';
 export * from './recognizers/Checksums.js';
 export * from './recognizers/ContextBooster.js';
 export * from './recognizers/CredentialRecognizers.js';

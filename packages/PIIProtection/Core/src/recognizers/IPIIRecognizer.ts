@@ -45,6 +45,8 @@ export interface PIIRecognizerContext {
     EnabledEntityTypes: ReadonlySet<PIIEntityType>;
     /** Offset mapping from normalized text back to original text (used for Unicode dash checks). */
     NormalizedMapping?: NormalizedTextMapping;
+    /** Precomputed once per document: `true` if `NormalizedText` contains any ASCII backslash (`\`). */
+    HasBackslash?: boolean;
     /** Lazily populated single-pass digit-run and ASCII-letter index shared across recognizers for this document. */
     DigitRunIndex?: DocumentDigitRunIndex;
     /**

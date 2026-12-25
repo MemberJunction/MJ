@@ -15,6 +15,7 @@ import {
     ValidateUSNPI,
     ValidateUSSSN,
 } from '../recognizers/Checksums.js';
+import { HasJsonEscapeBefore, IsAsciiHexDigitCode } from '../recognizers/TokenBoundaries.js';
 import { MAX_PLACEHOLDER_BODY_LENGTH, MAX_PLACEHOLDER_INDEX_DIGITS } from '../vault/PIIVault.js';
 import { type CaseFoldedTextMapping, FoldCaseWithOffsetMap } from './OffsetMappedNormalizer.js';
 
@@ -34,7 +35,7 @@ const KNOWN_ENTITY_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_PLACEHOLDER_LABEL_TAIL_LENGTH = MAX_PLACEHOLDER_BODY_LENGTH - MAX_PLACEHOLDER_INDEX_DIGITS - 2; // Remaining label chars after leading letter, '_', and index digits
-const UUID_REGEX = /(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g;
+const UUID_REGEX = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g;
 const PLACEHOLDER_REGEX = new RegExp(
     `\\[\\[PII:([A-Z][A-Z0-9_]{0,${MAX_PLACEHOLDER_LABEL_TAIL_LENGTH}})_([1-9]\\d{0,${MAX_PLACEHOLDER_INDEX_DIGITS - 1}})\\]\\]`,
     'g'
@@ -132,13 +133,20 @@ function isValidMarkerEntityType(entityType: string): boolean {
     return !containsChecksumValidIdentifier(customLabel);
 }
 
-/** Collects all regex matches as immune intervals in a single linear pass. */
-function collectRegexIntervals(text: string, regex: RegExp, kind: ImmuneIntervalKind, out: ImmuneInterval[]): void {
-    regex.lastIndex = 0;
-    let match = regex.exec(text);
+/** Collects all RFC-4122 UUID matches as immune intervals, treating JSON escape endings as clean left boundaries. */
+function collectUUIDIntervals(text: string, out: ImmuneInterval[]): void {
+    UUID_REGEX.lastIndex = 0;
+    let match = UUID_REGEX.exec(text);
     while (match !== null) {
-        out.push({ Start: match.index, End: match.index + match[0].length, Kind: kind });
-        match = regex.exec(text);
+        const start = match.index;
+        const leftOk =
+            start === 0 ||
+            HasJsonEscapeBefore(text, start) ||
+            !IsAsciiHexDigitCode(text.charCodeAt(start - 1));
+        if (leftOk) {
+            out.push({ Start: start, End: start + match[0].length, Kind: 'UUID' });
+        }
+        match = UUID_REGEX.exec(text);
     }
 }
 
@@ -210,7 +218,11 @@ function collectAllowListTermIntervals(folded: CaseFoldedTextMapping, term: stri
         const foldedEnd = idx + lowerTerm.length;
         if (folded.IsAlignedRange(idx, foldedEnd)) {
             const origRange = folded.MapRangeToOriginal(idx, foldedEnd);
-            const leftOk = !startsWithWord || origRange.Start === 0 || !isWordCharCode(origText.charCodeAt(origRange.Start - 1));
+            const leftOk =
+                !startsWithWord ||
+                origRange.Start === 0 ||
+                HasJsonEscapeBefore(origText, origRange.Start) ||
+                !isWordCharCode(origText.charCodeAt(origRange.Start - 1));
             const rightOk = !endsWithWord || origRange.End === origText.length || !isWordCharCode(origText.charCodeAt(origRange.End));
             if (leftOk && rightOk) {
                 out.push({ Start: origRange.Start, End: origRange.End, Kind: 'AllowList' });
@@ -256,27 +268,80 @@ function sortAndMergeIntervals(intervals: ImmuneInterval[]): ImmuneInterval[] {
 }
 
 /**
- * Computes a sorted, merged immunity mask for `normalizedText`.
+ * Sorts allow-list intervals by `Start ASC, End DESC` and prunes strictly dominated intervals
+ * (`current.End <= prev.End`) WITHOUT merging distinct allow-list terms into a wider union.
+ * The resulting array has strictly increasing `Start` and strictly increasing `End`, enabling
+ * exact `O(log k)` containment and overlap queries.
  */
-export function BuildImmunityMask(normalizedText: string, allowList?: readonly string[]): ImmuneInterval[] {
+function sortAndPruneAllowListIntervals(intervals: ImmuneInterval[]): ImmuneInterval[] {
+    if (intervals.length <= 1) {
+        return intervals;
+    }
+    intervals.sort((a, b) => (a.Start !== b.Start ? a.Start - b.Start : b.End - a.End));
+    const pruned: ImmuneInterval[] = [intervals[0]];
+    for (let i = 1; i < intervals.length; i++) {
+        const current = intervals[i];
+        const prev = pruned[pruned.length - 1];
+        if (current.End > prev.End) {
+            pruned.push(current);
+        }
+    }
+    return pruned;
+}
+
+/**
+ * Computes sorted, merged structural immune intervals (`UUID`, `Placeholder`, `RedactionMarker`)
+ * where any overlapping candidate span is discarded.
+ */
+export function BuildStructuralImmunityIntervals(normalizedText: string): ImmuneInterval[] {
     if (normalizedText.length === 0) {
         return [];
     }
     const intervals: ImmuneInterval[] = [];
-    collectRegexIntervals(normalizedText, UUID_REGEX, 'UUID', intervals);
+    collectUUIDIntervals(normalizedText, intervals);
     collectValidatedPlaceholders(normalizedText, intervals);
     collectValidatedRedactionMarkers(normalizedText, intervals);
-    if (allowList && allowList.length > 0) {
-        const folded = FoldCaseWithOffsetMap(normalizedText);
-        for (const term of allowList) {
-            collectAllowListTermIntervals(folded, term, intervals);
-        }
-    }
     return sortAndMergeIntervals(intervals);
 }
 
 /**
- * Returns `true` if `[start, end)` overlaps any sorted immune interval (`O(log k)` binary search).
+ * Computes sorted, non-dominated `AllowList` intervals where a candidate span is discarded
+ * only when an allow-listed interval fully covers `[start, end)`.
+ */
+export function BuildAllowListIntervals(normalizedText: string, allowList?: readonly string[]): ImmuneInterval[] {
+    if (normalizedText.length === 0 || !allowList || allowList.length === 0) {
+        return [];
+    }
+    const intervals: ImmuneInterval[] = [];
+    const folded = FoldCaseWithOffsetMap(normalizedText);
+    for (const term of allowList) {
+        collectAllowListTermIntervals(folded, term, intervals);
+    }
+    return sortAndPruneAllowListIntervals(intervals);
+}
+
+/**
+ * Computes a sorted immunity interval list for `normalizedText`, keeping structural intervals
+ * (`UUID`, `Placeholder`, `RedactionMarker`) and `AllowList` intervals distinct (never merging across kinds).
+ */
+export function BuildImmunityMask(normalizedText: string, allowList?: readonly string[]): ImmuneInterval[] {
+    const structural = BuildStructuralImmunityIntervals(normalizedText);
+    const allow = BuildAllowListIntervals(normalizedText, allowList);
+    if (allow.length === 0) {
+        return structural;
+    }
+    if (structural.length === 0) {
+        return allow;
+    }
+    const combined = [...structural, ...allow];
+    combined.sort((a, b) => (a.Start !== b.Start ? a.Start - b.Start : b.End - a.End));
+    return combined;
+}
+
+/**
+ * Returns `true` if `[start, end)` overlaps any interval in `intervals` (`O(log k)` binary search).
+ * Expects `intervals` to have monotonically increasing `Start` and `End` (as returned by
+ * `BuildStructuralImmunityIntervals` or `BuildAllowListIntervals`).
  */
 export function OverlapsImmuneInterval(intervals: readonly ImmuneInterval[], start: number, end: number): boolean {
     if (intervals.length === 0 || start >= end) {
@@ -298,6 +363,58 @@ export function OverlapsImmuneInterval(intervals: readonly ImmuneInterval[], sta
     return false;
 }
 
+/**
+ * Returns `true` if `[start, end)` is fully contained within at least one interval in `intervals`
+ * (`interval.Start <= start && interval.End >= end`), in `O(log k)` time.
+ * Expects `intervals` sorted by `Start ASC` with dominated intervals pruned (as returned by `BuildAllowListIntervals`).
+ */
+export function IsCoveredByImmuneInterval(intervals: readonly ImmuneInterval[], start: number, end: number): boolean {
+    if (intervals.length === 0 || start >= end) {
+        return false;
+    }
+    let lo = 0;
+    let hi = intervals.length - 1;
+    let candidate = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (intervals[mid].Start <= start) {
+            candidate = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return candidate >= 0 && intervals[candidate].End >= end;
+}
+
+/**
+ * Evaluates immunity against a mixed `ImmuneInterval[]` list (e.g., returned by `BuildImmunityMask`):
+ * - Structural intervals (`UUID`, `Placeholder`, `RedactionMarker`) discard any overlapping candidate.
+ * - `AllowList` intervals discard a candidate only when an allow-listed interval fully covers `[start, end)`.
+ */
+export function IsSpanImmune(intervals: readonly ImmuneInterval[], start: number, end: number): boolean {
+    if (intervals.length === 0 || start >= end) {
+        return false;
+    }
+    for (let i = 0; i < intervals.length; i++) {
+        const interval = intervals[i];
+        if (interval.Start >= end) {
+            break;
+        }
+        if (interval.End <= start) {
+            continue;
+        }
+        if (interval.Kind === 'AllowList') {
+            if (interval.Start <= start && interval.End >= end) {
+                return true;
+            }
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** Returns true if the entire trimmed text is a single RFC-4122 UUID. */
 export function IsExactUUID(value: string): boolean {
     const trimmed = value.trim();
@@ -307,21 +424,64 @@ export function IsExactUUID(value: string): boolean {
     return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(trimmed);
 }
 
-/** Object-oriented facade over `BuildImmunityMask` and `OverlapsImmuneInterval`. */
+/**
+ * Object-oriented immunity mask separating structural intervals (`UUID`, `Placeholder`, `RedactionMarker`)
+ * from `AllowList` intervals so structural intervals use overlap-discard while allow-listed terms use
+ * exact full-containment discard (`O(log k)` for both).
+ */
 export class ImmunityMask {
-    private readonly intervals: readonly ImmuneInterval[];
+    private readonly structuralIntervals: readonly ImmuneInterval[];
+    private readonly allowListIntervals: readonly ImmuneInterval[];
+    private combinedIntervals: readonly ImmuneInterval[] | null = null;
 
     constructor(normalizedText: string, allowList?: readonly string[]) {
-        this.intervals = BuildImmunityMask(normalizedText, allowList);
+        this.structuralIntervals = BuildStructuralImmunityIntervals(normalizedText);
+        this.allowListIntervals = BuildAllowListIntervals(normalizedText, allowList);
     }
 
-    /** Returns the sorted, merged immune intervals. */
+    /** Returns all immune intervals sorted by `Start ASC, End DESC` with kinds preserved. */
     public GetIntervals(): readonly ImmuneInterval[] {
-        return this.intervals;
+        if (this.combinedIntervals === null) {
+            if (this.allowListIntervals.length === 0) {
+                this.combinedIntervals = this.structuralIntervals;
+            } else if (this.structuralIntervals.length === 0) {
+                this.combinedIntervals = this.allowListIntervals;
+            } else {
+                const combined = [...this.structuralIntervals, ...this.allowListIntervals];
+                combined.sort((a, b) => (a.Start !== b.Start ? a.Start - b.Start : b.End - a.End));
+                this.combinedIntervals = combined;
+            }
+        }
+        return this.combinedIntervals;
     }
 
-    /** Returns `true` if `[start, end)` overlaps any immune interval. */
+    /** Returns the sorted, merged structural immune intervals (`UUID`, `Placeholder`, `RedactionMarker`). */
+    public GetStructuralIntervals(): readonly ImmuneInterval[] {
+        return this.structuralIntervals;
+    }
+
+    /** Returns the sorted, non-dominated `AllowList` intervals. */
+    public GetAllowListIntervals(): readonly ImmuneInterval[] {
+        return this.allowListIntervals;
+    }
+
+    /**
+     * Returns `true` if `[start, end)` is immune from redaction:
+     * - Overlaps any structural interval (`UUID`, `Placeholder`, `RedactionMarker`), OR
+     * - Is fully contained within an `AllowList` interval.
+     */
+    public IsImmune(start: number, end: number): boolean {
+        return (
+            OverlapsImmuneInterval(this.structuralIntervals, start, end) ||
+            IsCoveredByImmuneInterval(this.allowListIntervals, start, end)
+        );
+    }
+
+    /** Returns `true` if `[start, end)` overlaps any structural or allow-list immune interval. */
     public Overlaps(start: number, end: number): boolean {
-        return OverlapsImmuneInterval(this.intervals, start, end);
+        return (
+            OverlapsImmuneInterval(this.structuralIntervals, start, end) ||
+            OverlapsImmuneInterval(this.allowListIntervals, start, end)
+        );
     }
 }

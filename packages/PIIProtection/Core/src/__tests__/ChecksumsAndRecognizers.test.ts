@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
+    BuildImmunityMask,
     ExtractContextWindow,
     GetOrBuildDigitRunIndex,
+    ImmunityMask,
+    IsSpanImmune,
     PIIProtectionEngine,
     ResolveSpanConflicts,
     USABARoutingRecognizer,
@@ -1236,5 +1239,314 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         const otherIndex = GetOrBuildDigitRunIndex('Only 123456789 here', context);
         expect(otherIndex).not.toBe(firstIndexRef);
         expect(otherIndex.Starts9).toEqual([5]);
+    });
+
+    it('redacts all PII and credential types after JSON escapes while keeping JSON.parse valid (Repair F-1)', () => {
+        const jwt =
+            'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+        const pem =
+            '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtestkeydata1234567890\n-----END RSA PRIVATE KEY-----';
+
+        const jsonCases: Array<{
+            Name: string;
+            Serialized: string;
+            ExpectedBody: string;
+            Secret: string;
+            EntityType: string;
+        }> = [
+            {
+                Name: 'SSN after \\n',
+                Serialized: JSON.stringify({ body: 'SSN:\n123-45-6789' }),
+                ExpectedBody: 'SSN:\n[REDACTED_US_SSN]',
+                Secret: '123-45-6789',
+                EntityType: 'US_SSN',
+            },
+            {
+                Name: 'Bare SSN with context after \\n',
+                Serialized: JSON.stringify({ body: 'Header\nSSN:\n123456789' }),
+                ExpectedBody: 'Header\nSSN:\n[REDACTED_US_SSN]',
+                Secret: '123456789',
+                EntityType: 'US_SSN',
+            },
+            {
+                Name: 'ITIN after \\r',
+                Serialized: JSON.stringify({ body: 'Tax\r912-75-1234' }),
+                ExpectedBody: 'Tax\r[REDACTED_US_ITIN]',
+                Secret: '912-75-1234',
+                EntityType: 'US_ITIN',
+            },
+            {
+                Name: 'EIN after \\t with context after \\n',
+                Serialized: JSON.stringify({ body: 'Info\nEIN:\t12-3456789' }),
+                ExpectedBody: 'Info\nEIN:\t[REDACTED_US_EIN]',
+                Secret: '12-3456789',
+                EntityType: 'US_EIN',
+            },
+            {
+                Name: 'Credit card after \\n',
+                Serialized: JSON.stringify({ body: 'Card\n4111111111111111' }),
+                ExpectedBody: 'Card\n[REDACTED_CREDIT_CARD]',
+                Secret: '4111111111111111',
+                EntityType: 'CREDIT_CARD',
+            },
+            {
+                Name: 'Credit card after \\u0020',
+                Serialized: '{"body":"Card:\\u00204111111111111111"}',
+                ExpectedBody: 'Card: [REDACTED_CREDIT_CARD]',
+                Secret: '4111111111111111',
+                EntityType: 'CREDIT_CARD',
+            },
+            {
+                Name: 'IBAN after \\n',
+                Serialized: JSON.stringify({ body: 'IBAN\nDE89 3704 0044 0532 0130 00' }),
+                ExpectedBody: 'IBAN\n[REDACTED_IBAN_CODE]',
+                Secret: 'DE89',
+                EntityType: 'IBAN_CODE',
+            },
+            {
+                Name: 'NPI after \\u0020 with context after \\n',
+                Serialized: '{"body":"Info\\nNPI:\\u00201234567893"}',
+                ExpectedBody: 'Info\nNPI: [REDACTED_US_NPI]',
+                Secret: '1234567893',
+                EntityType: 'US_NPI',
+            },
+            {
+                Name: 'ABA routing after \\u0009 with context after \\n',
+                Serialized: '{"body":"Bank\\nABA routing:\\u0009021000021"}',
+                ExpectedBody: 'Bank\nABA routing:\t[REDACTED_US_ABA_ROUTING]',
+                Secret: '021000021',
+                EntityType: 'US_ABA_ROUTING',
+            },
+            {
+                Name: 'Email after \\n (must not corrupt JSON escape)',
+                Serialized: JSON.stringify({ body: 'Contact:\njane@example.com' }),
+                ExpectedBody: 'Contact:\n[REDACTED_EMAIL_ADDRESS]',
+                Secret: 'jane@example.com',
+                EntityType: 'EMAIL_ADDRESS',
+            },
+            {
+                Name: 'Email after \\t and \\r\\n',
+                Serialized: JSON.stringify({ body: 'Contact:\r\njane.doe@example.com\tbob@example.org' }),
+                ExpectedBody: 'Contact:\r\n[REDACTED_EMAIL_ADDRESS]\t[REDACTED_EMAIL_ADDRESS]',
+                Secret: 'jane.doe@example.com',
+                EntityType: 'EMAIL_ADDRESS',
+            },
+            {
+                Name: 'Email after \\u000a and \\u0020',
+                Serialized: '{"body":"Contact:\\u000ajane@example.com\\u0020bob@example.org"}',
+                ExpectedBody: 'Contact:\n[REDACTED_EMAIL_ADDRESS] [REDACTED_EMAIL_ADDRESS]',
+                Secret: 'jane@example.com',
+                EntityType: 'EMAIL_ADDRESS',
+            },
+            {
+                Name: 'Quoted apostrophe email after \\n',
+                Serialized: JSON.stringify({ body: "Contact:\n'o'brien@example.com'" }),
+                ExpectedBody: "Contact:\n'[REDACTED_EMAIL_ADDRESS]'",
+                Secret: "o'brien@example.com",
+                EntityType: 'EMAIL_ADDRESS',
+            },
+            {
+                Name: 'NANP phone after \\n',
+                Serialized: JSON.stringify({ body: 'Phone\n703-555-0199' }),
+                ExpectedBody: 'Phone\n[REDACTED_PHONE_NUMBER]',
+                Secret: '703-555-0199',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Name: 'E.164 phone after \\t',
+                Serialized: JSON.stringify({ body: 'Phone\t+14155552671' }),
+                ExpectedBody: 'Phone\t[REDACTED_PHONE_NUMBER]',
+                Secret: '+14155552671',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Name: 'Phone with parens after \\u0021',
+                Serialized: '{"body":"Phone\\u0021(703) 555-0199"}',
+                ExpectedBody: 'Phone![REDACTED_PHONE_NUMBER]',
+                Secret: '703',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Name: 'Bare phone after \\n',
+                Serialized: JSON.stringify({ body: 'Info\nPhone:\n7035550199' }),
+                ExpectedBody: 'Info\nPhone:\n[REDACTED_PHONE_NUMBER]',
+                Secret: '7035550199',
+                EntityType: 'PHONE_NUMBER',
+            },
+            {
+                Name: 'IPv4 1-digit octet after \\u0020',
+                Serialized: '{"body":"IP\\u00208.8.8.8"}',
+                ExpectedBody: 'IP [REDACTED_IP_ADDRESS]',
+                Secret: '8.8.8.8',
+                EntityType: 'IP_ADDRESS',
+            },
+            {
+                Name: 'IPv4 2-digit octet after \\u0020',
+                Serialized: '{"body":"IP\\u002045.33.32.156"}',
+                ExpectedBody: 'IP [REDACTED_IP_ADDRESS]',
+                Secret: '45.33.32.156',
+                EntityType: 'IP_ADDRESS',
+            },
+            {
+                Name: 'IPv4 after \\n',
+                Serialized: JSON.stringify({ body: 'IP\n203.0.113.42' }),
+                ExpectedBody: 'IP\n[REDACTED_IP_ADDRESS]',
+                Secret: '203.0.113.42',
+                EntityType: 'IP_ADDRESS',
+            },
+            {
+                Name: 'IPv6 after \\n, \\b, \\f, and \\u000a',
+                Serialized: '{"body":"IP\\b2001:db8::8a2e:370:7334\\f2001:db8::1\\u000a2001:db8::2"}',
+                ExpectedBody: 'IP\b[REDACTED_IP_ADDRESS]\f[REDACTED_IP_ADDRESS]\n[REDACTED_IP_ADDRESS]',
+                Secret: '2001:db8',
+                EntityType: 'IP_ADDRESS',
+            },
+            {
+                Name: 'Passport after \\n and \\u000A',
+                Serialized: '{"body":"Info\\nPassport:\\nA12345678\\u000A123456789"}',
+                ExpectedBody: 'Info\nPassport:\n[REDACTED_US_PASSPORT]\n[REDACTED_US_PASSPORT]',
+                Secret: 'A12345678',
+                EntityType: 'US_PASSPORT',
+            },
+            {
+                Name: 'Driver license after \\n and \\u000A',
+                Serialized: '{"body":"Info\\nDL:\\nD9876543\\u000AD1234567"}',
+                ExpectedBody: 'Info\nDL:\n[REDACTED_US_DRIVER_LICENSE]\n[REDACTED_US_DRIVER_LICENSE]',
+                Secret: 'D9876543',
+                EntityType: 'US_DRIVER_LICENSE',
+            },
+            {
+                Name: 'AWS AKIA key after \\n',
+                Serialized: JSON.stringify({ body: 'key\nAKIAIOSFODNN7EXAMPLE' }),
+                ExpectedBody: 'key\n[REDACTED_API_KEY]',
+                Secret: 'AKIAIOSFODNN7EXAMPLE',
+                EntityType: 'API_KEY',
+            },
+            {
+                Name: 'OpenAI sk-proj key after \\n and \\u0020',
+                Serialized: '{"body":"key\\nsk-proj-abcdefghijklmno12345\\u0020mj_sk_abcdefghijklmno"}',
+                ExpectedBody: 'key\n[REDACTED_API_KEY] [REDACTED_API_KEY]',
+                Secret: 'sk-proj-',
+                EntityType: 'API_KEY',
+            },
+            {
+                Name: 'JWT after \\n and \\u000a',
+                Serialized: `{"body":"jwt\\n${jwt}\\u000a${jwt}"}`,
+                ExpectedBody: 'jwt\n[REDACTED_JWT]\n[REDACTED_JWT]',
+                Secret: 'eyJhbGci',
+                EntityType: 'JWT',
+            },
+            {
+                Name: 'Bearer token after \\n',
+                Serialized: JSON.stringify({ body: 'hdr\nBearer opaque_secret_token_987654' }),
+                ExpectedBody: 'hdr\nBearer [REDACTED_BEARER_TOKEN]',
+                Secret: 'opaque_secret_token_987654',
+                EntityType: 'BEARER_TOKEN',
+            },
+            {
+                Name: 'Authorization header Bearer after \\n and across \\n',
+                Serialized: JSON.stringify({
+                    body: 'line1\nAuthorization: Bearer secretwordtoken\nAuthorization:\nBearer anothersecretword',
+                }),
+                ExpectedBody:
+                    'line1\nAuthorization: Bearer [REDACTED_BEARER_TOKEN]\nAuthorization:\nBearer [REDACTED_BEARER_TOKEN]',
+                Secret: 'secretwordtoken',
+                EntityType: 'BEARER_TOKEN',
+            },
+            {
+                Name: 'Bearer token separated by JSON \\t escape',
+                Serialized: JSON.stringify({ body: 'Bearer\topaque_secret_token_987654' }),
+                ExpectedBody: 'Bearer\t[REDACTED_BEARER_TOKEN]',
+                Secret: 'opaque_secret_token_987654',
+                EntityType: 'BEARER_TOKEN',
+            },
+            {
+                Name: 'PEM private key inside JSON',
+                Serialized: JSON.stringify({ body: `key\n${pem}` }),
+                ExpectedBody: 'key\n[REDACTED_PEM_PRIVATE_KEY]',
+                Secret: 'MIIEpAIBAA',
+                EntityType: 'PEM_PRIVATE_KEY',
+            },
+        ];
+
+        for (const tc of jsonCases) {
+            const res = engine.RedactSync(tc.Serialized);
+            expect(res.RedactionCount, `Expected redaction for ${tc.Name}`).toBeGreaterThanOrEqual(1);
+            expect(res.Spans.some((s) => s.EntityType === tc.EntityType), `Wrong type for ${tc.Name}`).toBe(true);
+            expect(res.RedactedText, `Secret leaked for ${tc.Name}`).not.toContain(tc.Secret);
+            const parsed = JSON.parse(res.RedactedText) as { body: string };
+            expect(parsed.body, `Parsed JSON mismatch for ${tc.Name}`).toBe(tc.ExpectedBody);
+        }
+
+        // Even vs odd backslashes: literal '\\n' is NOT a newline escape, while literal '\\' + '\n' IS
+        const evenBackslashJson = JSON.stringify({ body: 'C:\\n123-45-6789 C:\\nAKIAIOSFODNN7EXAMPLE' });
+        const evenRes = engine.RedactSync(evenBackslashJson);
+        expect(evenRes.RedactionCount).toBe(0);
+        expect(JSON.parse(evenRes.RedactedText)).toEqual({ body: 'C:\\n123-45-6789 C:\\nAKIAIOSFODNN7EXAMPLE' });
+
+        const oddBackslashJson = JSON.stringify({ body: 'C:\\\n123-45-6789\n' + 'D:\\' + '\nAKIAIOSFODNN7EXAMPLE' });
+        const oddRes = engine.RedactSync(oddBackslashJson);
+        expect(oddRes.RedactionCount).toBe(2);
+        expect(JSON.parse(oddRes.RedactedText)).toEqual({
+            body: 'C:\\\n[REDACTED_US_SSN]\nD:\\\n[REDACTED_API_KEY]',
+        });
+
+        // Non-email '@example.com' right after '\n' must NOT swallow 'n' or corrupt JSON
+        const nonEmailJson = JSON.stringify({ body: 'foo\n@example.com' });
+        const nonEmailRes = engine.RedactSync(nonEmailJson);
+        expect(nonEmailRes.RedactionCount).toBe(0);
+        expect(JSON.parse(nonEmailRes.RedactedText)).toEqual({ body: 'foo\n@example.com' });
+
+        // Literal backslash path before email keeps valid JSON
+        const pathEmailJson = JSON.stringify({ body: 'C:\\new@example.com' });
+        const pathEmailRes = engine.RedactSync(pathEmailJson);
+        expect(JSON.parse(pathEmailRes.RedactedText)).toEqual({ body: 'C:\\[REDACTED_EMAIL_ADDRESS]' });
+
+        // UUIDs directly after \n, \b, \f, \u000a, and \u0020 remain immune and uncorrupted
+        const uuid = '550e8400-e29b-41d4-a716-446655440000';
+        for (const esc of ['\\n', '\\b', '\\f', '\\u000a', '\\u0020']) {
+            const uuidJson = `{"id":"ref${esc}${uuid}"}`;
+            const uuidRes = engine.RedactSync(uuidJson);
+            expect(uuidRes.RedactionCount, `UUID corrupted after ${esc}`).toBe(0);
+            expect(uuidRes.RedactedText).toBe(uuidJson);
+        }
+
+        // Ordinary prose after Bearer inside JSON stays unredacted
+        const proseJson = JSON.stringify({ body: 'Note:\nUse Bearer authentication for the API' });
+        const proseRes = engine.RedactSync(proseJson);
+        expect(proseRes.RedactionCount).toBe(0);
+        expect(proseRes.RedactedText).toBe(proseJson);
+    });
+
+    it('uses full-containment immunity for AllowList entries while keeping overlap-discard for structural markers (Repair F-2)', () => {
+        // Exact F-2 repro: allow-listed brand/venue/first-name terms must NOT exempt containing email addresses
+        const emailRes = engine.RedactSync('write betty@aha.org or ops@canopy.com', {
+            AllowList: ['Betty', 'Canopy', 'AHA'],
+        });
+        expect(emailRes.RedactedText).toBe('write [REDACTED_EMAIL_ADDRESS] or [REDACTED_EMAIL_ADDRESS]');
+        expect(emailRes.RedactionCount).toBe(2);
+
+        // Allow-listing a partial numeric token does not exempt a containing SSN
+        const ssnRes = engine.RedactSync('SSN 123-45-6789', { AllowList: ['123'] });
+        expect(ssnRes.RedactedText).toBe('SSN [REDACTED_US_SSN]');
+
+        // Full exact allow-listed email or SSN remains exempt
+        const exactRes = engine.RedactSync('allow safe@corp.example and 123-45-6789 but redact jane@corp.example', {
+            AllowList: ['safe@corp.example', '123-45-6789'],
+        });
+        expect(exactRes.RedactedText).toBe('allow safe@corp.example and 123-45-6789 but redact [REDACTED_EMAIL_ADDRESS]');
+        expect(exactRes.RedactionCount).toBe(1);
+
+        // Structural UUID / placeholder / redaction marker intervals keep overlap-discard even when an AllowList term overlaps them
+        const uuid = '550e8400-e29b-41d4-a716-446655440000';
+        const mixedIntervals = BuildImmunityMask(uuid, ['550e8400']);
+        expect(mixedIntervals.some((iv) => iv.Kind === 'UUID')).toBe(true);
+        expect(mixedIntervals.some((iv) => iv.Kind === 'AllowList')).toBe(true);
+        expect(IsSpanImmune(mixedIntervals, 4, 20)).toBe(true); // Partially overlaps UUID -> immune
+
+        const mask = new ImmunityMask('write betty@aha.org', ['Betty', 'AHA']);
+        expect(mask.IsImmune(6, 11)).toBe(true); // Exact 'betty' covered by AllowList
+        expect(mask.IsImmune(12, 15)).toBe(true); // Exact 'aha' covered by AllowList
+        expect(mask.IsImmune(6, 19)).toBe(false); // Containing 'betty@aha.org' is NOT covered
     });
 });

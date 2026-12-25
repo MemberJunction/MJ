@@ -127,6 +127,10 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         { Name: '96 KB ZWSP-suffixed email flood (F-5)', Input: 'a@b.co\u200b1 '.repeat(10_000) },
         { Name: '100 KB ZWSP-separated Visa digit flood (F-4)', Input: '4\u200b'.repeat(50_000) },
         { Name: '96 KB CJK-suffixed email flood (F-2)', Input: 'a@b.co電話03- '.repeat(8_000) },
+        { Name: '100 KB backslash run flood (Repair F-1)', Input: '\\'.repeat(100_000) },
+        { Name: '96 KB JSON-escaped card prefix flood (Repair F-1)', Input: '\\n4111-'.repeat(16_000) },
+        { Name: '96 KB JSON-escaped email flood (Repair F-1)', Input: '\\na@b.co'.repeat(12_000) },
+        { Name: '96 KB JSON-escaped \\u0020 bare 9-digit flood (Repair F-1)', Input: '\\u0020123456789 '.repeat(6_000) },
     ];
 
     for (const testCase of adversarialCases) {
