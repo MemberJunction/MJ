@@ -277,8 +277,22 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.armCommitTimer(INBOX_UNDO_WINDOW_MS);
     }
 
-    /** Undoes the active pending triage action if still within the 10-second Undo window. */
+    /**
+     * Undoes the active pending triage action if still within the 10-second Undo window.
+     * If a late tap arrives after `ExpiresAtMs` (for example, before an overdue commit timer
+     * callback runs on a busy JS thread), commits the expired action immediately instead of
+     * discarding it without saving to MJ.
+     */
     public UndoPending(nowMs: number = Date.now()): void {
+        const pending = this.snapshot.State.PendingUndo;
+        if (!pending) {
+            this.clearCommitTimer();
+            return;
+        }
+        if (nowMs > pending.ExpiresAtMs) {
+            void this.CommitPendingNow();
+            return;
+        }
         this.clearCommitTimer();
         const nextState = UndoInboxAction(this.snapshot.State, nowMs);
         if (nextState !== this.snapshot.State) {

@@ -257,6 +257,59 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         expect(store.GetSnapshot().State.LastError).toBe('Save rejected by server');
     });
 
+    it('commits instead of discarding when UndoPending is called after ExpiresAtMs before an overdue timer fires (Cycle 3 F-1)', async () => {
+        vi.useFakeTimers();
+        const store = MobileInboxStore.Instance;
+        const t0 = 1_700_000_000_000;
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: TEST_INBOX_THREADS }),
+        });
+
+        const commitSpy = vi.fn(async () => undefined);
+        store.SetCommitHandler(commitSpy);
+
+        // 1. Timely Undo within the 10s window restores the thread and cancels the commit timer
+        store.ApplyTriage('notif-sponsor-1', 'archive', t0);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).not.toContain('notif-sponsor-1');
+        store.UndoPending(t0 + INBOX_UNDO_WINDOW_MS);
+        expect(store.GetSnapshot().State.Threads[0]?.ThreadKey).toBe('notif-sponsor-1');
+        expect(store.GetSnapshot().State.PendingUndo).toBeNull();
+        await vi.advanceTimersByTimeAsync(INBOX_UNDO_WINDOW_MS + 100);
+        expect(commitSpy).not.toHaveBeenCalled();
+
+        // 2. Late Undo tap (nowMs > ExpiresAtMs) arriving before an overdue setTimeout callback
+        // MUST commit the expired Archive/Snooze immediately rather than dropping it unsaved.
+        store.ApplyTriage('notif-ops-2', 'snooze', t0);
+        expect(store.GetSnapshot().State.PendingUndo?.ExpiresAtMs).toBe(t0 + INBOX_UNDO_WINDOW_MS);
+        expect(commitSpy).not.toHaveBeenCalled();
+
+        // Simulate busy JS thread: clock passed ExpiresAtMs while commit timer has not fired yet
+        store.UndoPending(t0 + INBOX_UNDO_WINDOW_MS + 1);
+        const flushedOk = await store.FlushPendingCommit();
+        expect(flushedOk).toBe(true);
+        expect(commitSpy).toHaveBeenCalledTimes(1);
+        expect(commitSpy).toHaveBeenCalledWith('notif-ops-2', 'snooze');
+        expect(store.GetSnapshot().State.PendingUndo).toBeNull();
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).not.toContain('notif-ops-2');
+
+        // Advancing timers past the original timeout must NOT double-commit
+        await vi.advanceTimersByTimeAsync(INBOX_UNDO_WINDOW_MS + 100);
+        expect(commitSpy).toHaveBeenCalledTimes(1);
+
+        // 3. If that late-Undo commit fails on the server, the thread rolls back cleanly with LastError
+        store.SetCommitHandler(async () => {
+            throw new Error('Late commit rejected');
+        });
+        store.ApplyTriage('notif-member-4', 'archive', t0);
+        store.UndoPending(t0 + INBOX_UNDO_WINDOW_MS + 250);
+        const failedFlushOk = await store.FlushPendingCommit();
+        expect(failedFlushOk).toBe(false);
+        expect(store.GetSnapshot().State.Threads.some((t) => t.ThreadKey === 'notif-member-4')).toBe(true);
+        expect(store.GetSnapshot().State.LastError).toBe('Late commit rejected');
+    });
+
     it('persists Archive/Snooze via BaseEntity.Save() on MJ: User Notifications and filters archived/snoozed rows on reload', async () => {
         const fakeEntity = {
             ResourceConfiguration: '{"channel":"email","Entity":"MJ: Tasks"}',

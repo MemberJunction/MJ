@@ -115,6 +115,21 @@ export function MobileInboxScreen({
               SelectedThreadKey: InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
           };
 
+    const commitFixturePending = useCallback(
+        (pending: NonNullable<InboxTriageState['PendingUndo']>) => {
+            setFixtureState((prev) => CommitPendingInboxUndo(prev));
+            if (OnCommitTriage) {
+                void OnCommitTriage(pending.Thread.ThreadKey, pending.Kind).catch((err) => {
+                    const msg = err instanceof Error && err.message.trim()
+                        ? err.message.trim()
+                        : 'Could not save inbox triage change.';
+                    setFixtureState((prev) => RollbackInboxTriageAction(prev, pending, msg));
+                });
+            }
+        },
+        [OnCommitTriage],
+    );
+
     // UI countdown ticker for the 10s Undo banner (and fixture-mode commit timer).
     useEffect(() => {
         if (!state.PendingUndo) {
@@ -134,22 +149,14 @@ export function MobileInboxScreen({
         const pending = state.PendingUndo;
         const remainingMs = Math.max(0, pending.ExpiresAtMs - Date.now());
         const commitTimer = setTimeout(() => {
-            setFixtureState((prev) => CommitPendingInboxUndo(prev));
-            if (OnCommitTriage) {
-                void OnCommitTriage(pending.Thread.ThreadKey, pending.Kind).catch((err) => {
-                    const msg = err instanceof Error && err.message.trim()
-                        ? err.message.trim()
-                        : 'Could not save inbox triage change.';
-                    setFixtureState((prev) => RollbackInboxTriageAction(prev, pending, msg));
-                });
-            }
+            commitFixturePending(pending);
         }, remainingMs);
 
         return () => {
             clearTimeout(commitTimer);
             clearInterval(tickTimer);
         };
-    }, [state.PendingUndo, isFixtureMode, OnCommitTriage]);
+    }, [state.PendingUndo, isFixtureMode, commitFixturePending]);
 
     const filterCounts = useMemo(() => ComputeInboxFilterCounts(state.Threads), [state.Threads]);
     const visibleThreads = useMemo(
@@ -193,12 +200,18 @@ export function MobileInboxScreen({
     );
 
     const handleUndo = useCallback(() => {
+        const now = Date.now();
         if (isFixtureMode) {
-            setFixtureState((prev) => UndoInboxAction(prev, Date.now()));
+            const pending = fixtureState.PendingUndo;
+            if (pending && now > pending.ExpiresAtMs) {
+                commitFixturePending(pending);
+                return;
+            }
+            setFixtureState((prev) => UndoInboxAction(prev, now));
         } else {
-            MobileInboxStore.Instance.UndoPending(Date.now());
+            MobileInboxStore.Instance.UndoPending(now);
         }
-    }, [isFixtureMode]);
+    }, [isFixtureMode, fixtureState.PendingUndo, commitFixturePending]);
 
     const handleRefresh = useCallback(() => {
         if (!isFixtureMode) {
