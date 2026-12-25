@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, MJGlobal, RegisterClass, RequiresSubclass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { RunView, type IMetadataProvider } from '@memberjunction/core';
+import { RunView, WellKnownUserSource, type IMetadataProvider } from '@memberjunction/core';
 import {
   BaseCommunicationProvider,
   type GetMessageMessage,
@@ -361,6 +361,14 @@ async function upsertSyncedMessage(
   },
 ): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
   const rv = RunView.FromMetadataProvider(ctx.Provider);
+  const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+  const lookupUser = isOrgShared
+    ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+    : ctx.Principal.ContextUser;
+  const recordOwnerUserId = isOrgShared
+    ? (ctx.Account.OwnerUserID ?? ctx.Principal.UserID)
+    : ctx.Principal.UserID;
+
   if (!data.SkipDedupeCheck) {
     const existingMsgRes = await rv.RunView<{ ID: string }>(
       {
@@ -370,7 +378,7 @@ async function upsertSyncedMessage(
         MaxRows: 1,
         ResultType: 'simple',
       },
-      ctx.Principal.ContextUser,
+      lookupUser,
     );
     if (existingMsgRes.Success && existingMsgRes.Results.length > 0) {
       return { CreatedThread: false, CreatedMessage: false };
@@ -393,7 +401,7 @@ async function upsertSyncedMessage(
         MaxRows: 5,
         ResultType: 'entity_object',
       },
-      ctx.Principal.ContextUser,
+      lookupUser,
     );
     const sentinelMatch = (sentinelRes.Success ? sentinelRes.Results : []).find(
       (row) => NormalizeCanonicalText(row.Subject ?? '').toLowerCase() === normalizedSubject.toLowerCase(),
@@ -419,7 +427,7 @@ async function upsertSyncedMessage(
           MaxRows: 1,
           ResultType: 'entity_object',
         },
-        ctx.Principal.ContextUser,
+        lookupUser,
       );
       const thr = thrRes.Success && thrRes.Results.length > 0 ? thrRes.Results[0] : null;
       if (thr && (!thr.ProviderThreadID || thr.ProviderThreadID.startsWith('graph-sent-') || thr.ProviderThreadID.startsWith('local-thr-'))) {
@@ -438,7 +446,7 @@ async function upsertSyncedMessage(
       MaxRows: 1,
       ResultType: 'entity_object',
     },
-    ctx.Principal.ContextUser,
+    lookupUser,
   );
   let thread = threadRes.Success && threadRes.Results.length > 0 ? threadRes.Results[0] : null;
   const eventTime = data.ReceivedAt ?? data.SentAt ?? new Date();
@@ -457,9 +465,9 @@ async function upsertSyncedMessage(
   const hasExternal = senderIsExternal || data.Recipients.some((r) => r.IsExternal);
 
   if (!thread) {
-    thread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.Principal.ContextUser);
+    thread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', lookupUser);
     thread.AccountID = ctx.Account.ID;
-    thread.OwnerUserID = ctx.Principal.UserID;
+    thread.OwnerUserID = recordOwnerUserId;
     thread.ProviderThreadID = data.ProviderThreadID;
     thread.Subject = normalizedSubject;
     thread.Snippet = normalizedBody.slice(0, 240);
@@ -477,7 +485,7 @@ async function upsertSyncedMessage(
     createdThread = true;
   } else {
     thread.Snippet = normalizedBody.slice(0, 240);
-    if (eventTime.getTime() >= thread.LastMessageAt.getTime()) {
+    if (!thread.LastMessageAt || eventTime.getTime() >= thread.LastMessageAt.getTime()) {
       thread.LastMessageAt = eventTime;
     }
     thread.MessageCount = (thread.MessageCount ?? 0) + 1;
@@ -495,10 +503,10 @@ async function upsertSyncedMessage(
     }
   }
 
-  const msg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', ctx.Principal.ContextUser);
+  const msg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', lookupUser);
   msg.ThreadID = thread.ID;
   msg.AccountID = ctx.Account.ID;
-  msg.OwnerUserID = ctx.Principal.UserID;
+  msg.OwnerUserID = recordOwnerUserId;
   msg.ProviderMessageID = data.ProviderMessageID;
   msg.Direction = data.Direction;
   msg.MessageKind = 'Original';
