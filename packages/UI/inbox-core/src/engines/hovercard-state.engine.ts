@@ -48,12 +48,41 @@ export function OpenHovercardLoading(
   };
 }
 
-/** Apply an RLS-verified hovercard response (auto-closes or shows denied notice when `!data.Allowed`). */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function matchEntityKey(a: string, b: string): boolean {
+  const left = a.trim();
+  const right = b.trim();
+  if (!left || !right) {
+    return false;
+  }
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+function matchRecordKey(a: string, b: string): boolean {
+  const left = a.trim();
+  const right = b.trim();
+  if (!left || !right) {
+    return false;
+  }
+  if (UUID_PATTERN.test(left) && UUID_PATTERN.test(right)) {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  return left === right;
+}
+
+/** Apply an RLS-verified hovercard response only when open and matching the active link's EntityID & RecordID. */
 export function ResolveHovercardState(
   current: InboxHovercardState,
   data: InboxHovercardModel,
 ): InboxHovercardState {
-  if (!current.IsOpen) {
+  if (!current.IsOpen || !current.Link) {
+    return current;
+  }
+  if (
+    !matchEntityKey(current.Link.EntityID, data.EntityID) ||
+    !matchRecordKey(current.Link.RecordID, data.RecordID)
+  ) {
     return current;
   }
   return {

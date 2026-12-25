@@ -1974,4 +1974,502 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('19. Cycle 5 F-1: composer rebuilds Reply and Reply All recipients & AudienceHash together when a newer inbound sender arrives and protects typed drafts from hash/recipient mismatch', async () => {
+    const makeAliceBobThreads = () => {
+      const base = createFixtureData();
+      const threadAlice = {
+        ...base.Threads[0]!,
+        ID: 'thread-ab',
+        SenderName: 'Alice Mercer',
+        SenderAddress: 'alice@partner.org',
+        AudienceHash: 'hmac-reply-alice',
+        Participants: [
+          { Name: 'Alice Mercer', Address: 'alice@partner.org', Role: 'To' as const, IsExternal: true },
+          { Name: 'Dave Internal', Address: 'dave@acme.internal', Role: 'CC' as const, IsExternal: false },
+        ],
+        Messages: [
+          {
+            ID: 'msg-alice-1',
+            ThreadID: 'thread-ab',
+            MessageKind: 'Original' as const,
+            Direction: 'Inbound' as const,
+            SenderName: 'Alice Mercer',
+            SenderAddress: 'alice@partner.org',
+            Recipients: [
+              { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false },
+              { Name: 'Dave Internal', Address: 'dave@acme.internal', Role: 'CC' as const, IsExternal: false },
+            ],
+            Subject: 'Renewal Contract Q1',
+            BodyPlainText: 'Hi team, Alice here.',
+            SentOrReceivedAt: '2026-12-25T10:00:00.000Z',
+            IsExternalAudience: true,
+          },
+        ],
+      };
+
+      const threadWithBob = {
+        ...threadAlice,
+        SenderName: 'Bob Carter',
+        SenderAddress: 'bob@client.io',
+        AudienceHash: 'hmac-reply-bob',
+        MessageCount: 2,
+        LastActivityAt: '2026-12-25T10:15:00.000Z',
+        Participants: [
+          { Name: 'Alice Mercer', Address: 'alice@partner.org', Role: 'To' as const, IsExternal: true },
+          { Name: 'Bob Carter', Address: 'bob@client.io', Role: 'To' as const, IsExternal: true },
+          { Name: 'Carol Peer', Address: 'carol@acme.internal', Role: 'CC' as const, IsExternal: false },
+          { Name: 'Dave Internal', Address: 'dave@acme.internal', Role: 'CC' as const, IsExternal: false },
+        ],
+        Messages: [
+          ...threadAlice.Messages,
+          {
+            ID: 'msg-bob-2',
+            ThreadID: 'thread-ab',
+            MessageKind: 'Reply' as const,
+            Direction: 'Inbound' as const,
+            SenderName: 'Bob Carter',
+            SenderAddress: 'bob@client.io',
+            Recipients: [
+              { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false },
+              { Name: 'Carol Peer', Address: 'carol@acme.internal', Role: 'CC' as const, IsExternal: false },
+            ],
+            Subject: 'Re: Renewal Contract Q1',
+            BodyPlainText: 'Jumping in — please reply directly to me, Bob.',
+            SentOrReceivedAt: '2026-12-25T10:15:00.000Z',
+            IsExternalAudience: true,
+          },
+        ],
+      };
+      return { base, threadAlice, threadWithBob };
+    };
+
+    // Case 1: Exact WorkspaceController repro — Alice writes, Bob replies, user clicks Reply and answers Bob
+    const wsHost = document.createElement('div');
+    document.body.appendChild(wsHost);
+    const { base, threadAlice, threadWithBob } = makeAliceBobThreads();
+    const wsSendSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      ThreadID: 'thread-ab',
+      MessageID: 'out-bob-1',
+      OutboxState: 'Queued' as const,
+    });
+    const wsCtrl = new MJInboxWorkspaceController({
+      Data: { ...base, Threads: [threadAlice, base.Threads[1]!] },
+      CurrentUserAddress: 'amith@acme.internal',
+      Callbacks: { OnSendReply: wsSendSpy },
+    });
+    wsCtrl.Mount(wsHost);
+
+    try {
+      expect(wsHost.querySelector('[data-testid="inbox-composer"]')?.textContent).toContain('alice@partner.org');
+
+      // Bob replies on the same thread while Reply draft is still blank
+      wsCtrl.UpdateData({ ...base, Threads: [threadWithBob, base.Threads[1]!] });
+
+      // Clicking Reply (already active) or pressing 'r' keeps Bob's rebuilt recipients
+      wsHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      expect(wsHost.querySelector('[data-testid="inbox-composer"]')?.textContent).toContain('bob@client.io');
+      expect(wsHost.querySelector('[data-testid="inbox-composer"]')?.textContent).not.toContain('alice@partner.org');
+
+      const wsArea = wsHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      wsArea.value = 'Thanks Bob, on it!';
+      wsArea.dispatchEvent(new Event('input'));
+      const wsAck = wsHost.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      wsAck.checked = true;
+      wsAck.dispatchEvent(new Event('change'));
+      wsHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(wsSendSpy).toHaveBeenCalledTimes(1);
+      const sentPayload = wsSendSpy.mock.calls[0]![0];
+      expect(sentPayload.Recipients.map((r: { Address: string }) => r.Address)).toEqual(['bob@client.io']);
+      expect(sentPayload.ExpectedAudienceHash).toBe('hmac-reply-bob');
+    } finally {
+      wsCtrl.Destroy();
+      wsHost.remove();
+    }
+
+    // Case 2: Blank Reply All with newer inbound sender rebuilds To/CC, clears stale hash, refreshes server preview,
+    // and preserves preview hash across unrelated Star update
+    const raHost = document.createElement('div');
+    document.body.appendChild(raHost);
+    const raPreviewSpy = vi.fn(async (req: { Recipients: Array<{ Name: string; Address: string; Role?: 'To' | 'CC' | 'BCC'; IsExternal: boolean }> }) => ({
+      Success: true,
+      Recipients: req.Recipients,
+      HasExternalRecipient: req.Recipients.some((r) => r.IsExternal),
+      AudienceHash: req.Recipients.some((r) => r.Address === 'bob@client.io')
+        ? 'hmac-replyall-bob-full'
+        : 'hmac-replyall-alice-only',
+    }));
+    const raSendSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      ThreadID: 'thread-ab',
+      MessageID: 'out-ra-1',
+      OutboxState: 'Queued' as const,
+    });
+    const raCtrl = new MJInboxComposerController({
+      Thread: threadAlice,
+      Governance: base.Governance,
+      CurrentUserAddress: 'amith@acme.internal',
+      AccountAddress: 'amith@acme.internal',
+      OnPreviewAudience: raPreviewSpy,
+      OnSendReply: raSendSpy,
+    });
+    raCtrl.Mount(raHost);
+
+    try {
+      raHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-replyAll"]')!.click();
+      await flushMicrotasks();
+      expect(raCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-replyall-alice-only');
+      expect(raCtrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['alice@partner.org']);
+
+      // Pre-check external ack before Bob arrives to ensure recipient change resets ExternalAcknowledged
+      const preAck = raHost.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      preAck.checked = true;
+      preAck.dispatchEvent(new Event('change'));
+      expect(raCtrl.GetDraftSnapshot()?.ExternalAcknowledged).toBe(true);
+
+      // Bob arrives on the thread while Reply All draft is blank
+      raCtrl.Update({ Thread: threadWithBob });
+      await flushMicrotasks();
+
+      const snapAfterBob = raCtrl.GetDraftSnapshot()!;
+      expect(snapAfterBob.To.map((r) => r.Address)).toEqual(['bob@client.io']);
+      expect(snapAfterBob.CC.map((r) => r.Address)).toEqual([
+        'carol@acme.internal',
+        'alice@partner.org',
+        'dave@acme.internal',
+      ]);
+      expect(snapAfterBob.ExternalAcknowledged).toBe(false);
+      expect(snapAfterBob.ServerAudienceHash).toBe('hmac-replyall-bob-full');
+
+      // Unrelated Star update MUST NOT re-trigger preview or wipe ServerAudienceHash
+      const previewCallsBeforeStar = raPreviewSpy.mock.calls.length;
+      raCtrl.Update({ Thread: { ...threadWithBob, IsStarred: true } });
+      await flushMicrotasks();
+      expect(raPreviewSpy.mock.calls.length).toBe(previewCallsBeforeStar);
+      expect(raCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-replyall-bob-full');
+
+      const raArea = raHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      raArea.value = 'Replying all to Bob and team.';
+      raArea.dispatchEvent(new Event('input'));
+      const raAck = raHost.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      raAck.checked = true;
+      raAck.dispatchEvent(new Event('change'));
+      raHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(raSendSpy).toHaveBeenCalledTimes(1);
+      const raSent = raSendSpy.mock.calls[0]![0];
+      expect(raSent.MessageKind).toBe('Reply All');
+      expect(raSent.Recipients.map((r: { Address: string; Role?: string }) => `${r.Role}:${r.Address}`)).toEqual([
+        'To:bob@client.io',
+        'CC:carol@acme.internal',
+        'CC:alice@partner.org',
+        'CC:dave@acme.internal',
+      ]);
+      expect(raSent.ExpectedAudienceHash).toBe('hmac-replyall-bob-full');
+    } finally {
+      raCtrl.Destroy();
+      raHost.remove();
+    }
+
+    // Case 3: Typed draft keeps text & pairs existing recipients+hash (NEVER adopting Bob's hash with Alice!),
+    // shows a clear recipients-changed notice, and updates cleanly when user clicks "Update recipients".
+    // Also verifies returning to a thread whose blank draft changed while viewing another thread.
+    const typedHost = document.createElement('div');
+    document.body.appendChild(typedHost);
+    const typedSendSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      ThreadID: 'thread-ab',
+      MessageID: 'out-typed-1',
+      OutboxState: 'Queued' as const,
+    });
+    const typedCtrl = new MJInboxComposerController({
+      Thread: threadAlice,
+      Governance: base.Governance,
+      CurrentUserAddress: 'amith@acme.internal',
+      AccountAddress: 'amith@acme.internal',
+      OnSendReply: typedSendSpy,
+    });
+    typedCtrl.Mount(typedHost);
+
+    try {
+      // First check blank draft reconciliation across thread switch: view threadAlice (blank) -> thread2 -> back to threadWithBob
+      typedCtrl.Update({ Thread: base.Threads[1]! });
+      typedCtrl.Update({ Thread: threadWithBob });
+      expect(typedCtrl.GetDraftSnapshot()?.To.map((r) => r.Address)).toEqual(['bob@client.io']);
+      expect(typedCtrl.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-reply-bob');
+
+      // Reset to fresh threadAlice on a new thread ID and type a reply to Alice before Bob arrives
+      const typedAlice = { ...threadAlice, ID: 'thread-typed' };
+      const typedBob = { ...threadWithBob, ID: 'thread-typed' };
+      typedCtrl.Update({ Thread: typedAlice });
+
+      const area = typedHost.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      area.focus();
+      area.value = 'Hi Alice, here is your draft.';
+      area.dispatchEvent(new Event('input'));
+
+      // Bob arrives while user has already typed text
+      typedCtrl.Update({ Thread: typedBob });
+
+      // Text is preserved, recipients & hash STAY PAIRED on Alice (NEVER Alice + hmac-reply-bob!), and notice renders
+      const snapWhileStale = typedCtrl.GetDraftSnapshot()!;
+      expect(snapWhileStale.BodyPlainText).toBe('Hi Alice, here is your draft.');
+      expect(snapWhileStale.To.map((r) => r.Address)).toEqual(['alice@partner.org']);
+      expect(snapWhileStale.ServerAudienceHash).toBe('hmac-reply-alice');
+      const noticeEl = typedHost.querySelector('[data-testid="inbox-composer-recipients-changed"]');
+      expect(noticeEl?.textContent).toContain('bob@client.io');
+
+      // Clicking "Update recipients" switches recipients + hash to Bob together while preserving typed text
+      typedHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-refresh-recipients-btn"]')!.click();
+      const snapRefreshed = typedCtrl.GetDraftSnapshot()!;
+      expect(snapRefreshed.BodyPlainText).toBe('Hi Alice, here is your draft.');
+      expect(snapRefreshed.To.map((r) => r.Address)).toEqual(['bob@client.io']);
+      expect(snapRefreshed.ServerAudienceHash).toBe('hmac-reply-bob');
+      expect(typedHost.querySelector('[data-testid="inbox-composer-recipients-changed"]')).toBeNull();
+    } finally {
+      typedCtrl.Destroy();
+      typedHost.remove();
+    }
+  });
+
+  it('20. Cycle 5 F-2: MJInboxThreadDetailController drops stale hovercard responses (out-of-order success, late error, denied-then-late-allowed, close/thread-change, and stale feedback)', async () => {
+    type HovercardRes = {
+      Allowed: boolean;
+      EntityID: string;
+      EntityName: string;
+      RecordID: string;
+      DisplayName: string;
+      Fields: Record<string, string>;
+      Reason?: string | null;
+    };
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const base = createFixtureData();
+    const linkA = {
+      ID: 'link-A',
+      ThreadID: 'thread-1',
+      MessageID: 'msg-1',
+      EntityID: 'ent-member',
+      EntityName: 'Members',
+      RecordID: 'rec-A',
+      DisplayName: 'Alice Mercer',
+      MatchedText: 'Alice Mercer',
+      State: 'Active' as const,
+    };
+    const linkB = {
+      ID: 'link-B',
+      ThreadID: 'thread-1',
+      MessageID: 'msg-1',
+      EntityID: 'ent-member',
+      EntityName: 'Members',
+      RecordID: 'rec-B',
+      DisplayName: 'Bob Carter',
+      MatchedText: 'Bob Carter',
+      State: 'Active' as const,
+    };
+    const threadWithTwoLinks = {
+      ...base.Threads[0]!,
+      EntityLinks: [linkA, linkB],
+      Messages: [
+        {
+          ...base.Threads[0]!.Messages[0]!,
+          BodyPlainText: 'Discuss Alice Mercer and Bob Carter today.',
+        },
+      ],
+    };
+
+    const pendingByLink = new Map<
+      string,
+      Array<{ resolve: (r: HovercardRes) => void; reject: (err: Error) => void }>
+    >();
+    const resolveSpy = vi.fn(
+      (link: { ID: string }) =>
+        new Promise<HovercardRes>((resolve, reject) => {
+          const list = pendingByLink.get(link.ID) ?? [];
+          list.push({ resolve, reject });
+          pendingByLink.set(link.ID, list);
+        }),
+    );
+    const pendingFeedback = new Map<string, Array<(ok: boolean) => void>>();
+    const feedbackSpy = vi.fn(
+      (linkID: string) =>
+        new Promise<boolean>((resolve) => {
+          const list = pendingFeedback.get(linkID) ?? [];
+          list.push(resolve);
+          pendingFeedback.set(linkID, list);
+        }),
+    );
+    const openRecordSpy = vi.fn();
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: threadWithTwoLinks,
+      OnResolveHovercard: resolveSpy,
+      OnSubmitLinkFeedback: feedbackSpy,
+      OnRecordOpenRequested: openRecordSpy,
+    });
+    ctrl.Mount(host);
+
+    const clickLink = (id: string) => {
+      host.querySelector<HTMLButtonElement>(`[data-testid="inbox-entity-pill-${id}"]`)!.click();
+    };
+    const popPending = (id: string) => pendingByLink.get(id)!.shift()!;
+
+    try {
+      // 1. Out-of-order success: click A, click B, B resolves first, A resolves second
+      clickLink('link-A');
+      clickLink('link-B');
+      popPending('link-B').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-B',
+        DisplayName: 'Bob Carter',
+        Fields: { Role: 'CTO' },
+      });
+      await flushMicrotasks();
+
+      popPending('link-A').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-A',
+        DisplayName: 'Alice Mercer',
+        Fields: { Role: 'CEO' },
+      });
+      await flushMicrotasks();
+
+      const hc = host.querySelector<HTMLElement>('[data-testid="inbox-entity-hovercard"]')!;
+      expect(hc.dataset['open']).toBe('true');
+      expect(hc.textContent).toContain('Bob Carter');
+      expect(hc.textContent).toContain('CTO');
+      expect(hc.textContent).not.toContain('Alice Mercer');
+      expect(hc.textContent).not.toContain('CEO');
+
+      hc.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-open"]')!.click();
+      expect(openRecordSpy).toHaveBeenCalledTimes(1);
+      expect(openRecordSpy.mock.calls[0]![0].RecordID).toBe('rec-B');
+
+      // 2. Late error: click A, click B, B resolves Allowed, A rejects -> B stays intact without error!
+      clickLink('link-A');
+      clickLink('link-B');
+      popPending('link-B').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-B',
+        DisplayName: 'Bob Carter',
+        Fields: { Tier: 'Enterprise' },
+      });
+      await flushMicrotasks();
+
+      popPending('link-A').reject(new Error('Late network failure for A'));
+      await flushMicrotasks();
+
+      expect(hc.dataset['open']).toBe('true');
+      expect(hc.textContent).toContain('RLS Verified');
+      expect(hc.textContent).toContain('Enterprise');
+      expect(hc.textContent).not.toContain('Late network failure');
+
+      // 3. Denied-then-late-allowed: click A, click B, B resolves Allowed=false, A resolves Allowed=true -> B stays Restricted!
+      clickLink('link-A');
+      clickLink('link-B');
+      popPending('link-B').resolve({
+        Allowed: false,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-B',
+        DisplayName: 'Bob Carter',
+        Fields: {},
+        Reason: 'Row-Level Security denied access to Bob',
+      });
+      await flushMicrotasks();
+
+      popPending('link-A').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-A',
+        DisplayName: 'Alice Mercer',
+        Fields: { Secret: 'Should never show' },
+      });
+      await flushMicrotasks();
+
+      expect(hc.dataset['open']).toBe('true');
+      expect(hc.textContent).toContain('Restricted');
+      expect(hc.textContent).toContain('Row-Level Security denied access to Bob');
+      expect(hc.textContent).not.toContain('RLS Verified');
+      expect(hc.textContent).not.toContain('Should never show');
+      expect(hc.querySelector('[data-testid="inbox-hc-open"]')).toBeNull();
+
+      // 4. Stale link feedback for A finishing while B is open MUST NOT close or error B's card
+      clickLink('link-A');
+      popPending('link-A').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-A',
+        DisplayName: 'Alice Mercer',
+        Fields: { Status: 'Active' },
+      });
+      await flushMicrotasks();
+      hc.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-confirm"]')!.click();
+      clickLink('link-B');
+      popPending('link-B').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-B',
+        DisplayName: 'Bob Carter',
+        Fields: { Status: 'Confirmed' },
+      });
+      await flushMicrotasks();
+      pendingFeedback.get('link-A')!.shift()!(true);
+      await flushMicrotasks();
+      expect(hc.dataset['open']).toBe('true');
+      expect(hc.textContent).toContain('Bob Carter');
+
+      // 5. Close before resolve/reject keeps card closed
+      clickLink('link-A');
+      ctrl.CloseHovercard();
+      popPending('link-A').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-A',
+        DisplayName: 'Alice Mercer',
+        Fields: { Status: 'Late after close' },
+      });
+      await flushMicrotasks();
+      expect(hc.dataset['open']).toBe('false');
+
+      clickLink('link-A');
+      ctrl.CloseHovercard();
+      popPending('link-A').reject(new Error('Late error after close'));
+      await flushMicrotasks();
+      expect(hc.dataset['open']).toBe('false');
+
+      // 6. Thread change before resolve/reject keeps card closed on new thread
+      clickLink('link-A');
+      ctrl.Update({ Thread: base.Threads[1]! });
+      popPending('link-A').resolve({
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-A',
+        DisplayName: 'Alice Mercer',
+        Fields: { Status: 'Late after thread change' },
+      });
+      await flushMicrotasks();
+      const hcOnThread2 = host.querySelector<HTMLElement>('[data-testid="inbox-entity-hovercard"]')!;
+      expect(hcOnThread2.dataset['open']).toBe('false');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

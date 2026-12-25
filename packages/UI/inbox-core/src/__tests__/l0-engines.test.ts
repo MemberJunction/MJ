@@ -572,6 +572,39 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
 
     let hc = CreateClosedHovercardState();
     hc = OpenHovercardLoading(thread.EntityLinks[0]!, 1200, 750);
+    // Cycle 5 F-2: mismatched EntityID or RecordID (including case-sensitive non-UUID PKs) MUST be rejected!
+    const wrongEntity = ResolveHovercardState(hc, {
+      Allowed: true,
+      EntityID: 'ent-other',
+      EntityName: 'Other',
+      RecordID: 'rec-42',
+      DisplayName: 'Wrong Entity',
+      Fields: { Secret: 'nope' },
+    });
+    expect(wrongEntity).toBe(hc);
+    expect(wrongEntity.IsLoading).toBe(true);
+    expect(wrongEntity.Data).toBeNull();
+
+    const wrongRecord = ResolveHovercardState(hc, {
+      Allowed: true,
+      EntityID: 'ent-member',
+      EntityName: 'Members',
+      RecordID: 'rec-99',
+      DisplayName: 'Wrong Record',
+      Fields: { Secret: 'nope' },
+    });
+    expect(wrongRecord).toBe(hc);
+
+    const wrongCaseNonUuid = ResolveHovercardState(hc, {
+      Allowed: true,
+      EntityID: 'ent-member',
+      EntityName: 'Members',
+      RecordID: 'REC-42',
+      DisplayName: 'Wrong Case Non-UUID',
+      Fields: { Secret: 'nope' },
+    });
+    expect(wrongCaseNonUuid).toBe(hc);
+
     hc = ResolveHovercardState(hc, {
       Allowed: false,
       EntityID: 'ent-member',
@@ -582,6 +615,36 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
       Reason: 'Denied by RLS',
     });
     expect(hc.ErrorMessage).toBe('Denied by RLS');
+
+    // Late allowed payload for a DIFFERENT record MUST NOT overwrite a denied state!
+    const afterLateAllowed = ResolveHovercardState(hc, {
+      Allowed: true,
+      EntityID: 'ent-member',
+      EntityName: 'Members',
+      RecordID: 'rec-other',
+      DisplayName: 'Other Person',
+      Fields: { Status: 'Allowed' },
+    });
+    expect(afterLateAllowed).toBe(hc);
+    expect(afterLateAllowed.Data?.Allowed).toBe(false);
+
+    // UUID EntityID & RecordID match case-insensitively (SQL Server uppercase vs PostgreSQL lowercase)
+    const uuidLink = {
+      ...thread.EntityLinks[0]!,
+      EntityID: '550E8400-E29B-41D4-A716-446655440000',
+      RecordID: '660E8400-E29B-41D4-A716-446655440001',
+    };
+    const uuidHc = ResolveHovercardState(OpenHovercardLoading(uuidLink, 100, 100), {
+      Allowed: true,
+      EntityID: '550e8400-e29b-41d4-a716-446655440000',
+      EntityName: 'Members',
+      RecordID: '660e8400-e29b-41d4-a716-446655440001',
+      DisplayName: 'Elena Vance',
+      Fields: { Status: 'Active' },
+    });
+    expect(uuidHc.IsLoading).toBe(false);
+    expect(uuidHc.Data?.Allowed).toBe(true);
+
     const pos = ClampHovercardPosition(1200, 750, 1280, 800);
     expect(pos.Left).toBeLessThanOrEqual(1280 - 320);
 
