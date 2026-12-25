@@ -192,5 +192,40 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
     expect(evalFormula('=CORREL(A1:A3, B1:B2)', { A1: 1, A2: 2, A3: 3, B1: 1, B2: 2 })).toBe('#N/A');
     expect(evalFormula('=IFERROR(IRR(A1:A3), -999)', { A1: 100, A2: 200, A3: 300 })).toBe(-999);
     expect(evalFormula('=STDEV.S(A1:A2)', { A1: 1, A2: '#DIV/0!' })).toBe('#DIV/0!');
+    // Regression (F-13): XNPV and XIRR return #NUM! when any date precedes the first date.
+    expect(evalFormula('=XNPV(0.1, A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2025-06-01', B2: '2025-01-01' })).toBe('#NUM!');
+    expect(evalFormula('=XIRR(A1:A2, B1:B2)', { A1: -100, A2: 200, B1: '2025-06-01', B2: '2025-01-01' })).toBe('#NUM!');
+  });
+
+  it('treats explicit empty arguments as 0 in TVM formulas (F-3)', () => {
+    expect(Math.abs((evalFormula('=FV(0.05,10,,-1000)') as number) - 1628.894626777442)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=PV(0.05,10,,1000)') as number) - -613.9132535407591)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=PMT(0.05,10,,1000)') as number) - -79.50457496545661)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=RATE(10,,-1000,2000)') as number) - 0.07177346253629313)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=NPER(0.05,,-1000,2000)') as number) - 14.206699082890461)).toBeLessThanOrEqual(GOLDEN_TOL);
+  });
+
+  it('prefixes modern statistical functions with _xlfn. on .xlsx export and strips on re-import (F-7)', () => {
+    const engine = SpreadsheetEngine.Instance;
+    const wb = engine.CreateEmptyWorkbook('OoxmlFinStats', ['Sheet1'], 10, 5);
+    const sheet = wb.Worksheets[0];
+    [1, 2, 3, 4].forEach((v, i) => engine.SetCell(wb, sheet.SheetID, `A${i + 1}`, { Value: v }, false));
+    engine.SetCell(wb, sheet.SheetID, 'B1', { Formula: '=STDEV.S(A1:A4)' }, false);
+    engine.SetCell(wb, sheet.SheetID, 'B2', { Formula: '=NORM.S.INV(0.975)' }, false);
+    engine.SetCell(wb, sheet.SheetID, 'B3', { Formula: '=PERCENTILE.INC(A1:A4, 0.5)' }, false);
+    engine.SetCell(wb, sheet.SheetID, 'B4', { Formula: '=FORECAST.LINEAR(5, A1:A4, A1:A4)' }, false);
+    engine.EvaluateWorkbook(wb);
+
+    const exported = engine.ExportToXlsxBytes(wb, false);
+    const files = engine.ExtractZipArchive(exported);
+    const sheetXml = new TextDecoder().decode(files.get('xl/worksheets/sheet1.xml')!);
+    expect(sheetXml).toContain('<f>_xlfn.STDEV.S(A1:A4)</f>');
+    expect(sheetXml).toContain('<f>_xlfn.NORM.S.INV(0.975)</f>');
+    expect(sheetXml).toContain('<f>_xlfn.PERCENTILE.INC(A1:A4, 0.5)</f>');
+    expect(sheetXml).toContain('<f>_xlfn.FORECAST.LINEAR(5, A1:A4, A1:A4)</f>');
+
+    const reimported = engine.ImportFromXlsxBytes(exported);
+    expect(reimported.Worksheets[0].Cells['B1']?.Formula).toBe('=STDEV.S(A1:A4)');
+    expect(reimported.Worksheets[0].Cells['B2']?.Formula).toBe('=NORM.S.INV(0.975)');
   });
 });

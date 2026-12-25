@@ -111,6 +111,8 @@ def _validate_and_resolve_bounds(
                 if not math.isfinite(lo_val):
                     raise RequestRefused(f"bounds[{i}][0] must be finite or null.")
                 lb[i] = max(lb[i], lo_val) if kind == "binary" else lo_val
+            elif kind != "binary":
+                lb[i] = -np.inf
             if raw_hi is not None:
                 hi_val = float(raw_hi)
                 if not math.isfinite(hi_val):
@@ -198,7 +200,10 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
             constraints=constraints if constraints else None,
         )
     else:
-        scipy_bounds = [(float(lo), None if np.isinf(hi) else float(hi)) for lo, hi in zip(lb, ub)]
+        scipy_bounds = [
+            (None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi))
+            for lo, hi in zip(lb, ub)
+        ]
         res = linprog(
             c=c,
             A_ub=a_ub,

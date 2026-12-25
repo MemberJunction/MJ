@@ -132,7 +132,8 @@ function runMath(fn: () => number): CellScalar {
 }
 
 function readRequiredNumber(ctx: FinancialStatsEvalContext, idx: number): number | string {
-    if (!ctx.IsArgProvided(idx)) return '#VALUE!';
+    if (idx >= ctx.ArgCount) return '#VALUE!';
+    if (!ctx.IsArgProvided(idx)) return 0;
     return ctx.ToNumberOrError(ctx.EvalScalar(idx));
 }
 

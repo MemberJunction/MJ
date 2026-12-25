@@ -122,6 +122,47 @@ class TestQuantOptimize:
         )
         assert bad_pair.status_code == 400
 
+        non_finite = client.post(
+            "/quant/optimize",
+            content=b'{"sense":"maximize","objective":[1.0,NaN]}',
+            headers={"content-type": "application/json"},
+        )
+        assert non_finite.status_code == 400
+
+    def test_explicit_null_lower_bound_allows_negative_optima_lp_and_milp(self) -> None:
+        lp_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [1.0],
+                "bounds": [[None, 10.0]],
+                "A_ub": [[-1.0]],
+                "b_ub": [5.0],
+            },
+        )
+        assert lp_res.status_code == 200, lp_res.text
+        lp_body = lp_res.json()
+        assert lp_body["status"] == "optimal"
+        assert abs(lp_body["solution"][0] - (-5.0)) < 1e-8
+        assert abs(lp_body["objective_value"] - (-5.0)) < 1e-8
+
+        milp_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [1.0],
+                "integrality": ["integer"],
+                "bounds": [[None, 10.0]],
+                "A_ub": [[-1.0]],
+                "b_ub": [5.5],
+            },
+        )
+        assert milp_res.status_code == 200, milp_res.text
+        milp_body = milp_res.json()
+        assert milp_body["status"] == "optimal"
+        assert milp_body["solution"][0] == -5.0
+        assert milp_body["objective_value"] == -5.0
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:
@@ -215,3 +256,35 @@ class TestQuantSobol:
             },
         )
         assert bad_marginals.status_code == 400
+
+        non_unit_diag = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 2,
+                "num_samples": 16,
+                "correlation_matrix": [[4.0, 0.0], [0.0, 1.0]],
+            },
+        )
+        assert non_unit_diag.status_code == 400
+
+    def test_lognormal_marginal_matches_target_moments(self) -> None:
+        mu = 1.5
+        sigma = 0.4
+        res = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 1,
+                "num_samples": 2048,
+                "scramble": True,
+                "seed": 42,
+                "marginals": [{"kind": "lognormal", "mu": mu, "sigma": sigma}],
+            },
+        )
+        assert res.status_code == 200, res.text
+        arr = np.asarray(res.json()["samples"], dtype=np.float64)[:, 0]
+        assert np.all(arr > 0.0)
+        logs = np.log(arr)
+        assert abs(float(np.mean(logs)) - mu) < 0.03
+        assert abs(float(np.std(logs)) - sigma) < 0.03
+        expected_mean = float(np.exp(mu + 0.5 * sigma * sigma))
+        assert abs(float(np.mean(arr)) - expected_mean) / expected_mean < 0.05

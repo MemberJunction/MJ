@@ -13,6 +13,10 @@ const BETA_MAX_ITERATIONS = 100;
 const BETA_TOLERANCE = 1e-10;
 /** Binary search steps for inverting the monotone regularized incomplete beta CDF. */
 const BETA_INVERT_STEPS = 48;
+/** Lookup table intervals for precomputed PERT inverse-CDF interpolation (balances speed and < 1e-6 error). */
+const PERT_LUT_INTERVALS = 1024;
+/** Default number of seeded samples used for Spearman rank sensitivity inside {@link RunTornadoSensitivity}. */
+const DEFAULT_TORNADO_RANK_SAMPLES = 512;
 /** Default Monte Carlo path count when not explicitly specified. */
 const DEFAULT_PATH_COUNT = 10_000;
 /** Default PRNG seed ensuring reproducible runs when caller omits one. */
@@ -141,10 +145,14 @@ export interface TornadoSensitivityConfig {
   }>;
   /** Objective function evaluated at baseline and at each driver's low/high swing. */
   Evaluate: (values: ReadonlyArray<number>) => number;
+  /** Optional number of seeded samples across each driver's `[LowValue, HighValue]` range for Spearman ranking (default `512`). */
+  RankSamples?: number;
+  /** Optional deterministic PRNG seed used for Spearman rank-correlation sampling (default `42`). */
+  Seed?: number;
 }
 
 /**
- * One driver's tornado bar result.
+ * One driver's tornado bar and rank-correlation sensitivity result.
  */
 export interface TornadoDriverImpact {
   DriverId: string;
@@ -156,6 +164,8 @@ export interface TornadoDriverImpact {
   HighOutcome: number;
   Swing: number;
   AbsSwing: number;
+  /** Spearman rank correlation between this driver and the objective over seeded low/high sampling. */
+  SpearmanRho: number;
 }
 
 /**
@@ -166,6 +176,8 @@ export interface TornadoSensitivityResult {
   BaseOutcome: number;
   /** Drivers sorted descending by `AbsSwing`. */
   Impacts: TornadoDriverImpact[];
+  /** Drivers sorted descending by `|SpearmanRho|`. */
+  RankCorrelations: Array<{ DriverId: string; DriverName: string; SpearmanRho: number }>;
 }
 
 /**
@@ -244,6 +256,19 @@ export function CholeskyDecompose(matrix: ReadonlyArray<ReadonlyArray<number>>):
       const v = matrix[i][j];
       if (!Number.isFinite(v)) {
         throw new FinancialMathError('#NUM!', `Correlation matrix entry [${i}][${j}] must be finite.`);
+      }
+      if (i === j) {
+        if (Math.abs(v - 1) > SYMMETRY_TOLERANCE) {
+          throw new FinancialMathError(
+            '#VALUE!',
+            `Correlation matrix diagonal entry [${i}][${i}] must equal 1 (got ${v}).`
+          );
+        }
+      } else if (Math.abs(v) > 1 + SYMMETRY_TOLERANCE) {
+        throw new FinancialMathError(
+          '#VALUE!',
+          `Correlation matrix entry [${i}][${j}] must lie in [-1, 1] (got ${v}).`
+        );
       }
       if (Math.abs(v - matrix[j][i]) > SYMMETRY_TOLERANCE) {
         throw new FinancialMathError('#VALUE!', `Correlation matrix is not symmetric at [${i}][${j}].`);
@@ -352,11 +377,96 @@ function inverseRegularizedBeta(u: number, a: number, b: number): number {
   return 0.5 * (lo + hi);
 }
 
-/**
- * Sample a marginal probability distribution using a correlated standard normal draw
- * (mapped through `Phi(z)` for copula-correlated non-Gaussian marginals).
- */
-export function SampleDistribution(spec: DistributionSpec, standardNormal: number): number {
+function validateDistributionSpec(spec: DistributionSpec, label: string): void {
+  switch (spec.Kind) {
+    case 'normal':
+      if (!Number.isFinite(spec.Mean)) {
+        throw new FinancialMathError('#VALUE!', `${label}: normal Mean must be finite.`);
+      }
+      if (!Number.isFinite(spec.StdDev) || spec.StdDev < 0) {
+        throw new FinancialMathError('#NUM!', `${label}: normal StdDev must be finite and >= 0.`);
+      }
+      return;
+    case 'lognormal':
+      if (!Number.isFinite(spec.Mu)) {
+        throw new FinancialMathError('#VALUE!', `${label}: lognormal Mu must be finite.`);
+      }
+      if (!Number.isFinite(spec.Sigma) || spec.Sigma < 0) {
+        throw new FinancialMathError('#NUM!', `${label}: lognormal Sigma must be finite and >= 0.`);
+      }
+      return;
+    case 'uniform':
+      if (!Number.isFinite(spec.Min) || !Number.isFinite(spec.Max)) {
+        throw new FinancialMathError('#VALUE!', `${label}: uniform Min and Max must be finite.`);
+      }
+      if (spec.Min > spec.Max) {
+        throw new FinancialMathError('#NUM!', `${label}: uniform requires Min <= Max.`);
+      }
+      return;
+    case 'triangular':
+      if (!Number.isFinite(spec.Min) || !Number.isFinite(spec.Mode) || !Number.isFinite(spec.Max)) {
+        throw new FinancialMathError('#VALUE!', `${label}: triangular Min, Mode, and Max must be finite.`);
+      }
+      if (spec.Min > spec.Mode || spec.Mode > spec.Max) {
+        throw new FinancialMathError('#NUM!', `${label}: triangular requires Min <= Mode <= Max.`);
+      }
+      return;
+    case 'pert': {
+      if (!Number.isFinite(spec.Min) || !Number.isFinite(spec.Mode) || !Number.isFinite(spec.Max)) {
+        throw new FinancialMathError('#VALUE!', `${label}: pert Min, Mode, and Max must be finite.`);
+      }
+      if (spec.Min > spec.Mode || spec.Mode > spec.Max) {
+        throw new FinancialMathError('#NUM!', `${label}: pert requires Min <= Mode <= Max.`);
+      }
+      const lambda = spec.Lambda ?? DEFAULT_PERT_LAMBDA;
+      if (!Number.isFinite(lambda) || lambda <= 0) {
+        throw new FinancialMathError('#NUM!', `${label}: pert Lambda must be finite and > 0.`);
+      }
+      return;
+    }
+    case 'bernoulli': {
+      if (!Number.isFinite(spec.Probability) || spec.Probability < 0 || spec.Probability > 1) {
+        throw new FinancialMathError('#NUM!', `${label}: bernoulli Probability must be between 0 and 1.`);
+      }
+      const low = spec.LowValue ?? 0;
+      const high = spec.HighValue ?? 1;
+      if (!Number.isFinite(low) || !Number.isFinite(high)) {
+        throw new FinancialMathError('#VALUE!', `${label}: bernoulli LowValue and HighValue must be finite.`);
+      }
+      return;
+    }
+  }
+}
+
+function buildPertInverseCdfTable(min: number, mode: number, max: number, lambda: number): Float64Array {
+  const table = new Float64Array(PERT_LUT_INTERVALS + 1);
+  const span = max - min;
+  if (span <= 0) {
+    table.fill(min);
+    return table;
+  }
+  const alpha = 1 + (lambda * (mode - min)) / span;
+  const beta = 1 + (lambda * (max - mode)) / span;
+  table[0] = min;
+  table[PERT_LUT_INTERVALS] = max;
+  for (let i = 1; i < PERT_LUT_INTERVALS; i++) {
+    const u = i / PERT_LUT_INTERVALS;
+    table[i] = min + inverseRegularizedBeta(u, alpha, beta) * span;
+  }
+  return table;
+}
+
+function sampleFromPertTable(table: Float64Array, standardNormal: number): number {
+  const u = NormSDist(standardNormal, true);
+  if (u <= 0) return table[0];
+  if (u >= 1) return table[PERT_LUT_INTERVALS];
+  const scaled = u * PERT_LUT_INTERVALS;
+  const idx = Math.floor(scaled);
+  const frac = scaled - idx;
+  return table[idx] + frac * (table[idx + 1] - table[idx]);
+}
+
+function sampleValidatedDistribution(spec: DistributionSpec, standardNormal: number): number {
   switch (spec.Kind) {
     case 'normal':
       return spec.Mean + spec.StdDev * standardNormal;
@@ -386,12 +496,23 @@ export function SampleDistribution(spec: DistributionSpec, standardNormal: numbe
       return spec.Min + inverseRegularizedBeta(u, alpha, beta) * span;
     }
     case 'bernoulli': {
-      const u = NormSDist(standardNormal, true);
       const high = spec.HighValue ?? 1;
       const low = spec.LowValue ?? 0;
-      return u < spec.Probability ? high : low;
+      if (spec.Probability <= 0) return low;
+      if (spec.Probability >= 1) return high;
+      const u = NormSDist(standardNormal, true);
+      return u > 1 - spec.Probability ? high : low;
     }
   }
+}
+
+/**
+ * Sample a marginal probability distribution using a correlated standard normal draw
+ * (mapped through `Phi(z)` for copula-correlated non-Gaussian marginals).
+ */
+export function SampleDistribution(spec: DistributionSpec, standardNormal: number): number {
+  validateDistributionSpec(spec, 'SampleDistribution');
+  return sampleValidatedDistribution(spec, standardNormal);
 }
 
 function summarizeSorted(sorted: Float64Array, mean: number, stdDev: number): DistributionSummary {
@@ -459,7 +580,16 @@ function sortIndicesByValues(values: Float64Array, scratchVals: Float64Array, in
     }
 
     const mid = (lo + hi) >>> 1;
-    const pivot = scratchVals[mid];
+    // Median-of-three pivot avoids degenerate recursion on nearly sorted buffers
+    const vLo = scratchVals[lo];
+    const vMid = scratchVals[mid];
+    const vHi = scratchVals[hi];
+    const pivot =
+      (vLo <= vMid && vMid <= vHi) || (vHi <= vMid && vMid <= vLo)
+        ? vMid
+        : (vMid <= vLo && vLo <= vHi) || (vHi <= vLo && vLo <= vMid)
+          ? vLo
+          : vHi;
     let i = lo;
     let j = hi;
     while (i <= j) {
@@ -580,16 +710,18 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
   // Pre-unpack driver metadata to eliminate object lookups inside the tight simulation loop
   const signs = new Float64Array(driverCount);
   const weightMatrix = new Float64Array(driverCount * periods);
-  const driverKinds = new Uint8Array(driverCount); // 0=normal, 1=lognormal, 2=other
+  const driverKinds = new Uint8Array(driverCount); // 0=normal, 1=lognormal, 2=pert-lut, 3=other
   const paramA = new Float64Array(driverCount);
   const paramB = new Float64Array(driverCount);
   const driverSpecs: DistributionSpec[] = new Array(driverCount);
+  const pertTables: Array<Float64Array | null> = new Array(driverCount).fill(null);
   let allWeightsOne = true;
 
   for (let d = 0; d < driverCount; d++) {
     const drv = config.Drivers[d];
     signs[d] = drv.Sign ?? 1;
     const spec = drv.Distribution;
+    validateDistributionSpec(spec, `Drivers[${d}] (${drv.Id})`);
     driverSpecs[d] = spec;
     if (spec.Kind === 'normal') {
       driverKinds[d] = 0;
@@ -599,8 +731,16 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
       driverKinds[d] = 1;
       paramA[d] = spec.Mu;
       paramB[d] = spec.Sigma;
-    } else {
+    } else if (spec.Kind === 'pert') {
       driverKinds[d] = 2;
+      pertTables[d] = buildPertInverseCdfTable(
+        spec.Min,
+        spec.Mode,
+        spec.Max,
+        spec.Lambda ?? DEFAULT_PERT_LAMBDA
+      );
+    } else {
+      driverKinds[d] = 3;
     }
     for (let t = 0; t < periods; t++) {
       const w = drv.PeriodWeights ? (drv.PeriodWeights[t] ?? 1) : 1;
@@ -660,12 +800,15 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
           }
         }
         const kind = driverKinds[r];
+        const pertTable = pertTables[r];
         const val =
           kind === 0
             ? paramA[r] + paramB[r] * z
             : kind === 1
               ? Math.exp(paramA[r] + paramB[r] * z)
-              : SampleDistribution(driverSpecs[r], z);
+              : kind === 2 && pertTable !== null
+                ? sampleFromPertTable(pertTable, z)
+                : sampleValidatedDistribution(driverSpecs[r], z);
 
         if (pathDriverSum) pathDriverSum[r] += val;
         if (driverSample) {
@@ -710,13 +853,13 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
 
   if (driverSums) {
     // Spearman rank correlations computed with typed-array iterative quicksort (zero comparator callbacks);
-    // reuse the sorted trough array produced by writeAverageRanks so troughBuffer is sorted only once.
+    // copy the sorted trough array before writeAverageRanks reuses scratchVals for each driver.
     const scratchVals = new Float64Array(paths);
     const rankIndices = new Int32Array(paths);
     const troughRanks = new Float64Array(paths);
     const driverRanks = new Float64Array(paths);
     writeAverageRanks(troughBuffer, scratchVals, rankIndices, troughRanks);
-    sortedTrough = scratchVals;
+    sortedTrough = scratchVals.slice();
     driverRankCorrelations = config.Drivers.map((drv, d) => {
       writeAverageRanks(driverSums[d], scratchVals, rankIndices, driverRanks);
       return {
@@ -751,14 +894,44 @@ export function RunCorrelatedMonteCarlo(config: MonteCarloConfig): MonteCarloRes
 
 /**
  * Perform deterministic one-way low/high swing sensitivity analysis (tornado chart)
- * sorted descending by absolute outcome swing.
+ * plus Spearman rank-correlation sensitivity ranking over seeded uniform sampling
+ * across each driver's `[LowValue, HighValue]` range.
  */
 export function RunTornadoSensitivity(config: TornadoSensitivityConfig): TornadoSensitivityResult {
+  const driverCount = config.Drivers.length;
   const baseValues = config.Drivers.map((d) => d.BaseValue);
   const baseOutcome = config.Evaluate(baseValues);
-  const impacts: TornadoDriverImpact[] = [];
+  const rankSamples = config.RankSamples ?? DEFAULT_TORNADO_RANK_SAMPLES;
 
-  for (let i = 0; i < config.Drivers.length; i++) {
+  if (!Number.isInteger(rankSamples) || rankSamples < 2) {
+    throw new FinancialMathError('#NUM!', 'RankSamples must be an integer >= 2.');
+  }
+
+  const prng = CreateMulberry32(config.Seed ?? DEFAULT_PRNG_SEED);
+  const driverDraws = Array.from({ length: driverCount }, () => new Float64Array(rankSamples));
+  const outcomes = new Float64Array(rankSamples);
+  const pointValues = new Array<number>(driverCount);
+
+  for (let s = 0; s < rankSamples; s++) {
+    for (let d = 0; d < driverCount; d++) {
+      const drv = config.Drivers[d];
+      const lo = Math.min(drv.LowValue, drv.HighValue);
+      const hi = Math.max(drv.LowValue, drv.HighValue);
+      const draw = lo + prng.Next() * (hi - lo);
+      driverDraws[d][s] = draw;
+      pointValues[d] = draw;
+    }
+    outcomes[s] = config.Evaluate(pointValues);
+  }
+
+  const scratchVals = new Float64Array(rankSamples);
+  const rankIndices = new Int32Array(rankSamples);
+  const outcomeRanks = new Float64Array(rankSamples);
+  const driverRanks = new Float64Array(rankSamples);
+  writeAverageRanks(outcomes, scratchVals, rankIndices, outcomeRanks);
+
+  const impacts: TornadoDriverImpact[] = [];
+  for (let i = 0; i < driverCount; i++) {
     const drv = config.Drivers[i];
     const lowValues = [...baseValues];
     lowValues[i] = drv.LowValue;
@@ -768,6 +941,9 @@ export function RunTornadoSensitivity(config: TornadoSensitivityConfig): Tornado
     const lowOutcome = config.Evaluate(lowValues);
     const highOutcome = config.Evaluate(highValues);
     const swing = highOutcome - lowOutcome;
+
+    writeAverageRanks(driverDraws[i], scratchVals, rankIndices, driverRanks);
+    const spearmanRho = computeTypedPearson(driverRanks, outcomeRanks);
 
     impacts.push({
       DriverId: drv.Id,
@@ -779,9 +955,18 @@ export function RunTornadoSensitivity(config: TornadoSensitivityConfig): Tornado
       HighOutcome: highOutcome,
       Swing: swing,
       AbsSwing: Math.abs(swing),
+      SpearmanRho: spearmanRho,
     });
   }
 
   impacts.sort((a, b) => b.AbsSwing - a.AbsSwing);
-  return { BaseOutcome: baseOutcome, Impacts: impacts };
+  const rankCorrelations = impacts
+    .map((item) => ({
+      DriverId: item.DriverId,
+      DriverName: item.DriverName,
+      SpearmanRho: item.SpearmanRho,
+    }))
+    .sort((a, b) => Math.abs(b.SpearmanRho) - Math.abs(a.SpearmanRho));
+
+  return { BaseOutcome: baseOutcome, Impacts: impacts, RankCorrelations: rankCorrelations };
 }

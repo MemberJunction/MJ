@@ -307,6 +307,9 @@ export function Xnpv(
   for (let i = 0; i < values.length; i++) {
     const v = AssertFiniteNumber(values[i], `values[${i}]`);
     const di = toUtcDays(dates[i], `dates[${i}]`);
+    if (di < d0) {
+      throw new FinancialMathError('#NUM!', `dates[${i}] cannot precede dates[0] for XNPV.`);
+    }
     const years = (di - d0) / XIRR_DAY_BASIS;
     total += v / Math.pow(base, years);
   }
@@ -367,7 +370,13 @@ export function Xirr(
     throw new FinancialMathError('#NUM!', 'XIRR requires at least one positive and one negative cash flow.');
   }
   const d0 = toUtcDays(dates[0], 'dates[0]');
-  const yearOffsets = dates.map((d, i) => (toUtcDays(d, `dates[${i}]`) - d0) / XIRR_DAY_BASIS);
+  const yearOffsets = dates.map((d, i) => {
+    const di = toUtcDays(d, `dates[${i}]`);
+    if (di < d0) {
+      throw new FinancialMathError('#NUM!', `dates[${i}] cannot precede dates[0] for XIRR.`);
+    }
+    return (di - d0) / XIRR_DAY_BASIS;
+  });
 
   const fn = (r: number): number => {
     const base = 1 + r;
@@ -655,7 +664,8 @@ export function Db(
 }
 
 /**
- * Excel-compatible `DDB(cost, salvage, life, period, factor?)`.
+ * Excel-compatible `DDB(cost, salvage, life, period, factor?)` using the closed-form
+ * declining-balance expression (matching fractional periods in Excel/LibreOffice).
  */
 export function Ddb(
   cost: number,
@@ -672,20 +682,24 @@ export function Ddb(
   if (cost < 0 || salvage < 0 || life <= 0 || period <= 0 || period > life || factor <= 0) {
     throw new FinancialMathError('#NUM!', 'Invalid parameter bounds for DDB.');
   }
+  if (cost <= salvage) {
+    return 0;
+  }
 
-  let bookValue = cost;
-  let dep = 0;
-  const fullPeriods = Math.floor(period);
-  for (let p = 1; p <= fullPeriods; p++) {
-    dep = Math.min(bookValue * (factor / life), Math.max(0, bookValue - salvage));
-    bookValue -= dep;
+  const rate = factor / life;
+  if (rate >= 1) {
+    if (period <= 1) {
+      return EnsureFiniteResult(cost - salvage, 'DDB');
+    }
+    return 0;
   }
-  const frac = period - fullPeriods;
-  if (frac > 0) {
-    const partialDep = Math.min(bookValue * (factor / life) * frac, Math.max(0, bookValue - salvage));
-    dep = partialDep;
+
+  const oldValue = period < 1 ? cost : cost * Math.pow(1 - rate, period - 1);
+  if (oldValue <= salvage) {
+    return 0;
   }
-  return EnsureFiniteResult(Math.max(0, dep), 'DDB');
+  const newValue = Math.max(salvage, cost * Math.pow(1 - rate, period));
+  return EnsureFiniteResult(Math.max(0, oldValue - newValue), 'DDB');
 }
 
 /**
@@ -759,7 +773,9 @@ export function CalculateDcfValuation(input: DcfValuationInput): DcfValuationRes
 
   const finalFcf = AssertFiniteNumber(input.FreeCashFlows[n - 1], `FreeCashFlows[${n - 1}]`);
   const terminalValue = EnsureFiniteResult(computeTerminalValue(input, finalFcf), 'TerminalValue');
-  const pvTerminal = EnsureFiniteResult(terminalValue / Math.pow(1 + wacc, n), 'PresentValueOfTerminalValue');
+  // Under mid-year convention, a Gordon Growth perpetuity is anchored to mid-year cash flows and discounted at n - 0.5.
+  const tvExponent = midYear && input.TerminalMethod === 'gordon-growth' ? n - 0.5 : n;
+  const pvTerminal = EnsureFiniteResult(terminalValue / Math.pow(1 + wacc, tvExponent), 'PresentValueOfTerminalValue');
   const enterpriseValue = EnsureFiniteResult(pvFcfs + pvTerminal, 'EnterpriseValue');
   const equityValue = EnsureFiniteResult(enterpriseValue - netDebt, 'EquityValue');
 
@@ -798,7 +814,7 @@ export function CalculateDcfValuation(input: DcfValuationInput): DcfValuationRes
           rowPv += input.FreeCashFlows[i] / Math.pow(1 + w, exp);
         }
         const tv = (finalFcf * (1 + g)) / (w - g);
-        row.push(EnsureFiniteResult(rowPv + tv / Math.pow(1 + w, n), 'SensitivityEV'));
+        row.push(EnsureFiniteResult(rowPv + tv / Math.pow(1 + w, tvExponent), 'SensitivityEV'));
       }
       matrix.push(row);
     }

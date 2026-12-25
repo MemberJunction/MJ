@@ -464,8 +464,14 @@ export function BuildAmortizationSchedule(input: AmortizationScheduleInput): Amo
       interest = isFirstAnnuityDue
         ? new MoneyDecimal(0)
         : beginningBalance.times(periodRate).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
-      principalPaid = scheduledPayment.minus(interest);
-      payment = scheduledPayment;
+      const rawPrincipal = scheduledPayment.minus(interest);
+      if (rawPrincipal.greaterThan(beginningBalance)) {
+        principalPaid = beginningBalance;
+        payment = principalPaid.plus(interest);
+      } else {
+        principalPaid = rawPrincipal;
+        payment = scheduledPayment;
+      }
       balance = beginningBalance.minus(principalPaid);
     }
 

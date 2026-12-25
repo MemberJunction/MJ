@@ -94,6 +94,10 @@ def _validate_cholesky(corr: List[List[float]], dim: int) -> np.ndarray:
     mat = np.asarray(corr, dtype=np.float64)
     if not np.allclose(mat, mat.T, atol=SYMMETRY_TOLERANCE):
         raise RequestRefused("correlation_matrix must be symmetric.")
+    if not np.allclose(np.diag(mat), 1.0, atol=SYMMETRY_TOLERANCE):
+        raise RequestRefused("correlation_matrix diagonal entries must equal 1.")
+    if np.any(np.abs(mat) > 1.0 + SYMMETRY_TOLERANCE):
+        raise RequestRefused("correlation_matrix entries must lie in [-1, 1].")
     try:
         return np.linalg.cholesky(mat)
     except np.linalg.LinAlgError as exc:

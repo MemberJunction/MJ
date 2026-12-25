@@ -129,6 +129,39 @@ describe('decimal-money', () => {
     expect(annuityDue.Schedule[0].Interest).toBe(0);
     expect(annuityDue.Schedule[11].EndingBalance).toBe(0);
     expect(annuityDue.TotalPrincipal).toBe(100000);
+
+    // Regression (F-8): 0% loan where rounded level payment exceeds exact quotient must never go negative.
+    const zeroRate = BuildAmortizationSchedule({
+      Principal: '100.00',
+      AnnualRate: '0',
+      TotalPeriods: 360,
+      DecimalPlaces: 2,
+    });
+    expect(zeroRate.Schedule[359].EndingBalance).toBe(0);
+    expect(zeroRate.TotalPrincipal).toBe(100);
+    for (const row of zeroRate.Schedule) {
+      expect(row.BeginningBalance).toBeGreaterThanOrEqual(0);
+      expect(row.EndingBalance).toBeGreaterThanOrEqual(0);
+      expect(row.Payment).toBeGreaterThanOrEqual(0);
+      expect(row.PrincipalPaid).toBeGreaterThanOrEqual(0);
+    }
+
+    // Regression (F-8): oversized PaymentAmount override caps payoff at remaining balance.
+    const earlyPayoff = BuildAmortizationSchedule({
+      Principal: '1000.00',
+      AnnualRate: '0.12',
+      TotalPeriods: 6,
+      PaymentAmount: '600.00',
+      DecimalPlaces: 2,
+    });
+    expect(earlyPayoff.Schedule[5].EndingBalance).toBe(0);
+    expect(earlyPayoff.TotalPrincipal).toBe(1000);
+    for (const row of earlyPayoff.Schedule) {
+      expect(row.BeginningBalance).toBeGreaterThanOrEqual(0);
+      expect(row.EndingBalance).toBeGreaterThanOrEqual(0);
+      expect(row.Payment).toBeGreaterThanOrEqual(0);
+      expect(row.PrincipalPaid).toBeGreaterThanOrEqual(0);
+    }
   });
 });
 
@@ -163,7 +196,25 @@ describe('tvm', () => {
     const ipmt1 = Ipmt(0.08 / 12, 1, 10, 10000);
     const ppmt1 = Ppmt(0.08 / 12, 1, 10, 10000);
     expect(Math.abs(ipmt1 + ppmt1 - pmtVal)).toBeLessThanOrEqual(GOLDEN_TOL);
-    expect(Ipmt(0.05, 1, 12, 10000, 0, 1)).toBe(0);
+    // Independent amortization goldens for type = 0 (periods 1, 2, 5, 10)
+    expect(Math.abs(ipmt1 - -66.666_666_666_666_67)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(ppmt1 - -970.365_422_692_497)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ipmt(0.08 / 12, 2, 10, 10000) - -60.197_563_848_716_69)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ppmt(0.08 / 12, 2, 10, 10000) - -976.834_525_510_447)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ipmt(0.08 / 12, 5, 10, 10000) - -40.530_339_302_654_36)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ppmt(0.08 / 12, 5, 10, 10000) - -996.501_750_056_509_2)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ipmt(0.08 / 12, 10, 10, 10000) - -6.867_762_181_185_738)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ppmt(0.08 / 12, 10, 10, 10000) - -1030.164_327_177_977_8)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // Independent amortization goldens for type = 1 (periods 1, 2, 6, 12)
+    expect(Ipmt(0.1 / 12, 1, 12, 10000, 0, 1)).toBe(0);
+    expect(Math.abs(Ppmt(0.1 / 12, 1, 12, 10000, 0, 1) - -871.893_096_495_966)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ipmt(0.1 / 12, 2, 12, 10000, 0, 1) - -76.067_557_529_200_29)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ppmt(0.1 / 12, 2, 12, 10000, 0, 1) - -795.825_538_966_765_7)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ipmt(0.1 / 12, 6, 12, 10000, 0, 1) - -49.206_599_562_431_1)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ppmt(0.1 / 12, 6, 12, 10000, 0, 1) - -822.686_496_933_535)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ipmt(0.1 / 12, 12, 12, 10000, 0, 1) - -7.205_728_070_214_262)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ppmt(0.1 / 12, 12, 12, 10000, 0, 1) - -864.687_368_425_751_7)).toBeLessThanOrEqual(GOLDEN_TOL);
 
     expect(Math.abs(Pv(0.08 / 12, 10, pmtVal) - 10000)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(Fv(0.06 / 12, 10, -200, -500, 1) - 2581.403374060134)).toBeLessThanOrEqual(GOLDEN_TOL);
@@ -178,8 +229,12 @@ describe('tvm', () => {
     // Excel docs: =DB(1000000, 100000, 6, 1, 7) = 186083.33333333334; period 7 = 15845.098473848071 (using 3-decimal rate 0.319)
     expect(Math.abs(Db(1_000_000, 100_000, 6, 1, 7) - 186_083.333_333_333_34)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(Db(1_000_000, 100_000, 6, 7, 7) - 15_845.098_473_848_071)).toBeLessThanOrEqual(GOLDEN_TOL);
-    // Excel docs: =DDB(2400, 300, 10, 1) = 480
+    // Excel docs: =DDB(2400, 300, 10, 1) = 480; closed-form fractional period 1.5 and salvage clamp at period 10.
     expect(Ddb(2400, 300, 10, 1)).toBe(480);
+    expect(Math.abs(Ddb(2400, 300, 10, 1.5) - 429.325_051_679_959_2)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Ddb(2400, 300, 10, 10) - 22.122_547_200_000_156)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Ddb(1000, 200, 2, 1, 2)).toBe(800);
+    expect(Ddb(1000, 200, 2, 2, 2)).toBe(0);
     expect(Math.abs(Effect(0.0525, 4) - 0.05354266737075866)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(Nominal(Effect(0.0525, 4), 4) - 0.0525)).toBeLessThanOrEqual(GOLDEN_TOL);
   });
@@ -188,6 +243,15 @@ describe('tvm', () => {
     expect(() => Irr([100, 200, 300])).toThrow(FinancialMathError);
     expect(() => Xnpv(-1, [-100, 200], ['2025-01-01', '2026-01-01'])).toThrow(FinancialMathError);
     expect(() => Mirr([100, 200], 0.1, 0.1)).toThrow(FinancialMathError);
+
+    // Regression (F-13): Excel returns #NUM! when any date precedes dates[0].
+    expect(() => Xnpv(0.1, [-100, 200], ['2025-06-01', '2025-01-01'])).toThrow(FinancialMathError);
+    expect(() => Xirr([-100, 200], ['2025-06-01', '2025-01-01'])).toThrow(FinancialMathError);
+    try {
+      Xnpv(0.1, [-100, 200], ['2025-06-01', '2025-01-01']);
+    } catch (err) {
+      expect((err as FinancialMathError).Code).toBe('#NUM!');
+    }
   });
 
   it('computes DCF valuation with Gordon Growth, Exit Multiple, mid-year, and sensitivity grid', () => {
@@ -218,6 +282,23 @@ describe('tvm', () => {
     });
     expect(exitDcf.TerminalValue).toBe(2000);
     expect(exitDcf.PresentValueOfExplicitFcfs).toBeCloseTo(100 / Math.sqrt(1.1) + 120 / Math.pow(1.1, 1.5), 8);
+    expect(exitDcf.PresentValueOfTerminalValue).toBeCloseTo(2000 / Math.pow(1.1, 2), 8);
+
+    // Regression (F-9): flat 100 perpetuity at 10% under mid-year Gordon Growth has analytic EV = 1000 * sqrt(1.1).
+    const flatPerpetuity = CalculateDcfValuation({
+      FreeCashFlows: [100, 100, 100, 100, 100],
+      Wacc: 0.1,
+      TerminalMethod: 'gordon-growth',
+      TerminalGrowthRate: 0,
+      MidYearConvention: true,
+      SensitivityWaccValues: [0.1],
+      SensitivityGrowthValues: [0],
+    });
+    const analyticEv = 1000 * Math.sqrt(1.1);
+    expect(Math.abs(flatPerpetuity.EnterpriseValue - analyticEv)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((flatPerpetuity.SensitivityGrid?.EnterpriseValues[0][0] ?? 0) - analyticEv)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
   });
 });
 
@@ -292,19 +373,57 @@ describe('monte-carlo', () => {
         [1.5, 1],
       ])
     ).toThrow(FinancialMathError);
+    // Regression (F-6): reject non-unit diagonal matrices.
+    expect(() =>
+      CholeskyDecompose([
+        [4, 0],
+        [0, 9],
+      ])
+    ).toThrow(FinancialMathError);
   });
 
-  it('samples all supported marginal distributions', () => {
+  it('samples all supported marginal distributions and validates parameters', () => {
     expect(SampleDistribution({ Kind: 'normal', Mean: 10, StdDev: 2 }, 1.5)).toBe(13);
     expect(SampleDistribution({ Kind: 'lognormal', Mu: 0, Sigma: 1 }, 0)).toBe(1);
     expect(SampleDistribution({ Kind: 'uniform', Min: 5, Max: 15 }, 0)).toBeCloseTo(10, 8);
     expect(SampleDistribution({ Kind: 'triangular', Min: 0, Mode: 5, Max: 10 }, 0)).toBeCloseTo(5, 8);
     expect(SampleDistribution({ Kind: 'pert', Min: 0, Mode: 5, Max: 10, Lambda: 4 }, 0)).toBeCloseTo(5, 6);
-    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.5, LowValue: -1, HighValue: 1 }, -2)).toBe(1);
-    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.5, LowValue: -1, HighValue: 1 }, 2)).toBe(-1);
+    // Regression (F-2): Bernoulli preserves positive copula correlation (large z -> high outcome).
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.5, LowValue: -1, HighValue: 1 }, -2)).toBe(-1);
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0.5, LowValue: -1, HighValue: 1 }, 2)).toBe(1);
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 0, LowValue: -1, HighValue: 1 }, 10)).toBe(-1);
+    expect(SampleDistribution({ Kind: 'bernoulli', Probability: 1, LowValue: -1, HighValue: 1 }, -10)).toBe(1);
+
+    // Regression (F-5): invalid distribution parameters throw FinancialMathError.
+    expect(() => SampleDistribution({ Kind: 'triangular', Min: 0, Mode: 12, Max: 10 }, 0)).toThrow(FinancialMathError);
+    expect(() => SampleDistribution({ Kind: 'normal', Mean: 0, StdDev: -1 }, 0)).toThrow(FinancialMathError);
+    expect(() => SampleDistribution({ Kind: 'bernoulli', Probability: 7 }, 0)).toThrow(FinancialMathError);
+    expect(() => SampleDistribution({ Kind: 'pert', Min: 5, Mode: 2, Max: 10 }, 0)).toThrow(FinancialMathError);
+    expect(() => SampleDistribution({ Kind: 'pert', Min: 0, Mode: 5, Max: 10, Lambda: 0 }, 0)).toThrow(FinancialMathError);
+    expect(() => SampleDistribution({ Kind: 'uniform', Min: 10, Max: 5 }, 0)).toThrow(FinancialMathError);
   });
 
-  it('runs 10,000 correlated 5-driver × 13-period Monte Carlo paths deterministically in < 30 ms', () => {
+  it('preserves positive correlation between Normal and Bernoulli drivers (F-2)', () => {
+    const res = RunCorrelatedMonteCarlo({
+      Paths: 4_000,
+      Periods: 1,
+      Seed: 777,
+      Drivers: [
+        { Id: 'norm', Name: 'Normal', Distribution: { Kind: 'normal', Mean: 0, StdDev: 1 }, Sign: 1 },
+        { Id: 'bern', Name: 'Bernoulli', Distribution: { Kind: 'bernoulli', Probability: 0.5, LowValue: 0, HighValue: 1 }, Sign: 1 },
+      ],
+      CorrelationMatrix: [
+        [1, 0.9],
+        [0.9, 1],
+      ],
+    });
+    const normCorr = res.DriverRankCorrelations.find((d) => d.DriverId === 'norm')?.SpearmanRho ?? 0;
+    const bernCorr = res.DriverRankCorrelations.find((d) => d.DriverId === 'bern')?.SpearmanRho ?? 0;
+    expect(normCorr).toBeGreaterThan(0.7);
+    expect(bernCorr).toBeGreaterThan(0.7);
+  });
+
+  it('matches TroughSummary and CashAtRisk with ComputeDriverRankCorrelations true vs false (F-1)', () => {
     const config = {
       Paths: 10_000,
       Periods: 13,
@@ -337,6 +456,10 @@ describe('monte-carlo', () => {
       `[FinancialMath Benchmark] 10,000 × 5-driver × 13-period correlated MC: ${fanOnly.DurationMs.toFixed(2)} ms (fan+trough), ${run1.DurationMs.toFixed(2)} ms (with 5× Spearman)`
     );
 
+    expect(run1.TroughSummary).toEqual(fanOnly.TroughSummary);
+    expect(run1.CashAtRisk).toBe(fanOnly.CashAtRisk);
+    // Minimum-of-path balance is mildly left-skewed (not aliased to a driver sum ~455k like before F-1).
+    expect(Math.abs(run1.TroughSummary.P50 - run1.TroughSummary.Mean) / run1.TroughSummary.Mean).toBeLessThan(0.05);
     expect(run1.Periods).toBe(13);
     expect(run1.PeriodSummaries).toHaveLength(13);
     expect(run1.TroughSummary).toEqual(run2.TroughSummary);
@@ -347,11 +470,36 @@ describe('monte-carlo', () => {
     expect(run1.BreachProbability).toBeGreaterThanOrEqual(0);
     expect(run1.BreachProbability).toBeLessThanOrEqual(1);
     expect(run1.DriverRankCorrelations).toHaveLength(5);
-    // Generous regression guard (< 500ms) so shared/loaded CI runners do not flake; uncontended V8 target is < 30ms.
-    expect(fanOnly.DurationMs).toBeLessThan(500);
+
+    // Hand-computed discrete golden trough distribution: StartingCash=100, single Bernoulli(0.5, -20, +10), 1 period.
+    const discrete = RunCorrelatedMonteCarlo({
+      Paths: 4_000,
+      Periods: 1,
+      Seed: 42,
+      StartingCash: 100,
+      CashFloor: 90,
+      Drivers: [{ Id: 'd', Name: 'Binary', Distribution: { Kind: 'bernoulli', Probability: 0.5, LowValue: -20, HighValue: 10 } }],
+    });
+    expect(discrete.TroughSummary.P10).toBe(80);
+    expect(discrete.TroughSummary.P90).toBe(110);
+    expect(discrete.BreachProbability).toBeCloseTo(0.5, 1);
+
+    // PERT inverse-CDF LUT speed and mean accuracy check (F-10)
+    const pertRun = RunCorrelatedMonteCarlo({
+      Paths: 10_000,
+      Periods: 1,
+      Seed: 42,
+      StartingCash: 0,
+      Drivers: [{ Id: 'p', Name: 'PERT', Distribution: { Kind: 'pert', Min: 0, Mode: 10, Max: 50, Lambda: 4 } }],
+    });
+    const expectedPertMean = (0 + 4 * 10 + 50) / 6;
+    expect(Math.abs(pertRun.TerminalSummary.Mean - expectedPertMean)).toBeLessThan(0.5);
+    expect(pertRun.DurationMs).toBeLessThan(200);
+    // Regression guard (< 500ms) for loaded CI runners on default config with Spearman.
+    expect(run1.DurationMs).toBeLessThan(500);
   });
 
-  it('ranks tornado sensitivity impacts descending by absolute swing', () => {
+  it('ranks tornado sensitivity impacts by absolute swing and Spearman rank correlation (F-11)', () => {
     const res = RunTornadoSensitivity({
       Drivers: [
         { Id: 'small', Name: 'Small', BaseValue: 10, LowValue: 9, HighValue: 11 },
@@ -359,10 +507,15 @@ describe('monte-carlo', () => {
         { Id: 'med', Name: 'Medium', BaseValue: 50, LowValue: 30, HighValue: 70 },
       ],
       Evaluate: (v) => v[0] + v[1] - 0.5 * v[2],
+      RankSamples: 512,
+      Seed: 42,
     });
     expect(res.BaseOutcome).toBe(85);
     expect(res.Impacts.map((i) => i.DriverId)).toEqual(['big', 'med', 'small']);
     expect(res.Impacts[0].AbsSwing).toBe(100);
     expect(res.Impacts[1].Swing).toBe(-20);
+    expect(res.Impacts[0].SpearmanRho).toBeGreaterThan(0.9);
+    expect(res.Impacts[1].SpearmanRho).toBeLessThan(0);
+    expect(res.RankCorrelations.map((r) => r.DriverId)).toEqual(['big', 'med', 'small']);
   });
 });
