@@ -923,10 +923,160 @@ async function runVerification() {
         await new Promise((res) => devServer.server.close(res));
     }
 
+    // Scenario 4: White-label branded "More Cheese" Option C boot — zero "MemberJunction" leaks + monogram logo
+    const brandedScreenshotPath = resolve(screenshotsDir, 'cs2-branded-morecheese.png');
+    const brandedApiServer = await new Promise((resolveServer, rejectServer) => {
+        const srv = createServer((req, res) => {
+            const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+            const corsHeaders = {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Access-Control-Allow-Origin': '*',
+            };
+            if (reqUrl.pathname === '/auth/login-screen') {
+                res.writeHead(200, corsHeaders);
+                res.end(
+                    JSON.stringify({
+                        ThemeName: 'More Cheese',
+                        DisplayName: 'More Cheese',
+                        Design: null,
+                        Seeds: { primary: '#D97706', accent: '#1F2937', radius: 10 },
+                        Logos: {},
+                        AuthProviders: [],
+                    })
+                );
+                return;
+            }
+            if (reqUrl.pathname === '/client-version-policy') {
+                res.writeHead(200, corsHeaders);
+                res.end(
+                    JSON.stringify({
+                        minSupportedVersion: '6.0.0',
+                        recommendedVersion: '6.3.0',
+                        updateUrl: null,
+                        releaseNotesUrl: null,
+                        forceUpdate: false,
+                        message: null,
+                    })
+                );
+                return;
+            }
+            res.writeHead(404, corsHeaders);
+            res.end(JSON.stringify({ error: 'Not found' }));
+        });
+        srv.on('error', rejectServer);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            resolveServer({
+                server: srv,
+                url: `http://127.0.0.1:${addr.port}`,
+            });
+        });
+    });
+    const brandedDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-branded-'));
+    const brandedConfigPath = join(brandedDir, 'brand-morecheese.json');
+    writeFileSync(
+        brandedConfigPath,
+        JSON.stringify({
+            schemaVersion: '1.0',
+            slug: 'more-cheese',
+            displayName: 'More Cheese',
+            productName: 'More Cheese Desktop',
+            api: {
+                defaultServerUrl: brandedApiServer.url,
+                allowServerSwitching: false,
+                authDiscoveryMode: 'catalog',
+            },
+            identity: {
+                urlScheme: 'morecheese',
+                associatedDomains: [],
+            },
+            themeFallback: {
+                primary: '#D97706',
+                accent: '#1F2937',
+                radius: 10,
+            },
+            logos: {},
+            links: {
+                docsUrl: 'https://docs.morecheese.example',
+                supportUrl: 'https://support.morecheese.example',
+            },
+            capabilities: {
+                tabs: ['home', 'chats', 'apps', 'you'],
+                desktopControlEnabled: false,
+                realtimeVoiceEnabled: true,
+            },
+        }),
+        'utf8'
+    );
+    let brandedReport;
+    try {
+        brandedReport = await launchAndInspectElectron({
+            executablePath,
+            mainEntry,
+            launchArgs: [],
+            brandConfigPath: brandedConfigPath,
+            onAppReady: async (electronApp, page) => {
+                await page.waitForSelector('[data-testid="desktop-connect-screen"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForSelector('[data-testid="brand-monogram-logo"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForTimeout(300);
+
+                const brandedCheck = await page.evaluate(() => ({
+                    title: document.title,
+                    bodyText: document.body.innerText,
+                    monogramText: document.querySelector('[data-testid="brand-monogram-logo"]')?.textContent?.trim() ?? '',
+                    hasBowtieSvg: document.querySelector('.mj-bowtie-logo') !== null,
+                }));
+                if (!brandedCheck.bodyText.includes('More Cheese')) {
+                    throw new Error(`[branded] Expected "More Cheese" in Connect screen, got: ${brandedCheck.bodyText.slice(0, 300)}`);
+                }
+                if (/MemberJunction/i.test(brandedCheck.bodyText) || /MemberJunction/i.test(brandedCheck.title)) {
+                    throw new Error(`[branded] Hardcoded "MemberJunction" leaked on branded Connect screen (title="${brandedCheck.title}")`);
+                }
+                if (brandedCheck.monogramText !== 'MC' || brandedCheck.hasBowtieSvg) {
+                    throw new Error(`[branded] Expected monogram "MC" without MJ bowtie SVG, got ${JSON.stringify(brandedCheck)}`);
+                }
+
+                // Verify Help menu item uses branded displayName
+                const helpLabels = await electronApp.evaluate(({ Menu }) => {
+                    const appMenu = Menu.getApplicationMenu();
+                    const helpMenu = appMenu?.items.find((item) => item.label === 'Help');
+                    return helpMenu?.submenu ? helpMenu.submenu.items.map((i) => i.label) : [];
+                });
+                if (!helpLabels.includes('More Cheese Documentation') || helpLabels.some((l) => /MemberJunction/i.test(l))) {
+                    throw new Error(`[branded] Expected branded Help menu without MemberJunction leak, got ${JSON.stringify(helpLabels)}`);
+                }
+
+                await page.screenshot({ path: brandedScreenshotPath, animations: 'disabled' });
+
+                // Navigate to offline.html and verify zero MemberJunction leaks there too
+                await page.goto('app://mj-shell/offline.html', { waitUntil: 'load', timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForTimeout(250);
+                const offlineBrandCheck = await page.evaluate(() => ({
+                    title: document.title,
+                    bodyText: document.body.innerText,
+                }));
+                if (!offlineBrandCheck.bodyText.includes('More Cheese') || /MemberJunction/i.test(offlineBrandCheck.bodyText) || /MemberJunction/i.test(offlineBrandCheck.title)) {
+                    throw new Error(`[branded-offline] Unexpected offline screen branding: ${JSON.stringify(offlineBrandCheck)}`);
+                }
+
+                return {
+                    brandedVerified: true,
+                    monogramText: brandedCheck.monogramText,
+                    helpLabels,
+                    brandedScreenshotPath,
+                };
+            },
+        });
+    } finally {
+        rmSync(brandedDir, { recursive: true, force: true });
+        await new Promise((res) => brandedApiServer.server.close(res));
+    }
+
     const report = {
         ok: true,
         angularShell: angularAppReport,
         optInControl: optInControlReport,
+        brandedMoreCheese: brandedReport,
         localDevUrl: devOriginReport,
     };
     if (reportPath) {

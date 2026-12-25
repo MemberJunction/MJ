@@ -256,9 +256,18 @@ export class DesktopShellStateService implements OnDestroy {
       }
     } else {
       // Non-blocking boot hydration of /auth/login-screen?appSlug=... and /client-version-policy
-      // with automatic offline fallback to stamped brand-stamped.json themeFallback.
-      void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
-      const brandName = this.Snapshot.BrandConfig?.displayName?.trim();
+      // when a stamped brand or explicit non-default server URL is configured. Avoids unsolicited
+      // ERR_CONNECTION_REFUSED probes against the unconfigured localhost:4000 placeholder on fresh installs.
+      const brandConfig = this.Snapshot.BrandConfig;
+      const hasConfiguredBootServer =
+        brandConfig !== null &&
+        (brandConfig.slug !== 'memberjunction' ||
+          normalizeGraphqlEndpoint(brandConfig.api.defaultServerUrl) !==
+            normalizeGraphqlEndpoint(DEFAULT_API_URL));
+      if (hasConfiguredBootServer) {
+        void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
+      }
+      const brandName = brandConfig?.displayName?.trim();
       this.patchState({
         ConnectionStatus: 'disconnected',
         StatusMessage: brandName
