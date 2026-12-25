@@ -145,4 +145,102 @@ describe('MJHtmlEditor (L1R React wrapper)', () => {
         handleRef.current?.OpenLinkEditor();
         expect(container.querySelector('.mj-he-link-editor-input')).not.toBeNull();
     });
+
+    it('keeps Engine instance and CanUndo intact across controlled edits with an inline Config literal (F-1)', () => {
+        const handleRef = createRef<MJHtmlEditorHandle>();
+        const willCutCopyCalls: string[] = [];
+
+        function ControlledInlineConfigHarness() {
+            const [html, setHtml] = useState('<div>a</div>');
+            const [version, setVersion] = useState(1);
+            return (
+                <div>
+                    <MJHtmlEditor
+                        ref={handleRef}
+                        Config={{
+                            SanitizeProfile: 'email',
+                            BlockAttributes: { 'data-role': 'body' },
+                            TagAttributes: { P: { class: 'para' } },
+                            WillCutCopy: (serialized) => {
+                                willCutCopyCalls.push(`v${version}:${serialized}`);
+                                return serialized;
+                            },
+                        }}
+                        Value={html}
+                        OnContentChange={(e) => {
+                            setHtml(e.Html);
+                            setVersion((v) => v + 1);
+                        }}
+                    />
+                    <output data-testid="controlled-html">{html}</output>
+                </div>
+            );
+        }
+
+        const { container } = render(<ControlledInlineConfigHarness />);
+        const initialEngine = handleRef.current?.Engine;
+        expect(initialEngine).not.toBeNull();
+
+        const surface = container.querySelector('.mj-he-surface') as HTMLElement;
+        const textNode = surface.firstElementChild?.firstChild as Text;
+        textNode.appendData('b');
+        fireEvent.input(surface);
+
+        expect(screen.getByTestId('controlled-html').textContent).toBe('<div>ab</div>');
+        expect(handleRef.current?.Engine).toBe(initialEngine);
+        expect(handleRef.current?.Engine?.CanUndo).toBe(true);
+
+        // Second edit after re-render still keeps the exact same Engine and undo history.
+        (surface.firstElementChild?.firstChild as Text).appendData('c');
+        fireEvent.input(surface);
+        expect(screen.getByTestId('controlled-html').textContent).toBe('<div>abc</div>');
+        expect(handleRef.current?.Engine).toBe(initialEngine);
+        expect(handleRef.current?.Engine?.CanUndo).toBe(true);
+
+        // Latest inline WillCutCopy closure from the newest render is called.
+        handleRef.current?.Engine?.WillCutCopy?.('<div>abc</div>');
+        expect(willCutCopyCalls).toEqual(['v3:<div>abc</div>']);
+    });
+
+    it('restores editable defaults when ReadOnly, Disabled, or ShowToolbar change from set to undefined/omitted (F-2)', () => {
+        const { container, rerender } = render(<MJHtmlEditor DefaultValue="<div>Body</div>" ReadOnly={true} />);
+        const surface = container.querySelector('.mj-he-surface') as HTMLElement;
+        expect(surface.getAttribute('contenteditable')).toBe('false');
+        expect(surface.getAttribute('aria-readonly')).toBe('true');
+        expect((container.querySelector('button[data-command="bold"]') as HTMLButtonElement).disabled).toBe(true);
+
+        // Clearing ReadOnly back to omitted / undefined must restore editability and toolbar.
+        rerender(<MJHtmlEditor DefaultValue="<div>Body</div>" ReadOnly={undefined} />);
+        expect(surface.getAttribute('contenteditable')).toBe('true');
+        expect(surface.getAttribute('aria-readonly')).toBeNull();
+        expect(surface.getAttribute('tabindex')).toBeNull();
+        expect((container.querySelector('button[data-command="bold"]') as HTMLButtonElement).disabled).toBe(false);
+
+        // Disabled true -> omitted must also restore editability.
+        rerender(<MJHtmlEditor DefaultValue="<div>Body</div>" Disabled={true} ShowToolbar={false} />);
+        expect(surface.getAttribute('contenteditable')).toBe('false');
+        expect(surface.getAttribute('aria-disabled')).toBe('true');
+        expect(container.querySelector('.mj-he-toolbar')).toBeNull();
+
+        rerender(<MJHtmlEditor DefaultValue="<div>Body</div>" />);
+        expect(surface.getAttribute('contenteditable')).toBe('true');
+        expect(surface.getAttribute('aria-disabled')).toBeNull();
+        expect(container.querySelector('.mj-he-toolbar')).not.toBeNull();
+        expect((container.querySelector('button[data-command="bold"]') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('preserves focused toolbar button across unrelated prop updates and inline ToolbarItems arrays (F-3)', () => {
+        const { container, rerender } = render(
+            <MJHtmlEditor ToolbarItems={['bold', 'italic', 'underline']} Placeholder="First" />,
+        );
+        const italicBtn = container.querySelector('button[data-command="italic"]') as HTMLButtonElement;
+        italicBtn.focus();
+        expect(document.activeElement).toBe(italicBtn);
+        expect(italicBtn.tabIndex).toBe(0);
+
+        rerender(<MJHtmlEditor ToolbarItems={['bold', 'italic', 'underline']} Placeholder="Second" />);
+        expect(container.querySelector('button[data-command="italic"]')).toBe(italicBtn);
+        expect(document.activeElement).toBe(italicBtn);
+        expect(italicBtn.tabIndex).toBe(0);
+    });
 });

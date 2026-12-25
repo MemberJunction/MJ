@@ -166,6 +166,24 @@ describe('HtmlEditorToolbarView (DOM)', () => {
         expect(enabledWithTabZero).toHaveLength(1);
     });
 
+    it('keeps existing button elements and keyboard focus when SetItems is called with equal items', () => {
+        const { engine } = make('<div>a</div>');
+        const { host, toolbar } = mountToolbar({
+            Engine: engine,
+            Items: ['bold', 'italic', 'underline'],
+        });
+        const italic = host.querySelector('button[data-command="italic"]') as HTMLButtonElement;
+        italic.focus();
+        expect(document.activeElement).toBe(italic);
+        expect(toolbar.FocusIndex).toBe(1);
+
+        toolbar.SetItems(['bold', 'italic', 'underline']);
+        expect(host.querySelector('button[data-command="italic"]')).toBe(italic);
+        expect(document.activeElement).toBe(italic);
+        expect(italic.tabIndex).toBe(0);
+        expect(toolbar.FocusIndex).toBe(1);
+    });
+
     describe('link editor', () => {
         it('opens empty for a plain selection and applies a normalized address', () => {
             const { engine, root } = make('<div>ab</div>');

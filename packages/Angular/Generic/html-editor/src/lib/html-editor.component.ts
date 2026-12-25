@@ -127,7 +127,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Whether to render the toolbar at all. */
     @Input() set ShowToolbar(value: boolean) {
-        this.showToolbar = value;
+        this.showToolbar = value ?? true;
         this.controller?.Update({ ShowToolbar: value });
     }
     get ShowToolbar(): boolean {
@@ -136,7 +136,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Shown while the document is empty. */
     @Input() set Placeholder(value: string) {
-        this.placeholder = value;
+        this.placeholder = value ?? '';
         this.controller?.Update({ Placeholder: value });
     }
     get Placeholder(): string {
@@ -145,7 +145,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Accessible name of the editing surface. */
     @Input() set AriaLabel(value: string) {
-        this.ariaLabel = value;
+        this.ariaLabel = value ?? 'HTML editor';
         this.controller?.Update({ AriaLabel: value });
     }
     get AriaLabel(): string {
@@ -154,7 +154,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Minimum height of the editing surface, as a CSS length. */
     @Input() set MinHeight(value: string) {
-        this.minHeight = value;
+        this.minHeight = value ?? '10rem';
         this.controller?.Update({ MinHeight: value });
     }
     get MinHeight(): string {
@@ -163,7 +163,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Maximum height of the editing surface, as a CSS length; the surface scrolls beyond it. `null` for unbounded. */
     @Input() set MaxHeight(value: string | null) {
-        this.maxHeight = value;
+        this.maxHeight = value ?? null;
         this.controller?.Update({ MaxHeight: value });
     }
     get MaxHeight(): string | null {
@@ -172,7 +172,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Focus the surface once it is ready. */
     @Input() set AutoFocus(value: boolean) {
-        this.autoFocus = value;
+        this.autoFocus = value ?? false;
     }
     get AutoFocus(): boolean {
         return this.autoFocus;
@@ -180,7 +180,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Clipboard image handling: `'event'` emits `PasteImage` only; `'data-uri'` also inlines allowed image MIME types. */
     @Input() set ImagePaste(value: HtmlEditorImagePasteMode) {
-        this.imagePaste = value;
+        this.imagePaste = value ?? 'event';
         this.controller?.Update({ ImagePaste: value });
     }
     get ImagePaste(): HtmlEditorImagePasteMode {
@@ -189,7 +189,7 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Maximum length (in characters) of an inlined data URI when `ImagePaste === 'data-uri'`; `null` disables the cap. */
     @Input() set MaxImageDataUriChars(value: number | null) {
-        this.maxImageDataUriChars = value;
+        this.maxImageDataUriChars = value === undefined ? DEFAULT_MAX_IMAGE_DATA_URI_CHARS : value;
         this.controller?.Update({ MaxImageDataUriChars: value });
     }
     get MaxImageDataUriChars(): number | null {
@@ -197,8 +197,8 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
     }
 
     /** Disabled: no editing, no toolbar, dimmed. Also driven by the form via `setDisabledState`. */
-    @Input() set Disabled(value: boolean) {
-        this.disabled = value;
+    @Input() set Disabled(value: boolean | undefined) {
+        this.disabled = value ?? false;
         this.controller?.Update({ Disabled: value });
     }
     get Disabled(): boolean {
@@ -206,8 +206,8 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
     }
 
     /** Read-only: no editing, no toolbar, presented as keyboard-focusable content rather than dimmed. */
-    @Input() set ReadOnly(value: boolean) {
-        this.readOnly = value;
+    @Input() set ReadOnly(value: boolean | undefined) {
+        this.readOnly = value ?? false;
         this.controller?.Update({ ReadOnly: value });
     }
     get ReadOnly(): boolean {

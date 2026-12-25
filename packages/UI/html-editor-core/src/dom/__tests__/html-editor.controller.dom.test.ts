@@ -175,4 +175,142 @@ describe('MJHtmlEditorController (L1 DOM)', () => {
         expect(host.querySelector('.mj-he-toolbar')).toBeNull();
         expect(controller.RootElement.classList.contains('mj-he--no-toolbar')).toBe(true);
     });
+
+    it('preserves Engine identity, undo history, and routes latest DidError/WillCutCopy when Config is value-equal (F-1)', () => {
+        const errorsV1: unknown[] = [];
+        const errorsV2: unknown[] = [];
+        const { controller } = mount({
+            InitialHtml: '<div>a</div>',
+            Config: {
+                SanitizeProfile: 'email',
+                BlockAttributes: { 'data-block': '1' },
+                TagAttributes: { P: { class: 'lead' } },
+                Blacklist: ['FONT'],
+                DidError: (err) => errorsV1.push(err),
+                WillCutCopy: (html) => `v1:${html}`,
+            },
+        });
+
+        const initialEngine = controller.Engine;
+        expect(initialEngine).not.toBeNull();
+
+        selectFirstBlock(controller.SurfaceElement);
+        initialEngine!.ExecuteCommand('bold');
+        expect(initialEngine!.CanUndo).toBe(true);
+
+        // Fresh Config object with identical nested values + new inline DidError / WillCutCopy closures.
+        controller.Update({
+            Config: {
+                SanitizeProfile: 'email',
+                BlockAttributes: { 'data-block': '1' },
+                TagAttributes: { P: { class: 'lead' } },
+                Blacklist: ['FONT'],
+                DidError: (err) => errorsV2.push(err),
+                WillCutCopy: (html) => `v2:${html}`,
+            },
+        });
+
+        expect(controller.Engine).toBe(initialEngine);
+        expect(controller.Engine?.CanUndo).toBe(true);
+
+        // Latest WillCutCopy is invoked through the stable proxy without rebuilding.
+        expect(controller.Engine?.WillCutCopy?.('<b>a</b>')).toBe('v2:<b>a</b>');
+
+        // Latest DidError is invoked when an engine listener throws.
+        const boom = new Error('handler failure');
+        initialEngine!.On('focus', () => {
+            throw boom;
+        });
+        controller.SurfaceElement.dispatchEvent(new Event('focus'));
+        expect(errorsV1).toEqual([]);
+        expect(errorsV2).toEqual([boom]);
+
+        // Changing a nested TagAttributes value DOES rebuild the engine.
+        controller.Update({
+            Config: {
+                SanitizeProfile: 'email',
+                BlockAttributes: { 'data-block': '1' },
+                TagAttributes: { P: { class: 'body' } },
+                Blacklist: ['FONT'],
+            },
+        });
+        expect(controller.Engine).not.toBe(initialEngine);
+        expect(controller.Engine?.TagAttributes).toEqual({ P: { class: 'body' } });
+    });
+
+    it('restores constructor defaults when Update() passes explicit undefined (F-2)', () => {
+        const { host, controller } = mount({
+            ReadOnly: true,
+            Disabled: false,
+            ShowToolbar: false,
+            Placeholder: 'Custom placeholder',
+            AriaLabel: 'Custom label',
+            MinHeight: '4rem',
+            MaxHeight: '12rem',
+            ImagePaste: 'data-uri',
+            Config: { SanitizeProfile: 'email' },
+        });
+
+        expect(controller.SurfaceElement.getAttribute('contenteditable')).toBe('false');
+        expect(controller.SurfaceElement.getAttribute('aria-readonly')).toBe('true');
+        expect(host.querySelector('.mj-he-toolbar')).toBeNull();
+        const engineBeforeReset = controller.Engine;
+
+        controller.Update({
+            ReadOnly: undefined,
+            ShowToolbar: undefined,
+            Placeholder: undefined,
+            AriaLabel: undefined,
+            MinHeight: undefined,
+            MaxHeight: undefined,
+            ImagePaste: undefined,
+            Config: undefined,
+        });
+
+        expect(controller.SurfaceElement.getAttribute('contenteditable')).toBe('true');
+        expect(controller.SurfaceElement.getAttribute('aria-readonly')).toBeNull();
+        expect(controller.SurfaceElement.getAttribute('tabindex')).toBeNull();
+        expect(controller.RootElement.classList.contains('mj-he--readonly')).toBe(false);
+        expect(host.querySelector('.mj-he-toolbar')).not.toBeNull();
+        expect((host.querySelector('button[data-command="bold"]') as HTMLButtonElement).disabled).toBe(false);
+        expect(controller.SurfaceElement.getAttribute('aria-placeholder')).toBeNull();
+        expect(controller.SurfaceElement.getAttribute('aria-label')).toBe('HTML editor');
+        expect(controller.SurfaceElement.style.minHeight).toBe('10rem');
+        expect(controller.SurfaceElement.style.maxHeight).toBe('');
+        expect(controller.Engine).not.toBe(engineBeforeReset);
+
+        // Disabled true -> undefined also restores editable state.
+        controller.Update({ Disabled: true });
+        expect(controller.SurfaceElement.getAttribute('contenteditable')).toBe('false');
+        expect(controller.SurfaceElement.getAttribute('aria-disabled')).toBe('true');
+
+        controller.Update({ Disabled: undefined });
+        expect(controller.SurfaceElement.getAttribute('contenteditable')).toBe('true');
+        expect(controller.SurfaceElement.getAttribute('aria-disabled')).toBeNull();
+        expect((host.querySelector('button[data-command="bold"]') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('preserves focused toolbar button and roving tab stop across unrelated Update() calls (F-3)', () => {
+        const { host, controller } = mount({
+            ToolbarItems: ['bold', 'italic', 'underline'],
+            Placeholder: 'Initial',
+        });
+
+        const italicBtn = host.querySelector('button[data-command="italic"]') as HTMLButtonElement;
+        italicBtn.focus();
+        expect(document.activeElement).toBe(italicBtn);
+        expect(italicBtn.tabIndex).toBe(0);
+
+        // Unrelated option update must NOT rebuild toolbar buttons or drop focus.
+        controller.Update({ Placeholder: 'Updated' });
+        expect(host.querySelector('button[data-command="italic"]')).toBe(italicBtn);
+        expect(document.activeElement).toBe(italicBtn);
+        expect(italicBtn.tabIndex).toBe(0);
+
+        // Fresh inline ToolbarItems array with identical content must also keep focus intact.
+        controller.Update({ ToolbarItems: ['bold', 'italic', 'underline'] });
+        expect(host.querySelector('button[data-command="italic"]')).toBe(italicBtn);
+        expect(document.activeElement).toBe(italicBtn);
+        expect(italicBtn.tabIndex).toBe(0);
+    });
 });

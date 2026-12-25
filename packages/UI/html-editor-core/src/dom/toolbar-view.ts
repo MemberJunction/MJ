@@ -46,6 +46,7 @@ export class HtmlEditorToolbarView {
 
     private engine: HtmlEditorEngine | null = null;
     private items: readonly HtmlEditorToolbarItem[] = [];
+    private itemsInitialized = false;
     private rows: HtmlEditorToolbarRow[] = [];
     private buttonByRowIndex = new Map<number, HTMLButtonElement>();
     private disabled = false;
@@ -112,12 +113,16 @@ export class HtmlEditorToolbarView {
         return this.disabled;
     }
 
-    /** Replace the ordered command/separator layout and re-render buttons. */
+    /** Replace the ordered command/separator layout and re-render buttons only when content changes. */
     public SetItems(items: readonly HtmlEditorToolbarItem[]): void {
         if (this.destroyed) {
             return;
         }
-        this.items = items;
+        if (this.itemsInitialized && ToolbarItemsEqual(this.items, items)) {
+            return;
+        }
+        this.itemsInitialized = true;
+        this.items = [...items];
         this.rows = items.map((item) => this.buildRow(item));
         const firstCommand = this.rows.findIndex((row) => row.Kind === 'command');
         this.focusIndex = firstCommand >= 0 ? firstCommand : 0;
@@ -467,6 +472,25 @@ export class HtmlEditorToolbarView {
         engine.Off('input', this.handleEngineRefresh);
         engine.Off('focus', this.handleEngineFocus);
     }
+}
+
+/** Content-equality check for toolbar item arrays so inline array literals do not force DOM rebuilds. */
+export function ToolbarItemsEqual(
+    a: readonly HtmlEditorToolbarItem[],
+    b: readonly HtmlEditorToolbarItem[],
+): boolean {
+    if (a === b) {
+        return true;
+    }
+    if (a.length !== b.length) {
+        return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function resolveNextButtonIndex(key: string, current: number, count: number): number | null {

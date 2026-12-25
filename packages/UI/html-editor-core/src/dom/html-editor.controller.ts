@@ -11,10 +11,11 @@ import {
     BeforePasteEventArgs,
     type HtmlEditorConfig,
     type HtmlEditorPasteImageEvent,
+    type HtmlEditorRewriter,
 } from './dom-types.js';
 import { HtmlEditorEngine } from './engine/editor.js';
 import { OwnerDocumentOf } from './engine/node/utils.js';
-import { HtmlEditorToolbarView } from './toolbar-view.js';
+import { HtmlEditorToolbarView, ToolbarItemsEqual } from './toolbar-view.js';
 
 const ALLOWED_DATA_URI_IMAGE_MIME = /^image\/(png|jpeg|gif|webp|svg\+xml)$/i;
 
@@ -23,6 +24,21 @@ export const DEFAULT_MAX_IMAGE_DATA_URI_CHARS = 512 * 1024; // ~512 KB safety ca
 
 /** Clipboard image handling strategy for {@link MJHtmlEditorController}. */
 export type HtmlEditorImagePasteMode = 'event' | 'data-uri';
+
+/** Shared option defaults used by both constructor initialization and `Update()` resets when a key is explicitly `undefined`. */
+const CONTROLLER_OPTION_DEFAULTS = {
+    Config: {} as HtmlEditorConfig,
+    ToolbarItems: null as readonly HtmlEditorToolbarItem[] | null,
+    ShowToolbar: true,
+    Placeholder: '',
+    AriaLabel: 'HTML editor',
+    MinHeight: '10rem',
+    MaxHeight: null as string | null,
+    ImagePaste: 'event' as HtmlEditorImagePasteMode,
+    MaxImageDataUriChars: DEFAULT_MAX_IMAGE_DATA_URI_CHARS as number | null,
+    Disabled: false,
+    ReadOnly: false,
+} as const;
 
 /** Configuration and event callbacks for {@link MJHtmlEditorController}. */
 export interface MJHtmlEditorControllerOptions {
@@ -121,18 +137,20 @@ export class MJHtmlEditorController {
     constructor(container: HTMLElement, options: MJHtmlEditorControllerOptions = {}) {
         this.container = container;
         this.doc = OwnerDocumentOf(container);
-        this.config = options.Config ?? {};
-        this.toolbarItems = options.ToolbarItems ?? null;
-        this.showToolbar = options.ShowToolbar ?? true;
-        this.placeholder = options.Placeholder ?? '';
-        this.ariaLabel = options.AriaLabel ?? 'HTML editor';
-        this.minHeight = options.MinHeight ?? '10rem';
-        this.maxHeight = options.MaxHeight ?? null;
-        this.imagePaste = options.ImagePaste ?? 'event';
+        this.config = options.Config ?? CONTROLLER_OPTION_DEFAULTS.Config;
+        this.toolbarItems = options.ToolbarItems ?? CONTROLLER_OPTION_DEFAULTS.ToolbarItems;
+        this.showToolbar = options.ShowToolbar ?? CONTROLLER_OPTION_DEFAULTS.ShowToolbar;
+        this.placeholder = options.Placeholder ?? CONTROLLER_OPTION_DEFAULTS.Placeholder;
+        this.ariaLabel = options.AriaLabel ?? CONTROLLER_OPTION_DEFAULTS.AriaLabel;
+        this.minHeight = options.MinHeight ?? CONTROLLER_OPTION_DEFAULTS.MinHeight;
+        this.maxHeight = options.MaxHeight ?? CONTROLLER_OPTION_DEFAULTS.MaxHeight;
+        this.imagePaste = options.ImagePaste ?? CONTROLLER_OPTION_DEFAULTS.ImagePaste;
         this.maxImageDataUriChars =
-            options.MaxImageDataUriChars === undefined ? DEFAULT_MAX_IMAGE_DATA_URI_CHARS : options.MaxImageDataUriChars;
-        this.disabled = options.Disabled ?? false;
-        this.readOnly = options.ReadOnly ?? false;
+            options.MaxImageDataUriChars === undefined
+                ? CONTROLLER_OPTION_DEFAULTS.MaxImageDataUriChars
+                : options.MaxImageDataUriChars;
+        this.disabled = options.Disabled ?? CONTROLLER_OPTION_DEFAULTS.Disabled;
+        this.readOnly = options.ReadOnly ?? CONTROLLER_OPTION_DEFAULTS.ReadOnly;
         this.runOutsideZone = options.RunOutsideFrameworkZone ?? (<T>(fn: () => T) => fn());
         this.applyCallbacks(options);
 
@@ -267,7 +285,10 @@ export class MJHtmlEditorController {
         this.syncSurfaceAttributes();
         this.syncRootClasses();
         this.applyEditable();
-        this.toolbar?.SetItems(this.toolbarItems ?? DEFAULT_TOOLBAR_ITEMS);
+        const nextItems = this.toolbarItems ?? DEFAULT_TOOLBAR_ITEMS;
+        if (this.toolbar && !ToolbarItemsEqual(this.toolbar.Items, nextItems)) {
+            this.toolbar.SetItems(nextItems);
+        }
         this.toolbar?.SetDisabled(this.disabled || this.readOnly);
     }
 
@@ -314,23 +335,29 @@ export class MJHtmlEditorController {
     }
 
     private applyOptionFields(patch: Partial<MJHtmlEditorControllerOptions>): void {
-        if ('ToolbarItems' in patch) this.toolbarItems = patch.ToolbarItems ?? null;
-        if ('ShowToolbar' in patch && patch.ShowToolbar !== undefined) this.showToolbar = patch.ShowToolbar;
-        if ('Placeholder' in patch && patch.Placeholder !== undefined) this.placeholder = patch.Placeholder;
-        if ('AriaLabel' in patch && patch.AriaLabel !== undefined) this.ariaLabel = patch.AriaLabel;
-        if ('MinHeight' in patch && patch.MinHeight !== undefined) this.minHeight = patch.MinHeight;
-        if ('MaxHeight' in patch) this.maxHeight = patch.MaxHeight ?? null;
-        if ('ImagePaste' in patch && patch.ImagePaste !== undefined) this.imagePaste = patch.ImagePaste;
+        if ('ToolbarItems' in patch) this.toolbarItems = patch.ToolbarItems ?? CONTROLLER_OPTION_DEFAULTS.ToolbarItems;
+        if ('ShowToolbar' in patch) this.showToolbar = patch.ShowToolbar ?? CONTROLLER_OPTION_DEFAULTS.ShowToolbar;
+        if ('Placeholder' in patch) this.placeholder = patch.Placeholder ?? CONTROLLER_OPTION_DEFAULTS.Placeholder;
+        if ('AriaLabel' in patch) this.ariaLabel = patch.AriaLabel ?? CONTROLLER_OPTION_DEFAULTS.AriaLabel;
+        if ('MinHeight' in patch) this.minHeight = patch.MinHeight ?? CONTROLLER_OPTION_DEFAULTS.MinHeight;
+        if ('MaxHeight' in patch) this.maxHeight = patch.MaxHeight ?? CONTROLLER_OPTION_DEFAULTS.MaxHeight;
+        if ('ImagePaste' in patch) this.imagePaste = patch.ImagePaste ?? CONTROLLER_OPTION_DEFAULTS.ImagePaste;
         if ('MaxImageDataUriChars' in patch) {
             this.maxImageDataUriChars =
-                patch.MaxImageDataUriChars === undefined ? DEFAULT_MAX_IMAGE_DATA_URI_CHARS : patch.MaxImageDataUriChars;
+                patch.MaxImageDataUriChars === undefined
+                    ? CONTROLLER_OPTION_DEFAULTS.MaxImageDataUriChars
+                    : patch.MaxImageDataUriChars;
         }
-        if ('Disabled' in patch && patch.Disabled !== undefined) this.disabled = patch.Disabled;
-        if ('ReadOnly' in patch && patch.ReadOnly !== undefined) this.readOnly = patch.ReadOnly;
+        if ('Disabled' in patch) this.disabled = patch.Disabled ?? CONTROLLER_OPTION_DEFAULTS.Disabled;
+        if ('ReadOnly' in patch) this.readOnly = patch.ReadOnly ?? CONTROLLER_OPTION_DEFAULTS.ReadOnly;
 
-        if ('Config' in patch && patch.Config !== undefined && patch.Config !== this.config) {
-            this.config = patch.Config;
-            this.rebuildEnginePreservingHtml();
+        if ('Config' in patch) {
+            const nextConfig = patch.Config ?? CONTROLLER_OPTION_DEFAULTS.Config;
+            const needsRebuild = !configsStructurallyEqual(this.config, nextConfig);
+            this.config = nextConfig;
+            if (needsRebuild) {
+                this.rebuildEnginePreservingHtml();
+            }
         }
     }
 
@@ -345,10 +372,49 @@ export class MJHtmlEditorController {
 
     private createEngine(): void {
         this.engine?.Destroy();
-        const engine = this.runOutsideZone(() => new HtmlEditorEngine(this.surfaceEl, this.config));
+        const engineConfig = this.buildEngineConfig();
+        const engine = this.runOutsideZone(() => new HtmlEditorEngine(this.surfaceEl, engineConfig));
         this.wireEngineEvents(engine);
         this.engine = engine;
         this.applyEditable();
+    }
+
+    /**
+     * Build the config passed to `HtmlEditorEngine`, routing function hooks (`DidError`,
+     * `WillCutCopy`, `SanitizeToDOMFragment`, `Rewriters`) through `this.config` so inline
+     * callback updates never force an engine rebuild while always invoking the latest prop.
+     */
+    private buildEngineConfig(): HtmlEditorConfig {
+        const engineConfig: HtmlEditorConfig = {
+            BlockTag: this.config.BlockTag,
+            BlockAttributes: this.config.BlockAttributes,
+            TagAttributes: this.config.TagAttributes,
+            UndoLimit: this.config.UndoLimit,
+            UndoSizeThreshold: this.config.UndoSizeThreshold,
+            AddLinks: this.config.AddLinks,
+            SanitizeProfile: this.config.SanitizeProfile,
+            BrPolicy: this.config.BrPolicy,
+            Blacklist: this.config.Blacklist,
+            DidError: (error: unknown) => {
+                if (this.config.DidError) {
+                    this.config.DidError(error);
+                } else {
+                    console.error(error);
+                }
+            },
+            WillCutCopy: (html: string) => (this.config.WillCutCopy ? this.config.WillCutCopy(html) : html),
+        };
+        if (this.config.SanitizeToDOMFragment) {
+            engineConfig.SanitizeToDOMFragment = (html: string) => this.config.SanitizeToDOMFragment!(html);
+        }
+        if (this.config.Rewriters) {
+            const wrappedRewriters: Record<string, HtmlEditorRewriter> = {};
+            for (const tag of Object.keys(this.config.Rewriters)) {
+                wrappedRewriters[tag] = (element: Element) => this.config.Rewriters?.[tag]?.(element) ?? null;
+            }
+            engineConfig.Rewriters = wrappedRewriters;
+        }
+        return engineConfig;
     }
 
     private wireEngineEvents(engine: HtmlEditorEngine): void {
@@ -537,4 +603,113 @@ function setOrRemoveAttr(element: HTMLElement, name: string, value: string | nul
     } else {
         element.setAttribute(name, value);
     }
+}
+
+/**
+ * Value equality for `HtmlEditorConfig` structural fields. Function hooks (`DidError`,
+ * `WillCutCopy`) are dynamically routed via `buildEngineConfig()` and intentionally do not
+ * trigger an engine rebuild; `SanitizeToDOMFragment` and `Rewriters` only trigger a rebuild
+ * when their presence / tag keys change.
+ */
+function configsStructurallyEqual(a: HtmlEditorConfig, b: HtmlEditorConfig): boolean {
+    if (a === b) {
+        return true;
+    }
+    return (
+        a.BlockTag === b.BlockTag &&
+        a.UndoLimit === b.UndoLimit &&
+        a.UndoSizeThreshold === b.UndoSizeThreshold &&
+        a.AddLinks === b.AddLinks &&
+        a.SanitizeProfile === b.SanitizeProfile &&
+        a.BrPolicy === b.BrPolicy &&
+        stringArraysEqual(a.Blacklist, b.Blacklist) &&
+        stringRecordsEqual(a.BlockAttributes, b.BlockAttributes) &&
+        nestedStringRecordsEqual(a.TagAttributes, b.TagAttributes) &&
+        Boolean(a.SanitizeToDOMFragment) === Boolean(b.SanitizeToDOMFragment) &&
+        recordKeysEqual(a.Rewriters, b.Rewriters)
+    );
+}
+
+function stringArraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b || a.length !== b.length) {
+        return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function stringRecordsEqual(
+    a: Readonly<Record<string, string>> | undefined,
+    b: Readonly<Record<string, string>> | undefined,
+): boolean {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b) {
+        return false;
+    }
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) {
+        return false;
+    }
+    for (const key of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function nestedStringRecordsEqual(
+    a: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined,
+    b: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined,
+): boolean {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b) {
+        return false;
+    }
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) {
+        return false;
+    }
+    for (const key of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(b, key) || !stringRecordsEqual(a[key], b[key])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function recordKeysEqual(
+    a: Readonly<Record<string, HtmlEditorRewriter>> | undefined,
+    b: Readonly<Record<string, HtmlEditorRewriter>> | undefined,
+): boolean {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b) {
+        return false;
+    }
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) {
+        return false;
+    }
+    for (const key of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(b, key)) {
+            return false;
+        }
+    }
+    return true;
 }
