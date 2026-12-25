@@ -283,13 +283,32 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 /** How the live element at a recorded selector compares with the recorded element. */
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
-/** Individual semantic operator/directional symbols that invert meaning when swapped on both sides (e.g. "Zoom +" vs "Zoom -", "Sort ⬆" vs "Sort ⬇", "Sort Name ↑ Date ↓" vs "Sort Name ↓ Date ↑"). */
-const IDENTITY_OPERATOR_SYMBOL_RE = /\p{S}|[+\-#*/<>=%&!?]/gu;
+/**
+ * Tokenize words and semantic operator/directional symbols, keeping multi-char compound
+ * operators (`!=`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`) intact
+ * while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`) individually.
+ */
+const IDENTITY_WORD_OR_OPERATOR_RE = /[\p{L}\p{N}]+|(?:!=|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
 
-/** Return semantic operator/directional symbol tokens present in a control label, ignoring numeric signs like "-3%". */
+/**
+ * Return semantic operator/directional symbol signatures anchored to their nearest preceding
+ * non-numeric word (e.g. `"Sort Name ↑ Date ↓"` -> `["name:↑", "date:↓"]`, `"Qty +1"` -> `["qty:+"]`,
+ * `"Price != 10"` -> `["price:!="]`, `"Revenue -3%"` -> `["revenue:-", "revenue:%"]`).
+ */
 function extractIdentityOperatorSymbols(text: string): string[] {
-    const withoutSignedNumbers = text.replace(/[+-](?=\d)/g, '');
-    return withoutSignedNumbers.match(IDENTITY_OPERATOR_SYMBOL_RE) ?? [];
+    const tokens = text.toLowerCase().match(IDENTITY_WORD_OR_OPERATOR_RE) ?? [];
+    const symbols: string[] = [];
+    let lastWord = '';
+    for (const token of tokens) {
+        if (/^[\p{L}\p{N}]+$/u.test(token)) {
+            if (!/^\p{N}+$/u.test(token) && token !== 'am' && token !== 'pm') {
+                lastWord = token;
+            }
+        } else {
+            symbols.push(`${lastWord}:${token}`);
+        }
+    }
+    return symbols;
 }
 
 /** Share of words two names have in common, from 0 to 1. Numbers and time-of-day markers do not count when other words exist. */

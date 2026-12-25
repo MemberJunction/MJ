@@ -14,6 +14,7 @@ import {
 import {
     AreControlNamesSynonymous,
     CanonicalizeControlName,
+    ExtractAnchorTokens,
     SettleTwinByRowProximity,
     ScoreElementTaskRelevance,
 } from '../grounding/control-synonyms.js';
@@ -1797,4 +1798,164 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(ambigSynRes.Status).toBe('Failed');
         expect(ambigSynAdapter.Clicked).toEqual([]);
     }, 20_000);
+
+    it('blocks destructive same-selector substring heals, LLM-mode whole-page ambiguity, ordinal/alphanumeric/Roman row hijacks, placeholder anchors, compound/anchored operator inversions, and malformed logprob tokens', async () => {
+        // Opus M2 + Astra M1/M2/M3: ClassifyTargetIdentity operator alignment
+        const diffPairs: Array<[string, string]> = [
+            ['>', '>>'],
+            ['<', '<<'],
+            ['+', '++'],
+            ['C+', 'C++'],
+            ['Next >', 'Next >>'],
+            ['Price = 10', 'Price != 10'],
+            ['Sort Name ↑ Date ↓', 'Sort Date ↑ Name ↓'],
+            ['Qty +1', 'Qty -1'],
+        ];
+        for (const [recordedName, liveName] of diffPairs) {
+            expect(
+                ClassifyTargetIdentity(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: recordedName, Selector: '#op' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: liveName, Selector: '#op' })]
+                ),
+                `${recordedName} -> ${liveName}`
+            ).toBe('different');
+        }
+        // Dynamic readout without explicit '+' on positive still remains 'similar'
+        expect(
+            ClassifyTargetIdentity(
+                Object.assign(new TraceTarget(), { Role: 'button', Name: 'Revenue 5%', Selector: '#rev' }),
+                [makeEl({ Index: 0, Role: 'button', Name: 'Revenue -3%', Selector: '#rev' })]
+            )
+        ).toBe('similar');
+
+        // Astra M4: Malformed top_logprobs (null token / null entry) degrade to missing_logprobs instead of throwing
+        const candidates = new Map<string, InteractiveElement>([
+            ['A', makeEl({ Index: 0, Role: 'button', Name: 'Save', Selector: '#save' })],
+        ]);
+        expect(
+            ScoreLogprobDistribution(
+                { token: 'A', logprob: -0.01, bytes: null, top_logprobs: [{ token: null as unknown as string, logprob: -0.01, bytes: null }] },
+                candidates
+            ).HasLogProbs
+        ).toBe(false);
+        expect(
+            ScoreLogprobDistribution(
+                { token: 'A', logprob: -0.01, bytes: null, top_logprobs: [null as unknown as { token: string; logprob: number; bytes: number[] | null }] },
+                candidates
+            ).HasLogProbs
+        ).toBe(false);
+
+        // Opus M1 + Astra H5 + Opus H3 + Astra H6: ExtractAnchorTokens edge cases
+        expect(ExtractAnchorTokens('Click the Delete button to delete Alice Chen', 'Delete', 'button')).toEqual(['alice', 'chen']);
+        expect(ExtractAnchorTokens('Click Remove for Alice Chen', 'Remove User', 'button')).toEqual(['alice', 'chen']);
+        expect(ExtractAnchorTokens('Click Save for Alice Chen', 'Save changes', 'button')).toEqual(['alice', 'chen']);
+        expect(ExtractAnchorTokens('For Trash, click Delete', 'Delete', 'button')).toEqual(['trash']);
+        expect(ExtractAnchorTokens('For New York, click Add', 'Add', 'button')).toEqual(['new', 'york']);
+        expect(ExtractAnchorTokens('Click Delete in the first row', 'Delete', 'button')).toEqual(['first', 'row']);
+        expect(ExtractAnchorTokens('Click Delete for Section 3A', 'Delete', 'button')).toEqual(['section', '3a']);
+        expect(ExtractAnchorTokens('Click Delete for Section II', 'Delete', 'button')).toEqual(['section', 'ii']);
+        expect(ExtractAnchorTokens('Click Delete in section A1', 'Delete', 'button')).toEqual(['section', 'a1']);
+        expect(ExtractAnchorTokens('Click Delete in row 2B', 'Delete', 'button')).toEqual(['row', '2b']);
+        expect(ExtractAnchorTokens('Click Delete for %member%', 'Delete', 'button')).toEqual([]);
+
+        // Full Replay() verification across all Opus H1/H2/H3/M1/M2 + Astra H1–H7/M1–M3 scenarios
+        class SealAdapter extends BaseBrowserAdapter {
+            private Url = 'https://example.test/seal';
+            public Visible: InteractiveElement[] = [];
+            public WholePage: InteractiveElement[] = [];
+            public Clicked: string[] = [];
+            public async Launch(): Promise<void> {}
+            public async Close(): Promise<void> {}
+            public async Navigate(url: string): Promise<void> { this.Url = url; }
+            public async CaptureScreenshot(): Promise<string> { return 'FAKE'; }
+            public async QueryElement(selector: string): Promise<ElementInfo> {
+                const info = new ElementInfo();
+                info.Exists = this.Visible.some(e => e.Selector === selector) || this.WholePage.some(e => e.Selector === selector);
+                info.Visible = info.Exists;
+                return info;
+            }
+            public async ExtractInteractiveElements(): Promise<InteractiveElement[]> { return this.Visible; }
+            public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> { return this.WholePage; }
+            public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+                const r = new ActionExecutionResult(action);
+                r.Success = true;
+                if (action.Type === 'Click' && action.Selector) {
+                    this.Clicked.push(action.Selector);
+                }
+                return r;
+            }
+            public async SetExtraHeaders(): Promise<void> {}
+            public async SetCookies(_c: CookieEntry[]): Promise<void> {}
+            public async SetLocalStorage(): Promise<void> {}
+            public get CurrentUrl(): string { return this.Url; }
+            public get IsOpen(): boolean { return true; }
+            public get ViewportWidth(): number { return 1280; }
+            public get ViewportHeight(): number { return 720; }
+        }
+
+        const makeParams = (timeoutMs: number = 1700): RunComputerUseParams => {
+            const p = new RunComputerUseParams();
+            p.Goal = 'Verify replay seal invariants';
+            const profile = new AppProfile();
+            const settle = new SettleConfig();
+            settle.MaxWaitMs = 20;
+            settle.PollMs = 5;
+            settle.NetworkIdleCapMs = 5;
+            settle.MinWaitMs = 0;
+            profile.Settle = settle;
+            p.AppProfile = profile;
+            const bc = new BrowserConfig();
+            bc.ActionTimeoutMs = timeoutMs;
+            p.BrowserConfig = bc;
+            return p;
+        };
+
+        // Astra 8-case runnable regression matrix + Opus H1 Subscribe->Unsubscribe + Opus H3 first row / Section 3A / Section II
+        const rows: Array<readonly [string, string, string, string, string, string, number, string]> = [
+            ['Click Save', 'Save', 'Delete saved card', '#row40', '', '', 1, ''],
+            ['Click Subscribe', 'Subscribe', 'Unsubscribe', '#row40', '', '', 1, ''],
+            ['Click Delete for John Q Smith', 'Delete', 'Remove', '#old', 'John R Smith', 'John S Smith', 1, ''],
+            ['Click Delete for John Q Smith', 'Delete', 'Delete', '#row60', 'John Q Smith Jr.', 'John Q Smith', 1, '#row60'],
+            ['Click Delete Team Member for John Q Smith', 'Delete Team Member', 'Remove Team Member', '#row40', 'John R Smith', 'John Q Smith', 1, '#row60'],
+            ['For Trash, click Delete', 'Delete', 'Delete', '#row60', 'Delete Records', 'Trash', 2, '#row60'],
+            ['Click Delete in section A1', 'Delete', 'Delete', '#row60', 'Team A1', 'Bob', 2, '#row60'],
+            ['Click Delete in the first row', 'Delete', 'Delete', '#row60', 'First National Bank', 'Alice', 2, '#row60'],
+            ['Click Delete for Section 3A', 'Delete', 'Delete', '#row60', 'Team 3A', 'Bob', 2, '#row60'],
+            ['Click Delete for Section II', 'Delete', 'Delete', '#row60', 'Phase II', 'Bob', 2, '#row60'],
+            ['Click Delete for %member%', 'Delete', 'Delete', '#row60', 'Member Directory', 'Alice Chen', 2, '#row60'],
+            ['Click Price = 10', 'Price = 10', 'Price != 10', '#row40', '', '', 1, ''],
+        ];
+
+        for (const [instruction, name, live, selector, left, right, count, expected] of rows) {
+            const adapter = new SealAdapter();
+            const mkRow = (n: number, text: string, y: number) => [
+                makeEl({ Index: n, Role: 'link', Name: text, Selector: `#l${n}`, BoundingBox: makeBox(10, y, 150, y + 20) }),
+                makeEl({ Index: n + 1, Role: 'button', Name: live, Selector: `#row${n}`, BoundingBox: makeBox(300, y, 380, y + 20) }),
+            ];
+            adapter.Visible = left ? mkRow(40, left, 100) : [mkRow(40, left, 100)[1]];
+            if (left.endsWith('Jr.')) {
+                adapter.Visible.push(...mkRow(50, 'Bob', 200));
+            }
+            adapter.WholePage = [...adapter.Visible, ...(right ? mkRow(60, right, count === 1 ? 1400 : 300) : [])];
+            if (count === 2) {
+                adapter.Visible = adapter.WholePage;
+            }
+            const engine = new ComputerUseEngine();
+            engine.SetBrowserAdapter(adapter);
+            const step = new TraceStep();
+            step.Instruction = instruction;
+            step.Action.Method = 'click';
+            step.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: name, Selector: selector });
+            step.Precondition.WaitForTarget = true;
+            const p = makeParams(expected === '' || name === 'Delete Team Member' ? 1700 : 250);
+            if (selector === '#old') {
+                p.ReplayHeal = 'llm';
+            }
+            if (instruction.includes('%member%')) {
+                p.VariableValues = { member: 'Alice Chen' };
+            }
+            await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: instruction, Steps: [step] }), p);
+            expect(adapter.Clicked, instruction).toEqual(expected ? [expected] : []);
+        }
+    }, 30_000);
 });

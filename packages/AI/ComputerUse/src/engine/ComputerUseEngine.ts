@@ -84,7 +84,7 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
-import { ElementHasRowAnchorMatch, ExtractAnchorTokens, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
+import { AreControlNamesSynonymous, ElementHasRowAnchorMatch, ExtractAnchorTokens, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
 import { EvaluateVetoOnlySafety, MAX_DIALOG_SCAN_CHARS } from '../grounding/VetoOnlySafetyGate.js';
 import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
 import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
@@ -1906,12 +1906,13 @@ export class ComputerUseEngine {
             || (index === 0 && resolvedPreUrl !== undefined && IsSpaRootEntryRedirect(resolvedPreUrl, this.browserAdapter.CurrentUrl));
         const heal = context.Params.ReplayHeal ?? 'llm';
         const canHeal = onRecordedPage && heal !== 'off';
-        let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off');
+        const groundingInstruction = SubstituteVariables(traceStep.Instruction, values);
+        let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off', groundingInstruction);
         let redone = false;
         if (canHeal && target.identity === 'absent' && index > 0) {
             redone = await this.redoPreviousAction(trace.Steps[index - 1], index, context, values);
             if (redone) {
-                target = await this.resolveReplayTarget(traceStep, index + 1, heal);
+                target = await this.resolveReplayTarget(traceStep, index + 1, heal, groundingInstruction);
                 redone = target.identity === 'confirmed' || target.identity === 'similar';
             }
         }
@@ -2081,18 +2082,26 @@ export class ComputerUseEngine {
         const signal = context.AbortSignal ?? this.abortController.signal;
         const adapter = context.Adapter ?? this.browserAdapter;
         this.ensureContextActive(context);
-        const deterministic = ReresolveTarget(recorded, elements, this.buildReresolveOptions(context, traceStep.Instruction));
-        // Enforce the same grace window AND whole-page literal precedence on reactive synonym heals as proactive resolveReplayTarget (M1, M2).
+        const groundingInstruction = SubstituteVariables(traceStep.Instruction, context.Params.VariableValues ?? {});
+        const deterministic = ReresolveTarget(recorded, elements, this.buildReresolveOptions(context, groundingInstruction));
+        // Enforce the same grace window AND whole-page precedence on reactive heals as proactive resolveReplayTarget.
         const isSynonymHeal = deterministic.reason.includes('synonym');
+        const isRowProximityHeal = deterministic.reason.includes('row proximity');
         const elapsedMs = performance.now() - stepResolveStartMs;
         const synonymGraceDeclined = isSynonymHeal && elapsedMs < ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+        let wholePageDeclined = false;
 
         if (ShouldAcceptHeal(deterministic.confidence)) {
-            if (isSynonymHeal) {
-                // Check whole-page literal precedence AND whole-page synonym disambiguation before
-                // accepting a viewport-only synonym match so an offscreen exact target or offscreen
-                // row-anchored synonym twin always wins over a viewport-clipped synonym.
-                const wholePage = await this.resolveTargetInWholePage(recorded, traceStep.Instruction, false, true, adapter);
+            if (isSynonymHeal || isRowProximityHeal) {
+                // Check whole-page literal precedence AND whole-page twin disambiguation before accepting
+                // a viewport-only synonym or row-proximity match.
+                const wholePage = await this.resolveTargetInWholePage(
+                    recorded,
+                    groundingInstruction,
+                    !isSynonymHeal,
+                    isSynonymHeal,
+                    adapter
+                );
                 this.ensureContextActive(context);
                 if (wholePage.status === 'recorded-selector-valid' && recorded.Selector) {
                     return { selector: recorded.Selector, confidence: 0.9, reason: 'recorded selector valid offscreen' };
@@ -2104,11 +2113,13 @@ export class ComputerUseEngine {
                     }
                 } else if (wholePage.status === 'unavailable' && !synonymGraceDeclined) {
                     return deterministic;
+                } else if (wholePage.status === 'not-found') {
+                    wholePageDeclined = true;
                 }
                 if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
                     return {
                         confidence: 0,
-                        reason: wholePage.status === 'not-found'
+                        reason: wholePageDeclined
                             ? `${deterministic.reason} (declined: ambiguous across whole page)`
                             : `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
                     };
@@ -2179,11 +2190,13 @@ export class ComputerUseEngine {
                 return { selector: el.Selector, confidence: llm.confidence, reason: 'LLM disambiguation' };
             }
         }
-        // M2: Never return a synonym match that was held back by the grace window when LLM fallback declined.
-        if (synonymGraceDeclined) {
+        // Never resurrect a viewport match that was rejected by whole-page ambiguity or the synonym grace window.
+        if (synonymGraceDeclined || wholePageDeclined) {
             return {
                 confidence: 0,
-                reason: `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
+                reason: wholePageDeclined
+                    ? `${deterministic.reason} (declined: ambiguous across whole page)`
+                    : `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
             };
         }
         return deterministic;   // best available (below the gate) — caller declines it
@@ -2430,7 +2443,8 @@ export class ComputerUseEngine {
     private async resolveReplayTarget(
         traceStep: TraceStep,
         stepNumber: number,
-        heal: ReplayHealPolicy
+        heal: ReplayHealPolicy,
+        groundingInstruction: string | undefined = traceStep.Instruction
     ): Promise<{ elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }> {
         const recorded = traceStep.Action.Target;
         const timeoutMs = this.replayGuardTimeoutMs();
@@ -2440,13 +2454,25 @@ export class ComputerUseEngine {
             const elements = await this.safeExtractElements();
             const identity = recorded ? ClassifyTargetIdentity(recorded, elements) : 'unknown';
             const elapsed = performance.now() - start;
-            const reresolveOpts = this.buildReresolveOptions(undefined, traceStep.Instruction);
+            const reresolveOpts = this.buildReresolveOptions(undefined, groundingInstruction);
 
-            // H2: When a positional selector still matches an identical twin's role+name (e.g. "Edit"
-            // after table sorting), verify strong row-anchor evidence before accepting it as confirmed —
-            // including when the stale row is visible and the real row moved offscreen.
-            if (identity === 'confirmed' && heal !== 'off' && recorded && reresolveOpts.EnableRowProximity && traceStep.Instruction) {
-                const reordered = this.settleConfirmedTwinByRow(recorded, elements, traceStep.Instruction);
+            // When a positional selector matches an identical twin's role+name — or a synonymous
+            // multi-word rename ("Delete Team Member" -> "Remove Team Member") after the grace window —
+            // verify row-anchor evidence before accepting it as settled, including when the real row moved offscreen.
+            const liveAtRecorded = recorded?.Selector
+                ? elements.find(e => e.Selector === recorded.Selector)
+                : undefined;
+            const similarSynonymSettling = identity === 'similar'
+                && elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS
+                && Boolean(recorded?.Name && liveAtRecorded?.Name && AreControlNamesSynonymous(recorded.Name, liveAtRecorded.Name));
+            if (
+                (identity === 'confirmed' || similarSynonymSettling) &&
+                heal !== 'off' &&
+                recorded &&
+                reresolveOpts.EnableRowProximity &&
+                groundingInstruction
+            ) {
+                const reordered = this.settleConfirmedTwinByRow(recorded, elements, groundingInstruction, liveAtRecorded?.Name);
                 if (reordered) {
                     const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
                     this.log(
@@ -2455,16 +2481,17 @@ export class ComputerUseEngine {
                     recorded.Selector = reordered.Selector;
                     return { elements, repointed: true, identity: 'confirmed' };
                 }
-                const liveConfirmed = recorded.Selector
-                    ? elements.find(e => e.Selector === recorded.Selector)
-                    : undefined;
-                const hasAnchorTokens = ExtractAnchorTokens(traceStep.Instruction, recorded.Name, recorded.Role).length > 0;
+                const hasAnchorTokens = ExtractAnchorTokens(groundingInstruction, recorded.Name, recorded.Role).length > 0;
                 if (
-                    liveConfirmed &&
+                    liveAtRecorded &&
                     hasAnchorTokens &&
-                    !ElementHasRowAnchorMatch(liveConfirmed, elements, traceStep.Instruction, recorded.Name, recorded.Role)
+                    !ElementHasRowAnchorMatch(liveAtRecorded, elements, groundingInstruction, recorded.Name, recorded.Role)
                 ) {
-                    const offscreenTwin = await this.findTargetInWholePage(recorded, traceStep.Instruction, true);
+                    const offscreenTwin = await this.findTargetInWholePage(
+                        recorded,
+                        groundingInstruction,
+                        !similarSynonymSettling
+                    );
                     if (offscreenTwin && offscreenTwin !== 'recorded-selector-valid' && offscreenTwin !== recorded.Selector) {
                         const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
                         this.log(`Replay step ${stepNumber} — "${label}" moved to an offscreen row; re-pointed by row proximity`);
@@ -2485,15 +2512,30 @@ export class ComputerUseEngine {
             // Wait for the grace window before accepting a synonym-tier heal so a synonym
             // never hijacks the first poll while the real recorded target is still rendering.
             const isSynonymHeal = resolution.reason.includes('synonym');
+            const isRowProximityHeal = resolution.reason.includes('row proximity');
             const synonymGraceSatisfied = !isSynonymHeal || elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
 
-            // Before accepting a visible synonym heal, check the whole page for BOTH an exact/literal
-            // offscreen target AND whole-page synonym twins so exact always beats synonym and an
-            // offscreen row-anchored synonym twin always beats a viewport-clipped synonym.
-            const allowSameSelector = identity === 'different';
-            let viewportSynonymBlockedByWholePage = false;
-            if (identity !== 'unknown' && isSynonymHeal && synonymGraceSatisfied && ShouldAcceptHeal(resolution.confidence)) {
-                const wholePage = await this.resolveTargetInWholePage(recorded, traceStep.Instruction, false, allowSameSelector);
+            // Only validated synonym renames (never substring/literal matches like "Subscribe" -> "Unsubscribe"
+            // or "Save" -> "Delete saved card") may reuse the unchanged recorded selector when identity is 'different'.
+            const allowSameSelectorSynonym = identity === 'different' && isSynonymHeal;
+
+            // Before accepting a visible synonym OR row-proximity heal, verify against the whole page so:
+            //  - an exact/literal offscreen target (or still-valid offscreen recorded selector) beats a visible synonym or fuzzy row match
+            //  - an offscreen row-anchored twin beats a viewport-clipped match
+            //  - whole-page ambiguity blocks viewport-only uniqueness
+            let viewportHealBlockedByWholePage = false;
+            if (
+                identity !== 'unknown' &&
+                (isSynonymHeal || isRowProximityHeal) &&
+                synonymGraceSatisfied &&
+                ShouldAcceptHeal(resolution.confidence)
+            ) {
+                const wholePage = await this.resolveTargetInWholePage(
+                    recorded,
+                    groundingInstruction,
+                    !isSynonymHeal,
+                    allowSameSelectorSynonym
+                );
                 if (wholePage.status === 'recorded-selector-valid') {
                     return { elements, repointed: false, identity: 'confirmed' };
                 }
@@ -2503,26 +2545,24 @@ export class ComputerUseEngine {
                     return { elements, repointed: true, identity: 'confirmed' };
                 }
                 if (wholePage.status === 'not-found') {
-                    // Whole page was available and did not unambiguously confirm this synonym
-                    // (e.g. an offscreen synonym twin made the page ambiguous) — do not trust viewport-only uniqueness.
-                    viewportSynonymBlockedByWholePage = true;
+                    viewportHealBlockedByWholePage = true;
                 }
             }
 
             if (
-                !viewportSynonymBlockedByWholePage &&
+                !viewportHealBlockedByWholePage &&
                 identity !== 'unknown' &&
                 synonymGraceSatisfied &&
                 ShouldAcceptHeal(resolution.confidence) &&
                 resolution.selector &&
-                (allowSameSelector || resolution.selector !== recorded.Selector)
+                (allowSameSelectorSynonym || resolution.selector !== recorded.Selector)
             ) {
                 this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
                 recorded.Selector = resolution.selector;
                 return { elements, repointed: true, identity: 'confirmed' };
             }
-            const offscreen = !viewportSynonymBlockedByWholePage && elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
-                ? await this.findTargetInWholePage(recorded, traceStep.Instruction, false, this.browserAdapter, allowSameSelector)
+            const offscreen = !viewportHealBlockedByWholePage && elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
+                ? await this.findTargetInWholePage(recorded, groundingInstruction, false, this.browserAdapter, identity === 'different')
                 : undefined;
             if (offscreen === 'recorded-selector-valid') {
                 return { elements, repointed: false, identity: 'confirmed' };
@@ -2544,20 +2584,21 @@ export class ComputerUseEngine {
     }
 
     /**
-     * When a positional selector still matches an identical twin's role+name, check whether
-     * strong row-anchor proximity points to a different twin (e.g. after table sorting).
+     * When a positional selector still matches an identical (or synonymous) twin's role+name,
+     * check whether strong row-anchor proximity points to a different twin (e.g. after table sorting).
      */
     private settleConfirmedTwinByRow(
         recorded: TraceTarget,
         elements: readonly InteractiveElement[],
-        instruction: string
+        instruction: string,
+        liveNameOverride?: string
     ): { Selector: string; AnchorName: string } | undefined {
         const role = recorded.Role?.trim().toLowerCase();
-        const name = recorded.Name?.trim().toLowerCase();
+        const targetName = (liveNameOverride ?? recorded.Name)?.trim().toLowerCase();
         const scope = recorded.Scope?.trim().toLowerCase();
         const exactTwins = elements.filter(e =>
             (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
-            (!name || (e.Name ?? '').trim().toLowerCase() === name) &&
+            (!targetName || (e.Name ?? '').trim().toLowerCase() === targetName) &&
             (!scope || (e.Scope ?? '').trim().toLowerCase() === scope)
         );
         if (exactTwins.length <= 1) {
@@ -2580,7 +2621,7 @@ export class ComputerUseEngine {
         recorded: TraceTarget,
         instruction?: string,
         literalOnly: boolean = false,
-        allowSameSelector: boolean = false,
+        allowSameSelectorSynonym: boolean = false,
         adapter: BaseBrowserAdapter = this.browserAdapter
     ): Promise<
         | { status: 'unavailable' }
@@ -2614,13 +2655,14 @@ export class ComputerUseEngine {
             }
             return { status: 'recorded-selector-valid' };
         }
-        const canReuseSameSelector = allowSameSelector || wholeIdentity === 'different';
-        // Literal whole-page resolution ALWAYS takes precedence over synonym matching.
+        // Literal whole-page resolution ALWAYS takes precedence over synonym matching,
+        // and NEVER reuses the unchanged recorded selector when identity is 'different'
+        // (preventing substring renames like "Subscribe" -> "Unsubscribe" or "Save" -> "Delete saved card").
         const literalRes = ReresolveTarget(recorded, all, { ...opts, EnableSynonyms: false });
         if (
             ShouldAcceptHeal(literalRes.confidence) &&
             literalRes.selector &&
-            (canReuseSameSelector || literalRes.selector !== recorded.Selector)
+            literalRes.selector !== recorded.Selector
         ) {
             return {
                 status: 'resolved',
@@ -2631,6 +2673,8 @@ export class ComputerUseEngine {
         }
         if (!literalOnly && opts.EnableSynonyms) {
             const fullRes = ReresolveTarget(recorded, all, opts);
+            const fullIsSynonym = fullRes.reason.includes('synonym');
+            const canReuseSameSelector = fullIsSynonym && (allowSameSelectorSynonym || wholeIdentity === 'different');
             if (
                 ShouldAcceptHeal(fullRes.confidence) &&
                 fullRes.selector &&
@@ -2656,9 +2700,9 @@ export class ComputerUseEngine {
         instruction?: string,
         literalOnly: boolean = false,
         adapter: BaseBrowserAdapter = this.browserAdapter,
-        allowSameSelector: boolean = false
+        allowSameSelectorSynonym: boolean = false
     ): Promise<string | undefined> {
-        const res = await this.resolveTargetInWholePage(recorded, instruction, literalOnly, allowSameSelector, adapter);
+        const res = await this.resolveTargetInWholePage(recorded, instruction, literalOnly, allowSameSelectorSynonym, adapter);
         if (res.status === 'recorded-selector-valid') {
             return 'recorded-selector-valid';
         }

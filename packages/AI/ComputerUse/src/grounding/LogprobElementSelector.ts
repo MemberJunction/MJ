@@ -310,6 +310,9 @@ export function ShortlistCandidates(
 
 /** Map a raw emitted token string into either a valid single-letter ID or `'none'`, or undefined. */
 function normalizeCandidateToken(rawToken: string, validIds: ReadonlySet<string>): string | undefined {
+    if (typeof rawToken !== 'string') {
+        return undefined;
+    }
     const trimmed = rawToken.trim();
     if (!trimmed) {
         return undefined;
@@ -343,9 +346,10 @@ export function ScoreLogprobDistribution(
     if (!firstToken) {
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }
-    // Validate the emitted token's own logprob independently of top_logprobs (M4) —
-    // reject missing, null, non-numeric, NaN, Infinity, or positive emitted logprobs.
+    // Validate the emitted token's own token string & logprob independently of top_logprobs (M4) —
+    // reject missing, null, non-string tokens or non-numeric, NaN, Infinity, or positive emitted logprobs.
     if (
+        typeof firstToken.token !== 'string' ||
         typeof firstToken.logprob !== 'number' ||
         !Number.isFinite(firstToken.logprob) ||
         firstToken.logprob > LOGPROB_POSITIVE_TOLERANCE
@@ -353,10 +357,13 @@ export function ScoreLogprobDistribution(
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }
     const validIds = new Set<string>(idToElement.keys());
-    const hasTopLogProbsList = Boolean(firstToken.top_logprobs && firstToken.top_logprobs.length > 0);
+    const hasTopLogProbsList = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0;
     const rawEntries: Array<{ token: string; logprob: number }> = [];
     if (hasTopLogProbsList && firstToken.top_logprobs) {
         for (const entry of firstToken.top_logprobs) {
+            if (!entry || typeof entry.token !== 'string') {
+                return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+            }
             rawEntries.push({ token: entry.token, logprob: entry.logprob });
         }
     } else if (typeof firstToken.logprob === 'number') {

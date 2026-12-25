@@ -66,10 +66,21 @@ const RANKING_EXTRA_SYNONYM_GROUPS: readonly (readonly string[])[] = [
 /** Destructive verb tokens that a non-destructive recorded control label may never be mapped into. */
 const DESTRUCTIVE_CONTROL_TOKENS: ReadonlySet<string> = new Set(['delete', 'remove', 'trash', 'erase']);
 
-/** Structural UI nouns that are normally stop-words EXCEPT when immediately followed by a number or single-letter identifier (e.g. "Row 2", "Section B", "Section A Math"). */
+/** Structural UI nouns that are normally stop-words EXCEPT when paired with a qualifier (e.g. "Row 2", "Section B", "Section 3A", "Section II", "first row", "second row"). */
 const STRUCTURAL_ANCHOR_NOUNS = new Set<string>([
     'row', 'item', 'record', 'line', 'entry', 'table', 'grid', 'list',
     'panel', 'modal', 'dialog', 'page', 'section',
+]);
+
+/** Ordinal and positional adjectives that pair with a following structural noun (e.g. "first row", "second row", "last item"). */
+const ORDINAL_AND_POSITIONAL_WORDS = new Set<string>([
+    'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+    'last', 'top', 'bottom', 'previous', 'prev', 'next', 'current',
+]);
+
+/** Instruction action/determiner cues that can precede a leading target verb in multi-word target names. */
+const INSTRUCTION_ACTION_CUES = new Set<string>([
+    'click', 'press', 'tap', 'select', 'choose', 'the', 'a', 'to',
 ]);
 
 /** Common UI instruction stop-words excluded when extracting row-anchor keywords. */
@@ -272,16 +283,70 @@ function hasIdentifierPunctuation(token: PositionedToken): boolean {
     );
 }
 
-/** True when a token is a numeric or single-letter qualifier that turns a preceding structural noun into an identifier (e.g. "Row 2", "Section B", "Section A Math"). */
+/** Strip unresolved variable placeholders (`%var%` or `{{var}}`) so placeholder names never become literal row anchors. */
+function stripUnresolvedPlaceholders(text: string): string {
+    return text.replace(/%[A-Za-z_][A-Za-z0-9_.-]*%|\{\{[^}]+\}\}/g, ' ');
+}
+
+/** True when a token is a numeric, single-letter, alphanumeric-code ("3A", "A1", "2B"), ordinal ("1st", "2nd"), or Roman-numeral ("II", "IV") qualifier after a structural noun. */
 function isStructuralQualifier(token: PositionedToken): boolean {
-    return /^\p{N}+$/u.test(token.Lower) || /^\p{L}$/u.test(token.Lower);
+    return (
+        /^\p{N}+$/u.test(token.Lower) ||
+        /^\p{L}$/u.test(token.Lower) ||
+        /^(?=.*\p{N})(?=.*\p{L})[\p{L}\p{N}]+$/u.test(token.Lower) ||
+        /^\d+(?:st|nd|rd|th)$/.test(token.Lower) ||
+        (token.Lower.length > 0 && /^(?:x{0,2}(?:ix|iv|v?i{0,3}))$/.test(token.Lower))
+    );
+}
+
+/** True when a token is an ordinal or positional word before a structural noun (e.g. "first row", "2nd row"). */
+function isOrdinalOrPositionalWord(token: PositionedToken): boolean {
+    return ORDINAL_AND_POSITIONAL_WORDS.has(token.Lower) || /^\d+(?:st|nd|rd|th)$/.test(token.Lower);
+}
+
+/** Remove all non-overlapping contiguous spans matching `phrase` under `matcher`. */
+function removeMatchingSpans(
+    tokens: readonly PositionedToken[],
+    phrase: readonly string[],
+    matcher: (tok: PositionedToken, word: string) => boolean
+): { Tokens: PositionedToken[]; RemovedAny: boolean } {
+    if (phrase.length === 0 || phrase.length > tokens.length) {
+        return { Tokens: [...tokens], RemovedAny: false };
+    }
+    const result: PositionedToken[] = [];
+    let removedAny = false;
+    let i = 0;
+    while (i < tokens.length) {
+        if (i <= tokens.length - phrase.length) {
+            let matched = true;
+            for (let offset = 0; offset < phrase.length; offset++) {
+                if (!matcher(tokens[i + offset], phrase[offset])) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                removedAny = true;
+                i += phrase.length;
+                continue;
+            }
+        }
+        result.push(tokens[i]);
+        i++;
+    }
+    return { Tokens: result, RemovedAny: removedAny };
 }
 
 /**
- * Strip the first contiguous occurrence of `targetName` (or a recognized synonym
- * phrase of `targetName`) from an instruction token stream so words inside a
- * multi-word button name like "Add a note" never leak out to strip tokens in
- * the row anchor (e.g. "Team A").
+ * Strip `targetName` from an instruction token stream using exact-first matching so:
+ *  - Exact target phrases anywhere in the instruction are always stripped BEFORE synonym matches
+ *    (preventing "For Trash, click Delete" from consuming "Trash" before exact "Delete").
+ *  - All exact occurrences of the target phrase are stripped (handling repeated verbs like
+ *    "Click the Delete button to delete Alice Chen").
+ *  - Words inside a multi-word target name like "Add a note" never leak out globally to strip
+ *    unrelated row tokens (e.g. "Team A").
+ *  - When no exact phrase matches, falls back to synonym phrases, non-stop core tokens, or a
+ *    leading target verb right after an instruction cue ("Click Save for Alice" with target "Save changes").
  */
 function stripTargetNamePhrase(tokens: readonly PositionedToken[], targetName: string): PositionedToken[] {
     const rawTarget = TokenizeControlText(stripPossessiveSuffix(targetName));
@@ -289,10 +354,23 @@ function stripTargetNamePhrase(tokens: readonly PositionedToken[], targetName: s
         return [...tokens];
     }
 
-    // Build candidate token phrases to match, longest first: exact target tokens,
-    // any multi-word synonym phrases in the same group (e.g. "Sign In" <-> "Log In"),
-    // and finally the non-stop-word subset (e.g. "Edit Record" -> ["edit"]) as fallback.
-    const candidates: string[][] = [rawTarget];
+    const exactMatch = (tok: PositionedToken, word: string): boolean => tok.Lower === word;
+    const synonymMatch = (tok: PositionedToken, word: string): boolean => {
+        if (tok.Lower === word) {
+            return true;
+        }
+        const tokCanon = SYNONYM_LOOKUP.get(tok.Lower);
+        const wordCanon = SYNONYM_LOOKUP.get(word);
+        return Boolean(tokCanon && wordCanon && tokCanon === wordCanon);
+    };
+
+    // Pass 1: Strip ALL exact contiguous occurrences of the full targetName phrase first.
+    const exactPass = removeMatchingSpans(tokens, rawTarget, exactMatch);
+    if (exactPass.RemovedAny) {
+        return exactPass.Tokens;
+    }
+
+    // Pass 2a: Exact multi-word synonym group phrases (e.g. "Sign In" <-> "Log In").
     const joinedRaw = rawTarget.join(' ');
     const groupCanonical = SYNONYM_LOOKUP.get(joinedRaw);
     if (groupCanonical) {
@@ -300,54 +378,63 @@ function stripTargetNamePhrase(tokens: readonly PositionedToken[], targetName: s
             if (group[0] === groupCanonical) {
                 for (const phrase of group) {
                     const phraseTokens = TokenizeControlText(phrase);
-                    if (phraseTokens.length > 0) {
-                        candidates.push(phraseTokens);
+                    const synGroupPass = removeMatchingSpans(tokens, phraseTokens, exactMatch);
+                    if (synGroupPass.RemovedAny) {
+                        return synGroupPass.Tokens;
                     }
                 }
                 break;
             }
         }
     }
+
+    // Pass 2b: Synonym match of the full targetName phrase (e.g. "Click Delete" for live button "Remove").
+    const synonymPass = removeMatchingSpans(tokens, rawTarget, synonymMatch);
+    if (synonymPass.RemovedAny) {
+        return synonymPass.Tokens;
+    }
+
+    // Pass 2c: Non-stop core tokens of multi-word targetName (e.g. "Edit Record" -> ["edit"]).
     if (rawTarget.length > 1) {
         const coreTokens = rawTarget.filter(t => t !== 'a' && !ANCHOR_STOP_WORDS.has(t));
         if (coreTokens.length > 0 && coreTokens.length < rawTarget.length) {
-            candidates.push(coreTokens);
+            const coreExact = removeMatchingSpans(tokens, coreTokens, exactMatch);
+            if (coreExact.RemovedAny) {
+                return coreExact.Tokens;
+            }
+            const coreSyn = removeMatchingSpans(tokens, coreTokens, synonymMatch);
+            if (coreSyn.RemovedAny) {
+                return coreSyn.Tokens;
+            }
         }
-    }
 
-    const tokenMatchesPhraseWord = (tok: PositionedToken, phraseWord: string): boolean => {
-        if (tok.Lower === phraseWord) {
-            return true;
-        }
-        const tokCanon = SYNONYM_LOOKUP.get(tok.Lower);
-        const wordCanon = SYNONYM_LOOKUP.get(phraseWord);
-        return Boolean(tokCanon && wordCanon && tokCanon === wordCanon);
-    };
-
-    for (const phrase of candidates) {
-        if (phrase.length > tokens.length) {
-            continue;
-        }
-        for (let start = 0; start <= tokens.length - phrase.length; start++) {
-            let matched = true;
-            for (let offset = 0; offset < phrase.length; offset++) {
-                if (!tokenMatchesPhraseWord(tokens[start + offset], phrase[offset])) {
-                    matched = false;
-                    break;
+        // Pass 2d: Leading action verb of a multi-word targetName ("Save changes" -> "Save", "Remove User" -> "Remove")
+        // ONLY when positioned at index 0 or immediately following an instruction action/determiner cue.
+        const leadWord = rawTarget[0];
+        if (leadWord.length >= MIN_MEANINGFUL_TOKEN_LENGTH) {
+            const stripped: PositionedToken[] = [];
+            let removedLead = false;
+            for (let i = 0; i < tokens.length; i++) {
+                const precededByCue = i === 0 || INSTRUCTION_ACTION_CUES.has(tokens[i - 1].Lower);
+                if (precededByCue && synonymMatch(tokens[i], leadWord)) {
+                    removedLead = true;
+                    continue;
                 }
+                stripped.push(tokens[i]);
             }
-            if (matched) {
-                return [...tokens.slice(0, start), ...tokens.slice(start + phrase.length)];
+            if (removedLead) {
+                return stripped;
             }
         }
     }
+
     return [...tokens];
 }
 
 /**
  * Filter a positioned token stream for row-anchor matching: drops UI/glue stop-words
  * while preserving:
- *  - Structural noun + qualifier pairs ("Row 2", "Section B", "Section A Math")
+ *  - Structural noun + qualifier pairs ("Row 2", "Section B", "Section 3A", "Section II", "first row", "second row")
  *  - Numeric qualifiers ("Order 7") and token multiplicity ("John Q Q Smith")
  *  - Distinguishing single-letter initials/identifiers ("John Q Smith", "Team A", "A. Smith", "A-123", "Team 'S'")
  * Drops English indefinite article "a" ONLY when it is unpunctuated, precedes another token,
@@ -363,12 +450,22 @@ function filterRowAnchorTokens(tokens: readonly PositionedToken[], excluded: Rea
     let prevKept = false;
     for (let i = 0; i < tokens.length; i++) {
         const tok = tokens[i];
+        const prevTok = i > 0 ? tokens[i - 1] : undefined;
         const nextTok = i + 1 < tokens.length ? tokens[i + 1] : undefined;
 
-        // Keep structural nouns like "row" or "section" when immediately paired with a
-        // number or single-letter identifier ("Row 2", "Section B", "Section A Math") so
-        // bare qualifiers never leak to unrelated rows ("Invoice 2", "Team B").
-        if (STRUCTURAL_ANCHOR_NOUNS.has(tok.Lower) && nextTok && isStructuralQualifier(nextTok)) {
+        // Keep ordinal/positional words paired with a following structural noun ("first row", "second row", "last item").
+        if (isOrdinalOrPositionalWord(tok) && nextTok && STRUCTURAL_ANCHOR_NOUNS.has(nextTok.Lower)) {
+            kept.push(tok.Lower);
+            prevKept = true;
+            continue;
+        }
+
+        // Keep structural nouns like "row" or "section" when paired with a preceding ordinal/positional
+        // word ("first row") OR an immediately following qualifier ("Row 2", "Section B", "Section 3A", "Section II").
+        if (
+            STRUCTURAL_ANCHOR_NOUNS.has(tok.Lower) &&
+            ((prevTok && isOrdinalOrPositionalWord(prevTok)) || (nextTok && isStructuralQualifier(nextTok)))
+        ) {
             kept.push(tok.Lower);
             prevKept = true;
             continue;
@@ -398,10 +495,11 @@ function filterRowAnchorTokens(tokens: readonly PositionedToken[], excluded: Rea
 
 /**
  * Extract discriminating anchor tokens from an instruction / explicit anchor
- * text by stripping the target's name as a whole phrase and excluding generic
- * action stop-words, while preserving token multiplicity, structural noun + qualifier
- * pairs ("Row 2", "Section B"), numeric qualifiers ("Order 7"), and distinguishing
- * single-letter initials/identifiers ("John Q Smith", "Team A", "A. Smith", "A-123").
+ * text by stripping unresolved placeholders and the target's name as a whole phrase
+ * and excluding generic action stop-words, while preserving token multiplicity,
+ * structural noun + qualifier pairs ("Row 2", "first row", "Section 3A", "Section II"),
+ * numeric qualifiers ("Order 7"), and distinguishing single-letter initials/identifiers
+ * ("John Q Smith", "Team A", "A. Smith", "A-123", "Team 'S'").
  */
 export function ExtractAnchorTokens(anchorContext: string, targetName?: string, targetRole?: string): string[] {
     const excluded = new Set<string>(ANCHOR_STOP_WORDS);
@@ -410,21 +508,21 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
             excluded.add(token);
         }
     }
-    let tokens = tokenizeWithPositions(stripPossessiveSuffix(anchorContext));
+    let tokens = tokenizeWithPositions(stripPossessiveSuffix(stripUnresolvedPlaceholders(anchorContext)));
     if (targetName) {
         tokens = stripTargetNamePhrase(tokens, targetName);
     }
     return filterRowAnchorTokens(tokens, excluded);
 }
 
-/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's filtered token stream (preserving multiplicity, structural pairs, and initials/identifiers). */
-function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
+/** Match quality between a single element field and `anchorTokens`: `'exact'` when every filtered token matches 1-for-1, `'contiguous'` when `anchorTokens` is a proper contiguous subsequence, `'none'` otherwise. */
+function matchFieldAnchorQuality(fieldText: string | undefined, anchorTokens: readonly string[]): 'exact' | 'contiguous' | 'none' {
     if (!fieldText?.trim() || anchorTokens.length === 0) {
-        return false;
+        return 'none';
     }
     const fieldTokens = filterRowAnchorTokens(tokenizeWithPositions(stripPossessiveSuffix(fieldText)), ANCHOR_STOP_WORDS);
     if (fieldTokens.length < anchorTokens.length) {
-        return false;
+        return 'none';
     }
     const maxStart = fieldTokens.length - anchorTokens.length;
     for (let start = 0; start <= maxStart; start++) {
@@ -436,10 +534,23 @@ function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, ancho
             }
         }
         if (matched) {
-            return true;
+            return fieldTokens.length === anchorTokens.length ? 'exact' : 'contiguous';
         }
     }
-    return false;
+    return 'none';
+}
+
+/** Best match quality across an element's Name and Value fields (never mixing Name + Scope). */
+function elementAnchorMatchQuality(el: InteractiveElement, anchorTokens: readonly string[]): 'exact' | 'contiguous' | 'none' {
+    const nameQ = matchFieldAnchorQuality(el.Name, anchorTokens);
+    if (nameQ === 'exact') {
+        return 'exact';
+    }
+    const valueQ = matchFieldAnchorQuality(el.Value, anchorTokens);
+    if (valueQ === 'exact') {
+        return 'exact';
+    }
+    return nameQ === 'contiguous' || valueQ === 'contiguous' ? 'contiguous' : 'none';
 }
 
 /**
@@ -476,8 +587,7 @@ export function ElementHasRowAnchorMatch(
 
 /** True when an element coherently matches ALL `anchorTokens` contiguously within its Name OR Value (never mixing Name + Scope). */
 function elementMatchesRowAnchor(el: InteractiveElement, anchorTokens: readonly string[]): boolean {
-    return fieldMatchesAnchorTokensContiguous(el.Name, anchorTokens)
-        || fieldMatchesAnchorTokensContiguous(el.Value, anchorTokens);
+    return elementAnchorMatchQuality(el, anchorTokens) !== 'none';
 }
 
 /** True when two boxes share actual vertical row-band overlap (rejecting adjacent non-overlapping rows). */
@@ -526,18 +636,27 @@ function findUniqueRowAnchor(
     anchorTokens: readonly string[]
 ): InteractiveElement | undefined {
     const twinSelectors = new Set(twins.map(t => t.Selector));
-    const exactAnchors: InteractiveElement[] = [];
+    const exactFullAnchors: InteractiveElement[] = [];
+    const contiguousAnchors: InteractiveElement[] = [];
 
     for (const candidate of allElements) {
         if (twinSelectors.has(candidate.Selector) || !candidate.BoundingBox) {
             continue;
         }
-        if (elementMatchesRowAnchor(candidate, anchorTokens)) {
-            exactAnchors.push(candidate);
+        const quality = elementAnchorMatchQuality(candidate, anchorTokens);
+        if (quality === 'exact') {
+            exactFullAnchors.push(candidate);
+        } else if (quality === 'contiguous') {
+            contiguousAnchors.push(candidate);
         }
     }
 
-    return exactAnchors.length === 1 ? exactAnchors[0] : undefined;
+    // Prefer exact full-field matches ("John Q Smith", "Order 7") over superstring matches
+    // ("John Q Smith Jr.", "Order 7-1") so an exact row always beats a suffix-extended sibling.
+    if (exactFullAnchors.length > 0) {
+        return exactFullAnchors.length === 1 ? exactFullAnchors[0] : undefined;
+    }
+    return contiguousAnchors.length === 1 ? contiguousAnchors[0] : undefined;
 }
 
 /**
