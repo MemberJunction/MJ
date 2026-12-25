@@ -13922,6 +13922,25 @@ importers:
         specifier: ^3.1.1
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/FinancialMath:
+    dependencies:
+      decimal.js:
+        specifier: ^10.6.0
+        version: 10.6.0
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      tsc-alias:
+        specifier: ^1.8.16
+        version: 1.8.16
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/GeneratedActions:
     dependencies:
       '@memberjunction/actions':
@@ -14863,6 +14882,9 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../MJCore
+      '@memberjunction/financial-math':
+        specifier: 6.3.0-edge.7
+        version: link:../FinancialMath
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
