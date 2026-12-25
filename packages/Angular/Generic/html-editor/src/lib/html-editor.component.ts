@@ -48,7 +48,7 @@ import { DEFAULT_TOOLBAR_ITEMS } from './toolbar/toolbar-config';
     standalone: true,
     imports: [],
     templateUrl: './html-editor.component.html',
-    styleUrls: ['./html-editor.component.css'],
+    styles: [':host, .mj-he-host { display: block; }'],
     encapsulation: ViewEncapsulation.None,
     changeDetection: ChangeDetectionStrategy.OnPush,
     providers: [{ provide: NG_VALUE_ACCESSOR, useExisting: forwardRef(() => HtmlEditorComponent), multi: true }],

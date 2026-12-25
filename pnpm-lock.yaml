@@ -15173,6 +15173,9 @@ importers:
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../GraphQLDataProvider
+      '@memberjunction/html-editor-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/html-editor-core
       '@memberjunction/ng-auth-services':
         specifier: 6.3.0-edge.7
         version: link:../Angular/Generic/auth-services
