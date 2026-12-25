@@ -712,27 +712,50 @@ END $vw_regen$;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxThreads" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxThreads" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxThreads" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxThreads" FROM "cdp_Integration"';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwInboxThreads" FROM "cdp_UI"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwInboxThreads" TO "cdp_UI"';
+    END IF;
 END $$;
 REVOKE SELECT ON TABLE "__mj"."InboxThread" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE SELECT ON TABLE "__mj"."InboxThread" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE SELECT ON TABLE "__mj"."InboxThread" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE SELECT ON TABLE "__mj"."InboxThread" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class vc
+        JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+        WHERE vn.nspname = '__mj'
+          AND vc.relname = 'vwInboxThreads'
+          AND vc.relkind = 'v'
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(vc.reloptions) AS opt
+              WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
+          )
+    ) THEN
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
+        END IF;
     END IF;
 END $$;
 
@@ -880,9 +903,6 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
         END IF;
@@ -894,14 +914,19 @@ END $$;
 REVOKE INSERT ON TABLE "__mj"."InboxThread" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."InboxThread" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE INSERT ON TABLE "__mj"."InboxThread" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE INSERT ON TABLE "__mj"."InboxThread" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateInboxThread" TO "cdp_UI"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1027,9 +1052,6 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
         END IF;
@@ -1041,14 +1063,19 @@ END $$;
 REVOKE UPDATE ON TABLE "__mj"."InboxThread" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."InboxThread" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."InboxThread" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."InboxThread" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateInboxThread" TO "cdp_UI"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "AccountID", "OwnerUserID", "ProviderThreadID", "Subject", "Snippet", "LastMessageAt", "UnreadCount", "MessageCount", "IsRead", "IsArchived", "IsStarred", "NeedsReply", "SnoozedUntil", "IsExternalAudience", "ExternalParticipantsJSON", "AssignedUserID", "CollapsedCount", "TriageCategoryID", "TriagePriority", "TriageSummary", "TriagePromptRunID", "PromotionState", "DeletionState", "FirstConfirmAt", "LegalHold", "Status") ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1129,9 +1156,6 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
         END IF;
@@ -1143,14 +1167,19 @@ END $$;
 REVOKE DELETE ON TABLE "__mj"."InboxThread" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE DELETE ON TABLE "__mj"."InboxThread" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE DELETE ON TABLE "__mj"."InboxThread" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE DELETE ON TABLE "__mj"."InboxThread" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteInboxThread" TO "cdp_UI"';
+        EXECUTE 'GRANT DELETE ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."InboxThread" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -1840,27 +1869,50 @@ END $vw_regen$;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxMessages" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxMessages" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxMessages" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwInboxMessages" FROM "cdp_Integration"';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwInboxMessages" FROM "cdp_UI"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwInboxMessages" TO "cdp_UI"';
+    END IF;
 END $$;
 REVOKE SELECT ON TABLE "__mj"."InboxMessage" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE SELECT ON TABLE "__mj"."InboxMessage" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE SELECT ON TABLE "__mj"."InboxMessage" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE SELECT ON TABLE "__mj"."InboxMessage" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class vc
+        JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+        WHERE vn.nspname = '__mj'
+          AND vc.relname = 'vwInboxMessages'
+          AND vc.relkind = 'v'
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(vc.reloptions) AS opt
+              WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
+          )
+    ) THEN
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
+        END IF;
     END IF;
 END $$;
 
@@ -2036,9 +2088,6 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
         END IF;
@@ -2050,14 +2099,19 @@ END $$;
 REVOKE INSERT ON TABLE "__mj"."InboxMessage" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."InboxMessage" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE INSERT ON TABLE "__mj"."InboxMessage" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE INSERT ON TABLE "__mj"."InboxMessage" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateInboxMessage" TO "cdp_UI"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -2205,9 +2259,6 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
         END IF;
@@ -2219,14 +2270,19 @@ END $$;
 REVOKE UPDATE ON TABLE "__mj"."InboxMessage" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."InboxMessage" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."InboxMessage" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."InboxMessage" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateInboxMessage" TO "cdp_UI"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "ThreadID", "AccountID", "OwnerUserID", "ProviderMessageID", "Direction", "MessageKind", "AuthoredBy", "SourceChannelKind", "SenderName", "SenderAddress", "RecipientsJSON", "Subject", "BodyPlainText", "BodyHTML", "CanonicalDigest", "AttachmentsJSON", "SentAt", "ReceivedAt", "IsRead", "IsDraft", "OutboxState", "OutboxSendsAt", "AudienceHash", "ExternalAcknowledged", "InitiatedByAgentRunID", "ActionExecutionLogID", "ApprovalRequestID", "GovernanceDecisionJSON", "MetadataJSON", "OutboxClaimedAt", "OutboxError", "SendAuthorizedByUserID") ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -2307,9 +2363,6 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
         END IF;
@@ -2321,13 +2374,18 @@ END $$;
 REVOKE DELETE ON TABLE "__mj"."InboxMessage" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE DELETE ON TABLE "__mj"."InboxMessage" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE DELETE ON TABLE "__mj"."InboxMessage" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE DELETE ON TABLE "__mj"."InboxMessage" FROM "cdp_Integration"';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spDeleteInboxMessage" TO "cdp_UI"';
+        EXECUTE 'GRANT DELETE ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."InboxMessage" TO "cdp_UI"';
     END IF;
 END $$;

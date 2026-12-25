@@ -984,16 +984,6 @@
             "lastModified": "2026-11-21T15:59:22.185Z",
             "checksum": "353396d6834e89904a13209288acfca2663fdae5b8758557e4cbb835b149a881"
           }
-        },
-        {
-          "fields": {
-            "AgentID": "@parent:ID",
-            "SkillID": "@lookup:MJ: AI Skills.Name=Inbox Management",
-            "Status": "Active"
-          },
-          "primaryKey": {
-            "ID": "D5F86B74-3975-4A52-9576-E45973B15EDF"
-          }
         }
       ]
     },
