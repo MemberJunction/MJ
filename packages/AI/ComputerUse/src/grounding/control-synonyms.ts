@@ -95,9 +95,14 @@ const INSTRUCTION_ACTION_CUES = new Set<string>([
     'click', 'press', 'tap', 'select', 'choose', 'the', 'a', 'to',
 ]);
 
-/** Strong action cues immediately preceding a target-control mention ("click Delete", "to delete", "press Edit"). Intentionally omits "select"/"choose" so "Select the Delete Records row and click Delete" preserves the row name. */
+/** Strong action cues immediately preceding a target-control mention ("click Delete", "to delete", "press Edit"). */
 const STRONG_TARGET_ACTION_CUES = new Set<string>([
     'click', 'press', 'tap', 'to',
+]);
+
+/** Second-tier action cues ("In the Delete Records row, select Delete") used ONLY when no strong action/role cue matched (so "Select the Delete Records row and click Delete" still strips "click Delete"). */
+const WEAK_TARGET_ACTION_CUES = new Set<string>([
+    'select', 'choose',
 ]);
 
 /** Bridging determiners/prepositions allowed between a strong action cue and the target ("click on Edit", "click the Delete", "click on the New"). */
@@ -348,7 +353,7 @@ function removeTargetPhraseSpans(
     if (phrase.length === 0 || phrase.length > tokens.length) {
         return { Tokens: [...tokens], RemovedAny: false };
     }
-    const matches: Array<{ Start: number; End: number; CuePositioned: boolean }> = [];
+    const matches: Array<{ Start: number; End: number; StrongCue: boolean; WeakCue: boolean; SpatialProtected: boolean }> = [];
     let i = 0;
     while (i <= tokens.length - phrase.length) {
         let matched = true;
@@ -361,16 +366,23 @@ function removeTargetPhraseSpans(
         if (matched) {
             const end = i + phrase.length;
             // Look back past bridging articles/prepositions ("click on Edit", "click the Delete",
-            // "click on the New"), while rejecting spatial "next to" ("Click Delete next to Delete Records").
+            // "click on the New"), while protecting spatial "next to" ("Click Delete next to Delete Account").
             let lookback = i - 1;
             while (lookback >= 0 && TARGET_CUE_BRIDGES.has(tokens[lookback].Lower)) {
                 lookback--;
             }
             const cueTok = lookback >= 0 ? tokens[lookback].Lower : '';
             const isNextToSpatial = cueTok === 'to' && lookback > 0 && tokens[lookback - 1].Lower === 'next';
-            const prevIsActionCue = Boolean(cueTok) && STRONG_TARGET_ACTION_CUES.has(cueTok) && !isNextToSpatial;
+            const prevIsStrongCue = Boolean(cueTok) && STRONG_TARGET_ACTION_CUES.has(cueTok) && !isNextToSpatial;
+            const prevIsWeakCue = Boolean(cueTok) && WEAK_TARGET_ACTION_CUES.has(cueTok);
             const nextIsRoleCue = end < tokens.length && TARGET_ROLE_SUFFIX_CUES.has(tokens[end].Lower);
-            matches.push({ Start: i, End: end, CuePositioned: prevIsActionCue || nextIsRoleCue });
+            matches.push({
+                Start: i,
+                End: end,
+                StrongCue: prevIsStrongCue || nextIsRoleCue,
+                WeakCue: prevIsWeakCue && !isNextToSpatial,
+                SpatialProtected: isNextToSpatial && !nextIsRoleCue,
+            });
             i = end;
         } else {
             i++;
@@ -379,8 +391,19 @@ function removeTargetPhraseSpans(
     if (matches.length === 0) {
         return { Tokens: [...tokens], RemovedAny: false };
     }
-    const cueMatches = matches.filter(m => m.CuePositioned);
-    const toRemove = cueMatches.length > 0 ? cueMatches : [matches[0]];
+    const strongMatches = matches.filter(m => m.StrongCue);
+    const weakMatches = matches.filter(m => m.WeakCue);
+    const unprotectedMatches = matches.filter(m => !m.SpatialProtected);
+    const toRemove = strongMatches.length > 0
+        ? strongMatches
+        : weakMatches.length > 0
+            ? weakMatches
+            : unprotectedMatches.length > 0
+                ? [unprotectedMatches[0]]
+                : [];
+    if (toRemove.length === 0) {
+        return { Tokens: [...tokens], RemovedAny: false };
+    }
     const result: PositionedToken[] = [];
     let removeIdx = 0;
     for (let idx = 0; idx < tokens.length; idx++) {
@@ -598,6 +621,37 @@ function matchFieldAnchorQuality(fieldText: string | undefined, anchorTokens: re
     return 'none';
 }
 
+/** Return the best row-anchor match quality (`'exact'`, `'contiguous'`, or `'none'`) found among other elements on the page (excluding `excludeSelector`). */
+export function GetBestPageRowAnchorQuality(
+    allElements: readonly InteractiveElement[],
+    anchorContext: string,
+    excludeSelector?: string,
+    targetName?: string,
+    targetRole?: string
+): 'exact' | 'contiguous' | 'none' {
+    if (!anchorContext.trim()) {
+        return 'none';
+    }
+    const anchorTokens = ExtractAnchorTokens(anchorContext, targetName, targetRole);
+    if (anchorTokens.length === 0) {
+        return 'none';
+    }
+    let best: 'exact' | 'contiguous' | 'none' = 'none';
+    for (const el of allElements) {
+        if (el.Selector === excludeSelector || !el.BoundingBox) {
+            continue;
+        }
+        const quality = elementAnchorMatchQuality(el, anchorTokens);
+        if (quality === 'exact') {
+            return 'exact';
+        }
+        if (quality === 'contiguous') {
+            best = 'contiguous';
+        }
+    }
+    return best;
+}
+
 /** True when another element on the page (distinct from `excludeSelector`) coherently matches the discriminating row-anchor tokens extracted from `anchorContext`. */
 export function PageHasMatchingRowAnchor(
     allElements: readonly InteractiveElement[],
@@ -606,18 +660,7 @@ export function PageHasMatchingRowAnchor(
     targetName?: string,
     targetRole?: string
 ): boolean {
-    if (!anchorContext.trim()) {
-        return false;
-    }
-    const anchorTokens = ExtractAnchorTokens(anchorContext, targetName, targetRole);
-    if (anchorTokens.length === 0) {
-        return false;
-    }
-    return allElements.some(el =>
-        el.Selector !== excludeSelector &&
-        Boolean(el.BoundingBox) &&
-        elementAnchorMatchQuality(el, anchorTokens) !== 'none'
-    );
+    return GetBestPageRowAnchorQuality(allElements, anchorContext, excludeSelector, targetName, targetRole) !== 'none';
 }
 
 /** Best match quality across an element's Name and Value fields (never mixing Name + Scope). */

@@ -10,9 +10,9 @@ import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget, ComputerUs
 import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
 import {
     AreControlNamesSynonymous,
+    GetBestPageRowAnchorQuality,
     GetRowAnchorMatchQuality,
     HasDestructiveControlToken,
-    PageHasMatchingRowAnchor,
     SettleTwinByRowProximity,
 } from '../grounding/control-synonyms.js';
 import {
@@ -802,18 +802,29 @@ export function ReresolveTarget(
             (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
             AreControlNamesSynonymous(name, e.Name ?? '')
         );
-        const synonymous = narrowByScope(roleScoped, target.Scope);
+        // If the recorded Scope STILL EXISTS on the page (even on non-synonymous controls like "Users/Alice/View"),
+        // never let a synonym escape into a different scope ("Archive/Alice/Remove").
+        const recordedScopeLower = target.Scope?.trim().toLowerCase();
+        const scopeStillExistsOnPage = Boolean(
+            recordedScopeLower && elements.some(e => (e.Scope ?? '').trim().toLowerCase() === recordedScopeLower)
+        );
+        const synonymous = scopeStillExistsOnPage
+            ? roleScoped.filter(e => (e.Scope ?? '').trim().toLowerCase() === recordedScopeLower)
+            : narrowByScope(roleScoped, target.Scope);
         if (synonymous.length === 1) {
-            // Never accept a sole synonym when row-anchor evidence proves the instruction's target
-            // row exists elsewhere on the page (e.g. "Click Delete for Alice" with Bob's "Remove" and Alice's "View").
+            // Never accept a sole synonym when row-anchor evidence proves a strictly better target
+            // row exists elsewhere on the page (e.g. Bob's "Remove" + Alice's "View", OR
+            // Alice Jr.'s "Remove" + exact Alice's "View").
             const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
-            if (
-                options?.EnableRowProximity === true &&
-                anchorContext &&
-                GetRowAnchorMatchQuality(synonymous[0], elements, anchorContext, target.Name, target.Role) === 'none' &&
-                PageHasMatchingRowAnchor(elements, anchorContext, synonymous[0].Selector, target.Name, target.Role)
-            ) {
-                return { confidence: 0, reason: 'unique synonym does not match target row anchor' };
+            if (options?.EnableRowProximity === true && anchorContext) {
+                const synQuality = GetRowAnchorMatchQuality(synonymous[0], elements, anchorContext, target.Name, target.Role);
+                const bestOtherQuality = GetBestPageRowAnchorQuality(elements, anchorContext, synonymous[0].Selector, target.Name, target.Role);
+                if (
+                    (synQuality === 'none' && bestOtherQuality !== 'none') ||
+                    (synQuality === 'contiguous' && bestOtherQuality === 'exact')
+                ) {
+                    return { confidence: 0, reason: 'unique synonym does not match target row anchor' };
+                }
             }
             return {
                 selector: synonymous[0].Selector,

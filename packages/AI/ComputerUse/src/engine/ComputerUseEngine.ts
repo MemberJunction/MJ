@@ -2170,10 +2170,16 @@ export class ComputerUseEngine {
             if (logprobResult.Cost && logprobResult.Cost > 0) {
                 context.Params.LogprobHeal.OnUsageCost?.(logprobResult.Cost);
             }
-            if (logprobResult.Matched && logprobResult.Selector) {
-                if (ShouldAcceptHeal(logprobResult.Confidence)) {
+            if (logprobResult.Matched && (logprobResult.ElementIndex !== undefined || logprobResult.Selector)) {
+                // Map the winner back to the live unredacted element by Index so variable redaction
+                // can never corrupt the dispatched selector (e.g. #commit-12345 vs #commit-%orderId%).
+                const liveWinner = logprobResult.ElementIndex !== undefined
+                    ? elements.find(e => e.Index === logprobResult.ElementIndex)
+                    : undefined;
+                const liveSelector = liveWinner?.Selector ?? logprobResult.Selector;
+                if (liveSelector && ShouldAcceptHeal(logprobResult.Confidence)) {
                     return {
-                        selector: logprobResult.Selector,
+                        selector: liveSelector,
                         confidence: logprobResult.Confidence,
                         reason: `logprob disambiguation (p=${logprobResult.Confidence.toFixed(2)}, passes=${logprobResult.PassCount})`,
                     };
@@ -2512,7 +2518,7 @@ export class ComputerUseEngine {
                 const reordered = hasAnchorTokens && groundingInstruction
                     ? this.settleConfirmedTwinByRow(recorded, elements, groundingInstruction, liveAtRecorded?.Name, allowConfirmedSynonyms)
                     : undefined;
-                if (reordered && reordered.MatchQuality === 'exact' && !scopeMismatched) {
+                if (reordered && reordered.MatchQuality === 'exact' && !scopeMismatched && (!liveIsSimilarSynonym || graceElapsed)) {
                     const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
                     this.log(`Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity`);
                     recorded.Selector = reordered.Selector;
@@ -2523,10 +2529,17 @@ export class ComputerUseEngine {
                     ? GetRowAnchorMatchQuality(liveAtRecorded, elements, groundingInstruction, recorded.Name, recorded.Role)
                     : 'none';
 
+                // If a similar-synonym control on a mismatched row hits timeout BEFORE the 1,500ms synonym
+                // grace elapses (e.g. visible Bob & Alice "Remove Team Member" with 250ms timeout), decline
+                // cleanly rather than clicking wrong-row Bob OR bypassing the synonym grace period.
+                if (liveIsSimilarSynonym && !graceElapsed && hasAnchorTokens && liveMatchQuality !== 'exact' && elapsed >= timeoutMs) {
+                    similarSynonymRejectedByWholePage = true;
+                }
+
                 // Check whole page whenever:
                 //  - the live element's Scope drifted from the recorded Scope (e.g. Archive vs Users), OR
                 //  - the viewport lacks an exact full-field row anchor match (e.g. Bob/Delete visible while Alice/Remove or Alice/Delete is offscreen).
-                if (liveAtRecorded && (scopeMismatched || (hasAnchorTokens && liveMatchQuality !== 'exact'))) {
+                if (!similarSynonymRejectedByWholePage && liveAtRecorded && (scopeMismatched || (hasAnchorTokens && liveMatchQuality !== 'exact'))) {
                     const wholePage = await this.resolveTargetInWholePage(
                         recorded,
                         groundingInstruction,
@@ -2562,7 +2575,7 @@ export class ComputerUseEngine {
                 }
 
                 // No better exact offscreen match existed — accept a unique visible contiguous row-proximity match if found.
-                if (reordered && !similarSynonymRejectedByWholePage && !scopeMismatched) {
+                if (reordered && !similarSynonymRejectedByWholePage && !scopeMismatched && (!liveIsSimilarSynonym || graceElapsed)) {
                     const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
                     this.log(`Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity`);
                     recorded.Selector = reordered.Selector;
@@ -2688,13 +2701,24 @@ export class ComputerUseEngine {
                 };
             }
             if (offscreen?.status === 'resolved') {
-                this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to it`);
-                recorded.Selector = offscreen.selector;
-                return {
-                    elements: this.mergeResolvedElement(elements, offscreen.element),
-                    repointed: true,
-                    identity: 'confirmed',
-                };
+                // Before grace expires, never accept a wrong-row offscreen literal when an offscreen
+                // row-anchored synonym (e.g. Alice's "Remove") supersedes it!
+                let superseded = false;
+                if (!graceElapsed && reresolveOpts.EnableSynonyms && !offscreen.reason.includes('synonym')) {
+                    const synPreview = await this.resolveTargetInWholePage(recorded, groundingInstruction, false, false, this.browserAdapter);
+                    if (synPreview.status === 'resolved' && synPreview.selector !== offscreen.selector) {
+                        superseded = true;
+                    }
+                }
+                if (!superseded) {
+                    this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to it`);
+                    recorded.Selector = offscreen.selector;
+                    return {
+                        elements: this.mergeResolvedElement(elements, offscreen.element),
+                        repointed: true,
+                        identity: 'confirmed',
+                    };
+                }
             }
             if (elapsed >= timeoutMs) {
                 // Before returning 'absent' or empty-viewport 'unknown' on timeout (which would allow Replay
@@ -2766,7 +2790,7 @@ export class ComputerUseEngine {
         return redacted;
     }
 
-    /** Clone interactive elements with substituted `VariableValues` redacted for external LLM heal prompts. */
+    /** Clone interactive elements with substituted `VariableValues` redacted for external LLM heal prompts (keeps live `Selector` intact). */
     private redactElementsForExternal(
         elements: readonly InteractiveElement[],
         values: Record<string, string> | undefined
@@ -2779,7 +2803,6 @@ export class ComputerUseEngine {
             Name: this.redactVariableValues(el.Name, values) ?? el.Name,
             Value: this.redactVariableValues(el.Value, values),
             Scope: this.redactVariableValues(el.Scope, values),
-            Selector: this.redactVariableValues(el.Selector, values) ?? el.Selector,
         }));
     }
 
@@ -2996,6 +3019,23 @@ export class ComputerUseEngine {
                     const settledCombined = SettleTwinByRowProximity(combinedTwins, all, instruction, recorded.Name, recorded.Role);
                     if (settledCombined?.Element.Selector) {
                         const isSyn = settledCombined.Element.Name.trim().toLowerCase() !== recName;
+                        // If there is a sole exact-name match that ALREADY sits on a matching row
+                        // (e.g. "Alice Chen [Delete] [Remove]" or "Alice (active) [Delete] [Remove]"),
+                        // only allow a synonym to beat it when the synonym has a STRICTLY better row match!
+                        if (isSyn && exactSubset.length === 1 && exactSubset[0].Selector) {
+                            const soleExactQuality = GetRowAnchorMatchQuality(exactSubset[0], all, instruction, recorded.Name, recorded.Role);
+                            const synStrictlyBetter = (settledCombined.MatchQuality === 'exact' && soleExactQuality !== 'exact')
+                                || (settledCombined.MatchQuality === 'contiguous' && soleExactQuality === 'none');
+                            if (!synStrictlyBetter) {
+                                return {
+                                    status: 'resolved',
+                                    selector: exactSubset[0].Selector,
+                                    element: exactSubset[0],
+                                    reason: `exact control match preserved over same-row synonym (${soleExactQuality})`,
+                                    confidence: 0.9,
+                                };
+                            }
+                        }
                         return {
                             status: 'resolved',
                             selector: settledCombined.Element.Selector,
@@ -4025,18 +4065,20 @@ export class ComputerUseEngine {
             return undefined;
         }
         const vars = context.Params.VariableValues;
-        const input: VetoSafetyInput = vars && Object.keys(vars).length > 0
+        const redactedInputForLLM = vars && Object.keys(vars).length > 0
             ? {
-                ...rawInput,
                 ActionSummary: this.redactVariableValues(rawInput.ActionSummary, vars) ?? rawInput.ActionSummary,
                 TargetLabel: this.redactVariableValues(rawInput.TargetLabel, vars),
                 DialogOrNearbyText: this.redactVariableValues(rawInput.DialogOrNearbyText, vars),
                 RecentActions: rawInput.RecentActions?.map(r => this.redactVariableValues(r, vars) ?? r),
             }
-            : rawInput;
+            : undefined;
         const gateOptions = context.Params.VetoSafetyGate?.Options;
-        const decision = await EvaluateVetoOnlySafety(input, {
+        // Run deterministic risk/injection checks on rawInput (so substituted variables like
+        // "Remove 12 files" or "%op%=Delete" are always caught), while redacting ONLY the LLM prompt!
+        const decision = await EvaluateVetoOnlySafety(rawInput, {
             ...gateOptions,
+            RedactedInputForLLM: redactedInputForLLM,
             Signal: signal,
         });
         this.ensureContextActive(context);

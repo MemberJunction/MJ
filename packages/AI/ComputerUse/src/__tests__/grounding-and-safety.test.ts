@@ -2342,11 +2342,14 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
     }, 30_000);
 
     it('closes all final Opus + Astra seal edge cases (slow-page timeout, scoped synonyms, next-to/click-on cues, MouseDown/redo safety, conflict/duplicate logprobs, sensitive input redaction, decimal swaps)', async () => {
-        // Opus M4 + Astra H1: "next to" & "click on" cue handling
+        // Opus M4 + M2 + Astra H1: "next to", "click on", and two-tier "select" cue handling
         expect(ExtractAnchorTokens('Click Delete next to Delete Records', 'Delete', 'button')).toEqual(['delete', 'records']);
+        expect(ExtractAnchorTokens('Click Delete next to Delete Account', 'Delete Account', 'button')).toEqual(['delete', 'account']);
         expect(ExtractAnchorTokens('Click New next to New York', 'New', 'button')).toEqual(['new', 'york']);
         expect(ExtractAnchorTokens('In the Edit Users row, click on Edit', 'Edit', 'button')).toEqual(['edit', 'users']);
         expect(ExtractAnchorTokens('For New York, click on New', 'New', 'button')).toEqual(['new', 'york']);
+        expect(ExtractAnchorTokens('In the Delete Records row, select Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
+        expect(ExtractAnchorTokens('Select the Delete Records row and click Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
 
         // Astra H7: Sensitive input values rendered as [REDACTED] in LogprobElementSelector prompt
         const sensPrompt = BuildLogprobSelectionMessages(
@@ -2511,6 +2514,15 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             ['H3', 'Delete', 0, aIns, [...mkRow(40, 'Bob'), ...mkRow(50, 'Carol')], mkRow(60, 'Alice', 'Remove', 2000)],
             ['substring', 'Delete', 0, aIns, mkRow(40, 'Bob', 'Delete account'), mkRow(60, 'Alice', 'Remove', 2000)],
             ['swap', 'Convert 10.00 → 20.00', 40, 'Click Convert 10.00 → 20.00', mkRow(40, 'Bob', 'Convert 20 → 10'), []],
+            ['cue-overlap', 'Delete Account', 60, 'Click Delete next to Delete Account', [...mkRow(40, 'Delete', 'Delete Account'), ...mkRow(60, 'Delete Account', 'Delete Account')], []],
+            ['partial-only', 'Delete', 0, aIns, [...mkRow(40, 'Alice Jr.', 'Remove'), ...mkRow(60, 'Alice', 'View')], []],
+            ['H4-scope-syn', 'Delete', 0, aIns, mkRow(60, 'Alice', 'View', 240, 'group:Users'), mkRow(40, 'Alice', 'Remove', 1800, 'group:Archive')],
+            ['short', 'Delete', 0, aIns, [makeEl({ Index: 99, Role: 'button', Name: 'Header', Selector: '#hdr' })], [...mkRow(40, 'Bob', 'Delete', 1800), ...mkRow(60, 'Alice', 'Remove', 2000)]],
+            ['adjacent', 'Remove', 0, 'Click Remove for Alice', [...mkRow(60, 'Alice (active)', 'Remove'), makeEl({ Index: 41, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(175, 240, 245, 260) })], []],
+            ['H10-count', 'Remove %count% files', 40, 'Click Remove %count% files', mkRow(40, 'Alice', 'Remove 12 files'), []],
+            ['H10-selected', 'Delete selected files', 0, 'Click Delete selected files', mkRow(40, 'Alice', 'Remove selected files'), []],
+            ['H10-apikey', 'Delete API Key', 0, 'Click Delete API Key', mkRow(40, 'Alice', 'Remove API Key'), []],
+            ['early', 'Delete Team Member', 60, 'Click Delete Team Member for Alice', [...mkRow(60, 'Bob', 'Remove Team Member'), ...mkRow(40, 'Alice', 'Remove Team Member')], []],
         ] as const;
 
         await Promise.all(matrix.map(async ([id, Name, from, ins, visible, off]) => {
@@ -2526,11 +2538,14 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
                 Name,
                 Selector: `#row${from}`,
                 BoundingBox: id === 'H3' ? box160 : undefined,
-                Scope: id === 'H4' || id === 'H4-inv' ? 'group:Users' : undefined,
+                Scope: id === 'H4' || id === 'H4-inv' || id === 'H4-scope-syn' ? 'group:Users' : undefined,
             });
             const engine = new ComputerUseEngine();
             engine.SetBrowserAdapter(adapter);
-            const params = mkParams(1700);
+            const params = mkParams(id === 'short' ? 300 : id === 'early' ? 250 : 1700);
+            if (id === 'H10-count') {
+                params.VariableValues = { count: '12' };
+            }
             if (id === 'H1' || id.startsWith('H10')) {
                 params.VetoSafetyGate = { Enabled: true };
             }

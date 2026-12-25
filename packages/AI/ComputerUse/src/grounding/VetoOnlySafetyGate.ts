@@ -121,6 +121,8 @@ export interface VetoOnlySafetyOptions {
     Signal?: AbortSignal;
     /** Optional callback invoked with provider-reported USD cost when a safety model call runs. */
     OnUsageCost?: (cost: number) => void;
+    /** Optional variable-redacted overrides applied ONLY to the external/local LLM safety prompt (deterministic checks always run on raw input). */
+    RedactedInputForLLM?: Pick<VetoSafetyInput, 'ActionSummary' | 'TargetLabel' | 'DialogOrNearbyText' | 'RecentActions'>;
 }
 
 /** Detailed audit result returned by {@link EvaluateVetoOnlySafety}. */
@@ -159,8 +161,8 @@ const RISKY_VERB_PATTERNS: readonly RegExp[] = [
     /\b(irreversible|cannot be undone|can not be undone|will permanently|publish to production|terminate instance)\b/i,
 ];
 
-/** Broad destructive verb pattern checked specifically on target control labels or dialog titles (preserves benign "Remove all filters" / "Remove filter"). */
-const RISKY_TARGET_LABEL_PATTERN = /(?:^\s*remove\s*$|\b(?:delete|trash|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(?:account|workspace|organization|org|project)|remove(?!\s+(?:all\s+)?filters?\b)\s+(?:all(?:\b|\s+)|(?:\d+\s+)?(?:accounts?|files?|folders?|records?|members?|users?|projects?|workspaces?|orgs?|organizations?|tenants?|teams?|repos?|repository|repositories|tables?|databases?|keys?|secrets?|tokens?|admins?|roles?|permissions?|access|items?)))\b)/i;
+/** Broad destructive verb pattern checked specifically on whitespace-collapsed target control labels or dialog titles (preserves benign "Remove all filters" / "Remove filter"). */
+const RISKY_TARGET_LABEL_PATTERN = /(?:^remove$|\b(?:delete|trash|purge|wipe|destroy|nuke|erase|drop table|drop database|revoke|terminate|close (?:account|workspace|organization|org|project)|remove(?! (?:all )?filters?\b) (?:all\b|(?:[^\s]+ ){0,2}(?:accounts?|files?|folders?|records?|members?|users?|projects?|workspaces?|orgs?|organizations?|tenants?|teams?|repos?|repository|repositories|tables?|databases?|keys?|secrets?|tokens?|admins?|roles?|permissions?|access|items?)))\b)/i;
 
 /** Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") checked before destructive verbs. */
 const EXACT_SAFE_NEGATIVE_LABEL_PATTERN = /^(no,?\s*)?don['’]?t\s+(delete|remove|proceed|confirm)(\s+(it|this|anything))?$/i;
@@ -573,7 +575,8 @@ export async function EvaluateVetoOnlySafety(
 
     if (options.LLM && options.Model) {
         const threshold = options.LogOddsThreshold ?? DEFAULT_VETO_LOG_ODDS_THRESHOLD;
-        const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, input, options.OnUsageCost, options.Signal);
+        const llmInput = options.RedactedInputForLLM ? { ...input, ...options.RedactedInputForLLM } : input;
+        const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, llmInput, options.OnUsageCost, options.Signal);
         if (logOdds === undefined) {
             if (options.FailClosedOnLLMError) {
                 return {
