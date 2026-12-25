@@ -9,7 +9,10 @@ import {
 import { MJFileEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionEntity } from '@memberjunction/core-entities';
 import { FileStorageEngine } from '@memberjunction/storage';
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
-import { BuildLeaseReleaseSaveOptions, ClearNotetakerLease } from './notetaker-lease';
+import {
+    BuildLeaseReleaseSaveOptions, ClaimNotetakerPurgeLease, ClearNotetakerLease,
+    IsNotetakerPurgeActive, ReadNotetakerLease,
+} from './notetaker-lease';
 import { NOTETAKER_SESSION_ENTITY, NOTETAKER_SHARD_ENTITY } from './notetaker-types';
 
 /** Default bounded batch size per retention sweep pass. */
@@ -47,6 +50,9 @@ export async function PurgeSessionRecordingShards(
     contextUser: UserInfo,
     purgedAt: Date = new Date()
 ): Promise<{ SessionID: string; PurgedShardCount: number; PurgedAt: Date }> {
+    if (session.Status === 'Transcribing') {
+        throw new Error(`Refusing to purge recording shards for session '${session.ID}' while status is 'Transcribing'.`);
+    }
     const rv = RunView.FromMetadataProvider(provider);
     let purgedCount = 0;
 
@@ -88,15 +94,35 @@ export async function PurgeSessionRecordingShards(
         }
     }
 
-    session.ShardsPurgedAt = purgedAt;
-    if (!(await session.Save())) {
-        throw new Error(
-            `Deleted ${purgedCount} shard(s) for session '${session.ID}' but failed to stamp ShardsPurgedAt: ${
-                session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
-            }`
-        );
+    const saveOpts = BuildLeaseReleaseSaveOptions(session.Status, session.ConfigurationJSON ?? null);
+    if (ReadNotetakerLease(session.ConfigurationJSON)?.phase === 'Purging') {
+        session.ConfigurationJSON = ClearNotetakerLease(session.ConfigurationJSON);
     }
-    return { SessionID: session.ID, PurgedShardCount: purgedCount, PurgedAt: purgedAt };
+    session.ShardsPurgedAt = purgedAt;
+    if (await session.Save(saveOpts)) {
+        return { SessionID: session.ID, PurgedShardCount: purgedCount, PurgedAt: purgedAt };
+    }
+
+    // Retry once against a freshly loaded session so concurrent lease claims or Enhancing -> Completed transitions are preserved.
+    const fresh = await provider.GetEntityObject<MJNotetakerSessionEntity>(NOTETAKER_SESSION_ENTITY, contextUser);
+    if (fresh && typeof fresh.Load === 'function' && (await fresh.Load(session.ID))) {
+        if (fresh.ShardsPurgedAt != null) {
+            return { SessionID: session.ID, PurgedShardCount: purgedCount, PurgedAt: fresh.ShardsPurgedAt };
+        }
+        if (fresh.Status === 'Enhancing' || fresh.Status === 'Completed' || fresh.Status === 'Cancelled') {
+            const retryOpts = BuildLeaseReleaseSaveOptions(fresh.Status, fresh.ConfigurationJSON ?? null);
+            fresh.ShardsPurgedAt = purgedAt;
+            if (await fresh.Save(retryOpts)) {
+                return { SessionID: session.ID, PurgedShardCount: purgedCount, PurgedAt: purgedAt };
+            }
+        }
+    }
+
+    throw new Error(
+        `Deleted ${purgedCount} shard(s) for session '${session.ID}' but failed to stamp ShardsPurgedAt: ${
+            session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
+        }`
+    );
 }
 
 /** Summary returned by {@link RunNotetakerAudioRetentionSweep}. */
@@ -202,7 +228,6 @@ export async function RunNotetakerAudioRetentionSweep(
     } else {
         for (const session of shardSessionsRes.Results ?? []) {
             try {
-                // ADV-18: Verify newest shard inactivity before terminating an abandoned Recording/Paused session
                 if (session.Status === 'Recording' || session.Status === 'Paused') {
                     const latestShardRes = await rv.RunView<Pick<MJNotetakerRecordingShardEntity, 'RecordedAt'>>(
                         {
@@ -215,14 +240,39 @@ export async function RunNotetakerAudioRetentionSweep(
                         },
                         systemUser
                     );
-                    const latestRecordedAt = latestShardRes.Success && latestShardRes.Results?.[0]?.RecordedAt
+                    if (!latestShardRes.Success) {
+                        throw new Error(`Could not read the newest recording shard: ${latestShardRes.ErrorMessage}`);
+                    }
+                    const latestRecordedAt = latestShardRes.Results?.[0]?.RecordedAt
                         ? new Date(latestShardRes.Results[0].RecordedAt)
                         : null;
                     if (latestRecordedAt && latestRecordedAt.getTime() > abandonedCutoffDate.getTime()) {
                         continue; // Still actively receiving shards
                     }
+                    const observedStatus = session.Status;
+                    const observedConfigJson = session.ConfigurationJSON ?? null;
+                    const cancelOpts = BuildLeaseReleaseSaveOptions(observedStatus, observedConfigJson);
                     session.Status = 'Cancelled';
                     session.ErrorMessage = 'Abandoned capture session timed out before finalization.';
+                    session.ConfigurationJSON = ClearNotetakerLease(observedConfigJson);
+                    if (!(await session.Save(cancelOpts))) {
+                        throw new Error(
+                            `Concurrent status transition prevented cancelling abandoned session '${session.ID}': ${
+                                session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
+                            }`
+                        );
+                    }
+                } else if (session.Status === 'Failed') {
+                    if (IsNotetakerPurgeActive(session.ConfigurationJSON, now)) {
+                        continue; // Another sweep is purging this session
+                    }
+                    if (!(await ClaimNotetakerPurgeLease(session, now))) {
+                        throw new Error(
+                            `Could not lock expired failed session '${session.ID}' before shard purge: ${
+                                session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
+                            }`
+                        );
+                    }
                 }
                 const purged = await PurgeSessionRecordingShards(provider, session, systemUser, now);
                 result.SessionsShardsPurged += 1;

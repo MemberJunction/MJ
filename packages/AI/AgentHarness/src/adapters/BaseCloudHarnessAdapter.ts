@@ -294,6 +294,7 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
     protected emittedEventKeys = new Set<string>();
     private turnCount = 0;
     private sessionEnded = false;
+    private sessionAbortController: AbortController | null = null;
     private sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
 
     public constructor(httpTransport?: ICloudHttpTransport) {
@@ -408,6 +409,8 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
 
     /** @inheritdoc */
     public async StartSession(init: HarnessSessionConfig): Promise<void> {
+        this.sessionAbortController?.abort();
+        this.sessionAbortController = new AbortController();
         this.config = init;
         this.turnCount = 0;
         this.sessionEnded = false;
@@ -428,50 +431,57 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
         this.runtimeSettings = this.buildRuntimeSettings(init);
         this.authHeaders = this.resolveAuthHeaders(init);
 
-        if (init.ResumeSessionId && init.ResumeSessionId.trim().length > 0) {
-            const candidateId = init.ResumeSessionId.trim();
-            const detachedEntry = CloudDetachedSessionRegistry.Instance.GetDetached(candidateId);
-            if (detachedEntry) {
-                for (const key of detachedEntry.EmittedEventKeys) {
-                    this.emittedEventKeys.add(key);
-                }
-                this.resumedWasDetached = true;
-            }
-            if (init.ReattachPendingTurn === true) {
-                this.resumedWasDetached = true;
-            }
-
-            const existing = await this.inspectRemoteSession(candidateId, init.CancellationToken);
-            if (existing) {
-                this.sessionId = existing.SessionId;
-                this.didResume = true;
-                this.lastExecutionState = existing.State;
-                if (existing.Model) {
-                    this.reportedModel = existing.Model;
-                }
-                this.resumedSnapshot = existing;
-                LogStatus(
-                    `${this.ProviderDisplayName} resumed session '${this.sessionId}' (state: ${existing.State})`,
-                );
-                return;
-            }
-
-            LogStatus(
-                `${this.ProviderDisplayName} session '${candidateId}' was not found remotely; starting fresh session.`,
-            );
-            this.emittedEventKeys.clear();
-            this.resumedWasDetached = false;
-        }
-
-        await this.onStartNewSession(init.CancellationToken);
-        LogStatus(
-            `${this.ProviderDisplayName} cloud session initialized (${this.runtimeSettings.BaseUrl})`,
+        const { signal: startSignal, cleanup: cleanupStartSignal } = this.createCombinedSignal(
+            init.CancellationToken,
         );
+        try {
+            if (init.ResumeSessionId && init.ResumeSessionId.trim().length > 0) {
+                const candidateId = init.ResumeSessionId.trim();
+                const detachedEntry = CloudDetachedSessionRegistry.Instance.GetDetached(candidateId);
+                if (detachedEntry) {
+                    for (const key of detachedEntry.EmittedEventKeys) {
+                        this.emittedEventKeys.add(key);
+                    }
+                    this.resumedWasDetached = true;
+                }
+                if (init.ReattachPendingTurn === true) {
+                    this.resumedWasDetached = true;
+                }
+
+                const existing = await this.inspectRemoteSession(candidateId, startSignal);
+                if (existing) {
+                    this.sessionId = existing.SessionId;
+                    this.didResume = true;
+                    this.lastExecutionState = existing.State;
+                    if (existing.Model) {
+                        this.reportedModel = existing.Model;
+                    }
+                    this.resumedSnapshot = existing;
+                    LogStatus(
+                        `${this.ProviderDisplayName} resumed session '${this.sessionId}' (state: ${existing.State})`,
+                    );
+                    return;
+                }
+
+                LogStatus(
+                    `${this.ProviderDisplayName} session '${candidateId}' was not found remotely; starting fresh session.`,
+                );
+                this.emittedEventKeys.clear();
+                this.resumedWasDetached = false;
+            }
+
+            await this.onStartNewSession(startSignal);
+            LogStatus(
+                `${this.ProviderDisplayName} cloud session initialized (${this.runtimeSettings.BaseUrl})`,
+            );
+        } finally {
+            cleanupStartSignal();
+        }
     }
 
     /** @inheritdoc */
     public async *RunTurn(input: string): AsyncIterable<HarnessTurnEvent> {
-        if (!this.config || !this.runtimeSettings) {
+        if (!this.config || !this.runtimeSettings || this.sessionEnded) {
             yield {
                 Type: 'session-error',
                 Error: 'RunTurn called before StartSession',
@@ -480,186 +490,258 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
             return;
         }
 
-        const signal = this.config.CancellationToken;
-        if (signal?.aborted) {
-            yield {
-                Type: 'session-error',
-                Error: `${this.ProviderDisplayName} turn aborted before execution started`,
-                CloudExecutionState: 'cancelled',
-            };
-            return;
-        }
+        const externalSignal = this.config.CancellationToken;
+        const { signal, cleanup: cleanupSignal } = this.createCombinedSignal(externalSignal);
+        let activeSnapshot: CloudNormalizedSnapshot | null = null;
 
-        this.isDetachedForWake = false;
-        const isFirstTurn = this.turnCount === 0;
-        this.turnCount++;
-        const turnStartMs = Date.now();
-
-        let snapshot: CloudNormalizedSnapshot;
         try {
-            const pendingResume = this.consumePendingResumeSnapshot();
-            if (pendingResume) {
-                snapshot = pendingResume;
-            } else {
-                snapshot = await this.submitTurnRequest(input, isFirstTurn, signal);
-            }
-        } catch (error) {
-            if (signal?.aborted) {
-                if (this.sessionId) {
-                    await this.safeCancelRemote(this.sessionId);
-                }
-                yield {
-                    Type: 'session-error',
-                    Error: `${this.ProviderDisplayName} turn cancelled during submission`,
-                    CloudExecutionState: 'cancelled',
-                };
-                return;
-            }
-            yield {
-                Type: 'session-error',
-                Error: `${this.ProviderDisplayName} request failed: ${describeCloudError(error)}`,
-                CloudExecutionState: 'failed',
-            };
-            return;
-        }
-
-        this.applySnapshotMetadata(snapshot);
-        for (const stepEvent of this.collectUnseenStepEvents(snapshot)) {
-            yield stepEvent;
-        }
-
-        const settings = this.runtimeSettings;
-        while (snapshot.State === 'running') {
-            if (signal?.aborted) {
-                await this.safeCancelRemote(snapshot.SessionId);
-                this.lastExecutionState = 'cancelled';
-                yield {
-                    Type: 'session-error',
-                    Error: `${this.ProviderDisplayName} turn cancelled by caller`,
-                    CloudExecutionState: 'cancelled',
-                };
-                return;
-            }
-
-            const elapsedMs = Date.now() - turnStartMs;
-            if (elapsedMs >= settings.TurnWaitBudgetMs) {
-                if (settings.WaitMode === 'adaptive-wake') {
-                    this.isDetachedForWake = true;
-                    this.lastExecutionState = 'running';
-                    CloudDetachedSessionRegistry.Instance.MarkDetached(
-                        snapshot.SessionId,
-                        this.emittedEventKeys,
-                    );
-                    if (snapshot.Usage) {
-                        yield this.buildUsageEvent(snapshot.Usage);
-                    }
-                    const checkpointEnvelope = JSON.stringify({
-                        taskComplete: true,
-                        message:
-                            `${this.ProviderDisplayName} session '${snapshot.SessionId}' is still running ` +
-                            `after ${elapsedMs}ms; detached cleanly for async wake continuation.`,
-                        reasoning:
-                            'Turn wait budget elapsed under adaptive-wake mode while remote cloud execution remains active.',
-                        asyncWakePending: true,
-                        externalSessionId: snapshot.SessionId,
-                        cloudExecutionState: 'running',
-                    });
-                    yield {
-                        Type: 'turn-complete',
-                        RawText: checkpointEnvelope,
-                        CloudExecutionState: 'running',
-                        AsyncWakePending: true,
-                        SessionId: snapshot.SessionId,
-                    };
-                    return;
-                }
-
-                // bounded-poll mode: cancel remote session and surface timeout error
-                await this.safeCancelRemote(snapshot.SessionId);
-                this.lastExecutionState = 'cancelled';
-                if (snapshot.Usage) {
-                    yield this.buildUsageEvent(snapshot.Usage);
-                }
-                yield {
-                    Type: 'session-error',
-                    Error:
-                        `${this.ProviderDisplayName} session '${snapshot.SessionId}' exceeded ` +
-                        `turnWaitBudgetMs (${settings.TurnWaitBudgetMs}ms) in bounded-poll mode`,
-                    CloudExecutionState: 'running',
-                };
-                return;
-            }
-
-            const remainingMs = Math.max(1, settings.TurnWaitBudgetMs - elapsedMs);
-            const waitMs = Math.min(settings.PollIntervalMs, remainingMs);
-            await this.waitWithAbort(waitMs, signal);
-
-            if (signal?.aborted) {
-                await this.safeCancelRemote(snapshot.SessionId);
-                this.lastExecutionState = 'cancelled';
-                yield {
-                    Type: 'session-error',
-                    Error: `${this.ProviderDisplayName} turn cancelled by caller`,
-                    CloudExecutionState: 'cancelled',
-                };
-                return;
-            }
-
-            try {
-                snapshot = await this.pollRemoteSession(snapshot.SessionId, signal);
-            } catch (error) {
-                if (signal?.aborted) {
-                    await this.safeCancelRemote(snapshot.SessionId);
-                    this.lastExecutionState = 'cancelled';
+            if (this.sessionEnded || signal.aborted) {
+                if (!this.sessionEnded) {
                     yield {
                         Type: 'session-error',
-                        Error: `${this.ProviderDisplayName} turn cancelled during poll`,
+                        Error: `${this.ProviderDisplayName} turn aborted before execution started`,
                         CloudExecutionState: 'cancelled',
                     };
+                }
+                return;
+            }
+
+            this.isDetachedForWake = false;
+            const isFirstTurn = this.turnCount === 0;
+            this.turnCount++;
+            const turnStartMs = Date.now();
+
+            let snapshot: CloudNormalizedSnapshot;
+            try {
+                const pendingResume = this.consumePendingResumeSnapshot();
+                if (pendingResume) {
+                    snapshot = pendingResume;
+                } else {
+                    // EndSession does not abort the submission: its response has the ID needed to cancel the remote job.
+                    snapshot = await this.submitTurnRequest(input, isFirstTurn, externalSignal);
+                }
+            } catch (error) {
+                if (this.sessionEnded || signal.aborted) {
+                    if (this.sessionId && this.lastExecutionState === 'running' && !this.isDetachedForWake) {
+                        this.lastExecutionState = 'cancelled';
+                        await this.safeCancelRemote(this.sessionId);
+                    }
+                    if (!this.sessionEnded) {
+                        yield {
+                            Type: 'session-error',
+                            Error: `${this.ProviderDisplayName} turn cancelled during submission`,
+                            CloudExecutionState: 'cancelled',
+                        };
+                    }
                     return;
                 }
                 yield {
                     Type: 'session-error',
-                    Error: `${this.ProviderDisplayName} poll failed: ${describeCloudError(error)}`,
+                    Error: `${this.ProviderDisplayName} request failed: ${describeCloudError(error)}`,
                     CloudExecutionState: 'failed',
                 };
                 return;
             }
 
+            activeSnapshot = snapshot;
             this.applySnapshotMetadata(snapshot);
+            if (this.sessionEnded || signal.aborted) {
+                if (snapshot.State === 'running' && !this.isDetachedForWake) {
+                    this.lastExecutionState = 'cancelled';
+                    CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+                    await this.safeCancelRemote(snapshot.SessionId);
+                }
+                if (!this.sessionEnded) {
+                    yield {
+                        Type: 'session-error',
+                        Error: `${this.ProviderDisplayName} turn cancelled during submission`,
+                        CloudExecutionState: 'cancelled',
+                    };
+                }
+                return;
+            }
+
             for (const stepEvent of this.collectUnseenStepEvents(snapshot)) {
                 yield stepEvent;
             }
-        }
 
-        // Terminal state reached — clear any prior adaptive-wake detach marker
-        CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+            const settings = this.runtimeSettings;
+            while (snapshot.State === 'running') {
+                if (this.sessionEnded || signal.aborted) {
+                    if (!this.isDetachedForWake && this.lastExecutionState === 'running') {
+                        this.lastExecutionState = 'cancelled';
+                        CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+                        await this.safeCancelRemote(snapshot.SessionId);
+                    }
+                    if (!this.sessionEnded) {
+                        yield {
+                            Type: 'session-error',
+                            Error: `${this.ProviderDisplayName} turn cancelled by caller`,
+                            CloudExecutionState: 'cancelled',
+                        };
+                    }
+                    return;
+                }
 
-        if (snapshot.Usage) {
-            yield this.buildUsageEvent(snapshot.Usage);
-        }
+                const elapsedMs = Date.now() - turnStartMs;
+                if (elapsedMs >= settings.TurnWaitBudgetMs) {
+                    if (settings.WaitMode === 'adaptive-wake') {
+                        this.isDetachedForWake = true;
+                        this.lastExecutionState = 'running';
+                        CloudDetachedSessionRegistry.Instance.MarkDetached(
+                            snapshot.SessionId,
+                            this.emittedEventKeys,
+                        );
+                        if (snapshot.Usage) {
+                            yield this.buildUsageEvent(snapshot.Usage);
+                        }
+                        const checkpointEnvelope = JSON.stringify({
+                            taskComplete: true,
+                            message:
+                                `${this.ProviderDisplayName} session '${snapshot.SessionId}' is still running ` +
+                                `after ${elapsedMs}ms; detached cleanly for async wake continuation.`,
+                            reasoning:
+                                'Turn wait budget elapsed under adaptive-wake mode while remote cloud execution remains active.',
+                            asyncWakePending: true,
+                            externalSessionId: snapshot.SessionId,
+                            cloudExecutionState: 'running',
+                        });
+                        yield {
+                            Type: 'turn-complete',
+                            RawText: checkpointEnvelope,
+                            CloudExecutionState: 'running',
+                            AsyncWakePending: true,
+                            SessionId: snapshot.SessionId,
+                        };
+                        return;
+                    }
 
-        if (snapshot.State === 'completed') {
-            const finalRawText = this.formatCompletedTurnText(snapshot);
+                    // bounded-poll mode: cancel remote session and surface timeout error
+                    this.lastExecutionState = 'cancelled';
+                    await this.safeCancelRemote(snapshot.SessionId);
+                    if (snapshot.Usage) {
+                        yield this.buildUsageEvent(snapshot.Usage);
+                    }
+                    yield {
+                        Type: 'session-error',
+                        Error:
+                            `${this.ProviderDisplayName} session '${snapshot.SessionId}' exceeded ` +
+                            `turnWaitBudgetMs (${settings.TurnWaitBudgetMs}ms) in bounded-poll mode`,
+                        CloudExecutionState: 'running',
+                    };
+                    return;
+                }
+
+                const remainingMs = Math.max(1, settings.TurnWaitBudgetMs - elapsedMs);
+                const waitMs = Math.min(settings.PollIntervalMs, remainingMs);
+                await this.waitWithAbort(waitMs, signal);
+
+                if (this.sessionEnded || signal.aborted) {
+                    if (!this.isDetachedForWake && this.lastExecutionState === 'running') {
+                        this.lastExecutionState = 'cancelled';
+                        CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+                        await this.safeCancelRemote(snapshot.SessionId);
+                    }
+                    if (!this.sessionEnded) {
+                        yield {
+                            Type: 'session-error',
+                            Error: `${this.ProviderDisplayName} turn cancelled by caller`,
+                            CloudExecutionState: 'cancelled',
+                        };
+                    }
+                    return;
+                }
+
+                try {
+                    snapshot = await this.pollRemoteSession(snapshot.SessionId, signal);
+                } catch (error) {
+                    if (this.sessionEnded || signal.aborted) {
+                        if (!this.isDetachedForWake && this.lastExecutionState === 'running') {
+                            this.lastExecutionState = 'cancelled';
+                            CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+                            await this.safeCancelRemote(snapshot.SessionId);
+                        }
+                        if (!this.sessionEnded) {
+                            yield {
+                                Type: 'session-error',
+                                Error: `${this.ProviderDisplayName} turn cancelled during poll`,
+                                CloudExecutionState: 'cancelled',
+                            };
+                        }
+                        return;
+                    }
+                    yield {
+                        Type: 'session-error',
+                        Error: `${this.ProviderDisplayName} poll failed: ${describeCloudError(error)}`,
+                        CloudExecutionState: 'failed',
+                    };
+                    return;
+                }
+
+                activeSnapshot = snapshot;
+                this.applySnapshotMetadata(snapshot);
+                if (this.sessionEnded || signal.aborted) {
+                    if (snapshot.State === 'running' && !this.isDetachedForWake && this.lastExecutionState === 'running') {
+                        this.lastExecutionState = 'cancelled';
+                        CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+                        await this.safeCancelRemote(snapshot.SessionId);
+                    }
+                    if (!this.sessionEnded) {
+                        yield {
+                            Type: 'session-error',
+                            Error: `${this.ProviderDisplayName} turn cancelled by caller`,
+                            CloudExecutionState: 'cancelled',
+                        };
+                    }
+                    return;
+                }
+                for (const stepEvent of this.collectUnseenStepEvents(snapshot)) {
+                    yield stepEvent;
+                }
+            }
+
+            // Terminal state reached — clear any prior adaptive-wake detach marker
+            CloudDetachedSessionRegistry.Instance.ClearDetached(snapshot.SessionId);
+
+            if (snapshot.Usage) {
+                yield this.buildUsageEvent(snapshot.Usage);
+            }
+
+            if (snapshot.State === 'completed') {
+                const finalRawText = this.formatCompletedTurnText(snapshot);
+                yield {
+                    Type: 'turn-complete',
+                    RawText: finalRawText,
+                    CloudExecutionState: 'completed',
+                    AsyncWakePending: false,
+                    SessionId: snapshot.SessionId,
+                    PullRequestUrl: snapshot.PullRequestUrl,
+                    ArtifactUrls: snapshot.ArtifactUrls,
+                };
+                return;
+            }
+
             yield {
-                Type: 'turn-complete',
-                RawText: finalRawText,
-                CloudExecutionState: 'completed',
-                AsyncWakePending: false,
-                SessionId: snapshot.SessionId,
-                PullRequestUrl: snapshot.PullRequestUrl,
-                ArtifactUrls: snapshot.ArtifactUrls,
+                Type: 'session-error',
+                Error:
+                    snapshot.ErrorMessage ??
+                    `${this.ProviderDisplayName} session '${snapshot.SessionId}' ended in state '${snapshot.State}'`,
+                CloudExecutionState: snapshot.State,
             };
-            return;
+        } finally {
+            cleanupSignal();
+            if (
+                (this.sessionEnded || signal.aborted) &&
+                !this.isDetachedForWake &&
+                activeSnapshot &&
+                activeSnapshot.State === 'running' &&
+                this.lastExecutionState === 'running'
+            ) {
+                this.lastExecutionState = 'cancelled';
+                CloudDetachedSessionRegistry.Instance.ClearDetached(activeSnapshot.SessionId);
+                await this.safeCancelRemote(activeSnapshot.SessionId);
+            }
         }
-
-        yield {
-            Type: 'session-error',
-            Error:
-                snapshot.ErrorMessage ??
-                `${this.ProviderDisplayName} session '${snapshot.SessionId}' ended in state '${snapshot.State}'`,
-            CloudExecutionState: snapshot.State,
-        };
     }
 
     /** @inheritdoc */
@@ -677,6 +759,7 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
             return;
         }
         this.sessionEnded = true;
+        this.sessionAbortController?.abort();
 
         if (this.isDetachedForWake) {
             LogStatus(
@@ -691,8 +774,8 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
         }
 
         if (this.sessionId && this.lastExecutionState === 'running') {
-            await this.safeCancelRemote(this.sessionId);
             this.lastExecutionState = 'cancelled';
+            await this.safeCancelRemote(this.sessionId);
         }
 
         this.config = null;
@@ -913,6 +996,30 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
             McpServerUrl: mcpServerUrl,
             McpCredential: nonEmpty(init.McpCredential),
             ExtraHeaders: extraHeaders,
+        };
+    }
+
+    private createCombinedSignal(externalSignal?: AbortSignal): {
+        signal: AbortSignal;
+        cleanup: () => void;
+    } {
+        const controller = new AbortController();
+        const sessionSignal = this.sessionAbortController?.signal;
+        if (externalSignal?.aborted || sessionSignal?.aborted || this.sessionEnded) {
+            controller.abort();
+            return { signal: controller.signal, cleanup: () => undefined };
+        }
+        const onAbort = (): void => {
+            controller.abort();
+        };
+        externalSignal?.addEventListener('abort', onAbort, { once: true });
+        sessionSignal?.addEventListener('abort', onAbort, { once: true });
+        return {
+            signal: controller.signal,
+            cleanup: () => {
+                externalSignal?.removeEventListener('abort', onAbort);
+                sessionSignal?.removeEventListener('abort', onAbort);
+            },
         };
     }
 

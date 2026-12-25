@@ -804,4 +804,104 @@ describe('AgentUserPolicyEngine — ResolvePolicyForAgentAndUser & DetectAgentPo
             nowSpy.mockRestore();
         }
     });
+
+    it('does not overwrite a newly saved strict policy in defaultPolicyCache when an in-flight pre-save RunView resolves later', async () => {
+        const permissivePolicy = buildPolicy({ ID: 'pol-permissive', DefaultDataAccessMode: 'UserCeiling' });
+        const strictPolicy = buildPolicy({ ID: 'pol-strict', DefaultDataAccessMode: 'AllowListOnly' });
+        (strictPolicy as unknown as { EntityInfo: { Name: string } }).EntityInfo = { Name: 'MJ: AI Agent User Policies' };
+
+        let resolveInflight!: (res: { Success: boolean; Results: MJAIAgentUserPolicyEntity[]; RowCount: number; TotalRowCount: number; ExecutionTime: number }) => void;
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveInflight = resolve;
+                }) as ReturnType<RunView['RunView']>,
+        );
+
+        try {
+            // 1. Start default-provider lookup while DB still had permissive policy
+            const inflightPromise = engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser);
+
+            // 2. While lookup is in flight, a strict policy save event arrives
+            engine.HandleEntityEvent({
+                event: MJEventType.ComponentEvent,
+                eventCode: BaseEntity.BaseEventCode,
+                component: null,
+                args: { type: 'save', baseEntity: strictPolicy },
+            });
+            expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1')?.ID).toBe('pol-strict');
+
+            // 3. Stale pre-save RunView resolves with the permissive snapshot
+            resolveInflight({
+                Success: true,
+                Results: [permissivePolicy],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+            });
+            await inflightPromise;
+
+            // 4. Cache MUST still hold the strict policy, never overwritten by the stale pre-save snapshot
+            expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1')?.ID).toBe('pol-strict');
+        } finally {
+            runViewSpy.mockRestore();
+        }
+    });
+
+    it('does not poison provider or default caches when ClearCache() or remote-invalidate runs during an in-flight RunView', async () => {
+        const stalePolicy = buildPolicy({ ID: 'pol-stale', DefaultDataAccessMode: 'UserCeiling' });
+        const freshStrictPolicy = buildPolicy({ ID: 'pol-fresh-strict', DefaultDataAccessMode: 'ReadOnly' });
+        const providerA = {} as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+
+        let resolveProviderInflight!: (res: { Success: boolean; Results: MJAIAgentUserPolicyEntity[]; RowCount: number; TotalRowCount: number; ExecutionTime: number }) => void;
+        const providerRunViewFn = vi
+            .fn()
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        resolveProviderInflight = resolve;
+                    }),
+            )
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [freshStrictPolicy],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+            });
+        const fromProviderSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: providerRunViewFn,
+        } as Partial<RunView> as RunView);
+
+        try {
+            // 1. Start provider-scoped lookup
+            const inflight = engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, { provider: providerA });
+
+            // 2. Remote invalidation clears all caches while query is in flight
+            engine.HandleEntityEvent({
+                event: MJEventType.ComponentEvent,
+                eventCode: BaseEntity.BaseEventCode,
+                component: null,
+                args: { type: 'remote-invalidate', entityName: 'MJ: AI Agent User Policies' },
+            });
+
+            // 3. Stale query finishes with pre-invalidation snapshot (or negative-cache none)
+            resolveProviderInflight({
+                Success: true,
+                Results: [stalePolicy],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+            });
+            await inflight;
+
+            // 4. Provider cache MUST NOT contain the stale pre-invalidation snapshot; next lookup re-queries freshStrictPolicy
+            expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1', providerA)).toBeNull();
+            const nextLookup = await engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, { provider: providerA });
+            expect(nextLookup).toEqual({ status: 'found', policy: freshStrictPolicy });
+            expect(providerRunViewFn).toHaveBeenCalledTimes(2);
+        } finally {
+            fromProviderSpy.mockRestore();
+        }
+    });
 });

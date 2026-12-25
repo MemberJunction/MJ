@@ -281,6 +281,10 @@ describe('classifyFailure', () => {
         expect(ClassifyFailure(sig({ status: 'Completed' }))).toBeNull();
     });
 
+    it('classifies a completed run with failed gating oracles as assertion', () => {
+        expect(ClassifyFailure(sig({ status: 'Completed', OraclesFailed: true }))).toBe('assertion');
+    });
+
     it('classifies a crash / engine error as infra (highest precedence)', () => {
         expect(ClassifyFailure(sig({ HasCrash: true }))).toBe('infra');
         expect(ClassifyFailure(sig({ status: 'Error' }))).toBe('infra');
