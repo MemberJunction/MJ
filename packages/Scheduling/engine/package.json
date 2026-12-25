@@ -37,7 +37,7 @@
     "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.7",
     "@memberjunction/task-graph": "6.3.0-edge.7",
     "@memberjunction/templates": "6.3.0-edge.7",
-    "cron-parser": "^4.9.0",
+    "cron-parser": "^5.10.1",
     "rxjs": "^7.8.2",
     "uuid": "^13.0.1"
   },
