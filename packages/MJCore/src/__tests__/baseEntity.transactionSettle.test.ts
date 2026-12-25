@@ -159,16 +159,24 @@ describe('delete where the provider returns false', () => {
         // violation, zero rows affected, even thrown SQL errors — into `return false`, so this is
         // the ORDINARY delete-failure path, not an exotic one.
         deleteResult = false;
-        const { leaf, parent } = makeChain(webinarEntityInfo, productEntityInfo);
-        leaf.NewRecord();
-        leaf.MarkSaved();
-        parent.MarkSaved();
+        productEntityInfo.SubtypeSelector = JSON.stringify({
+            Path: 'ProductTypeID.ExtensionEntity',
+            RequireResolvedSubtype: true,
+        });
+        try {
+            const { leaf, parent } = makeChain(webinarEntityInfo, productEntityInfo);
+            leaf.NewRecord();
+            leaf.MarkSaved();
+            parent.MarkSaved();
 
-        const ok = await leaf.Delete();
+            const ok = await leaf.Delete();
 
-        expect(ok).toBe(false);
-        expect(txnLog).toEqual(['begin', 'rollback']);
-        expect(currentDepth).toBe(0);
+            expect(ok).toBe(false);
+            expect(txnLog).toEqual(['begin', 'rollback']);
+            expect(currentDepth).toBe(0);
+        } finally {
+            productEntityInfo.SubtypeSelector = null;
+        }
     });
 });
 

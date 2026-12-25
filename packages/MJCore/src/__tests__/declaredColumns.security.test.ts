@@ -1,0 +1,241 @@
+/**
+ * Who may read a declared column: it is hidden from a user closed to anything it reads, through any
+ * number of links, and from everyone when what it reads cannot be known.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ClearPostRunViewProtectedEntities, RegisterEntitySingleRecordReadChecker, ClearEntitySingleRecordReadCheckers, RegisterPostRunViewProtectedEntity } from '../generic/dataHooks';
+import { ImpersonationEntityPolicy } from '../generic/impersonationEntityPolicy';
+import { GetIndexRestrictedFieldNames } from '../generic/indexRestrictedFields';
+import type { UserInfo } from '../generic/securityInfo';
+import { ADMIN_ROLE, SALES_ROLE, baseSpecs, buildUser, buildWorld, fieldOf, type Specs, type World } from './fixtures/declaredColumnFixtures';
+
+const admin = buildUser(ADMIN_ROLE);
+const sales = buildUser(SALES_ROLE);
+
+function world(change: (specs: Specs) => void = () => {}): World {
+    const specs = baseSpecs();
+    change(specs);
+    return buildWorld(specs);
+}
+
+function denied(w: World, entity: string, user: UserInfo): string[] {
+    return [...w.Entity(entity).GetEffectiveDeniedReadFields(user)].sort();
+}
+
+/** What `sales` loses on the three linked entities. */
+function linked(w: World, user: UserInfo = sales): Record<string, string[]> {
+    return { Accounts: denied(w, 'Accounts', user), Contacts: denied(w, 'Contacts', user), Deals: denied(w, 'Deals', user) };
+}
+
+afterEach(() => {
+    ClearPostRunViewProtectedEntities();
+    ClearEntitySingleRecordReadCheckers();
+    ImpersonationEntityPolicy.Instance.Clear();
+    vi.restoreAllMocks();
+});
+
+describe('declared columns: open sources', () => {
+    it('hides nothing while every source is open', () => {
+        const w = world();
+
+        expect(linked(w)).toEqual({ Accounts: [], Contacts: [], Deals: [] });
+        expect(denied(w, 'Skills', sales)).toEqual([]);
+    });
+
+    it('turns the second gate on only for entities with a declared column or a copy of one', () => {
+        const w = world();
+
+        expect(w.Entity('Deals').FieldLevelSecurityApplies).toBe(false);
+        expect(w.Entity('Deals').EffectiveReadFieldSecurityApplies).toBe(true);
+        expect(w.Entity('Agents').EffectiveReadFieldSecurityApplies).toBe(false);
+    });
+});
+
+describe('declared columns: each closed source, followed through three linked entities', () => {
+    it('a denied field on the own entity, with field security off on every entity that links to it', () => {
+        const w = world((s) => { fieldOf(s, 'Accounts', 'City').DeniedToSales = true; });
+
+        expect(linked(w)).toEqual({ Accounts: ['city', 'label'], Contacts: ['account', 'card'], Deals: ['contact'] });
+    });
+
+    it('a related entity the user cannot read', () => {
+        const w = world((s) => { s.Accounts.NoReadForSales = true; });
+
+        expect(linked(w)).toEqual({ Accounts: [], Contacts: ['account', 'card'], Deals: ['contact'] });
+    });
+
+    it('a row filter on a related entity', () => {
+        const w = world((s) => { s.Accounts.RowFilterForSales = true; });
+
+        expect(linked(w)).toEqual({ Accounts: [], Contacts: ['account', 'card'], Deals: ['contact'] });
+    });
+
+    it.each([
+        ['a post-view read hook', () => RegisterPostRunViewProtectedEntity('Accounts')],
+        ['a single-record read checker', () => RegisterEntitySingleRecordReadChecker('Accounts', async () => true)],
+    ])('a server-side record check (%s) on a related entity', (_label, register) => {
+        register();
+        const w = world();
+
+        expect(linked(w, admin).Contacts).toEqual(['account', 'card']);
+    });
+
+    it('a denied field on a related entity', () => {
+        const w = world((s) => {
+            fieldOf(s, 'Contacts', 'Title').DeniedToSales = true;
+        });
+
+        expect(denied(w, 'Deals', sales)).toEqual(['contact']);
+        expect(denied(w, 'Deals', admin)).toEqual([]);
+    });
+
+    it('an ordinary foreign-key name a declared column reads counts as reading the related entity', () => {
+        const w = world((s) => { s.Agents.RowFilterForSales = true; });
+
+        expect(denied(w, 'Skills', sales)).toEqual(['summary']);
+    });
+
+    it('an impersonation session kept out of a related entity', () => {
+        ImpersonationEntityPolicy.Instance.Register({ IsImpersonated: (u) => u === sales, IsForbiddenEntity: (e) => e.Name === 'Accounts' });
+        const w = world();
+
+        expect(denied(w, 'Contacts', sales)).toEqual(['account', 'card']);
+        expect(denied(w, 'Contacts', admin)).toEqual([]);
+    });
+
+    it('answers each user separately, with an allowed user asking first', () => {
+        const w = world((s) => { s.Accounts.RowFilterForSales = true; });
+
+        expect(denied(w, 'Deals', admin)).toEqual([]);
+        expect(denied(w, 'Deals', sales)).toEqual(['contact']);
+        expect(denied(w, 'Deals', admin)).toEqual([]);
+    });
+
+    it('answers the single-field question the same way', () => {
+        const w = world((s) => { s.Accounts.RowFilterForSales = true; });
+
+        expect(w.Entity('Deals').IsFieldReadableByUser('Contact', sales)).toBe(false);
+        expect(w.Entity('Deals').IsFieldReadableByUser('Stage', sales)).toBe(true);
+    });
+});
+
+describe('declared columns: hidden from everyone when what they read cannot be known', () => {
+    const everyone = [admin, sales];
+
+    it.each([
+        ['a column NewColumns names has no record', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Sources = undefined; }],
+        ['a record is not JSON', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Configuration = '{"DeclaredColumn": {'; }],
+        ['a record has no source list', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Configuration = '{"DeclaredColumn":{}}'; }],
+        ['a source has a blank field', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Sources = [{ Entity: 'Accounts', Field: ' ' }]; }],
+        ['a source names an entity that is gone', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Sources = [{ Entity: 'Gone', Field: 'Name' }]; }],
+        ['a source names a field that is gone', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Sources = [{ Entity: 'Accounts', Field: 'Renamed' }]; }],
+        ['the records loop', (s: Specs) => { fieldOf(s, 'Accounts', 'Label').Sources = [{ Entity: 'Deals', Field: 'Contact' }]; }],
+    ])('%s', (_label, change) => {
+        const w = world(change);
+
+        for (const user of everyone) {
+            expect(linked(w, user)).toEqual({ Accounts: ['label'], Contacts: ['account', 'card'], Deals: ['contact'] });
+        }
+    });
+
+    it('a foreign-key name that copies a declared column and has no record', () => {
+        const w = world((s) => { fieldOf(s, 'Deals', 'Contact').Sources = undefined; });
+
+        expect(linked(w, admin)).toEqual({ Accounts: [], Contacts: [], Deals: ['contact'] });
+    });
+
+    it('leaves an ordinary foreign-key name with no record alone', () => {
+        const w = world((s) => { s.Agents.NoReadForSales = true; });
+
+        expect(w.Entity('Skills').IsFieldReadableByUser('Agent', sales)).toBe(true);
+    });
+
+    it('an extra joined column that copies a declared column follows it, with no record of its own', () => {
+        const w = world((s) => {
+            s.Accounts.RowFilterForSales = true;
+            fieldOf(s, 'Deals', 'ContactID').JoinFields = JSON.stringify({ fields: [{ field: 'Account' }] });
+            s.Deals.Fields.push({ Name: 'ContactAccount', Virtual: true });
+        });
+
+        expect(denied(w, 'Deals', sales)).toEqual(['contact', 'contactaccount']);
+    });
+});
+
+describe('declared columns: IS-A', () => {
+    const phoneDenied = (s: Specs) => {
+        fieldOf(s, 'Pets', 'OwnerPhone').DeniedToSales = true;
+    };
+
+    it('hides a parent computed column from a child and grandchild, whose own field security is off', () => {
+        const w = world(phoneDenied);
+
+        expect(w.Entity('Kittens').EnableFieldLevelSecurity).toBe(false);
+        expect(denied(w, 'Kittens', sales)).toEqual(['ownerphone', 'tag']);
+        expect(denied(w, 'Cats', sales)).toContain('tag');
+        expect(denied(w, 'Kittens', admin)).toEqual([]);
+    });
+
+    it('applies the parent rules to a child declared column that reads an inherited field', () => {
+        const w = world(phoneDenied);
+
+        expect(denied(w, 'Cats', sales)).toContain('greeting');
+    });
+
+    it("leaves a child's own view column alone when the parent's view column of that name is hidden", () => {
+        const w = world(phoneDenied);
+
+        expect(denied(w, 'Pets', sales)).toContain('display');
+        expect(denied(w, 'Cats', sales)).not.toContain('display');
+    });
+});
+
+describe('record-name subject field', () => {
+    it('is the first foreign key the declared name reads, and null when the name reads only own columns or is not declared', () => {
+        const world = buildWorld(baseSpecs());
+
+        expect(world.Entity('Contacts').RecordNameSubjectField?.Name).toBe('AccountID');
+        expect(world.Entity('Accounts').RecordNameSubjectField).toBeNull();
+        expect(world.Entity('Agents').RecordNameSubjectField).toBeNull();
+    });
+
+    it('finds the foreign key for a source named on the related entity', () => {
+        const specs = baseSpecs();
+        fieldOf(specs, 'Contacts', 'Card').Sources = [{ Entity: 'Accounts', Field: 'City' }];
+
+        expect(buildWorld(specs).Entity('Contacts').RecordNameSubjectField?.Name).toBe('AccountID');
+    });
+});
+
+describe('declared columns: derived indexes and dependents', () => {
+    it('keeps a column that reads across a join out of shared indexes, and one that reads only open fields in', () => {
+        const w = world();
+
+        expect([...GetIndexRestrictedFieldNames(w.Entity('Accounts'))]).toEqual([]);
+        expect([...GetIndexRestrictedFieldNames(w.Entity('Deals'))]).toEqual(['contact']);
+    });
+
+    it('keeps a column that reads a restricted field of its own record out of shared indexes', () => {
+        const w = world((s) => { fieldOf(s, 'Accounts', 'City').DeniedToSales = true; });
+
+        expect([...GetIndexRestrictedFieldNames(w.Entity('Accounts'))].sort()).toEqual(['city', 'label']);
+    });
+
+    it('lists every entity whose declared columns read an entity, through any number of links', () => {
+        const w = world();
+
+        expect(w.Entity('Accounts').DeclaredColumnDependents.map((e) => e.Name).sort()).toEqual(['Contacts', 'Deals']);
+        expect(w.Entity('Agents').DeclaredColumnDependents.map((e) => e.Name)).toEqual(['Skills']);
+        expect(w.Entity('Deals').DeclaredColumnDependents).toEqual([]);
+    });
+
+    it('picks up a rule changed in place once the field-security cache is invalidated', () => {
+        const w = world((s) => { fieldOf(s, 'Accounts', 'City').DeniedToSales = true; });
+        expect(denied(w, 'Deals', sales)).toEqual(['contact']);
+
+        const city = w.Entity('Accounts').FieldByName('City');
+        city?.FieldPermissions.forEach((p) => { p.ReadAccess = 'Allow'; });
+        w.Entity('Accounts').InvalidateFieldSecurityCache();
+
+        expect(denied(w, 'Deals', sales)).toEqual([]);
+    });
+});

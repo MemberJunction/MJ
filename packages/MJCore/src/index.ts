@@ -32,6 +32,9 @@ export * from "./generic/applicationInfo";
 export * from "./generic/providerBase";
 export * from "./generic/entityDocumentSelection";
 export * from "./generic/entityRecordNameCache";
+export * from "./generic/entityRecordNameLookup";
+export * from "./generic/declaredColumns";
+export * from "./generic/impersonationEntityPolicy";
 export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/recordReadability";
 export * from "./generic/entityValueFieldSecurity";
@@ -112,4 +115,4 @@ export function SetProvider(provider) {
     RunView.Provider = provider;
     RunQuery.Provider = provider;
 }
-
+export * from './generic/bulkEditRequirements';

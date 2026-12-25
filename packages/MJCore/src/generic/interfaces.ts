@@ -293,6 +293,20 @@ export class PotentialDuplicateResponse {
 }
 
 /**
+ * Result returned by {@link IEntityDataProvider.FindISAChildEntity}.
+ *
+ * When a child record exists and the caller can read it, `ChildEntityName` names that child entity.
+ * When a child record exists in the database for a parent the caller can read, but the caller is
+ * not permitted to read the child, `ChildAccessDenied` is `true` and `ChildEntityName` is empty
+ * so the restricted subtype name is not disclosed while letting the caller stop cleanly instead
+ * of mistaking the record for a bare parent.
+ */
+export interface ISAChildDiscoveryResult {
+    ChildEntityName: string;
+    ChildAccessDenied?: boolean;
+}
+
+/**
  * Interface for entity data providers.
  * Defines core CRUD operations and record change tracking.
  * Implementations handle database-specific operations for entity persistence.
@@ -300,7 +314,7 @@ export class PotentialDuplicateResponse {
 export interface IEntityDataProvider {
     Config(configData: ProviderConfigDataBase): Promise<boolean>
 
-    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{}>
+    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{} | null>
 
     Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions) : Promise<{}>
 
@@ -312,14 +326,18 @@ export interface IEntityDataProvider {
      * Discovers which IS-A child entity, if any, has a record with the given primary key.
      * Used by BaseEntity.InitializeChildEntity() after loading a record to find the
      * most-derived child type. Implementations should execute a single UNION ALL query
-     * across all child entity tables for efficiency.
+     * across all child entity base views for efficiency.
      *
      * @param entityInfo The parent entity's EntityInfo (to find its child entity types)
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user for server-side operations
-     * @returns The child entity name if found, or null if no child record exists
+     * @returns The child entity discovery result if found (or access-denied), or null if no child record exists
      */
-    FindISAChildEntity?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string } | null>;
+    FindISAChildEntity?(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<ISAChildDiscoveryResult | null>;
 
     /**
      * Discovers ALL IS-A child entities that have records with the given primary key.
@@ -327,11 +345,15 @@ export interface IEntityDataProvider {
      * children can coexist. Same UNION ALL query as FindISAChildEntity, but returns all matches.
      *
      * @param entityInfo The parent entity's EntityInfo (to find its child entity types)
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user for server-side operations
      * @returns Array of child entity names found (empty if none)
      */
-    FindISAChildEntities?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string }[]>;
+    FindISAChildEntities?(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<ISAChildDiscoveryResult[]>;
 
     /**
      * Batch-discovers IS-A child entity types for multiple parent primary keys in a single
@@ -589,10 +611,17 @@ export class EntityDeleteOptions {
 
     /**
      * When true, this entity is being deleted as part of an IS-A parent chain
-     * initiated by a child entity. The child deletes itself first (FK constraint),
-     * then cascades deletion to its parent.
+     * initiated by a required-subtype child entity. The child deletes itself first (FK constraint),
+     * then cascades deletion up to its parent.
      */
     IsParentEntityDelete?: boolean = false;
+
+    /**
+     * When true, this child entity is being deleted as part of a downward IS-A cascade
+     * initiated by its parent entity. The child deletes its own subtree downward and does not
+     * cascade back up to its parent. Server-side / in-process only.
+     */
+    IsChildCascadeDelete?: boolean = false;
 
     /**
      * Cycle guard for the delete graph. Delete-path counterpart of
@@ -648,6 +677,13 @@ export class EntityRecordNameInput  {
 }
 
 /**
+ * Status value on {@link EntityRecordNameResult} indicating that the lookup itself failed
+ * (a thrown query or transport error), as distinct from a missing, withheld, or invalid-key
+ * lookup.
+ */
+export const ENTITY_RECORD_NAME_ERROR_STATUS = 'Error' as const;
+
+/**
  * Result of an entity record name lookup operation.
  * Contains the display name and status information for the requested record.
  */
@@ -657,6 +693,25 @@ export class EntityRecordNameResult  {
     CompositeKey: CompositeKey
     EntityName: string;
     RecordName?: string;
+
+    /**
+     * Status value on {@link EntityRecordNameResult} when the lookup itself failed (a thrown query
+     * or transport error), as distinct from a missing, withheld, or invalid-key lookup.
+     */
+    public static readonly ErrorStatus = ENTITY_RECORD_NAME_ERROR_STATUS;
+
+    /**
+     * True when `result` represents a failed record-name lookup (`Success === false` and
+     * `Status === 'Error'`) rather than a found, missing, withheld, or invalid-key outcome.
+     */
+    public static IsLookupFailure(result: Pick<EntityRecordNameResult, 'Success' | 'Status'> | null | undefined): boolean {
+        return result != null && result.Success === false && result.Status === EntityRecordNameResult.ErrorStatus;
+    }
+
+    /** The error a single-record lookup throws when it failed. The cause is logged where it happened, not repeated here. */
+    public static LookupFailureError(entityName: string): Error {
+        return new Error(`The name of this '${entityName}' record could not be looked up. Try again.`);
+    }
  }
 
 /**
@@ -1227,6 +1282,7 @@ export interface IMetadataProvider {
      * @param contextUser - the acting user; field- and row-level security are applied for them
      * @param forceRefresh - if true, bypasses cache and fetches fresh from database
      * @returns the name of the record
+     * @throws when the lookup itself failed, so a caller can offer a retry instead of showing the record as unnamed
      */
     GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh?: boolean): Promise<string>
 
@@ -1894,6 +1950,35 @@ export type RunViewsWithCacheCheckResponse<T = unknown> = {
 }
 
 /**
+ * Optional column metadata attached to a {@link RunQueryResult} when inferred
+ * server-side or hydrated from `MJ: Query Fields`.
+ */
+export interface RunQueryResultFieldMetadata {
+    /** Column name as returned in each row of {@link RunQueryResult.Results}. */
+    Name: string;
+    /** Base SQL type without parameters (e.g., `'nvarchar'`, `'decimal'`, `'date'`). */
+    SQLBaseType?: string | null;
+    /** Full SQL type including length/precision/scale (e.g., `'nvarchar(100)'`, `'decimal(18,2)'`). */
+    SQLFullType?: string | null;
+    /** Foreign key to the source entity this column originates from, when known. */
+    SourceEntityID?: string | null;
+    /** Name of the source entity this column originates from, when known. */
+    SourceEntity?: string | null;
+    /** Name of the field in the source entity this column maps to, when known. */
+    SourceFieldName?: string | null;
+    /** Whether this column is computed rather than directly selected from a source table. */
+    IsComputed?: boolean | null;
+    /** Whether this column represents a summary/aggregate expression (SUM, COUNT, AVG, etc.). */
+    IsSummary?: boolean | null;
+    /** Optional human-readable description of the column. */
+    Description?: string | null;
+    /** Optional 1-based display ordering of the column in query results. */
+    Sequence?: number | null;
+    /** Optional nullability flag inferred from the database result metadata. */
+    Nullable?: boolean | null;
+}
+
+/**
  * Result of executing a saved query.
  * Contains the query results and execution metadata.
  */
@@ -1920,6 +2005,11 @@ export type RunQueryResult = {
     PageSize?: number;
     ExecutionTime: number;
     ErrorMessage: string;
+    /**
+     * Optional field metadata inferred server-side or derived from `MJ: Query Fields`.
+     * Enables display layers to resolve types, formatting, and lineage without a separate fetch.
+     */
+    Fields?: RunQueryResultFieldMetadata[];
     /**
      * Parameters that were applied to the query, including defaults
      */

@@ -42,7 +42,11 @@ function makeUser(id: string, name: string): UserInfo {
   return user;
 }
 
-function makeOrderEntityInfo(deniedFieldsByUserId: Record<string, string[]>): EntityInfo {
+/**
+ * @param withheldByUserId - when given, the entity has NO field security of its own and these
+ *   declared columns are withheld per user: only the effective denied set names them.
+ */
+function makeOrderEntityInfo(deniedFieldsByUserId: Record<string, string[]>, withheldByUserId?: Record<string, string[]>): EntityInfo {
   const fields: Partial<EntityFieldInfo>[] = [
     { Name: 'ID', DisplayNameOrName: 'ID', IsPrimaryKey: true, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.String },
     { Name: 'OrderName', DisplayNameOrName: 'Order Name', IsNameField: true, DefaultInView: true, IsBinaryFieldType: false, TSType: EntityFieldTSType.String },
@@ -59,9 +63,15 @@ function makeOrderEntityInfo(deniedFieldsByUserId: Record<string, string[]>): En
     Fields: fields,
     PrimaryKeys: [fields[0]],
     FirstPrimaryKey: fields[0],
-    FieldLevelSecurityApplies: true,
+    FieldLevelSecurityApplies: !withheldByUserId,
+    EffectiveReadFieldSecurityApplies: true,
+    GetEffectiveDeniedReadFields: (u: UserInfo) =>
+      withheldByUserId
+        ? new Set((withheldByUserId[u.ID] ?? []).map((f) => f.trim().toLowerCase()))
+        : new Set((deniedFieldsByUserId[u.ID] ?? []).map((f) => f.trim().toLowerCase())),
     GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
-    GetDeniedReadFields: (u: UserInfo) => new Set((deniedFieldsByUserId[u.ID] ?? []).map((f) => f.trim().toLowerCase())),
+    GetDeniedReadFields: (u: UserInfo) =>
+      withheldByUserId ? new Set<string>() : new Set((deniedFieldsByUserId[u.ID] ?? []).map((f) => f.trim().toLowerCase())),
   };
   return entity as unknown as EntityInfo;
 }
@@ -80,11 +90,11 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
     ],
   });
 
-  function createMockProvider(deniedFieldsByUserId: Record<string, string[]> = {}): {
+  function createMockProvider(deniedFieldsByUserId: Record<string, string[]> = {}, withheldByUserId?: Record<string, string[]>): {
     provider: IMetadataProvider;
     runViewSpy: ReturnType<typeof vi.fn>;
   } {
-    const orderEntity = makeOrderEntityInfo(deniedFieldsByUserId);
+    const orderEntity = makeOrderEntityInfo(deniedFieldsByUserId, withheldByUserId);
     const runViewSpy = vi.fn().mockImplementation(async (params: RunViewParams, contextUser?: UserInfo) => {
       if (params.EntityName === 'MJ: User Views') {
         return {
@@ -282,6 +292,26 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
     expect(frozenResultForAdmin.Rows[0]['InternalMargin']).toBe(0.42);
   });
 
+  it('withholds a declared column from the live column list and from a frozen snapshot read by a restricted viewer', async () => {
+    // Channel stands for an FK name column that copies a declared column the restricted
+    // viewer may not see. Orders has no field security of its own here.
+    const { provider } = createMockProvider({}, { [adminUser.ID]: [], [restrictedUser.ID]: ['Channel'] });
+    const liveSpec: DocumentBlockSpec = { BlockID: 'blk-rn-live', Kind: 'EntityView', Mode: 'Live', ViewID: viewId, EntityName: 'Orders' };
+
+    const liveResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, restrictedUser, provider);
+    expect(liveResult.Success).toBe(true);
+    expect(liveResult.Columns.map((c) => c.Name)).not.toContain('Channel');
+    expect(JSON.stringify(liveResult.Rows)).not.toContain('Enterprise');
+
+    const freezeRes = await DocumentLiveBlockEngine.Instance.FreezeBlock(liveSpec, adminUser, true, provider, TEST_HMAC_SECRET);
+    expect(freezeRes.UpdatedSpec?.FrozenSnapshot?.Columns.map((c) => c.Name)).toContain('Channel');
+
+    const frozenForRestricted = await DocumentLiveBlockEngine.Instance.ExecuteBlock(freezeRes.UpdatedSpec!, restrictedUser, provider);
+    expect(frozenForRestricted.Success).toBe(true);
+    expect(frozenForRestricted.Columns.map((c) => c.Name)).not.toContain('Channel');
+    expect(JSON.stringify(frozenForRestricted.Rows)).not.toContain('Enterprise');
+  });
+
   it('maintains 100% HMAC backward compatibility for legacy FrozenBlockSnapshots without ViewType/DisplayState fields', () => {
     const legacySnap: FrozenBlockSnapshot = {
       FrozenAt: '2026-01-15T12:00:00.000Z',
@@ -465,6 +495,8 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
       PrimaryKeys: [empFields[0]],
       FirstPrimaryKey: empFields[0],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
       GetDeniedReadFields: (u: UserInfo) =>
         UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
@@ -818,6 +850,8 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: (user: UserInfo) =>
         UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
@@ -990,6 +1024,8 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: (user: UserInfo) =>
         UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),

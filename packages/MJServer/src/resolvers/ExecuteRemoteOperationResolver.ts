@@ -14,6 +14,11 @@ import { LoadArtifactEvaluateAiFormulaOperation } from '../operations/ArtifactEv
 import { LoadArtifactGuestShareOperations } from '../operations/ArtifactGuestShareServerOperations.js';
 import { LoadOfficeTransferOperations } from '../operations/OfficeTransferServerOperations.js';
 import { LoadCanaryOperations } from '../operations/CanaryOperations.js';
+import { LoadGetCanaryReportOperation } from '../operations/GetCanaryReportOperation.js';
+import { LoadGetBenchmarkLeaderboardOperation } from '../operations/GetBenchmarkLeaderboardOperation.js';
+import { LoadEntityBulkUpdateFieldOperation } from '../operations/EntityBulkUpdateFieldOperation.js';
+import { LoadEntityBulkExecuteFieldRulesOperation } from '../operations/EntityBulkExecuteFieldRulesOperation.js';
+import { LoadBulkEditSuggestRulesOperation } from '../operations/BulkEditSuggestRulesOperation.js';
 import { LoadNotetakerRemoteOperations } from '@memberjunction/ai-agents';
 
 LoadSynthesizeArtifactFromSourcesOperation();
@@ -22,6 +27,11 @@ LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
 LoadOfficeTransferOperations();
 LoadCanaryOperations();
+LoadGetCanaryReportOperation();
+LoadGetBenchmarkLeaderboardOperation();
+LoadEntityBulkUpdateFieldOperation();
+LoadEntityBulkExecuteFieldRulesOperation();
+LoadBulkEditSuggestRulesOperation();
 LoadNotetakerRemoteOperations();
 
 /** PubSub topic carrying RemoteOpProgress envelopes for attached over-the-wire callers (RO-3). */

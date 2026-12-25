@@ -309,10 +309,10 @@ class EntityToolSchemaCache {
  * given verb denies. Empty without computing anything when field security does not apply.
  */
 function deniedFieldsUnion(entity: EntityInfo, user: UserInfo, deniedForVerb: (user: UserInfo) => Set<string>): Set<string> {
-    if (!entity.FieldLevelSecurityApplies || !user) {
+    if (!entity.EffectiveReadFieldSecurityApplies || !user) {
         return new Set<string>();
     }
-    return new Set([...entity.GetDeniedReadFields(user), ...deniedForVerb(user)]);
+    return new Set([...entity.GetEffectiveDeniedReadFields(user), ...deniedForVerb(user)]);
 }
 
 /**

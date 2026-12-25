@@ -675,7 +675,7 @@ export class ClientClauseScreen {
                 `Invalid ${label}: entity '${entity.Name}' is row-level-security filtered for you — SQL that reads its base view directly cannot apply that filter; read that entity with RunView`,
             );
         }
-        if (entity.GetDeniedReadFields(user).size > 0) {
+        if (entity.EffectiveReadFieldSecurityApplies && entity.GetEffectiveDeniedReadFields(user).size > 0) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' has fields you are not permitted to read — SQL that reads its base view directly cannot project them away; read that entity with RunView`,
             );

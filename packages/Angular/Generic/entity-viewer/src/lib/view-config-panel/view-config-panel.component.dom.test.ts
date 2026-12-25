@@ -115,7 +115,7 @@ function makeEntity(): EntityInfo {
       },
     ] as unknown as EntityFieldInfo[],
   });
-  Object.defineProperty(entity, 'GetDeniedReadFields', {
+  Object.defineProperty(entity, 'GetEffectiveDeniedReadFields', {
     value: () => new Set<string>(),
     configurable: true,
   });
@@ -336,6 +336,7 @@ describe('ViewConfigPanelComponent (DOM)', () => {
     expect(railTabs).toEqual([
       'rail-tab-view-type',
       'rail-tab-columns',
+      'rail-tab-type-settings',
       'rail-tab-filters',
       'rail-tab-sorting',
       'rail-tab-aggregates',

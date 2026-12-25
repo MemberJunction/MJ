@@ -2676,6 +2676,11 @@ export const MJAIAgentPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: Persona
         * * Display Name: Persona Name
         * * SQL Data Type: nvarchar(100)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(358)
+        * * Description: The agent's name, then the persona's name.`),
   });
 });
 
@@ -4879,6 +4884,11 @@ export const MJAIAgentSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: Skill
         * * Display Name: Skill Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(513)
+        * * Description: The agent's name, then the skill's name.`),
   });
 });
 
@@ -7559,6 +7569,11 @@ export const MJAIModelPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: Persona
         * * Display Name: Persona
         * * SQL Data Type: nvarchar(100)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(153)
+        * * Description: The model's name, then the persona's name.`),
   });
 });
 
@@ -9797,6 +9812,11 @@ export const MJAISkillActionSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Action
         * * Display Name: Action
         * * SQL Data Type: nvarchar(425)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(683)
+        * * Description: The skill's name, then the action's name.`),
   });
 });
 
@@ -11256,6 +11276,10 @@ export const MJActionExecutionLogSchema = /* @__PURE__ */ deferredEntitySchema((
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     EntityActionInvocationType: z.string().nullable().describe(`
         * * Field Name: EntityActionInvocationType
         * * Display Name: Invocation Type
@@ -11906,6 +11930,11 @@ export const MJAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this agent channel was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active agent channels.`),
     UserID: z.string().describe(`
         * * Field Name: UserID
         * * Display Name: User ID
@@ -12279,6 +12308,11 @@ export const MJApplicationRoleSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(153)
+        * * Description: The application's name, then the role's name.`),
   });
 });
 
@@ -14981,6 +15015,11 @@ export const MJCommentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this comment was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active comments.`),
     UserID: z.string().describe(`
         * * Field Name: UserID
         * * Display Name: User
@@ -26160,6 +26199,10 @@ export const MJEntityActionFilterSchema = /* @__PURE__ */ deferredEntitySchema((
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     ActionFilter: z.string().nullable().describe(`
         * * Field Name: ActionFilter
         * * Display Name: Action Filter Name
@@ -26256,10 +26299,19 @@ export const MJEntityActionInvocationSchema = /* @__PURE__ */ deferredEntitySche
         * * Display Name: Runtime UX Driver Class
         * * SQL Data Type: nvarchar(255)
         * * Description: Optional class name of a registered runtime-UX driver component (a BaseEntityActionRuntimeUX subclass resolved via MJGlobal.ClassFactory) that owns this invocation's interaction — parameter collection, dry-run preview, confirmation, and progress. NULL invokes the action directly with no custom UX. This lets any action opt into a richer, reusable runtime experience while the grid/toolbar stays operation-agnostic.`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     InvocationType: z.string().nullable().describe(`
         * * Field Name: InvocationType
         * * Display Name: Invocation Type Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(941)
+        * * Description: The entity action's name, then the invocation type's name.`),
   });
 });
 
@@ -26322,6 +26374,10 @@ export const MJEntityActionParamSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * Display Name: Log Value
         * * SQL Data Type: bit
         * * Description: Optional per-binding override of ActionParam.LogValue. NULL (the default) inherits the parameter definition. Set to 0 when this particular binding passes something sensitive through a parameter that is ordinarily safe to log - a message body through a generic Text parameter, for instance. Cannot re-enable logging for a value type the hard rule suppresses.`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(683)`),
     ActionParam: z.string().nullable().describe(`
         * * Field Name: ActionParam
         * * Display Name: Action Parameter Name
@@ -26422,6 +26478,11 @@ export const MJEntityActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: ScopeEntity
         * * Display Name: Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(683)
+        * * Description: The entity's name, then the action's name.`),
   });
 });
 
@@ -26991,10 +27052,19 @@ export const MJEntityFieldPermissionSchema = /* @__PURE__ */ deferredEntitySchem
         * * Field Name: EntityField
         * * Display Name: Entity Field
         * * SQL Data Type: nvarchar(255)`),
+    EntityFieldEntity: z.string().nullable().describe(`
+        * * Field Name: EntityFieldEntity
+        * * Display Name: Entity Field Entity
+        * * SQL Data Type: nvarchar(255)`),
     Role: z.string().nullable().describe(`
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(564)
+        * * Description: The field as Entity.Field, then the role's name.`),
   });
 });
 
@@ -30249,6 +30319,11 @@ export const MJFieldSuggestionSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: User who initiated undoing this previously applied suggestion.`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this field suggestion was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active field suggestions.`),
     CommentTypeID: z.string().describe(`
         * * Field Name: CommentTypeID
         * * Display Name: Comment Type
@@ -42854,6 +42929,17 @@ export const MJQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Default Value: ECAFCCEC-6A37-EF11-86D4-000D3A4E707E
         * * Description: The user who owns this query: who created it, unless a holder of the Queries: Approve authorization reassigned it. Set by the server on create. A user whose only query grant is the UI role updates and deletes only queries they own. Queries that existed before this column got their creator from Record Changes, or the system user when none was recorded.`),
+    ViewTypeID: z.string().nullable().describe(`
+        * * Field Name: ViewTypeID
+        * * Display Name: View Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: View Types (vwViewTypes.ID)
+        * * Description: Foreign key to the query's default / active ViewType (Grid, Cards, Timeline, Gantt, Map, Cluster, Tag Cloud, Graph, Hierarchy, ...). Mirrors UserView.ViewTypeID. NULL means the system default (Grid). The set of enabled view types and each type's configuration live in the DisplayState JSON column.`),
+    DisplayState: z.string().nullable().describe(`
+        * * Field Name: DisplayState
+        * * Display Name: Display State
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON configuration storing canonical display settings (universalSettings, enabledViewTypeIds, and per-view-type viewTypeConfigs[]) for rendering query results across all ViewTypes. Mirrors UserView.DisplayState 1:1. Query.Configuration remains dedicated to AI, semantic, and execution policies.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -42877,6 +42963,10 @@ export const MJQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    ViewType: z.string().nullable().describe(`
+        * * Field Name: ViewType
+        * * Display Name: View Type
         * * SQL Data Type: nvarchar(100)`),
   });
 });
@@ -51178,6 +51268,11 @@ export const MJTaskDependencySchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: DependsOnTask
         * * Display Name: Depends On Task Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(513)
+        * * Description: The task's name, then the name of the task it depends on.`),
   });
 });
 
@@ -52865,6 +52960,11 @@ export const MJTestSuiteTestSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Test
         * * Display Name: Test
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(513)
+        * * Description: The suite's name, then the test's name.`),
   });
 });
 
@@ -56083,6 +56183,11 @@ export const MJUserRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(153)
+        * * Description: The user's name, then the role's name.`),
   });
 });
 
@@ -56914,6 +57019,14 @@ export const MJUserViewSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: EntityBaseView
         * * Display Name: Entity Base View
         * * SQL Data Type: nvarchar(255)`),
+    Category: z.string().nullable().describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(100)`),
+    ViewType: z.string().nullable().describe(`
+        * * Field Name: ViewType
+        * * Display Name: View Type
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 

@@ -5,12 +5,11 @@
  * local-getter grouping lands on the right day by accident, so these could not fail there.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { EntityInfo } from '@memberjunction/core';
-import { TimelineGroup } from '../timeline-group';
+import { TimelineGroup, type TimelineEntityMetadataLike } from '../timeline-group';
 
 /** A record shaped like a BaseEntity: `Get()` for values, `EntityInfo` for metadata. */
 function entityRecord(fieldType: string, value: unknown) {
-  const entityInfo = { Fields: [{ Name: 'DueDate', Type: fieldType }] } as unknown as EntityInfo;
+  const entityInfo: TimelineEntityMetadataLike = { Fields: [{ Name: 'DueDate', Type: fieldType }] };
   return { EntityInfo: entityInfo, Get: (name: string) => (name === 'DueDate' ? value : undefined) };
 }
 
@@ -44,14 +43,14 @@ describe('TimelineGroup.GetDate', () => {
     const g = new TimelineGroup<Record<string, unknown>>();
     g.DataSourceType = 'array';
     g.DateFieldName = 'DueDate';
-    g.EntityInfo = { Fields: [{ Name: 'DueDate', Type: 'date' }] } as unknown as EntityInfo;
+    g.EntityInfo = { Fields: [{ Name: 'DueDate', Type: 'date' }] };
     const date = g.GetDate({ ID: '1', DueDate: '2026-10-01T00:00:00.000Z' });
     expect([date.getFullYear(), date.getMonth(), date.getDate(), date.getHours()]).toEqual([2026, 9, 1, 0]);
   });
 
   it("prefers the record's own EntityInfo over the group's", () => {
     const g = group();
-    g.EntityInfo = { Fields: [{ Name: 'DueDate', Type: 'date' }] } as unknown as EntityInfo;
+    g.EntityInfo = { Fields: [{ Name: 'DueDate', Type: 'date' }] };
     const instant = new Date('2026-10-01T02:30:00.000Z');
     expect(g.GetDate(entityRecord('datetimeoffset', instant)).getTime()).toBe(instant.getTime());
   });

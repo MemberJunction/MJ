@@ -1,10 +1,10 @@
 import { AIPromptParams, ChildPromptParam, PickPromptExecutionScope, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIDecisionParams, AIDecisionRunner, AIPromptRunner } from '@memberjunction/ai-prompts';
 import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
-import type { RubricDecisionOutput, RubricDecisionService, RubricPromptRef, RubricPromptRequest, RubricPromptService } from './evaluatorServices.js';
+import { RubricPromptExecutionError, type RubricDecisionOutput, type RubricDecisionService, type RubricPromptRef, type RubricPromptRequest, type RubricPromptService } from './evaluatorServices.js';
 import { RUBRIC_JUDGE_PLACEHOLDER } from './LLMRubricEvaluator.js';
 import type { RubricCriterionTemplateData, RubricPromptData } from './promptData.js';
-import { RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
+import { LogError, RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import { ConversationEngine, MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
 import { EvidenceJson, HighestNonDraftVersion, type RubricNodeSnapshot, type ScoredNode } from '@memberjunction/rubrics-base';
@@ -291,6 +291,17 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
             await evaluation.Load(evaluationId);
             evaluation.Status = 'Submitted';
             if (!await evaluation.Save()) throw new Error(evaluation.LatestResult?.CompleteMessage || evaluation.LatestResult?.Message || 'Could not submit the evaluation.');
+            let nodes: ScoredNode[] = [];
+            try {
+                nodes = await loadScoredNodes(provider, user, evaluationId);
+            } catch {
+                try {
+                    nodes = await loadScoredNodes(provider, user, evaluationId);
+                } catch (retryError) {
+                    const detail = retryError instanceof Error ? retryError.message : String(retryError);
+                    LogError(`[Rubrics] Evaluation ${evaluationId} committed as Submitted, but reading scored nodes failed after retry: ${detail}`);
+                }
+            }
             return {
                 normalizedScore: numberOrNull(evaluation.NormalizedScore),
                 completeness: numberOrNull(evaluation.Completeness),
@@ -303,13 +314,17 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
                 scoredCriteriaCount: numberOrNull(evaluation.ScoredCriteriaCount) ?? 0,
                 applicableCriteriaCount: numberOrNull(evaluation.ApplicableCriteriaCount) ?? 0,
                 totalCriteriaCount: numberOrNull(evaluation.TotalCriteriaCount) ?? 0,
-                nodes: await loadScoredNodes(provider, user, evaluationId),
+                nodes,
                 scoringEngineVersion: '1.0',
             };
         },
         async fail(evaluationId, errorMessage) {
             const evaluation = await provider.GetEntityObject('MJ: Rubric Evaluations', user);
             await evaluation.Load(evaluationId);
+            // A Submitted evaluation is immutable; never overwrite it with Failed.
+            if (evaluation.Status === 'Submitted') {
+                return { id: evaluationId, status: 'Submitted', errorMessage };
+            }
             evaluation.Status = 'Failed';
             evaluation.ErrorMessage = errorMessage;
             if (!await evaluation.Save()) throw new Error(evaluation.LatestResult?.CompleteMessage || evaluation.LatestResult?.Message || 'Could not record the failure.');
@@ -401,9 +416,24 @@ export function ProviderPromptService(provider: unknown, user: unknown, executio
             if (input.TimeoutMS !== undefined) params.timeoutMS = input.TimeoutMS;
             if (input.ModelSelection === 'Judge' && params.childPrompts?.[0]) params.modelSelectionPrompt = params.childPrompts[0].childPrompt.prompt;
             const result = await new AIPromptRunner().ExecutePrompt(params);
-            if (!result.success) throw new Error(result.errorMessage || `The ${params.prompt.Name} prompt failed.`);
+            if (!result.success) {
+                throw new RubricPromptExecutionError(
+                    result.errorMessage || `The ${params.prompt.Name} prompt failed.`,
+                    {
+                        ErrorInfo: result.chatResult?.errorInfo,
+                        ExpectedModel: input.ModelID,
+                        ActualModel: result.modelInfo?.modelName ?? result.modelInfo?.modelId,
+                    },
+                );
+            }
             const text = typeof result.rawResult === 'string' && result.rawResult.length > 0 ? result.rawResult : JSON.stringify(result.result ?? {});
-            return { Text: text, PromptRunID: result.promptRun?.ID ?? null, Cost: typeof result.cost === 'number' ? result.cost : null };
+            return {
+                Text: text,
+                PromptRunID: result.promptRun?.ID ?? null,
+                Cost: typeof result.cost === 'number' ? result.cost : null,
+                ...(result.modelInfo?.modelId ? { ModelID: result.modelInfo.modelId } : {}),
+                ...(result.modelInfo?.modelName ? { ModelName: result.modelInfo.modelName } : {}),
+            };
         },
         async RenderCriteria(input) {
             if (input.Items.length === 0) return [];
@@ -466,7 +496,16 @@ export function ProviderDecisionService(provider: unknown, user: unknown, execut
             params.contextUser = user as AIDecisionParams['contextUser'];
             if (input.ModelID) params.override = { modelId: input.ModelID };
             const result = await new AIDecisionRunner().ExecuteDecision(params);
-            if (!result.success) throw new Error(result.errorMessage || `The ${prompt.Name} decision failed.`);
+            if (!result.success) {
+                throw new RubricPromptExecutionError(
+                    result.errorMessage || `The ${prompt.Name} decision failed.`,
+                    {
+                        ErrorInfo: result.DecisionResult?.errorInfo,
+                        ExpectedModel: input.ModelID,
+                        ActualModel: result.modelInfo?.modelName ?? result.modelInfo?.modelId,
+                    },
+                );
+            }
             const answers: RubricDecisionOutput['Answers'] = {};
             for (const [key, answer] of Object.entries(result.Answers)) {
                 if (answer.Kind !== 'Score') throw new Error(`The decision answered ${key} with a ${answer.Kind}, not a score.`);

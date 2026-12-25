@@ -228,6 +228,39 @@ child too, or a role denied `People.Phone` could read it by querying `Members`.
 
 The database tier does not follow this inheritance; see §4.2.
 
+### 1.7 Declared columns follow what they read
+
+A declared column is a view or computed column written as an expression (under
+`Configuration.AdditionalSchemaInfo.NewColumns`). CodeGen records what it reads on the field,
+`Configuration.DeclaredColumn.Sources`, and on every foreign-key name column that copies it. No
+rules are configured on the column itself: it is hidden from a user when any source is closed to
+them, whether or not the declaring entity has field security on.
+
+| A source is closed to a user when it is | |
+|---|---|
+| A field of the own record | the field is denied |
+| A related entity | the user has no read permission, can read only some of its records (row filter or server-side record check), or an impersonation session may not read it |
+| A field of a related entity | the field is denied |
+
+- Sources are followed through any number of links.
+- A column is hidden from **everyone** when its record is missing or unreadable, a source names an
+  entity or field that no longer exists, or the chain of records loops.
+- IS-A children inherit: a child's copy of a parent column is hidden whenever the parent's is.
+- Ordinary foreign-key names keep their own rules.
+- Enforcement asks `EntityInfo.EffectiveReadFieldSecurityApplies` and
+  `EntityInfo.GetEffectiveDeniedReadFields(user)`, which include both field-security denials and
+  hidden declared columns. **Output filtering must use these**, not `FieldLevelSecurityApplies` /
+  `GetDeniedReadFields`, which cover field security only.
+- A record the user may not read has no name (no error, no retry). A lookup that failed is reported
+  as failed, and forms and links offer Retry.
+
+**Who may write the records.** `Configuration.AdditionalSchemaInfo` carries SQL, so only a metadata
+push may add, change or remove it through `MJ: Entities`. Only CodeGen writes
+`Configuration.DeclaredColumn`; `MJ: Entity Fields` refuses every save that changes it.
+
+**Known limit.** A running server uses its loaded metadata until it refreshes. After CodeGen or a
+migration changes a declared column under a live server, refresh metadata or restart.
+
 ## 2. What is enforced (API tier)
 
 ### 2.1 The rule: a denied value never reaches a principal the rule does not entitle

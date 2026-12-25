@@ -56,9 +56,33 @@
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
     },
+    "./resolver-base": {
+      "types": "./dist/generic/ResolverBase.d.ts",
+      "default": "./dist/generic/ResolverBase.js"
+    },
     "./messaging-app-operations": {
       "types": "./dist/operations/MessagingAppOperations.d.ts",
       "default": "./dist/operations/MessagingAppOperations.js"
+    },
+    "./canary-operations": {
+      "types": "./dist/operations/CanaryOperations.d.ts",
+      "default": "./dist/operations/CanaryOperations.js"
+    },
+    "./get-canary-report-operation": {
+      "types": "./dist/operations/GetCanaryReportOperation.d.ts",
+      "default": "./dist/operations/GetCanaryReportOperation.js"
+    },
+    "./get-benchmark-leaderboard-operation": {
+      "types": "./dist/operations/GetBenchmarkLeaderboardOperation.d.ts",
+      "default": "./dist/operations/GetBenchmarkLeaderboardOperation.js"
+    },
+    "./ai-experiment-scoring-service": {
+      "types": "./dist/services/AIExperimentScoringService.d.ts",
+      "default": "./dist/services/AIExperimentScoringService.js"
+    },
+    "./ai-experiment-interceptor": {
+      "types": "./dist/experiments/AIExperimentInterceptor.d.ts",
+      "default": "./dist/experiments/AIExperimentInterceptor.js"
     },
     "./realtime-sessions": {
       "types": "./dist/realtimeSessions/core.d.ts",
@@ -155,6 +179,8 @@
     "@memberjunction/queue": "6.3.0-edge.7",
     "@memberjunction/record-cloning": "6.3.0-edge.7",
     "@memberjunction/record-comparison": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/redis-provider": "6.3.0-edge.7",
     "@memberjunction/remote-browser-base": "6.3.0-edge.7",
     "@memberjunction/remote-browser-cdp": "6.3.0-edge.7",

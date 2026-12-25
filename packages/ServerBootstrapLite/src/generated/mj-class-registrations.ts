@@ -1520,7 +1520,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1600,6 +1600,7 @@ import {
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -1692,7 +1693,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (237 classes)
+// @memberjunction/core-actions (241 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1740,6 +1741,7 @@ import {
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction as CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -1794,6 +1796,7 @@ import {
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+    GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
@@ -1898,6 +1901,7 @@ import {
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
+    SearchUserViewsAction,
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
@@ -1921,6 +1925,7 @@ import {
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateSavedQueryAction,
     UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
@@ -1943,14 +1948,19 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (6 classes)
+// @memberjunction/testing-engine (11 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/feature-pipelines-engine (4 classes)
@@ -3345,6 +3355,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -3481,15 +3492,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
-    DataMapperAction,
-    DelayAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DataMapperAction,
+    DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
@@ -3539,6 +3551,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+    GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
@@ -3643,6 +3656,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
+    SearchUserViewsAction,
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
@@ -3666,6 +3680,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateSavedQueryAction,
     UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
@@ -3684,16 +3699,21 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
-    PromptEvalDriver,
-    RecordedReplayDriver,
-    RubricCalibrationTestDriver,
-    TestingInspectEvidenceServerOperation,
-    DecisionFeaturePipelineDriver,
-    FeaturePipelineGoldenSetDriver,
+    HarborTaskDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PlaywrightTestDriver,
+    PromptEvalDriver,
+    RecordedReplayDriver,
+    RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
+    TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
+    DecisionFeaturePipelineDriver,
+    FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
@@ -3787,7 +3807,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1674;
+export const CLASS_REGISTRATIONS_COUNT = 1684;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

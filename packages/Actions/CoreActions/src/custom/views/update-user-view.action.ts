@@ -50,7 +50,7 @@ interface ValidatedUpdateInput {
  * Typed CoreAction that updates an existing `MJ: User Views` record owned by `ContextUser` after enforcing:
  * - Authenticated `ContextUser`, `MJ: User Views` `CanUpdate`, `UI: Own Rows by UserID` ownership, and target entity `CanRead`
  * - Owner-only `CustomWhereClause` authorization
- * - FLS `GetDeniedReadFields(user)` + agent policy field scrubbing/rejection
+ * - FLS `GetEffectiveDeniedReadFields(user)` + agent policy field scrubbing/rejection
  * - Read-only agent policy ceiling (refuses `.Save()` and returns `DraftViewSpec`)
  * - Mandatory dry-run `RunView` (`MaxRows: 1`) BEFORE `.Save()` returning `INVALID_FILTER` on failure
  */

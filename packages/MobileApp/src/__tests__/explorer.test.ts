@@ -197,8 +197,8 @@ describe('LoadDashboard', () => {
         // Title comes from the panel, else the resolved type name.
         expect(dash?.Parts[0].title).toBe('My View');
         expect(dash?.Parts[1].title).toBe('Query');
-        // 'view' is not natively mobile-renderable -> counted as desktop-only.
-        expect(dash?.DesktopOnlyCount).toBe(1);
+        // Both 'view' and 'query' render natively on mobile -> neither counts as desktop-only.
+        expect(dash?.DesktopOnlyCount).toBe(0);
     });
 
     it('returns empty parts for malformed UIConfigDetails JSON', async () => {
@@ -437,5 +437,25 @@ describe('LoadEntityRecords — ViewerQueryPlanner pagination & FieldFormatterCo
         });
         expect(captured[1]).toMatchObject({ StartRow: 2, MaxRows: 2 });
         expect(page2?.TotalRowCount).toBe(3);
+    });
+
+    it('does not request a declared column withheld from the current user', async () => {
+        // The declared column is withheld through the effective denied set only, as a real
+        // template entity reports it for a user who may not read a value the column reads.
+        state.entities = [{
+            ...dealEntity,
+            Fields: [...dealEntity.Fields, { Name: 'RecordName', IsPrimaryKey: false, DefaultInView: true, Type: 'nvarchar' }],
+            GetEffectiveDeniedReadFields: () => new Set(['recordname']),
+        } as unknown as Record<string, unknown>];
+        const captured: Array<{ Fields?: string[] }> = [];
+        state.runView = (p) => {
+            captured.push(p as unknown as { Fields?: string[] });
+            return { Success: true, Results: [] };
+        };
+
+        await LoadEntityRecords('Test Deals', { PageSize: 2, StartRow: 0 });
+
+        expect(captured[0].Fields).toContain('ID');
+        expect(captured[0].Fields).not.toContain('RecordName');
     });
 });

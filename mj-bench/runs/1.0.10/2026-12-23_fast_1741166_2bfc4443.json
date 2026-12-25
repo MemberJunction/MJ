@@ -1,0 +1,818 @@
+{
+  "$schema": "../../schema/benchmark-run.schema.json",
+  "benchmarkRunId": "612bbb83-dd63-4df5-808b-b90c2c7aae66",
+  "benchmarkVersion": "1.0.0",
+  "definitionName": "MJ Bench v1.0",
+  "configSlug": "fast",
+  "aiConfigurationId": "3A1C5A15-8DAA-44E5-A098-F20085E6C93F",
+  "aiConfigurationName": "Fast",
+  "judgeConfigName": "MJ Bench Judge",
+  "mjVersion": "1.0.10",
+  "gitSha": "1741166e71a8c1a56d568d118d51d3e5e94307d7",
+  "runDate": "2026-12-23T01:50:12.196Z",
+  "kTrials": 2,
+  "status": "partial",
+  "coverageRatio": 1,
+  "incompleteTargets": [],
+  "indices": {
+    "intelligenceIndex": 73.36,
+    "reliabilityPassK": 40.99,
+    "latencyP50Ms": 14389.47,
+    "latencyP95Ms": 21166.34,
+    "totalCostUsd": 1.2774,
+    "valueScore": 64.4
+  },
+  "pillarScores": [
+    {
+      "pillarId": "flagship-agents",
+      "pillarName": "Flagship User-Facing Agents",
+      "weight": 0.4,
+      "tier": 1,
+      "intelligenceIndex": 85.19,
+      "reliabilityPassK": 50.5,
+      "latencyP50Ms": 15842.94,
+      "latencyP95Ms": 28051.51,
+      "totalCostUsd": 0.5392,
+      "targetCount": 7,
+      "evaluatedCount": 7
+    },
+    {
+      "pillarId": "platform-builder-agents",
+      "pillarName": "Platform & Builder Agents",
+      "weight": 0.25,
+      "tier": 2,
+      "intelligenceIndex": 64.61,
+      "reliabilityPassK": 27,
+      "latencyP50Ms": 22453.48,
+      "latencyP95Ms": 26812.88,
+      "totalCostUsd": 0.5715,
+      "targetCount": 10,
+      "evaluatedCount": 10
+    },
+    {
+      "pillarId": "system-ops-agents",
+      "pillarName": "System & Ops Agents",
+      "weight": 0.1,
+      "tier": 3,
+      "intelligenceIndex": 63.47,
+      "reliabilityPassK": 40.44,
+      "latencyP50Ms": 13039.05,
+      "latencyP95Ms": 15011.61,
+      "totalCostUsd": 0.0677,
+      "targetCount": 9,
+      "evaluatedCount": 8
+    },
+    {
+      "pillarId": "standalone-prompts",
+      "pillarName": "Standalone General-Purpose MJ Prompts",
+      "weight": 0.25,
+      "tier": 2,
+      "intelligenceIndex": 67.14,
+      "reliabilityPassK": 40,
+      "latencyP50Ms": 4540.07,
+      "latencyP95Ms": 6965.4,
+      "totalCostUsd": 0.099,
+      "targetCount": 13,
+      "evaluatedCount": 13
+    }
+  ],
+  "targetScores": [
+    {
+      "targetId": "agent-sage",
+      "targetName": "Sage",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": true,
+      "score": 72.06,
+      "passK": 25,
+      "latencyP50Ms": 14676,
+      "latencyP95Ms": 30199,
+      "totalCostUsd": 0.2409,
+      "trialsExecuted": 8,
+      "trialsPassed": 3,
+      "testRunIds": [
+        "FA58D861-18E5-4123-8D1F-6124F3ABD26E",
+        "510CB9B1-90AE-4352-A799-AAD06EBAA6CB",
+        "33C339AD-1052-42FD-A45A-0389BC1DA967",
+        "49AF96A1-83D4-4083-B0A2-CD60EF8B67B3",
+        "9C1BE9B4-5E44-41AC-B508-D9732F6FB42C",
+        "EC6513BB-99D8-4D61-956B-1EF0E4888396",
+        "D4D8BED3-A322-4969-8B61-A3DC3663AF78",
+        "0E796AA1-8F2B-45BF-B18F-38319EF4B0D4"
+      ]
+    },
+    {
+      "targetId": "agent-research",
+      "targetName": "Research Agent",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": true,
+      "score": 88.04,
+      "passK": 75,
+      "latencyP50Ms": 17394,
+      "latencyP95Ms": 52324,
+      "totalCostUsd": 0.0661,
+      "trialsExecuted": 8,
+      "trialsPassed": 6,
+      "testRunIds": [
+        "CB09A6DD-8115-4285-AE69-CBF40DD3F9DB",
+        "EAC8540C-0919-4495-839C-296390495C55",
+        "D63564DB-6300-4774-A460-8E1AF383C35F",
+        "EDCFE713-B672-436A-A556-D8EDDD2A8CF0",
+        "977D6668-2C29-4710-BC50-2388BC536654",
+        "15BB96F1-BF5E-46AC-8654-638423D16522",
+        "915C9E37-7475-47B1-B0A3-E0640D58F909",
+        "D360AB64-5C71-41D2-A69D-8E532AA88E82"
+      ]
+    },
+    {
+      "targetId": "agent-file-research",
+      "targetName": "File Research Agent",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 86.12,
+      "passK": 50,
+      "latencyP50Ms": 17056,
+      "latencyP95Ms": 24424,
+      "totalCostUsd": 0.017,
+      "trialsExecuted": 4,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "194A58B8-682F-4F93-B00F-E11A91C43D46",
+        "96322486-CAAF-480A-B0CE-83DB06950760",
+        "FCE5B4DB-7E61-4067-BCA1-51EC5638E997",
+        "63FF3FA8-D5F5-4A1D-A6AF-AC418A51A809"
+      ]
+    },
+    {
+      "targetId": "agent-kb-research",
+      "targetName": "Knowledge Base Research Agent",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 96.9,
+      "passK": 50,
+      "latencyP50Ms": 11150,
+      "latencyP95Ms": 17538,
+      "totalCostUsd": 0.0386,
+      "trialsExecuted": 4,
+      "trialsPassed": 3,
+      "testRunIds": [
+        "356F7740-41DA-4EFF-8DF3-06951402CCB8",
+        "3F400037-B591-48A3-A677-11D2D82F3E38",
+        "6B1F7A5E-A16A-46AB-B16E-FC7D1A852D50",
+        "1EE5F3BE-C34B-4679-8B93-4F70EFFF19F0"
+      ]
+    },
+    {
+      "targetId": "agent-web-research",
+      "targetName": "Web Research Agent",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 98.39,
+      "passK": 100,
+      "latencyP50Ms": 12852,
+      "latencyP95Ms": 17539,
+      "totalCostUsd": 0.0341,
+      "trialsExecuted": 4,
+      "trialsPassed": 4,
+      "testRunIds": [
+        "13B46425-1F2C-47D9-A069-05CF67C08026",
+        "12C7C859-1388-41AE-997C-D04E7ABE5B38",
+        "98CE07D7-5D89-4664-AA58-919CB1C9CB19",
+        "CE2B700D-1257-4213-81CC-A8EC847DA2C7"
+      ]
+    },
+    {
+      "targetId": "agent-research-report-writer",
+      "targetName": "Research Report Writer",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 82.95,
+      "passK": 50,
+      "latencyP50Ms": 19037,
+      "latencyP95Ms": 19956,
+      "totalCostUsd": 0.0122,
+      "trialsExecuted": 4,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "BB58DB6A-3B1E-48D0-A24E-42FA28F263D2",
+        "9C6F77B2-A80E-4C71-A174-966826215E68",
+        "B3B1C42D-A1CC-47A4-880A-AF10EEF4B7AE",
+        "D76FA9DC-8E85-4702-AB1A-DD4CABDA7347"
+      ]
+    },
+    {
+      "targetId": "agent-chief-of-staff",
+      "targetName": "Chief of Staff",
+      "pillarId": "flagship-agents",
+      "kind": "agent",
+      "critical": true,
+      "score": 85.4,
+      "passK": 25,
+      "latencyP50Ms": 19612,
+      "latencyP95Ms": 25986,
+      "totalCostUsd": 0.1303,
+      "trialsExecuted": 8,
+      "trialsPassed": 4,
+      "testRunIds": [
+        "14D6E802-7A9D-42B6-8F53-A06E2789DD3E",
+        "76DAEC45-9E3A-432E-97F1-6A77227349DA",
+        "B1F49C30-EF75-4581-88D7-C7FA79493138",
+        "852701A6-A216-448D-B9B3-F8CADE6C844D",
+        "6701619C-4A75-44B4-B4CE-675B3E850E93",
+        "F013960B-5FEA-4309-AC17-78C404F36EF6",
+        "6C079A39-4654-41D1-A230-2E23E48C4149",
+        "FA963E0E-862E-422C-B2CA-B3308E6E9114"
+      ]
+    },
+    {
+      "targetId": "agent-query-builder",
+      "targetName": "Query Builder",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 97.45,
+      "passK": 50,
+      "latencyP50Ms": 14032,
+      "latencyP95Ms": 25502,
+      "totalCostUsd": 0.1095,
+      "trialsExecuted": 4,
+      "trialsPassed": 3,
+      "testRunIds": [
+        "4B00635D-14A5-4207-933F-FD522326477A",
+        "16F6868E-2478-4381-88BA-A118B24CBD04",
+        "4E2E53B8-C236-4B86-B614-084297AA0725",
+        "FAA65E2E-A125-4215-AB1A-5FA631BACB5C"
+      ]
+    },
+    {
+      "targetId": "agent-codesmith",
+      "targetName": "Codesmith Agent",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 89.37,
+      "passK": 50,
+      "latencyP50Ms": 17782,
+      "latencyP95Ms": 20061,
+      "totalCostUsd": 0.0172,
+      "trialsExecuted": 4,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "D68A2576-669E-4C8D-9001-8CE4B9727416",
+        "D6685067-8C84-4711-B996-1826EF60F7C3",
+        "D61A66E8-40DD-4934-9838-64EF1D12BCB6",
+        "85FB6579-F33A-4432-BD4A-A82B2C74C08D"
+      ]
+    },
+    {
+      "targetId": "agent-dashboards-expert",
+      "targetName": "Dashboards Expert",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 90.19,
+      "passK": 50,
+      "latencyP50Ms": 18274,
+      "latencyP95Ms": 23095,
+      "totalCostUsd": 0.0316,
+      "trialsExecuted": 4,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "757C120E-978B-41F7-8CCB-3866F79358A9",
+        "ED67B965-6B0A-42E0-8B80-24303AE5FBFE",
+        "1963028A-BDD2-480F-ACB4-27B698234370",
+        "C9C076D9-0A92-4602-9631-89F124AA9C80"
+      ]
+    },
+    {
+      "targetId": "agent-actionsmith",
+      "targetName": "ActionSmith",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 23.07,
+      "passK": 0,
+      "latencyP50Ms": 40534,
+      "latencyP95Ms": 41412,
+      "totalCostUsd": 0.1378,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "CFACDCEE-29B8-4578-B485-361A9F8AF018",
+        "D02816F5-D80D-4E55-99BE-E01F49B1A5FA",
+        "B50F2609-DE4A-48F7-BD57-4ED3968C8F6A",
+        "81F15993-85B1-4E92-95AF-290F6468D3A4"
+      ]
+    },
+    {
+      "targetId": "agent-skillsmith",
+      "targetName": "SkillSmith",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 80.25,
+      "passK": 0,
+      "latencyP50Ms": 11203,
+      "latencyP95Ms": 13879,
+      "totalCostUsd": 0.0232,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "1AB2C82E-D2D0-4BFF-BDEB-CCE5833364B0",
+        "09FFA842-EA6C-4A82-BC1A-1BBF95EDE63F"
+      ]
+    },
+    {
+      "targetId": "agent-agent-manager",
+      "targetName": "Agent Manager",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 93.28,
+      "passK": 100,
+      "latencyP50Ms": 16021,
+      "latencyP95Ms": 20938,
+      "totalCostUsd": 0.0178,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "C15AF2CC-0C22-4D06-8015-9D60F3319D73",
+        "A727DEC6-073A-49D5-9AE9-48D1A45C0938"
+      ]
+    },
+    {
+      "targetId": "agent-database-designer",
+      "targetName": "Database Designer",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 71.81,
+      "passK": 0,
+      "latencyP50Ms": 24449,
+      "latencyP95Ms": 34932,
+      "totalCostUsd": 0.1215,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "223DD454-1381-429A-A21E-496057D3F613",
+        "7064D842-D840-4530-9013-4A1181667AD3",
+        "F1E99B37-9952-4488-967A-58BCAF4F6B92",
+        "FE84F019-A96B-4B21-8B20-07730DC1B418"
+      ]
+    },
+    {
+      "targetId": "agent-knowledge",
+      "targetName": "Knowledge Agent",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 14.75,
+      "passK": 0,
+      "latencyP50Ms": 9737,
+      "latencyP95Ms": 10206,
+      "totalCostUsd": 0,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "12D16113-39AD-46E3-9F44-4E90626630DD",
+        "16680C5F-E8E9-45B2-BBE7-B3598389A232"
+      ]
+    },
+    {
+      "targetId": "agent-model-development",
+      "targetName": "Model Development Agent",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 32.95,
+      "passK": 0,
+      "latencyP50Ms": 10661,
+      "latencyP95Ms": 11911,
+      "totalCostUsd": 0,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "83F63387-F62C-4A93-81DC-90519026BDE7",
+        "94166AB0-0A0F-41F1-A64C-E15189B58DB3"
+      ]
+    },
+    {
+      "targetId": "agent-video-studio",
+      "targetName": "Video Studio",
+      "pillarId": "platform-builder-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 27.79,
+      "passK": 0,
+      "latencyP50Ms": 72014,
+      "latencyP95Ms": 74328,
+      "totalCostUsd": 0.1129,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "D81A7908-BE64-493C-970C-5672354DF934",
+        "E0036626-BF48-434C-B529-E1BC5068D515"
+      ]
+    },
+    {
+      "targetId": "agent-memory-manager",
+      "targetName": "Memory Manager",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 28.28,
+      "passK": 0,
+      "latencyP50Ms": 22439,
+      "latencyP95Ms": 24375,
+      "totalCostUsd": 0,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "3FFDF120-482C-43FB-9CB8-0DA1C89BE7A7",
+        "F673A479-AA58-48A9-B08D-9AC77CDC86AB"
+      ]
+    },
+    {
+      "targetId": "agent-memory-cleanup",
+      "targetName": "Memory Cleanup Agent",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 21.27,
+      "passK": 0,
+      "latencyP50Ms": 10320,
+      "latencyP95Ms": 11340,
+      "totalCostUsd": 0,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "D901B802-0D53-4A9D-89E0-2C087DD729D5",
+        "B84F92C8-026F-4936-9F74-0AF8244E7721"
+      ]
+    },
+    {
+      "targetId": "agent-duplicate-resolution",
+      "targetName": "Duplicate Resolution Agent",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 88.67,
+      "passK": 100,
+      "latencyP50Ms": 9605,
+      "latencyP95Ms": 10119,
+      "totalCostUsd": 0.0121,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "BACA224C-AAF7-4D79-B675-64E09766644D",
+        "3464B366-74B5-4FB8-9EAD-9853B2840E9B"
+      ]
+    },
+    {
+      "targetId": "agent-infographic",
+      "targetName": "Infographic Agent",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 91.62,
+      "passK": 0,
+      "latencyP50Ms": 9550,
+      "latencyP95Ms": 12839,
+      "totalCostUsd": 0.0167,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "39732014-3719-493E-A89D-347F83E50B57",
+        "8DE9BCD2-9DB1-4C9D-B120-3DA5CB1BE16E"
+      ]
+    },
+    {
+      "targetId": "agent-rubric-architect",
+      "targetName": "Rubric Architect",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 94.26,
+      "passK": 100,
+      "latencyP50Ms": 14856,
+      "latencyP95Ms": 17348,
+      "totalCostUsd": 0.0209,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "6B64AD4E-6A8A-4A5E-8705-846FEA509630",
+        "F22FB796-19A1-48C7-81EE-BF700467405B"
+      ]
+    },
+    {
+      "targetId": "agent-rubric-evaluation",
+      "targetName": "Rubric Evaluation Agent",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 97.54,
+      "passK": 100,
+      "latencyP50Ms": 12391,
+      "latencyP95Ms": 14911,
+      "totalCostUsd": 0.018,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "883EC4BD-5C6B-4F4E-B006-3451F1F4C016",
+        "04E25CA9-4FE5-4BC3-94CC-5D539DFFCB72"
+      ]
+    },
+    {
+      "targetId": "agent-realtime-co-agent",
+      "targetName": "Realtime Co-Agent",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 35.32,
+      "passK": 0,
+      "latencyP50Ms": 11559,
+      "latencyP95Ms": 11954,
+      "totalCostUsd": 0,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "0DA6AD26-549B-48CC-96F2-EFE6EB672F23",
+        "C08C46E0-144F-4762-B7FA-734722CE1C39"
+      ]
+    },
+    {
+      "targetId": "agent-user-onboarding-flow",
+      "targetName": "User Onboarding Flow Agent",
+      "pillarId": "system-ops-agents",
+      "kind": "agent",
+      "critical": false,
+      "score": 42.71,
+      "passK": 0,
+      "latencyP50Ms": 12318,
+      "latencyP95Ms": 16175,
+      "totalCostUsd": 0,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "37A45D26-FB98-44D9-A65F-E27BA2CB7F36",
+        "AF6AB844-05CE-4735-91E0-39E70B0BA6E1"
+      ]
+    },
+    {
+      "targetId": "prompt-sql-query-writer",
+      "targetName": "SQL Query Writer",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 97.3,
+      "passK": 100,
+      "latencyP50Ms": 2812,
+      "latencyP95Ms": 15777,
+      "totalCostUsd": 0.0077,
+      "trialsExecuted": 4,
+      "trialsPassed": 4,
+      "testRunIds": [
+        "BFF438E4-00E2-40E3-9F87-8990EF860550",
+        "92DB7B88-9839-4441-B648-358A805B5EE3",
+        "B2F0523E-5311-48C0-B93B-EA438CBBAEAE",
+        "96C4D99B-5BCB-4726-B447-90F363DFF4A9"
+      ]
+    },
+    {
+      "targetId": "prompt-sql-query-fixer",
+      "targetName": "SQL Query Fixer",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 96.66,
+      "passK": 100,
+      "latencyP50Ms": 3350,
+      "latencyP95Ms": 10552,
+      "totalCostUsd": 0.0042,
+      "trialsExecuted": 4,
+      "trialsPassed": 4,
+      "testRunIds": [
+        "D66D33C6-4AA5-4550-B8CF-C20C2EF96531",
+        "47A7A240-D284-4B71-8215-073E93692942",
+        "E44DA911-D0A2-49C2-864B-6214A43A35B9",
+        "190D7C83-341B-4ABE-B36A-A32FD142938D"
+      ]
+    },
+    {
+      "targetId": "prompt-smart-filter-generation",
+      "targetName": "Smart Filter Generation",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 2.67,
+      "passK": 0,
+      "latencyP50Ms": 3160,
+      "latencyP95Ms": 3163,
+      "totalCostUsd": 0.0054,
+      "trialsExecuted": 2,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "0B4C7481-68CA-4491-A3E6-BF762FBAEF67",
+        "141B2B79-8119-41D1-BF2A-6DD6CABFA1AF"
+      ]
+    },
+    {
+      "targetId": "prompt-analyze-query-data",
+      "targetName": "Analyze Query Data",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 96.6,
+      "passK": 100,
+      "latencyP50Ms": 14792,
+      "latencyP95Ms": 20430,
+      "totalCostUsd": 0.0064,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "D4D43278-DB68-4B6D-8F6B-A1DE691110F2",
+        "840C8A8B-FE26-4824-BFB1-CE92404C49D7"
+      ]
+    },
+    {
+      "targetId": "prompt-repair-json",
+      "targetName": "Repair JSON",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 40.1,
+      "passK": 0,
+      "latencyP50Ms": 931,
+      "latencyP95Ms": 1206,
+      "totalCostUsd": 0.0006,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "0014412D-014E-4AE8-88FA-66990A0377D4",
+        "AEF3103E-A8B3-498D-8809-576EA535CC08",
+        "74ED9ABC-7C87-4918-92B0-F11E4929592D",
+        "BFA53E6C-257D-4916-BF74-79536F27C92C"
+      ]
+    },
+    {
+      "targetId": "prompt-graph-concept-extraction",
+      "targetName": "Graph Concept Extraction",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 97.1,
+      "passK": 100,
+      "latencyP50Ms": 9641,
+      "latencyP95Ms": 10697,
+      "totalCostUsd": 0.0536,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "420E6762-DC7F-4356-8E54-334A0C3EDB13",
+        "ED4158EC-D46C-4864-B317-F05EAE10E673"
+      ]
+    },
+    {
+      "targetId": "prompt-graph-concept-resolution",
+      "targetName": "Graph Concept Resolution",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 73.65,
+      "passK": 0,
+      "latencyP50Ms": 3167,
+      "latencyP95Ms": 3804,
+      "totalCostUsd": 0.0043,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "A98807FB-ECE8-42D6-B3D3-42AD88FACB1B",
+        "47BC0CED-1508-4329-8B90-8737E0FE2402",
+        "5237B4B9-9DCE-4C08-B458-3F04770529A4",
+        "4F2CED09-61DF-4AEE-A887-6F8ED35ED7E1"
+      ]
+    },
+    {
+      "targetId": "prompt-summarize-content",
+      "targetName": "Summarize Content",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 89.32,
+      "passK": 0,
+      "latencyP50Ms": 9949,
+      "latencyP95Ms": 9953,
+      "totalCostUsd": 0.0032,
+      "trialsExecuted": 2,
+      "trialsPassed": 1,
+      "testRunIds": [
+        "2F6F8EB8-4E90-4723-AB7F-F5BB80DE5EEE",
+        "1BFC78B6-2AA9-4EB4-90CD-240F98240D61"
+      ]
+    },
+    {
+      "targetId": "prompt-summarize-conversation-range",
+      "targetName": "Summarize Conversation Range",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 86.21,
+      "passK": 0,
+      "latencyP50Ms": 2189,
+      "latencyP95Ms": 2190,
+      "totalCostUsd": 0.0002,
+      "trialsExecuted": 2,
+      "trialsPassed": 1,
+      "testRunIds": [
+        "6C4AF07A-49C1-431A-8F4C-5126B9D7D695",
+        "80423346-6F78-41CA-B7B7-DDB255A62057"
+      ]
+    },
+    {
+      "targetId": "prompt-notetaker-enhance",
+      "targetName": "Notetaker: Enhance Meeting Notes",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 92.61,
+      "passK": 100,
+      "latencyP50Ms": 6432,
+      "latencyP95Ms": 7032,
+      "totalCostUsd": 0.007,
+      "trialsExecuted": 2,
+      "trialsPassed": 2,
+      "testRunIds": [
+        "248A79DB-2C99-4795-ABE1-6EAB1483419C",
+        "21E6F2CA-CD16-41EA-B6FF-8180DBCAF518"
+      ]
+    },
+    {
+      "targetId": "prompt-check-sage-intent",
+      "targetName": "Check Sage Intent",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 37.13,
+      "passK": 0,
+      "latencyP50Ms": 732,
+      "latencyP95Ms": 950,
+      "totalCostUsd": 0.004,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "356E0FF9-BB7E-438C-8ED3-E9F2C30AF229",
+        "292BA9B4-8B39-461D-BC09-9EE3DA13D9C9",
+        "BBCD9ABE-E4AD-4C2B-9F91-16123474346B",
+        "F7891166-F15D-4A49-AAC9-3D42E4B4B8D2"
+      ]
+    },
+    {
+      "targetId": "prompt-llm-decision",
+      "targetName": "LLM Decision",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 40.51,
+      "passK": 0,
+      "latencyP50Ms": 618,
+      "latencyP95Ms": 762,
+      "totalCostUsd": 0.0011,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "FB4AAF06-FECE-458B-8D02-D12C8271C584",
+        "7E9AF91E-723A-465A-9F34-EFFE2A3BD444",
+        "FD98CD68-CB50-41B8-B529-8FA83B6F2809",
+        "D5250990-67F2-449C-8EA7-5890F5BBC2A5"
+      ]
+    },
+    {
+      "targetId": "prompt-rerank-documents",
+      "targetName": "Rerank Documents",
+      "pillarId": "standalone-prompts",
+      "kind": "prompt",
+      "critical": false,
+      "score": 18.01,
+      "passK": 0,
+      "latencyP50Ms": 1216,
+      "latencyP95Ms": 1288,
+      "totalCostUsd": 0.0013,
+      "trialsExecuted": 4,
+      "trialsPassed": 0,
+      "testRunIds": [
+        "27C6B4C6-50F9-434B-B34E-A4A8CD44D71C",
+        "13CB80F6-5944-4AF9-83EC-68A427BA4D56",
+        "13354F81-BA35-4982-AE9B-83404857F266",
+        "F948F7A9-2A6C-444F-B79D-B70983F8FE69"
+      ]
+    }
+  ],
+  "schemaVersion": "1.0.0",
+  "configKind": "blended-config",
+  "vendor": "Multi-Vendor"
+}

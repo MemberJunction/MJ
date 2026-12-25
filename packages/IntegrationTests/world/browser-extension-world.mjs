@@ -1,3 +1,4 @@
+// @world-module core-mj/browser-extension
 /**
  * Deterministic real-world multi-entity domain seed fixtures for Browser Extension
  * cross-stack integration checks (multi-app context braiding, channel metadata,

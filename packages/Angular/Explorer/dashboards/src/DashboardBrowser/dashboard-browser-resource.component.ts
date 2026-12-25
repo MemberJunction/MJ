@@ -229,7 +229,7 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     private ownerReadsInFlight = new Set<string>();
 
     /** How many dashboards the browser shows for each Library filter. */
-    public LibraryCounts: Record<DashboardLibraryFilter, number> = { all: 0, mine: 0, shared: 0, favorites: 0, recent: 0 };
+    public LibraryCounts: Record<DashboardLibraryFilter, number> = { all: 0, mine: 0, shared: 0, favorites: 0, recent: 0, record: 0 };
 
     /** The rail's Library and Categories sections. */
     public RailSections: MJLeftNavSection[] = [];

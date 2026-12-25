@@ -1928,6 +1928,8 @@ export class SQLServerDataProvider
    * This should be called when the provider is no longer needed.
    */
   public async Dispose(): Promise<void> {
+    // Before the caller closes the pool: a refresh armed by a recent metadata write must not run against it.
+    await this.StopBackgroundMetadataRefreshes();
     await this.DisposeAllSqlLoggingSessions();
 
     // Unsubscribe from the SQL queue
@@ -4405,15 +4407,14 @@ export class SQLServerDataProvider
   }
 
   /**
-   * Builds a UNION ALL query that probes each child entity's BaseView for a
+   * Builds a UNION ALL query that probes each child entity's view for a
    * record with the given primary key. Returns the first match (disjoint
    * subtypes guarantee at most one result) unless used with overlapping
    * subtypes.
    *
-   * Probes BaseView rather than BaseTable so the runtime SQL identity, which
-   * has SELECT only on views (not on the underlying tables), can execute it.
-   * All identifier and string-literal formatting is delegated to the dialect
-   * so the same generation logic produces correct SQL on any future platform.
+   * Always probes child entity `BaseView`s (never `BaseTable`) so the runtime SQL
+   * identity — which has SELECT only on views — can execute it and soft-deleted rows
+   * stay hidden automatically.
    */
   protected override BuildChildDiscoverySQL(
     childEntities: EntityInfo[],

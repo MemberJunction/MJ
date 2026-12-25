@@ -32,6 +32,11 @@ import {
   type ViewTypeConfiguration
 } from '@memberjunction/viewing-core';
 import {
+  GridViewPropSheetComponent,
+  HasSeenMasterDetailDiscovery,
+  OnMasterDetailDiscoverySeen,
+} from '../view-types/renderers/grid-view-prop-sheet.component';
+import {
   BaseViewConfigTabPlugin,
   BaseViewCustomPropSheet,
   BaseViewTypeDescriptor,
@@ -234,6 +239,8 @@ interface MountedDynamicHost {
 })
 export class ViewConfigPanelComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
   private _isDestroyed = false;
+  private masterDetailDiscoverySeen = false;
+  private unsubscribeDiscoverySeen: (() => void) | null = null;
 
   /**
    * The entity being viewed
@@ -587,6 +594,8 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
   ngOnDestroy(): void {
     this._isDestroyed = true;
+    this.unsubscribeDiscoverySeen?.();
+    this.unsubscribeDiscoverySeen = null;
     this.destroyAllDynamicMounts();
   }
 
@@ -646,6 +655,11 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   ngOnInit(): void {
+    this.masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();
+    this.unsubscribeDiscoverySeen = OnMasterDetailDiscoverySeen(() => {
+      this.masterDetailDiscoverySeen = true;
+      this.cdr.markForCheck();
+    });
     this.loadSavedStudioPreferences();
     this.initializeFromEntity();
     if (this.IsOpen && !this.userManuallySelectedTab) {
@@ -761,11 +775,12 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   /**
-   * Field names field-level security denies the current user READ on, lowercased. Empty when
-   * there is no entity or resolved user, when the entity has field security off, or when nothing
-   * is denied — so callers can treat it as "nothing to filter".
+   * Field names field-level security denies the current user READ on, lowercased, together with
+   * any declared column hidden from them. Empty when
+   * there is no entity or resolved user, when neither field security nor a declared column
+   * applies to the entity, or when nothing is denied — so callers can treat it as "nothing to filter".
    *
-   * Uses the BULK primitive rather than the per-field form: `GetDeniedReadFields` aggregates the
+   * Uses the BULK primitive rather than the per-field form: `GetEffectiveDeniedReadFields` aggregates the
    * user's roles once, where the per-field call would repeat that for every field.
    */
   private deniedReadFields(): Set<string> {
@@ -773,7 +788,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.Entity || !user) {
       return new Set<string>();
     }
-    return this.Entity.GetDeniedReadFields(user);
+    return this.Entity.GetEffectiveDeniedReadFields(user);
   }
 
   /**
@@ -1067,18 +1082,35 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       activeRow.Descriptor.Name === 'GridViewType' ||
       (!activeRow.Descriptor.PropSheetComponent && !activeRow.ViewType.PropertySheetDriverClass);
 
+    const hasTypeSettings = this.resolveTypeSettingsComponent() !== null;
     const defaultTabs: ViewConfigTabEntry[] = isGridLike
-      ? ['view-type', 'columns', 'filters', 'sorting', 'aggregates', 'sharing', 'properties']
+      ? (hasTypeSettings
+          ? ['view-type', 'columns', 'type-settings', 'filters', 'sorting', 'aggregates', 'sharing', 'properties']
+          : ['view-type', 'columns', 'filters', 'sorting', 'aggregates', 'sharing', 'properties'])
       : ['view-type', 'type-settings', 'filters', 'sharing', 'properties'];
+
+    const resolvedTabs: ViewConfigTabEntry[] =
+      parsed?.PropSheetTabs && parsed.PropSheetTabs.length > 0 ? [...parsed.PropSheetTabs] : [...defaultTabs];
+    const isBuiltInGridSheet = activeRow?.Descriptor.PropSheetComponent === GridViewPropSheetComponent;
+    if (isGridLike && isBuiltInGridSheet && !resolvedTabs.includes('type-settings')) {
+      const colsIdx = resolvedTabs.indexOf('columns');
+      if (colsIdx >= 0) {
+        resolvedTabs.splice(colsIdx + 1, 0, 'type-settings');
+      } else {
+        resolvedTabs.push('type-settings');
+      }
+    }
 
     const defaultTab = isGridLike ? 'columns' : 'type-settings';
     const displayName = activeRow?.ViewType.DisplayName || activeRow?.Descriptor.DisplayName || 'View';
-    const defaultLabel = isGridLike ? 'Display Settings' : `${displayName} Settings`;
-    const defaultIcon = activeRow?.ViewType.Icon || activeRow?.Descriptor.Icon || 'fa-solid fa-sliders';
+    const defaultLabel = isGridLike ? 'Row Expansion' : `${displayName} Settings`;
+    const defaultIcon = isGridLike
+      ? 'fa-solid fa-layer-group'
+      : (activeRow?.ViewType.Icon || activeRow?.Descriptor.Icon || 'fa-solid fa-sliders');
 
     return {
       PropertySheetMode: parsed?.PropertySheetMode === 'custom' ? 'custom' : 'unified',
-      PropSheetTabs: parsed?.PropSheetTabs && parsed.PropSheetTabs.length > 0 ? parsed.PropSheetTabs : defaultTabs,
+      PropSheetTabs: resolvedTabs,
       DefaultPropSheetTab: parsed?.DefaultPropSheetTab || defaultTab,
       TypeSettingsTabLabel: parsed?.TypeSettingsTabLabel || defaultLabel,
       TypeSettingsTabIcon: parsed?.TypeSettingsTabIcon || defaultIcon,
@@ -1140,6 +1172,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   /** True when the active ViewType has a resolvable Mode B `'type-settings'` component. */
   get HasTypeSettingsComponent(): boolean {
     return this.resolveTypeSettingsComponent() !== null;
+  }
+
+  /** True when the Grid Row Expansion tab should display its first-time NEW badge. */
+  get ShowMasterDetailDiscoveryBadge(): boolean {
+    const activeRow = this.ActiveViewTypeRow;
+    const isGrid = !activeRow || activeRow.ViewType.DriverClass === 'GridViewType' || activeRow.Descriptor.Name === 'GridViewType';
+    return isGrid && this.HasTypeSettingsComponent && !this.masterDetailDiscoverySeen;
   }
 
   /** True when the active Mode C custom tab's `DriverClass` could not be resolved to an Angular component. */

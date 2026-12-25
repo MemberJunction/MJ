@@ -882,7 +882,10 @@ BEGIN
     AND ex.v IS NULL
     AND LOWER(TRIM(ef."Name"::text)) NOT IN (SELECT pr.field_name FROM _del_protected pr) -- see _del_protected
     AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _del_included i))
-    AND (NOT v_is_scoped OR ef."EntityID" IN (SELECT s.entity_id FROM _del_scope s));
+    AND (NOT v_is_scoped OR ef."EntityID" IN (SELECT s.entity_id FROM _del_scope s))
+    -- A column declared in additionalSchemaInfo.json keeps its field: a migrate runs without that
+    -- file. CodeGen clears the record when the declaration is retracted.
+    AND COALESCE(ef."Configuration", '') !~ '"DeclaredIn"[[:space:]]*:[[:space:]]*"File"';
   -- [Large Schema Series] ANALYZE so the planner has real cardinalities for the
   -- orphan join below. Without stats it estimates rows=1 and nested-loops.
   ANALYZE _del_ef;

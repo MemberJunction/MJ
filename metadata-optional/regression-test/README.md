@@ -94,7 +94,7 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 - **`goal`**: the prompt the controller LLM follows. Be specific about the success state (e.g. "verify the dashboard renders with the user's apps visible") rather than the steps to take. The controller decides the steps.
 - **`startUrl`**: where the browser opens.
 - **`allowedDomains`**: hostnames the controller is allowed to navigate to (other domains get blocked).
-- **`auth.bindings`**: the test's own user. The stack logs the browser in as the user whose email is the `Key` (`cu-t###@regression.test`, the test's number), with MJ's local dev login. `db-setup` creates the user. See "Test users and login" in [`docker/regression/REGRESSION_TESTING.md`](../../docker/regression/REGRESSION_TESTING.md).
+- **`auth.bindings`**: the test's own user. The stack logs the browser in as the user whose email is the `Key` (`cu-t###@regression.test` for `T###` tests, or `cu-reg-mj-####@regression.test` for `REG-MJ-####` tests), with MJ's local dev login. `db-setup` creates the user. See "Test users and login" in [`docker/regression/REGRESSION_TESTING.md`](../../docker/regression/REGRESSION_TESTING.md).
 
 ### `ExpectedOutcomes` — what counts as success
 
@@ -146,6 +146,17 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 - **`screenshotHistoryDepth`**: number of recent screenshots passed to the controller as visual context.
 - **`judgeFrequency`**: how often the LLM judge re-evaluates progress. `EveryNSteps:3` runs the judge on steps 3, 6, 9, etc. Use `EveryStep` for short tests; `OnStagnation:N` for long ones.
 - **`oracles`**: scoring functions. The three built-in ones (`goal-completion`, `url-match`, `step-count`) are usually enough.
+
+## Test ID Families
+
+Two naming families coexist in `tests/regression/` (numbers are tracked separately per family, and all IDs are append-only):
+
+| Family | File pattern | `Name` prefix | Dev-login email |
+|---|---|---|---|
+| `T###` | `.T###-kebab-title.json` | `T### - Title` | `cu-t###@regression.test` |
+| `REG-MJ-####` | `.REG-MJ-####-kebab-title.json` | `REG-MJ-#### - Title` | `cu-reg-mj-####@regression.test` |
+
+The shared pattern helpers live in [`docker/regression/scripts/lib/test-names.cjs`](../../docker/regression/scripts/lib/test-names.cjs) and are used by per-test user provisioning, diagnostics sessions, lane file discovery, refusal/browser-error log parsers, HTML reporting, and the `author-regression-test` skill.
 
 ## Tags & Priority
 
@@ -239,6 +250,31 @@ files and their `ReplayScript`/`PendingReplayScript` references changed, and ope
 promote a pending script by itself: the PR body lists each pending script with its drift report,
 for a person to promote or discard.
 
+### Pending Live Replay Recordings (`F-7` Waiver)
+
+No fabricated replay traces are committed for unrecorded tests. The following tests remain on the
+LLM tier pending live recording on the booted `:4095`/`:4295` regression stack:
+
+- **7 missing replay scripts** (no `Configuration.ReplayScript` yet):
+  - `T171` — MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts
+  - `T175` — MJ Meet Instant Meet Now, External Guest `/meet/:code`, Waiting Room and Moderation
+  - `T177` — MJ Meet Meeting Controls, Hand Raise, and Agent State Flow
+  - `T178` — MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP
+  - `T179` — MJ Meet Screen Share Audio Policy Zoom Fit and Annotations
+  - `T180` — MJ Meet Chat, Raise Hand, Reactions, Live Captions and Whiteboard
+  - `T190` — Tab Reuse Return Same Query Params
+- **8 `not-scriptable.json` entries** (coordinate-click gaps awaiting live re-recording):
+  - `T013` — Entity Form Delete Record
+  - `T027` — Employee Edit Workflow
+  - `T037` — AI Prompt Record Loads
+  - `T047` — Query Create/Edit Drawer
+  - `T078` — Admin ERD Viewer
+  - `T081` — Admin Developer Tools
+  - `T181` — MJ Pages Draft Page And Domain Records
+  - `T182` — Split Tests Experiment And Variants
+- **31 new `REG-MJ` tests** (no `Configuration.ReplayScript` yet; run on the LLM tier until recorded live on the booted stack):
+  - `REG-MJ-0194`–`REG-MJ-0211` and `REG-MJ-0213`–`REG-MJ-0225`
+
 ## What makes a test hard to script
 
 A run records a script only when each step can be done again with no model. Write the goal so
@@ -304,6 +340,8 @@ A `latest` symlink in `test-results/` always points at the most recent run. Runs
 
 ## Related Docs
 
+- [guides/testing-framework/computer-use-and-regression-testing.md](../../guides/testing-framework/computer-use-and-regression-testing.md) — Flagship guide covering `ComputerUseTestDriver`, replay scripts, Docker/CI runs, and authoring OpenApp browser regression tests
+- [guides/testing-framework/README.md](../../guides/testing-framework/README.md) — Full MemberJunction Testing Framework hub guide
 - [docker/regression/REGRESSION_TESTING.md](../../docker/regression/REGRESSION_TESTING.md) — running and debugging the Docker stack
 - [docker/CLAUDE.md](../../docker/CLAUDE.md) — Docker environment overview (workbench + regression)
 - [plans/regression-testing/plan.md](../../plans/regression-testing/plan.md) — original design doc

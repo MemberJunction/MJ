@@ -2726,10 +2726,10 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     private contextDocumentRecord(recordData: Record<string, unknown>, record: RecordRef, ctx: RecordProcessorContext): Record<string, unknown> {
         const values = this.contextFieldsListed ? recordData : this.withoutIndexRestrictedFields(recordData, record, ctx);
         const entity = this.recordEntityInfo(record, ctx);
-        if (!entity?.FieldLevelSecurityApplies || !ctx.ContextUser) {
+        if (!entity?.EffectiveReadFieldSecurityApplies || !ctx.ContextUser) {
             return values;
         }
-        return OmitDeniedFieldKeys(values, entity.GetDeniedReadFields(ctx.ContextUser));
+        return OmitDeniedFieldKeys(values, entity.GetEffectiveDeniedReadFields(ctx.ContextUser));
     }
 
     /** The record's entity: from a loaded BaseEntity, else from the run's (or the global) metadata provider. */

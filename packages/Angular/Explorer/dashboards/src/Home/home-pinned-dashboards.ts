@@ -3,6 +3,7 @@
  * names dashboard pins show, and the list, filter and lookup of the Dashboards switcher.
  */
 import type { MJDashboardEntity } from '@memberjunction/core-entities';
+import { IsEntityBoundDashboard } from '@memberjunction/dashboards-core';
 import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import type { HomeAppPinnedItem } from '@memberjunction/ng-shared';
 import { ResolveNamedRecord } from './home-agent-context';
@@ -70,8 +71,8 @@ export function FindDashboard<T extends { ID: string }>(dashboards: readonly T[]
 }
 
 /** True for a dashboard Home shows in its dashboard view: a Config dashboard. Code dashboards open in a tab. */
-export function CanShowInHome(dashboard: Pick<MJDashboardEntity, 'Type'>): boolean {
-  return dashboard.Type === 'Config';
+export function CanShowInHome(dashboard: Pick<MJDashboardEntity, 'Type'> & { UIConfigDetails?: string | null }): boolean {
+  return dashboard.Type === 'Config' && !IsEntityBoundDashboard(dashboard);
 }
 
 /** The names dashboard pins show, by pin id. A pin whose dashboard is not in `dashboards` is left out and shows its stored name. */

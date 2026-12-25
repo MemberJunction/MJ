@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ReadableFieldsTransportKey } from '@memberjunction/core';
-import type { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, ReadableFieldsTransportKey, UserInfo } from '@memberjunction/core';
 import { GraphQLDataProvider } from '../graphQLDataProvider';
 
 /**
@@ -20,6 +19,36 @@ class FieldAccessProbe extends GraphQLDataProvider {
     public Apply<T>(entityInfo: EntityInfo, row: T): T {
         return this.ApplyServerFieldAccess(entityInfo, row);
     }
+}
+
+/** {@link FieldAccessProbe} for a signed-in user, so the client-side denied set is computed for them. */
+class FieldAccessProbeAsUser extends FieldAccessProbe {
+    constructor(private readonly user: UserInfo) {
+        super();
+    }
+    public override get CurrentUser(): UserInfo {
+        return this.user;
+    }
+    /** The extra selection the provider adds to a save mutation for this entity. */
+    public TransportSelection(entityInfo: EntityInfo): string {
+        return (this as unknown as { fieldSecurityTransportSelection(e: EntityInfo): string }).fieldSecurityTransportSelection(entityInfo);
+    }
+}
+
+/**
+ * Employees with NO field security and a declared column whose source no longer exists, so it is
+ * hidden from every user: only the effective denied set names `RecordName`.
+ */
+function employeesWithHiddenDeclaredColumn(): EntityInfo {
+    const info = new EntityInfo({
+        ID: 'e', Name: 'Employees',
+        Fields: [
+            { ID: 'f-id', Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+            { ID: 'f-name', Sequence: 2, Name: 'Name', Type: 'nvarchar' },
+            { ID: 'f-rn', Sequence: 3, Name: 'RecordName', Type: 'nvarchar', IsVirtual: true, Configuration: JSON.stringify({ DeclaredColumn: { Sources: [{ Entity: 'Gone', Field: 'Name' }] } }) },
+        ],
+    });
+    return info;
 }
 
 function entityInfo(opts: { fls?: boolean } = {}): EntityInfo {
@@ -105,6 +134,22 @@ describe('ApplyServerFieldAccess — the server list is authoritative', () => {
         const out = new FieldAccessProbe().Apply(entityInfo({ fls: false }), row) as Record<string, unknown>;
 
         expect(out).toEqual({ ID: 'e-1', Name: 'Ada', Salary: 120000 });
+    });
+
+    it('without the transport key, drops a null hidden declared column from the user', () => {
+        const info = employeesWithHiddenDeclaredColumn();
+        expect(info.FieldLevelSecurityApplies).toBe(false);
+        const row: Record<string, unknown> = { ID: 'e-1', Name: 'Ada', RecordName: null };
+
+        const out = new FieldAccessProbeAsUser(new UserInfo()).Apply(info, row) as Record<string, unknown>;
+
+        expect(out).toEqual({ ID: 'e-1', Name: 'Ada' });
+    });
+
+    it('asks the server for its readable-field list on an entity with a hidden declared column', () => {
+        const probe = new FieldAccessProbeAsUser(new UserInfo());
+        expect(probe.TransportSelection(employeesWithHiddenDeclaredColumn())).toBe(ReadableFieldsTransportKey);
+        expect(probe.TransportSelection(entityInfo({ fls: false }))).toBe('');
     });
 
     it('tolerates a null or non-object row', () => {

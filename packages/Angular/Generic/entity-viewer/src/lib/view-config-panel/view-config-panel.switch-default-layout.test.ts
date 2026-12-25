@@ -47,7 +47,7 @@ function makeEntity(deniedFields: string[] = []): EntityInfo {
     ID: 'entity-1',
     Name: 'Accounts',
     DisplayNameOrName: 'Accounts',
-    GetDeniedReadFields: () => denied,
+    GetEffectiveDeniedReadFields: () => denied,
     Fields: [
       makeField({
         ID: 'f1',

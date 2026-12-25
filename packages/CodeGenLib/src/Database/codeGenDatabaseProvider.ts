@@ -1,3 +1,5 @@
+import { SQLLogging } from '../Misc/sql_logging';
+import { AlterStatements, SQLServerChangeSQL, type ColumnChange } from './declared-columns/computed-columns';
 import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
@@ -395,6 +397,11 @@ export interface BaseViewGenerationContext {
     rootFieldsSelect: string;
     /** Root ID JOIN clauses (for recursive FKs) */
     rootJoins: string;
+    /**
+     * True when the SELECT holds a declared column's SQL, or joins one. A statement the database
+     * rejects must then leave the previous view in place.
+     */
+    EmbedsDeclaredSQL?: boolean;
 }
 
 /**
@@ -476,6 +483,15 @@ export interface MaterializedColumnSpec {
     IsPrimaryKey: boolean;
 }
 
+/**
+ * Canonical join alias for the Nth ancestor table (0-based) in an IS-A child's base view
+ * (`__mj_isa_p1` is the direct parent, `__mj_isa_p2` is the grandparent, etc.).
+ * Single source of truth shared by `sql_codegen.ts` and `CodeGenDatabaseProvider`.
+ */
+export function ISAParentJoinAlias(zeroBasedParentIndex: number): string {
+    return `__mj_isa_p${zeroBasedParentIndex + 1}`;
+}
+
 export abstract class CodeGenDatabaseProvider {
     /**
      * Field-security run context (catalog snapshot + protected-role set), set once per run by
@@ -505,6 +521,15 @@ export abstract class CodeGenDatabaseProvider {
      * The database platform key (e.g., 'sqlserver', 'postgresql').
      */
     abstract get PlatformKey(): DatabasePlatform;
+
+    /**
+     * Whether a changed base view is detected by comparing its SQL text with the stored definition.
+     * Where the engine rewrites definitions, only the column names can be compared, so a change of
+     * what a column reads goes unseen.
+     */
+    public get ComparesViewText(): boolean {
+        return false;
+    }
 
     /**
      * Set up the per-platform data source for a CodeGen run: open a
@@ -587,6 +612,27 @@ export abstract class CodeGenDatabaseProvider {
      * so the provider only needs to assemble the platform-specific SQL.
      */
     abstract generateBaseView(context: BaseViewGenerationContext): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * A zero-row probe of the base view body in `context`, run right before the view DDL when the
+     * body embeds declared SQL, or null when this provider does not probe. A provider that executes
+     * each view during generation (PostgreSQL) probes; SQL Server runs its batch files later and
+     * relies on `CREATE OR ALTER VIEW` to keep the previous view.
+     */
+    public GenerateDeclaredViewProbeSQL(_context: BaseViewGenerationContext): string | null {
+        return null;
+    }
+
+    // ─── DECLARED COMPUTED COLUMNS ───────────────────────────────────────
+
+    /**
+     * Adds, replaces or drops a declared computed column, writing the statements to the run's SQL
+     * log. A replacement happens in one transaction. Throws when the database refuses it.
+     */
+    public async ApplyComputedColumnChange(pool: CodeGenConnection, change: ColumnChange, _regeneratedViews: ReadonlySet<string>): Promise<void> {
+        const sql = SQLServerChangeSQL(AlterStatements(change, this.PlatformKey, this.Dialect));
+        await SQLLogging.LogSQLAndExecute(pool, sql, `SQL text for declared computed column ${change.Schema}.${change.Table}.${change.Column}`, false, true);
+    }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
 
@@ -736,6 +782,62 @@ export abstract class CodeGenDatabaseProvider {
             return `${alias}.*`;
         }
         return columns.map((f) => `${alias}.${this.Dialect.QuoteIdentifier(f.Name)}`).join(',\n    ');
+    }
+
+    /**
+     * Generates the SQL `WHERE` clause filtering out soft-deleted rows for an entity's base view:
+     * - Emits `<alias>.__mj_DeletedAt IS NULL` when `entity.DeleteType === 'Soft'`.
+     * - For IS-A children, emits `<parentAlias>.__mj_DeletedAt IS NULL` for every ancestor in
+     *   `entity.ParentChain` whose `DeleteType === 'Soft'`, because IS-A child views join each
+     *   ancestor's base table directly (#6805 PR 1).
+     */
+    protected buildSoftDeleteWhereClause(entity: EntityInfo, alias: string, hasParentJoins: boolean): string {
+        const deletedAtCol = this.Dialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const predicates: string[] = [];
+        if (entity.DeleteType === 'Soft') {
+            predicates.push(`${alias}.${deletedAtCol} IS NULL`);
+        }
+        if (entity.IsChildType && hasParentJoins) {
+            const chain = entity.ParentChain ?? [];
+            for (let i = 0; i < chain.length; i++) {
+                if (chain[i].DeleteType === 'Soft') {
+                    predicates.push(`${ISAParentJoinAlias(i)}.${deletedAtCol} IS NULL`);
+                }
+            }
+        }
+        if (predicates.length === 0) {
+            return '';
+        }
+        return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
+    }
+
+    /**
+     * For a Hard IS-A parent in a mixed-delete-type family (deprecated warning in 6.x),
+     * returns all Soft-delete IS-A descendants ordered deepest-first (leaves before intermediate
+     * parents) so the Hard parent's delete routine can physically remove soft-deleted descendant
+     * rows before deleting the Hard parent row without triggering an FK violation (#6805 PR 1).
+     */
+    protected getSoftISADescendantsBottomUp(entity: EntityInfo): EntityInfo[] {
+        if (entity.DeleteType !== 'Hard' || !entity.IsParentType) {
+            return [];
+        }
+        const byDepth: Array<{ entity: EntityInfo; depth: number }> = [];
+        const visited = new Set<string>([entity.ID]);
+        const queue: Array<{ entity: EntityInfo; depth: number }> = (entity.ChildEntities ?? []).map(c => ({ entity: c, depth: 1 }));
+        while (queue.length > 0) {
+            const current = queue.shift()!;
+            if (visited.has(current.entity.ID)) continue;
+            visited.add(current.entity.ID);
+            if (current.entity.DeleteType === 'Soft') {
+                byDepth.push(current);
+            }
+            for (const child of current.entity.ChildEntities ?? []) {
+                queue.push({ entity: child, depth: current.depth + 1 });
+            }
+        }
+        return byDepth
+            .sort((a, b) => b.depth - a.depth || (a.entity.Name < b.entity.Name ? -1 : a.entity.Name > b.entity.Name ? 1 : 0))
+            .map(entry => entry.entity);
     }
 
     /**
@@ -2325,6 +2427,8 @@ export abstract class CodeGenDatabaseProvider {
          *  so it cannot be created against a missing or stale view. */
         ftsSQL: string;
         viewPermSQL: string;
+        /** Probe from {@link GenerateDeclaredViewProbeSQL}; a failure leaves the existing view in place. */
+        viewProbeSQL?: string | null;
         willRegenerate?: Set<string>;
         OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult>;
@@ -2611,7 +2715,7 @@ export interface PhasedExecutionResult {
     /** Which phase failed. Null when `success` is true. `fulltext-generate`
      *  is the caller-side failure to GENERATE the full-text DDL, as distinct
      *  from `fulltext`, the provider's failure to EXECUTE it. */
-    phase: 'tvf' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
+    phase: 'tvf' | 'view-probe' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
     /** Underlying error when `success` is false. */
     error?: Error;
 }

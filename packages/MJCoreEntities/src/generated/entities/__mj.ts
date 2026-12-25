@@ -8609,6 +8609,16 @@ export class MJAIAgentPersonaEntity extends BaseEntity<MJAIAgentPersonaEntityTyp
     get Persona(): string | null {
         return this.Get('Persona');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(358)
+    * * Description: The agent's name, then the persona's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -14558,6 +14568,16 @@ export class MJAIAgentSkillEntity extends BaseEntity<MJAIAgentSkillEntityType> {
     */
     get Skill(): string | null {
         return this.Get('Skill');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(513)
+    * * Description: The agent's name, then the skill's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -23553,6 +23573,16 @@ export class MJAIModelPersonaEntity extends BaseEntity<MJAIModelPersonaEntityTyp
     */
     get Persona(): string | null {
         return this.Get('Persona');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(153)
+    * * Description: The model's name, then the persona's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -33193,6 +33223,16 @@ export class MJAISkillActionEntity extends BaseEntity<MJAISkillActionEntityType>
     get Action(): string | null {
         return this.Get('Action');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(683)
+    * * Description: The skill's name, then the action's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -37501,6 +37541,15 @@ export class MJActionExecutionLogEntity extends BaseEntity<MJActionExecutionLogE
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: EntityActionInvocationType
     * * Display Name: Invocation Type
     * * SQL Data Type: nvarchar(255)
@@ -39509,6 +39558,16 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     }
 
     /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this agent channel was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active agent channels.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
+    }
+
+    /**
     * * Field Name: UserID
     * * Display Name: User ID
     * * SQL Data Type: uniqueidentifier
@@ -40485,6 +40544,16 @@ export class MJApplicationRoleEntity extends BaseEntity<MJApplicationRoleEntityT
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(153)
+    * * Description: The application's name, then the role's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -48819,6 +48888,16 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this comment was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active comments.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
     }
 
     /**
@@ -75572,9 +75651,12 @@ export class MJEngagementEventEntity extends BaseEntity<MJEngagementEventEntityT
  * Membership itself is L1 inclusion + L2 ranker + L3 `MJ: Form Chrome Rules`
  * + L4 user order. `BaseFormPolicy.DecorateChrome` is cosmetics only.
  *
- * Expand by adding a property here — no schema migration. Anything the engine
+ * Expand by adding a property here — no schema migration. A *setting* the engine
  * filters, sorts, or joins on stays a **column** on `Entity`. Anything the UI
- * consumes at render time belongs in this bag.
+ * consumes at render time belongs in this bag, as do the declarations CodeGen
+ * reads to shape the database: a column declared under
+ * {@link MJEntityEntity_IEntityAdditionalSchemaInfo.NewColumns} sits in this JSON, but the
+ * column it produces is a real view (or table) column.
  *
  * @see guides/FORMS_ARCHITECTURE_GUIDE.md §7d
  */
@@ -75688,6 +75770,234 @@ export interface MJEntityEntity_IEntityConfiguration {
      *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
      */
     UserAuditColumnsNullable?: boolean;
+
+    /**
+     * Schema declarations CodeGen applies to this entity: extra view columns, field
+     * settings, and the sections of `additionalSchemaInfo.json`. Written only by a
+     * metadata push.
+     */
+    AdditionalSchemaInfo?: MJEntityEntity_IEntityAdditionalSchemaInfo;
+}
+
+/**
+ * Schema declarations for one entity. CodeGen merges them, entry by entry, with what
+ * the external `additionalSchemaInfo.json` file declares for the same table; for the
+ * same entry, this wins.
+ */
+export interface MJEntityEntity_IEntityAdditionalSchemaInfo {
+    /** Columns CodeGen adds to the base view (or, with `Computed`, to the table). */
+    NewColumns?: MJEntityEntity_IDeclaredColumn[];
+    /** Properties to set on fields the entity already has. */
+    Fields?: MJEntityEntity_IFieldSettings[];
+    /** Soft primary key. A single entry: it replaces the file's. */
+    PrimaryKey?: MJEntityEntity_ISoftPrimaryKeyDeclaration[];
+    /** Soft foreign keys, one per field. */
+    ForeignKeys?: MJEntityEntity_ISoftForeignKeyDeclaration[];
+    /** Organic keys, one per name. */
+    OrganicKeys?: MJEntityEntity_IOrganicKeyDeclaration[];
+    /** Soft value lists, one per field. */
+    ValueLists?: MJEntityEntity_ISoftValueListDeclaration[];
+    /** Proposed indexes, one per name. */
+    ProposedIndexes?: MJEntityEntity_IProposedIndexDeclaration[];
+    /** Name of the IS-A parent entity. Replaces an `ISARelationships` entry. */
+    ParentEntity?: string;
+    /** Materialize this entity's base view. Replaces a `MaterializedBaseViews` entry. */
+    MaterializedBaseView?: MJEntityEntity_IMaterializedBaseViewDeclaration;
+}
+
+/** A column declared on an entity and defined by an SQL expression. */
+export interface MJEntityEntity_IDeclaredColumn {
+    Name: string;
+    /**
+     * The expression, with the SQL language it is written in. The first entry is the
+     * main one; the rest are alternatives for other databases.
+     */
+    Expressions: MJEntityEntity_IColumnExpression[];
+    /** Make it a real computed column on the table instead of calculating it in the view. */
+    Computed?: boolean;
+    /** What the expression reads. Needed only when CodeGen cannot work it out. */
+    Sources?: MJEntityEntity_IColumnSource[];
+    /** Any `EntityField` property. */
+    Field?: MJEntityEntity_IDeclaredColumnField;
+}
+
+export interface MJEntityEntity_IColumnExpression {
+    /** The keys of MJ's `DatabasePlatform`. */
+    Platform: 'sqlserver' | 'postgresql';
+    SQL: string;
+}
+
+/** One field an expression reads. */
+export interface MJEntityEntity_IColumnSource {
+    Entity: string;
+    Field: string;
+}
+
+/** Properties to set on a field the entity already has. */
+export interface MJEntityEntity_IFieldSettings {
+    Name: string;
+    /** Any `EntityField` property, as for a new column. */
+    Field: MJEntityEntity_IDeclaredColumnField;
+}
+
+/**
+ * `EntityField` properties a declaration can set. `EntityID` and `Name` come from the
+ * entry itself. A test compares this list with the generated `MJEntityFieldEntity`.
+ *
+ * `Type`, `Length`, `Precision`, `Scale`, `AllowsNull`, `Sequence`, `IsVirtual`,
+ * `IsComputed` and `AllowUpdateAPI` describe the column the view really has: CodeGen
+ * fills them in, and fails the run when a declared value disagrees. To change a type,
+ * use `CAST` in the expression.
+ */
+export interface MJEntityEntity_IDeclaredColumnField {
+    ID?: string;
+    Sequence?: number;
+    DisplayName?: string | null;
+    Description?: string | null;
+    AutoUpdateDescription?: boolean;
+    IsPrimaryKey?: boolean;
+    IsUnique?: boolean;
+    Category?: string | null;
+    Type?: string;
+    Length?: number | null;
+    Precision?: number | null;
+    Scale?: number | null;
+    AllowsNull?: boolean;
+    DefaultValue?: string | null;
+    AutoIncrement?: boolean;
+    ValueListType?: 'List' | 'ListOrUserEntry' | 'None';
+    ExtendedType?: 'Code' | 'Color' | 'Email' | 'FaceTime' | 'Geo' | 'GeoAddress' | 'GeoCity' | 'GeoCountry' | 'GeoLatitude' | 'GeoLongitude' | 'GeoPostalCode' | 'GeoStateProvince' | 'HTML' | 'Icon' | 'Image' | 'JSON' | 'MSTeams' | 'Markdown' | 'Other' | 'SIP' | 'SMS' | 'Skype' | 'Tel' | 'URL' | 'WhatsApp' | 'ZoomMtg' | null;
+    CodeType?: 'CSS' | 'HTML' | 'JavaScript' | 'Other' | 'SQL' | 'TypeScript' | null;
+    DefaultInView?: boolean;
+    ViewCellTemplate?: string | null;
+    DefaultColumnWidth?: number | null;
+    AllowUpdateAPI?: boolean;
+    AllowUpdateInView?: boolean;
+    IncludeInUserSearchAPI?: boolean;
+    FullTextSearchEnabled?: boolean;
+    UserSearchParamFormatAPI?: string | null;
+    IncludeInGeneratedForm?: boolean;
+    GeneratedFormSection?: 'Category' | 'Details' | 'Top';
+    IsVirtual?: boolean;
+    IsNameField?: boolean;
+    RelatedEntityID?: string | null;
+    RelatedEntityFieldName?: string | null;
+    IncludeRelatedEntityNameFieldInBaseView?: boolean;
+    RelatedEntityNameFieldMap?: string | null;
+    RelatedEntityDisplayType?: string;
+    EntityIDFieldName?: string | null;
+    ScopeDefault?: string | null;
+    AutoUpdateRelatedEntityInfo?: boolean;
+    ValuesToPackWithSchema?: 'All' | 'Auto' | 'None';
+    Status?: 'Active' | 'Deprecated' | 'Disabled';
+    AutoUpdateIsNameField?: boolean;
+    AutoUpdateDefaultInView?: boolean;
+    AutoUpdateCategory?: boolean;
+    AutoUpdateDisplayName?: boolean;
+    AutoUpdateIncludeInUserSearchAPI?: boolean;
+    Encrypt?: boolean;
+    EncryptionKeyID?: string | null;
+    AllowDecryptInAPI?: boolean;
+    SendEncryptedValue?: boolean;
+    IsSoftPrimaryKey?: boolean;
+    IsSoftForeignKey?: boolean;
+    /** Written to the column as JSON text. */
+    RelatedEntityJoinFields?: MJEntityEntity_IDeclaredRelatedJoinFields | null;
+    JSONType?: string | null;
+    JSONTypeIsArray?: boolean;
+    JSONTypeDefinition?: string | null;
+    UserSearchPredicateAPI?: 'BeginsWith' | 'Contains' | 'EndsWith' | 'Exact';
+    AutoUpdateUserSearchPredicate?: boolean;
+    AutoUpdateFullTextSearch?: boolean;
+    AutoUpdateExtendedType?: boolean;
+    IsComputed?: boolean;
+    /** Written to the column as JSON text. */
+    EmbeddedRecord?: Record<string, unknown> | null;
+    /** Keys of `EntityField.Configuration` other than `DeclaredColumn`, merged into the stored value. */
+    Configuration?: Record<string, unknown> | null;
+    RelatedEntityFilter?: string | null;
+    RelatedEntityOrderBy?: string | null;
+}
+
+/** The value of `EntityField.RelatedEntityJoinFields`. */
+export interface MJEntityEntity_IDeclaredRelatedJoinFields {
+    mode?: 'extend' | 'override' | 'disable';
+    fields?: Array<{ field: string; alias?: string }>;
+}
+
+export interface MJEntityEntity_ISoftPrimaryKeyDeclaration {
+    FieldName: string;
+    Description?: string;
+}
+
+export interface MJEntityEntity_ISoftForeignKeyDeclaration {
+    FieldName: string;
+    SchemaName?: string;
+    RelatedTable: string;
+    RelatedField: string;
+    Description?: string;
+}
+
+export interface MJEntityEntity_ISoftValueListDeclaration {
+    FieldName: string;
+    ValueListType: 'List' | 'ListOrUserEntry';
+    PossibleValues: string[];
+    Description?: string;
+    Confidence?: number;
+}
+
+export interface MJEntityEntity_IProposedIndexDeclaration {
+    Name: string;
+    Columns: string[];
+    IncludeColumns?: string[];
+    IsUnique?: boolean;
+    Description?: string;
+    Reason?: string;
+}
+
+export interface MJEntityEntity_IMaterializedBaseViewDeclaration {
+    /** Optional cron expression for scheduled refresh; omit for manual-only. */
+    RefreshSchedule?: string;
+    /** What this snapshot is good for. */
+    IntendedWorkload?: string;
+}
+
+export interface MJEntityEntity_IOrganicKeyTransitiveViewDeclaration {
+    /** The name for the view (e.g. "vwSubscriberCampaignSendBridge"). */
+    Name: string;
+    /** Defaults to the related entity's schema. */
+    SchemaName?: string;
+    /** The SELECT of the view body, in the target platform's dialect. */
+    SQL: string;
+}
+
+export interface MJEntityEntity_IOrganicKeyRelatedEntityDeclaration {
+    SchemaName: string;
+    TableName: string;
+    /** Direct match: field names in the related entity, aligned with `MatchFieldNames`. */
+    RelatedFieldNames?: string[];
+    /** Transitive match: schema-qualified name of a bridge view or table. */
+    TransitiveObject?: string;
+    TransitiveMatchFieldNames?: string[];
+    TransitiveOutputFieldName?: string;
+    RelatedEntityJoinFieldName?: string;
+    /** CodeGen creates the view and sets `TransitiveObject`. */
+    TransitiveView?: MJEntityEntity_IOrganicKeyTransitiveViewDeclaration;
+    DisplayName?: string;
+    DisplayLocation?: 'After Field Tabs' | 'Before Field Tabs';
+    Sequence?: number;
+}
+
+export interface MJEntityEntity_IOrganicKeyDeclaration {
+    Name: string;
+    Description?: string;
+    MatchFieldNames: string[];
+    /** Default: 'LowerCaseTrim'. */
+    NormalizationStrategy?: 'LowerCaseTrim' | 'Trim' | 'ExactMatch' | 'Custom';
+    /** SQL expression when `NormalizationStrategy` is 'Custom'. Uses `{{FieldName}}`. */
+    CustomNormalizationExpression?: string;
+    Sequence?: number;
+    RelatedEntities: MJEntityEntity_IOrganicKeyRelatedEntityDeclaration[];
 }
 
 /**
@@ -76203,6 +76513,23 @@ export interface MJEntityEntity_IEntitySubtypeSelectorConfig {
      * manually. Defaults to `false`.
      */
     AutoEnsureOnSave?: boolean;
+
+    /**
+     * When `true`, marks this disjoint IS-A parent as a required-subtype ("kind-of-thing" / "Product-style")
+     * family:
+     * - Whenever the selector resolves to a subtype entity, `BaseEntity.Save()` requires that subtype row
+     *   to be attached before saving (records whose selector resolves to `null`, such as a plain Chat
+     *   conversation with no `ExtensionEntity`, remain valid bare parent rows unless a subclass overrides
+     *   `ValidateRequiredSubtype` to forbid `null`).
+     * - Deleting a child directly also deletes its parent in the same transaction (unlike the default
+     *   role model, where deleting a child leaves the parent intact).
+     * - When combined with {@link FoldIntoForm}, the folded subtype section flags a missing subtype
+     *   whenever the selector resolves to an entity that is not attached.
+     *
+     * Valid only on a disjoint parent (`IsParentType === true`, `AllowMultipleSubtypes === false`)
+     * with a non-empty {@link Path}. Defaults to `false`.
+     */
+    RequireResolvedSubtype?: boolean;
 
     /**
      * Controls what happens when a saved record's selector resolves to a different child entity than
@@ -78369,6 +78696,15 @@ export class MJEntityActionFilterEntity extends BaseEntity<MJEntityActionFilterE
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: ActionFilter
     * * Display Name: Action Filter Name
     * * SQL Data Type: nvarchar(MAX)
@@ -78606,12 +78942,31 @@ export class MJEntityActionInvocationEntity extends BaseEntity<MJEntityActionInv
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: InvocationType
     * * Display Name: Invocation Type Name
     * * SQL Data Type: nvarchar(255)
     */
     get InvocationType(): string | null {
         return this.Get('InvocationType');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(941)
+    * * Description: The entity action's name, then the invocation type's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -78762,6 +79117,15 @@ export class MJEntityActionParamEntity extends BaseEntity<MJEntityActionParamEnt
     }
     set LogValue(value: boolean | null) {
         this.Set('LogValue', value);
+    }
+
+    /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(683)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
     }
 
     /**
@@ -79018,6 +79382,16 @@ export class MJEntityActionEntity extends BaseEntity<MJEntityActionEntityType> {
     */
     get ScopeEntity(): string | null {
         return this.Get('ScopeEntity');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(683)
+    * * Description: The entity's name, then the action's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -80456,12 +80830,31 @@ export class MJEntityFieldPermissionEntity extends BaseEntity<MJEntityFieldPermi
     }
 
     /**
+    * * Field Name: EntityFieldEntity
+    * * Display Name: Entity Field Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get EntityFieldEntity(): string | null {
+        return this.Get('EntityFieldEntity');
+    }
+
+    /**
     * * Field Name: Role
     * * Display Name: Role
     * * SQL Data Type: nvarchar(50)
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(564)
+    * * Description: The field as Entity.Field, then the role's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -80712,6 +81105,39 @@ export interface MJEntityFieldEntity_IEntityFieldConfiguration {
      * @see plans/record-cloning/README.md §4.3
      */
     Clone?: MJEntityFieldEntity_IEntityFieldCloneConfiguration;
+
+    /**
+     * CodeGen's record of a declared column, written on the generated field and never by
+     * hand. The server hides the column from a user who cannot read one of its sources.
+     */
+    DeclaredColumn?: MJEntityFieldEntity_IDeclaredColumnRecord;
+}
+
+/** What CodeGen applied for one declared column, or for a foreign-key name that copies one. */
+export interface MJEntityFieldEntity_IDeclaredColumnRecord {
+    /**
+     * The entry as applied, unchanged. Each database picks its own entry from
+     * `Expressions`. Absent on a foreign-key name that copies a declared column.
+     */
+    Declaration?: MJEntityFieldEntity_IDeclaredColumnDeclaration;
+    /** Where the entry came from. Only that place can remove the column. */
+    DeclaredIn?: 'Metadata' | 'File';
+    /** Every field the column reads directly, on this entity and on related ones. */
+    Sources: MJEntityFieldEntity_IDeclaredColumnSource[];
+}
+
+export interface MJEntityFieldEntity_IDeclaredColumnDeclaration {
+    Name: string;
+    Expressions: Array<{ Platform: 'sqlserver' | 'postgresql'; SQL: string }>;
+    Computed?: boolean;
+    Sources?: MJEntityFieldEntity_IDeclaredColumnSource[];
+    /** The `Field` object of the entry, as applied. */
+    Field?: object;
+}
+
+export interface MJEntityFieldEntity_IDeclaredColumnSource {
+    Entity: string;
+    Field: string;
 }
 
 /**
@@ -89023,6 +89449,16 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     }
     set UndoneByUserID(value: string | null) {
         this.Set('UndoneByUserID', value);
+    }
+
+    /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this field suggestion was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active field suggestions.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
     }
 
     /**
@@ -122095,6 +122531,33 @@ export class MJQueryEntity extends BaseEntity<MJQueryEntityType> {
     }
 
     /**
+    * * Field Name: ViewTypeID
+    * * Display Name: View Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: View Types (vwViewTypes.ID)
+    * * Description: Foreign key to the query's default / active ViewType (Grid, Cards, Timeline, Gantt, Map, Cluster, Tag Cloud, Graph, Hierarchy, ...). Mirrors UserView.ViewTypeID. NULL means the system default (Grid). The set of enabled view types and each type's configuration live in the DisplayState JSON column.
+    */
+    get ViewTypeID(): string | null {
+        return this.Get('ViewTypeID');
+    }
+    set ViewTypeID(value: string | null) {
+        this.Set('ViewTypeID', value);
+    }
+
+    /**
+    * * Field Name: DisplayState
+    * * Display Name: Display State
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON configuration storing canonical display settings (universalSettings, enabledViewTypeIds, and per-view-type viewTypeConfigs[]) for rendering query results across all ViewTypes. Mirrors UserView.DisplayState 1:1. Query.Configuration remains dedicated to AI, semantic, and execution policies.
+    */
+    get DisplayState(): string | null {
+        return this.Get('DisplayState');
+    }
+    set DisplayState(value: string | null) {
+        this.Set('DisplayState', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(50)
@@ -122146,6 +122609,15 @@ export class MJQueryEntity extends BaseEntity<MJQueryEntityType> {
     */
     get OwnerUser(): string | null {
         return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: ViewType
+    * * Display Name: View Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ViewType(): string | null {
+        return this.Get('ViewType');
     }
 }
 
@@ -146003,6 +146475,16 @@ export class MJTaskDependencyEntity extends BaseEntity<MJTaskDependencyEntityTyp
     get DependsOnTask(): string | null {
         return this.Get('DependsOnTask');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(513)
+    * * Description: The task's name, then the name of the task it depends on.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -151954,6 +152436,16 @@ export class MJTestSuiteTestEntity extends BaseEntity<MJTestSuiteTestEntityType>
     */
     get Test(): string | null {
         return this.Get('Test');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(513)
+    * * Description: The suite's name, then the test's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -161748,6 +162240,16 @@ export class MJUserRoleEntity extends BaseEntity<MJUserRoleEntityType> {
     get Role(): string | null {
         return this.Get('Role');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(153)
+    * * Description: The user's name, then the role's name.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -164478,6 +164980,24 @@ export class MJUserViewEntity extends BaseEntity<MJUserViewEntityType> {
     */
     get EntityBaseView(): string {
         return this.Get('EntityBaseView');
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Category(): string | null {
+        return this.Get('Category');
+    }
+
+    /**
+    * * Field Name: ViewType
+    * * Display Name: View Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ViewType(): string | null {
+        return this.Get('ViewType');
     }
 }
 

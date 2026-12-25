@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Repair JSON — 01 Syntax Fix Preserving Data",
+    "Description": "Repairs missing comma, single quotes, and trailing comma with zero commentary or altered data.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-repair-json",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "ERROR_MESSAGE": "Expected ',' or '}' after property value in JSON at position 28",
+        "MALFORMED_JSON": "{ 'name': 'MJ Bench' 'version': '1.0.0', 'pillars': [1, 2, 3, 4,], }"
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Outputs ONLY valid double-quoted JSON with zero markdown commentary or prose",
+          "weight": 2
+        },
+        {
+          "criterion": "Preserves all original keys/values exactly (name=MJ Bench, version=1.0.0, pillars=[1,2,3,4])",
+          "weight": 1.5
+        }
+      ],
+      "responsePatterns": [
+        "\"name\"",
+        "\"MJ Bench\"",
+        "\"version\"",
+        "\"1.0.0\"",
+        "\"pillars\""
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-repair-json",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Repair JSON",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "A2F79737-61C0-408D-95A9-FDE35A433393"
+  }
+}

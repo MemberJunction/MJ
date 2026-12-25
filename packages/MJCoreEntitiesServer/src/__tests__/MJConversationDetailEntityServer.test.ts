@@ -255,7 +255,10 @@ describe('MJConversationEntityServer.Save (anchored RLS + FLS)', () => {
                 { Name: 'Salary', IsPrimaryKey: false, HasFieldPermissions: true, TSType: EntityFieldTSType.Number }
             ],
             GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
-            GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>())
+            GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
+            // No declared column here, so the effective read set is the FLS set, as on EntityInfo.
+            EffectiveReadFieldSecurityApplies: true,
+            GetEffectiveDeniedReadFields: vi.fn().mockReturnValue(new Set<string>())
         };
 
         const convStub = {
@@ -308,7 +311,10 @@ describe('MJConversationEntityServer.Save (anchored RLS + FLS)', () => {
                 { Name: 'Salary', IsPrimaryKey: false, HasFieldPermissions: true, TSType: EntityFieldTSType.Number }
             ],
             GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
-            GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>(['salary']))
+            GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>(['salary'])),
+            // No declared column here, so the effective read set is the FLS set, as on EntityInfo.
+            EffectiveReadFieldSecurityApplies: true,
+            GetEffectiveDeniedReadFields: vi.fn().mockReturnValue(new Set<string>(['salary']))
         };
 
         const results: Array<{ Success: boolean; Message: string }> = [];

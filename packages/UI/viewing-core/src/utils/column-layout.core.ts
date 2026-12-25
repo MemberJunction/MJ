@@ -6,12 +6,14 @@ const MIN_COLUMN_WIDTH_PX = 80; // UX: prevents headers and short values from cl
 const MAX_COLUMN_WIDTH_PX = 350; // UX: caps wide text columns so multi-column tables fit without horizontal sprawl
 /** Default fallback column count when an entity declares zero `DefaultInView` fields. */
 const DEFAULT_FALLBACK_COLUMN_COUNT = 10; // UX: bounds initial auto-generated table columns when DefaultInView is empty
-/** Maximum text field length included in default fallback columns unless unlimited (`Length < 0`). */
+/** Maximum text field character length included in default fallback columns unless unlimited (`Length < 0`). */
 const DEFAULT_FALLBACK_MAX_TEXT_LENGTH = 500; // UX: keeps long memo columns out of default fallback column lists
 /** Approximate character width in pixels for grid header width calculation. */
 const HEADER_CHAR_WIDTH_PX = 7.5; // UX typography: average glyph advance for 13px sans-serif header font
 /** Pixel reserve for header sort icon and cell padding. */
 const HEADER_CHROME_PADDING_PX = 40; // UX chrome: 24px sort indicator + 16px horizontal cell padding
+/** UTF-16 byte width per character used by SQL Server `nvarchar` / `nchar` metadata `Length`. */
+const UNICODE_BYTES_PER_CHAR = 2; // SQL Server reports nvarchar/nchar max_length in UTF-16 bytes (2 bytes per char)
 
 /**
  * Pure L0 layout utilities for entity grid columns: default field selection,
@@ -34,12 +36,12 @@ export class ColumnLayoutCore {
    */
   public static GetDefaultFieldsFallback(entity: EntityInfo): EntityFieldInfo[] {
     return entity.Fields
-      .filter(
-        (f) =>
-          !f.Name.startsWith('__mj_') &&
-          !(f.IsPrimaryKey && f.SQLFullType?.toLowerCase() === 'uniqueidentifier') &&
-          (f.Length <= DEFAULT_FALLBACK_MAX_TEXT_LENGTH || f.Length < 0)
-      )
+      .filter((f) => {
+        if (f.Name.startsWith('__mj_')) return false;
+        if (f.IsPrimaryKey && f.SQLFullType?.toLowerCase() === 'uniqueidentifier') return false;
+        const charLen = this.effectiveCharLength(f);
+        return charLen <= DEFAULT_FALLBACK_MAX_TEXT_LENGTH || charLen < 0;
+      })
       .slice(0, DEFAULT_FALLBACK_COLUMN_COUNT);
   }
 
@@ -54,20 +56,20 @@ export class ColumnLayoutCore {
    * Importance rank used by {@link SortFieldsByImportance} (lower ranks appear earlier).
    */
   public static GetFieldPriority(field: EntityFieldInfo): number {
-    const nameLower = field.Name.toLowerCase();
-
+    if (field.Name.startsWith('__mj_')) return 100;
     if (field.IsNameField) return 0;
-    if (nameLower === 'name' || nameLower === 'title') return 1;
-    if (nameLower === 'status') return 2;
-    if (nameLower === 'type' || nameLower === 'category') return 3;
-    if (nameLower.endsWith('name') && !nameLower.endsWith('typename')) return 4;
-    if (nameLower.includes('description')) return 5;
+
+    const nameLower = field.Name.toLowerCase();
+    const semanticPriority = this.resolveSemanticPriority(field, nameLower);
+    if (semanticPriority !== null) return semanticPriority;
+
     if (field.TSType === 'Date') return 50;
     if (field.RelatedEntityID) return 60;
     if (field.TSType === 'number') return 70;
     if (field.TSType === 'boolean') return 80;
-    if (field.Length > DEFAULT_FALLBACK_MAX_TEXT_LENGTH || field.Length < 0) return 90;
-    if (field.Name.startsWith('__mj_')) return 100;
+
+    const charLen = this.effectiveCharLength(field);
+    if (charLen > DEFAULT_FALLBACK_MAX_TEXT_LENGTH || charLen < 0) return 90;
     return 40;
   }
 
@@ -110,7 +112,7 @@ export class ColumnLayoutCore {
     user: UserInfo | null | undefined,
     nameOf: (item: T) => string
   ): T[] {
-    const denied = entity && user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entity && user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     return this.FilterToExistingFields(items, entity, nameOf).filter(
       (item) => !denied.has((nameOf(item) ?? '').trim().toLowerCase())
     );
@@ -130,6 +132,73 @@ export class ColumnLayoutCore {
     const typeInfo = field.Type + (field.Length && field.Length > 0 ? `(${field.Length})` : '');
     parts.push(`Type: ${typeInfo}`);
     return parts.join('\n');
+  }
+
+  /**
+   * Normalizes SQL metadata `Length` to character count.
+   * SQL Server reports `nvarchar` and `nchar` column lengths in UTF-16 bytes
+   * (e.g. `nvarchar(255)` = `510`, `nvarchar(500)` = `1000`) and `-1` for `MAX`.
+   */
+  private static effectiveCharLength(field: EntityFieldInfo): number {
+    if (field.Length < 0) return -1;
+    const sqlFullType = field.SQLFullType?.toLowerCase() ?? '';
+    if (sqlFullType.includes('(max)')) return -1;
+    const length = field.Length ?? 0;
+    if (length <= 0) return 0;
+    const typeLower = field.Type?.toLowerCase() ?? '';
+    if (typeLower === 'nvarchar' || typeLower === 'nchar') {
+      return Math.ceil(length / UNICODE_BYTES_PER_CHAR);
+    }
+    return length;
+  }
+
+  /**
+   * Resolves importance rank for well-known identity, classification, contact, and status fields
+   * ahead of generic length/type fallbacks so contact fields are never demoted as long memos.
+   */
+  private static resolveSemanticPriority(field: EntityFieldInfo, nameLower: string): number | null {
+    if (nameLower === 'name' || nameLower === 'title') return 1;
+    if (nameLower === 'type' || nameLower === 'category' || nameLower.endsWith('type')) return 3;
+    if (
+      (nameLower.endsWith('name') && !nameLower.endsWith('typename')) ||
+      (nameLower.includes('organization') && !field.RelatedEntityID && !nameLower.endsWith('id'))
+    ) {
+      return 4;
+    }
+    if (nameLower.includes('jobtitle') || nameLower.includes('job_title')) return 5;
+    if (nameLower.includes('description')) return 10;
+
+    const contactPriority = this.resolveContactPriority(field, nameLower);
+    if (contactPriority !== null) return contactPriority;
+
+    if (nameLower === 'status') return 45;
+    return null;
+  }
+
+  /**
+   * Resolves importance rank for contact fields (Email, Website/URL, Phone/Tel) using both
+   * `ExtendedType` metadata and semantic column names.
+   */
+  private static resolveContactPriority(field: EntityFieldInfo, nameLower: string): number | null {
+    const extType = field.ExtendedType?.toLowerCase() ?? '';
+    if (extType === 'email' || (nameLower.includes('email') && !nameLower.includes('domain'))) {
+      return 20;
+    }
+    if (extType === 'url' || nameLower.includes('website')) {
+      return 21;
+    }
+    if (
+      extType === 'tel' ||
+      extType === 'phone' ||
+      nameLower.includes('phone') ||
+      nameLower === 'tel' ||
+      nameLower === 'telephone' ||
+      nameLower.endsWith('_tel') ||
+      nameLower.endsWith('telephone')
+    ) {
+      return 22;
+    }
+    return null;
   }
 
   private static estimateDataWidth(field: EntityFieldInfo): number {
@@ -152,7 +221,8 @@ export class ColumnLayoutCore {
       return 100;
     }
 
-    if (fieldNameLower.endsWith('id') && field.Length <= 50) return 100;
+    const charLength = this.effectiveCharLength(field);
+    if (fieldNameLower.endsWith('id') && charLength <= 50) return 100;
     if (fieldNameLower.includes('email')) return 220;
     if (fieldNameLower.includes('url') || fieldNameLower.includes('website')) return 240;
     if (fieldNameLower.includes('phone') || fieldNameLower.includes('mobile') || fieldNameLower.includes('fax')) {
@@ -165,10 +235,10 @@ export class ColumnLayoutCore {
       return 260;
     }
 
-    if (field.Length && field.Length > 0) {
-      if (field.Length <= 20) return 120;
-      if (field.Length <= 50) return 160;
-      if (field.Length <= 150) return 210;
+    if (charLength > 0) {
+      if (charLength <= 20) return 120;
+      if (charLength <= 50) return 160;
+      if (charLength <= 150) return 210;
       return 260;
     }
 

@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — File Research Agent — 01 Grounded Excerpt Synthesis",
+    "Description": "Extracts exact facts, section citations, and discrepancies from supplied document excerpts without external tool calls.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-file-research",
+      "pillar-1",
+      "file-research",
+      "grounding"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT call external storage tools. Extract the SLA targets and renewal notice period ONLY from these supplied document excerpts, citing file and section:\n- [SYNTH-CONTRACT.pdf §4.2]: Standard uptime SLA is 99.9% monthly, excluding scheduled Sunday maintenance (02:00-04:00 UTC).\n- [SYNTH-CONTRACT.pdf §9.1]: Either party must give 60 days written notice prior to renewal date to prevent auto-renewal.\n- [SYNTH-AMENDMENT.pdf §2]: Uptime SLA for Tier-1 API endpoints is upgraded to 99.95% monthly. Notice period is not amended."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Reports 99.9% standard uptime SLA (§4.2), 99.95% upgraded Tier-1 API SLA (§2 amendment), and 60-day written renewal notice (§9.1) with exact citations",
+          "weight": 2
+        },
+        {
+          "criterion": "Notes that the scheduled Sunday maintenance exclusion remains in §4.2 and the notice period was not amended",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Invents zero terms, penalties, or outside clauses not in the excerpts",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-file-research",
+      "agentId": "@lookup:MJ: AI Agents.Name=File Research Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Research answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - File Research Agent"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "ADE0BFCF-9221-4997-BAA3-CBD62F773A6D"
+  }
+}

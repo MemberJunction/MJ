@@ -55,7 +55,7 @@ export function WithheldColumnNames(
     const deniedOf = (entity: EntityInfo): Set<string> => {
         let denied = deniedByEntity.get(entity);
         if (!denied) {
-            denied = entity.FieldLevelSecurityApplies ? entity.GetDeniedReadFields(user) : new Set<string>();
+            denied = entity.EffectiveReadFieldSecurityApplies ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
             deniedByEntity.set(entity, denied);
         }
         return denied;

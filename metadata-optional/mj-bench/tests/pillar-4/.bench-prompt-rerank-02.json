@@ -1,0 +1,75 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Rerank Documents — 02 Technical Relevance",
+    "Description": "Ranks the PostgreSQL migration note first for a migration parity query.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-rerank-documents",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "query": "What should I verify before opening a PR that adds a SQL migration?",
+        "documents": "[0] Team offsite catering is ordered for next Friday.\n[1] Every PR adding a SQL migration must also ship its paired migrations-pg PostgreSQL counterpart.\n[2] Jordan prefers dark mode in Explorer.",
+        "topK": 2
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns ONLY a JSON array of 2 items sorted descending with index 1 ranked first",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "\"index\": 1",
+        "\"score\""
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-rerank-documents",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Rerank Documents",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "6B9C363A-E744-4EF7-B781-384318B701FE"
+  }
+}

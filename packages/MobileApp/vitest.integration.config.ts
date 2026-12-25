@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url';
  *
  * Unlike the unit config (vitest.config.ts), these tests do NOT mock
  * @memberjunction/core — they exercise the real data/service layer against a
- * live MJAPI (GraphQL at http://localhost:4001/graphql). The suite is gated on
- * `MJ_TEST_JWT`: with no token (or an unreachable backend) every describe block
- * skips gracefully, so this config is safe to run in CI.
+ * live MJAPI (default GraphQL at http://localhost:4000/graphql, override with
+ * `EXPO_PUBLIC_MJ_GRAPHQL_URL`). The suite is gated on `MJ_TEST_JWT`:
+ * - Unset (default): skips cleanly so runs without a backend stay green.
+ * - Unset + `MJ_TEST_REQUIRE_LIVE=1`: `globalSetup` fails fast with diagnostics.
+ * - Set + MJAPI unreachable: `globalSetup` fails fast (<=5s) instead of hanging.
  *
  * We reuse the unit suite's `react-native` -> stub alias so any service module
  * that transitively imports react-native still loads under Node.
@@ -33,6 +35,9 @@ export default defineConfig({
         // `.itest.ts` (not `.test.ts`) so the unit config's `**/*.test.ts`
         // include never collects these live tests.
         include: ['src/__tests__/integration/**/*.itest.ts'],
+        // Preflight validates MJ_TEST_JWT / MJ_TEST_REQUIRE_LIVE and fails fast
+        // when MJAPI is absent or unhealthy.
+        globalSetup: ['./src/__tests__/integration/global-setup.ts'],
         // Live agent runs can take a while; give the suite generous headroom.
         // Individual fast tests still finish quickly; only the opt-in agent-send
         // test approaches this ceiling.

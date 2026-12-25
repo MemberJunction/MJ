@@ -160,7 +160,7 @@ export class FetchEntityVectorsResolver extends ResolverBase {
             // by row-level security), then convert them without the fields this caller may not read
             const allMatches = (queryResponse.data as { matches?: IndexMatch[] }).matches ?? [];
             const matches = await this.readableMatches(entityInfo, allMatches, currentUser, rv);
-            const denied = entityInfo.GetDeniedReadFields(currentUser);
+            const denied = entityInfo.EffectiveReadFieldSecurityApplies ? entityInfo.GetEffectiveDeniedReadFields(currentUser) : new Set<string>();
             const results: EntityVectorItem[] = matches.map(match => ({
                 ID: match.id,
                 Values: match.values ?? [],

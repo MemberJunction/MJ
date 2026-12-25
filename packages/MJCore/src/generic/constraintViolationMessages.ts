@@ -621,13 +621,13 @@ function tableIsEntity(table: string | null, entity: EntityInfo): boolean {
  */
 function fieldsHiddenFromCaller(fields: readonly EntityFieldInfo[], context: WriteErrorContext): boolean {
     const entity = context.EntityInfo;
-    if (!entity.FieldLevelSecurityApplies) {
+    if (!entity.EffectiveReadFieldSecurityApplies) {
         return false;
     }
     if (!context.User) {
         return true;
     }
-    const denied = entity.GetDeniedReadFields(context.User);
+    const denied = entity.GetEffectiveDeniedReadFields(context.User);
     return fields.some((f) => denied.has(f.Name.trim().toLowerCase()));
 }
 

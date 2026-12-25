@@ -250,6 +250,8 @@
               <span class="rail-badge rail-badge-text">{{ ActiveViewTypeRow.ViewType.DisplayName || ActiveViewTypeRow.Descriptor.DisplayName }}</span>
             } @else if (tab.Key === 'columns') {
               <span class="rail-badge">{{ VisibleColumns.length }}</span>
+            } @else if (tab.Key === 'type-settings' && ShowMasterDetailDiscoveryBadge) {
+              <span class="rail-badge rail-badge-new" data-testid="master-detail-new-badge">NEW</span>
             } @else if (tab.Key === 'filters' && (HasActiveFilterChip || AlternateBaseView)) {
               <span class="rail-badge active-dot">•</span>
             } @else if (tab.Key === 'sorting' && SortItems.length > 0) {

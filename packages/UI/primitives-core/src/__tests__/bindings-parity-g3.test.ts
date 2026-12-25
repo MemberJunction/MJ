@@ -1,7 +1,7 @@
 import { Component, signal } from '@angular/core'; // mj-ui-layers-allow: G3 parity test exercises ./angular tracer binding
 import { TestBed } from '@angular/core/testing'; // mj-ui-layers-allow: G3 parity test exercises ./angular tracer binding
 import { cleanup, fireEvent as domFireEvent, render as renderReact } from '@testing-library/react';
-import { createElement } from 'react';
+import { createElement } from 'react'; // mj-ui-layers-allow: G3 parity test exercises ./react and ./component-spec tracer bindings
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MJBadgeComponent,

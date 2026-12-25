@@ -229,6 +229,7 @@ const DECORATOR = 'RefuseScopeLimitedPrincipals';
 /** Resolver classes that refuse scope-limited principals on every field, by file. */
 const CLASS_GUARDED: Record<string, string[]> = {
     'APIKeyResolver.ts': ['APIKeyResolver'],
+    'AttachmentUploadResolver.ts': ['AttachmentUploadResolver'],
     'AutotagPipelineResolver.ts': ['AutotagPipelineResolver'],
     'CanonStewardResolver.ts': ['CanonStewardResolver'],
     'DuplicateEntryCheckResolver.ts': ['DuplicateEntryCheckResolver'],

@@ -317,6 +317,10 @@ services:
       MJ_TEST_VAR_authUsername: "${MJ_TEST_VAR_authUsername:-}"
       MJ_TEST_VAR_authPassword: "${MJ_TEST_VAR_authPassword:-}"
       MJ_TEST_VAR_authDomains: "${MJ_TEST_VAR_authDomains:-}"
+      # Optional world-manifest.json path inside the container (e.g. /app/world-manifest/world-manifest.json).
+      # When set, both entrypoints validate the manifest and substitute {{world.*}} placeholders in
+      # suite name, baseUrl, test names, and metadata copies before `mj sync push` (fails closed on unknown keys).
+      WORLD_MANIFEST_PATH: "${WORLD_MANIFEST_PATH:-}"
       # Entrypoint dispatcher — picks which script the test-runner container
       # actually runs. Mode A keeps the default (full-stack entrypoint);
       # `mj test regression remote` sets this to the remote variant.
@@ -343,6 +347,9 @@ services:
       # Target profile JSONs for Modes B/C/D (read-only — the runner only
       # consumes them, the loader runs on the host).
       - ./targets:/app/docker/regression/targets:ro
+      # Optional host directory containing world-manifest.json (defaults to ./targets so
+      # compose stays valid when no manifest is supplied).
+      - ${WORLD_MANIFEST_DIR:-./targets}:/app/world-manifest:ro
       - ../../metadata:/app/metadata
       # Regression tests + suite live in the opt-in metadata-optional sibling
       # root; the entrypoint pushes it via

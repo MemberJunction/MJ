@@ -7,12 +7,13 @@ import { useState } from 'react';
 import {
     ActivityIndicator,
     KeyboardAvoidingView,
-    Modal, Platform, Pressable, ScrollView,
+    Platform, Pressable, ScrollView,
     StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Env } from '@/config/env';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -119,7 +120,7 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
     };
 
     return (
-        <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+        <LockAwareModal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
             <SafeAreaView style={styles.sheet} edges={['top', 'bottom']}>
                 <KeyboardAvoidingView
                     style={{ flex: 1 }}
@@ -212,7 +213,7 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                     </ScrollView>
                 </KeyboardAvoidingView>
             </SafeAreaView>
-        </Modal>
+        </LockAwareModal>
     );
 }
 

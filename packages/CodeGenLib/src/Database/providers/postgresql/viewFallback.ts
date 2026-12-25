@@ -525,3 +525,125 @@ async function safelyRollback(client: PGQueryable): Promise<void> {
         /* best-effort — if ROLLBACK itself fails the connection is broken anyway */
     }
 }
+
+// ─── Table column changes under views ────────────────────────────────────
+
+/** The views whose definitions read `column` of `schema.table`. */
+async function viewsReadingColumn(client: PGQueryable, schema: string, table: string, column: string): Promise<{ schema: string; name: string }[]> {
+    const res = await client.query(
+        `SELECT DISTINCT vn.nspname AS schema, v.relname AS name
+           FROM pg_attribute a
+           JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = a.attrelid AND d.refobjsubid = a.attnum
+           JOIN pg_rewrite r ON d.classid = 'pg_rewrite'::regclass AND r.oid = d.objid
+           JOIN pg_class v ON v.oid = r.ev_class AND v.relkind IN ('v', 'm')
+           JOIN pg_namespace vn ON vn.oid = v.relnamespace
+          WHERE a.attrelid = to_regclass($1) AND a.attname = $2`,
+        [quoteQualified(schema, table), column]
+    );
+    return res.rows as { schema: string; name: string }[];
+}
+
+export interface AlterUnderViewsOptions {
+    /** A connected pg Client (not a pool): the whole change is one transaction on it. */
+    Client: PGQueryable;
+    Schema: string;
+    Table: string;
+    Column: string;
+    Statements: string[];
+    /**
+     * `schema.name` of views the caller writes again afterwards. One of these may fail to come
+     * back (it read the column that was removed); any other failure rolls the change back.
+     */
+    Regenerated: ReadonlySet<string>;
+}
+
+/**
+ * Runs `ALTER TABLE` statements on a column that views read. PostgreSQL refuses to drop such a
+ * column, so the views reading it (and whatever depends on those) are captured, dropped, and put
+ * back after the change, with their grants, comments and owners, in the same transaction.
+ */
+export async function AlterColumnUnderViews(opts: AlterUnderViewsOptions): Promise<void> {
+    const { Client: client, Schema: schema, Table: table, Column: column } = opts;
+    await client.query('BEGIN');
+    try {
+        const roots = await viewsReadingColumn(client, schema, table, column);
+        const views = new Map<string, DependentView>();
+        const functions = new Map<string, DependentFunction>();
+        const grants = new Map<string, ViewGrant[]>();
+        const metadata = new Map<string, ViewMetadata>();
+        const add = async (view: DependentView): Promise<void> => {
+            const key = `${view.schema}.${view.name}`;
+            const known = views.get(key);
+            views.set(key, known && known.depth > view.depth ? known : view);
+            const oid = await ResolveViewOid(client, view.schema, view.name);
+            if (oid === null || metadata.has(key)) return;
+            grants.set(key, await CaptureGrants(client, view.schema, view.name));
+            metadata.set(key, await CaptureMetadata(client, oid));
+            for (const fn of await CaptureDependentFunctions(client, oid)) functions.set(`${fn.schema}.${fn.name}(${fn.argTypes})`, fn);
+        };
+        for (const root of roots) {
+            const oid = await ResolveViewOid(client, root.schema, root.name);
+            if (oid === null) continue;
+            const definition = await client.query('SELECT pg_catalog.pg_get_viewdef($1::oid, true) AS definition', [oid]);
+            await add({ ...root, depth: 0, relkind: 'v', definition: definition.rows[0].definition as string });
+            for (const dependent of await CaptureDependentViews(client, oid)) await add(dependent);
+        }
+        for (const root of roots) await client.query(`DROP VIEW IF EXISTS ${quoteQualified(root.schema, root.name)} CASCADE`);
+        for (const statement of opts.Statements) await client.query(statement);
+        await restoreAfterAlter(client, opts.Regenerated, [...views.values()], [...functions.values()], grants, metadata);
+        await client.query('COMMIT');
+    } catch (e) {
+        await safelyRollback(client);
+        throw e;
+    }
+}
+
+/** Puts back the views shallowest first. A savepoint keeps one allowed failure from aborting the rest. */
+async function restoreAfterAlter(
+    client: PGQueryable,
+    regenerated: ReadonlySet<string>,
+    views: DependentView[],
+    functions: DependentFunction[],
+    grants: ReadonlyMap<string, ViewGrant[]>,
+    metadata: ReadonlyMap<string, ViewMetadata>
+): Promise<void> {
+    const attempt = async (name: string, work: () => Promise<void>): Promise<void> => {
+        await client.query('SAVEPOINT mj_restore');
+        try {
+            await work();
+            await client.query('RELEASE SAVEPOINT mj_restore');
+        } catch (e) {
+            await client.query('ROLLBACK TO SAVEPOINT mj_restore');
+            if (!regenerated.has(name)) throw e;
+        }
+    };
+    for (const view of [...views].sort((a, b) => a.depth - b.depth)) {
+        const key = `${view.schema}.${view.name}`;
+        const kind = view.relkind === 'm' ? 'MATERIALIZED VIEW' : 'VIEW';
+        const qualified = quoteQualified(view.schema, view.name);
+        await attempt(key, async () => {
+            await client.query(`CREATE ${kind} ${qualified} AS ${view.definition}`);
+            if (view.relkind === 'v') await restoreViewReloptions(client, view.schema, view.name, metadata.get(key)?.Reloptions);
+            for (const g of grants.get(key) ?? []) {
+                const grantee = g.grantee === 'PUBLIC' ? 'PUBLIC' : `"${g.grantee}"`;
+                await client.query(`GRANT ${g.privilege} ON ${qualified} TO ${grantee}${g.withGrantOption ? ' WITH GRANT OPTION' : ''}`);
+            }
+            const captured = metadata.get(key);
+            if (!captured) return;
+            if (captured.comment !== null) await client.query(`COMMENT ON ${kind} ${qualified} IS '${captured.comment.replace(/'/g, "''")}'`);
+            // Last: once another role owns the view, this session may no longer alter it.
+            await client.query(`ALTER ${kind} ${qualified} OWNER TO "${captured.owner.replace(/"/g, '""')}"`);
+        });
+    }
+    for (const fn of functions) {
+        const readsRegenerated = [...regenerated].some(name => fn.definition.includes(name.split('.')[1]));
+        await client.query('SAVEPOINT mj_restore');
+        try {
+            await client.query(fn.definition);
+            await client.query('RELEASE SAVEPOINT mj_restore');
+        } catch (e) {
+            await client.query('ROLLBACK TO SAVEPOINT mj_restore');
+            if (!readsRegenerated) throw e;
+        }
+    }
+}

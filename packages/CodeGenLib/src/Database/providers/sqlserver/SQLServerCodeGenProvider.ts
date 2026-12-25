@@ -139,6 +139,10 @@ WHERE (${tableFilter})
         return 'sqlserver';
     }
 
+    public override get ComparesViewText(): boolean {
+        return true;
+    }
+
     /**
      * SQL Server implementation of {@link CodeGenDatabaseProvider.SetupDataSource}.
      *
@@ -216,9 +220,7 @@ WHERE (${tableFilter})
         const entity = context.entity;
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = entity.DeleteType === 'Soft'
-            ? `WHERE\n    ${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL\n`
-            : '';
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
         // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
         // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
         const baseTableSelect = this.baseTableSelectList(
@@ -227,6 +229,18 @@ WHERE (${tableFilter})
             ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
         );
 
+        // Declared SQL can parse and still be rejected. CREATE OR ALTER keeps the previous view, its
+        // columns and its permissions when that happens. The GO makes it first in its batch.
+        const createStatement = context.EmbedsDeclaredSQL
+            ? `GO
+
+CREATE OR ALTER VIEW [${entity.SchemaName}].[${viewName}]`
+            : `IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
+    DROP VIEW [${entity.SchemaName}].[${viewName}];
+GO
+
+CREATE VIEW [${entity.SchemaName}].[${viewName}]`;
+
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -234,11 +248,7 @@ WHERE (${tableFilter})
 -----               BASE TABLE:  ${entity.BaseTable}
 -----               PRIMARY KEY: ${entity.PrimaryKeys.map(pk => pk.Name).join(', ')}
 ------------------------------------------------------------
-IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
-    DROP VIEW [${entity.SchemaName}].[${viewName}];
-GO
-
-CREATE VIEW [${entity.SchemaName}].[${viewName}]
+${createStatement}
 AS
 SELECT
     ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}
@@ -623,7 +633,12 @@ ${updatedAtTrigger}
         ${entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ')}
 `;
         if (entity.DeleteType === 'Hard') {
-            deleteCode = `    DELETE FROM
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                const descWhere = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM\n        [${desc.SchemaName}].[${desc.BaseTable}]\n    WHERE\n        ${descWhere}\n        AND [${EntityInfo.DeletedAtFieldName}] IS NOT NULL;\n\n`;
+            }).join('');
+            deleteCode = `${softDescendantPurgeSQL}    DELETE FROM
         [${entity.SchemaName}].[${entity.BaseTable}]
 ${deleteCode}`;
         } else {

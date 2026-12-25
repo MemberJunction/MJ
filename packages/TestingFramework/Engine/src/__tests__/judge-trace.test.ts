@@ -314,6 +314,7 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
             passed: false,
             score: 0,
             message: 'timeoutMS must be a positive number of milliseconds, not 0',
+            evaluationFailed: true,
         });
     });
 
@@ -342,7 +343,7 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
         const result = await new LLMJudgeOracle().evaluate(oracleInput(null, { judgeValidationCriteria: [] }, 'out'), config);
 
         expect(promptService.Run).not.toHaveBeenCalled();
-        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'No validation criteria provided' });
+        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'No validation criteria provided', evaluationFailed: true });
     });
 
     it('reports an unparseable input definition as a judge error', async () => {
@@ -357,7 +358,17 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
         promptService.Run.mockRejectedValue(new Error('The Rubric Evaluator prompt failed.'));
         const result = await new LLMJudgeOracle().evaluate(oracleInput(null, { judgeValidationCriteria: ['C'] }, 'out'), {});
 
-        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'LLM judge error: The Rubric Evaluator prompt failed.' });
+        expect(result).toEqual({
+            oracleType: 'llm-judge',
+            passed: false,
+            score: 0,
+            message: 'LLM judge error: The Rubric Evaluator prompt failed.',
+            evaluationFailed: true,
+            diagnostics: {
+                IsExecutionError: true,
+                JudgeError: 'LLM judge error: The Rubric Evaluator prompt failed.',
+            },
+        });
     });
 
     it('returns the judgment with the model, cost, prompt run, and judge details', async () => {
@@ -383,6 +394,7 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
             passed: false,
             score: 0,
             message: 'Judge model "missing-model" was not found.',
+            evaluationFailed: true,
         });
     });
 });

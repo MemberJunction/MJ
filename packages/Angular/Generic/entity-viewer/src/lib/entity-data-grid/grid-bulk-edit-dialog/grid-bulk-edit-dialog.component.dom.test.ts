@@ -46,7 +46,7 @@ function makeEntity(): EntityInfo {
     AllowUpdateAPI: { value: true, configurable: true },
     Fields: { value: fields, configurable: true },
     PrimaryKeys: { value: [fields[0]], configurable: true },
-    GetDeniedReadFields: { value: vi.fn(() => new Set<string>()), configurable: true },
+    GetEffectiveDeniedReadFields: { value: vi.fn(() => new Set<string>()), configurable: true },
     GetDeniedUpdateFields: { value: vi.fn(() => new Set(['privatesalary'])), configurable: true },
     GetUserPermisions: { value: vi.fn(() => ({ CanUpdate: true }) as EntityUserPermissionInfo), configurable: true },
     UserExemptFromRowLevelSecurity: { value: vi.fn(() => true), configurable: true },

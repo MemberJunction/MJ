@@ -40,7 +40,13 @@
     "_comments": [
       "Server-authorized async per-goal scoring rows for live AI canaries.",
       "Keep AllowCreateAPI=true and AllowUpdateAPI=true so CodeGen does not emit a throwing Save() override;",
-      "enforce server-only writes via Configuration.Lifecycle.writeAuthority = ServerOperationOnly."
+      "enforce server-only writes via Configuration.Lifecycle.writeAuthority = ServerOperationOnly.",
+      "AllowDirectSQLUpdate=true (with TrackRecordChanges=false and TrustServerCacheCompletely=false to satisfy",
+      "the DB CHECK constraint) authorizes AIExperimentScoringService's atomic ClaimToken CAS UPDATE statements",
+      "(claim, release, record, reconcile, scorer-hash reset). Why the write-authority bypass is acceptable:",
+      "only AIExperimentScoringService invokes ExecuteSQL inside ServerOperationScopeManager.RunWithAuthority(...)",
+      "as WellKnownUserSource.Instance.GetSystemUserOr, targeting only state-machine/scoring columns, and every",
+      "reader of MJ: Split Test Run Scores passes BypassCache: true (with TrustServerCacheCompletely=false)."
     ],
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Split Test Run Scores"
@@ -51,6 +57,8 @@
       "AllowUpdateAPI": true,
       "AllowDeleteAPI": false,
       "TrackRecordChanges": false,
+      "TrustServerCacheCompletely": false,
+      "AllowDirectSQLUpdate": true,
       "AuditRecordAccess": false,
       "AuditViewRuns": false,
       "Configuration": {
@@ -69,8 +77,8 @@
       }
     },
     "sync": {
-      "lastModified": "2026-12-22T19:05:11.280Z",
-      "checksum": "ea8266c333db004d737f5851f6ec8a41892f8445b829cb9f45d9797be0583135"
+      "lastModified": "2026-12-24T17:30:04.873Z",
+      "checksum": "65e2194db848966a71723e70188e63087eaa62898898d9885019e51f73166523"
     }
   }
 ]

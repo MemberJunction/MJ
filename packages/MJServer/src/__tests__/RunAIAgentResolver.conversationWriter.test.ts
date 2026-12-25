@@ -28,6 +28,7 @@ const hoisted = vi.hoisted(() => ({
     createAgentReplyDetail: vi.fn(),
     resolveWidgetGuestRunContext: vi.fn(),
     authorize: vi.fn(),
+    getSessionOwner: vi.fn((_sessionId: string): string | undefined => undefined),
 }));
 
 // Only the key engine is stubbed: Authorize allows `agent:trusted` for the key whose hash is 'hash-trusted'.
@@ -36,17 +37,29 @@ vi.mock('@memberjunction/api-keys', async (importOriginal) => ({
     GetAPIKeyEngine: () => ({ Authorize: hoisted.authorize }),
 }));
 
-vi.mock('@memberjunction/ai-agents', () => ({
-    AgentRunner: class {
-        RunAgentInConversation(...args: unknown[]) {
-            return hoisted.runAgentInConversation(...args);
-        }
-        CreateAgentReplyDetail(...args: unknown[]) {
-            return hoisted.createAgentReplyDetail(...args);
-        }
-    },
-    ArtifactToolManager: class {},
-}));
+vi.mock('@memberjunction/ai-agents', async () => {
+    const actual = await vi.importActual<typeof import('../../../AI/Agents/src/ClientToolRequestManager.js')>(
+        '../../../AI/Agents/src/ClientToolRequestManager.js'
+    );
+    return {
+        AgentRunner: class {
+            RunAgentInConversation(...args: unknown[]) {
+                return hoisted.runAgentInConversation(...args);
+            }
+            CreateAgentReplyDetail(...args: unknown[]) {
+                return hoisted.createAgentReplyDetail(...args);
+            }
+        },
+        ArtifactToolManager: class {},
+        ResolveClientToolOwnerKey: actual.ResolveClientToolOwnerKey,
+        ClientToolOwnersMatch: actual.ClientToolOwnersMatch,
+        ClientToolRequestManager: {
+            Instance: {
+                GetSessionOwner: hoisted.getSessionOwner,
+            },
+        },
+    };
+});
 
 // Only the widget lookup is stubbed; ElevateUserPayload is the real one, so the widget-guest test runs
 // against the elevated system-user payload the resolver really builds.
@@ -117,6 +130,7 @@ interface HandedParams {
     data: Record<string, unknown>;
     TrustReservedRunData?: boolean;
     contextUser: { ID: string };
+    clientToolOwnerUser?: { ID: string; IsMagicLinkAnonymous?: boolean; AnonymousVisitorID?: string };
 }
 
 /** Waits for the n-th run to start (the fire-and-forget path starts it after the resolver has returned). */
@@ -142,6 +156,7 @@ function runFromDetail(resolver: RunAIAgentResolver, ctx: AppContext, fireAndFor
 
 beforeEach(() => {
     hoisted.resolveWidgetGuestRunContext.mockReset().mockResolvedValue(null);
+    hoisted.getSessionOwner.mockReset().mockReturnValue(undefined);
     // Stop right after the run's params are captured — the rest of the run is out of scope.
     hoisted.runAgentInConversation.mockReset().mockRejectedValue(new Error('stop here'));
     hoisted.createAgentReplyDetail.mockReset().mockResolvedValue({ ID: 'reply-1', __mj_CreatedAt: new Date() });
@@ -174,8 +189,11 @@ describe('RunAIAgentFromConversationDetail — who writes the conversation', () 
         await runFromDetail(resolver, ctx, true);
 
         expect((await handedParams(0)).contextUser.ID).toBe(SYSTEM_USER.ID);
+        expect((await handedParams(0)).clientToolOwnerUser?.ID).toBe(GUEST.ID);
+        expect((await handedParams(0)).clientToolOwnerUser?.AnonymousVisitorID).toBe(GUEST.AnonymousVisitorID);
         expect((await handedOptions(0)).ConversationWriter?.ID).toBe(GUEST.ID);
         expect((await handedParams(1)).contextUser.ID).toBe(SYSTEM_USER.ID);
+        expect((await handedParams(1)).clientToolOwnerUser?.ID).toBe(GUEST.ID);
         expect((await handedOptions(1)).ConversationWriter?.ID).toBe(GUEST.ID);
         // The server-created reply row (A19) is written as the guest too, never as the elevated system user.
         for (const [args] of hoisted.createAgentReplyDetail.mock.calls) {
@@ -206,5 +224,18 @@ describe('RunAIAgentFromConversationDetail — who writes the conversation', () 
 
         expect((await handedOptions()).ConversationWriter).toBeUndefined();
         expect((await handedParams()).contextUser.ID).toBe(USER.ID);
+        expect((await handedParams()).clientToolOwnerUser?.ID).toBe(USER.ID);
+    });
+
+    it('rejects RunAIAgentSystemUser when sessionId is already owned by another user', async () => {
+        const { resolver } = makeResolver();
+        hoisted.getSessionOwner.mockReturnValue(`anon:${GUEST.ID.toLowerCase()}:sid-1`);
+        const ctx = makeContext({ email: SYSTEM_USER.Email, userRecord: SYSTEM_USER, isSystemUser: true });
+
+        const result = await resolver.RunAIAgentSystemUser('agent-1', ctx, '[{"role":"user","content":"hi"}]', 'session-1', pubSub);
+
+        expect(result.success).toBe(false);
+        expect(result.errorMessage).toContain('session is owned by another user');
+        expect(hoisted.runAgentInConversation).not.toHaveBeenCalled();
     });
 });

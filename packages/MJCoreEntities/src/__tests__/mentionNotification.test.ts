@@ -41,6 +41,9 @@ function makeLinkedEntity(id: string, name: string, fieldLevelSecurityApplies = 
         FirstPrimaryKey: pkField,
         Fields: [pkField],
         FieldLevelSecurityApplies: fieldLevelSecurityApplies,
+        // As the real EntityInfo with no declared column: the effective members are the field-security ones.
+        EffectiveReadFieldSecurityApplies: fieldLevelSecurityApplies,
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
         GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
     } as unknown as EntityInfo;

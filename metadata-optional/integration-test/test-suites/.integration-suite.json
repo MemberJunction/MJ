@@ -552,6 +552,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT250 - Declared Virtual Columns",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3B443E5A-2E5C-4E8B-8122-18949BF76A64"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT227 - Canon Wave 7: Scorecards, Retrospectives, Scale and Demo Metadata (Slices 7.1-7.4)",
             "Sequence": 48,
             "Status": "Active"
@@ -602,6 +613,17 @@
           },
           "primaryKey": {
             "ID": "F8231000-8C28-4F31-9D31-000000000231"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT242 - IS-A Soft-Delete Groundwork",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F4B7E213-8C9A-4E15-B3D6-1A2E9C8F0212"
           }
         },
         {
@@ -3168,6 +3190,94 @@
           },
           "primaryKey": {
             "ID": "60A1C989-A562-4F2B-B3F5-3206BAA23319"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT247 - Eval Trials, Pareto Frontier and Judge Calibration",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4EE77655-1ECF-4619-9B8A-DAAC38C0735F"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT248 - Eval Architect, .mjdiag Adapter, Held-Out Split and Bound Approvals",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3865498D-A5A2-41E4-9AA4-9CD525C79C7B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT245 - Live AI Canary Async Scoring and Report",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C71AEB1A-DEF9-4446-B52A-013B02C1DE8D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT246 - Eval Promotion, Schema Validation and Decision Fork",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1B6E2831-6939-4B2A-8AA5-795DBB41EE38"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT249 - HarborTaskDriver Substrate Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FCE16B57-9D52-463D-8D90-D7AD1BBEBE44"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0351 - GraphQL Resolver Auth and IDOR Matrix",
+            "Sequence": 89,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D7BB2660-B9EF-4F4D-B27D-005FB7B44254"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0352 - Live-Wire HTTP/WS JWT and Subscription Isolation Pen-IT",
+            "Sequence": 90,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C64CA1C6-D47A-4B43-9D65-5187537AFF8E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0353 - FLS Exfiltration, SQLi Escape and Stored-XSS Pen-IT",
+            "Sequence": 91,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8A3F89D3-BBB9-4BE0-AB62-60B338C1F9BA"
           }
         }
       ]

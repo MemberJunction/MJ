@@ -14,6 +14,10 @@ import {
 } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, ViewGridState } from '@memberjunction/core-entities';
 import {
+  CollectDisplayConfigRequiredFields,
+  type IDisplayConfiguration,
+} from '@memberjunction/display-core';
+import {
   HasExtendedFilterNodes,
   type ExtendedCompositeFilterDescriptor,
 } from '../filters/filter-pill.adapter.js';
@@ -44,6 +48,10 @@ export interface ViewerQueryPlannerInput {
   GridState?: ViewGridState | null;
   /** Explicit host columns requested for rendering. */
   HostColumnFields?: readonly string[] | null;
+  /** Optional active view-type config (e.g. Grid `masterDetail` / `rowDetail` / `drilldownTarget`) whose parent-row field bindings must be auto-projected. */
+  ViewTypeConfig?: Record<string, unknown> | null;
+  /** Optional canonical `IDisplayConfiguration` whose view-type detail/drilldown bindings must be auto-projected. */
+  DisplayConfig?: IDisplayConfiguration | null;
   /** Unpersisted structured filter AST (never stringified; passed as object on `RunViewParams.Filter`). */
   DraftFilter?: CompositeFilterDescriptor | CompositeFilter | ExtendedCompositeFilterDescriptor | null;
   /** Explicit host `ExtraFilter` predicate (ANDed onto `ViewEntity.WhereClause` unless `ReplaceViewWhereClause` is `true`). */
@@ -79,7 +87,7 @@ export interface ViewerQueryPlannerInput {
   ServerSideFiltering?: boolean;
   /** Whether binary columns are included in `Fields` (defaults to `false`). */
   IncludeBinaryFields?: boolean;
-  /** Explicit denied-read field names merged with `EntityInfo.GetDeniedReadFields(User)`. */
+  /** Explicit denied-read field names merged with `EntityInfo.GetEffectiveDeniedReadFields(User)`. */
   DeniedReadFields?: ReadonlySet<string>;
 }
 
@@ -135,7 +143,7 @@ export interface ViewerQueryPlan {
  * Responsibilities:
  * - Two-path target routing (`ViewHasProperties` / `CustomWhereClause` / `SmartFilterEnabled` vs dynamic drafts)
  * - Passing `Filter` strictly as a `CompositeFilterDescriptor` object (never `JSON.stringify`, never `GenerateWhereClauseFromFilterState`)
- * - FLS-aware `Fields` narrowing (`GetDeniedReadFields` omission)
+ * - FLS-aware `Fields` narrowing (`GetEffectiveDeniedReadFields` omission, hidden declared columns included)
  * - PK-only `AfterKey` keyset seek vs `StartRow` offset fallback
  * - `CountFingerprint` memoization with `SkipTotalRowCount: true`
  * - Parallel `BuildAggregateParams` propagation
@@ -505,14 +513,37 @@ export class ViewerQueryPlanner {
   } {
     const entity = input.EntityInfo;
     const viewHasProperties = (input.ViewEntity?.PropertiesObject?.length ?? 0) > 0;
-    const candidateFields =
+    const baseCandidateFields =
       viewHasProperties && !input.GridState && !input.HostColumnFields?.length
         ? entity.Fields.filter((f) => input.IncludeBinaryFields || !f.IsBinaryFieldType).map((f) => f.Name)
         : ComputeFieldsList(entity, input.GridState, input.HostColumnFields);
 
+    // Auto-project hidden parent-row fields referenced by Master-Detail / drilldown bindings
+    // (e.g. dashboard sourceForeignKeyField 'PersonID', query parameterBindings, related-view parentKeyField)
+    // while ignoring invalid/non-existent field names and leaving visible columns untouched.
+    const candidateFields = [...baseCandidateFields];
+    const candidateLower = new Set(candidateFields.map((f) => f.trim().toLowerCase()));
+    const detailRefFields = CollectDisplayConfigRequiredFields([
+      input.ViewTypeConfig,
+      input.DisplayConfig,
+      input.GridState,
+      input.ViewEntity?.DisplayState,
+    ]);
+    if (detailRefFields.length > 0) {
+      const entityFieldByLower = new Map(entity.Fields.map((f) => [f.Name.trim().toLowerCase(), f.Name]));
+      for (const refName of detailRefFields) {
+        const lower = refName.trim().toLowerCase();
+        const canonicalName = entityFieldByLower.get(lower);
+        if (canonicalName && !candidateLower.has(lower)) {
+          candidateLower.add(lower);
+          candidateFields.push(canonicalName);
+        }
+      }
+    }
+
     const denied = new Set<string>();
     if (input.User) {
-      for (const f of entity.GetDeniedReadFields(input.User)) {
+      for (const f of entity.GetEffectiveDeniedReadFields(input.User)) {
         denied.add(f.trim().toLowerCase());
       }
     }

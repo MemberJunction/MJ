@@ -1,3 +1,4 @@
+import { DeclaredColumnGraph, type DeclaredColumnNode } from './declaredColumns';
 import { EntityFieldInfo, EntityInfo, FieldPermissionAccess } from './entityInfo';
 
 /**
@@ -27,6 +28,11 @@ import { EntityFieldInfo, EntityInfo, FieldPermissionAccess } from './entityInfo
  * Primary keys, `__mj_` system columns and fields on the unrestrictable security/identity
  * entities are never restricted, matching runtime enforcement.
  *
+ * A declared column (or a copy of one) is restricted, field-level security or not, when it reads
+ * across a join: its value is withheld from any reader who cannot see every record it reads, so no
+ * single build can show it is readable by every reader. One that reads only its own record follows
+ * the fields it reads.
+ *
  * Each restricted field is returned under both its `Name` and its `CodeName`, lowercased so
  * callers match case-insensitively. Rows can be keyed either way: a view row carries the column's
  * `Name`, while an explicit field list selects `[Name] AS [CodeName]` whenever the two differ (a
@@ -34,9 +40,29 @@ import { EntityFieldInfo, EntityInfo, FieldPermissionAccess } from './entityInfo
  */
 export function GetIndexRestrictedFieldNames(entity: EntityInfo | null | undefined): Set<string> {
     const restricted = new Set<string>();
-    if (!entity?.FieldLevelSecurityApplies) {
+    if (!entity) {
         return restricted;
     }
+    if (entity.FieldLevelSecurityApplies) {
+        addFieldsRestrictedByRules(entity, restricted);
+    }
+    if (entity.HasDeclaredColumns) {
+        addRestrictedDeclaredColumns(entity, restricted);
+    }
+    return restricted;
+}
+
+/** The declared columns that may not be indexed. */
+function addRestrictedDeclaredColumns(entity: EntityInfo, restricted: Set<string>): void {
+    for (const [field, node] of DeclaredColumnGraph.For(entity)) {
+        if (isColumnRestricted(entity, node, restricted)) {
+            addRestrictedField(restricted, field);
+        }
+    }
+}
+
+/** The fields restricted by field rules, the entity's own and those inherited from an IS-A parent. */
+function addFieldsRestrictedByRules(entity: EntityInfo, restricted: Set<string>): void {
     if (entity.EnableFieldLevelSecurity) {
         const readerRoleIds = getEntityReaderRoleIds(entity);
         for (const field of entity.Fields ?? []) {
@@ -46,7 +72,14 @@ export function GetIndexRestrictedFieldNames(entity: EntityInfo | null | undefin
         }
     }
     addFieldsRestrictedOnParent(entity, restricted);
-    return restricted;
+}
+
+/** Whether a declared column may not be indexed; `ownRestricted` holds the entity's rule-restricted names. */
+function isColumnRestricted(entity: EntityInfo, node: DeclaredColumnNode, ownRestricted: ReadonlySet<string>): boolean {
+    return node.Broken || node.Reads.some((r) => r.Joined
+        || r.Entity !== entity
+        || ownRestricted.has(r.Field.Name.trim().toLowerCase())
+        || (r.Through !== null && isColumnRestricted(entity, r.Through, ownRestricted)));
 }
 
 /**

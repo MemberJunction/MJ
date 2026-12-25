@@ -6,11 +6,19 @@ import {
   EntityPermissionType,
   IMetadataProvider,
   Metadata,
+  type RemoteOpInvokeOptions,
+  type RemoteOpProgress,
+  type RemoteOpResult,
   TransactionGroupBase,
   UserInfo,
 } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
+import {
+  ENTITY_BULK_UPDATE_FIELD_KEY,
+  type BulkUpdateEntityFieldInput,
+  type BulkUpdateEntityFieldOutput,
+} from './bulk-update.operation.js';
 
 /**
  * Maximum number of records submitted inside a single `TransactionGroup` bulk edit batch.
@@ -18,9 +26,14 @@ import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.ty
  */
 export const MAX_BULK_EDIT_RECORDS = 100; // ResourceGuard: bounds per-TransactionGroup batch payload and SQL row locks
 
-/** Provider interface capable of creating `BaseEntity` instances and `TransactionGroup` batches. */
+/** Provider interface capable of creating `BaseEntity` instances, `TransactionGroup` batches, and Remote Operations. */
 export type GridMutationProvider = Pick<IMetadataProvider, 'GetEntityObject' | 'CurrentUser'> & {
   CreateTransactionGroup?: () => Promise<TransactionGroupBase>;
+  RouteOperation?: <TInput = unknown, TOutput = unknown>(
+    operationKey: string,
+    input: TInput,
+    options?: RemoteOpInvokeOptions
+  ) => Promise<RemoteOpResult<TOutput>>;
 };
 
 /** Standardized reason explaining why a grid field cannot be edited inline or in bulk. */
@@ -39,7 +52,7 @@ export type FieldReadonlyReason =
 
 /**
  * Precomputed per-`(EntityInfo, UserInfo)` field edit eligibility cache.
- * Calls `GetDeniedReadFields(user)` and `GetDeniedUpdateFields(user)` once per session
+ * Calls `GetEffectiveDeniedReadFields(user)` and `GetDeniedUpdateFields(user)` once per session
  * rather than re-evaluating FLS inside every cell render.
  */
 export interface EntityFieldEditEligibilityCache {
@@ -124,6 +137,10 @@ export interface BulkFieldEditParams {
   fieldName: string; // case-violation-ok-legacy-back-compat: public input object literal shape
   newValue: ViewingFieldValue; // case-violation-ok-legacy-back-compat: public input object literal shape
   maxBatchSize?: number; // case-violation-ok-legacy-back-compat: public input object literal shape
+  /** When true (default) and the provider supports RouteOperation, delegates to the server Entity.BulkUpdateField Remote Operation with automatic fallback on UNKNOWN_OPERATION. */
+  preferRemoteOperation?: boolean; // case-violation-ok-legacy-back-compat: public input object literal shape
+  /** Optional RO-3 progress callback when executed remotely. */
+  onProgress?: (progress: RemoteOpProgress) => void; // case-violation-ok-legacy-back-compat: public input object literal shape
 }
 
 /** Structured outcome returned by {@link ExecuteBulkFieldEdit}. */
@@ -133,6 +150,8 @@ export interface BulkFieldEditResult {
   updatedCount: number; // case-violation-ok-legacy-back-compat: public result object literal shape
   batchCount: number; // case-violation-ok-legacy-back-compat: public result object literal shape
   failedBatchIndices: number[]; // case-violation-ok-legacy-back-compat: public result object literal shape
+  failedRecordKeys?: string[]; // case-violation-ok-legacy-back-compat: public result object literal shape
+  executedRemotely?: boolean; // case-violation-ok-legacy-back-compat: public result object literal shape
   errorMessage?: string; // case-violation-ok-legacy-back-compat: public result object literal shape
 }
 
@@ -194,7 +213,7 @@ export function BuildEntityFieldEditEligibilityCache(
   entityInfo: EntityInfo,
   user: UserInfo
 ): EntityFieldEditEligibilityCache {
-  const deniedReadFields = entityInfo.GetDeniedReadFields(user);
+  const deniedReadFields = entityInfo.GetEffectiveDeniedReadFields(user);
   const deniedUpdateFields = entityInfo.GetDeniedUpdateFields(user);
   const permissions = entityInfo.GetUserPermisions(user);
   const canUpdateEntity = Boolean(permissions?.CanUpdate);
@@ -631,13 +650,23 @@ async function submitBulkEditBatch(
   }
 
   const tg: TransactionGroupBase = await provider.CreateTransactionGroup();
+  let enrolledCount = 0;
+
   for (const row of batchRows) {
-    const entity = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, user);
-    const hydrated = await entity.LoadFromData(row);
-    if (!hydrated) {
+    const pkCheck = validatePrimaryKeyValuesForUpdate(entityInfo, row);
+    if (!pkCheck.valid) {
       return {
         success: false,
-        errorMessage: entity.LatestResult?.CompleteMessage || `Failed to hydrate record for bulk edit.`,
+        errorMessage: pkCheck.errorMessage,
+      };
+    }
+
+    const entity = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, user);
+    const hydrated = await hydrateEntityForPatch(entity, entityInfo, row, false);
+    if (!hydrated.success) {
+      return {
+        success: false,
+        errorMessage: hydrated.errorMessage || `Failed to hydrate record for bulk edit.`,
       };
     }
 
@@ -657,8 +686,24 @@ async function submitBulkEditBatch(
     }
 
     field.Value = newValue;
+    if (!entity.Dirty) {
+      continue;
+    }
+
     entity.TransactionGroup = tg;
-    await entity.Save();
+    const enrolled = await entity.Save();
+    if (!enrolled) {
+      return {
+        success: false,
+        errorMessage:
+          entity.LatestResult?.CompleteMessage || `Failed to enqueue "${entityInfo.Name}" record for bulk edit.`,
+      };
+    }
+    enrolledCount++;
+  }
+
+  if (enrolledCount === 0) {
+    return { success: true };
   }
 
   const committed = await tg.Submit();
@@ -672,9 +717,43 @@ async function submitBulkEditBatch(
   return { success: true };
 }
 
+function extractBulkRecordKeys(
+  entityInfo: EntityInfo,
+  rows: ReadonlyArray<ViewingRecord>
+): { valid: true; recordKeys: string[] } | { valid: false; errorMessage: string } {
+  const seen = new Set<string>();
+  const recordKeys: string[] = [];
+  for (const row of rows) {
+    const pkCheck = validatePrimaryKeyValuesForUpdate(entityInfo, row);
+    if (!pkCheck.valid) {
+      return { valid: false, errorMessage: pkCheck.errorMessage ?? `Missing primary key for "${entityInfo.Name}".` };
+    }
+    const ck = CompositeKey.FromEntityRecord(entityInfo, row);
+    const serialized = ck.ToConcatenatedString();
+    if (!serialized) {
+      return {
+        valid: false,
+        errorMessage: `Cannot bulk-update "${entityInfo.Name}" because primary key values could not be serialized.`,
+      };
+    }
+    const lower = serialized.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      recordKeys.push(serialized);
+    }
+  }
+  return { valid: true, recordKeys };
+}
+
 /**
- * Executes a bulk update across `rows` for a single field via `provider.CreateTransactionGroup()`,
- * chunked into batches of at most `MAX_BULK_EDIT_RECORDS` (100) records per transaction group.
+ * Executes a bulk update across `rows` for a single field.
+ *
+ * When the active provider supports Remote Operations (`RouteOperation`) and
+ * `preferRemoteOperation !== false`, invokes the server-side `Entity.BulkUpdateField`
+ * Remote Operation (one request with server-side FLS, RLS, `RecordChange` tracking,
+ * chunked `TransactionGroup` commits, and RO-3 progress). If the server reports
+ * `UNKNOWN_OPERATION` or `NOT_SUPPORTED`, falls back seamlessly to chunked client-side
+ * `TransactionGroup` batches of at most `MAX_BULK_EDIT_RECORDS` (100) records.
  */
 export async function ExecuteBulkFieldEdit(params: BulkFieldEditParams): Promise<BulkFieldEditResult> {
   const { entityInfo, user, rows, fieldName, newValue } = params;
@@ -708,6 +787,70 @@ export async function ExecuteBulkFieldEdit(params: BulkFieldEditParams): Promise
 
   const provider = resolveMutationProvider(params.provider);
   const chunkSize = resolveBatchLimit(params.maxBatchSize);
+
+  if (params.preferRemoteOperation !== false && typeof provider.RouteOperation === 'function') {
+    const extracted = extractBulkRecordKeys(entityInfo, rows);
+    if (!extracted.valid) {
+      return {
+        success: false,
+        totalAttempted: rows.length,
+        updatedCount: 0,
+        batchCount: 0,
+        failedBatchIndices: [],
+        executedRemotely: true,
+        errorMessage: extracted.errorMessage,
+      };
+    }
+
+    const remoteInput: BulkUpdateEntityFieldInput = {
+      EntityName: entityInfo.Name,
+      RecordKeys: extracted.recordKeys,
+      FieldName: fieldName,
+      NewValue: newValue,
+      BatchSize: chunkSize,
+    };
+
+    const remoteRes = await provider.RouteOperation<BulkUpdateEntityFieldInput, BulkUpdateEntityFieldOutput>(
+      ENTITY_BULK_UPDATE_FIELD_KEY,
+      remoteInput,
+      {
+        user,
+        mode: 'attached',
+        ...(params.onProgress ? { onProgress: params.onProgress } : {}),
+      }
+    );
+
+    const canFallback =
+      !remoteRes.Success &&
+      (remoteRes.ResultCode === 'UNKNOWN_OPERATION' || remoteRes.ResultCode === 'NOT_SUPPORTED');
+
+    if (!canFallback) {
+      if (remoteRes.Output) {
+        return {
+          success: remoteRes.Success && remoteRes.Output.Success,
+          totalAttempted: remoteRes.Output.TotalAttempted,
+          updatedCount: remoteRes.Output.UpdatedCount,
+          batchCount: remoteRes.Output.BatchCount,
+          failedBatchIndices: [...remoteRes.Output.FailedBatchIndices],
+          ...(remoteRes.Output.FailedRecordKeys?.length
+            ? { failedRecordKeys: [...remoteRes.Output.FailedRecordKeys] }
+            : {}),
+          executedRemotely: true,
+          errorMessage: remoteRes.Output.ErrorMessage ?? remoteRes.ErrorMessage,
+        };
+      }
+      return {
+        success: false,
+        totalAttempted: extracted.recordKeys.length,
+        updatedCount: 0,
+        batchCount: 0,
+        failedBatchIndices: [],
+        executedRemotely: true,
+        errorMessage: remoteRes.ErrorMessage || `Remote bulk update failed for "${fieldName}".`,
+      };
+    }
+  }
+
   const failedBatchIndices: number[] = [];
   let updatedCount = 0;
   let batchIndex = 0;
@@ -733,6 +876,7 @@ export async function ExecuteBulkFieldEdit(params: BulkFieldEditParams): Promise
     updatedCount,
     batchCount: batchIndex,
     failedBatchIndices,
+    executedRemotely: false,
     errorMessage: firstError,
   };
 }

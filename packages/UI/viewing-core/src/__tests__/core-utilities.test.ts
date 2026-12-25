@@ -180,6 +180,7 @@ describe('FieldFormatterCore & ColumnLayoutCore & CardTemplateEngine', () => {
     ];
     const entity = new EntityInfo({ ID: 'e-1', Name: 'Accounts' });
     Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+    entity.EnableFieldLevelSecurity = true;
     entity.GetDeniedReadFields = () => new Set(['amount']);
 
     const sorted = ColumnLayoutCore.SortFieldsByImportance(fields.filter(ColumnLayoutCore.ShouldShowField));

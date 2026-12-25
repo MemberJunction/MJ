@@ -53,7 +53,7 @@ describe('tab destinations', () => {
             .filter((e) => e.name !== '_layout.tsx' && !e.name.startsWith('('))
             .map((e) => e.name.replace(/\.tsx$/, ''));
         expect(rootScreens.sort()).toEqual(
-            ['devchat', 'interactive-demo', 'login', 'markdown-preview', 'new-conversation', 'voice-mode'].sort(),
+            ['devchat', 'interactive-demo', 'login', 'markdown-preview', 'new-conversation', 'notetaker', 'voice-mode'].sort(),
         );
     });
 

@@ -82,14 +82,15 @@ export function OmitFieldsUnreadableByActiveUser<T extends object>(entity: Activ
 }
 
 /**
- * The denied-READ set for `user` on `entityInfo`, or null when field security does not apply:
- * it applies to neither the entity nor an IS-A ancestor, there is no user, or the user is denied nothing.
+ * The effective denied-READ set for `user` on `entityInfo` (field-security denials plus hidden
+ * declared columns, {@link EntityInfo.GetEffectiveDeniedReadFields}), or null when
+ * neither applies to the entity or the user is denied nothing.
  */
 function deniedReadFieldsFor(entityInfo: EntityInfo, user: UserInfo): Set<string> | null {
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return null;
     }
-    const denied = entityInfo.GetDeniedReadFields(user);
+    const denied = entityInfo.GetEffectiveDeniedReadFields(user);
     return denied.size > 0 ? denied : null;
 }
 

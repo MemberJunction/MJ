@@ -95,7 +95,7 @@ describe('#750 TestingFramework Engine fixes (Red-first on next)', () => {
                 expected: unknown,
                 context: unknown,
                 prefix?: string,
-            ) => Promise<Array<{ oracleType: string; passed: boolean; score: number; message: string }>>;
+            ) => Promise<Array<{ oracleType: string; passed: boolean; score: number; message: string; evaluationFailed?: boolean }>>;
         }).runOraclesForSingleTurn.bind(driver);
         const runAllTurns = (driver as unknown as {
             runOraclesForAllTurns: (
@@ -104,7 +104,7 @@ describe('#750 TestingFramework Engine fixes (Red-first on next)', () => {
                 turnResults: unknown[],
                 expected: unknown,
                 context: unknown,
-            ) => Promise<Array<{ oracleType: string; passed: boolean; score: number; message: string }>>;
+            ) => Promise<Array<{ oracleType: string; passed: boolean; score: number; message: string; evaluationFailed?: boolean }>>;
         }).runOraclesForAllTurns.bind(driver);
 
         (driver as unknown as { buildJudgeEvidence: () => Promise<undefined> }).buildJudgeEvidence = vi.fn().mockResolvedValue(undefined);
@@ -128,6 +128,7 @@ describe('#750 TestingFramework Engine fixes (Red-first on next)', () => {
         expect(singleResults[0].oracleType).toBe('missing-oracle-xyz');
         expect(singleResults[0].passed).toBe(false);
         expect(singleResults[0].score).toBe(0);
+        expect(singleResults[0].evaluationFailed).toBe(true);
         expect(singleResults[0].message.toLowerCase()).toContain('not registered');
 
         const allTurnsResults = await runAllTurns(
@@ -145,6 +146,7 @@ describe('#750 TestingFramework Engine fixes (Red-first on next)', () => {
         expect(allTurnsResults[0].oracleType).toBe('missing-oracle-all-turns');
         expect(allTurnsResults[0].passed).toBe(false);
         expect(allTurnsResults[0].score).toBe(0);
+        expect(allTurnsResults[0].evaluationFailed).toBe(true);
         expect(allTurnsResults[0].message.toLowerCase()).toContain('not registered');
     });
 

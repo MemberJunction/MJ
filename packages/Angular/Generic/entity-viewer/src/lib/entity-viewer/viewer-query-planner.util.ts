@@ -9,6 +9,10 @@ import {
 } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, ViewGridState } from '@memberjunction/core-entities';
 import {
+  CollectDisplayConfigRequiredFields,
+  type IDisplayConfiguration,
+} from '@memberjunction/display-core';
+import {
   BuildCompositeKey,
   ComputeFieldsList,
   ViewerQueryPlanner,
@@ -49,6 +53,8 @@ export interface EntityViewerQueryPlanRequest {
   ActiveRenderer?: Partial<IViewRenderer> | null;
   /** Opaque config object for the active view type. */
   ActiveViewTypeConfig?: IViewRenderer['config'];
+  /** Optional canonical `IDisplayConfiguration` whose detail/drilldown panel bindings require parent-row fields. */
+  DisplayConfig?: IDisplayConfiguration | null;
   /** Active view-type driver class name (e.g. `'GridViewType'`). */
   ActiveViewTypeKey?: string | null;
   /** Unpersisted structured filter AST override. */
@@ -120,18 +126,58 @@ export function ComputeFieldsSignature(fields: readonly string[] | null | undefi
  * Resolves the required `Fields` list for the active renderer (`IViewRenderer.GetRequiredFields`)
  * or Grid default columns, returning `null` when full non-binary fields are needed.
  */
+function appendMasterDetailParentFields(
+  entity: EntityInfo,
+  fields: readonly string[],
+  sources: ReadonlyArray<unknown>
+): string[] {
+  const referenced = CollectDisplayConfigRequiredFields(sources);
+  if (referenced.length === 0) {
+    return [...fields];
+  }
+  const out = [...fields];
+  const seenLower = new Set(out.map((f) => f.trim().toLowerCase()));
+  const entityFieldByLower = new Map(entity.Fields.map((f) => [f.Name.trim().toLowerCase(), f.Name]));
+  for (const refName of referenced) {
+    const lower = refName.trim().toLowerCase();
+    const canonicalName = entityFieldByLower.get(lower);
+    if (canonicalName && !seenLower.has(lower)) {
+      seenLower.add(lower);
+      out.push(canonicalName);
+    }
+  }
+  return out;
+}
+
 export function ResolveRendererRequiredFields(args: {
   EntityInfo: EntityInfo;
   GridState?: ViewGridState | null;
   ViewEntity?: MJUserViewEntityExtended | null;
   ActiveRenderer?: Partial<IViewRenderer> | null;
   ActiveViewTypeConfig?: IViewRenderer['config'];
+  DisplayConfig?: IDisplayConfiguration | null;
   ActiveViewTypeKey?: string | null;
 }): string[] | null {
-  const { EntityInfo: entity, ActiveRenderer, ActiveViewTypeConfig, ActiveViewTypeKey, GridState, ViewEntity } = args;
+  const {
+    EntityInfo: entity,
+    ActiveRenderer,
+    ActiveViewTypeConfig,
+    DisplayConfig,
+    ActiveViewTypeKey,
+    GridState,
+    ViewEntity,
+  } = args;
+
+  const detailSources: ReadonlyArray<unknown> = [
+    ActiveViewTypeConfig,
+    DisplayConfig,
+    GridState,
+    ViewEntity?.DisplayState,
+  ];
 
   if (ActiveRenderer?.GetRequiredFields) {
-    return ActiveRenderer.GetRequiredFields(entity, ActiveViewTypeConfig ?? {});
+    const required = ActiveRenderer.GetRequiredFields(entity, ActiveViewTypeConfig ?? {});
+    return required ? appendMasterDetailParentFields(entity, required, detailSources) : null;
   }
 
   // Views declaring server Properties return all non-binary fields so property evaluation
@@ -148,7 +194,7 @@ export function ResolveRendererRequiredFields(args: {
     if (entity.Fields.some((f) => f.Name === '__mj_UpdatedAt')) {
       fieldSet.add('__mj_UpdatedAt');
     }
-    return Array.from(fieldSet);
+    return appendMasterDetailParentFields(entity, Array.from(fieldSet), detailSources);
   }
 
   // Non-grid plug-ins (Chart, Pivot, Kanban, Calendar, Map, Timeline, Cards) inspect arbitrary
@@ -195,6 +241,7 @@ export function PlanEntityViewerQuery(
     ViewEntity,
     ActiveRenderer: request.ActiveRenderer,
     ActiveViewTypeConfig: request.ActiveViewTypeConfig,
+    DisplayConfig: request.DisplayConfig,
     ActiveViewTypeKey: request.ActiveViewTypeKey,
   });
 
@@ -223,6 +270,8 @@ export function PlanEntityViewerQuery(
     AlternateBaseView,
     GridState: requiredFields === null ? undefined : GridState,
     HostColumnFields: requiredFields === null ? undefined : requiredFields,
+    ViewTypeConfig: (request.ActiveViewTypeConfig as Record<string, unknown> | undefined) ?? null,
+    DisplayConfig: request.DisplayConfig ?? null,
     DraftFilter,
     ExtraFilter,
     ReplaceViewWhereClause,
@@ -242,7 +291,7 @@ export function PlanEntityViewerQuery(
   let dataParams: RunViewParams = plan.DataParams;
   if (requiredFields === null) {
     const denied = new Set<string>(
-      Array.from(User ? entity.GetDeniedReadFields(User) : []).map((f) => f.toLowerCase())
+      Array.from(User ? entity.GetEffectiveDeniedReadFields(User) : []).map((f) => f.toLowerCase())
     );
     const fullFields = entity.Fields
       .filter((f) => (IncludeBinaryFields || !f.IsBinaryFieldType) && !denied.has(f.Name.toLowerCase()))

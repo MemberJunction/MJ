@@ -16,7 +16,7 @@ import {
     IsGraphEdgeRedactedOnLoad,
     ReapplyRestrictedContradictionEdgeRedaction,
 } from '../custom/GraphEdgeContradictionReadSecurityHook';
-import {
+import { EntityFieldInfo,
     DatabasePlatform,
     DatabaseProviderBase,
     EntityInfo,
@@ -2038,8 +2038,8 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
 
         const propEntInfo = buildProposalEntityInfo();
         propEntInfo.Fields.push(
-            { ID: 'fp47', EntityID: 'e-prop', Name: 'SamplerStrategy', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 47, AllowUpdateAPI: true, AllowsNull: true } as never,
-            { ID: 'fp48', EntityID: 'e-prop', Name: 'Rationale', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 48, AllowUpdateAPI: true, AllowsNull: true } as never,
+            new EntityFieldInfo({ ID: 'fp47', EntityID: 'e-prop', Name: 'SamplerStrategy', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 47, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'fp48', EntityID: 'e-prop', Name: 'Rationale', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 48, AllowUpdateAPI: true, AllowsNull: true }),
         );
         const edgeEntInfo = new EntityInfo({
             ID: 'eeeeeeee-0000-4000-8000-000000001256',
@@ -2393,28 +2393,28 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         const ents = buildSecurityTestEntities();
         const edgeEntInfo = ents.find((e) => e.Name === 'MJ: Graph Edges')!;
         edgeEntInfo.Fields.push(
-            { ID: 'ef1', EntityID: edgeEntInfo.ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 } as never,
-            { ID: 'ef2', EntityID: edgeEntInfo.ID, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2 } as never,
-            { ID: 'ef3', EntityID: edgeEntInfo.ID, Name: 'EdgeType', Type: 'nvarchar', Sequence: 3 } as never,
-            { ID: 'ef4', EntityID: edgeEntInfo.ID, Name: 'SourceEntityID', Type: 'uniqueidentifier', Sequence: 4 } as never,
-            { ID: 'ef5', EntityID: edgeEntInfo.ID, Name: 'SourceRecordID', Type: 'nvarchar', Sequence: 5 } as never,
-            { ID: 'ef6', EntityID: edgeEntInfo.ID, Name: 'TargetEntityID', Type: 'uniqueidentifier', Sequence: 6 } as never,
-            { ID: 'ef7', EntityID: edgeEntInfo.ID, Name: 'TargetRecordID', Type: 'nvarchar', Sequence: 7 } as never,
-            { ID: 'ef8', EntityID: edgeEntInfo.ID, Name: 'Description', Type: 'nvarchar', Sequence: 8 } as never,
-            { ID: 'ef9', EntityID: edgeEntInfo.ID, Name: 'Attributes', Type: 'nvarchar', Sequence: 9 } as never,
+            new EntityFieldInfo({ ID: 'ef1', EntityID: edgeEntInfo.ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+            new EntityFieldInfo({ ID: 'ef2', EntityID: edgeEntInfo.ID, Name: 'GraphID', Type: 'uniqueidentifier', Sequence: 2, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef3', EntityID: edgeEntInfo.ID, Name: 'EdgeType', Type: 'nvarchar', Sequence: 3, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef4', EntityID: edgeEntInfo.ID, Name: 'SourceEntityID', Type: 'uniqueidentifier', Sequence: 4, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef5', EntityID: edgeEntInfo.ID, Name: 'SourceRecordID', Type: 'nvarchar', Sequence: 5, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef6', EntityID: edgeEntInfo.ID, Name: 'TargetEntityID', Type: 'uniqueidentifier', Sequence: 6, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef7', EntityID: edgeEntInfo.ID, Name: 'TargetRecordID', Type: 'nvarchar', Sequence: 7, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef8', EntityID: edgeEntInfo.ID, Name: 'Description', Type: 'nvarchar', Sequence: 8, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ef9', EntityID: edgeEntInfo.ID, Name: 'Attributes', Type: 'nvarchar', Sequence: 9, AllowUpdateAPI: true, AllowsNull: true }),
         );
         const ctxEntInfo = ents.find((e) => e.Name === AI_AGENT_CONTEXT_ITEMS_ENTITY)!;
         ctxEntInfo.Fields.push(
-            { ID: 'cf1', EntityID: ctxEntInfo.ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 } as never,
-            { ID: 'cf2', EntityID: ctxEntInfo.ID, Name: 'EventType', Type: 'nvarchar', Sequence: 2 } as never,
-            { ID: 'cf3', EntityID: ctxEntInfo.ID, Name: 'GraphConceptID', Type: 'uniqueidentifier', Sequence: 3 } as never,
-            { ID: 'cf4', EntityID: ctxEntInfo.ID, Name: 'GraphConcept', Type: 'nvarchar', Sequence: 4 } as never,
+            new EntityFieldInfo({ ID: 'cf1', EntityID: ctxEntInfo.ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }),
+            new EntityFieldInfo({ ID: 'cf2', EntityID: ctxEntInfo.ID, Name: 'EventType', Type: 'nvarchar', Sequence: 2, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'cf3', EntityID: ctxEntInfo.ID, Name: 'GraphConceptID', Type: 'uniqueidentifier', Sequence: 3, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'cf4', EntityID: ctxEntInfo.ID, Name: 'GraphConcept', Type: 'nvarchar', Sequence: 4, AllowUpdateAPI: true, AllowsNull: true }),
         );
         const psrcEntInfo = ents.find((e) => e.Name === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY)!;
         psrcEntInfo.Fields.push(
-            { ID: 'ps_prop', EntityID: psrcEntInfo.ID, Name: 'Proposal', Type: 'nvarchar', Sequence: 6 } as never,
-            { ID: 'ps_se', EntityID: psrcEntInfo.ID, Name: 'SourceGraphEdgeID', Type: 'uniqueidentifier', Sequence: 7 } as never,
-            { ID: 'ps_sc', EntityID: psrcEntInfo.ID, Name: 'SourceGraphConcept', Type: 'nvarchar', Sequence: 8 } as never,
+            new EntityFieldInfo({ ID: 'ps_prop', EntityID: psrcEntInfo.ID, Name: 'Proposal', Type: 'nvarchar', Sequence: 6, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ps_se', EntityID: psrcEntInfo.ID, Name: 'SourceGraphEdgeID', Type: 'uniqueidentifier', Sequence: 7, AllowUpdateAPI: true, AllowsNull: true }),
+            new EntityFieldInfo({ ID: 'ps_sc', EntityID: psrcEntInfo.ID, Name: 'SourceGraphConcept', Type: 'nvarchar', Sequence: 8, AllowUpdateAPI: true, AllowsNull: true }),
         );
         const ssgEntInfo = new EntityInfo({
             ID: 'e-ssg-b1',

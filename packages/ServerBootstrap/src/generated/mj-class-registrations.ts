@@ -1856,7 +1856,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1936,6 +1936,7 @@ import {
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -2047,14 +2048,19 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (6 classes)
+// @memberjunction/testing-engine (11 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/computer-use-engine (2 classes)
@@ -2155,7 +2161,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (237 classes)
+// @memberjunction/core-actions (241 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2203,6 +2209,7 @@ import {
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction as CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -2257,6 +2264,7 @@ import {
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+    GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
@@ -2361,6 +2369,7 @@ import {
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
+    SearchUserViewsAction,
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
@@ -2384,6 +2393,7 @@ import {
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateSavedQueryAction,
     UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
@@ -2422,14 +2432,16 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (46 classes)
+// @memberjunction/server (52 classes)
 import {
+    AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     ArtifactExportDocumentServerOperation,
     ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
+    BulkEditSuggestRulesServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
@@ -2451,6 +2463,8 @@ import {
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
+    EntityBulkExecuteFieldRulesServerOperation,
+    EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
     LibraryExportCollectionServerOperation,
@@ -2469,6 +2483,8 @@ import {
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+    TestingGetBenchmarkLeaderboardOperation,
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
@@ -3960,6 +3976,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -4063,10 +4080,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
     ComputerUseAction,
     ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,
@@ -4131,16 +4153,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -4187,6 +4209,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -4241,6 +4264,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
+    GetQueryDisplaySchemaAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
@@ -4333,6 +4357,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
@@ -4341,14 +4369,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
+    SearchUserViewsAction,
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
@@ -4372,6 +4397,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateSavedQueryAction,
     UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
@@ -4400,12 +4426,14 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,
+    AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
     ArtifactExportDocumentServerOperation,
     ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
+    BulkEditSuggestRulesServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
@@ -4427,6 +4455,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
+    EntityBulkExecuteFieldRulesServerOperation,
+    EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
     LibraryExportCollectionServerOperation,
@@ -4445,6 +4475,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+    TestingGetBenchmarkLeaderboardOperation,
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
@@ -4482,7 +4514,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1917;
+export const CLASS_REGISTRATIONS_COUNT = 1933;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

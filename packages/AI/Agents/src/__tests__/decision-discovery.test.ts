@@ -22,6 +22,8 @@ import {
     DECISION_DISCOVERY_MIN_CONFIDENCE,
     DECISION_DISCOVERY_MIN_OPTIONS,
     DECISION_DISCOVERY_TIMEOUT_MS,
+    MAX_DECISION_DISCOVERY_TIMEOUT_MS,
+    ResolveDecisionDiscoveryTimeoutMS,
     DecisionDiscoveryFromResult,
     DecisionDiscoveryOption,
     DecisionDiscoveryOptions,
@@ -89,9 +91,26 @@ describe('the named constants', () => {
         expect(DECISION_DISCOVERY_MAX_OPTIONS).toBe(25);
         expect(DECISION_DISCOVERY_MIN_OPTIONS).toBe(3);
         expect(DECISION_DISCOVERY_MIN_CONFIDENCE).toBe(0.85);
-        expect(DECISION_DISCOVERY_TIMEOUT_MS).toBe(1500);
+        expect(DECISION_DISCOVERY_TIMEOUT_MS).toBe(4000);
+        expect(MAX_DECISION_DISCOVERY_TIMEOUT_MS).toBe(60000);
         expect(DECISION_DISCOVERY_MAX_RECORDED_IDS).toBe(50);
         expect(DECISION_DISCOVERY_HOST_AGENTS_KEY).toBe('ALL_AVAILABLE_AGENTS');
+    });
+
+    it('ResolveDecisionDiscoveryTimeoutMS respects valid overrides, clamps upper/lower bounds, and falls back cleanly', () => {
+        expect(ResolveDecisionDiscoveryTimeoutMS(undefined)).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({})).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 0 })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: -500 })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: Number.NaN })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: Number.POSITIVE_INFINITY })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: '5000' })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 0.5 })).toBe(1);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 12500.8 })).toBe(12500);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: MAX_DECISION_DISCOVERY_TIMEOUT_MS })).toBe(MAX_DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: MAX_DECISION_DISCOVERY_TIMEOUT_MS + 1 })).toBe(MAX_DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 600_000 })).toBe(MAX_DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 3e9 })).toBe(MAX_DECISION_DISCOVERY_TIMEOUT_MS);
     });
 });
 
