@@ -14,7 +14,16 @@ import {
     ValidateNativeBrandConfigSafe,
 } from '../BrandAppSchema.js';
 import {
+    FilterLoopbackMatchPatterns,
+    IsBroadHostMatchPattern,
+    IsLoopbackMatchPattern,
+    ParseExtensionMatchPattern,
+    ResolvePublicCwsHostPermissions,
+} from '../ExtensionMatchPatterns.js';
+import {
     BuildSafeDesktopRuntimeConfig,
+    BuildStampedExtensionBrandProfile,
+    BuildStampedExtensionManifest,
     StampNativeBrand,
     type StampedExtensionBrandProfile,
     type StampedNativeExtensionManifest,
@@ -507,5 +516,110 @@ describe('BrandManifest v2 — Matt Jan 1 Brand Builder & Decisions D1-D3', () =
             Width: 128,
             Height: 128,
         });
+    });
+
+    it('F-1 & F-5: strips wildcard-scheme loopback and path/port broad hosts, and maps <all_urls> to https://*/* alongside narrow optional hosts', () => {
+        // Direct parser & classifier unit invariants (F-1)
+        expect(ParseExtensionMatchPattern('<all_urls>')?.IsAllUrls).toBe(true);
+        expect(ParseExtensionMatchPattern('*://localhost/*')).toMatchObject({
+            Scheme: '*',
+            Host: 'localhost',
+            Path: '/*',
+        });
+        expect(IsLoopbackMatchPattern('*://localhost/*')).toBe(true);
+        expect(IsLoopbackMatchPattern('*://127.0.0.1/*')).toBe(true);
+        expect(IsLoopbackMatchPattern('*://[::1]/*')).toBe(true);
+        expect(IsLoopbackMatchPattern('http://localhost:4201/*')).toBe(true);
+        expect(IsLoopbackMatchPattern('https://app.localhost/*')).toBe(true);
+        expect(IsLoopbackMatchPattern('https://portal.morecheese.example/*')).toBe(false);
+
+        expect(IsBroadHostMatchPattern('<all_urls>')).toBe(true);
+        expect(IsBroadHostMatchPattern('*://*/*')).toBe(true);
+        expect(IsBroadHostMatchPattern('*://*:*/*')).toBe(true);
+        expect(IsBroadHostMatchPattern('https://*/foo*')).toBe(true);
+        expect(IsBroadHostMatchPattern('http://*:8080/api/*')).toBe(true);
+        expect(IsBroadHostMatchPattern('https://*.linkedin.com/*')).toBe(false);
+
+        expect(
+            FilterLoopbackMatchPatterns([
+                'https://portal.morecheese.example/*',
+                '*://localhost/*',
+                '*://127.0.0.1/*',
+                '*://[::1]/*',
+                'http://localhost:4201/*',
+            ])
+        ).toEqual(['https://portal.morecheese.example/*']);
+
+        expect(
+            ResolvePublicCwsHostPermissions({
+                HostPermissions: [
+                    '<all_urls>',
+                    'https://*/foo*',
+                    '*://*:*/*',
+                    '*://localhost/*',
+                    '*://127.0.0.1/*',
+                ],
+                OptionalHostPermissions: ['https://*.linkedin.com/*', '*://localhost/*'],
+                FallbackHostPermissions: ['https://portal.morecheese.example/*', '*://127.0.0.1/*'],
+            })
+        ).toEqual({
+            HostPermissions: ['https://portal.morecheese.example/*'],
+            OptionalHostPermissions: ['https://*.linkedin.com/*', 'https://*/*'],
+        });
+
+        // End-to-end stamper check (F-1 + F-5): <all_urls> + narrow optional list preserves https://*/* AND strips *://localhost/* / https://*/foo*
+        const base = createMoreCheeseTier3Fixture();
+        const identity = base.identity as Record<string, unknown>;
+        const ext = identity.browserExtension as Record<string, unknown>;
+        const config = ValidateNativeBrandConfig({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: {
+                    ...ext,
+                    distributionFlavor: 'public-cws',
+                    hostPermissions: [
+                        '<all_urls>',
+                        'https://*/foo*',
+                        '*://*:*/*',
+                        '*://localhost/*',
+                        '*://127.0.0.1/*',
+                    ],
+                    optionalHostPermissions: ['https://*.linkedin.com/*'],
+                    externallyConnectableMatches: [
+                        'https://portal.morecheese.example/*',
+                        '*://localhost/*',
+                        '*://127.0.0.1/*',
+                        '*://[::1]/*',
+                    ],
+                },
+            },
+        });
+
+        const stampedProfile = BuildStampedExtensionBrandProfile(config);
+        expect(stampedProfile.HostPermissions).toEqual(['https://portal.morecheese.example/*']);
+        expect(stampedProfile.OptionalHostPermissions).toEqual([
+            'https://*.linkedin.com/*',
+            'https://*/*',
+        ]);
+        expect(stampedProfile.ExternallyConnectableMatches).toEqual([
+            'https://portal.morecheese.example/*',
+        ]);
+
+        const stampedManifest = BuildStampedExtensionManifest(stampedProfile);
+        const rawManifest = JSON.stringify(stampedManifest);
+        expect(stampedManifest.host_permissions).toEqual(['https://portal.morecheese.example/*']);
+        expect(stampedManifest.optional_host_permissions).toEqual([
+            'https://*.linkedin.com/*',
+            'https://*/*',
+        ]);
+        expect(stampedManifest.externally_connectable?.matches).toEqual([
+            'https://portal.morecheese.example/*',
+        ]);
+        expect(rawManifest).not.toContain('localhost');
+        expect(rawManifest).not.toContain('127.0.0.1');
+        expect(rawManifest).not.toContain('[::1]');
+        expect(rawManifest).not.toContain('https://*/foo*');
+        expect(rawManifest).not.toContain('*://*:*/*');
     });
 });

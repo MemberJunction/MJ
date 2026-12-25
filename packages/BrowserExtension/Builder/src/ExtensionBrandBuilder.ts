@@ -26,6 +26,7 @@ import {
     DEFAULT_BLOCKED_DOMAINS,
     EnsureFontFallbackStack,
     ExtensionBrandProfile,
+    ExtensionDistributionFlavor,
     ExtensionOAuthProviderConfig,
     ExtensionOAuthProviderKind,
     ExtensionRunPrivacyMode,
@@ -34,16 +35,13 @@ import {
     RuntimeBrandKitHydrator,
     ValidateExtensionRelativeAssetPath,
 } from '@memberjunction/browser-extension-core';
-import { RasterizeBrandSourceToPng } from '@memberjunction/native-brand-builder';
+import {
+    FilterLoopbackMatchPatterns,
+    RasterizeBrandSourceToPng,
+    ResolvePublicCwsHostPermissions,
+} from '@memberjunction/native-brand-builder';
 import { ValidateExtensionBrandProfile } from './BrandProfileSchema.js';
 import { RasterizeBrandIconPng } from './PngIconRasterizer.js';
-
-const EXTENSION_LOOPBACK_MATCH_REGEX = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:\d+|\*))?(?:\/|$)/i;
-const EXTENSION_BROAD_HOST_REGEX = /^(?:<all_urls>|(?:\*|https?):\/\/\*\/\*)$/i;
-const DEFAULT_PUBLIC_CWS_OPTIONAL_HOSTS: readonly string[] = [
-    'https://*.linkedin.com/*',
-    'https://*/*',
-];
 
 /** Options controlling manifest stamping behavior in {@link ExtensionBrandBuilder.BuildManifestForBrowser}. */
 export interface BuildManifestForBrowserOptions {
@@ -305,12 +303,17 @@ interface RawApplicationMetadataRecord {
                 FirefoxExtensionID?: string | null;
                 SafariBundleIdentifier?: string | null;
                 SupportedBrowsers?: BrowserTarget[] | null;
+                DistributionFlavor?: ExtensionDistributionFlavor | null;
                 DefaultControlBackend?: BrowserControlBackendMode | null;
                 AllowDebuggerCDP?: boolean | null;
+                IncludeOffscreenPermission?: boolean | null;
                 BrandKitID?: string | null;
                 BlockedDomains?: string[] | null;
                 HostPermissions?: string[] | null;
+                OptionalHostPermissions?: string[] | null;
                 ExternallyConnectableMatches?: string[] | null;
+                SourceIconSvgPath?: string | null;
+                EnabledContextProviders?: string[] | null;
             } | null;
         } | null;
     };
@@ -521,12 +524,23 @@ export class ExtensionBrandBuilder {
             SafariBundleIdentifier: ext.SafariBundleIdentifier ?? defaultSafariBundleId,
             SupportedBrowsers: ext.SupportedBrowsers ?? ['chrome', 'edge', 'firefox', 'safari'],
             BrandKitID: matchedBrandKit?.primaryKey?.ID ?? (brandKitRef || undefined),
+            ...(ext.DistributionFlavor ? { DistributionFlavor: ext.DistributionFlavor } : {}),
             DefaultControlBackend: ext.DefaultControlBackend ?? 'content-script',
-            IncludeDebuggerPermission: ext.AllowDebuggerCDP !== false,
+            IncludeDebuggerPermission:
+                ext.DistributionFlavor === 'public-cws'
+                    ? ext.AllowDebuggerCDP === true
+                    : ext.AllowDebuggerCDP !== false,
+            ...(typeof ext.IncludeOffscreenPermission === 'boolean'
+                ? { IncludeOffscreenPermission: ext.IncludeOffscreenPermission }
+                : {}),
             HostPermissions:
-                ext.HostPermissions && ext.HostPermissions.length > 0
+                Array.isArray(ext.HostPermissions) &&
+                (ext.HostPermissions.length > 0 || ext.DistributionFlavor === 'public-cws')
                     ? [...ext.HostPermissions]
                     : ['<all_urls>'],
+            ...(ext.OptionalHostPermissions && ext.OptionalHostPermissions.length > 0
+                ? { OptionalHostPermissions: [...ext.OptionalHostPermissions] }
+                : {}),
             ExternallyConnectableMatches:
                 ext.ExternallyConnectableMatches && ext.ExternallyConnectableMatches.length > 0
                     ? [...ext.ExternallyConnectableMatches]
@@ -534,6 +548,10 @@ export class ExtensionBrandBuilder {
             BlockedDomains: ext.BlockedDomains
                 ? [...ext.BlockedDomains]
                 : ['*.1password.com', '*.lastpass.com', '*.bitwarden.com', '*.dashlane.com'],
+            ...(ext.SourceIconSvgPath ? { SourceIconSvgPath: ext.SourceIconSvgPath } : {}),
+            ...(ext.EnabledContextProviders && ext.EnabledContextProviders.length > 0
+                ? { EnabledContextProviders: [...ext.EnabledContextProviders] }
+                : {}),
             ThemeSeeds: {
                 primary: primaryHex,
                 accent: accentHex,
@@ -569,6 +587,67 @@ export class ExtensionBrandBuilder {
     }
 
     /**
+     * Validates and derives the single sanitized effective {@link ExtensionBrandProfile} used across
+     * `manifest.json`, `brand-config.json`, `brand-config.js`, `content-script.js`, and `service-worker.js`.
+     *
+     * Under Decision D3 (`ProductionStoreMode === true` or `DistributionFlavor === 'public-cws'`):
+     * - Requires `PrivacyPolicyURL` and `SupportURL` when `ProductionStoreMode === true`.
+     * - Strips all loopback origins under any scheme (`http`, `https`, `*`, etc.) from host permissions and
+     *   `ExternallyConnectableMatches`.
+     * - Moves broad host patterns (`<all_urls>` or host `*` with any port/path) to `OptionalHostPermissions`.
+     * - Forces `IncludeDebuggerPermission: false` and resets `DefaultControlBackend` to `'content-script'`.
+     */
+    public ResolveEffectiveBrandProfile(
+        profile: ExtensionBrandProfile,
+        options?: BuildManifestForBrowserOptions
+    ): ExtensionBrandProfile {
+        const validated = ValidateExtensionBrandProfile(profile);
+        const productionStoreMode = options?.ProductionStoreMode === true;
+        const isPublicCws = productionStoreMode || validated.DistributionFlavor === 'public-cws';
+        const isEnterpriseMdm = !isPublicCws && validated.DistributionFlavor === 'enterprise-mdm';
+
+        if (productionStoreMode && (!validated.PrivacyPolicyURL || !validated.SupportURL)) {
+            throw new Error(
+                'ProductionStoreMode requires both PrivacyPolicyURL and SupportURL to be set on the extension brand profile.'
+            );
+        }
+
+        if (!isPublicCws) {
+            if (!isEnterpriseMdm) {
+                return validated;
+            }
+            return {
+                ...validated,
+                IncludeOffscreenPermission: validated.IncludeOffscreenPermission === true,
+            };
+        }
+
+        const resolvedHosts = ResolvePublicCwsHostPermissions({
+            HostPermissions: validated.HostPermissions,
+            OptionalHostPermissions: validated.OptionalHostPermissions,
+        });
+        const connectableMatches = FilterLoopbackMatchPatterns(
+            validated.ExternallyConnectableMatches
+        );
+
+        const sanitized: ExtensionBrandProfile = {
+            ...validated,
+            DistributionFlavor: 'public-cws',
+            DefaultControlBackend: 'content-script',
+            IncludeDebuggerPermission: false,
+            IncludeOffscreenPermission: validated.IncludeOffscreenPermission === true,
+            HostPermissions: resolvedHosts.HostPermissions,
+            ExternallyConnectableMatches: connectableMatches,
+        };
+        if (resolvedHosts.OptionalHostPermissions && resolvedHosts.OptionalHostPermissions.length > 0) {
+            sanitized.OptionalHostPermissions = resolvedHosts.OptionalHostPermissions;
+        } else {
+            delete sanitized.OptionalHostPermissions;
+        }
+        return sanitized;
+    }
+
+    /**
      * Builds a browser-specific Manifest V3 `manifest.json` object enforcing Decision D3 when
      * `options.ProductionStoreMode === true` or `profile.DistributionFlavor === 'public-cws'` / `'enterprise-mdm'`.
      *
@@ -582,31 +661,21 @@ export class ExtensionBrandBuilder {
         targetBrowser: BrowserTarget = 'chrome',
         options?: BuildManifestForBrowserOptions
     ): StampedExtensionManifest {
-        const validated = ValidateExtensionBrandProfile(profile);
-        const productionStoreMode = options?.ProductionStoreMode === true;
-        const isPublicCws = productionStoreMode || validated.DistributionFlavor === 'public-cws';
-        const isEnterpriseMdm = !isPublicCws && validated.DistributionFlavor === 'enterprise-mdm';
-
-        if (productionStoreMode) {
-            if (!validated.PrivacyPolicyURL || !validated.SupportURL) {
-                throw new Error(
-                    'ProductionStoreMode requires both PrivacyPolicyURL and SupportURL to be set on the extension brand profile.'
-                );
-            }
-        }
-
-        const resolvedHosts = this.resolveManifestHostPermissions(validated, isPublicCws);
-        const connectableMatches = isPublicCws
-            ? validated.ExternallyConnectableMatches.filter((m) => !EXTENSION_LOOPBACK_MATCH_REGEX.test(m.trim()))
-            : [...validated.ExternallyConnectableMatches];
-        const contentScriptMatches = isPublicCws
-            ? resolvedHosts.HostPermissions
-            : [...resolvedHosts.HostPermissions];
+        const validated = this.ResolveEffectiveBrandProfile(profile, options);
+        const isPublicCws = validated.DistributionFlavor === 'public-cws';
+        const isEnterpriseMdm = validated.DistributionFlavor === 'enterprise-mdm';
+        const resolvedHosts = {
+            HostPermissions: [...validated.HostPermissions],
+            ...(validated.OptionalHostPermissions && validated.OptionalHostPermissions.length > 0
+                ? { OptionalHostPermissions: [...validated.OptionalHostPermissions] }
+                : {}),
+        };
+        const connectableMatches = [...validated.ExternallyConnectableMatches];
         const contentScripts =
-            contentScriptMatches.length > 0
+            resolvedHosts.HostPermissions.length > 0
                 ? [
                       {
-                          matches: contentScriptMatches,
+                          matches: [...resolvedHosts.HostPermissions],
                           js: ['content-script.js'],
                           run_at: 'document_idle' as const,
                           all_frames: false,
@@ -695,58 +764,6 @@ export class ExtensionBrandBuilder {
         }
 
         return manifest;
-    }
-
-    private resolveManifestHostPermissions(
-        validated: ExtensionBrandProfile,
-        isPublicCws: boolean
-    ): { readonly HostPermissions: string[]; readonly OptionalHostPermissions?: string[] } {
-        if (!isPublicCws) {
-            return {
-                HostPermissions: [...validated.HostPermissions],
-                ...(validated.OptionalHostPermissions && validated.OptionalHostPermissions.length > 0
-                    ? { OptionalHostPermissions: [...validated.OptionalHostPermissions] }
-                    : {}),
-            };
-        }
-
-        const narrowHosts: string[] = [];
-        const movedBroadHosts: string[] = [];
-        let sawBroadPattern = false;
-        for (const rawPattern of validated.HostPermissions) {
-            const pattern = rawPattern.trim();
-            if (!pattern || EXTENSION_LOOPBACK_MATCH_REGEX.test(pattern)) {
-                continue;
-            }
-            if (EXTENSION_BROAD_HOST_REGEX.test(pattern)) {
-                sawBroadPattern = true;
-                if (pattern.toLowerCase() === '<all_urls>' || pattern === '*://*/*') {
-                    movedBroadHosts.push('https://*/*');
-                } else {
-                    movedBroadHosts.push(pattern);
-                }
-            } else {
-                narrowHosts.push(pattern);
-            }
-        }
-
-        const declaredOptional = (validated.OptionalHostPermissions ?? [])
-            .map((p) => p.trim())
-            .filter((p) => p.length > 0 && !EXTENSION_LOOPBACK_MATCH_REGEX.test(p));
-        const mergedOptional = Array.from(new Set([...declaredOptional, ...movedBroadHosts]));
-        const finalOptional =
-            mergedOptional.length > 0
-                ? mergedOptional
-                : sawBroadPattern
-                  ? [...DEFAULT_PUBLIC_CWS_OPTIONAL_HOSTS]
-                  : undefined;
-
-        return {
-            HostPermissions: Array.from(new Set(narrowHosts)),
-            ...(finalOptional && finalOptional.length > 0
-                ? { OptionalHostPermissions: finalOptional }
-                : {}),
-        };
     }
 
     private buildFirefoxManifest(
@@ -895,10 +912,13 @@ export class ExtensionBrandBuilder {
         options: BuildBrandedExtensionOptions
     ): BuildBrandedExtensionResult {
         const targetBrowser: BrowserTarget = options.TargetBrowser ?? 'chrome';
-        const profile =
+        const rawProfile =
             typeof options.BrandSource === 'string'
                 ? this.LoadBrandProfileFromFile(options.BrandSource)
                 : ValidateExtensionBrandProfile(options.BrandSource);
+        const profile = this.ResolveEffectiveBrandProfile(rawProfile, {
+            ProductionStoreMode: options.ProductionStoreMode,
+        });
 
         const brandSourceDir = options.BrandSourceDir
             ? path.resolve(options.BrandSourceDir)
@@ -1109,7 +1129,7 @@ export class ExtensionBrandBuilder {
         }
 
         return {
-            BrandProfile: profile,
+            BrandProfile: primaryResult!.BrandProfile,
             PrimaryResult: primaryResult!,
             BrowserResults: browserResults,
         };
@@ -2597,7 +2617,7 @@ import './brand-config.js';
 const hydratedBrandConfig = globalThis.__MJ_EXTENSION_BRAND_PROFILE__ || {};
 const BRAND_SLUG = hydratedBrandConfig.BrandSlug || ${JSON.stringify(profile.BrandSlug)};
 const EXTENSION_VERSION = hydratedBrandConfig.Version || ${JSON.stringify(profile.Version)};
-const EXTERNALLY_CONNECTABLE_MATCHES = Array.isArray(hydratedBrandConfig.ExternallyConnectableMatches) && hydratedBrandConfig.ExternallyConnectableMatches.length > 0
+const EXTERNALLY_CONNECTABLE_MATCHES = Array.isArray(hydratedBrandConfig.ExternallyConnectableMatches)
   ? hydratedBrandConfig.ExternallyConnectableMatches
   : ${JSON.stringify(profile.ExternallyConnectableMatches)};
 const PORTAL_HANDOFF_COMMANDS = new Set([
@@ -2756,6 +2776,33 @@ async function resolveActiveWebTab() {
   return targetTab;
 }
 
+function toOriginPermissionPattern(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.origin + '/*';
+    }
+  } catch {}
+  return null;
+}
+
+async function isMissingHostPermissionError(err, requiredOrigin) {
+  if (requiredOrigin && extApi && extApi.permissions && typeof extApi.permissions.contains === 'function') {
+    try {
+      const hasAccess = await extApi.permissions.contains({ origins: [requiredOrigin] });
+      if (!hasAccess) return true;
+    } catch {}
+  }
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  return (
+    msg.includes('cannot access contents of') ||
+    msg.includes('must request permission to access') ||
+    msg.includes('missing host permission') ||
+    msg.includes('host permission')
+  );
+}
+
 async function forwardCommandToActiveWebTab(commandType, commandPayload) {
   if (!extApi || !extApi.tabs) {
     return { Success: false, ErrorMessage: 'Tabs API unavailable' };
@@ -2773,10 +2820,23 @@ async function forwardCommandToActiveWebTab(commandType, commandPayload) {
       );
     } catch {
       if (extApi.scripting) {
-        await extApi.scripting.executeScript({
-          target: { tabId: targetTab.id },
-          files: ['content-script.js']
-        });
+        try {
+          await extApi.scripting.executeScript({
+            target: { tabId: targetTab.id },
+            files: ['content-script.js']
+          });
+        } catch (injectErr) {
+          const requiredOrigin = toOriginPermissionPattern(targetTab.url);
+          if (requiredOrigin && (await isMissingHostPermissionError(injectErr, requiredOrigin))) {
+            return {
+              Success: false,
+              ErrorCode: 'host_permission_required',
+              RequiredOrigin: requiredOrigin,
+              ErrorMessage: 'Host permission required for ' + requiredOrigin + '. Grant site access in the Side Panel to continue.'
+            };
+          }
+          throw injectErr;
+        }
         return await extApi.tabs.sendMessage(
           targetTab.id,
           { Type: commandType, Payload: commandPayload || {} },

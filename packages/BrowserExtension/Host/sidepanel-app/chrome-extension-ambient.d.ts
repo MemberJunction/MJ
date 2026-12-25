@@ -200,6 +200,14 @@ export interface ChromeIdentityApi {
 }
 
 /**
+ * Strongly typed `chrome.permissions` Manifest V3 optional permissions and host origins API surface.
+ */
+export interface ChromePermissionsApi {
+  contains?(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+  request?(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+}
+
+/**
  * Sender metadata supplied to `chrome.runtime.onMessage` listeners.
  */
 export interface ChromeRuntimeSender {
@@ -268,6 +276,7 @@ export interface ChromeExtensionNamespace {
   windows?: ChromeWindowsApi;
   scripting?: ChromeScriptingApi;
   identity?: ChromeIdentityApi;
+  permissions?: ChromePermissionsApi;
   storage?: {
     local?: ChromeStorageAreaApi;
     session?: ChromeStorageAreaApi;

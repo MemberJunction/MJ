@@ -1,6 +1,7 @@
 ---
 "@memberjunction/native-brand-builder": patch
 "@memberjunction/browser-extension-core": patch
+"@memberjunction/browser-extension-host": patch
 "@memberjunction/browser-extension-builder": patch
 ---
 

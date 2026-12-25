@@ -7517,4 +7517,88 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('F-4: prompts for optional host permission on ungranted active tab and retries scan after chrome.permissions.request({ origins }) grant', async () => {
+        const { panel } = createTestPanel();
+        let hostGranted = false;
+        const requestedOrigins: string[][] = [];
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 77, active: true, windowId: 1, url: 'https://www.linkedin.com/in/jane-doe' },
+                ]),
+                sendMessage: vi.fn(async () => {
+                    if (!hostGranted) {
+                        throw new Error('Could not establish connection. Receiving end does not exist.');
+                    }
+                    return {
+                        Url: 'https://www.linkedin.com/in/jane-doe',
+                        Hostname: 'www.linkedin.com',
+                        Title: 'Jane Doe | LinkedIn',
+                        ViewportWidth: 1280,
+                        ViewportHeight: 800,
+                        InteractiveElements: [],
+                        VisibleTextExcerpt: 'Jane Doe — Chief Architect',
+                        OpenGraph: {},
+                        SchemaOrgEntities: [],
+                        MetaTags: {},
+                        CapturedSignals: {},
+                        IsAuthOrMfaScreen: false,
+                        ActiveBackend: 'content-script',
+                        CapturedAtIso: new Date().toISOString(),
+                    };
+                }),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => {
+                    if (!hostGranted) {
+                        throw new Error(
+                            'Cannot access contents of the page. Extension manifest must request permission to access the respective host.'
+                        );
+                    }
+                    return [{ frameId: 0 }];
+                }),
+            },
+            permissions: {
+                contains: vi.fn(async () => hostGranted),
+                request: vi.fn(async (req: { origins?: string[] }) => {
+                    if (req.origins) {
+                        requestedOrigins.push(req.origins);
+                    }
+                    return hostGranted;
+                }),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            // 1. Initial scan without host grant sets PendingHostPermissionOrigin
+            await panel.ScanActiveTab();
+            expect(panel.PendingHostPermissionOrigin).toBe('https://www.linkedin.com/*');
+            expect(panel.PendingHostPermissionHostLabel).toBe('www.linkedin.com');
+            expect(panel.PageSnapshot).toBeNull();
+
+            // 2. User denies permission request -> banner remains visible
+            const denied = await panel.RequestActiveSiteHostPermission();
+            expect(denied).toBe(false);
+            expect(requestedOrigins).toEqual([['https://www.linkedin.com/*']]);
+            expect(panel.PendingHostPermissionOrigin).toBe('https://www.linkedin.com/*');
+
+            // 3. User grants permission request -> clears prompt and retries active tab scan
+            hostGranted = true;
+            const granted = await panel.RequestActiveSiteHostPermission();
+            expect(granted).toBe(true);
+            expect(requestedOrigins).toEqual([
+                ['https://www.linkedin.com/*'],
+                ['https://www.linkedin.com/*'],
+            ]);
+            expect(panel.PendingHostPermissionOrigin).toBeNull();
+            expect(panel.PageSnapshot?.Url).toBe('https://www.linkedin.com/in/jane-doe');
+            expect(panel.PageSnapshot?.Title).toBe('Jane Doe | LinkedIn');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

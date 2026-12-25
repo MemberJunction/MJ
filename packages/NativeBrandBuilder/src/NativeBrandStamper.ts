@@ -19,6 +19,11 @@ import {
 } from '@memberjunction/theme-engine';
 import { GenerateNativeBrandAssets } from './AssetGenerator.js';
 import {
+    FilterLoopbackMatchPatterns,
+    IsLoopbackMatchPattern,
+    ResolvePublicCwsHostPermissions,
+} from './ExtensionMatchPatterns.js';
+import {
     BRAND_SLUG_REGEX,
     LoadNativeBrandConfigFromFile,
     NATIVE_BRAND_STAMP_SCHEMA_VERSION,
@@ -48,8 +53,6 @@ const EXTENSION_DEFAULT_PUBLIC_OPTIONAL_HOSTS: readonly string[] = [
     'https://*.linkedin.com/*',
     'https://*/*',
 ];
-const LOOPBACK_PATTERN_REGEX = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:\d+|\*))?(?:\/|$)/i;
-const BROAD_HOST_PATTERN_REGEX = /^(?:<all_urls>|(?:\*|https?):\/\/\*\/\*)$/i;
 
 /** Options for {@link StampNativeBrand}. */
 export interface StampNativeBrandOptions {
@@ -276,14 +279,6 @@ export function BuildSafeDesktopRuntimeConfig(
     };
 }
 
-function isLoopbackPattern(pattern: string): boolean {
-    return LOOPBACK_PATTERN_REGEX.test(pattern.trim());
-}
-
-function isBroadHostPattern(pattern: string): boolean {
-    return BROAD_HOST_PATTERN_REGEX.test(pattern.trim());
-}
-
 function toOriginMatchPattern(rawUrl: string): string | null {
     try {
         const parsed = new URL(rawUrl);
@@ -325,7 +320,7 @@ function derivePortalOriginPatterns(config: NativeBrandAppConfig, stripLoopback:
         candidates.push(`https://${domain.toLowerCase()}/*`);
     }
     const deduped = dedupeStrings(candidates);
-    return stripLoopback ? deduped.filter((p) => !isLoopbackPattern(p)) : deduped;
+    return stripLoopback ? FilterLoopbackMatchPatterns(deduped) : deduped;
 }
 
 function deriveExtensionShortName(displayName: string, slug: string): string {
@@ -359,18 +354,14 @@ export function BuildStampedExtensionBrandProfile(
     let optionalHostPermissions: string[] | undefined;
 
     if (isPublicCws) {
-        const explicitNonBroadHosts = dedupeStrings(
-            rawHostPerms.filter((p) => !isBroadHostPattern(p) && !isLoopbackPattern(p))
-        );
-        hostPermissions = explicitNonBroadHosts.length > 0 ? explicitNonBroadHosts : portalOrigins;
-
-        const movedBroadHosts = rawHostPerms.filter(
-            (p) => isBroadHostPattern(p) && p !== '<all_urls>' && !isLoopbackPattern(p)
-        );
-        const configuredOptional = (ext?.optionalHostPermissions ?? []).filter((p) => !isLoopbackPattern(p));
-        const mergedOptional = dedupeStrings([...configuredOptional, ...movedBroadHosts]);
-        optionalHostPermissions =
-            mergedOptional.length > 0 ? mergedOptional : [...EXTENSION_DEFAULT_PUBLIC_OPTIONAL_HOSTS];
+        const resolvedPublicHosts = ResolvePublicCwsHostPermissions({
+            HostPermissions: rawHostPerms,
+            OptionalHostPermissions: ext?.optionalHostPermissions,
+            FallbackHostPermissions: portalOrigins,
+            DefaultOptionalHostsWhenEmpty: EXTENSION_DEFAULT_PUBLIC_OPTIONAL_HOSTS,
+        });
+        hostPermissions = resolvedPublicHosts.HostPermissions;
+        optionalHostPermissions = resolvedPublicHosts.OptionalHostPermissions;
     } else {
         hostPermissions =
             rawHostPerms.length > 0
@@ -392,10 +383,10 @@ export function BuildStampedExtensionBrandProfile(
 
     let externallyConnectableMatches = dedupeStrings(rawConnectable);
     if (isPublicCws) {
-        externallyConnectableMatches = externallyConnectableMatches.filter((m) => !isLoopbackPattern(m));
+        externallyConnectableMatches = FilterLoopbackMatchPatterns(externallyConnectableMatches);
         if (externallyConnectableMatches.length === 0) {
             const fallbackServerMatch = toOriginMatchPattern(config.api.defaultServerUrl);
-            if (fallbackServerMatch && !isLoopbackPattern(fallbackServerMatch)) {
+            if (fallbackServerMatch && !IsLoopbackMatchPattern(fallbackServerMatch)) {
                 externallyConnectableMatches = [fallbackServerMatch];
             }
         }
@@ -474,16 +465,22 @@ export function BuildStampedExtensionManifest(
 ): StampedNativeExtensionManifest {
     const isPublicCws = profile.DistributionFlavor === 'public-cws';
     const permissions = ['sidePanel', 'activeTab', 'scripting', 'storage', 'tabs', 'identity'];
-    const hostPermissions = isPublicCws
-        ? profile.HostPermissions.filter((p) => !isBroadHostPattern(p) && !isLoopbackPattern(p))
+    const resolvedPublicHosts = isPublicCws
+        ? ResolvePublicCwsHostPermissions({
+              HostPermissions: profile.HostPermissions,
+              OptionalHostPermissions: profile.OptionalHostPermissions,
+          })
+        : null;
+    const hostPermissions = resolvedPublicHosts
+        ? resolvedPublicHosts.HostPermissions
         : [...profile.HostPermissions];
-    const optionalHostPermissions = profile.OptionalHostPermissions
-        ? isPublicCws
-            ? profile.OptionalHostPermissions.filter((p) => !isLoopbackPattern(p))
-            : [...profile.OptionalHostPermissions]
-        : undefined;
+    const optionalHostPermissions = resolvedPublicHosts
+        ? resolvedPublicHosts.OptionalHostPermissions
+        : profile.OptionalHostPermissions
+          ? [...profile.OptionalHostPermissions]
+          : undefined;
     const connectableMatches = isPublicCws
-        ? profile.ExternallyConnectableMatches.filter((m) => !isLoopbackPattern(m))
+        ? FilterLoopbackMatchPatterns(profile.ExternallyConnectableMatches)
         : [...profile.ExternallyConnectableMatches];
 
     const contentScripts =

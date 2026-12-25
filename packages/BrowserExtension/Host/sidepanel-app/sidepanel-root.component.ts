@@ -681,6 +681,24 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         </div>
       }
 
+      <!-- Optional Host Permission Prompt (Decision D3 public-cws flow) -->
+      @if (PendingHostPermissionOrigin) {
+        <div id="mj-host-permission-banner" class="mj-host-permission-banner" role="alert">
+          <span class="mj-host-permission-copy">
+            Site access needed for <strong>{{ PendingHostPermissionHostLabel }}</strong> to read or assist on this page.
+          </span>
+          <button
+            id="mj-btn-grant-host-permission"
+            type="button"
+            class="mj-ext-btn mj-ext-btn-xs mj-ext-btn-primary"
+            [disabled]="IsRequestingHostPermission"
+            (click)="RequestActiveSiteHostPermission()"
+          >
+            {{ IsRequestingHostPermission ? 'Requesting…' : 'Allow Site' }}
+          </button>
+        </div>
+      }
+
       <!-- Primary 3-Tab Strip (opens straight to Agent chat) -->
       <nav class="mj-nav-tabs" aria-label="Extension Views">
         <button
@@ -1884,6 +1902,25 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         border: 1px solid var(--mj-status-info);
         flex-shrink: 0;
       }
+      .mj-host-permission-banner {
+        margin: 6px 12px 0;
+        padding: 8px 10px;
+        border-radius: 8px;
+        font-size: 11px;
+        background: var(--mj-status-warning-bg);
+        color: var(--mj-status-warning-text);
+        border: 1px solid var(--mj-status-warning);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+      .mj-host-permission-copy {
+        flex: 1;
+        min-width: 0;
+        line-height: 1.35;
+      }
       .mj-playbook-picker-card {
         padding: 0;
         overflow: hidden;
@@ -2089,8 +2126,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     Capabilities: { Tools: BROWSER_EXTENSION_TOOL_MANIFEST },
   });
 
-  // Toast feedback
+  // Toast feedback & Decision D3 optional host permission prompt
   public ToastMessage = '';
+  public PendingHostPermissionOrigin: string | null = null;
+  public PendingHostPermissionHostLabel: string | null = null;
+  public IsRequestingHostPermission = false;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Dynamic Open App context rules, entity facets, prompt instructions & playbooks
@@ -3786,6 +3826,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     if (!tabTarget) {
       this.ActiveTabId = null;
+      this.clearPendingHostPermission();
       this.clearPagePerceptionState({ keepDomainHostname: false });
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       this.cdr.markForCheck();
@@ -3839,6 +3880,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     if (this.isPerceptionSuppressed()) {
+      this.clearPendingHostPermission();
       this.clearPagePerceptionState({ keepDomainHostname: true });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
@@ -3846,6 +3888,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     if (this.sensitivePageGuard.IsDomainBlocked(tabTarget.TabUrl)) {
+      this.clearPendingHostPermission();
       this.clearPagePerceptionState({ keepDomainHostname: true });
       this.ActiveHostLabel = (nextTabHostname || 'Blocked').slice(0, 22);
       this.rebuildAgentAppContext();
@@ -3864,6 +3907,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     if (this.isPerceptionSuppressed()) {
       this.hasTemporarySnapshotInvalidation = false;
+      this.clearPendingHostPermission();
       return { Status: 'suppressed' };
     }
 
@@ -3871,6 +3915,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!rawSnap || !rawSnap.Url) {
       const fallbackTabId = tabResult.TabId ?? tabTarget.TabId;
       const fallbackTabUrl = tabResult.TabUrl ?? tabTarget.TabUrl;
+      if (tabResult.HostPermissionRequired) {
+        const originInfo = this.toOriginPermissionPattern(fallbackTabUrl);
+        this.ActiveTabId = fallbackTabId;
+        this.clearPagePerceptionState({ keepDomainHostname: true });
+        this.ActiveTabUrl = fallbackTabUrl || '';
+        this.ActiveHostLabel = (originInfo?.HostLabel || nextTabHostname || 'Site').slice(0, 22);
+        this.PendingHostPermissionOrigin = originInfo?.OriginPattern ?? null;
+        this.PendingHostPermissionHostLabel = originInfo?.HostLabel ?? null;
+        this.rebuildAgentAppContext();
+        this.cdr.markForCheck();
+        return { Status: 'unavailable' };
+      }
+      this.clearPendingHostPermission();
       const tabChangedBeforeUnavailable =
         snapshotTabId !== null && fallbackTabId !== null && snapshotTabId !== fallbackTabId;
       const expectedOnLoadingDestination =
@@ -3901,12 +3958,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     if (this.sensitivePageGuard.IsDomainBlocked(rawSnap.Url)) {
       this.hasTemporarySnapshotInvalidation = false;
+      this.clearPendingHostPermission();
       this.clearPagePerceptionState({ keepDomainHostname: true });
       this.ActiveHostLabel = (rawSnap.Hostname || this.extractHostnameSafe(rawSnap.Url) || 'Blocked').slice(0, 22);
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
       return { Status: 'blocked' };
     }
+
+    this.clearPendingHostPermission();
 
     const sanitizedSnap = this.sensitivePageGuard.SanitizePageSnapshot(rawSnap);
     const isAuthOrMfa =
@@ -3991,6 +4051,104 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public async ScanActiveTab(): Promise<void> {
     await this.scanActiveTabInternal();
+  }
+
+  /**
+   * User-gesture handler requesting optional host permission (`chrome.permissions.request({ origins })`)
+   * for the active site in Decision D3 `public-cws` builds, then retrying the active tab scan on grant.
+   */
+  public async RequestActiveSiteHostPermission(): Promise<boolean> {
+    const fallbackOrigin = this.toOriginPermissionPattern(this.ActiveTabUrl);
+    const originPattern = this.PendingHostPermissionOrigin ?? fallbackOrigin?.OriginPattern ?? null;
+    const hostLabel = this.PendingHostPermissionHostLabel ?? fallbackOrigin?.HostLabel ?? 'this site';
+    const chromeApi = this.getChromeApi();
+
+    if (!originPattern || !chromeApi?.permissions?.request) {
+      this.showToast(`Unable to request site access for ${hostLabel} in this browser context.`);
+      return false;
+    }
+    if (this.IsRequestingHostPermission) {
+      return false;
+    }
+
+    this.IsRequestingHostPermission = true;
+    this.cdr.markForCheck();
+    try {
+      // raw-pool-ok: Chrome MV3 permissions.request() API, not an mssql pool
+      const granted = await chromeApi.permissions.request({ origins: [originPattern] });
+      if (granted) {
+        if (this.PendingHostPermissionOrigin === originPattern) {
+          this.clearPendingHostPermission();
+        }
+        this.showToast(`Site access granted for ${hostLabel}.`);
+        await this.ScanActiveTab();
+        return true;
+      }
+      this.showToast(`Site access for ${hostLabel} was not granted.`);
+      return false;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.showToast(`Site access request failed: ${message}`);
+      return false;
+    } finally {
+      this.IsRequestingHostPermission = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private clearPendingHostPermission(): void {
+    this.PendingHostPermissionOrigin = null;
+    this.PendingHostPermissionHostLabel = null;
+  }
+
+  private toOriginPermissionPattern(
+    rawUrl: string | null | undefined
+  ): { OriginPattern: string; HostLabel: string } | null {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+        return {
+          OriginPattern: `${parsed.origin}/*`,
+          HostLabel: parsed.hostname,
+        };
+      }
+    } catch {
+      // Ignore non-web URLs
+    }
+    return null;
+  }
+
+  private async isMissingHostPermissionFailure(
+    tabUrl: string | undefined,
+    err: unknown
+  ): Promise<boolean> {
+    const originInfo = this.toOriginPermissionPattern(tabUrl);
+    if (!originInfo) {
+      return false;
+    }
+    const chromeApi = this.getChromeApi();
+    if (chromeApi?.permissions?.contains) {
+      try {
+        const hasAccess = await chromeApi.permissions.contains({
+          origins: [originInfo.OriginPattern],
+        });
+        if (!hasAccess) {
+          return true;
+        }
+      } catch {
+        // Fall through to error message inspection
+      }
+    }
+    const message = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+    return (
+      message.includes('cannot access contents of') ||
+      message.includes('must request permission to access') ||
+      message.includes('missing host permission') ||
+      message.includes('host permission')
+    );
   }
 
   private async scanActiveTabInternal(existingScanSeq?: number): Promise<void> {
@@ -8810,7 +8968,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     type: string,
     payload: Record<string, string | number | boolean | undefined>,
     executionGuard?: BrowserExecutionGuard
-  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
+  ): Promise<{
+    TabId: number | null;
+    TabUrl: string | null;
+    Response: TResponse | null;
+    HostPermissionRequired?: boolean;
+  }> {
     const chromeApi = this.getChromeApi();
     if (!chromeApi?.tabs || this.isDispatchGuardBlocked(tabId, executionGuard, tabUrl)) {
       return { TabId: null, TabUrl: null, Response: null };
@@ -8878,8 +9041,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             { frameId: 0 }
           );
           return { TabId: tabId, TabUrl: tabUrl ?? null, Response: response };
-        } catch {
-          return { TabId: tabId, TabUrl: tabUrl ?? null, Response: null };
+        } catch (injectErr) {
+          const hostPermRequired = await this.isMissingHostPermissionFailure(tabUrl, injectErr);
+          return {
+            TabId: tabId,
+            TabUrl: tabUrl ?? null,
+            Response: null,
+            ...(hostPermRequired ? { HostPermissionRequired: true } : {}),
+          };
         }
       }
       return { TabId: tabId, TabUrl: tabUrl ?? null, Response: null };
