@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RegisterClass, MJGlobal } from '@memberjunction/global';
 import {
   BaseEntity,
+  CompositeKey,
   DatabaseProviderBase,
   EntityFieldInfo,
   EntityInfo,
+  EntityPermissionType,
   WellKnownUserSource,
   type IMetadataProvider,
   type UserInfo,
@@ -26,6 +28,7 @@ import {
   ComputeCanonicalDigest,
   CreateTextQuoteAnchor,
   DeterministicT0Resolver,
+  DraftInboxReplyAction,
   EscapeInboxLikePattern,
   EvaluateDeterministicRules,
   EvaluateSendGovernance,
@@ -44,6 +47,7 @@ import {
   InboxPromotionSinkRegistry,
   InboxReplyToThreadServerOperation,
   InboxSaveGovernancePolicyServerOperation,
+  InboxSaveRuleServerOperation,
   InboxSearchServerOperation,
   InboxSendDraftServerOperation,
   InboxService,
@@ -110,7 +114,7 @@ function makeUser(
   roles: string[] = [ROLE_SALES_ID],
   overrides?: Partial<Record<string, unknown>>,
 ): UserInfo {
-  return {
+  const user: Record<string, unknown> = {
     ID: id,
     Name: 'Alice Example',
     Email: 'alice@example.org',
@@ -118,7 +122,12 @@ function makeUser(
     IsActive: true,
     UserRoles: roles.map((RoleID) => ({ RoleID })),
     ...overrides,
-  } as unknown as UserInfo;
+  };
+  Object.defineProperty(user, 'IsOwner', {
+    get: () => String(user.Type ?? '').trim().toLowerCase() === 'owner',
+    enumerable: true,
+  });
+  return user as unknown as UserInfo;
 }
 
 function makePolicy(overrides: Partial<InboxGovernancePolicyRecord>): InboxGovernancePolicyRecord {
@@ -202,7 +211,8 @@ function createStrictInMemoryProvider(opts: {
   denyEntity?: string;
   denyRecordIds?: Set<string>;
   denyRecordIdsForUser?: Record<string, Set<string>>;
-  onSave?: (entityName: string, rec: FakeRecord) => boolean | string | void;
+  enforceWriteRls?: boolean;
+  onSave?: (entityName: string, rec: FakeRecord, actor?: UserInfo) => boolean | string | void;
 }): IMetadataProvider {
   const entities: FakeEntityDef[] = opts.entities ?? [
     {
@@ -238,38 +248,106 @@ function createStrictInMemoryProvider(opts: {
     'MJ: Inbox Entity Links': ['ThreadID', 'ResolvedForUserID', 'TargetEntityID', 'TargetRecordID', 'ResolverID'],
   };
 
+  const isSystemActor = (actor?: UserInfo) =>
+    Boolean(actor && actor.ID.toLowerCase() === SYSTEM_USER_ID.toLowerCase());
+
+  const checkWriteRls = (entityName: string, rec: FakeRecord, actor?: UserInfo): string | null => {
+    if (!opts.enforceWriteRls || !actor || isSystemActor(actor)) {
+      return null;
+    }
+    const actorId = actor.ID.toLowerCase();
+    if (entityName === 'MJ: Inbox Accounts') {
+      if (String(rec.OwnerUserID ?? '').toLowerCase() !== actorId || rec.AccountScope !== 'Personal') {
+        return `RLS denied write on MJ: Inbox Accounts (Scope='${String(rec.AccountScope)}', OwnerUserID='${String(rec.OwnerUserID)}') for actor '${actor.ID}'.`;
+      }
+    } else if (entityName === 'MJ: Inbox Rules') {
+      if (String(rec.OwnerUserID ?? '').toLowerCase() !== actorId || rec.Scope !== 'User') {
+        return `RLS denied write on MJ: Inbox Rules (Scope='${String(rec.Scope)}', OwnerUserID='${String(rec.OwnerUserID)}') for actor '${actor.ID}'.`;
+      }
+    } else if (entityName === 'MJ: Inbox Governance Policies') {
+      if (String(rec.UserID ?? '').toLowerCase() !== actorId || rec.ScopeLevel !== 'User') {
+        return `RLS denied write on MJ: Inbox Governance Policies (ScopeLevel='${String(rec.ScopeLevel)}', UserID='${String(rec.UserID)}') for actor '${actor.ID}'.`;
+      }
+    }
+    return null;
+  };
+
+  const attachEntityMethods = (entityName: string, rec: FakeRecord, actor?: UserInfo): FakeRecord => {
+    const bucket = (opts.tables[entityName] ??= []);
+    const origSave = rec.Save;
+    Object.defineProperty(rec, 'PrimaryKey', {
+      get: () => CompositeKey.FromID(rec.ID),
+      configurable: true,
+    });
+    Object.defineProperty(rec, 'CheckPermissions', {
+      value: (_type: EntityPermissionType) => true,
+      configurable: true,
+    });
+    Object.defineProperty(rec, 'InnerLoad', {
+      value: async (key: CompositeKey) => {
+        const targetId = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
+        const found = bucket.find((r) => String(r.ID).toLowerCase() === targetId);
+        if (!found) return false;
+        for (const [k, v] of Object.entries(found)) {
+          if (typeof v !== 'function') rec[k] = v;
+        }
+        return true;
+      },
+      configurable: true,
+    });
+    rec.Save = async () => {
+      const reqFields = requiredByEntity[entityName] ?? [];
+      for (const rf of reqFields) {
+        if (rec[rf] === undefined || rec[rf] === null || rec[rf] === '') {
+          rec.LatestResult = { CompleteMessage: `Required field '${rf}' missing on '${entityName}'.` };
+          return false;
+        }
+      }
+      const rlsErr = checkWriteRls(entityName, rec, actor);
+      if (rlsErr) {
+        rec.LatestResult = { CompleteMessage: rlsErr };
+        return false;
+      }
+      if (opts.onSave) {
+        const verdict = opts.onSave(entityName, rec, actor);
+        if (verdict === false) {
+          rec.LatestResult = { CompleteMessage: `Save rejected for '${entityName}'.` };
+          return false;
+        }
+        if (typeof verdict === 'string') {
+          rec.LatestResult = { CompleteMessage: verdict };
+          return false;
+        }
+      }
+      if (typeof origSave === 'function' && origSave !== rec.Save) {
+        const ok = await origSave.call(rec);
+        if (!ok) return false;
+      }
+      const existing = bucket.findIndex((r) => r.ID.toLowerCase() === rec.ID.toLowerCase());
+      if (existing >= 0) bucket[existing] = rec;
+      else bucket.push(rec);
+      return true;
+    };
+    if (typeof rec.GetAll !== 'function') {
+      rec.GetAll = () => {
+        const plain: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(rec)) {
+          if (typeof v !== 'function') plain[k] = v;
+        }
+        return plain;
+      };
+    }
+    return rec;
+  };
+
   let seq = 1;
   const provider = {
     Entities: entities,
     EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
-    GetEntityObject: async (entityName: string) => {
-      const bucket = (opts.tables[entityName] ??= []);
+    GetEntityObject: async (entityName: string, contextUser?: UserInfo) => {
       const rec: FakeRecord = {
         ID: `00000000-0000-4000-8000-${String(seq++).padStart(12, '0')}`,
-        Save: async () => {
-          const reqFields = requiredByEntity[entityName] ?? [];
-          for (const rf of reqFields) {
-            if (rec[rf] === undefined || rec[rf] === null || rec[rf] === '') {
-              rec.LatestResult = { CompleteMessage: `Required field '${rf}' missing on '${entityName}'.` };
-              return false;
-            }
-          }
-          if (opts.onSave) {
-            const verdict = opts.onSave(entityName, rec);
-            if (verdict === false) {
-              rec.LatestResult = { CompleteMessage: `Save rejected for '${entityName}'.` };
-              return false;
-            }
-            if (typeof verdict === 'string') {
-              rec.LatestResult = { CompleteMessage: verdict };
-              return false;
-            }
-          }
-          const existing = bucket.findIndex((r) => r.ID.toLowerCase() === rec.ID.toLowerCase());
-          if (existing >= 0) bucket[existing] = rec;
-          else bucket.push(rec);
-          return true;
-        },
+        Save: async () => true,
         GetAll: () => {
           const plain: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(rec)) {
@@ -278,7 +356,7 @@ function createStrictInMemoryProvider(opts: {
           return plain;
         },
       };
-      return rec;
+      return attachEntityMethods(entityName, rec, contextUser);
     },
     RunView: async (
       params: { EntityName: string; ExtraFilter?: string; MaxRows?: number; AfterKey?: { KeyValuePairs: Array<{ FieldName: string; Value: string }> } },
@@ -291,12 +369,33 @@ function createStrictInMemoryProvider(opts: {
       let filtered = [...rows];
       const f = (params.ExtraFilter ?? '').trim();
 
-      // Simulate owner-only RLS on non-Owner callers for Accounts and Entity Links (F-8).
-      if (contextUser && contextUser.Type !== 'Owner') {
+      // Simulate owner-only RLS on non-System callers (matching real metadata RLS filters).
+      // In `enforceWriteRls` mode, Owners holding UI+Developer do NOT bypass RLS; only System does.
+      const bypassReadRls = opts.enforceWriteRls
+        ? isSystemActor(contextUser)
+        : !contextUser || contextUser.IsOwner;
+      if (contextUser && !bypassReadRls) {
+        const actorId = contextUser.ID.toLowerCase();
         if (params.EntityName === 'MJ: Inbox Accounts') {
-          filtered = filtered.filter((r) => String(r.OwnerUserID ?? '').toLowerCase() === contextUser.ID.toLowerCase());
+          filtered = filtered.filter((r) => String(r.OwnerUserID ?? '').toLowerCase() === actorId);
         } else if (params.EntityName === 'MJ: Inbox Entity Links') {
-          filtered = filtered.filter((r) => String(r.ResolvedForUserID ?? '').toLowerCase() === contextUser.ID.toLowerCase());
+          filtered = filtered.filter((r) => String(r.ResolvedForUserID ?? '').toLowerCase() === actorId);
+        } else if (opts.enforceWriteRls && params.EntityName === 'MJ: Inbox Rules') {
+          filtered = filtered.filter(
+            (r) =>
+              String(r.OwnerUserID ?? '').toLowerCase() === actorId ||
+              r.Scope === 'Org Default' ||
+              r.Scope === 'Org Lock',
+          );
+        } else if (opts.enforceWriteRls && params.EntityName === 'MJ: Inbox Governance Policies') {
+          const roleIds = new Set((contextUser.UserRoles ?? []).map((ur) => String(ur.RoleID).toLowerCase()));
+          filtered = filtered.filter(
+            (r) =>
+              r.ScopeLevel === 'Organization' ||
+              r.ScopeLevel === 'Department' ||
+              String(r.UserID ?? '').toLowerCase() === actorId ||
+              (r.ScopeLevel === 'Role' && roleIds.has(String(r.RoleID ?? '').toLowerCase())),
+          );
         }
       }
 
@@ -570,7 +669,44 @@ function createStrictInMemoryProvider(opts: {
 
       const totalCount = filtered.length;
       if (params.MaxRows) filtered = filtered.slice(0, params.MaxRows);
-      return { Success: true, Results: filtered, TotalRowCount: totalCount, ErrorMessage: '' };
+      const results = opts.enforceWriteRls
+        ? filtered.map((backing) => {
+            const copy: FakeRecord = { Save: async () => true };
+            for (const [k, v] of Object.entries(backing)) {
+              if (typeof v !== 'function') copy[k] = v;
+            }
+            return attachEntityMethods(params.EntityName, copy, contextUser);
+          })
+        : filtered.map((r) => {
+            if (!('PrimaryKey' in r)) {
+              Object.defineProperty(r, 'PrimaryKey', {
+                get: () => CompositeKey.FromID(r.ID),
+                configurable: true,
+              });
+            }
+            if (typeof r.CheckPermissions !== 'function') {
+              Object.defineProperty(r, 'CheckPermissions', {
+                value: () => true,
+                configurable: true,
+              });
+            }
+            if (typeof r.InnerLoad !== 'function') {
+              Object.defineProperty(r, 'InnerLoad', {
+                value: async (key: CompositeKey) => {
+                  const targetId = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
+                  const found = rows.find((row) => String(row.ID).toLowerCase() === targetId);
+                  if (!found) return false;
+                  for (const [k, v] of Object.entries(found)) {
+                    if (typeof v !== 'function') r[k] = v;
+                  }
+                  return true;
+                },
+                configurable: true,
+              });
+            }
+            return r;
+          });
+      return { Success: true, Results: results, TotalRowCount: totalCount, ErrorMessage: '' };
     },
   };
   return provider as unknown as IMetadataProvider;
@@ -2737,5 +2873,501 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
     const unlinkedPolicy = await LoadAndResolveEffectiveInboxPolicy(deniedProvider, aliceUnlinked);
     expect(unlinkedPolicy.EffectivePolicy.RequireApprovalForExternal).toBe(false);
     expect(unlinkedPolicy.AppliedPolicyIDs).not.toContain(DEPT_POLICY_ID);
+  });
+});
+
+describe('Unified Inbox v3 — Cycle 6 Review Fixes (F-1, F-2, F-3)', () => {
+  it('F-1: SyncAccount persists cursor/health via StampRecordAsSystem and runs ingestion under strict Accounts write RLS for Native Virtual and granted Org Shared accounts', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Email: 'alice@example.org' });
+    const convId = 'c6000000-0000-4000-8000-000000000001';
+    const detailId = 'd6000000-0000-4000-8000-000000000001';
+    const ruleId = 'e6000000-0000-4000-8000-000000000001';
+    const sharedAccountId = '50000000-0000-4000-8000-000000000099';
+    const nativeAccountId = '50000000-0000-4000-8000-000000000098';
+
+    const tmpDir = createTempMailboxDir('support@example.org', [
+      {
+        ID: 'shared-msg-1',
+        ThreadID: 'shared-thr-1',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'vip@customer.com',
+        To: 'support@example.org',
+        ToRecipients: ['support@example.org'],
+        CCRecipients: [],
+        BCCRecipients: [],
+        Subject: 'Urgent renewal question',
+        Body: 'Please call me ASAP about renewal.',
+        IsRead: false,
+        CreatedAt: '2026-12-24T12:00:00.000Z',
+        ReceivedAt: '2026-12-24T12:00:00.000Z',
+      },
+    ]);
+    process.env[MJ_MOCK_COMM_DIR_ENV] = tmpDir;
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', DisplayName: 'MJ Collaboration', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', DisplayName: 'Local Fixture', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: nativeAccountId,
+          ChannelTypeID: CH_COLLAB,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Native Virtual',
+          DisplayLabel: 'MJ Collaboration',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Support',
+          AddressOrHandle: 'support@example.org',
+          SyncPolicyJSON: JSON.stringify({ mockDir: tmpDir, AuthorizedUserIDs: [USER_ALICE_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Rules': [
+        {
+          ID: ruleId,
+          Name: 'Flag Urgent Renewal',
+          Scope: 'Org Default',
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SubjectContains: 'renewal' }),
+          ActionsJSON: JSON.stringify({ Priority: 'Urgent' }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Conversations': [
+        {
+          ID: convId,
+          UserID: USER_ALICE_ID,
+          Name: 'Renewal Chat',
+          IsArchived: false,
+          __mj_UpdatedAt: '2026-12-24T12:00:00.000Z',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Conversation Details': [
+        {
+          ID: detailId,
+          ConversationID: convId,
+          Role: 'User',
+          UserID: USER_BOB_ID,
+          Message: 'Quick renewal ping from Bob',
+          Status: 'Complete',
+          HiddenToUser: false,
+          __mj_CreatedAt: '2026-12-24T12:00:00.000Z',
+          __mj_UpdatedAt: '2026-12-24T12:00:00.000Z',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Resource Permissions': [
+        {
+          ID: 'rp-c6-1',
+          ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427',
+          ResourceRecordID: convId,
+          UserID: USER_BOB_ID,
+          Type: 'User',
+          Status: 'Approved',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Users': [
+        { ID: USER_ALICE_ID, Name: 'Alice Example', Email: 'alice@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_BOB_ID, Name: 'Bob Colleague', Email: 'bob@example.org', IsActive: true, Save: async () => true },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // Confirm a direct caller save on the Native Virtual account IS refused by RLS.
+    const directRes = await provider.RunView<FakeRecord>(
+      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `ID = '${nativeAccountId}'`, ResultType: 'entity_object' },
+      alice,
+    );
+    expect(directRes.Results).toHaveLength(1);
+    expect(await directRes.Results[0].Save()).toBe(false);
+
+    // 1. Native Virtual (MJCollaboration) sync succeeds AND runs ingestion rules!
+    const nativeSync = await svc.SyncAccount(provider, alice, nativeAccountId, false);
+    expect(nativeSync.Success).toBe(true);
+    expect(nativeSync.SyncedMessages).toBe(1);
+    const nativeRow = tables['MJ: Inbox Accounts'].find((a) => a.ID === nativeAccountId)!;
+    expect(nativeRow.HealthStatus).toBe('Healthy');
+    expect(nativeRow.LastSyncedAt).toBeInstanceOf(Date);
+    expect(nativeRow.SyncCursorJSON).toBeTruthy();
+    const nativeThread = tables['MJ: Inbox Threads'].find((t) => t.AccountID === nativeAccountId)!;
+    expect(nativeThread.TriagePriority).toBe('Urgent');
+
+    // 2. Granted Org Shared account sync succeeds AND runs ingestion rules!
+    const sharedSync = await svc.SyncAccount(provider, alice, sharedAccountId, true);
+    expect(sharedSync.Success, sharedSync.ErrorMessage).toBe(true);
+    expect(sharedSync.SyncedMessages).toBe(1);
+    const sharedRow = tables['MJ: Inbox Accounts'].find((a) => a.ID === sharedAccountId)!;
+    expect(sharedRow.HealthStatus).toBe('Healthy');
+    expect(sharedRow.LastSyncedAt).toBeInstanceOf(Date);
+    const sharedThread = tables['MJ: Inbox Threads'].find((t) => t.AccountID === sharedAccountId)!;
+    expect(sharedThread.TriagePriority).toBe('Urgent');
+
+    // 3. Driver error path on Org Shared account also persists HealthStatus & LastSyncError via system stamp!
+    delete process.env[MJ_MOCK_COMM_DIR_ENV];
+    const errSync = await svc.SyncAccount(provider, alice, sharedAccountId, false);
+    expect(errSync.Success).toBe(false);
+    expect(tables['MJ: Inbox Accounts'].find((a) => a.ID === sharedAccountId)!.HealthStatus).toBe('Disconnected');
+    expect(tables['MJ: Inbox Accounts'].find((a) => a.ID === sharedAccountId)!.LastSyncError).toBeTruthy();
+  });
+
+  it('F-1: SyncAccount still runs ingestion for persisted messages when account bookkeeping stamp fails', async () => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Email: 'alice@example.org' });
+    const nativeAccountId = '50000000-0000-4000-8000-000000000097';
+    const convId = 'c6000000-0000-4000-8000-000000000002';
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', DisplayName: 'MJ Collaboration', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: nativeAccountId,
+          ChannelTypeID: CH_COLLAB,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Native Virtual',
+          DisplayLabel: 'MJ Collaboration',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'e6000000-0000-4000-8000-000000000002',
+          Name: 'Escalate Escalation',
+          Scope: 'Org Default',
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SubjectContains: 'Escalation' }),
+          ActionsJSON: JSON.stringify({ Priority: 'High' }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Conversations': [
+        { ID: convId, UserID: USER_ALICE_ID, Name: 'Escalation Chat', IsArchived: false, Save: async () => true },
+      ],
+      'MJ: Conversation Details': [
+        {
+          ID: 'd6000000-0000-4000-8000-000000000002',
+          ConversationID: convId,
+          Role: 'User',
+          UserID: USER_BOB_ID,
+          Message: 'Need help',
+          Status: 'Complete',
+          HiddenToUser: false,
+          __mj_CreatedAt: '2026-12-24T12:00:00.000Z',
+          __mj_UpdatedAt: '2026-12-24T12:00:00.000Z',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Resource Permissions': [
+        { ID: 'rp-c6-2', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convId, UserID: USER_BOB_ID, Type: 'User', Status: 'Approved', Save: async () => true },
+      ],
+      'MJ: Users': [
+        { ID: USER_ALICE_ID, Name: 'Alice', Email: 'alice@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_BOB_ID, Name: 'Bob', Email: 'bob@example.org', IsActive: true, Save: async () => true },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const res = await svc.SyncAccount(provider, alice, nativeAccountId, true);
+    expect(res.Success).toBe(false);
+    expect(res.SyncedMessages).toBe(1);
+    expect(res.ErrorMessage).toMatch(/failed to update account state/i);
+    // Ingestion still ran on the already-persisted message!
+    const thread = tables['MJ: Inbox Threads'].find((t) => t.AccountID === nativeAccountId)!;
+    expect(thread.TriagePriority).toBe('High');
+  });
+
+  it('F-1: DiscoverConnectedAccounts / ListChannels provisions a Native Virtual MJCollaboration account server-side once', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Email: 'alice@example.org' });
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', DisplayName: 'MJ Collaboration', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [],
+      'MJ: User Connected Accounts': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const first = await svc.ListChannels(provider, alice);
+    expect(first.Accounts).toHaveLength(1);
+    expect(first.Accounts[0].AccountScope).toBe('Native Virtual');
+    expect(first.Accounts[0].ChannelTypeID).toBe(CH_COLLAB);
+    expect(first.Accounts[0].OwnerUserID).toBe(USER_ALICE_ID);
+
+    // Calling again is idempotent (no duplicate row created).
+    const second = await svc.ListChannels(provider, alice);
+    expect(second.Accounts).toHaveLength(1);
+  });
+
+  it('F-2: space-padded Owner can manage Org rules and upper-tier policies under strict RLS, non-admins are refused, and admins cannot send from another user’s Personal account', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const paddedOwner = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Type: 'Owner          ', Email: 'owner@example.org' });
+    const nonAdmin = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Type: 'User           ', Email: 'bob@example.org' });
+    const otherRoleId = '20000000-0000-4000-8000-000000000099';
+    const orgRuleId = 'e6000000-0000-4000-8000-000000000010';
+    const rolePolicyId = '10000000-0000-4000-8000-000000000099';
+    const bobPersonalAccountId = '50000000-0000-4000-8000-000000000088';
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: bobPersonalAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Bob Personal',
+          AddressOrHandle: 'bob@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Rules': [
+        {
+          ID: orgRuleId,
+          OwnerUserID: null,
+          Name: 'Existing Org Lock',
+          Scope: 'Org Lock',
+          Priority: 5,
+          ConditionsJSON: '{}',
+          ActionsJSON: '{}',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization', UndoWindowSeconds: 10 }) as unknown as FakeRecord,
+        makePolicy({ ID: rolePolicyId, ScopeLevel: 'Role', RoleID: otherRoleId, Name: 'Exec Role Policy', UndoWindowSeconds: 20 }) as unknown as FakeRecord,
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // 1. Non-admin refused on both org rule and org/dept/role policy create & update.
+    const bobCreateRule = await svc.SaveRule(provider, nonAdmin, {
+      Name: 'Spoofed Org Lock',
+      Scope: 'Org Lock',
+      ConditionsJSON: '{}',
+      ActionsJSON: '{}',
+    });
+    expect(bobCreateRule.Success).toBe(false);
+    const bobUpdateRule = await svc.SaveRule(provider, nonAdmin, {
+      RuleID: orgRuleId,
+      Name: 'Tampered',
+      Scope: 'Org Lock',
+      ConditionsJSON: '{}',
+      ActionsJSON: '{}',
+    });
+    expect(bobUpdateRule.Success).toBe(false);
+    const bobCreatePolicy = await svc.SaveGovernancePolicy(provider, nonAdmin, {
+      Name: 'Spoofed Org Policy',
+      ScopeLevel: 'Organization',
+      AllowExternalAutoSend: true,
+    });
+    expect(bobCreatePolicy.Success).toBe(false);
+    const bobUpdatePolicy = await svc.SaveGovernancePolicy(provider, nonAdmin, {
+      PolicyID: ORG_POLICY_ID,
+      Name: 'Tampered Org Policy',
+      ScopeLevel: 'Organization',
+      AllowExternalAutoSend: true,
+    });
+    expect(bobUpdatePolicy.Success).toBe(false);
+
+    // 2. Space-padded Owner creates & updates Org Lock rule (including remote op omitting Scope).
+    const ownerCreateRule = await svc.SaveRule(provider, paddedOwner, {
+      Name: 'New Org Default',
+      Scope: 'Org Default',
+      ConditionsJSON: '{}',
+      ActionsJSON: JSON.stringify({ Priority: 'Normal' }),
+    });
+    expect(ownerCreateRule.Success).toBe(true);
+    const ownerOp = new InboxSaveRuleServerOperation();
+    const ownerUpdateRule = await ownerOp.ExecuteServer(
+      { RuleID: orgRuleId, Name: 'Updated Org Lock', ConditionsJSON: '{}', ActionsJSON: '{}' },
+      { provider, user: paddedOwner },
+    );
+    expect(ownerUpdateRule.Success).toBe(true);
+    expect(ownerUpdateRule.Output?.Success).toBe(true);
+    expect(tables['MJ: Inbox Rules'].find((r) => r.ID === orgRuleId)!.Scope).toBe('Org Lock');
+    expect(tables['MJ: Inbox Rules'].find((r) => r.ID === orgRuleId)!.Name).toBe('Updated Org Lock');
+
+    // 3. Space-padded Owner creates Department policy & updates Organization + unheld Role policy.
+    const ownerCreateDept = await svc.SaveGovernancePolicy(provider, paddedOwner, {
+      Name: 'Finance Dept Policy',
+      ScopeLevel: 'Department',
+      DepartmentKey: 'finance',
+      RequireApprovalForExternal: true,
+    });
+    expect(ownerCreateDept.Success).toBe(true);
+    const ownerUpdateOrg = await svc.SaveGovernancePolicy(provider, paddedOwner, {
+      PolicyID: ORG_POLICY_ID,
+      Name: 'Org Default Updated',
+      UndoWindowSeconds: 15,
+    });
+    expect(ownerUpdateOrg.Success).toBe(true);
+    expect(tables['MJ: Inbox Governance Policies'].find((p) => p.ID === ORG_POLICY_ID)!.UndoWindowSeconds).toBe(15);
+    const ownerUpdateRole = await svc.SaveGovernancePolicy(provider, paddedOwner, {
+      PolicyID: rolePolicyId,
+      Name: 'Exec Role Policy Updated',
+      UndoWindowSeconds: 30,
+    });
+    expect(ownerUpdateRole.Success).toBe(true);
+    expect(tables['MJ: Inbox Governance Policies'].find((p) => p.ID === rolePolicyId)!.UndoWindowSeconds).toBe(30);
+
+    // 4. Space-padded Owner CANNOT send from Bob's Personal mailbox!
+    const sendAttempt = await svc.SendOrReply(provider, paddedOwner, {
+      AccountID: bobPersonalAccountId,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'client@example.org', Role: 'To' }],
+      Subject: 'Should be blocked',
+      BodyPlainText: 'Admin cannot hijack Personal mailbox.',
+    });
+    expect(sendAttempt.Success).toBe(false);
+    expect(sendAttempt.ErrorMessage).toMatch(/not found|not authorized/i);
+  });
+
+  it('F-3: Inbox.DraftReply and Draft Inbox Reply action exclude account.AddressOrHandle (not user.Email) from Reply All recipients', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+    vi.spyOn(InboxAIService.prototype, 'GenerateDraftReply').mockResolvedValue({
+      Success: true,
+      Subject: 'Re: Shared mailbox thread',
+      BodyPlainText: 'Thanks — we are looking into this!',
+      Cautions: [],
+      PromptRunID: 'pr-c6-1',
+    });
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Email: 'alice.login@example.org' });
+    const sharedAccountId = '50000000-0000-4000-8000-000000000077';
+    const threadId = 't6000000-0000-4000-8000-000000000001';
+    const msgId = 'm6000000-0000-4000-8000-000000000001';
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Support Queue',
+          AddressOrHandle: 'support@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_ALICE_ID] }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: threadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'pt-c6-1',
+          Subject: 'Shared mailbox thread',
+          IsExternalAudience: true,
+          Status: 'Open',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: msgId,
+          ThreadID: threadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'pm-c6-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderAddress: 'customer@outside.com',
+          SenderName: 'Customer',
+          RecipientsJSON: JSON.stringify([
+            { Address: 'support@example.org', Role: 'To' },
+            { Address: 'teammate@example.org', Role: 'Cc' },
+          ]),
+          Subject: 'Shared mailbox thread',
+          BodyPlainText: 'Hello support team!',
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({ AllowAgentDrafting: true }) as unknown as FakeRecord],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+
+    // 1. Remote Operation Inbox.DraftReply (Reply All + PersistDraft)
+    const op = new InboxDraftReplyServerOperation();
+    const opRes = await op.ExecuteServer(
+      { ThreadID: threadId, MessageKind: 'Reply All', PersistDraft: true },
+      { provider, user: alice },
+    );
+    expect(opRes.Success).toBe(true);
+    expect(opRes.Output?.Success).toBe(true);
+    const opDraft = tables['MJ: Inbox Messages'].find((m) => m.ID === opRes.Output?.DraftMessageID)!;
+    const opRecipients = JSON.parse(String(opDraft.RecipientsJSON)) as Array<{ Address: string }>;
+    const opAddrs = opRecipients.map((r) => r.Address.toLowerCase()).sort();
+    expect(opAddrs).toEqual(['customer@outside.com', 'teammate@example.org']);
+    expect(opAddrs).not.toContain('support@example.org');
+
+    // 2. Action Draft Inbox Reply (Reply All) produces the exact same self-excluded recipients!
+    const action = new DraftInboxReplyAction();
+    const params: Array<{ Name: string; Value: unknown; Type: 'Input' | 'Output' }> = [
+      { Name: 'ThreadID', Value: threadId, Type: 'Input' },
+      { Name: 'MessageKind', Value: 'Reply All', Type: 'Input' },
+    ];
+    const actionRes = await action.Run({
+      Params: params,
+      ContextUser: alice,
+      Provider: provider,
+    } as unknown as Parameters<typeof action.Run>[0]);
+    expect(actionRes.Success).toBe(true);
+    const actionDraftId = String(params.find((p) => p.Name === 'DraftMessageID')?.Value);
+    const actionDraft = tables['MJ: Inbox Messages'].find((m) => m.ID === actionDraftId)!;
+    const actionRecipients = JSON.parse(String(actionDraft.RecipientsJSON)) as Array<{ Address: string }>;
+    const actionAddrs = actionRecipients.map((r) => r.Address.toLowerCase()).sort();
+    expect(actionAddrs).toEqual(['customer@outside.com', 'teammate@example.org']);
+    expect(actionAddrs).not.toContain('support@example.org');
   });
 });

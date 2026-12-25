@@ -67,13 +67,10 @@ import {
   type MJInboxRuleEntity,
   type MJInboxThreadEntity,
 } from '@memberjunction/core-entities';
-import { randomUUID } from 'node:crypto';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
-import { NormalizeCanonicalText } from '../crypto/inbox-crypto.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
-import { BuildCanonicalReplyAudience, DeriveSourceChannelKind } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 
 let cachedSharedInboxService: InboxService | null = null;
@@ -497,67 +494,22 @@ export class InboxDraftReplyServerOperation extends InboxDraftReplyOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxDraftReplyOutput> {
-    const svc = getSharedInboxService();
-    const data = await svc.GetThread(provider, user, input.ThreadID);
-    if (!data.Thread) return { Success: false, ErrorMessage: 'Thread not found.' };
-    // Server-side department resolution — never trusts client-supplied department key.
-    const policy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-    const history = data.Messages.map((m) => `[${m.SenderName ?? m.SenderAddress ?? 'Sender'}]: ${m.BodyPlainText ?? ''}`).join('\n---\n');
-    const channelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email';
-    const draft = await svc.AIService.GenerateDraftReply(provider, user, policy, {
-      ChannelKind: channelKind,
-      MessageKind: input.MessageKind ?? 'Reply',
-      IsExternalAudience: data.Thread.IsExternalAudience,
-      Subject: data.Thread.Subject ?? '',
+    const res = await getSharedInboxService().DraftReply(provider, user, {
+      ThreadID: input.ThreadID,
+      MessageKind: input.MessageKind,
       Instructions: input.Instructions,
-      ThreadHistory: history,
+      PersistDraft: input.PersistDraft,
     });
-    if (!draft.Success) return { Success: false, ErrorMessage: draft.ErrorMessage };
-
-    let draftMessageId: string | undefined;
-    if (input.PersistDraft) {
-      const intendedKind = normalizeMessageKind(input.MessageKind ?? 'Reply');
-      const finalKind: MJInboxMessageEntity['MessageKind'] = intendedKind === 'Draft' ? 'Reply' : intendedKind;
-      const canonicalRecipients = BuildCanonicalReplyAudience(
-        data.Messages,
-        finalKind,
-        user.Email,
-        [],
-        policy.EffectivePolicy.InternalDomains,
-      );
-      const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
-      msg.ThreadID = data.Thread.ID;
-      msg.AccountID = data.Thread.AccountID;
-      msg.OwnerUserID = user.ID;
-      msg.ProviderMessageID = `draft-${randomUUID()}`;
-      msg.Direction = 'Outbound';
-      // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
-      msg.MessageKind = finalKind;
-      msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? DeriveSourceChannelKind({ DriverClass: 'Other', Name: 'Other' });
-      msg.AuthoredBy = 'Agent Draft Unedited';
-      msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
-      msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
-      msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
-      msg.IsDraft = true;
-      msg.IsRead = true;
-      msg.OutboxState = 'None';
-      const draftSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
-      if (!draftSaved) {
-        return {
-          Success: false,
-          ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to persist generated draft.',
-        };
-      }
-      draftMessageId = msg.ID;
+    if (!res.Success) {
+      return { Success: false, ErrorMessage: res.ErrorMessage };
     }
-
     return {
       Success: true,
-      DraftMessageID: draftMessageId,
-      Subject: draft.Subject,
-      BodyPlainText: draft.BodyPlainText,
-      CautionsJSON: JSON.stringify(draft.Cautions),
-      PromptRunID: draft.PromptRunID,
+      DraftMessageID: res.DraftMessageID,
+      Subject: res.Subject,
+      BodyPlainText: res.BodyPlainText,
+      CautionsJSON: JSON.stringify(res.Cautions ?? []),
+      PromptRunID: res.PromptRunID,
     };
   }
 }
@@ -591,8 +543,12 @@ export class InboxSaveRuleServerOperation extends InboxSaveRuleOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSaveRuleOutput> {
-    const scope: MJInboxRuleEntity['Scope'] =
-      input.Scope === 'Org Lock' || input.Scope === 'Org Default' ? input.Scope : 'User';
+    const scope: MJInboxRuleEntity['Scope'] | undefined =
+      input.Scope === undefined
+        ? undefined
+        : input.Scope === 'Org Lock' || input.Scope === 'Org Default'
+          ? input.Scope
+          : 'User';
     return await getSharedInboxService().SaveRule(provider, user, { ...input, Scope: scope });
   }
 }
@@ -621,10 +577,12 @@ export class InboxSaveGovernancePolicyServerOperation extends InboxSaveGovernanc
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSaveGovernancePolicyOutput> {
-    const scope: MJInboxGovernancePolicyEntity['ScopeLevel'] =
-      input.ScopeLevel === 'Organization' || input.ScopeLevel === 'Department' || input.ScopeLevel === 'Role'
-        ? input.ScopeLevel
-        : 'User';
+    const scope: MJInboxGovernancePolicyEntity['ScopeLevel'] | undefined =
+      input.ScopeLevel === undefined
+        ? undefined
+        : input.ScopeLevel === 'Organization' || input.ScopeLevel === 'Department' || input.ScopeLevel === 'Role'
+          ? input.ScopeLevel
+          : 'User';
     const res = await getSharedInboxService().SaveGovernancePolicy(provider, user, { ...input, ScopeLevel: scope });
     return {
       Success: res.Success,

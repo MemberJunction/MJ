@@ -1,14 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { RegisterClass, EscapeSQLString } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { Metadata, RunView, type IMetadataProvider } from '@memberjunction/core';
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
-import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
-import { NormalizeCanonicalText } from '../crypto/inbox-crypto.js';
-import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
-import { BuildCanonicalReplyAudience } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 
 let cachedActionInboxService: InboxService | null = null;
@@ -101,59 +96,17 @@ export class DraftInboxReplyAction extends BaseAction {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
-    const provider = getProvider(params);
-    const svc = getActionInboxService();
-    const data = await svc.GetThread(provider, params.ContextUser, threadId);
-    if (!data.Thread) return fail('NOT_FOUND', 'Thread not found.');
-
-    // Always resolve principal's department server-side.
-    const policy = await LoadAndResolveEffectiveInboxPolicy(provider, params.ContextUser);
-    const history = data.Messages.map((m) => `[${m.SenderName ?? m.SenderAddress ?? 'Sender'}]: ${m.BodyPlainText ?? ''}`).join('\n---\n');
-    const draft = await svc.AIService.GenerateDraftReply(provider, params.ContextUser, policy, {
-      ChannelKind: data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email',
-      MessageKind: getParamValue<string>(params, 'MessageKind') ?? 'Reply',
-      IsExternalAudience: data.Thread.IsExternalAudience,
-      Subject: data.Thread.Subject ?? '',
+    const res = await getActionInboxService().DraftReply(getProvider(params), params.ContextUser, {
+      ThreadID: threadId,
+      MessageKind: getParamValue<string>(params, 'MessageKind'),
       Instructions: getParamValue<string>(params, 'Instructions'),
-      ThreadHistory: history,
+      PersistDraft: true,
     });
-    if (!draft.Success) return fail('DRAFT_BLOCKED', draft.ErrorMessage ?? 'Unable to generate draft.');
-
-    const requestedKind = getParamValue<string>(params, 'MessageKind') ?? 'Reply';
-    const intendedKind: MJInboxMessageEntity['MessageKind'] =
-      requestedKind === 'Reply All' || requestedKind === 'Forward' || requestedKind === 'Original'
-        ? requestedKind
-        : 'Reply';
-    const canonicalRecipients = BuildCanonicalReplyAudience(
-      data.Messages,
-      intendedKind,
-      params.ContextUser.Email,
-      [],
-      policy.EffectivePolicy.InternalDomains,
-    );
-    const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', params.ContextUser);
-    msg.ThreadID = data.Thread.ID;
-    msg.AccountID = data.Thread.AccountID;
-    msg.OwnerUserID = params.ContextUser.ID;
-    msg.ProviderMessageID = `draft-${randomUUID()}`;
-    msg.Direction = 'Outbound';
-    // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
-    msg.MessageKind = intendedKind;
-    msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email';
-    msg.AuthoredBy = 'Agent Draft Unedited';
-    msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
-    msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
-    msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
-    msg.IsDraft = true;
-    msg.IsRead = true;
-    msg.OutboxState = 'None';
-    const draftSaved = await RunInInboxServerWriteScope(params.ContextUser.ID, ['MJ: Inbox Messages'], () => msg.Save());
-    if (!draftSaved) {
-      return fail('SAVE_FAILED', msg.LatestResult?.CompleteMessage ?? 'Failed to persist draft.');
+    if (!res.Success) {
+      return fail(res.ErrorCode ?? 'DRAFT_BLOCKED', res.ErrorMessage ?? 'Unable to generate draft.');
     }
-
-    setOutputParam(params, 'DraftMessageID', msg.ID);
-    setOutputParam(params, 'DraftBody', msg.BodyPlainText);
+    setOutputParam(params, 'DraftMessageID', res.DraftMessageID);
+    setOutputParam(params, 'DraftBody', res.BodyPlainText ?? '');
     return { Success: true, ResultCode: 'SUCCESS', Message: 'Draft created for human review.' };
   }
 }

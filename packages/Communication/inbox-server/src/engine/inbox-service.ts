@@ -5,6 +5,7 @@ import {
   LogError,
   RunView,
   ServerOperationScopeManager,
+  StampRecordAsSystem,
   WellKnownUserSource,
   type IMetadataProvider,
   type UserInfo,
@@ -349,7 +350,64 @@ export class InboxService {
       }
     }
 
+    const collabCreated = await this.provisionNativeCollaborationAccounts(
+      provider,
+      user,
+      chRes.Results,
+      existingAccounts,
+      errors,
+    );
+    createdCount += collabCreated;
+
     return { CreatedCount: createdCount, Accounts: existingAccounts, Errors: errors };
+  }
+
+  /**
+   * Ensure the caller has a `Native Virtual` `MJ: Inbox Accounts` row for every active
+   * `MJCollaboration` channel type. Created via the system user because UI Create RLS
+   * restricts direct caller writes to `AccountScope = 'Personal'`.
+   */
+  private async provisionNativeCollaborationAccounts(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    channelTypes: ReadonlyArray<MJInboxChannelTypeEntity>,
+    existingAccounts: MJInboxAccountEntity[],
+    errors: string[],
+  ): Promise<number> {
+    const collabTypes = channelTypes.filter((ct) => ct.DriverClass === 'MJCollaboration');
+    if (collabTypes.length === 0) {
+      return 0;
+    }
+
+    const existingChannelIds = new UUIDSet(existingAccounts.map((a) => a.ChannelTypeID));
+    let createdCount = 0;
+
+    for (const ct of collabTypes) {
+      if (existingChannelIds.Has(ct.ID)) {
+        continue;
+      }
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const acct = await provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', systemUser);
+      acct.ChannelTypeID = ct.ID;
+      acct.OwnerUserID = user.ID;
+      acct.UserConnectedAccountID = null;
+      acct.AccountScope = 'Native Virtual';
+      acct.DisplayLabel = ct.DisplayName || 'MJ Collaboration';
+      acct.AddressOrHandle = user.Email;
+      acct.HealthStatus = 'Healthy';
+      acct.IsActive = true;
+      if (!(await acct.Save())) {
+        errors.push(
+          `Failed to provision native MJ Collaboration account for channel '${ct.ID}': ${acct.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+        continue;
+      }
+      existingChannelIds.Add(ct.ID);
+      existingAccounts.push(acct);
+      createdCount++;
+    }
+
+    return createdCount;
   }
 
   /**
@@ -431,35 +489,43 @@ export class InboxService {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const healthStatus: MJInboxAccountEntity['HealthStatus'] =
         err instanceof InboxChannelError ? err.HealthStatus : 'Disconnected';
-      account.HealthStatus = healthStatus;
-      account.LastSyncError = errorMessage;
-      const saved = await account.Save();
-      if (!saved) {
+      const stamp = await this.persistAccountSyncBookkeeping(provider, user, account, {
+        HealthStatus: healthStatus,
+        LastSyncError: errorMessage,
+      });
+      if (!stamp.Success) {
         return {
           Success: false,
           SyncedThreads: 0,
           SyncedMessages: 0,
-          ErrorMessage: `${errorMessage} (also failed to persist account health: ${account.LatestResult?.CompleteMessage ?? 'unknown error'})`,
+          ErrorMessage: `${errorMessage} (also failed to persist account health: ${stamp.ErrorMessage ?? 'unknown error'})`,
         };
       }
       return { Success: false, SyncedThreads: 0, SyncedMessages: 0, ErrorMessage: errorMessage };
     }
 
-    account.SyncCursorJSON = syncResult.NextCursorJSON ?? account.SyncCursorJSON;
-    account.LastSyncedAt = new Date();
-    account.HealthStatus = 'Healthy';
-    account.LastSyncError = null;
-    if (!(await account.Save())) {
+    const nextCursor = syncResult.NextCursorJSON ?? account.SyncCursorJSON;
+    const syncedAt = new Date();
+    const stamp = await this.persistAccountSyncBookkeeping(provider, user, account, {
+      SyncCursorJSON: nextCursor,
+      LastSyncedAt: syncedAt,
+      HealthStatus: 'Healthy',
+      LastSyncError: null,
+    });
+
+    // Always run ingestion for messages already persisted by the driver, even if
+    // account bookkeeping failed, so rules/T0/triage/extension events never get skipped.
+    if (syncResult.NewMessageIDs.length > 0) {
+      await this.runIngestionPipeline(provider, user, channelType, syncResult.NewMessageIDs);
+    }
+
+    if (!stamp.Success) {
       return {
         Success: false,
         SyncedThreads: syncResult.SyncedThreads,
         SyncedMessages: syncResult.SyncedMessages,
-        ErrorMessage: `Sync persisted messages but failed to update account state: ${account.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        ErrorMessage: `Sync persisted messages but failed to update account state: ${stamp.ErrorMessage ?? 'unknown error'}`,
       };
-    }
-
-    if (syncResult.NewMessageIDs.length > 0) {
-      await this.runIngestionPipeline(provider, user, channelType, syncResult.NewMessageIDs);
     }
 
     return {
@@ -467,6 +533,45 @@ export class InboxService {
       SyncedThreads: syncResult.SyncedThreads,
       SyncedMessages: syncResult.SyncedMessages,
     };
+  }
+
+  /**
+   * Persist server-produced sync bookkeeping fields (`SyncCursorJSON`, `LastSyncedAt`,
+   * `HealthStatus`, `LastSyncError`) through {@link StampRecordAsSystem} so UI Update RLS
+   * on `AccountScope = 'Personal'` never blocks `Native Virtual` or granted `Org Shared` syncs.
+   */
+  private async persistAccountSyncBookkeeping(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    account: MJInboxAccountEntity,
+    patch: {
+      SyncCursorJSON?: string | null;
+      LastSyncedAt?: Date | null;
+      HealthStatus: MJInboxAccountEntity['HealthStatus'];
+      LastSyncError: string | null;
+    },
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (patch.SyncCursorJSON !== undefined) account.SyncCursorJSON = patch.SyncCursorJSON;
+    if (patch.LastSyncedAt !== undefined) account.LastSyncedAt = patch.LastSyncedAt;
+    account.HealthStatus = patch.HealthStatus;
+    account.LastSyncError = patch.LastSyncError;
+
+    const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
+      EntityName: 'MJ: Inbox Accounts',
+      Key: account.PrimaryKey,
+      Provider: provider,
+      Caller: user,
+      Apply: (record) => {
+        if (patch.SyncCursorJSON !== undefined) record.SyncCursorJSON = patch.SyncCursorJSON;
+        if (patch.LastSyncedAt !== undefined) record.LastSyncedAt = patch.LastSyncedAt;
+        record.HealthStatus = patch.HealthStatus;
+        record.LastSyncError = patch.LastSyncError;
+      },
+    });
+    if (outcome === 'Stamped') {
+      return { Success: true };
+    }
+    return { Success: false, ErrorMessage: `StampRecordAsSystem returned '${outcome}'.` };
   }
 
   /**
@@ -737,6 +842,114 @@ export class InboxService {
       ReanchoredLinks: reanchoredLinks,
       Tags: tags,
       AudienceHash: audienceHash,
+    };
+  }
+
+  /**
+   * Generate a reply/forward draft via the swappable `Inbox: Draft Reply` prompt and optionally
+   * persist it as an `MJ: Inbox Messages` draft row using the thread account's canonical
+   * `AddressOrHandle` (falling back to `user.Email`) as the self address for audience computation.
+   */
+  public async DraftReply(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      ThreadID: string;
+      MessageKind?: string;
+      Instructions?: string;
+      PersistDraft?: boolean;
+    },
+  ): Promise<{
+    Success: boolean;
+    DraftMessageID?: string;
+    Subject?: string;
+    BodyPlainText?: string;
+    Cautions?: string[];
+    PromptRunID?: string;
+    ErrorCode?: 'NOT_FOUND' | 'DRAFT_BLOCKED' | 'SAVE_FAILED';
+    ErrorMessage?: string;
+  }> {
+    const data = await this.GetThread(provider, user, input.ThreadID);
+    if (!data.Thread) {
+      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Thread not found.' };
+    }
+
+    const [account, policy] = await Promise.all([
+      this.loadAccount(provider, user, data.Thread.AccountID),
+      LoadAndResolveEffectiveInboxPolicy(provider, user),
+    ]);
+    const history = data.Messages.map(
+      (m) => `[${m.SenderName ?? m.SenderAddress ?? 'Sender'}]: ${m.BodyPlainText ?? ''}`,
+    ).join('\n---\n');
+    const lastMessageKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind;
+    const channelType =
+      !lastMessageKind && account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+    const sourceChannelKind: MJInboxMessageEntity['SourceChannelKind'] =
+      lastMessageKind ??
+      (channelType ? DeriveSourceChannelKind(channelType) : DeriveSourceChannelKind({ DriverClass: 'Other', Name: 'Other' }));
+
+    const draft = await this.AIService.GenerateDraftReply(provider, user, policy, {
+      ChannelKind: sourceChannelKind,
+      MessageKind: input.MessageKind ?? 'Reply',
+      IsExternalAudience: data.Thread.IsExternalAudience,
+      Subject: data.Thread.Subject ?? '',
+      Instructions: input.Instructions,
+      ThreadHistory: history,
+    });
+    if (!draft.Success) {
+      return {
+        Success: false,
+        ErrorCode: 'DRAFT_BLOCKED',
+        ErrorMessage: draft.ErrorMessage ?? 'Unable to generate draft.',
+      };
+    }
+
+    let draftMessageId: string | undefined;
+    if (input.PersistDraft) {
+      const rawKind = input.MessageKind ?? 'Reply';
+      const finalKind: MJInboxMessageEntity['MessageKind'] =
+        rawKind === 'Reply All' || rawKind === 'Forward' || rawKind === 'Original' ? rawKind : 'Reply';
+      const canonicalRecipients = BuildCanonicalReplyAudience(
+        data.Messages,
+        finalKind,
+        account?.AddressOrHandle ?? user.Email,
+        [],
+        policy.EffectivePolicy.InternalDomains,
+      );
+      const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
+      msg.ThreadID = data.Thread.ID;
+      msg.AccountID = data.Thread.AccountID;
+      msg.OwnerUserID = user.ID;
+      msg.ProviderMessageID = `draft-${randomUUID()}`;
+      msg.Direction = 'Outbound';
+      // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
+      msg.MessageKind = finalKind;
+      msg.SourceChannelKind = sourceChannelKind;
+      msg.AuthoredBy = 'Agent Draft Unedited';
+      msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
+      msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
+      msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
+      msg.IsDraft = true;
+      msg.IsRead = true;
+      msg.OutboxState = 'None';
+      const draftSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      if (!draftSaved) {
+        return {
+          Success: false,
+          ErrorCode: 'SAVE_FAILED',
+          ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to persist generated draft.',
+        };
+      }
+      draftMessageId = msg.ID;
+    }
+
+    return {
+      Success: true,
+      DraftMessageID: draftMessageId,
+      Subject: draft.Subject,
+      BodyPlainText: draft.BodyPlainText,
+      Cautions: draft.Cautions,
+      PromptRunID: draft.PromptRunID,
     };
   }
 
@@ -1813,37 +2026,64 @@ export class InboxService {
       IsActive?: boolean;
     },
   ): Promise<{ Success: boolean; RuleID?: string; ErrorMessage?: string }> {
-    const requestedScope = input.Scope ?? 'User';
+    const admin = isInboxAdmin(user);
     const rv = RunView.FromMetadataProvider(provider);
     let rule: MJInboxRuleEntity;
+    let targetScope: MJInboxRuleEntity['Scope'];
 
     if (input.RuleID) {
-      const existing = await rv.RunView<MJInboxRuleEntity>(
+      let existing = await rv.RunView<MJInboxRuleEntity>(
         { EntityName: 'MJ: Inbox Rules', ExtraFilter: `ID = '${EscapeSQLString(input.RuleID)}'`, MaxRows: 1, ResultType: 'entity_object' },
         user,
       );
+      let loadedAsSystem = false;
+      if ((!existing.Success || existing.Results.length === 0) && admin) {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        existing = await rv.RunView<MJInboxRuleEntity>(
+          { EntityName: 'MJ: Inbox Rules', ExtraFilter: `ID = '${EscapeSQLString(input.RuleID)}'`, MaxRows: 1, ResultType: 'entity_object' },
+          systemUser,
+        );
+        loadedAsSystem = true;
+      }
       if (!existing.Success || existing.Results.length === 0) {
         return { Success: false, ErrorMessage: 'Rule not found.' };
       }
       rule = existing.Results[0];
       const isOrgRow = rule.Scope !== 'User';
-      if ((isOrgRow || requestedScope !== 'User') && !isInboxAdmin(user)) {
+      targetScope = input.Scope ?? rule.Scope;
+      if ((isOrgRow || targetScope !== 'User') && !admin) {
         return { Success: false, ErrorMessage: 'Only organization administrators may manage org-scoped rules.' };
       }
-      if (!isOrgRow && rule.OwnerUserID && !UUIDsEqual(rule.OwnerUserID, user.ID) && !isInboxAdmin(user)) {
+      if (!isOrgRow && rule.OwnerUserID && !UUIDsEqual(rule.OwnerUserID, user.ID) && !admin) {
         return { Success: false, ErrorMessage: 'Cannot edit another user’s personal rule.' };
       }
+      // Upper-tier rule writes are blocked by UI RLS for Owners holding UI + Developer;
+      // reload under the system user strictly after passing the admin authorization check above.
+      if ((isOrgRow || targetScope !== 'User') && !loadedAsSystem) {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const sysRes = await rv.RunView<MJInboxRuleEntity>(
+          { EntityName: 'MJ: Inbox Rules', ExtraFilter: `ID = '${EscapeSQLString(input.RuleID)}'`, MaxRows: 1, ResultType: 'entity_object' },
+          systemUser,
+        );
+        if (!sysRes.Success || sysRes.Results.length === 0) {
+          return { Success: false, ErrorMessage: 'Rule not found.' };
+        }
+        rule = sysRes.Results[0];
+      }
+      rule.OwnerUserID = targetScope === 'User' ? (rule.OwnerUserID ?? user.ID) : null;
     } else {
-      if (requestedScope !== 'User' && !isInboxAdmin(user)) {
+      targetScope = input.Scope ?? 'User';
+      if (targetScope !== 'User' && !admin) {
         return { Success: false, ErrorMessage: 'Only organization administrators may manage org-scoped rules.' };
       }
-      rule = await provider.GetEntityObject<MJInboxRuleEntity>('MJ: Inbox Rules', user);
-      rule.OwnerUserID = requestedScope === 'User' ? user.ID : null;
+      const saveActor = targetScope !== 'User' ? await this.resolveSystemUser(provider, user) : user;
+      rule = await provider.GetEntityObject<MJInboxRuleEntity>('MJ: Inbox Rules', saveActor);
+      rule.OwnerUserID = targetScope === 'User' ? user.ID : null;
     }
 
     rule.Name = input.Name;
     rule.Description = input.Description ?? null;
-    rule.Scope = requestedScope;
+    rule.Scope = targetScope;
     rule.Priority = input.Priority ?? DEFAULT_RULE_PRIORITY;
     rule.ConditionsJSON = input.ConditionsJSON;
     rule.ActionsJSON = input.ActionsJSON;
@@ -1888,37 +2128,63 @@ export class InboxService {
       IsActive?: boolean;
     },
   ): Promise<{ Success: boolean; PolicyID?: string; Resolved?: ResolvedInboxPolicyResult; ErrorMessage?: string }> {
-    const requestedScope = input.ScopeLevel ?? 'User';
+    const admin = isInboxAdmin(user);
     let policy: MJInboxGovernancePolicyEntity;
 
     if (input.PolicyID) {
       const rv = RunView.FromMetadataProvider(provider);
-      const res = await rv.RunView<MJInboxGovernancePolicyEntity>(
+      let res = await rv.RunView<MJInboxGovernancePolicyEntity>(
         { EntityName: 'MJ: Inbox Governance Policies', ExtraFilter: `ID = '${EscapeSQLString(input.PolicyID)}'`, MaxRows: 1, ResultType: 'entity_object' },
         user,
       );
+      let loadedAsSystem = false;
+      // Allow an Owner to load Role policies for roles they do not personally hold.
+      if ((!res.Success || res.Results.length === 0) && admin) {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        res = await rv.RunView<MJInboxGovernancePolicyEntity>(
+          { EntityName: 'MJ: Inbox Governance Policies', ExtraFilter: `ID = '${EscapeSQLString(input.PolicyID)}'`, MaxRows: 1, ResultType: 'entity_object' },
+          systemUser,
+        );
+        loadedAsSystem = true;
+      }
       if (!res.Success || res.Results.length === 0) {
         return { Success: false, ErrorMessage: 'Governance policy not found.' };
       }
       policy = res.Results[0];
       const isUpperTierRow = policy.ScopeLevel !== 'User';
-      if ((isUpperTierRow || requestedScope !== 'User') && !isInboxAdmin(user)) {
+      const requestedScope = input.ScopeLevel ?? policy.ScopeLevel;
+      if ((isUpperTierRow || requestedScope !== 'User') && !admin) {
         return {
           Success: false,
           ErrorMessage: 'Only organization administrators may edit Organization, Department, or Role policies.',
         };
       }
-      if (!isUpperTierRow && policy.UserID && !UUIDsEqual(policy.UserID, user.ID) && !isInboxAdmin(user)) {
+      if (!isUpperTierRow && policy.UserID && !UUIDsEqual(policy.UserID, user.ID) && !admin) {
         return { Success: false, ErrorMessage: 'Cannot edit another user’s personal governance policy.' };
       }
+      // Upper-tier policy writes are blocked by UI RLS for Owners holding UI + Developer;
+      // reload under the system user strictly after passing the admin authorization check above.
+      if ((isUpperTierRow || requestedScope !== 'User') && !loadedAsSystem) {
+        const systemUser = await this.resolveSystemUser(provider, user);
+        const sysRes = await rv.RunView<MJInboxGovernancePolicyEntity>(
+          { EntityName: 'MJ: Inbox Governance Policies', ExtraFilter: `ID = '${EscapeSQLString(input.PolicyID)}'`, MaxRows: 1, ResultType: 'entity_object' },
+          systemUser,
+        );
+        if (!sysRes.Success || sysRes.Results.length === 0) {
+          return { Success: false, ErrorMessage: 'Governance policy not found.' };
+        }
+        policy = sysRes.Results[0];
+      }
     } else {
-      if (requestedScope !== 'User' && !isInboxAdmin(user)) {
+      const requestedScope = input.ScopeLevel ?? 'User';
+      if (requestedScope !== 'User' && !admin) {
         return {
           Success: false,
           ErrorMessage: 'Only organization administrators may create Organization, Department, or Role policies.',
         };
       }
-      policy = await provider.GetEntityObject<MJInboxGovernancePolicyEntity>('MJ: Inbox Governance Policies', user);
+      const saveActor = requestedScope !== 'User' ? await this.resolveSystemUser(provider, user) : user;
+      policy = await provider.GetEntityObject<MJInboxGovernancePolicyEntity>('MJ: Inbox Governance Policies', saveActor);
       policy.ScopeLevel = requestedScope;
       policy.UserID = requestedScope === 'User' ? user.ID : null;
       policy.RoleID = requestedScope === 'Role' ? (input.RoleID ?? null) : null;
@@ -2509,9 +2775,10 @@ export class InboxService {
   }
 
   private canSendFromAccount(user: UserInfo, account: MJInboxAccountEntity): boolean {
-    if (isInboxAdmin(user)) return true;
     if (account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID)) return true;
+    // Admins may never send from another user's Personal mailbox.
     if (account.AccountScope === 'Personal') return false;
+    if (isInboxAdmin(user)) return true;
     // Org Shared / Native Virtual accounts require an explicit grant for non-owners.
     const policy = parseJsonObject(account.SyncPolicyJSON);
     const allowedUsers = new UUIDSet(
@@ -3018,7 +3285,7 @@ export class InboxService {
 }
 
 function isInboxAdmin(user: UserInfo): boolean {
-  return user.Type === 'Owner';
+  return user.IsOwner;
 }
 
 function parseTextQuoteAnchor(raw: string | null | undefined): TextQuoteAnchor | null {
